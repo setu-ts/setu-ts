@@ -17340,17 +17340,17 @@ A **lane** is a set of packages that no other lane edits. Each letter belongs to
 in different lanes are built at the same time, each in its own session, worktree and branch; letters
 in the same lane are built one after the other, in the order shown.
 
-| Lane             | Letters, in order                               | Rows | High | The lane alone edits                                                                                                                                            |
-| ---------------- | ----------------------------------------------- | ---- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **CLI**          | M143b, M143d, M143g, M143e, M143f, M143k, M143j | 95   | 7    | `cli`, `create`, `sdk`, `telemetry-plugin`, `apps/`                                                                                                             |
-| **Web**          | M143a, M143l                                    | 20   | 3    | `session-plugin`, `http-security-plugin`, `react-router-plugin`, `auth-plugin`, `openapi-plugin`, `validation-plugin`, `mcp-plugin`, `starters`, `cache-plugin` |
-| **Core**         | M143i                                           | 13   | 0    | `kernel`, `runtime` (all but `src/adapters/workers`), `common`, `logger-plugin`, `health-plugin`                                                                |
-| **Services**     | M143c                                           | 9    | 1    | `service-discovery-plugin`, `resilience-plugin`, `grpc-plugin`                                                                                                  |
-| **Data**         | M143q, M143h                                    | 27   | 2    | `database-plugin`, `exceptions`, `audit-plugin`, `agent-runs-plugin`, `vector-store-plugin`, `multi-tenancy-plugin`                                             |
-| **Messaging**    | M143p, M143m                                    | 26   | 3    | `messaging-plugin`, `queue-plugin`, `realtime-backplane-plugin`                                                                                                 |
-| **Workers**      | M143o                                           | 12   | 3    | `cloudflare-plugin`, `websocket-plugin`, `runtime` (`src/adapters/workers` only)                                                                                |
-| **Integrations** | M143r                                           | 16   | 4    | `storage-plugin`, `secrets-plugin`, `mail-plugin`, `notification-plugin`, `feature-flags-plugin`, `worker-pool-plugin`, `localization-plugin`                   |
-| **Docs**         | M143n                                           | 30   | 0    | documentation of every package, after the code lanes                                                                                                            |
+| Lane             | Letters, in order                               | Rows | High | The lane alone edits                                                                                                                                                                |
+| ---------------- | ----------------------------------------------- | ---- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **CLI**          | M143b, M143d, M143g, M143e, M143f, M143k, M143j | 95   | 7    | `cli`, `create`, `sdk`, `telemetry-plugin`, `apps/`                                                                                                                                 |
+| **Web**          | M143a, M143l                                    | 20   | 3    | `session-plugin`, `http-security-plugin`, `react-router-plugin`, `auth-plugin`, `openapi-plugin`, `validation-plugin`, `mcp-plugin`, `starters`, `cache-plugin`, `decorator-plugin` |
+| **Core**         | M143i                                           | 13   | 0    | `kernel`, `runtime` (all but `src/adapters/workers`), `common`, `logger-plugin`, `health-plugin`                                                                                    |
+| **Services**     | M143c                                           | 9    | 1    | `service-discovery-plugin`, `resilience-plugin`, `grpc-plugin`                                                                                                                      |
+| **Data**         | M143q, M143h                                    | 27   | 2    | `database-plugin`, `exceptions`, `audit-plugin`, `agent-runs-plugin`, `vector-store-plugin`, `multi-tenancy-plugin`                                                                 |
+| **Messaging**    | M143p, M143m                                    | 26   | 3    | `messaging-plugin`, `queue-plugin`, `realtime-backplane-plugin`                                                                                                                     |
+| **Workers**      | M143o                                           | 12   | 3    | `cloudflare-plugin`, `websocket-plugin`, `runtime` (`src/adapters/workers` only)                                                                                                    |
+| **Integrations** | M143r                                           | 16   | 4    | `storage-plugin`, `secrets-plugin`, `mail-plugin`, `notification-plugin`, `feature-flags-plugin`, `worker-pool-plugin`, `localization-plugin`                                       |
+| **Docs**         | M143n                                           | 30   | 0    | documentation of every package, after the code lanes                                                                                                                                |
 
 Eight sessions can start at once: M143a, M143b, M143c, M143i, M143o, M143p, M143q and M143r. Those
 eight letters and M143d, the second CLI letter, hold all 23 High rows.
@@ -17755,10 +17755,11 @@ attached to one operation of a page action, so the agent builders wrote their ra
 checks by hand. Each plan names the public surface it adds.
 
 **Outcome.** The OpenAPI document can state what a real API does: a binary response, a JSON part in
-a multipart body, an API-key header as a parameter, several documents in one Swagger UI, and the
-true answers of the MCP route. A page policy can guard one operation of a page action. A bearer
-challenge is sent only where a bearer token applies, with the right resource per tenant host. Public
-files carry validators. The full-stack starter takes a localization option.
+a multipart body, an API key offered per operation through its security scheme (D15: not as a header
+parameter, which no compared framework derives), several documents in one Swagger UI, and the true
+answers of the MCP route. A page policy can guard one operation of a page action. A bearer challenge
+is sent only where a bearer token applies, with the right resource per tenant host. Public files
+carry validators. The full-stack starter takes a localization option.
 
 - **V13-192** — A page policy attaches to a route, not to one operation, and no agent builder used
   the framework's limiter or upload check.
