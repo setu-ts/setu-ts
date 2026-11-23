@@ -4,12 +4,12 @@
  * @module
  */
 
-import type { StatResult } from '@setu-ts/common';
+import type { StatResult } from '../runtime.ts';
 
 /**
  * Options for conditional request handling.
  *
- * @since 0.1.0
+ * @since 0.14.0
  */
 export type ConditionalOptions = {
   /** Whether to generate ETags (default: true) */
@@ -39,7 +39,7 @@ export type ConditionalOptions = {
  *
  * @param stat - The file stat result
  * @returns The ETag string — strong (`"…"`) with an mtime, weak (`W/"…"`) without
- * @since 0.1.0
+ * @since 0.14.0
  */
 export function computeETag(stat: StatResult): string {
   if (stat.mtime) {
@@ -58,7 +58,7 @@ export function computeETag(stat: StatResult): string {
  *
  * @param options - Conditional request options
  * @returns True if the response should be 304
- * @since 0.1.0
+ * @since 0.14.0
  */
 export function shouldReturn304(options: ConditionalOptions): boolean {
   const { etag = true, stat, ifNoneMatch, ifModifiedSince } = options;
@@ -91,4 +91,15 @@ export function shouldReturn304(options: ConditionalOptions): boolean {
   }
 
   return false;
+}
+
+/**
+ * Formats a Date as an HTTP-date string (RFC 7231).
+ *
+ * @param date - The date to format
+ * @returns The HTTP-date string
+ * @since 0.14.0
+ */
+export function formatHttpDate(date: Date): string {
+  return date.toUTCString();
 }

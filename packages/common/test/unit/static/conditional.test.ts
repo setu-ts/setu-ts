@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeETag, shouldReturn304 } from '../../src/http/conditional.ts';
+import { computeETag, formatHttpDate, shouldReturn304 } from '../../../src/static/conditional.ts';
 
 describe('computeETag', () => {
   it('is STRONG and includes mtime when present', () => {
@@ -115,5 +115,15 @@ describe('shouldReturn304', () => {
       ifModifiedSince: '2024-01-01T00:00:01.000Z',
     });
     expect(result).toBe(true);
+  });
+});
+
+describe('formatHttpDate', () => {
+  it('formats a Date as an RFC 7231 HTTP-date string', () => {
+    // The exact string `Date.toUTCString()` produces for this instant —
+    // verified against the host runtime before finalizing the assertion.
+    expect(formatHttpDate(new Date('2024-01-01T00:00:00.000Z'))).toBe(
+      'Mon, 01 Jan 2024 00:00:00 GMT',
+    );
   });
 });
