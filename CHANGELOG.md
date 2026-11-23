@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **`@setu-ts/common` (M143l Core follow-up, X1).** `RouteResponseDocumentation` gains an optional
+  `content` map naming the response's media types, and the new `RouteMediaTypeDocumentation` type
+  (an entry with no `schema` is the OpenAPI 3.1 form for raw bytes, e.g. `application/pdf`). V13-56.
 - **`@setu-ts/common`, `@setu-ts/sdk` (M143 Core follow-up, circuit breaker, #612).** A circuit
   breaker can trip on a failure rate: `CircuitBreakerPolicy` gains a rate arm,
   `{ failureRateThreshold, minimumCalls, timeout, resetTimeout }` (`CircuitBreakerRatePolicy`),

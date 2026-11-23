@@ -12,7 +12,12 @@ import { none, some } from '../../src/option.ts';
 import type { Option } from '../../src/option.ts';
 import type { StandardCapability } from '../../src/tokens.ts';
 import { CAPABILITIES } from '../../src/tokens.ts';
-import type { IRequest, IResponse } from '../../src/http.ts';
+import type {
+  IRequest,
+  IResponse,
+  RouteMediaTypeDocumentation,
+  RouteResponseDocumentation,
+} from '../../src/http.ts';
 import type { IApplication } from '../../src/plugin.ts';
 import type { IHttpAdapter, ServerHandle } from '../../src/runtime.ts';
 import type {
@@ -197,5 +202,38 @@ describe('IApplication.fetch (M23)', () => {
   it('should have a fetch method accepting Request and returning Promise<Response>', () => {
     const _fetch: IApplication['fetch'] = {} as unknown as IApplication['fetch'];
     void _fetch;
+  });
+});
+
+// ---------------------------------------------------------------------------
+// M143: RouteResponseDocumentation.content — a response names its media types
+// ---------------------------------------------------------------------------
+
+describe('RouteResponseDocumentation.content (M143)', () => {
+  it('accepts a media type with no schema (raw bytes)', () => {
+    const documented: RouteResponseDocumentation = {
+      content: { 'application/pdf': {} },
+    };
+    expectTypeOf<typeof documented.content>().toEqualTypeOf<
+      Readonly<Record<string, RouteMediaTypeDocumentation>> | undefined
+    >();
+    expect(documented.content?.['application/pdf']).toEqual({});
+  });
+
+  it('accepts a media type that names a schema', () => {
+    const schema = { type: 'object', properties: { id: { type: 'string' } } };
+    const documented: RouteResponseDocumentation = {
+      content: { 'application/json': { schema } },
+    };
+    expectTypeOf<RouteMediaTypeDocumentation['schema']>().toEqualTypeOf<unknown | undefined>();
+    expect(documented.content?.['application/json'].schema).toBe(schema);
+  });
+
+  it('refuses a non-record value for content', () => {
+    const documented: RouteResponseDocumentation = {
+      // @ts-expect-error content is a record of media types, not a number
+      content: 42,
+    };
+    void documented;
   });
 });

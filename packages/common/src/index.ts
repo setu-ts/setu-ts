@@ -206,6 +206,7 @@ export type {
   RouteIdempotencyMetadata,
   RouteMcpToolMetadata,
   RouteRateLimitMetadata,
+  RouteMediaTypeDocumentation,
   RouteResponseDocumentation,
   RouteResponseHeader,
   SecurityRequirement,
