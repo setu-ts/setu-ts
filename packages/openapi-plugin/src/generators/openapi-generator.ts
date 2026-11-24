@@ -27,6 +27,7 @@ import {
   documentsBearerChallenge,
   PROBLEM_DETAILS_SCHEMA,
 } from './error-responses.ts';
+import { OpenApiDocumentOptionsError } from '../errors.ts';
 
 /**
  * External documentation for an API or a document tag.
@@ -54,6 +55,19 @@ export interface OpenApiTag {
 
 /** Prefix of a component reference in the generated document. */
 const COMPONENT_REF_PREFIX = '#/components/schemas/';
+
+/**
+ * Header names a route's `headers` schema may not document as parameters
+ * (M143l §3.16). Per OpenAPI 3.1 such a parameter "SHALL be ignored" by
+ * tooling, and Swagger UI draws it but never sends it — so a hand-declared
+ * one is dropped from the operation's parameters with a warning, and the way
+ * out is a security scheme. Compared by lower-cased name.
+ */
+const RESERVED_HEADER_NAMES: ReadonlySet<string> = new Set([
+  'authorization',
+  'accept',
+  'content-type',
+]);
 
 /**
  * Schema emitted for a path parameter the route's `params` schema does not
@@ -278,6 +292,14 @@ export interface OpenApiParameter {
   readonly schema: OpenApiSchemaObject;
   /** Parameter description. */
   readonly description?: string;
+  /**
+   * Marks the derived idempotency-key header for the generated client, which
+   * is what supplies the key the server requires (M143l §3.13). The document
+   * keeps saying the server needs the header; the extension tells one tool
+   * something the specification cannot.
+   * @since 0.14.0
+   */
+  readonly 'x-setu-idempotency-key'?: boolean;
 }
 
 /**
@@ -311,6 +333,18 @@ export interface OpenApiMediaTypeObject {
 }
 
 /**
+ * A response media type object. Unlike the request-side
+ * {@linkcode OpenApiMediaTypeObject}, the `schema` is optional: an entry with
+ * no `schema` is the OpenAPI 3.1 form for raw bytes (e.g. `application/pdf`).
+ *
+ * @since 0.14.0
+ */
+export interface OpenApiResponseMediaTypeObject {
+  /** The media type's body schema; absent for raw bytes. @since 0.14.0 */
+  readonly schema?: OpenApiSchemaObject;
+}
+
+/**
  * OpenAPI response definition.
  *
  * @since 0.1.0
@@ -324,20 +358,14 @@ export interface OpenApiResponse {
    * @since 0.13.0
    */
   readonly headers?: Readonly<Record<string, OpenApiHeader>>;
-  /** Response content. */
-  readonly content?: {
-    readonly 'application/json'?: {
-      readonly schema: OpenApiSchemaObject;
-    };
-    /**
-     * The RFC 9457 Problem Details body of a generated error response, present
-     * when {@linkcode OpenApiGeneratorOptions.errorSchema} is `'rfc9457'`.
-     * @since 0.13.0
-     */
-    readonly 'application/problem+json'?: {
-      readonly schema: OpenApiSchemaObject;
-    };
-  };
+  /**
+   * Response content, keyed by media type. A declared response names its own
+   * media types (M143l §3.1); a bare-schema response is documented under
+   * `application/json`, and a generated error response under
+   * `application/problem+json` when
+   * {@linkcode OpenApiGeneratorOptions.errorSchema} is `'rfc9457'`.
+   */
+  readonly content?: Readonly<Record<string, OpenApiResponseMediaTypeObject>>;
 }
 
 /**
@@ -542,6 +570,19 @@ export interface OpenApiGeneratorOptions {
    * @since 0.13.0
    */
   readonly errorSchema?: 'rfc9457';
+  /**
+   * Receives the generator's warnings — a reserved header name dropped from a
+   * route's parameters (M143l §3.16), an empty named document, and any other
+   * diagnostic the generator cannot surface in the document itself.
+   *
+   * Each distinct message fires at most ONCE per generator instance, so the
+   * count and emit passes (which both see the same route) do not double it.
+   * Unset, warnings are discarded: a standalone {@linkcode OpenApiGenerator}
+   * user opts in by setting this. {@linkcode OpenApiPlugin} sets it to the
+   * registered `CAPABILITIES.LOGGER` service's `warn` when one is registered.
+   * @since 0.14.0
+   */
+  readonly onWarning?: (message: string) => void;
 }
 
 /**
@@ -702,6 +743,12 @@ export class OpenApiGenerator {
   #currentOperationId = '';
   /** Reserved before a hoisted root descends into its children. */
   #pendingHoistName: string | undefined;
+  /**
+   * Distinct warning messages already delivered through
+   * {@linkcode #warn}, so the count and emit passes (which both see the same
+   * route) deliver each one once per generator instance.
+   */
+  readonly #warnedMessages = new Set<string>();
 
   /**
    * Creates a new OpenAPI generator.
@@ -738,6 +785,7 @@ export class OpenApiGenerator {
         ? { deriveErrorResponses: options.deriveErrorResponses }
         : {}),
       ...(options.errorSchema !== undefined ? { errorSchema: options.errorSchema } : {}),
+      ...(options.onWarning !== undefined ? { onWarning: options.onWarning } : {}),
     } as OpenApiGeneratorOptions & {
       title: string;
       version: string;
@@ -787,6 +835,22 @@ export class OpenApiGenerator {
     this.#hoisting = new Set();
     this.#pass = 'emit';
     this.#nameHint = 'Schema';
+  }
+
+  /**
+   * Delivers a warning through {@linkcode OpenApiGeneratorOptions.onWarning},
+   * at most once per distinct message per generator instance.
+   *
+   * The count and emit passes both see the same route, so without this a
+   * per-route warning would fire twice per document. An unset `onWarning`
+   * discards the message rather than throwing.
+   *
+   * @param message - The warning text
+   */
+  #warn(message: string): void {
+    if (this.#warnedMessages.has(message)) return;
+    this.#warnedMessages.add(message);
+    this.#options.onWarning?.(message);
   }
 
   /**
@@ -1026,7 +1090,7 @@ export class OpenApiGenerator {
     // the route also declares that target's schema — so the document says so
     // unless the route declares its own 400. Redocly flags an operation with
     // no 4XX and is right.
-    const responses = this.#buildResponses(schema?.response, operationId);
+    const responses = this.#buildResponses(route, schema?.response, operationId);
     // Statuses the generator adds, as opposed to ones the route declared; only
     // these carry the `errorSchema` body (M137b §3.7).
     const generated = new Set<string>();
@@ -1368,23 +1432,39 @@ export class OpenApiGenerator {
       }
     }
 
-    // Header parameters, from the route's `headers` schema. Emitted verbatim:
-    // per OpenAPI 3.1, tooling ignores definitions named `Accept`,
-    // `Content-Type`, and `Authorization`, so filtering them here would only
-    // hide what the route actually declared.
+    // Header parameters, from the route's `headers` schema. A property named
+    // `Authorization`, `Accept` or `Content-Type` (case-insensitive) is LEFT
+    // OUT: per OpenAPI 3.1 such a parameter "SHALL be ignored" by tooling, and
+    // Swagger UI draws it but never sends it, so emitting it would document a
+    // parameter no client can use — the way out is a security scheme. Each
+    // route warns once, naming the route and the dropped names (M143l §3.16).
     if (schema?.headers) {
       const headerObj = this.#unwrapComponentRef(
         this.#transformParameterSchema(schema.headers, `${operationId}Headers`),
       );
       const headerProps = headerObj.properties ?? {};
       const headerRequired = headerObj.required ?? [];
+      const dropped: string[] = [];
       for (const [name, propSchema] of Object.entries(headerProps)) {
+        if (RESERVED_HEADER_NAMES.has(name.toLowerCase())) {
+          dropped.push(name);
+          continue;
+        }
         parameters.push({
           name,
           in: 'header',
           required: headerRequired.includes(name),
           schema: propSchema,
         });
+      }
+      if (dropped.length > 0) {
+        this.#warn(
+          `${route.method} ${route.path}: dropped header parameter(s) ${dropped.join(
+            ', ',
+          )} — OpenAPI 3.1 requires tooling to ignore a parameter named ` +
+            `Authorization, Accept or Content-Type; document the credential ` +
+            `through a security scheme instead.`,
+        );
       }
     }
 
@@ -1429,6 +1509,9 @@ export class OpenApiGenerator {
         required,
         description: 'A unique key per operation; send the same key when retrying it.',
         schema: { type: 'string', minLength: 1, maxLength: 255, pattern: '^[!#-~]+$' },
+        // The vendor extension the generated client reads to supply the key
+        // the server requires (M143l §3.13); `required` is unchanged.
+        'x-setu-idempotency-key': true,
       });
     }
     return [...derived.values()];
@@ -1448,10 +1531,18 @@ export class OpenApiGenerator {
   /**
    * Builds responses from response schema.
    *
+   * A declared response may name its own media types through `content`
+   * (M143l §3.1); a bare schema is documented under `application/json`.
+   * `schema` and `content` together are refused, naming the route and status.
+   *
+   * @param route - The route being documented (named in the refusal)
    * @param responseSchema - Response schema map
+   * @param operationId - The operation's id (name hint for resolved schemas)
    * @returns Responses object
+   * @throws {OpenApiDocumentOptionsError} If a response carries both a schema and content
    */
   #buildResponses(
+    route: RouteInfo,
     responseSchema: Readonly<Record<number, unknown>> | undefined,
     operationId: string,
   ): Record<string, OpenApiResponse> {
@@ -1460,18 +1551,28 @@ export class OpenApiGenerator {
     if (responseSchema) {
       for (const [status, value] of Object.entries(responseSchema)) {
         const statusCode = parseInt(status, 10);
-        const { schema, description, headers } = this.#normalizeResponse(value, statusCode);
+        const { schema, description, headers, content } = this.#normalizeResponse(
+          value,
+          statusCode,
+        );
+        if (schema !== undefined && content !== undefined) {
+          throw new OpenApiDocumentOptionsError(
+            'response-schema-and-content',
+            `${route.method} ${route.path} status ${statusCode}: a response may carry a ` +
+              `schema OR content, not both — two answers to one question would ` +
+              `silently lose one.`,
+          );
+        }
         const builtHeaders =
           headers === undefined
             ? undefined
             : this.#buildHeaders(headers, `${operationId}Response${statusCode}`);
 
-        responses[String(statusCode)] = {
-          description,
-          ...(builtHeaders !== undefined ? { headers: builtHeaders } : {}),
-          ...(schema !== undefined
-            ? {
-                content: {
+        const contentOut =
+          content !== undefined
+            ? this.#buildResponseContent(content, `${operationId}Response${statusCode}`)
+            : schema !== undefined
+              ? {
                   'application/json': {
                     schema: this.#resolveSchema(
                       schema,
@@ -1479,9 +1580,13 @@ export class OpenApiGenerator {
                       'output',
                     ),
                   },
-                },
-              }
-            : {}),
+                }
+              : undefined;
+
+        responses[String(statusCode)] = {
+          description,
+          ...(builtHeaders !== undefined ? { headers: builtHeaders } : {}),
+          ...(contentOut !== undefined ? { content: contentOut } : {}),
         };
       }
     } else {
@@ -1492,6 +1597,35 @@ export class OpenApiGenerator {
     }
 
     return responses;
+  }
+
+  /**
+   * Builds a declared response's `content` map, keyed by media type.
+   *
+   * An entry with a `schema` resolves it like a body schema; an entry without
+   * one is written as an empty media type object — the OpenAPI 3.1 form for
+   * raw bytes (M143l §3.1).
+   *
+   * @param content - Declared media types keyed by media type
+   * @param hint - Name hint prefix for resolved media type schemas
+   * @returns The media type objects
+   */
+  #buildResponseContent(
+    content: Readonly<Record<string, unknown>>,
+    hint: string,
+  ): Record<string, OpenApiResponseMediaTypeObject> {
+    const built: Record<string, OpenApiResponseMediaTypeObject> = {};
+    for (const [mediaType, entry] of Object.entries(content)) {
+      const raw =
+        typeof entry === 'object' && entry !== null ? (entry as { schema?: unknown }) : {};
+      built[mediaType] =
+        raw.schema === undefined
+          ? {}
+          : {
+              schema: this.#resolveSchema(raw.schema, hint, 'output'),
+            };
+    }
+    return built;
   }
 
   /**
@@ -1506,12 +1640,18 @@ export class OpenApiGenerator {
    *
    * @param value - The raw response schema value from `RouteSchema.response`
    * @param statusCode - The HTTP status code (for the default description)
-   * @returns The inner schema (if any) and the resolved description
+   * @returns The inner schema (if any), the resolved description, the declared
+   *   headers (if any) and the declared media types (if any)
    */
   #normalizeResponse(
     value: unknown,
     statusCode: number,
-  ): { schema: unknown; description: string; headers?: Readonly<Record<string, unknown>> } {
+  ): {
+    schema: unknown;
+    description: string;
+    headers?: Readonly<Record<string, unknown>>;
+    content?: Readonly<Record<string, unknown>>;
+  } {
     const fallback = this.#getStatusDescription(statusCode);
 
     if (value === null || typeof value !== 'object') {
@@ -1521,24 +1661,41 @@ export class OpenApiGenerator {
 
     // Recognize supported schemas first; other bare objects still reach the
     // transformer's unrecognized-schema diagnostic without inspecting internals.
+    // An object with a `content` key is documentation (M143l §3.1), not a
+    // schema, so it is unwrapped like a `{ schema, description }` wrapper.
     if (
       typeof (value as { toJSONSchema?: unknown }).toJSONSchema === 'function' ||
       (!Object.hasOwn(value, 'schema') &&
         !Object.hasOwn(value, 'description') &&
-        !Object.hasOwn(value, 'headers'))
+        !Object.hasOwn(value, 'headers') &&
+        !Object.hasOwn(value, 'content'))
     ) {
       return { schema: value, description: fallback };
     }
 
-    // `{ schema?, description?, headers? }` wrapper (`RouteResponseDocumentation`,
-    // `@ApiResponse`).
-    const wrapper = value as { schema?: unknown; description?: unknown; headers?: unknown };
+    // `{ schema?, description?, headers?, content? }` wrapper
+    // (`RouteResponseDocumentation`, `@ApiResponse`).
+    const wrapper = value as {
+      schema?: unknown;
+      description?: unknown;
+      headers?: unknown;
+      content?: unknown;
+    };
     const description = typeof wrapper.description === 'string' ? wrapper.description : fallback;
     const headers =
       typeof wrapper.headers === 'object' && wrapper.headers !== null
         ? (wrapper.headers as Readonly<Record<string, unknown>>)
         : undefined;
-    return { schema: wrapper.schema, description, ...(headers !== undefined ? { headers } : {}) };
+    const content =
+      typeof wrapper.content === 'object' && wrapper.content !== null
+        ? (wrapper.content as Readonly<Record<string, unknown>>)
+        : undefined;
+    return {
+      schema: wrapper.schema,
+      description,
+      ...(headers !== undefined ? { headers } : {}),
+      ...(content !== undefined ? { content } : {}),
+    };
   }
 
   /**

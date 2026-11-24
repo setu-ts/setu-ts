@@ -73,6 +73,7 @@ export class OpenApiService implements IOpenApiService {
       base.deriveErrorResponses = this.#options.deriveErrorResponses;
     }
     if (this.#options.errorSchema !== undefined) base.errorSchema = this.#options.errorSchema;
+    if (this.#options.onWarning !== undefined) base.onWarning = this.#options.onWarning;
     return base as OpenApiGeneratorOptions;
   }
 

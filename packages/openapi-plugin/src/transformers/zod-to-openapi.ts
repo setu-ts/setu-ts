@@ -235,6 +235,108 @@ function mapRefs(node: unknown, map: (ref: string) => string): unknown {
 }
 
 /**
+ * Counts how many `#/$defs/<name>` pointers a tree carries.
+ *
+ * @param node - The tree to walk
+ * @param name - The definition key to count
+ * @returns The number of pointers to that definition
+ */
+function countDefRefs(node: unknown, name: string): number {
+  const prefix = `${DEFS_REF_PREFIX}${name}`;
+  let count = 0;
+  collectRefs(node, (ref) => {
+    if (ref === prefix) count += 1;
+  });
+  return count;
+}
+
+/**
+ * Inlines the named definitions into a set of trees, to a fixpoint.
+ *
+ * A `$ref` to an inlined definition is replaced with a deep copy of the
+ * definition's content; any SIBLING keys already on the ref node (e.g.
+ * `description`) are kept and WIN over the copied keys. Inlining one definition
+ * can move references to OTHER inlined definitions into a tree, so the walk is
+ * applied until no reference to an inlined definition remains. Only
+ * non-recursive definitions are ever inlined, so the walk terminates.
+ *
+ * The trees to splice into are the document root AND every definition's
+ * content: a KEPT definition (e.g. a `.meta({ id })` named def) can itself
+ * reference an inlined anonymous def, so its content must be spliced too —
+ * otherwise the kept def would dangle a pointer at a def that is dropped.
+ *
+ * @param roots - The trees to inline into (mutated)
+ * @param defs - The definitions, keyed by name
+ * @param inline - The definition names to inline
+ */
+function inlineAnonymousDefs(
+  roots: unknown[],
+  defs: Record<string, Record<string, unknown>>,
+  inline: ReadonlySet<string>,
+): void {
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const node of roots) {
+      if (inlineOnePass(node, defs, inline)) changed = true;
+    }
+  }
+}
+
+/**
+ * One inlining pass over a tree: replaces every `$ref` to an inlined
+ * definition with a deep copy of its content (siblings win), then recurses into
+ * the freshly-spliced content so nested inlined references are expanded too.
+ *
+ * @param node - The node to walk (mutated)
+ * @param defs - The definitions, keyed by name
+ * @param inline - The definition names to inline
+ * @returns `true` when a reference was replaced
+ */
+function inlineOnePass(
+  node: unknown,
+  defs: Record<string, Record<string, unknown>>,
+  inline: ReadonlySet<string>,
+): boolean {
+  if (Array.isArray(node)) {
+    let changed = false;
+    for (const item of node) if (inlineOnePass(item, defs, inline)) changed = true;
+    return changed;
+  }
+  if (node === null || typeof node !== 'object') return false;
+  const record = node as Record<string, unknown>;
+  const ref = record.$ref;
+  if (typeof ref === 'string' && ref.startsWith(DEFS_REF_PREFIX)) {
+    const key = ref.slice(DEFS_REF_PREFIX.length);
+    const def = defs[key];
+    if (def !== undefined && inline.has(key)) {
+      // SIBLINGS WIN: deep-copy the definition's content, then re-apply the
+      // node's own keys EXCEPT the `$ref` itself (which is what is being
+      // replaced), so the siblings overwrite the copied keys and the pointer is
+      // gone. A deep copy (rather than a shared reference) keeps every spliced
+      // site independent and never mutates the definition it was copied from.
+      const merged = mapRefs(def, (value) => value) as Record<string, unknown>;
+      for (const [key2, value] of Object.entries(record)) {
+        if (key2 !== '$ref') merged[key2] = value;
+      }
+      for (const key2 of Object.keys(record)) delete record[key2];
+      for (const [key2, value] of Object.entries(merged)) record[key2] = value;
+      // Recurse into the freshly-spliced content to expand nested inlined refs.
+      let changed = true;
+      for (const value of Object.values(record)) {
+        if (inlineOnePass(value, defs, inline)) changed = true;
+      }
+      return changed;
+    }
+  }
+  let changed = false;
+  for (const value of Object.values(record)) {
+    if (inlineOnePass(value, defs, inline)) changed = true;
+  }
+  return changed;
+}
+
+/**
  * Keywords whose value IS a schema. `items` is listed here because 2020-12
  * makes it a single schema; a pre-2020-12 document spelling it as a list is
  * still handled, so an adapted document never depends on the draft.
@@ -665,6 +767,62 @@ export class ZodToOpenApi {
       return target;
     };
     for (const key of Object.keys(defs)) resolveAlias(key);
+
+    // M143l §3.4: an anonymous definition (a `__schemaN` artifact of a
+    // `.meta()`/`.describe()` clone) is inlined — rather than hoisted as a
+    // component — when it is referenced exactly once in the whole document, and
+    // NEVER when it references itself, directly or through another definition
+    // (a recursive shape must keep its component). Named definitions
+    // (`.meta({ id })`, registry ids) and multi-use/recursive anonymous
+    // definitions stay and are hoisted as today. Aliased defs (a hook splice
+    // turned them into a bare `$ref`) are left to the alias machinery.
+    const anonymousKeys = Object.keys(defs).filter((key) => /^__schema\d+$/.test(key));
+    // Whether a definition references itself, directly or through another
+    // definition: a cycle back to itself would inline a schema that points at
+    // the component it is replacing, so such a definition is NEVER inlined.
+    const isRecursive = (key: string): boolean => {
+      const visited = new Set<string>();
+      const stack = [key];
+      while (stack.length > 0) {
+        const current = stack.pop();
+        if (current === undefined || visited.has(current)) continue;
+        visited.add(current);
+        let self = false;
+        collectRefs(defs[current], (ref) => {
+          if (!ref.startsWith(DEFS_REF_PREFIX)) return;
+          const target = ref.slice(DEFS_REF_PREFIX.length);
+          if (target === key) self = true;
+          else if (defs[target] !== undefined && !visited.has(target)) stack.push(target);
+        });
+        if (self) return true;
+      }
+      return false;
+    };
+    // The document-wide reference count of a definition: the root PLUS every
+    // definition's content. Inlining a definition does not change this count —
+    // a spliced copy carries the same references the `$ref` replaced — so the
+    // count is a constant and needs no fixed point. A definition referenced
+    // exactly once is inlined; one referenced twice or more (a genuinely
+    // reused shape, whatever its type) is hoisted as a component.
+    const allDefs = Object.keys(defs);
+    const totalRefs = (key: string): number =>
+      countDefRefs(root, key) +
+      allDefs.reduce(
+        (sum, other) => (other !== key ? sum + countDefRefs(defs[other], key) : sum),
+        0,
+      );
+    const inlineKeys = new Set<string>();
+    for (const key of anonymousKeys) {
+      if (aliases.has(key) || isRecursive(key)) continue;
+      if (totalRefs(key) === 1) inlineKeys.add(key);
+    }
+    if (inlineKeys.size > 0) {
+      // Splice into the root AND every definition's content: a KEPT definition
+      // (e.g. a `.meta({ id })` named def) can itself reference an inlined
+      // anonymous def, so its content must be spliced too, or it would dangle
+      // a pointer at a def the reachability pass then drops.
+      inlineAnonymousDefs([root, ...allDefs.map((key) => defs[key])], defs, inlineKeys);
+    }
 
     // Reachability: only defs the main tree (transitively) points at survive;
     // everything else would be an orphaned component.

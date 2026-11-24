@@ -5,7 +5,13 @@ import {
   OptionalDependencyUnavailableError,
   PLUGIN_PRIORITY,
 } from '@setu-ts/common';
-import type { ICsrfTokenAccess, IPlugin, IPluginContext, IRequestContext } from '@setu-ts/common';
+import type {
+  ICsrfTokenAccess,
+  ILogger,
+  IPlugin,
+  IPluginContext,
+  IRequestContext,
+} from '@setu-ts/common';
 import {
   claimDeclaredOperationIds,
   DEFAULT_EXCLUDED_OWNERS,
@@ -135,6 +141,7 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
     name: 'openapi-plugin',
     version: VERSION,
     provides: [CAPABILITIES.OPENAPI],
+    optionalDependencies: [CAPABILITIES.LOGGER],
     priority: PLUGIN_PRIORITY.OPENAPI,
 
     async register(ctx: IPluginContext): Promise<void> {
@@ -164,6 +171,11 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
         }
       }
 
+      // The generator's warnings go to the registered logger's `warn` when one
+      // is present; without a logger they are discarded (the generator's default).
+      const logger = ctx.services.has(CAPABILITIES.LOGGER)
+        ? ctx.services.get<ILogger>(CAPABILITIES.LOGGER)
+        : undefined;
       // Create the OpenAPI service
       const openApiService = new OpenApiService({
         app: ctx.app,
@@ -184,6 +196,9 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
         ...(deriveResponseStatus !== undefined ? { deriveResponseStatus } : {}),
         ...(deriveErrorResponses !== undefined ? { deriveErrorResponses } : {}),
         ...(errorSchema !== undefined ? { errorSchema } : {}),
+        ...(logger !== undefined
+          ? { onWarning: (message: string): void => logger.warn(message) }
+          : {}),
         exclude: excludedPaths,
         schemas: [], // Will be populated at onInit
       });

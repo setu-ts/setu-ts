@@ -1,5 +1,6 @@
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { z } from 'zod-v4';
+import type { ZodType } from 'zod-v4';
 import type { RouteInfo } from '@setu-ts/common';
 import { OpenApiGenerator } from '../../src/generators/openapi-generator.ts';
 function route(path: string, body: unknown): RouteInfo {
@@ -119,5 +120,109 @@ it('M131b review: a schema behind .optional() still shares its component with a 
         schema: { properties: { y: { $ref: '#/components/schemas/PostABodyX' } } },
       },
     },
+  });
+});
+
+describe('M143l §3.4 — an id names one component (anonymous def inlining)', () => {
+  it('a .meta({ id }) schema produces exactly one component named after the id', () => {
+    const thing = z.object({ id: z.string(), at: z.string().nullable() }).meta({ id: 'Thing' });
+    // Used at two sites so the dedup hook hoists it under its id; the
+    // `.meta()` clone's anonymous `__schemaN` defs are inlined into it.
+    const doc = new OpenApiGenerator({}).generate([
+      route('/thing', thing),
+      route('/thing2', thing),
+    ]);
+    const names = Object.keys(doc.components?.schemas ?? {});
+    expect(names).toEqual(['Thing']);
+    expect(names).not.toContain(expect.stringMatching(/^__schema\d+$/));
+    // The named component holds the full shape; the nullable field is inline.
+    // A POST body is the INPUT view, so it carries no `additionalProperties`
+    // marker (that is output-view only).
+    expect(doc.components?.schemas?.Thing).toEqual({
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        at: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+      },
+      required: ['id', 'at'],
+    });
+  });
+
+  it('a .describe() clone after .optional() stays inline, with no component for it', () => {
+    const doc = new OpenApiGenerator({}).generate([
+      route('/a', z.object({ a: z.string().optional().describe('A desc') })),
+    ]);
+    const names = Object.keys(doc.components?.schemas ?? {});
+    expect(names).not.toContain(expect.stringMatching(/^__schema\d+$/));
+    const body = doc.paths['/a']!.post!.requestBody!.content['application/json']!.schema;
+    expect(body).toMatchObject({
+      properties: {
+        a: { description: 'A desc', type: 'string' },
+      },
+    });
+  });
+
+  it('a primitive shared twice stays inline, with no component for it', () => {
+    const shared = z.string().uuid();
+    const doc = new OpenApiGenerator({}).generate([
+      route('/a', z.object({ a: shared })),
+      route('/b', z.object({ b: shared })),
+    ]);
+    const names = Object.keys(doc.components?.schemas ?? {});
+    expect(names).not.toContain(expect.stringMatching(/^__schema\d+$/));
+    const schemaA = doc.paths['/a']!.post!.requestBody!.content['application/json']!.schema;
+    expect(schemaA).toMatchObject({ properties: { a: { type: 'string' } } });
+  });
+
+  it('a shared object referenced twice is kept as a component', () => {
+    const child = z.object({ n: z.string() });
+    const doc = new OpenApiGenerator({}).generate([route('/a', z.object({ x: child, y: child }))]);
+    const names = Object.keys(doc.components?.schemas ?? {});
+    expect(names).toContain('PostABodyX');
+    expect(doc.paths['/a']!.post!.requestBody!.content['application/json']!.schema).toMatchObject({
+      properties: {
+        x: { $ref: '#/components/schemas/PostABodyX' },
+        y: { $ref: '#/components/schemas/PostABodyX' },
+      },
+    });
+  });
+
+  it('a recursive child is kept as a component', () => {
+    const node: ZodType = z.object({ name: z.string(), child: z.lazy(() => node) });
+    const doc = new OpenApiGenerator({}).generate([route('/a', z.object({ root: node }))]);
+    const names = Object.keys(doc.components?.schemas ?? {});
+    expect(names).toContain('PostABodyRoot');
+    const component = doc.components?.schemas?.PostABodyRoot;
+    expect(component).toMatchObject({
+      type: 'object',
+      properties: {
+        name: expect.any(Object),
+        child: { $ref: '#/components/schemas/PostABodyRoot' },
+      },
+    });
+  });
+
+  it('a shared object containing a shared object hoists both, one referencing the other', () => {
+    // `inner` and `shared` are each referenced twice (shared via a/b, inner via
+    // c/d), so both are hoisted. `shared` contains `inner`, so its component
+    // references the inner one — the recursion check walks that def edge.
+    const inner = z.object({ x: z.string() });
+    const shared = z.object({ inner });
+    const doc = new OpenApiGenerator({}).generate([
+      route('/a', z.object({ a: shared, b: shared, c: inner, d: inner })),
+    ]);
+    const names = Object.keys(doc.components?.schemas ?? {});
+    // Both shared shapes survive as components; no `__schemaN` leaks.
+    expect(names).not.toContain(expect.stringMatching(/^__schema\d+$/));
+    expect(names).toHaveLength(2);
+    // The outer component references the inner one.
+    const outer = names
+      .map((n) => doc.components?.schemas?.[n])
+      .find(
+        (s) => (s as { properties?: Record<string, unknown> }).properties?.['inner'] !== undefined,
+      );
+    expect(
+      (outer as { properties: Record<string, { $ref?: string }> }).properties.inner.$ref,
+    ).toMatch(/^#\/components\/schemas\//);
   });
 });
