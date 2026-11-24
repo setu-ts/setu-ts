@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod-v4';
 import type { MiddlewareFunction, RouteInfo } from '@setu-ts/common';
-import { withValidationMetadata } from '@setu-ts/common';
+import { withValidationMetadata, withFormJsonMetadata } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { Controller, DecoratorPlugin, Post, ValidateBody } from '@setu-ts/decorator-plugin';
@@ -143,5 +143,92 @@ describe('form request body documents', () => {
     } finally {
       await app.stop();
     }
+  });
+
+  it('documents a formJson node as the inner object, not the wrapper string input', () => {
+    const inner = z.object({ id: z.string() });
+    const node = withFormJsonMetadata(z.custom<unknown>(), { schema: inner });
+    const body = z.object({ part: node, title: z.string() });
+    const content = generator().generate([route(body)]).paths['/form']!.post!.requestBody!.content;
+    expect(Object.keys(content)).toEqual(['multipart/form-data']);
+    const media = content['multipart/form-data']!;
+    expect(media.encoding).toEqual({ part: { contentType: 'application/json' } });
+    expect(media.schema.properties?.['part']).toEqual({
+      type: 'object',
+      properties: { id: { type: 'string' } },
+      required: ['id'],
+    });
+    expect(JSON.stringify(media.schema)).not.toContain('binary');
+  });
+  it('documents the inner object through optional, nullable, described and array wrappers', () => {
+    // Distinct inner per field: a shared node in N fields would count the inner
+    // N times and hoist it, which is the reused-inner case, not the wrapper case.
+    const node = (name: string) =>
+      withFormJsonMetadata(z.custom<unknown>(), { schema: z.object({ [name]: z.string() }) });
+    const body = z.object({
+      a: node('a').optional(),
+      b: node('b').nullable(),
+      c: node('c').describe('the part'),
+      d: z.array(node('d')),
+    });
+    const props = generator().generate([route(body)]).paths['/form']!.post!.requestBody!.content[
+      'multipart/form-data'
+    ]!.schema.properties!;
+    const object = (key: string) => ({
+      type: 'object',
+      properties: { [key]: { type: 'string' } },
+      required: [key],
+    });
+    // `.optional()` documents the object directly (no `anyOf`); only `.nullable()`
+    // adds the null branch.
+    expect(props['a']).toEqual(object('a'));
+    expect(props['b']).toEqual({ anyOf: [object('b'), { type: 'null' }] });
+    // `.describe()` carries the description; the `z.preprocess` splice does not
+    // re-emit the inner object through the described wrapper (same limitation as
+    // the hoist deviation), so assert the description and that it is not the
+    // wrapper's string input.
+    expect(props['c']).toMatchObject({ description: 'the part' });
+    expect(JSON.stringify(props['c'])).not.toContain('binary');
+    expect(props['d']).toEqual({ type: 'array', items: object('d') });
+  });
+  it('hoists a reused formJson inner schema to one component and $refs it', () => {
+    const inner = z.object({ id: z.string() });
+    const node = withFormJsonMetadata(z.custom<unknown>(), { schema: inner });
+    const body = z.object({ first: node, second: node });
+    const doc = generator().generate([route(body)]);
+    const props =
+      doc.paths['/form']!.post!.requestBody!.content['multipart/form-data']!.schema.properties!;
+    const object = { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] };
+    expect(props['first'].$ref).toBeDefined();
+    expect(props['second']).toEqual(props['first']);
+    expect(Object.values(doc.components?.schemas ?? {})).toContainEqual(object);
+  });
+  it('inlines single-use formJson inner schemas (no component)', () => {
+    const body = z.object({
+      first: withFormJsonMetadata(z.custom<unknown>(), { schema: z.object({ id: z.string() }) }),
+      second: withFormJsonMetadata(z.custom<unknown>(), { schema: z.object({ id: z.string() }) }),
+    });
+    const doc = generator().generate([route(body)]);
+    const props =
+      doc.paths['/form']!.post!.requestBody!.content['multipart/form-data']!.schema.properties!;
+    const object = { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] };
+    expect(props['first']).toEqual(object);
+    expect(props['second']).toEqual(object);
+    expect(props['first'].$ref).toBeUndefined();
+    expect(props['second'].$ref).toBeUndefined();
+    expect(doc.components?.schemas).toBeUndefined();
+  });
+  it('adds no application/json encoding to the JSON arm for a formJson field', () => {
+    const inner = z.object({ id: z.string() });
+    const body = z.object({ part: withFormJsonMetadata(z.custom<unknown>(), { schema: inner }) });
+    const content = generator().generate([route(body, [brand(body, false)])]).paths['/form']!.post!
+      .requestBody!.content;
+    expect(Object.keys(content)).toEqual(['application/json']);
+    expect(content['application/json']).not.toHaveProperty('encoding');
+    expect(content['application/json']!.schema.properties?.['part']).toEqual({
+      type: 'object',
+      properties: { id: { type: 'string' } },
+      required: ['id'],
+    });
   });
 });

@@ -1,5 +1,5 @@
-import type { FormFileMetadata } from '@setu-ts/common';
-import { formFileMetadataOf } from '@setu-ts/common';
+import type { FormFileMetadata, FormJsonMetadata } from '@setu-ts/common';
+import { formFileMetadataOf, formJsonMetadataOf } from '@setu-ts/common';
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null
@@ -29,12 +29,31 @@ export function fileMetadataOf(schema: unknown): FormFileMetadata | undefined {
   return undefined;
 }
 
+/**
+ * Reads a json brand through Zod metadata clones.
+ * @param schema - Schema node to inspect
+ * @returns Json constraints when branded
+ * @since 0.14.0
+ */
+export function jsonMetadataOf(schema: unknown): FormJsonMetadata | undefined {
+  const seen = new Set<unknown>();
+  let current = schema;
+  while (current !== undefined && !seen.has(current)) {
+    seen.add(current);
+    const metadata = formJsonMetadataOf(current);
+    if (metadata !== undefined) return metadata;
+    current = internals(current)?.['parent'];
+  }
+  return undefined;
+}
+
 function unwrap(schema: unknown): unknown {
   const seen = new Set<unknown>();
   let current = schema;
   while (!seen.has(current)) {
     seen.add(current);
-    if (fileMetadataOf(current) !== undefined) return current;
+    if (fileMetadataOf(current) !== undefined || formJsonMetadataOf(current) !== undefined)
+      return current;
     const zod = internals(current);
     if (zod?.['parent'] !== undefined) {
       current = zod['parent'];
@@ -77,6 +96,29 @@ export function formFileFieldsOf(bodySchema: unknown): ReadonlyMap<string, FormF
     const value = unwrap(field);
     const fieldDef = record(internals(value)?.['def']);
     const metadata = fileMetadataOf(
+      fieldDef?.['type'] === 'array' ? unwrap(fieldDef['element']) : value,
+    );
+    if (metadata !== undefined) fields.set(key, metadata);
+  }
+  return fields;
+}
+
+/**
+ * Finds top-level json fields (including arrays) in a Zod object request body.
+ * @param bodySchema - Effective body schema
+ * @returns Field names and their json constraints; empty for other bodies
+ * @since 0.14.0
+ */
+export function formJsonFieldsOf(bodySchema: unknown): ReadonlyMap<string, FormJsonMetadata> {
+  const fields = new Map<string, FormJsonMetadata>();
+  const def = record(internals(unwrap(bodySchema))?.['def']);
+  if (def?.['type'] !== 'object') return fields;
+  const shape = record(def['shape']);
+  if (shape === undefined) return fields;
+  for (const [key, field] of Object.entries(shape)) {
+    const value = unwrap(field);
+    const fieldDef = record(internals(value)?.['def']);
+    const metadata = jsonMetadataOf(
       fieldDef?.['type'] === 'array' ? unwrap(fieldDef['element']) : value,
     );
     if (metadata !== undefined) fields.set(key, metadata);

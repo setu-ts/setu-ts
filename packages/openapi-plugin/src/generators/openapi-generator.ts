@@ -5,6 +5,7 @@ import type {
   SecurityRequirement,
 } from '@setu-ts/common';
 import {
+  formJsonMetadataOf,
   idempotencyMetadataOf,
   responseMetadataOf,
   securityMetadataOf,
@@ -20,7 +21,7 @@ import {
   isRouteExcluded,
 } from './declared-operation-ids.ts';
 import { buildDocumentMetadata, validateDocumentMetadata } from './document-metadata.ts';
-import { fileMetadataOf, formFileFieldsOf } from './form-fields.ts';
+import { fileMetadataOf, formFileFieldsOf, formJsonFieldsOf } from './form-fields.ts';
 import {
   collectErrorFacts,
   deriveErrorStatuses,
@@ -1053,10 +1054,11 @@ export class OpenApiGenerator {
         .filter((brand) => brand?.target === 'body');
       const forms = brands.length > 0 && brands.every((brand) => brand?.forms === true);
       const files = formFileFieldsOf(schema.body);
+      const jsons = formJsonFieldsOf(schema.body);
       const media = { schema: resolved };
       if (!forms) {
         requestBody = { required: true, content: { 'application/json': media } };
-      } else if (files.size === 0) {
+      } else if (files.size === 0 && jsons.size === 0) {
         requestBody = {
           required: true,
           content: {
@@ -1073,6 +1075,10 @@ export class OpenApiGenerator {
               : [[key, { contentType: metadata.mimeTypes.join(', ') }]],
           ),
         );
+        // A JSON part is documented as the object it parses to, so the multipart
+        // arm names its content type. Multipart only: the JSON arm shares `media`
+        // and carries no encoding.
+        for (const key of jsons.keys()) encoding[key] = { contentType: 'application/json' };
         requestBody = {
           required: true,
           content: {
@@ -1890,6 +1896,26 @@ export class OpenApiGenerator {
         type: 'string',
         format: 'binary',
         contentMediaType: 'application/octet-stream',
+        ...(typeof description === 'string' ? { description } : {}),
+      };
+    }
+
+    // A `formJson` node's `toJSONSchema` throws (its union carries a `custom`
+    // marker), so in BOTH passes the part is documented as the INNER schema, not
+    // the wrapper's string input — the same splice `formFile` uses. The nested
+    // `transform` re-enters `#transformZod4`, whose state is saved/restored
+    // around the call. Unlike the `formFile` `z.custom` LEAF, a `formJson` node
+    // is a `z.preprocess` whose union child carries the inner, so the inner is
+    // counted by BOTH the splice's `transform(inner)` and the transformer's
+    // descent into the union: a single-use inner therefore HOISTS (the part is
+    // a `$ref` to a component) rather than inlining, and a reused inner hoists
+    // to one component. This is a deviation from the plan's "single-use inlines"
+    // (which holds for the `formFile` leaf, not a transforming `z.preprocess`).
+    const jsonMetadata = formJsonMetadataOf(schema);
+    if (jsonMetadata?.schema !== undefined) {
+      const description = (schema as { description?: unknown }).description;
+      return {
+        ...this.#transformer.transform(jsonMetadata.schema, this.#io),
         ...(typeof description === 'string' ? { description } : {}),
       };
     }

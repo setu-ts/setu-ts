@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod-v4';
+import { validatedStateKey } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { ValidationPlugin, validateBody } from '@setu-ts/validation-plugin';
-import { formFile } from '@setu-ts/validation-plugin/zod';
+import { formFile, formJson } from '@setu-ts/validation-plugin/zod';
 import { OpenApiPlugin } from '../../src/index.ts';
 import type { OpenApiDocument } from '../../src/index.ts';
 
@@ -73,6 +74,62 @@ describe('served form-body document and accepted media types', () => {
         expect(refused.status).toBe(415);
         await refused.text();
       }
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('validates a multipart JSON part as an object and documents it as the inner object', async () => {
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        ValidationPlugin(),
+        OpenApiPlugin({ title: 'Forms', version: '1', swagger: false }),
+      ],
+    });
+    const inner = z.object({ id: z.string() });
+    app.router.post('/json-part', {
+      middleware: [validateBody(z.object({ part: formJson(inner) }), { forms: true })],
+      handler: (ctx) => ctx.response.json(ctx.state.get(validatedStateKey('body'))),
+    });
+    try {
+      await app.start();
+      const served = await app.fetch(new Request('http://localhost/openapi.json'));
+      expect(served.status).toBe(200);
+      const doc = (await served.json()) as OpenApiDocument;
+      expect(Object.keys(doc.paths['/json-part']!.post!.requestBody!.content)).toEqual([
+        'multipart/form-data',
+      ]);
+      const media = doc.paths['/json-part']!.post!.requestBody!.content['multipart/form-data']!;
+      expect(media.encoding).toEqual({ part: { contentType: 'application/json' } });
+      // DEVIATION (plan §3.3 "single-use inner inlines"): the `formJson` node is a
+      // `z.preprocess` (the only shape that transforms the string to the parsed
+      // object the handler receives), and its `#hook` splice double-counts the
+      // inner, so the inner HOISTS to a component and the part is a `$ref` to it
+      // rather than inlined. The part still RESOLVES to the inner object.
+      const part = media.schema.properties?.['part'] as { $ref?: string };
+      expect(part.$ref).toBeDefined();
+      expect(Object.values(doc.components?.schemas ?? {})).toContainEqual({
+        type: 'object',
+        properties: { id: { type: 'string' } },
+        required: ['id'],
+      });
+
+      const form = new FormData();
+      form.append('part', JSON.stringify({ id: 'x' }));
+      const ok = await app.fetch(
+        new Request('http://localhost/json-part', { method: 'POST', body: form }),
+      );
+      expect(ok.status).toBe(200);
+      expect(await ok.json()).toEqual({ part: { id: 'x' } });
+
+      const bad = new FormData();
+      bad.append('part', 'not json');
+      const refused = await app.fetch(
+        new Request('http://localhost/json-part', { method: 'POST', body: bad }),
+      );
+      expect(refused.status).toBe(400);
+      await refused.text();
     } finally {
       await app.stop();
     }
