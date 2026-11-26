@@ -378,4 +378,80 @@ describe('page policies through kernel dispatch', () => {
       }
     },
   );
+
+  it.skipIf(rr === undefined)(
+    'counts a limiter policy only for its intent, fail safe on a missing intent, and the action still reads the form',
+    async () => {
+      let policyCalls = 0;
+      let actionIntent: string | null = null;
+      let actionName: string | null = null;
+      const probe: PageProbe = {
+        middleware: [],
+        actions: [],
+        errors: [],
+        emptyDocument: true,
+        onAction: async (request) => {
+          const form = await request.formData();
+          const intent = form.get('intent');
+          const name = form.get('name');
+          actionIntent = typeof intent === 'string' ? intent : null;
+          actionName = typeof name === 'string' ? name : null;
+          return { received: true };
+        },
+      };
+      const app = createApplication({
+        plugins: [
+          RuntimePlugin(),
+          ReactRouterPlugin({
+            serverBuild: pagePolicyBuild('/', probe),
+            pagePolicies: {
+              'routes/login': {
+                middleware: [
+                  (_ctx, next) => {
+                    policyCalls++;
+                    return next();
+                  },
+                ],
+                intent: 'invite',
+              },
+            },
+          }),
+        ],
+      });
+      await app.start();
+      try {
+        const invite = await app.inject({
+          method: 'POST',
+          url: '/login',
+          body: new URLSearchParams({ intent: 'invite', name: 'invited' }),
+        });
+        expect(invite.statusCode).toBe(200);
+        expect(policyCalls).toBe(1);
+        expect(actionIntent).toBe('invite');
+        expect(actionName).toBe('invited');
+
+        const rename = await app.inject({
+          method: 'POST',
+          url: '/login',
+          body: new URLSearchParams({ intent: 'rename', name: 'renamed' }),
+        });
+        expect(rename.statusCode).toBe(200);
+        expect(policyCalls).toBe(1);
+        expect(actionIntent).toBe('rename');
+        expect(actionName).toBe('renamed');
+
+        const missing = await app.inject({
+          method: 'POST',
+          url: '/login',
+          body: new URLSearchParams({ name: 'no-intent' }),
+        });
+        expect(missing.statusCode).toBe(200);
+        expect(policyCalls).toBe(2);
+        expect(actionIntent).toBe(null);
+        expect(actionName).toBe('no-intent');
+      } finally {
+        await app.stop();
+      }
+    },
+  );
 });

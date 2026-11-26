@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { matchRoutes } from 'react-router';
-import type { HttpMethod, IRequestContext, MiddlewareFunction } from '@setu-ts/common';
+import type {
+  FormBody,
+  FormFile,
+  HttpMethod,
+  ILogger,
+  IRequestContext,
+  MiddlewareFunction,
+} from '@setu-ts/common';
 import type { PagePolicy, PageRouteSource, SsrRuntime } from '../../src/interfaces/index.ts';
 import { createPagePolicies } from '../../src/policies/page-policies.ts';
 import { createFakeLoadContextFactory } from '../fixtures/fake-handler.ts';
@@ -512,5 +519,260 @@ describe('page policies', () => {
         },
       ),
     ).rejects.toThrow('build unavailable');
+  });
+});
+
+describe('page policy intent', () => {
+  const intentBuild = {
+    routes: {
+      root: { id: 'root', path: '' },
+      a: { id: 'a', parentId: 'root', path: 'a' },
+      b: { id: 'b', parentId: 'root', path: 'b' },
+    },
+  };
+  const intentMatcher: PageRouteSource['matchRoutes'] = vi.fn((_tree, pathname) => {
+    if (pathname === '/a') return [{ route: { id: 'a' } }];
+    if (pathname === '/b') return [{ route: { id: 'b' } }];
+    return null;
+  });
+  const intentRuntime: SsrRuntime = {
+    handler: runtime.handler,
+    createLoadContext: runtime.createLoadContext,
+    pageRoutes: { build: () => intentBuild, matchRoutes: intentMatcher },
+  };
+  function formBody(pairs: [string, string | FormFile][]): FormBody {
+    const grouped = new Map<string, (string | FormFile)[]>();
+    const flat: [string, string | FormFile][] = [];
+    for (const [name, value] of pairs) {
+      const existing = grouped.get(name) ?? [];
+      existing.push(value);
+      grouped.set(name, existing);
+      flat.push([name, value]);
+    }
+    return {
+      get: (name) => grouped.get(name)?.[0],
+      getAll: (name) => grouped.get(name) ?? [],
+      entries: () => flat[Symbol.iterator](),
+    };
+  }
+  function intentCtx(
+    method: HttpMethod,
+    path: string,
+    body: {
+      readonly contentType?: string;
+      readonly bytes?: Uint8Array;
+      readonly formData?: FormBody;
+      readonly json?: unknown;
+      readonly jsonRejects?: boolean;
+    } = {},
+  ): IRequestContext {
+    const headers = new Headers();
+    if (body.contentType !== undefined) headers.set('content-type', body.contentType);
+    const request: Record<string, unknown> = {
+      method,
+      url: `http://local${path}`,
+      headers,
+      bytes: vi.fn().mockResolvedValue(body.bytes ?? new Uint8Array(0)),
+    };
+    if (body.formData !== undefined) {
+      request.formData = vi.fn().mockResolvedValue(body.formData);
+    }
+    if (body.jsonRejects) {
+      request.json = vi.fn().mockRejectedValue(new Error('bad json'));
+    } else if (body.json !== undefined) {
+      request.json = vi.fn().mockResolvedValue(body.json);
+    }
+    return { request } as unknown as IRequestContext;
+  }
+  async function intentGroups(policies: Readonly<Record<string, PagePolicy>>, logger?: ILogger) {
+    const load = vi.fn(() => intentBuild);
+    return (await createPagePolicies(
+      policies,
+      { ...runtime, pageRoutes: { build: load, matchRoutes: intentMatcher } },
+      logger,
+    ))!;
+  }
+  function warnLogger(): { logger: ILogger; warns: string[] } {
+    const warns: string[] = [];
+    const logger = {
+      level: 'debug',
+      fatal: () => undefined,
+      error: () => undefined,
+      warn: (message: string) => {
+        warns.push(message);
+      },
+      info: () => undefined,
+      debug: () => undefined,
+      trace: () => undefined,
+      child: (_bindings: unknown) => logger,
+    } as ILogger;
+    return { logger, warns };
+  }
+  const form = (value: string): { contentType: string; formData: FormBody } => ({
+    contentType: 'application/x-www-form-urlencoded',
+    formData: formBody([['intent', value]]),
+  });
+  const json = (value: unknown): { contentType: string; json: unknown } => ({
+    contentType: 'application/json',
+    json: value,
+  });
+
+  it('refuses on all with an intent list', async () => {
+    await expect(
+      createPagePolicies(
+        { a: { middleware: [middleware], on: 'all', intent: 'invite' } },
+        intentRuntime,
+      ),
+    ).rejects.toThrow("'a' has an intent list with on 'all'");
+  });
+  it('refuses an empty intent list', async () => {
+    await expect(
+      createPagePolicies({ a: { middleware: [middleware], intent: [] } }, intentRuntime),
+    ).rejects.toThrow("'a' has an empty intent list");
+  });
+  it('runs on a matching intent and skips a different one', async () => {
+    const groups = await intentGroups({ a: { middleware: [middleware], intent: 'invite' } });
+    expect(await groups.select(intentCtx('POST', '/a', form('invite')))).toEqual(['a']);
+    expect(await groups.select(intentCtx('POST', '/a', form('rename')))).toEqual([]);
+  });
+  it('runs on any listed intent from an array', async () => {
+    const groups = await intentGroups({
+      a: { middleware: [middleware], intent: ['invite', 'rename'] },
+    });
+    expect(await groups.select(intentCtx('POST', '/a', form('rename')))).toEqual(['a']);
+    expect(await groups.select(intentCtx('POST', '/a', form('delete')))).toEqual([]);
+  });
+  it('defaults to on action when intent is set and on is unset', async () => {
+    const groups = await intentGroups({ a: { middleware: [middleware], intent: 'invite' } });
+    expect(await groups.select(intentCtx('GET', '/a', form('invite')))).toEqual([]);
+  });
+  it('runs fail safe when the body has no intent field, and warns once per route id', async () => {
+    const { logger, warns } = warnLogger();
+    const groups = await intentGroups(
+      { a: { middleware: [middleware], intent: 'invite' } },
+      logger,
+    );
+    expect(
+      await groups.select(
+        intentCtx('POST', '/a', {
+          contentType: 'application/x-www-form-urlencoded',
+          formData: formBody([]),
+        }),
+      ),
+    ).toEqual(['a']);
+    expect(warns).toEqual(["An action on route 'a' had no intent field; intent policies a ran."]);
+  });
+  it('runs fail safe on a non-form, non-JSON body without warning', async () => {
+    const { logger, warns } = warnLogger();
+    const groups = await intentGroups(
+      { a: { middleware: [middleware], intent: 'invite' } },
+      logger,
+    );
+    expect(
+      await groups.select(
+        intentCtx('POST', '/a', {
+          contentType: 'text/plain',
+          bytes: new TextEncoder().encode('hello'),
+        }),
+      ),
+    ).toEqual(['a']);
+    expect(warns).toEqual([]);
+  });
+  it('runs fail safe on a JSON array body without warning', async () => {
+    const { logger, warns } = warnLogger();
+    const groups = await intentGroups(
+      { a: { middleware: [middleware], intent: 'invite' } },
+      logger,
+    );
+    expect(await groups.select(intentCtx('POST', '/a', json(['invite'])))).toEqual(['a']);
+    expect(warns).toEqual([]);
+  });
+  it('runs fail safe on a malformed JSON body without warning', async () => {
+    const { logger, warns } = warnLogger();
+    const groups = await intentGroups(
+      { a: { middleware: [middleware], intent: 'invite' } },
+      logger,
+    );
+    expect(
+      await groups.select(
+        intentCtx('POST', '/a', { contentType: 'application/json', jsonRejects: true }),
+      ),
+    ).toEqual(['a']);
+    expect(warns).toEqual([]);
+  });
+  it('runs fail safe on a form with a non-string or repeated intent without warning', async () => {
+    const { logger, warns } = warnLogger();
+    const groups = await intentGroups(
+      { a: { middleware: [middleware], intent: 'invite' } },
+      logger,
+    );
+    const file: FormFile = { filename: 'x', mimeType: 'text/plain', data: new Uint8Array() };
+    expect(
+      await groups.select(
+        intentCtx('POST', '/a', {
+          contentType: 'application/x-www-form-urlencoded',
+          formData: formBody([['intent', file]]),
+        }),
+      ),
+    ).toEqual(['a']);
+    expect(
+      await groups.select(
+        intentCtx('POST', '/a', {
+          contentType: 'application/x-www-form-urlencoded',
+          formData: formBody([
+            ['intent', 'invite'],
+            ['intent', 'rename'],
+          ]),
+        }),
+      ),
+    ).toEqual(['a']);
+    expect(warns).toEqual([]);
+  });
+  it('runs fail safe on a JSON object with a non-string intent without warning', async () => {
+    const { logger, warns } = warnLogger();
+    const groups = await intentGroups(
+      { a: { middleware: [middleware], intent: 'invite' } },
+      logger,
+    );
+    expect(await groups.select(intentCtx('POST', '/a', json({ intent: 42 })))).toEqual(['a']);
+    expect(warns).toEqual([]);
+  });
+  it('warns once per selected route id when the body has no intent field', async () => {
+    const { logger, warns } = warnLogger();
+    const groups = await intentGroups(
+      {
+        a: { middleware: [middleware], intent: 'invite' },
+        b: { middleware: [middleware], intent: 'rename' },
+      },
+      logger,
+    );
+    const ctx = intentCtx('POST', '/a', {
+      contentType: 'application/x-www-form-urlencoded',
+      formData: formBody([]),
+    });
+    expect(await groups.select(ctx)).toEqual(['a']);
+    expect(warns).toEqual(["An action on route 'a' had no intent field; intent policies a ran."]);
+  });
+  it('reads no body for a route with no intent policy', async () => {
+    const groups = await intentGroups({
+      a: { middleware: [middleware], intent: 'invite' },
+      b: { middleware: [middleware] },
+    });
+    const ctx = intentCtx('POST', '/b', {
+      contentType: 'application/x-www-form-urlencoded',
+      formData: formBody([['intent', 'invite']]),
+    });
+    expect(await groups.select(ctx)).toEqual(['b']);
+    expect((ctx.request as { bytes?: () => Promise<Uint8Array> }).bytes).not.toHaveBeenCalled();
+    expect((ctx.request as { formData?: () => Promise<FormBody> }).formData).not.toHaveBeenCalled();
+  });
+  it('falls back to parseFormBody when formData is absent', async () => {
+    const groups = await intentGroups({ a: { middleware: [middleware], intent: 'invite' } });
+    const ctx = intentCtx('POST', '/a', {
+      contentType: 'application/x-www-form-urlencoded',
+      bytes: new TextEncoder().encode('intent=invite'),
+    });
+    expect(await groups.select(ctx)).toEqual(['a']);
+    expect((ctx.request as { bytes?: () => Promise<Uint8Array> }).bytes).toHaveBeenCalled();
   });
 });

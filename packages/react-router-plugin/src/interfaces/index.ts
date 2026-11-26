@@ -95,6 +95,15 @@ export type PagePolicy = {
   readonly middleware: readonly MiddlewareFunction[];
   /** 'action' covers POST, PUT, PATCH and DELETE; 'all' (the default) covers every request. */
   readonly on?: 'action' | 'all';
+  /**
+   * The action intents this policy guards. When set, the policy runs only on
+   * action requests whose body names one of these intents — fail safe on a
+   * missing, garbled, or unreadable field — and `on` must be `'action'` or
+   * unset. An `on: 'all'` policy with an `intent` list, or an empty `intent`
+   * list, refuses registration.
+   * @since 0.14.0
+   */
+  readonly intent?: string | readonly string[];
 };
 
 /**
@@ -135,8 +144,10 @@ export type PopulateLoadContext = (ctx: IRequestContext, context: RouterLoadCont
 export interface ReactRouterCommonOptions {
   /**
    * Kernel middleware keyed by React Router route id. Unknown ids, empty
-   * middleware arrays and invalid on values refuse registration. Omitted or empty installs
-   * no selector; a custom loader must supply pageRoutes when policies are set.
+   * middleware arrays, invalid on values, an `on: 'all'` policy carrying an
+   * `intent` list, and an empty `intent` list refuse registration. Omitted or
+   * empty installs no selector; a custom loader must supply pageRoutes when
+   * policies are set.
    * @since 0.13.0
    */
   readonly pagePolicies?: Readonly<Record<string, PagePolicy>>;

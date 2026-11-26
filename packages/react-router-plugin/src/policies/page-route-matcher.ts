@@ -1,4 +1,5 @@
-import type { RouteMiddlewareGroups } from '@setu-ts/common';
+import type { FormBody, IRequestContext, RouteMiddlewareGroups } from '@setu-ts/common';
+import { parseFormBody } from '@setu-ts/common';
 import type { PageRouteSource } from '../interfaces/index.ts';
 
 const PAGE_MATCH_CACHE_LIMIT = 1_000;
@@ -190,11 +191,80 @@ function matchedIds(matches: ReturnType<PageRouteSource['matchRoutes']>): readon
   );
 }
 
-/** Compiles policy selection and a bounded LRU separately for each build object. Internal only. */
+/** The one body reading an intent policy makes: a single string intent, a present-but-absent field, or an unreadable shape. */
+type IntentReading =
+  | { readonly kind: 'value'; readonly value: string }
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'unreadable' };
+
+/**
+ * Reads the top-level `intent` from the request body. Form bodies go through the
+ * memoized `formData()` (falling back to `parseFormBody(await bytes(), ct)` when
+ * the accessor is absent); JSON object bodies go through the memoized `json()`.
+ * Every read is bounded by the runtime's `maxBodyBytes` through `bytes()`.
+ *
+ * `value` is a single string intent; `missing` is a parsed form or JSON object
+ * with no `intent` field (the forgotten `name="intent"` case); `unreadable` is
+ * any other shape (not a form or JSON object, a malformed parse, a non-string or
+ * repeated field). Internal only.
+ */
+async function readIntentValue(request: IRequestContext['request']): Promise<IntentReading> {
+  const contentType = request.headers.get('content-type');
+  const mediaType =
+    contentType === null ? '' : (contentType.split(';')[0]?.trim().toLowerCase() ?? '');
+  if (mediaType === 'application/json') {
+    let value: unknown;
+    try {
+      value = await request.json();
+    } catch {
+      return { kind: 'unreadable' };
+    }
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+      return { kind: 'unreadable' };
+    }
+    const record = value as Record<string, unknown>;
+    if (!Object.hasOwn(record, 'intent')) return { kind: 'missing' };
+    const intent = record.intent;
+    if (typeof intent !== 'string') return { kind: 'unreadable' };
+    return { kind: 'value', value: intent };
+  }
+  if (mediaType !== 'application/x-www-form-urlencoded' && mediaType !== 'multipart/form-data') {
+    return { kind: 'unreadable' };
+  }
+  let form: FormBody;
+  if (request.formData !== undefined) {
+    try {
+      form = await request.formData();
+    } catch {
+      return { kind: 'unreadable' };
+    }
+  } else {
+    try {
+      form = parseFormBody(await request.bytes(), contentType);
+    } catch {
+      return { kind: 'unreadable' };
+    }
+  }
+  const values = form.getAll('intent');
+  if (values.length === 1 && typeof values[0] === 'string') {
+    return { kind: 'value', value: values[0] };
+  }
+  if (values.length === 0) return { kind: 'missing' };
+  return { kind: 'unreadable' };
+}
+
+/**
+ * Compiles policy selection and a bounded LRU separately for each build object.
+ * The match cache stays keyed by method class and path only; an intent policy's
+ * decision runs per request on the cached result, so one request's intent cannot
+ * decide another's. Internal only.
+ */
 export function createPageRouteSelector(
   source: PageRouteSource,
   applicability: ReadonlyMap<string, 'action' | 'all'>,
   initialBuild: unknown,
+  intents?: ReadonlyMap<string, readonly string[]>,
+  warnNoIntent?: (routeId: string, policyNames: readonly string[]) => void,
 ): RouteMiddlewareGroups['select'] {
   const classes = new Map<MethodClass, ReadonlySet<string>>([
     [
@@ -210,6 +280,8 @@ export function createPageRouteSelector(
   const read = buildReader(classes);
   read(initialBuild);
   const encoder = new TextEncoder();
+  const intentMap = intents;
+  const hasIntents = intentMap !== undefined && intentMap.size > 0;
   return async (ctx) => {
     const methodClass = ACTION_VERBS.has(ctx.request.method.toUpperCase()) ? 'action' : 'view';
     if (classes.get(methodClass)!.size === 0) return [];
@@ -217,35 +289,77 @@ export function createPageRouteSelector(
     const pathname = new URL(ctx.request.url).pathname;
     if (pathname === prepared.manifestPath) return [];
     const plan = prepared.plans.get(methodClass)!;
-    if (plan.ids.size === 0) return plan.roots;
     const normalized = normalizedPath(pathname);
     const cacheable =
       normalized.length <= PAGE_MATCH_CACHE_PATH_BYTES &&
       encoder.encode(normalized).byteLength <= PAGE_MATCH_CACHE_PATH_BYTES;
     const key = `${methodClass}:${normalized}`;
     const cached = cacheable ? prepared.matches.get(key) : undefined;
+    let matched: readonly string[];
+    let cacheMatched = false;
     if (cached !== undefined) {
       prepared.matches.delete(key);
       prepared.matches.set(key, cached);
-      return cached;
-    }
-    if (plan.tree !== undefined) {
-      const prefilter = matchedIds(
-        source.matchRoutes(plan.tree, normalized, prepared.build.basename),
-      );
-      if (prefilter.length === 0) return plan.roots;
-    }
-    const selected = [
-      ...plan.roots,
-      ...matchedIds(source.matchRoutes(prepared.tree, normalized, prepared.build.basename)).filter(
-        (id) => plan.ids.has(id),
-      ),
-    ];
-    if (cacheable) {
-      if (prepared.matches.size >= PAGE_MATCH_CACHE_LIMIT) {
-        prepared.matches.delete(prepared.matches.keys().next().value!);
+      matched = cached;
+    } else if (plan.ids.size === 0) {
+      matched = plan.roots;
+    } else {
+      matched = plan.roots;
+      if (plan.tree !== undefined) {
+        const prefilter = matchedIds(
+          source.matchRoutes(plan.tree, normalized, prepared.build.basename),
+        );
+        if (prefilter.length !== 0) {
+          matched = [
+            ...plan.roots,
+            ...matchedIds(
+              source.matchRoutes(prepared.tree, normalized, prepared.build.basename),
+            ).filter((id) => plan.ids.has(id)),
+          ];
+          cacheMatched = true;
+        }
+      } else {
+        matched = [
+          ...plan.roots,
+          ...matchedIds(
+            source.matchRoutes(prepared.tree, normalized, prepared.build.basename),
+          ).filter((id) => plan.ids.has(id)),
+        ];
+        cacheMatched = true;
       }
-      prepared.matches.set(key, selected);
+      if (cacheMatched && cacheable) {
+        if (prepared.matches.size >= PAGE_MATCH_CACHE_LIMIT) {
+          prepared.matches.delete(prepared.matches.keys().next().value!);
+        }
+        prepared.matches.set(key, matched);
+      }
+    }
+    // Intent filtering runs per request on the matched set, never inside the
+    // cache, so one request's intent cannot decide another's. The body is read
+    // only when a matched route carries an intent policy; a route with no
+    // intent policy never triggers a body read.
+    if (!hasIntents || methodClass !== 'action') return matched;
+    let needsReading = false;
+    for (const id of matched) {
+      if (intentMap!.has(id)) {
+        needsReading = true;
+        break;
+      }
+    }
+    if (!needsReading) return matched;
+    const reading = await readIntentValue(ctx.request);
+    const selected: string[] = [];
+    for (const id of matched) {
+      const allowed = intentMap!.get(id);
+      if (allowed === undefined) {
+        selected.push(id);
+        continue;
+      }
+      if (reading.kind === 'value' && !allowed.includes(reading.value)) continue;
+      selected.push(id);
+      if (reading.kind === 'missing' && warnNoIntent !== undefined) {
+        warnNoIntent(id, [id]);
+      }
     }
     return selected;
   };

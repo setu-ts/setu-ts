@@ -144,7 +144,11 @@ export function ReactRouterPlugin(options: ReactRouterPluginOptions): IPlugin {
         await getLoadRequestHandler(buildPath, mode, loaderOptions),
       );
       const { handler, createLoadContext } = ssrRuntime;
-      const middlewareGroups = await createPagePolicies(options.pagePolicies, ssrRuntime);
+      const middlewareGroups = await createPagePolicies(
+        options.pagePolicies,
+        ssrRuntime,
+        ctx.logger,
+      );
 
       // Build and register the SSR service.
       const ssrService = new SsrService(handler, createLoadContext, options.populateLoadContext);

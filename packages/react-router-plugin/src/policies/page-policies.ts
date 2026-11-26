@@ -1,4 +1,4 @@
-import type { MiddlewareFunction, RouteMiddlewareGroups } from '@setu-ts/common';
+import type { ILogger, MiddlewareFunction, RouteMiddlewareGroups } from '@setu-ts/common';
 import type { PagePolicy, SsrRuntime } from '../interfaces/index.ts';
 import { createPageRouteSelector, pageBuildOf } from './page-route-matcher.ts';
 
@@ -10,10 +10,15 @@ class PagePolicyConfigurationError extends Error {
   }
 }
 
-/** Validates once and compiles the declared groups and per-request selection. Internal only. */
+/**
+ * Validates once and compiles the declared groups and per-request selection.
+ * An `on: 'all'` policy carrying an `intent` list, or an empty `intent` list,
+ * refuses registration. Internal only.
+ */
 export async function createPagePolicies(
   policies: Readonly<Record<string, PagePolicy>> | undefined,
   runtime: SsrRuntime,
+  logger?: ILogger,
 ): Promise<RouteMiddlewareGroups | undefined> {
   const entries = Object.entries(policies ?? {});
   if (entries.length === 0) return undefined;
@@ -36,6 +41,7 @@ export async function createPagePolicies(
   const knownIds = new Set(known);
   const groups: Record<string, readonly MiddlewareFunction[]> = Object.create(null);
   const applicability = new Map<string, 'action' | 'all'>();
+  const intents = new Map<string, readonly string[]>();
   for (const [id, policy] of entries) {
     if (source !== undefined && !knownIds.has(id)) {
       problems.push(`unknown route id '${id}' (known ids: ${known.slice(0, 10).join(', ')})`);
@@ -48,12 +54,45 @@ export async function createPagePolicies(
     if (on !== undefined && on !== 'action' && on !== 'all') {
       problems.push(`'${id}' has invalid on value (expected 'action' or 'all')`);
     }
-    applicability.set(id, on === 'action' ? 'action' : 'all');
+    if (policy.intent !== undefined) {
+      const list = typeof policy.intent === 'string' ? [policy.intent] : policy.intent;
+      if (on === 'all') {
+        problems.push(`'${id}' has an intent list with on 'all'`);
+      }
+      if (list.length === 0) {
+        problems.push(`'${id}' has an empty intent list`);
+      }
+      intents.set(id, list);
+    }
+    // An intent policy with `on` unset runs on actions only; without an intent
+    // list, unset `on` stays the existing 'all' default.
+    const resolvedOn: 'action' | 'all' =
+      on === 'all'
+        ? 'all'
+        : on === 'action'
+          ? 'action'
+          : policy.intent !== undefined
+            ? 'action'
+            : 'all';
+    applicability.set(id, resolvedOn);
     groups[id] = policy.middleware;
   }
   if (problems.length > 0) throw new PagePolicyConfigurationError(problems);
+  const hasIntents = intents.size > 0;
   return {
     groups,
-    select: createPageRouteSelector(source!, applicability, initialBuild),
+    select: createPageRouteSelector(
+      source!,
+      applicability,
+      initialBuild,
+      hasIntents ? intents : undefined,
+      hasIntents
+        ? (routeId, policyNames): void => {
+            logger?.warn(
+              `An action on route '${routeId}' had no intent field; intent policies ${policyNames.join(', ')} ran.`,
+            );
+          }
+        : undefined,
+    ),
   };
 }
