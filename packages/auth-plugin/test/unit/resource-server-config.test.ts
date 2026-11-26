@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import type { IRequest, IRequestContext, RequestOrigin } from '@setu-ts/common';
 import { AuthPluginConfigurationError } from '../../src/errors.ts';
 import { compileResourceServer, createResourceHosts } from '../../src/resource-server/config.ts';
+import { extraAudienceOf } from '../../src/resource-server/extra-audience.ts';
 import { compileIssuers } from '../../src/issuers/trusted-issuer.ts';
 import type { CompiledIssuer } from '../../src/issuers/trusted-issuer.ts';
 import type { TrustedIssuer } from '../../src/interfaces/index.ts';
@@ -238,12 +239,33 @@ describe('M143l resourceHosts (per-host resource and audience)', () => {
     expect(hosts.resourceFor(ctx)).toBe(FIXED);
     // The unset surface answers every accessor with the fixed value.
     expect(hosts.resourceForRequest({ url: 'https://acme.test/mcp' })).toBe(FIXED);
-    expect(hosts.extraAudienceFor({ url: 'https://acme.test/mcp' })).toBeUndefined();
+    hosts.recordExtraAudienceFor(ctx);
+    expect(extraAudienceOf(ctx.request)).toBeUndefined();
     expect(hosts.documentFor(ctx)).toBe(compileResourceServer({ resource: FIXED }, []).body);
     expect(hosts.metadataUrlFor(ctx)).toBe(
       'https://base.test/.well-known/oauth-protected-resource/mcp',
     );
     expect(hosts.size()).toBe(0);
+  });
+
+  it('records the extra audience from the proxy-aware origin, not the request URL', () => {
+    // The request URL is plain http on the tenant host, but http-security
+    // published an https origin (a TLS-terminating proxy). The audience must
+    // follow the published origin, so the token `aud` the challenge and
+    // metadata name is the one accepted (review H2).
+    const hosts = createResourceHosts(
+      compileResourceServer({ resource: FIXED }, []),
+      (o) => o.origin === 'https://acme.test',
+      (message) => messages.push(message),
+    );
+    const ctx = ctxWith(origin('https', 'acme.test'), 'http://acme.test/mcp');
+    hosts.recordExtraAudienceFor(ctx);
+    expect(extraAudienceOf(ctx.request)).toBe('https://acme.test/mcp');
+
+    // A host the predicate does not accept records no extra audience.
+    const rejected = ctxWith(origin('https', 'other.test'), 'http://other.test/mcp');
+    hosts.recordExtraAudienceFor(rejected);
+    expect(extraAudienceOf(rejected.request)).toBeUndefined();
   });
 
   it('set + predicate true + a different origin substitutes the origin, path unchanged', () => {
@@ -358,5 +380,25 @@ describe('M143l resourceHosts (per-host resource and audience)', () => {
     hosts.resourceFor(ctxWith(evicted, `${evicted.origin}/mcp`));
     expect(seen.length).toBe(before + 1);
     expect(seen[seen.length - 1]).toBe(evicted.origin);
+  });
+
+  it('caps the already-warned origin set like the document cache (review M1)', () => {
+    messages.length = 0;
+    const hosts = createResourceHosts(
+      compileResourceServer({ resource: FIXED }, []),
+      // Accept every `http://tN.test` host: the substituted resource is not
+      // acceptable (not https, not a localhost name), so each one warns.
+      (o) => o.protocol === 'http' && o.host.endsWith('.test'),
+      (message) => messages.push(message),
+    );
+    for (let i = 0; i < 5000; i += 1) {
+      const o = origin('http', `t${i}.test`);
+      hosts.resourceFor(ctxWith(o, `${o.origin}/mcp`));
+    }
+    // At most 1,000 warnings: the side set is bounded like the cache, so a
+    // flood of attacker-chosen hosts cannot grow it without bound.
+    const warns = messages.filter((m) => m.includes('resourceHosts'));
+    expect(warns.length).toBeLessThanOrEqual(1000);
+    expect(warns.length).toBeGreaterThan(0);
   });
 });

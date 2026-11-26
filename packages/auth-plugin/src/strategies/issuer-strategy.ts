@@ -19,6 +19,7 @@ import type { IssuerKeySet } from '../issuers/key-set-cache.ts';
 import type { CompiledIssuer } from '../issuers/trusted-issuer.ts';
 import { decodeJsonSegment, JwtVerifier } from '../issuers/jwt-verifier.ts';
 import { parseActClaim, parseScopeClaim } from '../resource-server/claims.ts';
+import { extraAudienceOf } from '../resource-server/extra-audience.ts';
 import { AuthPluginConfigurationError } from '../errors.ts';
 
 /** Reports why a token was refused. `reason` is a fixed code. */
@@ -39,14 +40,13 @@ export interface IssuerStrategyOptions {
   readonly header?: string;
   readonly scheme?: string;
   /**
-   * The per-host resource surface (M143l §3.7). When present, the request's
-   * substituted resource (computed only for a request the predicate accepted)
-   * is an accepted `aud` in addition to the configured `audience` — so a token
-   * for one tenant host is refused on every other host (the RFC 8707 binding).
+   * Set when the resource server publishes per-host resources (M143l §3.7).
+   * When present, the request's accepted extra audience — recorded by the auth
+   * middleware from the proxy-aware origin — is an accepted `aud` in addition
+   * to the configured `audience`, so a token for one tenant host is refused on
+   * every other host (the RFC 8707 binding).
    */
-  readonly resourceHosts?: {
-    readonly extraAudienceFor: (request: { readonly url: string }) => string | undefined;
-  };
+  readonly perHostAudience?: boolean;
 }
 
 /**
@@ -60,8 +60,7 @@ export class IssuerStrategy implements IAuthStrategy {
   readonly #report: TokenRefusalReporter;
   readonly #header: string;
   readonly #scheme: string;
-  readonly #extraAudienceFor:
-    ((request: { readonly url: string }) => string | undefined) | undefined;
+  readonly #perHostAudience: boolean;
 
   /**
    * @param options - Bindings, runtime, reporter, and the header/scheme to read
@@ -87,7 +86,7 @@ export class IssuerStrategy implements IAuthStrategy {
     );
     this.#report = options.report;
     this.#header = options.header ?? 'authorization';
-    this.#extraAudienceFor = options.resourceHosts?.extraAudienceFor;
+    this.#perHostAudience = options.perHostAudience ?? false;
     if (this.#header.toLowerCase() === 'cookie') {
       throw new AuthPluginConfigurationError('Issuer header must not be Cookie');
     }
@@ -137,10 +136,12 @@ export class IssuerStrategy implements IAuthStrategy {
     // before the extraction: a throw anywhere in here must not escape into the
     // strategy chain, which would turn a refused token into a 500.
     try {
-      // The per-call extra audience (M143l §3.7): the request's substituted
-      // resource, computed only for a request the predicate accepted, so a
-      // token for one tenant host is refused on every other host.
-      const extraAudience = this.#extraAudienceFor?.(request);
+      // The per-call extra audience (M143l §3.7, revised): the request's
+      // accepted extra audience, recorded by the auth middleware from the
+      // proxy-aware origin the challenge and metadata use. Absent when the
+      // request's resource is the fixed value, so a token for one tenant host
+      // is refused on every other host.
+      const extraAudience = this.#perHostAudience ? extraAudienceOf(request) : undefined;
       const outcome = await verifier.verify(compact, extraAudience);
       if (outcome.ok === false) {
         this.#report(binding.issuer.name, outcome.reason);

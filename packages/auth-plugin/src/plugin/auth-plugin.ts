@@ -299,9 +299,10 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
             debug(`auth-plugin: issuer '${name}' token refused (${reason})`),
           ...(options.jwt?.header !== undefined ? { header: options.jwt.header } : {}),
           ...(options.jwt?.scheme !== undefined ? { scheme: options.jwt.scheme } : {}),
-          // The per-host resource (M143l §3.7): the request's substituted
-          // resource is an accepted `aud` on that host's requests only.
-          ...(resourceHosts === null ? {} : { resourceHosts }),
+          // The per-host resource (M143l §3.7, revised): the request's accepted
+          // extra audience is recorded by the auth middleware from the
+          // proxy-aware origin, and the strategy reads it from the request.
+          ...(resourceHosts === null ? {} : { perHostAudience: true }),
         }),
       );
       // Abort key-set fetches at the START of stop(): the kernel drains
@@ -603,6 +604,10 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
             await next();
             return;
           }
+          // Record the accepted extra audience for this request before the
+          // strategies run, so the issuer strategy reads the proxy-aware
+          // origin the challenge and metadata use (M143l §3.7, revised).
+          resourceHosts?.recordExtraAudienceFor(requestContext);
           await authenticate(requestContext, next);
         },
         {

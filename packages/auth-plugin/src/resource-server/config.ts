@@ -13,6 +13,7 @@ import type { IRequestContext, RequestOrigin } from '@setu-ts/common';
 import { requestOriginOf } from '@setu-ts/common';
 import type { ResourceServerOptions } from '../interfaces/index.ts';
 import { AuthPluginConfigurationError } from '../errors.ts';
+import { recordExtraAudience } from './extra-audience.ts';
 import { isAcceptableUrl } from '../issuers/trusted-issuer.ts';
 import type { CompiledIssuer } from '../issuers/trusted-issuer.ts';
 import { isScopeToken } from './claims.ts';
@@ -201,17 +202,17 @@ export interface ResourceHosts {
    */
   resourceForRequest(request: { readonly url: string }): string;
   /**
-   * The per-call extra audience for a bare request (the issuer strategy reads
-   * it here, M143l §3.7): the request's substituted resource, computed only
-   * for a request the predicate accepted — so a token for one tenant host is
-   * refused on every other host (the RFC 8707 binding). `undefined` when the
-   * request's resource is the fixed value (the base host, or a host the
-   * predicate does not accept), in which case the configured `audience` alone
-   * is accepted, as before.
-   * @param request - The incoming request
-   * @returns The substituted resource, or `undefined`
+   * Records the accepted extra audience for a request (M143l §3.7, revised):
+   * the request's substituted resource, computed from the proxy-aware origin
+   * the challenge and the metadata document use, and stored where the issuer
+   * strategy — which receives the request, not the context — can read it.
+   * `undefined` when the request's resource is the fixed value (the base host,
+   * or a host the predicate does not accept), in which case the configured
+   * `audience` alone is accepted, as before. A token for one tenant host is
+   * refused on every other host (the RFC 8707 binding).
+   * @param ctx - The request context
    */
-  extraAudienceFor(request: { readonly url: string }): string | undefined;
+  recordExtraAudienceFor(ctx: IRequestContext): void;
   /**
    * The serialized metadata document for a request context (the metadata route
    * serves it). The configured document when the request's origin is the
@@ -255,7 +256,7 @@ export function createResourceHosts(
     return {
       resourceFor: () => compiled.resource,
       resourceForRequest: () => compiled.resource,
-      extraAudienceFor: () => undefined,
+      recordExtraAudienceFor: () => {},
       documentFor: () => compiled.body,
       metadataUrlFor: () => compiled.metadataUrl,
       size: () => 0,
@@ -268,13 +269,21 @@ export function createResourceHosts(
   const documentFor = (resource: string): string =>
     JSON.stringify({ ...JSON.parse(compiled.body), resource });
   const cache = new Map<string, { readonly resource: string; readonly body: string }>();
+  // Bounded like the document cache: an attacker can choose a fresh host per
+  // request, and the side set must not grow without bound (review M1). Once the
+  // cap is reached, new origins are dropped without warning, so a flood of
+  // hosts warns at most `RESOURCE_HOSTS_CACHE_LIMIT` times in total.
   const warned = new Set<string>();
   let warnedThrow = false;
   const warnOnce = (origin: string, message: string): void => {
-    if (!warned.has(origin)) {
-      warned.add(origin);
-      warn(message);
+    if (warned.has(origin)) {
+      return;
     }
+    if (warned.size >= RESOURCE_HOSTS_CACHE_LIMIT) {
+      return;
+    }
+    warned.add(origin);
+    warn(message);
   };
   const resolve = (origin: RequestOrigin): { readonly resource: string; readonly body: string } => {
     if (origin.origin === base.origin) {
@@ -327,10 +336,12 @@ export function createResourceHosts(
   return {
     resourceFor: (ctx) => resolve(requestOriginOf(ctx)).resource,
     resourceForRequest: (request) => resolve(originOf(request)).resource,
-    extraAudienceFor: (request) => {
-      const origin = originOf(request);
+    recordExtraAudienceFor: (ctx) => {
+      // The audience follows the same proxy-aware origin as the challenge and
+      // the metadata document, never the request URL (review H2).
+      const origin = requestOriginOf(ctx);
       const resource = resolve(origin).resource;
-      return resource === compiled.resource ? undefined : resource;
+      recordExtraAudience(ctx.request, resource === compiled.resource ? undefined : resource);
     },
     documentFor: (ctx) => resolve(requestOriginOf(ctx)).body,
     metadataUrlFor: (ctx) => {
