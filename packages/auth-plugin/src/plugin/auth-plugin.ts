@@ -554,7 +554,8 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
     if (
       options.jwt !== undefined ||
       compiledIssuers.length > 0 ||
-      compiledResourceServer !== null
+      compiledResourceServer !== null ||
+      options.apiKey !== undefined
     ) {
       ctx.middleware.add(
         bearerChallenge({
@@ -562,6 +563,12 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
           // custom `jwt.header`/`jwt.scheme` still reports `invalid_token`.
           ...(options.jwt?.header !== undefined ? { header: options.jwt.header } : {}),
           ...(options.jwt?.scheme !== undefined ? { scheme: options.jwt.scheme } : {}),
+          // The API-key header name, so a 401 to a request that presented it
+          // with no bearer credential gets no Bearer challenge (M143l §3.5,
+          // rule 1); set only when an API-key strategy is configured.
+          ...(options.apiKey === undefined
+            ? {}
+            : { apiKeyHeader: options.apiKey.header ?? 'X-API-Key' }),
           ...(compiledResourceServer === null
             ? {}
             : { resourceMetadata: compiledResourceServer.metadataUrl }),

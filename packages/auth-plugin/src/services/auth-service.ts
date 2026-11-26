@@ -35,17 +35,21 @@ export class AuthService implements IAuthService {
    * must declare it to satisfy a `requireAuth` credential restriction. Internal to the
    * plugin: `authMiddleware` records a declared source under
    * `CREDENTIAL_SOURCE_STATE_KEY` so form CSRF can exempt only header-credential
-   * authentication; a replaced `IAuthService` without this method simply records no
-   * source and every request stays verified.
+   * authentication, and the matching strategy's `name` under
+   * `AUTHENTICATED_STRATEGY_STATE_KEY` so `requireAuth({ strategies })` can refuse a
+   * principal from a strategy the route does not accept. A replaced `IAuthService`
+   * without this method simply records no source and every request stays verified.
    * @throws {AuthenticationUnavailableError} When an API-key validator throws
    */
-  async authenticateWithSource(
-    request: IRequest,
-  ): Promise<{ principal: IPrincipal; credential: 'header' | 'cookie' | undefined } | null> {
+  async authenticateWithSource(request: IRequest): Promise<{
+    principal: IPrincipal;
+    credential: 'header' | 'cookie' | undefined;
+    name: string;
+  } | null> {
     for (const strategy of this.strategies) {
       const principal = await strategy.authenticate(request);
       if (principal !== null) {
-        return { principal, credential: strategy.credential };
+        return { principal, credential: strategy.credential, name: strategy.name };
       }
     }
     return null;

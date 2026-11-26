@@ -753,6 +753,20 @@ export interface RequireAuthOptions {
    * refuses one whose principal has none. Both refusals are `403`.
    */
   readonly delegation?: 'allow' | 'forbid' | 'require';
+  /**
+   * The names of the strategies whose principal the route accepts (M143l §3.5):
+   * the built-in names `jwt`, `issuers`, `api-key`, `session`, `auth-session`,
+   * or a caller-supplied strategy's `name`. Unset means any, as today. An
+   * empty list is refused when `requireAuth()` is built. A principal
+   * authenticated by a strategy that is not listed is treated as
+   * unauthenticated — refused `401` `authentication-required` beside the
+   * `credentials` check — and the list is recorded on the refusal so the
+   * `bearer-challenge` middleware withholds a Bearer challenge when it names
+   * neither `jwt` nor `issuers`.
+   *
+   * @since 0.14.0
+   */
+  readonly strategies?: readonly string[];
 }
 
 /**

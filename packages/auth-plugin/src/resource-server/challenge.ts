@@ -15,6 +15,7 @@
 
 import type { IRequestContext, MiddlewareFunction } from '@setu-ts/common';
 import { REQUIRED_SCOPES_STATE_KEY, httpStatusHintOf } from '@setu-ts/common';
+import { ROUTE_STRATEGIES_STATE_KEY } from '../guards/index.ts';
 import { isScopeToken } from './claims.ts';
 
 /** The fixed error codes an RFC 6750 challenge may carry. */
@@ -96,6 +97,48 @@ export interface BearerChallengeDeps {
   readonly header?: string;
   /** The scheme the bearer strategies read (`jwt.scheme`); default `bearer`. */
   readonly scheme?: string;
+  /**
+   * The header the API-key strategy reads (`options.apiKey.header`, default
+   * `X-API-Key`), set only when an API-key strategy is configured (M143l §3.5,
+   * rule 1). A `401` to a request that presented it and no bearer credential
+   * gets no challenge: a Bearer challenge names a scheme the request did not
+   * use.
+   */
+  readonly apiKeyHeader?: string;
+}
+
+/**
+ * Whether a Bearer challenge applies to the request (M143l §3.5).
+ *
+ * Rule 1: it does not apply when the request presented the configured API-key
+ * header and no credential in the bearer header — a Bearer challenge names a
+ * scheme the request did not use. Rule 2: it does not apply when the route
+ * recorded a list of accepted strategies (ROUTE_STRATEGIES_STATE_KEY) that
+ * names neither `jwt` nor `issuers`; an absent or malformed entry applies, so
+ * a bearer route keeps challenging exactly as today.
+ */
+function challengeApplies(
+  ctx: IRequestContext,
+  header: string,
+  scheme: string,
+  apiKeyHeader: string | undefined,
+): boolean {
+  if (apiKeyHeader !== undefined) {
+    const presented = ctx.request.headers.get(apiKeyHeader);
+    if (presented !== null && !carriesBearer(ctx, header, scheme)) {
+      return false;
+    }
+  }
+  const recorded = ctx.state.get(ROUTE_STRATEGIES_STATE_KEY);
+  if (Array.isArray(recorded)) {
+    for (const entry of recorded) {
+      if (entry === 'jwt' || entry === 'issuers') {
+        return true;
+      }
+    }
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -107,13 +150,20 @@ export interface BearerChallengeDeps {
  * thrown error whose status hint is `401` (before rethrowing). Every other
  * status, including a sign-in redirect, is left untouched.
  *
- * @param deps - The configured metadata URL and the bearer header and scheme
+ * A `401` gets no challenge when a Bearer challenge does not apply to the
+ * request (M143l §3.5): the request presented the configured API-key header
+ * with no bearer credential, or the route recorded an accepted-strategy list
+ * naming neither `jwt` nor `issuers`.
+ *
+ * @param deps - The configured metadata URL, the bearer header and scheme, and
+ *   the API-key header when an API-key strategy is configured
  * @returns The middleware function
  */
 export function bearerChallenge(deps: BearerChallengeDeps = {}): MiddlewareFunction {
   const resourceMetadata = deps.resourceMetadata;
   const header = deps.header ?? 'authorization';
   const scheme = (deps.scheme ?? 'bearer').toLowerCase();
+  const apiKeyHeader = deps.apiKeyHeader;
   const withMetadata = (options: BearerChallengeOptions): BearerChallengeOptions =>
     resourceMetadata === undefined ? options : { ...options, resourceMetadata };
   return async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
@@ -121,7 +171,11 @@ export function bearerChallenge(deps: BearerChallengeDeps = {}): MiddlewareFunct
       await next();
     } catch (error) {
       const snapshot = ctx.response.snapshot();
-      if (httpStatusHintOf(error)?.status === 401 && !snapshot.headers.has('www-authenticate')) {
+      if (
+        httpStatusHintOf(error)?.status === 401 &&
+        !snapshot.headers.has('www-authenticate') &&
+        challengeApplies(ctx, header, scheme, apiKeyHeader)
+      ) {
         ctx.response.header(
           'WWW-Authenticate',
           formatBearerChallenge(
@@ -137,6 +191,9 @@ export function bearerChallenge(deps: BearerChallengeDeps = {}): MiddlewareFunct
       return;
     }
     if (snapshot.status === 401) {
+      if (!challengeApplies(ctx, header, scheme, apiKeyHeader)) {
+        return;
+      }
       const options: BearerChallengeOptions = carriesBearer(ctx, header, scheme)
         ? { error: 'invalid_token' }
         : {};

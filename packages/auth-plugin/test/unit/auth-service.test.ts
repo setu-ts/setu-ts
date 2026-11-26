@@ -48,7 +48,7 @@ describe('AuthService', () => {
       const service = new AuthService(strategies, new LocalStrategy(() => Promise.resolve(null)));
 
       const result = await service.authenticateWithSource(createRequest());
-      expect(result).toEqual({ principal, credential: 'header' });
+      expect(result).toEqual({ principal, credential: 'header', name: 's2' });
     });
 
     it('returns the cookie credential of a cookie strategy', async () => {
@@ -59,7 +59,7 @@ describe('AuthService', () => {
       const service = new AuthService(strategies, new LocalStrategy(() => Promise.resolve(null)));
 
       const result = await service.authenticateWithSource(createRequest());
-      expect(result).toEqual({ principal, credential: 'cookie' });
+      expect(result).toEqual({ principal, credential: 'cookie', name: 's1' });
     });
 
     it('audit F2 reports an undeclared credential as undefined', async () => {
@@ -70,7 +70,7 @@ describe('AuthService', () => {
       const service = new AuthService(strategies, new LocalStrategy(() => Promise.resolve(null)));
 
       const result = await service.authenticateWithSource(createRequest());
-      expect(result).toEqual({ principal, credential: undefined });
+      expect(result).toEqual({ principal, credential: undefined, name: 's1' });
     });
 
     it('returns null when nothing matches', async () => {

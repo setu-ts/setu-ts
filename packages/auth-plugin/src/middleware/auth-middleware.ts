@@ -14,6 +14,7 @@ import type {
 } from '@setu-ts/common';
 import { AUTH_SESSION_KEY } from '../sign-in/auth-session-service.ts';
 import { sessionStampRevocations } from '../sign-in/session-stamp.ts';
+import { AUTHENTICATED_STRATEGY_STATE_KEY } from '../guards/index.ts';
 import {
   CAPABILITIES,
   CREDENTIAL_SOURCE_STATE_KEY,
@@ -23,14 +24,17 @@ import {
 
 /**
  * The plugin's own `AuthService` exposes `authenticateWithSource`, the `IAuthService`
- * contract plus the credential source of the matching strategy. Checked structurally:
- * a replaced `IAuthService` without it keeps working through `authenticate` and
- * simply records no source, so its requests stay verified (fail closed).
+ * contract plus the credential source and the name of the matching strategy.
+ * Checked structurally: a replaced `IAuthService` without it keeps working through
+ * `authenticate` and simply records no source, so its requests stay verified
+ * (fail closed).
  */
 type AuthServiceWithSource = IAuthService & {
-  authenticateWithSource: (
-    request: IRequest,
-  ) => Promise<{ principal: IPrincipal; credential: 'header' | 'cookie' | undefined } | null>;
+  authenticateWithSource: (request: IRequest) => Promise<{
+    principal: IPrincipal;
+    credential: 'header' | 'cookie' | undefined;
+    name: string;
+  } | null>;
 };
 
 /**
@@ -68,6 +72,7 @@ export function authMiddleware(): MiddlewareFunction {
     // write an identity (AI_GUIDELINES §5.4).
     let principal: IPrincipal | null;
     let source: 'header' | 'cookie' | undefined;
+    let strategyName: string | undefined;
     try {
       if (withSource) {
         const service = authService as AuthServiceWithSource;
@@ -75,6 +80,7 @@ export function authMiddleware(): MiddlewareFunction {
         if (result !== null) {
           principal = result.principal;
           source = result.credential;
+          strategyName = result.name;
         } else {
           principal = null;
         }
@@ -110,6 +116,9 @@ export function authMiddleware(): MiddlewareFunction {
       replacePrincipal(ctx.request, principal);
       if (source !== undefined) {
         ctx.state.set(CREDENTIAL_SOURCE_STATE_KEY, source);
+      }
+      if (strategyName !== undefined) {
+        ctx.state.set(AUTHENTICATED_STRATEGY_STATE_KEY, strategyName);
       }
     }
 

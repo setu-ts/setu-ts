@@ -289,6 +289,62 @@ describe('resource-server compositions without a Bearer strategy', () => {
     }
   });
 
+  it('sends no challenge to an anonymous request on an API-key-only route, and one to a bearer route', async () => {
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        AuthPlugin({
+          apiKey: { validate: () => Promise.resolve(null) },
+          jwt: { secret: JWT_SECRET },
+          resourceServer: { resource: RESOURCE },
+        }),
+      ],
+    });
+    app.router.get('/api-only', {
+      middleware: [requireAuth({ strategies: ['api-key'] })],
+      handler: () => ctxOk(),
+    });
+    app.router.get('/bearer-route', {
+      middleware: [requireAuth()],
+      handler: () => ctxOk(),
+    });
+    await app.start();
+    try {
+      // Anonymous, API-key-only route: no Bearer challenge (M143l §3.5).
+      const anonymous = await app.inject({ method: 'GET', url: 'http://localhost/api-only' });
+      expect(anonymous.statusCode).toBe(401);
+      expect(anonymous.headers.has('www-authenticate')).toBe(false);
+
+      // A request that presented the API-key header gets no challenge either.
+      const withKey = await app.inject({
+        method: 'GET',
+        url: 'http://localhost/api-only',
+        headers: { 'x-api-key': 'not-a-key' },
+      });
+      expect(withKey.statusCode).toBe(401);
+      expect(withKey.headers.has('www-authenticate')).toBe(false);
+
+      // The bearer route still challenges, with the metadata URL.
+      const bearer = await app.inject({ method: 'GET', url: 'http://localhost/bearer-route' });
+      expect(bearer.statusCode).toBe(401);
+      expect(bearer.headers.get('www-authenticate')).toBe(
+        `Bearer resource_metadata="${METADATA_URL}"`,
+      );
+
+      // Rule 2: the API-key-only route names neither jwt nor issuers, so even a
+      // Bearer credential on it gets no Bearer challenge.
+      const invalidToken = await app.inject({
+        method: 'GET',
+        url: 'http://localhost/api-only',
+        headers: { authorization: 'Bearer not-a-token' },
+      });
+      expect(invalidToken.statusCode).toBe(401);
+      expect(invalidToken.headers.has('www-authenticate')).toBe(false);
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('still challenges when the global auth middleware is disabled', async () => {
     const app = createApplication({
       plugins: [
