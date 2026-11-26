@@ -316,32 +316,37 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
         }
         // The spec selector lists the whole document first (name 'default'),
         // then each named document. With no documents the page keeps the
-        // single `url:` line byte-identical to today.
-        const multiDoc =
-          documents !== undefined
-            ? {
-                urls: [
-                  { name: 'default', url: specEndpoint },
-                  // documentEndpoints is populated for every documents key, so
-                  // the lookup is always defined here.
-                  ...Object.keys(documents).map((name) => ({
-                    name,
-                    url: documentEndpoints.get(name)!,
-                  })),
-                ],
-                primaryName: swaggerOpts?.primary ?? 'default',
-                ...(swaggerOpts?.persistAuthorization !== undefined
-                  ? { persistAuthorization: swaggerOpts.persistAuthorization }
-                  : {}),
-              }
-            : {};
+        // single `url:` line; `primaryName` and `persistAuthorization` still
+        // reach the page (a single-document app may set either).
+        const specOptions: {
+          urls?: readonly { readonly name: string; readonly url: string }[];
+          primaryName?: string;
+          persistAuthorization?: boolean;
+        } = {};
+        if (documents !== undefined) {
+          specOptions.urls = [
+            { name: 'default', url: specEndpoint },
+            // documentEndpoints is populated for every documents key, so the
+            // lookup is always defined here.
+            ...Object.keys(documents).map((name) => ({
+              name,
+              url: documentEndpoints.get(name)!,
+            })),
+          ];
+          specOptions.primaryName = swaggerOpts?.primary ?? 'default';
+        } else if (swaggerOpts?.primary !== undefined) {
+          specOptions.primaryName = swaggerOpts.primary;
+        }
+        if (swaggerOpts?.persistAuthorization !== undefined) {
+          specOptions.persistAuthorization = swaggerOpts.persistAuthorization;
+        }
         const uiHtml = swaggerUiHtml({
           specUrl: specEndpoint,
           title: `${title ?? 'API'} - Documentation`,
           assets,
           endpoint,
           csrfTokenUrl: csrfTokenRoute,
-          ...multiDoc,
+          ...specOptions,
         });
 
         ctx.router.get(endpoint, (ctx) => {

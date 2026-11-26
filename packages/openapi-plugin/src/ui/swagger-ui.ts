@@ -168,7 +168,7 @@ const HTML_TEMPLATE = `<!DOCTYPE html>
   <script>
     window.onload = function () {
       window.ui = SwaggerUIBundle({
-        __SPEC_URLS__,
+        __SPEC_URLS__
         dom_id: "#swagger-ui",
         deepLinking: true,
         presets: [
@@ -270,25 +270,25 @@ export function swaggerUiHtml(options: SwaggerUiOptions | string): string {
 
 /**
  * JSON-encodes a string with `<` escaped, so the value cannot close the
- * script element. The same encoding `specUrl` has always used.
+ * script element. (`specUrl` itself is HTML-escaped, not JSON-encoded.)
  */
 function escapeJson(value: string): string {
   return JSON.stringify(value).replace(/</g, '\\u003c');
 }
 
 /**
- * The spec-selection option lines for the page.
+ * The spec-selection option lines for the page. Every returned line ends with
+ * a comma, so the template splices it directly before `dom_id`.
  *
- * With `urls` set: `urls: [ … ]` (the spec selector), the flat
- * `"urls.primaryName": "…"` key when a primary is named (Swagger UI's config
- * merge re-attaches it onto the `urls` array, which the spec selector reads
- * as `urls.primaryName`), and `persistAuthorization: true` when set. The
- * `urls` array and `primaryName` are JSON-escaped with `<` escaped, so they
- * cannot close the script element.
+ * The flat `"urls.primaryName": "…"` key (Swagger UI's config merge re-attaches
+ * it onto the `urls` array, which the spec selector reads as `urls.primaryName`)
+ * and `persistAuthorization: true` are emitted on both arms, so a single-document
+ * app still carries them. The `urls` array and `primaryName` are JSON-escaped
+ * with `<` escaped, so they cannot close the script element.
  *
- * Without `urls`: exactly `url: "<htmlEscape(specUrl)>"` — byte-identical to
- * the single-spec page, so an application with no `documents` gets the same
- * page (the template's own quotes wrap the htmlEscape value, as before).
+ * With `urls` set: `urls: [ … ]` (the spec selector). Without: `url:
+ * "<htmlEscape(specUrl)>"` — the single-spec line, byte-identical to today when
+ * neither option is set (the template's own quotes wrap the htmlEscape value).
  */
 function specUrlsOption(
   specUrl: string,
@@ -296,13 +296,13 @@ function specUrlsOption(
   primaryName: string | undefined,
   persistAuthorization: boolean | undefined,
 ): string {
-  if (urls === undefined) {
-    return `url: "${htmlEscape(specUrl)}",`;
-  }
-  const escapedUrls = JSON.stringify(urls).replace(/</g, '\\u003c');
   const primary =
     primaryName === undefined ? '' : `\n        "urls.primaryName": ${escapeJson(primaryName)},`;
   const persist = persistAuthorization === true ? '\n        persistAuthorization: true,' : '';
+  if (urls === undefined) {
+    return `url: "${htmlEscape(specUrl)}",${primary}${persist}`;
+  }
+  const escapedUrls = JSON.stringify(urls).replace(/</g, '\\u003c');
   return `urls: ${escapedUrls},${primary}${persist}`;
 }
 
