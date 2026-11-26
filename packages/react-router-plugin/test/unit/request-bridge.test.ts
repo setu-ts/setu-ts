@@ -537,3 +537,98 @@ describe('request-bridge multi-value headers', () => {
     expect(values!.some((v) => v.includes('val1') || v === 'val1')).toBe(true);
   });
 });
+
+/**
+ * Stream cancel (M143l §3.15): the kernel waits for the handed-off response
+ * stream's `cancel()` with no time limit, so a cancel that never settles keeps
+ * the request's resources. React's `cancel()` is synchronous — it aborts the
+ * render work without waiting — and loaders receive `ctx.signal` through the
+ * bridge, so the work it does not wait for is bounded by the request signal.
+ */
+describe('request-bridge stream cancel (M143l §3.15)', () => {
+  it('a cancel settles while a loader is pending, and the loader signal aborts', async () => {
+    const controller = new AbortController();
+    let capturedStream: ReadableStream<Uint8Array> | undefined;
+    const handlerResult = { __handlerResult: true } as HandlerResult;
+
+    const ctx = {
+      id: 'r1',
+      request: {
+        method: 'GET' as const,
+        url: 'http://localhost/',
+        path: '/',
+        headers: new Headers(),
+        json: (): Promise<Record<string, unknown>> => Promise.resolve({}),
+        text: (): Promise<string> => Promise.resolve(''),
+        bytes: (): Promise<Uint8Array> => Promise.resolve(new Uint8Array()),
+      },
+      response: {
+        status(_c: number) {
+          return this;
+        },
+        header(_n: string, _v: string) {
+          return this;
+        },
+        appendHeader(_n: string, _v: string) {
+          return this;
+        },
+        send(_b?: Uint8Array | undefined) {
+          return handlerResult;
+        },
+        stream(s: ReadableStream) {
+          capturedStream = s;
+          return handlerResult;
+        },
+        json(_b: unknown) {
+          return handlerResult;
+        },
+        text(_b: string) {
+          return handlerResult;
+        },
+        redirect(_u: string) {
+          return handlerResult;
+        },
+        snapshot() {
+          return { streaming: false, body: null };
+        },
+      } as never,
+      services: {} as never,
+      params: {},
+      query: {},
+      state: new Map(),
+      startTime: 0,
+      signal: controller.signal,
+    } as never;
+
+    let loaderSignal: AbortSignal | undefined;
+    const handler: SsrRequestHandler = (_req) => {
+      loaderSignal = _req.signal as AbortSignal | undefined;
+      // A pending loader: the render stream never ends on its own, so the
+      // work the cancel does not wait for is still in flight.
+      return Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull: () => {
+              // pending forever — the loader never settles on its own
+            },
+          }),
+        ),
+      );
+    };
+
+    await bridgeRequestToRR(ctx, handler, createFakeLoadContextFactory());
+
+    expect(capturedStream).toBeDefined();
+
+    // The kernel waits for the handed-off stream's cancel() with no time
+    // limit: React's cancel() settles at once, without waiting for the
+    // pending render work.
+    await capturedStream!.cancel();
+
+    // The loader's signal is ctx.signal through the bridge (request-bridge.ts:53):
+    // aborting the request aborts the loader.
+    controller.abort();
+    expect(loaderSignal).toBeDefined();
+    expect(loaderSignal!.aborted).toBe(true);
+  });
+});

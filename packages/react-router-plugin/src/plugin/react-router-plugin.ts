@@ -216,7 +216,11 @@ export function ReactRouterPlugin(options: ReactRouterPluginOptions): IPlugin {
             ? renderDefinition
             : { handler: renderRoute, middleware: [publicFileStage], middlewareGroups };
       for (const verb of ALL_VERBS) {
-        const definition = verb === 'GET' ? getDefinition : renderDefinition;
+        // M143l §3.11: `HEAD` joins the public-file stage (getDefinition), not
+        // the bare render — an explicit `HEAD /*` would otherwise outrank the
+        // public-file stage and render the page instead of serving
+        // `/robots.txt`. The kernel strips the body (RFC 9110 §9.3.2).
+        const definition = verb === 'GET' || verb === 'HEAD' ? getDefinition : renderDefinition;
         switch (verb) {
           case 'GET':
             ctx.router.get(catchAllPattern, definition);

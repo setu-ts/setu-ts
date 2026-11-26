@@ -1,8 +1,9 @@
 /**
  * Static asset handlers — serve built client assets over IFileSystem.
  *
- * Delegates to shared `@setu-ts/common` utilities for content-type resolution
- * and path containment, so both packages read one implementation.
+ * Delegates to shared `@setu-ts/common` utilities for content-type resolution,
+ * path containment and conditional requests, so both packages read one
+ * implementation.
  *
  * Two handlers share one containment reader:
  *
@@ -14,12 +15,31 @@
  *   `favicon.ico`) are not content-hashed and an `immutable` year would be
  *   unrecoverable from the browser's side.
  *
+ * Both handlers `stat` the file after containment and answer conditional
+ * requests (M143l §3.10): they set `ETag` (strong `"size-mtimeMs"`, weak
+ * `W/"size"` when the runtime has no `mtime`) and, with `mtime`,
+ * `Last-Modified`, and answer `304` with `Cache-Control`, `ETag`,
+ * `Last-Modified` and no body when the request's validators match — through
+ * the shared `computeETag`, `shouldReturn304` and `formatHttpDate`.
+ *
  * @module
  * @since 0.1.0
  */
 
-import type { HandlerResult, IFileSystem, IRequestContext, RouteHandler } from '@setu-ts/common';
-import { contentTypeFor, isLexicallyContained } from '@setu-ts/common';
+import type {
+  HandlerResult,
+  IFileSystem,
+  IRequestContext,
+  RouteHandler,
+  StatResult,
+} from '@setu-ts/common';
+import {
+  computeETag,
+  contentTypeFor,
+  formatHttpDate,
+  isLexicallyContained,
+  shouldReturn304,
+} from '@setu-ts/common';
 
 /**
  * Immutable Cache-Control header value for built assets.
@@ -38,8 +58,8 @@ const CACHE_CONTROL_IMMUTABLE = 'public, max-age=31536000, immutable';
 const CACHE_CONTROL_MUST_REVALIDATE = 'public, max-age=0, must-revalidate';
 
 /**
- * Builds a reader that resolves and reads `relativePath` inside `baseDir`,
- * returning `undefined` for every refused or missing read.
+ * Builds a reader that resolves, reads and stats `relativePath` inside
+ * `baseDir`, returning `undefined` for every refused or missing read.
  *
  * Both handlers route their reads through this ONE guard so a second root can
  * never grow a second, weaker traversal check:
@@ -57,18 +77,25 @@ const CACHE_CONTROL_MUST_REVALIDATE = 'public, max-age=0, must-revalidate';
  *    fakes), containment degrades to the lexical guard above.
  * 3. Read failures (missing file, permission) also return `undefined`.
  *
+ * The `stat` runs AFTER the containment guard, on the same resolved path, so a
+ * traversal or symlinked-outside path is never stat'ed or served. A stat that
+ * fails (a minimal fake fs without `stat`, or a file that vanishes between
+ * the read and the stat) degrades to a size-only `StatResult` — the validators
+ * then degrade to a weak ETag, which is the honest answer for a file whose
+ * mtime the runtime cannot report.
+ *
  * @param fs - The injected filesystem seam
  * @param baseDir - The directory every read must stay inside
- * @returns A reader mapping a relative path to its bytes, or `undefined`
+ * @returns A reader mapping a relative path to its bytes and stat, or `undefined`
  * @since 0.2.0
  */
 function createContainedReader(
   fs: IFileSystem,
   baseDir: string,
-): (relativePath: string) => Promise<Uint8Array | undefined> {
+): (relativePath: string) => Promise<{ bytes: Uint8Array; stat: StatResult } | undefined> {
   let baseRealPath: string | undefined;
 
-  return async (relativePath: string): Promise<Uint8Array | undefined> => {
+  return async (relativePath: string) => {
     if (!isLexicallyContained(relativePath)) {
       return undefined;
     }
@@ -90,12 +117,65 @@ function createContainedReader(
       }
     }
 
+    let bytes: Uint8Array;
     try {
-      return await fs.readFile(fullPath);
+      bytes = await fs.readFile(fullPath);
     } catch {
       return undefined;
     }
+
+    let stat: StatResult;
+    try {
+      stat = await fs.stat(fullPath);
+    } catch {
+      // A minimal fs without `stat` (or a file that vanished between the read
+      // and the stat) degrades to a size-only stat: the validators then answer
+      // a weak ETag, the honest value for a file with no reportable mtime.
+      stat = { isFile: true, isDirectory: false, size: bytes.length };
+    }
+    return { bytes, stat };
   };
+}
+
+/**
+ * Sends a served file with its validators (M143l §3.10).
+ *
+ * Sets `ETag` (strong with an `mtime`, weak without) and, with `mtime`,
+ * `Last-Modified`, then answers `304` with `Cache-Control`, `ETag`,
+ * `Last-Modified` and no body when the request's validators match —
+ * `If-None-Match` before `If-Modified-Since`, weak comparison — otherwise the
+ * `200` with the body.
+ *
+ * @param ctx - The request context
+ * @param cacheControl - The `Cache-Control` value for this handler's class
+ * @param file - The contained read: the file's bytes and stat
+ * @param contentType - The `Content-Type` for the `200` answer
+ * @returns The sent response
+ * @since 0.14.0
+ */
+function sendWithValidators(
+  ctx: IRequestContext,
+  cacheControl: string,
+  file: { bytes: Uint8Array; stat: StatResult },
+  contentType: string,
+): HandlerResult {
+  const etag = computeETag(file.stat);
+  const ifNoneMatch = ctx.request.headers.get('If-None-Match') ?? undefined;
+  const ifModifiedSince = ctx.request.headers.get('If-Modified-Since') ?? undefined;
+
+  const response = ctx.response.header('ETag', etag);
+  if (file.stat.mtime !== undefined) {
+    response.header('Last-Modified', formatHttpDate(file.stat.mtime));
+  }
+
+  if (shouldReturn304({ stat: file.stat, ifNoneMatch, ifModifiedSince })) {
+    return response.status(304).header('Cache-Control', cacheControl).send();
+  }
+
+  return response
+    .header('Content-Type', contentType)
+    .header('Cache-Control', cacheControl)
+    .send(file.bytes);
 }
 
 /**
@@ -134,15 +214,17 @@ export function createStaticAssetHandler(options: {
       return ctx.response.status(404).send();
     }
 
-    const bytes = await read(relativePath);
-    if (bytes === undefined) {
+    const file = await read(relativePath);
+    if (file === undefined) {
       return ctx.response.status(404).send();
     }
 
-    return ctx.response
-      .header('Content-Type', contentTypeFor(`${assetsDir}/${relativePath}`))
-      .header('Cache-Control', CACHE_CONTROL_IMMUTABLE)
-      .send(bytes);
+    return sendWithValidators(
+      ctx,
+      CACHE_CONTROL_IMMUTABLE,
+      file,
+      contentTypeFor(`${assetsDir}/${relativePath}`),
+    );
   };
 }
 
@@ -186,14 +268,16 @@ export function createPublicFileHandler(options: {
 
     // Strip the single leading slash so the remainder is root-relative;
     // `isLexicallyContained` rejects absolute paths outright.
-    const bytes = await read(decodedPath.slice(1));
-    if (bytes === undefined) {
+    const file = await read(decodedPath.slice(1));
+    if (file === undefined) {
       return undefined;
     }
 
-    return ctx.response
-      .header('Content-Type', contentTypeFor(decodedPath))
-      .header('Cache-Control', CACHE_CONTROL_MUST_REVALIDATE)
-      .send(bytes);
+    return sendWithValidators(
+      ctx,
+      CACHE_CONTROL_MUST_REVALIDATE,
+      file,
+      contentTypeFor(decodedPath),
+    );
   };
 }

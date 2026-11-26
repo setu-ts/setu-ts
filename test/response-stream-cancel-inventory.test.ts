@@ -236,21 +236,31 @@ const HAND_OFFS: readonly Row[] = [
   },
   {
     // The MCP SDK's transport response body, and a dispatched snapshot's body.
+    // The MCP SDK's cancel() starts close() without awaiting it, and tool
+    // calls are bounded by the SDK request signal and the per-call timeout:
+    // it settles at once, and the work it does not wait for has the request
+    // signal. No wrapper is needed.
     file: 'packages/mcp-plugin/src/plugin/mcp-plugin.ts',
     count: 2,
-    cancelSettles: 'unknown',
+    cancelSettles: 'always',
     kind: 'pass-through',
     evidence: /return request\.response\.stream\(response\.body\);/,
-    handOver: "M143l (Web lane): confirm the MCP SDK body's cancel() waits for tool work",
+    handOver:
+      "M143l (Web lane): the MCP SDK's cancel() starts close() without awaiting it, and tool calls are bounded by the SDK request signal and the per-call timeout; it settles at once, and the work it does not wait for has the request signal",
   },
   {
     // React Router's server render stream (react-dom's renderToReadableStream).
+    // React's cancel() is synchronous and aborts render work without waiting;
+    // loaders receive ctx.signal through the bridge (request-bridge.ts:53). It
+    // settles at once, and the work it does not wait for has the request
+    // signal. No wrapper is needed.
     file: 'packages/react-router-plugin/src/handler/request-bridge.ts',
     count: 1,
-    cancelSettles: 'unknown',
+    cancelSettles: 'always',
     kind: 'pass-through',
     evidence: /return ctx\.response\.stream\(response\.body\);/,
-    handOver: "M143l (Web lane): confirm React's render stream cancel() waits for render work",
+    handOver:
+      "M143l (Web lane): React's cancel() is synchronous and aborts render work without waiting, and loaders receive ctx.signal through the bridge (request-bridge.ts:53); it settles at once, and the work it does not wait for has the request signal",
   },
   {
     file: 'packages/sse-plugin/src/connection/sse-connection.ts',

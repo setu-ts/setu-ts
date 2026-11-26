@@ -267,7 +267,9 @@ export const frontend = ReactRouterPlugin({
 The catch-all is mounted on all seven verbs at `joinWildcard(basename)`. `flatRoutes` and file-based
 routing work transparently — they are resolved by the compiled build, not by this plugin.
 
-Responses stream through `IResponse.stream()`; GET and HEAD request bodies are omitted.
+Responses stream through `IResponse.stream()`; GET and HEAD request bodies are omitted. A client
+disconnect settles at once: React's `cancel()` is synchronous and aborts render work without
+waiting, and loaders receive the request signal through the bridge, so no wrapper is needed.
 
 ## Static assets
 
