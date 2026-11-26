@@ -94,6 +94,46 @@ All notable changes to this project are documented here. The format follows
   the schemas are plain JSON Schema objects branded with `withJsonSchema` from `@setu-ts/common`,
   which `ZodToOpenApi.transform` passes through verbatim (a deep-frozen copy) before its Zod check.
   V13-65.
+- **`@setu-ts/worker-pool-plugin` (M143r, #614; V13-131).** `WorkerRunOptions.signal` cancels a call
+  with `signal.reason` unchanged: pre-aborted work is not queued, queued work is withdrawn, and a
+  running call's worker is terminated and replaced as on timeout. Each cancellation increments
+  `worker_pool_tasks_rejected_total{reason="aborted"}` once, without increasing completed or failed
+  counts; aborting after settlement does nothing. A `signal` that is not an `AbortSignal` of this
+  realm now rejects the call with `TypeError` before it is admitted; it used to be ignored. To keep
+  cancelling from such a signal, pass a native `AbortController`'s signal and call
+  `controller.abort(otherSignal.reason)` at once if the other signal is already `aborted`, otherwise
+  from that signal's `abort` event, so the worker call rejects with the original reason; to run
+  without cancellation, omit `signal`.
+
+- **`@setu-ts/common`, `@setu-ts/runtime`, `@setu-ts/kernel` (M143, #613).** Optional
+  `IRuntimeServices.createDnsResolver` and `DnsResolverOptions` select IP-literal name servers with
+  a whole-lookup bound on Node, Bun and Deno. `UNPROCESSED_HEADER` and `UNPROCESSED_SHUTDOWN` export
+  the reserved `x-setu-unprocessed: shutdown` marker set on the kernel's pre-pipeline drain answer,
+  independent of status. An application setting the marker claims no processing and a client that
+  honours the marker may send that request again.
+
+- **`@setu-ts/common` (M143r, #614).** `StorageObjectNotFoundError` (a `404` status hint, the key in
+  `message` and on `.key`, never in the served body) and the upload brand `UPLOAD_METADATA` /
+  `withUploadMetadata` / `uploadMetadataOf` (typed `UploadMetadata`), which `createUploadMiddleware`
+  now carries so a documentation generator can see a multipart route (`@setu-ts/openapi-plugin` does
+  not read it yet).
+
+- **Provider options (M143r, #614; V13-216, V13-228, V13-248, V13-255, V13-119, V12-132).**
+  `requestTimeoutMs` on the `s3`, `b2`, `gcs` and `azure` storage arms (default 30 s), the
+  `aws-kms`, `gcp` and `azure` secrets arms (default 5 s, as Vault; on every storage and secrets arm
+  `requestTimeoutMs: 0` disables the bound, restoring the unbounded calls of before) and the `ses`
+  and `sendgrid` mail arms (default 15 s); `endpoint` on `gcs` (with `endpointAuth`), `azure` (the
+  key form) and `ses`; `disableChallengeResourceVerification` on the `azure` secrets arm;
+  `connectionTimeoutMs`, `greetingTimeoutMs`, `socketTimeoutMs` and `dnsTtlMs` on SMTP (the runtime
+  it reads is the exported `SmtpRuntime` type; under `dnsTtlMs` a send whose connection fails before
+  any SMTP command is sent again on the next resolved address, at most four in all);
+  `exposeCatalogues.keyPrefixes` on the localization catalogue route.
+
+- **Readiness probes (M143r, #614; V13-215, the lane half).** The `gcs` and `azure` storage arms,
+  the `aws-kms`, `gcp` and `azure` secrets arms and the `ses` mail arm report reachability; each
+  reads reachable when the backend answers: an HTTP status below `500`, or for `gcp` any gRPC code
+  but `UNAVAILABLE` and `DEADLINE_EXCEEDED`.
+
 - **`@setu-ts/common`, `@setu-ts/sdk` (M143 Core follow-up, circuit breaker, #612).** A circuit
   breaker can trip on a failure rate: `CircuitBreakerPolicy` gains a rate arm,
   `{ failureRateThreshold, minimumCalls, timeout, resetTimeout }` (`CircuitBreakerRatePolicy`),
@@ -103,12 +143,6 @@ All notable changes to this project are documented here. The format follows
   policy check. The SDK client's `circuitBreaker` takes either arm; `@setu-ts/resilience-plugin`
   still takes only the count arm and refuses a rate policy with a `RangeError` when `wrap()` builds
   the breaker. V13-104.
-- **`@setu-ts/common`, `@setu-ts/runtime`, `@setu-ts/kernel` (#613).** Optional
-  `IRuntimeServices.createDnsResolver` and `DnsResolverOptions` select IP-literal name servers with
-  a whole-lookup bound on Node, Bun and Deno. `UNPROCESSED_HEADER` and `UNPROCESSED_SHUTDOWN` export
-  the reserved `x-setu-unprocessed: shutdown` marker set on the kernel's pre-pipeline drain answer,
-  independent of status. An application setting the marker claims no processing and a client that
-  honours the marker may send that request again.
 
 - **`@setu-ts/common`, `@setu-ts/kernel`, `@setu-ts/runtime` (M143i, #611).** A process that dies
   from an uncaught exception or an unhandled rejection leaves one `fatal` line, `Process failed`,
@@ -121,9 +155,9 @@ All notable changes to this project are documented here. The format follows
   `IHttpAdapter.beginDrain` lets the Node adapter (which also serves Bun's HTTP/2) send HTTP/2
   `GOAWAY` when the drain begins. `IPluginContext.signal` aborts when `stop()` is called during
   `start()`, which now rejects with `StartCancelledError` (new, `@setu-ts/kernel`).
-  `WorkerRunOptions.signal` adds the cancel signal to the worker pool's `run`;
-  `@setu-ts/worker-pool-plugin` does not read it yet (V13-131's worker-pool half, M143r). V13-11,
-  V13-12, V13-13, V13-23, V13-26, V13-43.
+  `WorkerRunOptions.signal` adds the cancel signal to the worker pool's `run`, consumed by
+  `@setu-ts/worker-pool-plugin` in M143r (V13-131). V13-11, V13-12, V13-13, V13-23, V13-26, V13-43.
+
 - **`@setu-ts/react-router-plugin` (M142, #604).** `serviceCall(request, work)` keeps a service
   refusal's status in a loader, action or resource route: an error carrying a 4xx status hint (every
   4xx `HttpError`) is thrown as an RFC 9457 Problem Details `Response`, which React Router returns
@@ -131,15 +165,55 @@ All notable changes to this project are documented here. The format follows
   answered 500. `pageAction(intent, work)` returns such a refusal to the form as
   `{ ok: false, intent, error, status }` (the `PageActionResult` type). A fault, 5xx included, is
   rethrown by both.
+
 - **`@setu-ts/cli` (M142, #604).** `setu check` warns `setu.W007` when a module under `app/` calls
   `fetch` on a path under `/api/`: a page writes through its action. `setu g module --page` writes
   `test/support/pages.ts` (`postForm`, and `pageData`, which reads a route's loader data through
   React Router's decoder). The full-stack template's products page adds a product through its
   action, and a guarded `/logout` page signs out.
+
 - **Docs (M142, #604).** A new guide, [Pages that write through actions](docs/pages.md): forms,
   refusals, uploads, downloads, streams, sign-out and testing pages. `docs/ai.md` shows the chat
   stream from a full-stack page, and the full-stack example creates, refuses, exports and signs out
   through pages.
+- **`@setu-ts/database-plugin` (M143q; V13-238, V13-236, V13-241, #617).** The DynamoDB, Cosmos DB
+  and Bigtable arms take `requestTimeoutMs`, a cancelling bound on the whole call, retries included
+  (default 15 000 ms, `0` disables; DynamoDB and Cosmos DB pass an `AbortSignal`, Bigtable a gRPC
+  deadline plus a whole-read deadline); `clientOptions`, spread first into the SDK constructor the
+  lazy arm builds; and (DynamoDB, Bigtable) `readinessEntity`. The three adapters gain a readiness
+  probe, so `/ready` reports a stopped store: Cosmos DB reads its database, DynamoDB and Bigtable
+  read an absent key of the `readinessEntity`'s table (default the first mapped entity). A unit of
+  work on the three stores can carry `updateWhere` / `deleteWhere` (and so `updateVersioned`): the
+  predicate is checked at the call and carried to the commit, and a commit that loses it throws
+  `SerializationConflictError` (409) and applies nothing.
+
+- **`@setu-ts/queue-plugin` (M143p, #616).** `SnsPublisher.publishJob(name, data, options?)`
+  publishes the job envelope `SqsQueue` reads, and `SqsQueue` reads it through a raw or a wrapped
+  (SNS `Notification`) subscription; with the new `SnsPublisherOptions.telemetry` the publish runs
+  in a producer span and carries its `traceparent` in the envelope, and
+  `SnsPublisherOptions.runtime` supplies job ids (V13-212). `SqsDeadLetterTargetMissingError` and
+  its `SqsDeadLetterTargetMissingReason` are exported. `ISqsTransport` gains optional
+  `getQueueAttributes` and `getQueueUrl` and an `attributes` argument on `send`;
+  `SqsReceivedMessage` gains `messageId`.
+
+- **`@setu-ts/common`, `@setu-ts/messaging-plugin` (M143p, #616).** `SubscribeOptions.fanOut` asks a
+  broker for a subscription that receives every message published after it subscribed, independently
+  of other instances, and `ISubscription.fanOut` confirms that the broker gave one. Every built-in
+  broker honours it (memory, Redis Streams, RabbitMQ, NATS, Kafka, Pub/Sub, Service Bus); `fanOut`
+  with `queue` throws `RangeError`. `IRedisStreamsClient` gains optional `xread` and `xrevrange`,
+  and `fromNodeRedis` implements both. Pub/Sub gains `consumerRetry` and `deadLetterTopic`, Service
+  Bus `consumerRetry`. New errors: `UnroutableMessageError`, `OutboxPublisherConfirmsRequiredError`,
+  `PubSubDeadLetterTopicMissingError`; new types `PubSubCreateOptions`, `PubSubOpenOptions`.
+  `QueueSettlementState` gains `'discarded'`.
+
+- **`@setu-ts/realtime-backplane-plugin` (M143p, #616).** `maxFrameAgeMs` (opt-in, default `0`) on
+  the `'messaging'` and `'redis'` transports drops a frame older than the bound by the receiver's
+  clock; frames carry the sender's `sentAtMs`. `BackplaneFanOutUnsupportedError` and
+  `BackplaneReporter` are exported; `createBackplane`, `MessagingBackplane` and `RedisBackplane`
+  take an optional `now` clock. A publish whose outcome is unknown (it timed out, or the connection
+  was lost after the write) logs one `warn` per failing state,
+  `publish failed; the frame may still arrive late`; a RabbitMQ channel that closes before its
+  confirm logs none.
 
 ### Changed
 
@@ -170,6 +244,100 @@ All notable changes to this project are documented here. The format follows
   conditional helpers `computeETag`, `shouldReturn304` and `formatHttpDate` move to
   `@setu-ts/common`, and `@setu-ts/static-plugin` switches to the shared helpers — its behaviour is
   unchanged.
+- **BREAKING — provider arms (M143r, #614; `@setu-ts/storage-plugin`, `@setu-ts/secrets-plugin`,
+  `@setu-ts/mail-plugin`, `@setu-ts/feature-flags-plugin`, `@setu-ts/notification-plugin`; V13-232,
+  V13-233, V13-234, V13-235, V13-217, V13-245, V13-248, V13-4, V13-193, V13-257).** LaunchDarkly
+  receives `waitForInitialization({ timeout })` (it was passed `timeoutSeconds`, which the SDK does
+  not read, so an unreachable LaunchDarkly held startup forever); `initTimeoutSeconds` must be a
+  finite number in `(0, 2147483]`. Azure storage reads `connectionString` through
+  `fromConnectionString`, signs SAS URLs with the SDK's `generateSasUrl` (an encoded name, the
+  client's own host) and keeps an injected `BlobServiceClient` as given. GCS signed URLs expire in
+  epoch milliseconds (they were always in 1970), the GCS arm turns the SDK's own retry off (a
+  retried `502`/`503` download ended the process on 7.x and 8.x), and `getStream` waits for the
+  first chunk, so an absent object is `null`. The Azure client the storage arm builds makes one
+  attempt per call (the SDK's retry is off, as on GCS), and a storage write or an SES send refused
+  after the SDK retried (`$metadata.attempts` above 1, the AWS default) answers `504`, not `503`, as
+  does a storage write refused by an injected client that records no attempt count: an earlier
+  attempt may have landed. An outage on a storage or secrets arm rejects with a `503`/`504`
+  (`BackendUnavailableError`, `BackendOutcomeUnknownError`, `SecretProviderUnavailableError`); other
+  failures name the provider. An SES or SendGrid send that does not settle in time is a `504`, a
+  refused connection a `503` (a `504` once the SES client has retried, as it does by default: an
+  earlier attempt may have delivered); `SesSdkModule.GetAccountCommand` is optional (a module
+  without it gets no readiness probe). `exists`/`delete` reject on an outage instead of answering
+  "not there", on every provider, `local` included. `delete()` of an absent key is `false` on every
+  provider; S3 and B2 check with a `HEAD` first (a credential without `s3:ListBucket` gets a 403
+  there, so the delete goes on and answers `true`). A missing object is `StorageObjectNotFoundError`
+  (`404`). `b2` with no `region`, `endpoint` or injected `client` refuses to start.
+  `createUploadMiddleware` answers a disallowed type `415`. It refuses, when built, options its
+  upload brand cannot describe (a `RangeError` naming the rule). A key with a `.` or `..` path
+  segment is refused with a `400` by every `StorageService` call and by the S3, B2, GCS and Azure
+  providers used directly (on Azure such a key could reach another container). An empty key or one
+  of only `/`, or one that is not a string (a `String` object included), is refused the same way.
+  Local `get` rejects a permission or I/O failure instead of answering `404`. Copied backend error
+  text has its control characters replaced. An SMTP `contentId` attachment is sent inline. Slack
+  posts the subject in bold before the body.
+
+- **`@setu-ts/runtime` (M143, #613).** `IDnsResolver.resolveHost` now rejects with an
+  `AggregateError` cause containing both address-family failures in A-then-AAAA order; migrate
+  readers of `error.cause.code` to inspect `error.cause.errors`. One successful family still wins.
+
+- **BREAKING — `@setu-ts/queue-plugin` SQS adapter (M143p, #616).**
+  - Renewal reduces timeout-driven redelivery of jobs longer than `visibilityTimeoutSeconds`: the
+    adapter extends visibility every third of the timeout, up to SQS's 12-hour limit (V13-198).
+    `visibilityTimeoutSeconds` outside 1 to 43,200 is refused with a `RangeError`. SQS can still
+    deliver more than once; keep processors idempotent.
+  - A consumed name needs a dead-letter target: `deadLetterQueues[name]`, the queue's own redrive
+    policy, or `deadLetterQueues[name]: false` to discard exhausted jobs. Without one the consumer
+    is refused before its first poll with `SqsDeadLetterTargetMissingError`, so a declared processor
+    fails `app.start()`; a name only enqueued to is never checked (V13-199). An exhausted job is no
+    longer deleted when no target is configured.
+  - When the queue's redrive policy has `maxReceiveCount` at or below a job's `maxAttempts`, the
+    job's attempts are lowered to `maxReceiveCount - 1` (at least 1) with one warning per name, so
+    `onFailed` runs before SQS takes the message (V13-214).
+  - A forwarded dead letter carries `setu-dead-letter-reason`, `setu-attempts` and
+    `setu-source-message-id` message attributes. On `InvalidParameterValue` (SQS's code for an
+    oversize message, also used for other invalid parameters), the forward is retried once without
+    those attributes, with a warning. A failed forward keeps the source message.
+  - A message the adapter cannot read is sent to the dead-letter target with reason `unreadable` and
+    deleted, and its warning carries the message id, never the body (V13-213).
+  - A stale `ack`, retry or dead-letter rejects (reported as `queue job settlement failed`) instead
+    of logging and returning. A dead letter whose copy already reached its target still deletes the
+    source and warns when its claim lapsed during the forward.
+  - Consuming needs `sqs:GetQueueAttributes` (not for a `false` entry; with an explicit target URL a
+    refused read only warns), and `sqs:GetQueueUrl` and `sqs:SendMessage` on a policy target.
+
+- **`@setu-ts/queue-plugin`, every adapter (M143p, #616).** `queue_jobs_total` counts an outcome
+  only after the adapter's settlement call succeeded, and gains the `discarded` outcome; a settle
+  that fails is no longer counted.
+
+- **`@setu-ts/messaging-plugin` (M143p, #616).** Pub/Sub terminal dead-letter forwards always time
+  out after 15,000 ms, even with `publishTimeoutMs: 0`; ordinary publishes still honor 0.
+
+- **BREAKING — `@setu-ts/messaging-plugin`, `@setu-ts/realtime-backplane-plugin` (M143p, #616).**
+  - The backplane's `'messaging'` transport subscribes with `fanOut` and refuses at `register()`
+    with `BackplaneFanOutUnsupportedError` a broker that does not confirm it (Cloudflare's
+    `WorkersBroker`, a `custom` broker that ignores the option); a Redis Streams client without
+    `xread` fails it with a `TypeError`, and Service Bus without `Manage` with the SDK's error. On
+    Kafka, NATS, Redis Streams, Pub/Sub and Service Bus every replica now receives every frame;
+    before, a shared consumer group handed each frame to one replica (V13-258).
+  - Pub/Sub retries a failing handler with a delay by default, and limits attempts only with
+    `deadLetterTopic`; Service Bus retries with a delay and a limit by default. Set
+    `consumerRetry: false` for the old immediate nack or abandon (V13-261). Pub/Sub sets the
+    subscription's retry and dead-letter policies only when it creates the subscription; a missing
+    `deadLetterTopic` then fails the subscribe with `PubSubDeadLetterTopicMissingError`.
+  - A Pub/Sub stream the client library closed is re-opened on a fixed schedule, and the broker
+    reports unreachable while it is closed (V13-260). On an ordering subscription, handlers run one
+    at a time per ordering key, and a failure holds the key's later messages until a held-back
+    message of that key is redelivered, so order is best effort (V13-266); past 10,000 keys held per
+    subscription the least recently used idle key is forgotten, with a warning when its failure is
+    recent enough that order can be lost.
+  - The outbox relay on RabbitMQ publishes with `mandatory`: an unroutable row is retried and then
+    marked `failed`, not `sent`, and the outbox refuses to start on a connection without publisher
+    confirms (`OutboxPublisherConfirmsRequiredError`) (V13-107). Plain `publish()` is unchanged.
+  - The backplane README no longer claims a frame is never delivered late: a publish written to a
+    paused server arrives when it resumes (X3-3). `maxFrameAgeMs` is the opt-in bound; delivery is
+    unchanged by default.
+
 - **BREAKING — `@setu-ts/common`, `@setu-ts/sdk` (M143 Core follow-up, circuit breaker; V13-104,
   #612).** `CircuitBreakerPolicy` is a union of the count and rate arms, so code that reads
   `.threshold` off a `CircuitBreakerPolicy` must narrow first (`policy.threshold !== undefined`).
@@ -184,9 +352,6 @@ All notable changes to this project are documented here. The format follows
   rate field); `NaN` or a numeric string for `threshold`, `timeout` or `resetTimeout` (the old code
   coerced strings); a `timeout` of 0 or less, `Infinity` or above 2147483647, or missing; a
   negative, infinite or over-range `resetTimeout`, or a missing one.
-- **`@setu-ts/runtime` (#613).** `IDnsResolver.resolveHost` now rejects with an `AggregateError`
-  cause containing both address-family failures in A-then-AAAA order; migrate readers of
-  `error.cause.code` to inspect `error.cause.errors`. One successful family still wins.
 
 - **`@setu-ts/kernel` (M143i, #611).** Every `GET` route answers `HEAD` with the `GET`'s headers and
   no body, through a server and through `inject()`, `dispatch()` and `app.fetch()`; an explicit
@@ -209,6 +374,7 @@ All notable changes to this project are documented here. The format follows
   `stop()` during `start()` cancels the start: its close hooks run, a close hook registered later
   runs at once, no later startup step runs, and a `listen()` already pending is closed when it
   resolves; a `stop()` after startup's last step waits for `start()` and stops normally (V13-43).
+
 - **`@setu-ts/runtime` (M143i, #611).** Node answers a refused WebSocket upgrade with the
   framework's response (status, reason phrase, headers, body), as Bun and Deno do;
   `rejectRawUpgrade` takes its reason phrases from a status table (V13-53). Bun keeps a quiet
@@ -222,28 +388,33 @@ All notable changes to this project are documented here. The format follows
   as `Response trailers failed`. Adapter statements (a WebSocket ceiling, Deno's no-`GOAWAY` drain)
   are logged at `warn`, faults at `error`. `onFatalError` does not report a throw an application
   captures with `process.setUncaughtExceptionCaptureCallback` (on Node a rejection too).
+
 - **`@setu-ts/logger-plugin` (M143i, #611).** The request log records `101` (was `200`) for an
   accepted WebSocket upgrade (V13-223), and `499` with `aborted: true` (was the handler's status)
   for a request whose client left before the response (the logger-plugin half of V13-110), so alerts
   that count 5xx request lines no longer count those requests. In a Deno application that logs
   requests, Deno now prints its one-time legacy-abort notice; `--unstable-no-legacy-abort` removes
   it.
+
 - **BREAKING — `@setu-ts/cli` (M143b; V13-140, #610).** `setu new --env-file <path>` and
   `setu generate app --env-file <path>` are renamed `--dotenv <path>`, with the same grammar. Node
   reads `--env-file` anywhere on its command line, even after the script name, so under Node the old
   flag never reached `setu`: Node tried to load the file and exited 9. `--env-file` is now refused
   by name (exit 2) on Bun and Deno too.
+
 - **`@setu-ts/cli`, `@setu-ts/create` (M143b; V13-166, #610).** `setu` and `npm create @setu-ts`
   refuse to start below Node 22.9.0 (exit 1, naming the supported range), the lowest version on
   which the CLI and a generated project both work. Between that floor and the supported range they
   warn and continue. The check is the new `@setu-ts/cli/node-version` subpath (`nodeFloorRefusal`,
   `isNodeBelowFloor`, `isSupportedNode`, `HARD_FLOOR_NODE`, `SUPPORTED_NODE`), which both
   executables load before anything else.
+
 - **`@setu-ts/auth-plugin` (M142, #604).** The sign-in login, callback and logout routes, the SAML
   login, ACS and metadata routes, and the RFC 9728 protected-resource metadata route leave the
   OpenAPI document (`excludeFromDocument`): they are browser redirects, a form post and a discovery
   document a client finds from a `401`'s `WWW-Authenticate`, not API operations. They still answer
   as before.
+
 - **`@setu-ts/cli` (M142, #604).** `setu g module <name> --page` writes a guarded page loader,
   action and CSRF form, and no longer writes `/api/<name>` routes. Pass `--page --api` to generate
   both; without `--page`, the API remains the default. The generated service parses input for both
@@ -253,8 +424,99 @@ All notable changes to this project are documented here. The format follows
   placeholder sign-in. The CLI rewrites `test/support/pages.ts` and `session.ts` only while they
   carry its `Regenerated by setu` first line, and refuses to overwrite a project's own file there.
   Existing modules are untouched.
+- **BREAKING — `@setu-ts/database-plugin` (M143q, #617).** What an existing application meets, each
+  with its way out (`docs/upgrading.md` has the detail). DynamoDB, Cosmos DB and Bigtable calls end
+  at 15 s with 504 (`DatabaseTimeoutError`) where they waited, even where the SDK itself waits
+  without observing cancellation (a Cosmos throttle retry-after under sustained 429s): raise
+  `requestTimeoutMs`, or set `0`. Bigtable client-side metrics are off whenever an endpoint is set
+  (`apiEndpoint`, a private one included, or `BIGTABLE_EMULATOR_HOST`):
+  `clientOptions: { metricsEnabled: true }` keeps them. A NoSQL unit of work whose commit loses a
+  precondition, or a buffered plain update of a row deleted meanwhile, or a DynamoDB commit
+  cancelled with `TransactionConflict`, answers 409 (`SerializationConflictError`) where it was a
+  masked 500, so a retry loop keyed on 409 now retries it. A conditional write to a row a NoSQL unit
+  of work already wrote, or any write after one, is refused by name: write the row once per unit of
+  work. `/ready` can report the three stores down: set `readinessEntity` to a table the
+  application's role can read; with no entity mapped the adapter logs one `warn` and has no probe.
+  Each uncached health check adds one read billed by the provider (the probe is cached 5 s). An
+  injected `IBigtableClient` must accept the new `{ column: { cellLimit } }` filter variant and the
+  optional `{ timeoutMs }` argument; every data-source read asks for the latest cell only (the
+  commit-time precondition read is a filtered check). Prisma conditional and versioned writes on a
+  connector other than PostgreSQL run `updateMany` and a `findUnique` read-back, or `deleteMany`
+  decided by its count, in a short transaction holding a pool connection (`maxWait` 2 s, so pool
+  exhaustion answers 503, `P2028`: size the pool for it); a lost race on MySQL answers 409/404
+  instead of success; a `keyColumns` that matches several rows throws (the root client's short
+  transaction rolls back; a unit of work rolls back when the throw reaches it); a Prisma entity
+  naming `compositeKeyName` without `keyColumns`, or setting an empty `keyColumns`, stops the
+  application at boot (`UnsupportedQueryFeatureError`) until `keyColumns` is set: before, it could
+  look as if it worked while its conditional deletes hit another tenant's row sharing the `id`; a
+  client extension or middleware for `update`/`delete` no longer sees them: hook
+  `updateMany`/`deleteMany` too. Drizzle with MySQL writes through the repository (it was a masked
+  500); its `contains` escapes with `!`; on mysql-proxy a write's read-back runs outside a
+  transaction, with one `warn`. A Prisma `P2010` carrying a duplicate key or a write conflict
+  through `query()` answers 409 where it was 500; mysql2 `ER_LOCK_DEADLOCK` answers 409; a closed
+  mysql2 connection answers 503. Drizzle on mysql2 refuses a session whose `sql_mode` includes
+  `NO_BACKSLASH_ESCAPES`: `connect()` throws `UnsupportedSqlModeError` (new), and so does every
+  later call once a connection the pool opened later reports it; such a connection has the flag
+  stripped from its session `sql_mode` first. `connect()` now reads the session mode (primary and
+  every `withReplicas()` replica), so start fails when MySQL is unreachable or stalls past 2 s,
+  where it used to come up. Turn the mode off for the application's sessions (global `sql_mode`,
+  `init_connect`, the application's own `SET SESSION`).
+- **BREAKING — `@setu-ts/database-plugin` (M143q, #617).** Prisma `updateWhere`, `deleteWhere`,
+  `updateVersioned` and `deleteVersioned` on a connector other than PostgreSQL throw
+  `UnsupportedRelationModeError` (new, no HTTP hint, so a masked 500) at the call when the client's
+  schema sets `relationMode = "prisma"`. Prisma's relation emulation drops the predicate there:
+  `updateMany` selects the matching ids and then updates them by id alone, and the emulated cascade
+  of `deleteMany` deletes children before the parent's predicate is checked, so a lost race read as
+  success (on MySQL 8.4, both of two concurrent conditional updates reported a win in 100 of 100
+  trials). The mode is read at `connect()` from the datasource block of the generated client; when
+  it cannot be read, `connect()` logs one `warn` and the same four writes are refused too, unless
+  the adapter options (or `createPrismaDataSource`'s new last argument) assert
+  `relationMode: 'foreignKeys'` (new option): add it once you have confirmed the schema uses that
+  mode. A schema read as `"prisma"` stays refused with it. Way out: set
+  `relationMode = "foreignKeys"` (the default), or wait for prisma/orm#30758 (fix
+  prisma-engines#5868) and a Setu release that accepts it. PostgreSQL is not refused: Prisma keeps
+  the predicate there, though an emulated `onUpdate: Cascade` can still have run for a write that
+  loses its race. On a MongoDB connector, where Prisma allows only `"prisma"`, the four writes are
+  always refused (no assertion lifts it); the way out is Setu's native MongoDB backend,
+  `DatabasePlugin({ type: 'mongodb', … })`. No application meets this today: Prisma 7 has no MongoDB
+  adapter.
 
 ### Fixed
+
+- **`@setu-ts/database-plugin` (M143q; V13-230, V13-242, V13-243, V13-244, V13-251, V13-231,
+  V13-239, V13-240, V13-249, #617).** On Prisma with MySQL a conditional or versioned write that
+  lost its race reports the miss (409 or 404) instead of returning the stale row: connectors other
+  than PostgreSQL decide from `updateMany`/`deleteMany`'s affected-row count (V13-230). Drizzle on
+  MySQL writes through the repository by the affected-row count and a read-back, its `contains`
+  matches a value holding `!`, `%`, `_` or a backslash literally under the default `sql_mode`
+  (Drizzle on mysql2 does not support `NO_BACKSLASH_ESCAPES` for bound values), and an `offset` with
+  no `limit` pages to the end (V13-243, V13-242). A MySQL deadlock or duplicate key through
+  `query()` answers 409 on both MySQL cells, and a closed mysql2 connection 503 (V13-244, V13-251).
+  A Bigtable project runs on a host without Google credentials (client-side metrics off on an
+  emulator, V13-231), its reads stay flat as a row is updated (latest cell only, V13-239), and its
+  first call on an emulator skips the SDK's credentials lookup (`universeDomain` defaulted when none
+  is configured, V13-240). The agent-run store's `verify()` on DynamoDB or Bigtable carries a cause
+  naming why it refuses and which backends serve it (V13-249).
+- **`@setu-ts/database-plugin` (M143q, #617).** `DatabasePlugin` passes the Drizzle arm's `dialect`
+  option to the adapter. Since 0.2.0 the plugin dropped it, so the dialect was always detected from
+  the Drizzle instance: an explicit `dialect` never overrode detection, and a nested-path filter on
+  an instance whose dialect could not be detected was refused.
+- **Provider arms (#614).** Storage writes answered 502 now reject with `BackendOutcomeUnknownError`
+  (504); reads remain 503. S3 `get`/`getStream` `NoSuchBucket`, Azure `ContainerNotFound` and a GCS
+  `ENOENT` (a local file error) reject instead of signalling an absent object. Azure rejects
+  unsupported body-less downloads and injected cloud calls receive deadline signals. GCS buffered
+  downloads stop at the deadline (an upload cannot be cancelled: past its bound it answers `504`);
+  failed first reads release iterators. A GCS `endpoint` set beside `STORAGE_EMULATOR_HOST` is
+  refused, as is a directly built `GcsProvider` with `endpoint`, no `client` and no `env` (pass
+  `runtime.env`), and the GCS peer floor is `^7.18.0`; a `put` to an authenticated custom endpoint
+  uploads in one multipart request, which carries the credential the SDK's resumable upload drops.
+  Bun filesystem errors preserve their codes. Vault HTTP 5xx reads/writes use
+  `SecretProviderUnavailableError`. A failed, timed-out or invalid LaunchDarkly startup snapshot
+  stays unhealthy until a refill, and a refill from before `stop()` writes nothing into a later
+  start. SMTP DNS refreshes respect failed-attempt TTLs, share lookups, obey the connection timeout
+  and cannot reconnect after disconnect. SES injected probes are bounded. Throwing upload-brand
+  getters are treated as absent, sparse catalogue prefixes are refused and abort getter errors
+  retain their identity.
 
 - **`@setu-ts/runtime` (M143i, #611, security).** On Node, a client that resets its connection while
   a WebSocket upgrade is being decided, or after it was refused, no longer crashes the process with
@@ -262,6 +524,7 @@ All notable changes to this project are documented here. The format follows
   WebSocket route). A refused upgrade's socket is destroyed once its bytes are flushed or once it
   has been idle for 5 s, so a client that never closes its side, or never reads, does not hold the
   descriptor, and a status outside 200–599 is answered as 500.
+
 - **`@setu-ts/session-plugin` (M143a, #609; V13-135, V13-136, V13-137).** On the store strategy a
   `destroy()` or `regenerate()` stays in force whatever request on the session was already in
   flight: a revocation writes a `revoked:`/`superseded:` marker before it deletes the row, and every
@@ -278,6 +541,7 @@ All notable changes to this project are documented here. The format follows
   (`storeCommit: 'changes'`, the new default; `'snapshot'` keeps the whole-payload write), so a
   concurrent request's keys survive. `SessionService.commit` takes an optional `SessionCommitPolicy`
   and returns a `SessionCommitOutcome` (`'written' | 'refused' | 'skipped'`), both exported.
+
 - **`@setu-ts/session-plugin`, `@setu-ts/react-router-plugin` (M143a, #609; V13-111, V13-112,
   V13-20).** A signed-in visitor's response, a response setting the session cookie and one carrying
   a CSRF token answer `Cache-Control: private, no-store` with `Vary: Cookie`, marked as early as
@@ -288,6 +552,7 @@ All notable changes to this project are documented here. The format follows
   a refresh-only commit and a new visitor's CSRF-token-only session are not committed, so a form on
   a page marked `public` fails CSRF. A missing asset starts no session. The React Router bridge sets
   a route's `Cache-Control` instead of appending it.
+
 - **`@setu-ts/cache-plugin` (M143a, #609; V13-111).** `cacheMiddleware` stores no response marked
   `private` or `no-store`, and serves a request carrying `Authorization` or a credential cookie only
   from a `public` entry that does not vary on `Cookie`/`Authorization`, storing only such a
@@ -302,12 +567,15 @@ All notable changes to this project are documented here. The format follows
   to its headers. New option `credentialCookies`. `Cache-Control` directives are read outside quoted
   arguments through the new `cacheControlDirectives` in `@setu-ts/common`, which `session-plugin`
   uses too; a value with an unclosed quote is never stored.
+
 - **`@setu-ts/http-security-plugin` (M143a, #609; V13-34).** Security headers run at priority 10 and
   CORS at 125, so the request-size 400 and 413 carry them.
+
 - **`@setu-ts/openapi-plugin`, `@setu-ts/common` (M143a, #609; V13-60).** Swagger UI's Try-it-out
   sends the form-CSRF token on same-origin unsafe calls, from a new `GET <docs>/csrf-token` route
   read through `ICsrfTokenAccess` (`CSRF_TOKEN_ACCESS_STATE_KEY`, new in `@setu-ts/common`). The
   docs page, spec and assets commit no session.
+
 - **`@setu-ts/cli` (M143b; V13-36, V13-141, V13-142, V13-143, V13-145, V13-148, V13-154, V13-161,
   V13-168, #610).** A built-in option given with no value (`--template` at the end, `--template=`)
   is refused by name with exit 2, where it silently meant the default. `setu new` refuses a target
@@ -322,6 +590,18 @@ All notable changes to this project are documented here. The format follows
   sets `PUBSUB_EMULATOR_HOST`, `setu add` names it as the emulator's address, and the generated
   `test` scripts load the dotenv the way `start` does. A new npm or Bun workspace's root `test`
   passes while it has no members, through a generated `scripts/test.mjs`.
+
+### Security
+
+- **`@setu-ts/database-plugin` (M143q, #617).** V13-272: Drizzle on mysql2 under
+  `NO_BACKSLASH_ESCAPES` was open to SQL injection through any bound string: mysql2 3.24 writes
+  bound values into the query text, escaping `'` as `\'`, and under that mode the quote ends the
+  literal, so a value such as `' OR 1=1 -- ` matched every row. The adapter now refuses the mode
+  with `UnsupportedSqlModeError` at `connect()`. On a pool, each connection opened later reads its
+  mode and has the flag removed before its first caller statement, and once one reported it every
+  later adapter call refuses. A session the application switches itself with `SET SESSION` after the
+  check, connections the pool opened before `connect()`, and mysql-proxy (no connection held) are
+  not covered. mysql2 fixes the escaping in sidorares/node-mysql2#4684, not yet in a stable release.
 
 ## [0.13.0] — 2026-11-17
 
