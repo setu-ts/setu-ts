@@ -53,6 +53,24 @@ const CLIENT_REASONS: ReadonlySet<string> = new Set([
   'token-confined',
 ]);
 
+/**
+ * The state key the guard reads after a denial to answer `503` (M143l §3.8,
+ * D8). Internal to `auth-plugin`: declared here, not in `common`, and not
+ * exported from the package barrel — the B6 state-key precedent.
+ */
+export const GRANT_OUTAGE_STATE_KEY = 'auth-plugin:grant-outage';
+
+/**
+ * The reasons a denial is an OUTAGE: the grant source could not answer — it
+ * failed, timed out, or answered more than `maxGrantsPerPrincipal`. The guard
+ * reading the side channel answers these `503`, never `403` (D8).
+ */
+const OUTAGE_REASONS: ReadonlySet<string> = new Set([
+  'source-timeout',
+  'source-failed',
+  'grant-limit',
+]);
+
 /** What the evaluator reads besides its configuration. */
 export interface ScopedEvaluatorDeps {
   /** The grant and custom-role resolver. */
@@ -177,6 +195,16 @@ export class ScopedEvaluator {
       context,
     );
     if (!resolved.ok) {
+      // The side channel (M143l §3.8, D8): a grant source that cannot answer
+      // is an outage. The check itself still answers `false` — it never
+      // throws — but the evaluated request's state carries the reason, and
+      // the scoped and policy guards read it after a denial to answer `503`
+      // instead of `403`. Only the three outage reasons mark it: a
+      // `resolver-*` or `custom-roles-*` failure, and `evaluation-failed`,
+      // is application code, not a backend, and keeps its `403`.
+      if (OUTAGE_REASONS.has(resolved.reason)) {
+        context?.state.set(GRANT_OUTAGE_STATE_KEY, true);
+      }
       return resolved;
     }
     if (resolved.dropped > 0) {

@@ -12,6 +12,7 @@
  */
 import {
   CAPABILITIES,
+  respondWithError,
   respondWithAuthorizationFailure,
   SCOPED_RBAC_POLICY,
   scopedPermissionAbility,
@@ -30,6 +31,7 @@ import type {
 import { AuthPluginConfigurationError } from '../errors.ts';
 import { brandPolicyGuard } from '../policies/policy-guard.ts';
 import { readName, readScopeRef } from './model.ts';
+import { GRANT_OUTAGE_STATE_KEY } from './scoped-policy.ts';
 
 /**
  * Options of a scoped guard.
@@ -93,6 +95,20 @@ async function resolveScope(
   return typeof source === 'function' ? await source(ctx) : source;
 }
 
+/**
+ * Answers the grant-outage `503` (M143l §3.8, D8): the guard reads the
+ * side channel the evaluator sets on the evaluated request after a denial,
+ * and answers directly — as it already does for `403` — because the
+ * kernel's fallback serves only 4xx hints.
+ */
+export function respondWithGrantOutage(ctx: IRequestContext): void {
+  respondWithError(ctx, {
+    status: 503,
+    title: 'Service Unavailable',
+    detail: 'Authorization grants could not be resolved.',
+  });
+}
+
 function scopedGuard(
   abilities: readonly string[],
   combine: Combine,
@@ -144,6 +160,14 @@ function scopedGuard(
       }
     }
     if (!allowed) {
+      // The grant outage (M143l §3.8, D8): the evaluator marked the
+      // evaluated request, and the guard reads it after a denial to answer
+      // `503` instead of `403` — a `403` would tell the client and its
+      // retry logic the user lacks the grant.
+      if (ctx.state.get(GRANT_OUTAGE_STATE_KEY) === true) {
+        respondWithGrantOutage(ctx);
+        return;
+      }
       respondWithAuthorizationFailure(
         ctx,
         user === null ? 'authentication-required' : 'insufficient-privileges',
