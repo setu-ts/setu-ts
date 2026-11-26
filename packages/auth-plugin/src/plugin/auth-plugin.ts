@@ -44,7 +44,7 @@ import { createDefaultAuthHttp } from '../issuers/auth-http.ts';
 import { IssuerStrategy } from '../strategies/issuer-strategy.ts';
 import { compileSignIn } from '../sign-in/config.ts';
 import type { CompiledSignIn } from '../sign-in/config.ts';
-import { compileResourceServer } from '../resource-server/config.ts';
+import { compileResourceServer, createResourceHosts } from '../resource-server/config.ts';
 import type { CompiledResourceServer } from '../resource-server/config.ts';
 import { bearerChallenge } from '../resource-server/challenge.ts';
 import { registerMetadataRoute } from '../resource-server/metadata-route.ts';
@@ -209,6 +209,13 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
         // Swallowed deliberately.
       }
     };
+    // Per-host resource surface (M143l §3.7): the predicate runs once per
+    // challenge or metadata request, and the per-origin document is cached in a
+    // bounded LRU. Unset `resourceHosts` keeps the fixed value for every request.
+    const resourceHosts =
+      compiledResourceServer === null
+        ? null
+        : createResourceHosts(compiledResourceServer, options.resourceServer?.resourceHosts, warn);
 
     // Build strategies list
     const strategies: IAuthStrategy[] = [];
@@ -292,6 +299,9 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
             debug(`auth-plugin: issuer '${name}' token refused (${reason})`),
           ...(options.jwt?.header !== undefined ? { header: options.jwt.header } : {}),
           ...(options.jwt?.scheme !== undefined ? { scheme: options.jwt.scheme } : {}),
+          // The per-host resource (M143l §3.7): the request's substituted
+          // resource is an accepted `aud` on that host's requests only.
+          ...(resourceHosts === null ? {} : { resourceHosts }),
         }),
       );
       // Abort key-set fetches at the START of stop(): the kernel drains
@@ -543,8 +553,8 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
     }
     ctx.services.register(CAPABILITIES.AUTH, authService);
 
-    if (compiledResourceServer !== null) {
-      registerMetadataRoute(ctx.router, compiledResourceServer);
+    if (compiledResourceServer !== null && resourceHosts !== null) {
+      registerMetadataRoute(ctx.router, compiledResourceServer, resourceHosts);
     }
 
     // One challenge writer for every 401/scope-403 producer (M132 §3.3),
@@ -571,7 +581,14 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
             : { apiKeyHeader: options.apiKey.header ?? 'X-API-Key' }),
           ...(compiledResourceServer === null
             ? {}
-            : { resourceMetadata: compiledResourceServer.metadataUrl }),
+            : {
+                resourceMetadata: compiledResourceServer.metadataUrl,
+                // The per-host `resource_metadata` (M143l §3.7): names the
+                // request's host when the predicate accepts it.
+                ...(resourceHosts === null
+                  ? {}
+                  : { resourceMetadataFor: resourceHosts.metadataUrlFor }),
+              }),
         }),
         { name: 'bearer-challenge', priority: AUTH_MIDDLEWARE_PRIORITY },
       );

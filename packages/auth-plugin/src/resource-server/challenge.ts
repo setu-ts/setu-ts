@@ -93,6 +93,12 @@ function requiredScopesOf(ctx: IRequestContext): readonly string[] | undefined {
 export interface BearerChallengeDeps {
   /** The RFC 9728 metadata URL, when `resourceServer` is configured. */
   readonly resourceMetadata?: string;
+  /**
+   * The per-host metadata URL (M143l §3.7), when `resourceServer.resourceHosts`
+   * is configured. Read once per challenge so the `resource_metadata` names the
+   * request's host when the predicate accepts it.
+   */
+  readonly resourceMetadataFor?: (ctx: IRequestContext) => string;
   /** The header the bearer strategies read (`jwt.header`); default `authorization`. */
   readonly header?: string;
   /** The scheme the bearer strategies read (`jwt.scheme`); default `bearer`. */
@@ -161,11 +167,22 @@ function challengeApplies(
  */
 export function bearerChallenge(deps: BearerChallengeDeps = {}): MiddlewareFunction {
   const resourceMetadata = deps.resourceMetadata;
+  const resourceMetadataFor = deps.resourceMetadataFor;
   const header = deps.header ?? 'authorization';
   const scheme = (deps.scheme ?? 'bearer').toLowerCase();
   const apiKeyHeader = deps.apiKeyHeader;
-  const withMetadata = (options: BearerChallengeOptions): BearerChallengeOptions =>
-    resourceMetadata === undefined ? options : { ...options, resourceMetadata };
+  // The `resource_metadata` follows the request's host when `resourceHosts` is
+  // configured (M143l §3.7); the predicate runs once per challenge here.
+  const withMetadata = (
+    ctx: IRequestContext,
+    options: BearerChallengeOptions,
+  ): BearerChallengeOptions => {
+    if (resourceMetadata === undefined && resourceMetadataFor === undefined) {
+      return options;
+    }
+    const url = resourceMetadataFor !== undefined ? resourceMetadataFor(ctx) : resourceMetadata;
+    return url === undefined ? options : { ...options, resourceMetadata: url };
+  };
   return async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
     try {
       await next();
@@ -179,7 +196,7 @@ export function bearerChallenge(deps: BearerChallengeDeps = {}): MiddlewareFunct
         ctx.response.header(
           'WWW-Authenticate',
           formatBearerChallenge(
-            withMetadata(carriesBearer(ctx, header, scheme) ? { error: 'invalid_token' } : {}),
+            withMetadata(ctx, carriesBearer(ctx, header, scheme) ? { error: 'invalid_token' } : {}),
           ),
         );
       }
@@ -197,7 +214,7 @@ export function bearerChallenge(deps: BearerChallengeDeps = {}): MiddlewareFunct
       const options: BearerChallengeOptions = carriesBearer(ctx, header, scheme)
         ? { error: 'invalid_token' }
         : {};
-      ctx.response.header('WWW-Authenticate', formatBearerChallenge(withMetadata(options)));
+      ctx.response.header('WWW-Authenticate', formatBearerChallenge(withMetadata(ctx, options)));
       return;
     }
     if (snapshot.status === 403) {
@@ -207,7 +224,7 @@ export function bearerChallenge(deps: BearerChallengeDeps = {}): MiddlewareFunct
       }
       ctx.response.header(
         'WWW-Authenticate',
-        formatBearerChallenge(withMetadata({ error: 'insufficient_scope', scopes })),
+        formatBearerChallenge(withMetadata(ctx, { error: 'insufficient_scope', scopes })),
       );
     }
   };

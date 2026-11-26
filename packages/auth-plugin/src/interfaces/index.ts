@@ -15,6 +15,7 @@ import type {
   PolicyDefinition,
   RbacConfig,
   RegistryFactory,
+  RequestOrigin,
   ScopedGrant,
   ScopeRef,
   SessionView,
@@ -329,6 +330,20 @@ export interface ResourceServerOptions {
    * as the document's `resource` and used to derive the metadata path.
    */
   readonly resource: string;
+  /**
+   * Per-host resource (M143l §3.7): when set, a request whose origin differs
+   * from `resource`'s and for which the predicate returns `true` is served the
+   * metadata document and challenge naming `resource` with its origin replaced
+   * by the request's (path unchanged), and a token whose `aud` is that
+   * substituted resource is accepted on that host's requests only. The
+   * predicate receives the request's `RequestOrigin` (`{ protocol, host,
+   * origin }`); a throw is treated as `false` and warned once, and a
+   * substituted URL that fails the `resource` URL check (https, or http on a
+   * localhost name) falls back to the fixed value, warned once per origin.
+   * Omit to keep the fixed value for every request.
+   * @since 0.14.0
+   */
+  readonly resourceHosts?: (origin: RequestOrigin) => boolean;
   /**
    * Authorization-server issuer identifiers. Defaults to the distinct `issuer`
    * values of `issuers`; omitted from the document when empty.

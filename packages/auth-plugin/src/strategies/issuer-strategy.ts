@@ -38,6 +38,15 @@ export interface IssuerStrategyOptions {
   /** Token header; Cookie in any case is refused because it is ambient. */
   readonly header?: string;
   readonly scheme?: string;
+  /**
+   * The per-host resource surface (M143l §3.7). When present, the request's
+   * substituted resource (computed only for a request the predicate accepted)
+   * is an accepted `aud` in addition to the configured `audience` — so a token
+   * for one tenant host is refused on every other host (the RFC 8707 binding).
+   */
+  readonly resourceHosts?: {
+    readonly extraAudienceFor: (request: { readonly url: string }) => string | undefined;
+  };
 }
 
 /**
@@ -51,6 +60,8 @@ export class IssuerStrategy implements IAuthStrategy {
   readonly #report: TokenRefusalReporter;
   readonly #header: string;
   readonly #scheme: string;
+  readonly #extraAudienceFor:
+    ((request: { readonly url: string }) => string | undefined) | undefined;
 
   /**
    * @param options - Bindings, runtime, reporter, and the header/scheme to read
@@ -76,6 +87,7 @@ export class IssuerStrategy implements IAuthStrategy {
     );
     this.#report = options.report;
     this.#header = options.header ?? 'authorization';
+    this.#extraAudienceFor = options.resourceHosts?.extraAudienceFor;
     if (this.#header.toLowerCase() === 'cookie') {
       throw new AuthPluginConfigurationError('Issuer header must not be Cookie');
     }
@@ -125,7 +137,11 @@ export class IssuerStrategy implements IAuthStrategy {
     // before the extraction: a throw anywhere in here must not escape into the
     // strategy chain, which would turn a refused token into a 500.
     try {
-      const outcome = await verifier.verify(compact);
+      // The per-call extra audience (M143l §3.7): the request's substituted
+      // resource, computed only for a request the predicate accepted, so a
+      // token for one tenant host is refused on every other host.
+      const extraAudience = this.#extraAudienceFor?.(request);
+      const outcome = await verifier.verify(compact, extraAudience);
       if (outcome.ok === false) {
         this.#report(binding.issuer.name, outcome.reason);
         return null;

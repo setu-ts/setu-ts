@@ -9,6 +9,8 @@
  * @module
  */
 
+import type { IRequestContext, RequestOrigin } from '@setu-ts/common';
+import { requestOriginOf } from '@setu-ts/common';
 import type { ResourceServerOptions } from '../interfaces/index.ts';
 import { AuthPluginConfigurationError } from '../errors.ts';
 import { isAcceptableUrl } from '../issuers/trusted-issuer.ts';
@@ -144,5 +146,200 @@ export function compileResourceServer(
     metadataPath,
     metadataUrl,
     body: JSON.stringify(document),
+  };
+}
+
+/**
+ * The per-host resource surface (M143l §3.7).
+ *
+ * When `resourceHosts` is configured, a request whose origin differs from the
+ * configured `resource`'s and for which the predicate accepts it is served the
+ * metadata document and challenge naming `resource` with its origin replaced by
+ * the request's (path unchanged, so the route registration is unchanged), and a
+ * token whose `aud` is that substituted resource is accepted on that host's
+ * requests only (the RFC 8707 binding).
+ *
+ * The predicate is application code, so it runs at most once per challenge or
+ * metadata request, and the per-origin document body is built on demand and
+ * cached per origin in a bounded LRU (1,000 entries). A throw is treated as
+ * `false` and warned once; a substituted URL that fails the same `isAcceptableUrl`
+ * check as the configured `resource` (https, or http on a localhost name) uses
+ * the fixed value and is warned once per origin.
+ *
+ * The per-host document is `public, max-age=300`: it is correct in a shared
+ * cache because the cache keys on the host the origin was derived from, which
+ * holds for a proxy that sets `X-Forwarded-Host` from `Host`.
+ *
+ * @module
+ */
+
+/** The LRU bound for the per-origin document cache. */
+const RESOURCE_HOSTS_CACHE_LIMIT = 1000;
+
+/**
+ * The per-host resource surface. The metadata route, the Bearer challenge and
+ * the issuer strategy all read the resource through it, so the predicate runs
+ * once per request and the per-origin document is built once per origin.
+ */
+export interface ResourceHosts {
+  /**
+   * The resource identifier for a request context (the challenge reads it here
+   * to derive the `resource_metadata` URL).
+   * @param ctx - The request context
+   * @returns The configured resource, or the substituted one when the predicate
+   *   accepts the request's origin
+   */
+  resourceFor(ctx: IRequestContext): string;
+  /**
+   * The resource identifier for a bare request (the issuer strategy reads it
+   * here: a strategy receives an `IRequest`, not a context, so it uses the
+   * request-URL origin — the same fallback `requestOriginOf` uses without
+   * http-security).
+   * @param request - The incoming request
+   * @returns The configured resource, or the substituted one when the predicate
+   *   accepts the request's URL origin
+   */
+  resourceForRequest(request: { readonly url: string }): string;
+  /**
+   * The per-call extra audience for a bare request (the issuer strategy reads
+   * it here, M143l §3.7): the request's substituted resource, computed only
+   * for a request the predicate accepted — so a token for one tenant host is
+   * refused on every other host (the RFC 8707 binding). `undefined` when the
+   * request's resource is the fixed value (the base host, or a host the
+   * predicate does not accept), in which case the configured `audience` alone
+   * is accepted, as before.
+   * @param request - The incoming request
+   * @returns The substituted resource, or `undefined`
+   */
+  extraAudienceFor(request: { readonly url: string }): string | undefined;
+  /**
+   * The serialized metadata document for a request context (the metadata route
+   * serves it). The configured document when the request's origin is the
+   * configured one, or the predicate does not accept it.
+   * @param ctx - The request context
+   * @returns The document body
+   */
+  documentFor(ctx: IRequestContext): string;
+  /**
+   * The metadata URL for a request context (the challenge's
+   * `resource_metadata`). The path is unchanged; only the origin follows the
+   * resource.
+   * @param ctx - The request context
+   * @returns The metadata URL
+   */
+  metadataUrlFor(ctx: IRequestContext): string;
+  /**
+   * The number of per-origin documents currently cached.
+   * @returns The cache size
+   */
+  size(): number;
+}
+
+/**
+ * Builds the per-host resource surface for a compiled resource server.
+ *
+ * @param compiled - The compiled resource server (its `resource` is the fixed
+ *   value, its `body` the fixed document)
+ * @param predicate - The `resourceHosts` predicate, or `undefined` to keep the
+ *   fixed value for every request
+ * @param warn - Where a predicate throw or an unacceptable substituted URL is
+ *   reported (at most once each, per origin)
+ * @returns The resource surface
+ */
+export function createResourceHosts(
+  compiled: CompiledResourceServer,
+  predicate: ((origin: RequestOrigin) => boolean) | undefined,
+  warn: (message: string) => void,
+): ResourceHosts {
+  if (predicate === undefined) {
+    return {
+      resourceFor: () => compiled.resource,
+      resourceForRequest: () => compiled.resource,
+      extraAudienceFor: () => undefined,
+      documentFor: () => compiled.body,
+      metadataUrlFor: () => compiled.metadataUrl,
+      size: () => 0,
+    };
+  }
+  const base = new URL(compiled.resource);
+  // The per-origin document differs from the fixed one only in its `resource`
+  // member, so it is derived by rewriting that one field rather than re-run
+  // through `compileResourceServer`.
+  const documentFor = (resource: string): string =>
+    JSON.stringify({ ...JSON.parse(compiled.body), resource });
+  const cache = new Map<string, { readonly resource: string; readonly body: string }>();
+  const warned = new Set<string>();
+  let warnedThrow = false;
+  const warnOnce = (origin: string, message: string): void => {
+    if (!warned.has(origin)) {
+      warned.add(origin);
+      warn(message);
+    }
+  };
+  const resolve = (origin: RequestOrigin): { readonly resource: string; readonly body: string } => {
+    if (origin.origin === base.origin) {
+      return { resource: compiled.resource, body: compiled.body };
+    }
+    let accepted: boolean;
+    try {
+      accepted = predicate(origin);
+    } catch {
+      // A throwing predicate is treated as `false` and warned once.
+      if (!warnedThrow) {
+        warnedThrow = true;
+        warn('auth-plugin: resourceServer.resourceHosts predicate threw; treating as false');
+      }
+      accepted = false;
+    }
+    if (!accepted) {
+      return { resource: compiled.resource, body: compiled.body };
+    }
+    const substituted = `${origin.origin}${base.pathname}`;
+    if (!isAcceptableUrl(substituted)) {
+      warnOnce(
+        origin.origin,
+        `auth-plugin: resourceServer.resourceHosts substituted resource '${substituted}' is not acceptable; using the fixed resource`,
+      );
+      return { resource: compiled.resource, body: compiled.body };
+    }
+    const cached = cache.get(origin.origin);
+    if (cached !== undefined) {
+      // LRU: move the entry to the most-recent position.
+      cache.delete(origin.origin);
+      cache.set(origin.origin, cached);
+      return cached;
+    }
+    const entry = { resource: substituted, body: documentFor(substituted) };
+    if (cache.size >= RESOURCE_HOSTS_CACHE_LIMIT) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) {
+        cache.delete(oldest);
+      }
+    }
+    cache.set(origin.origin, entry);
+    return entry;
+  };
+  const originOf = (request: { readonly url: string }): RequestOrigin => {
+    const url = new URL(request.url);
+    const protocol: 'http' | 'https' = url.protocol === 'https:' ? 'https' : 'http';
+    return { protocol, host: url.host, origin: `${protocol}://${url.host}` };
+  };
+  return {
+    resourceFor: (ctx) => resolve(requestOriginOf(ctx)).resource,
+    resourceForRequest: (request) => resolve(originOf(request)).resource,
+    extraAudienceFor: (request) => {
+      const origin = originOf(request);
+      const resource = resolve(origin).resource;
+      return resource === compiled.resource ? undefined : resource;
+    },
+    documentFor: (ctx) => resolve(requestOriginOf(ctx)).body,
+    metadataUrlFor: (ctx) => {
+      const origin = requestOriginOf(ctx);
+      const resource = resolve(origin).resource;
+      return resource === compiled.resource
+        ? compiled.metadataUrl
+        : `${origin.origin}${compiled.metadataPath}`;
+    },
+    size: () => cache.size,
   };
 }
