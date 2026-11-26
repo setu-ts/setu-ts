@@ -393,26 +393,31 @@ the developer impact: the upgrade-note line and the way out. The D-numbers are t
   `async`, `page-route-matcher.ts:213`, awaited at `application.ts:1858`) keeps its match cache
   keyed by method class and path only (`:219-248`); intent filtering runs per request on the cached
   result, never inside the cache, so one request's intent cannot decide another's. It reads `intent`
-  from an `application/x-www-form-urlencoded` or `multipart/form-data` body through
-  `ctx.request.formData()` (memoized, so React Router's action still reads the body; else
+  from an `application/x-www-form-urlencoded` body through `ctx.request.formData()` (memoized; else
   `parseFormBody(await ctx.request.bytes(), ct)` when `formData` is absent,
-  `common/src/http.ts:173`), and from an `application/json` object body through the memoized
-  `ctx.request.json()` (`fetch-mapping.ts:245`), the top-level `intent` property. **No size cap of
-  its own (revised 2026-11-23, trap analysis):** every read goes through `bytes()`, which the
-  runtime already bounds by `runtime.maxBodyBytes` (1 MiB default, `fetch-mapping.ts:38-60`), the
-  same bound the React Router action's own read meets (`request-bridge.ts:46-47`). An upload
-  middleware whose own `maxBytes` is lower than the runtime's still refuses the body with its `413`,
-  after the selector parsed it within the runtime bound: a CPU cost bounded by the same limit every
-  action already pays. The policy runs when the field equals one of the listed values, and also when
-  the body has no single string `intent` field, is not a form or JSON object, or fails to parse
-  (fail safe: a guard is never skipped by omitting or garbling the field). It is skipped only when a
-  read body names a different intent. When an action request on a route with intent policies carries
-  no `intent` field at all, the plugin logs one `warn` per route id (through `ctx.logger`, when
-  registered): "An action on route '<id>' had no intent field; intent policies <names> ran." That
-  catches the forgotten `name="intent"` in development. A route with no intent policy reads no body.
-  Docs show the auth half: `rateLimitMiddleware` as such a policy keys on `user:<id>` because page
-  groups run after the global `auth` middleware; for a limit inside the action's own code, the
-  documented tool is `createQuota` (`reserve`).
+  `common/src/http.ts:173`); from a `multipart/form-data` body **with the runtime's own parser, the
+  one the React Router action uses** (D18, 2026-11-27):
+  `new Response(await ctx.request.bytes(), { headers: { 'content-type': ct } }).formData()`, because
+  the kernel's multipart parser and the runtime's disagree on a duplicate `name=` parameter and on
+  `name*=` (review round 1, measured on Node 24, Bun 1.4.5 and Deno 2.9.6), and a policy that reads
+  a different `intent` than the action can be skipped while the action runs; and from an
+  `application/json` object body through the memoized `ctx.request.json()` (`fetch-mapping.ts:245`),
+  the top-level `intent` property. **No size cap of its own (revised 2026-11-23, trap analysis):**
+  every read goes through `bytes()`, which the runtime already bounds by `runtime.maxBodyBytes` (1
+  MiB default, `fetch-mapping.ts:38-60`), the same bound the React Router action's own read meets
+  (`request-bridge.ts:46-47`). An upload middleware whose own `maxBytes` is lower than the runtime's
+  still refuses the body with its `413`, after the selector parsed it within the runtime bound: a
+  CPU cost bounded by the same limit every action already pays. The policy runs when the field
+  equals one of the listed values, and also when the body has no single string `intent` field, is
+  not a form or JSON object, or fails to parse (fail safe: a guard is never skipped by omitting or
+  garbling the field). It is skipped only when a read body names a different intent. When an action
+  request on a route with intent policies carries no `intent` field at all, the plugin logs one
+  `warn` per route id (through `ctx.logger`, when registered): "An action on route '<id>' had no
+  intent field; intent policies <names> ran." That catches the forgotten `name="intent"` in
+  development. A route with no intent policy reads no body. Docs show the auth half:
+  `rateLimitMiddleware` as such a policy keys on `user:<id>` because page groups run after the
+  global `auth` middleware; for a limit inside the action's own code, the documented tool is
+  `createQuota` (`reserve`).
 - **Why:** no compared framework attaches a limiter below a route or action (Rails `only:`, ASP.NET
   per endpoint, Fastify per route); Remix and React Router put intent logic in the action branch and
   Express offers `skip`. A declarative intent filter is the smallest step that lets the framework's
@@ -544,6 +549,25 @@ the developer impact: the upgrade-note line and the way out. The D-numbers are t
 - **ROADMAP deliverable:** the M143l Outcome's "an API-key header as a parameter" is rewritten to
   "an API key offered per operation through its security scheme", recording D15, in this PR.
 - **Test home:** `openapi-plugin/test/unit/openapi-generator.test.ts` (extended).
+
+### 3.18 `@Subscribe` warns when the broker does not confirm fan-out (from M143p's review)
+
+- **Decision:** `decorator-plugin/src/plugin/ingress-registration.ts` keeps the subscription
+  `broker.subscribe` returns. When `entry.options?.fanOut === true` and
+  `subscription.fanOut !== true`, it logs once through
+  `ctx.logger?.warn('@Subscribe fanOut subscription was not confirmed by the broker', { topic, handler: '<Class>.<method>' })`.
+  Once per subscription: one decorated method is one `broker.subscribe` call at registration.
+  Support is read only from the committed `ISubscription.fanOut` marker
+  (`common/src/services/messaging.ts`, M143p #616); nothing reads the broker's type. No refusal,
+  matching M143p's declarative path (`messaging-plugin.ts` `subscribeDefinition`, same rule and
+  wording).
+- **Why:** one capability, every entry point honours the same rule (CLAUDE.md self-review).
+- **Developer impact:** additive, a log line where there was silence. Upgrade note:
+  "`@Subscribe(topic, { fanOut: true })` warns when the broker does not confirm fan-out." Way out: a
+  broker that supports `fanOut`, or drop the option.
+- **Test home:** `decorator-plugin/test/unit/` ingress-registration test (extended): a fake broker
+  returning `{ fanOut: true }` and `{}`; warns once with the topic for the unconfirmed one; nothing
+  for the confirmed one; nothing when `fanOut` was not requested.
 
 ## 4. Exported surface — every symbol names its consumer
 
@@ -703,7 +727,6 @@ cross a trust boundary), by a fresh agent on the committed tree.
   only; page routes are excluded from the document by the starter).
 - Multi-tenancy exempting the metadata path (X6, Data lane).
 - The SDK's binary and idempotency halves (X2, CLI lane); `@ApiResponse({ content })` (X3).
-- A scheme selector per route (`requireAuth({ strategies })`): larger than V13-64 needs.
 - Changing the ETag form: the shared helper keeps static-plugin's rule (strong `"size-mtimeMs"`,
   weak when `mtime` is absent).
 
@@ -763,25 +786,26 @@ code against it.
 **Maintainer, in this session: "Accept all as revised."** Every recommendation is accepted in its
 revised form.
 
-| D   | Answer                                                                                                                                                    |
-| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| D1  | (a) Core follow-up branch `feat/m143-core-response-content`, built first; this branch merges it                                                           |
-| D2  | (a) `content` map                                                                                                                                         |
-| D3  | (a) `formJson(schema)`                                                                                                                                    |
-| D4  | (a) inline single-use and primitive anonymous definitions                                                                                                 |
-| D5  | (d) the API-key rule plus `requireAuth({ strategies })`; no `challenge.exclude` (§3.5)                                                                    |
-| D6  | (a) `documents` by `prefixes` (segment boundary; trailing `/` or `/*` refused)                                                                            |
-| D7  | (a) revised: `resourceHosts`, and the accepted host's resource is also an accepted audience on that host's requests                                       |
-| D8  | (a) `503` for `source-timeout`, `source-failed`, `grant-limit`; application-code failures stay `403`                                                      |
-| D9  | (a) revised: `PagePolicy.intent` from form and JSON bodies within the runtime bound, fail safe, one warning per route with no intent field                |
-| D10 | (a) for the helper; `static-plugin`'s switch (X4) done in this letter (maintainer 2026-11-24, "M143l does it"); `static-plugin` stays in the Workers lane |
-| D11 | (a) `localization` option and `REQUEST_LOCALIZER`                                                                                                         |
-| D12 | (a) `x-setu-idempotency-key: true`                                                                                                                        |
-| D13 | (a) exclude `GET`/`DELETE`, document `POST`                                                                                                               |
-| D14 | (a) V13-58 (§3.2) is built after #614 merges; Zoo code's run excludes it                                                                                  |
-| D15 | (a) no header parameter; reserved names dropped with a warning; ROADMAP Outcome reworded                                                                  |
-| D16 | (a) `decorator-plugin` joins the Web lane for `ApiResponseConfig.content`                                                                                 |
-| D17 | (a) documents built in `onBootstrap`                                                                                                                      |
+| D   | Answer                                                                                                                                                      |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1  | (a) Core follow-up branch `feat/m143-core-response-content`, built first; this branch merges it                                                             |
+| D2  | (a) `content` map                                                                                                                                           |
+| D3  | (a) `formJson(schema)`                                                                                                                                      |
+| D4  | (a) inline single-use and primitive anonymous definitions                                                                                                   |
+| D5  | (d) the API-key rule plus `requireAuth({ strategies })`; no `challenge.exclude` (§3.5)                                                                      |
+| D6  | (a) `documents` by `prefixes` (segment boundary; trailing `/` or `/*` refused)                                                                              |
+| D7  | (a) revised: `resourceHosts`, and the accepted host's resource is also an accepted audience on that host's requests                                         |
+| D8  | (a) `503` for `source-timeout`, `source-failed`, `grant-limit`; application-code failures stay `403`                                                        |
+| D9  | (a) revised: `PagePolicy.intent` from form and JSON bodies within the runtime bound, fail safe, one warning per route with no intent field                  |
+| D10 | (a) for the helper; `static-plugin`'s switch (X4) done in this letter (maintainer 2026-11-24, "M143l does it"); `static-plugin` stays in the Workers lane   |
+| D11 | (a) `localization` option and `REQUEST_LOCALIZER`                                                                                                           |
+| D12 | (a) `x-setu-idempotency-key: true`                                                                                                                          |
+| D13 | (a) exclude `GET`/`DELETE`, document `POST`                                                                                                                 |
+| D14 | (a) V13-58 (§3.2) is built after #614 merges; Zoo code's run excludes it                                                                                    |
+| D15 | (a) no header parameter; reserved names dropped with a warning; ROADMAP Outcome reworded                                                                    |
+| D16 | (a) `decorator-plugin` joins the Web lane for `ApiResponseConfig.content`                                                                                   |
+| D18 | (a) a multipart body's `intent` is read with the runtime's own `FormData` parser, the one the action uses (raised by review round 1, maintainer 2026-11-27) |
+| D17 | (a) documents built in `onBootstrap`                                                                                                                        |
 
 **D10 conflict, resolved (2026-11-24).** M143o's own D10 (a) (accepted 2026-11-23) put
 `static-plugin` in the Workers lane, and M143o has committed its `Vary` change there. Asked who
