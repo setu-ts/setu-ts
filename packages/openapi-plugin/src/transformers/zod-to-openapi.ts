@@ -9,6 +9,8 @@
  * @module
  */
 
+import { jsonSchemaOf } from '@setu-ts/common';
+
 /**
  * OpenAPI 3.1 schema object.
  *
@@ -493,6 +495,24 @@ function expandTypeUnions(node: unknown): void {
 export type SchemaIo = 'input' | 'output';
 
 /**
+ * Recursively copies `value`, deep-freezing every object and array level, so
+ * a consumer mutating the copy cannot mutate the branded source.
+ *
+ * @param value - The value to copy and freeze
+ * @returns The deep-frozen copy
+ * @since 0.14.0
+ */
+function deepFreezeCopy<T>(value: T): T {
+  if (typeof value !== 'object' || value === null) return value;
+  if (Array.isArray(value)) {
+    return value.map((entry) => deepFreezeCopy(entry)) as unknown as T;
+  }
+  const copy: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) copy[key] = deepFreezeCopy(entry);
+  return Object.freeze(copy) as T;
+}
+
+/**
  * Converts a Zod schema to an OpenAPI 3.1 schema object.
  *
  * Zod >=4.6.6 <5 is supported, detected by its public `toJSONSchema`
@@ -583,6 +603,12 @@ export class ZodToOpenApi {
     // transformer would degrade it to `{}`.
     const replacement = this.#onSchema?.(schema, []);
     if (replacement !== undefined) return replacement;
+
+    // A branded JSON Schema passes through verbatim — a deep-frozen copy —
+    // before the Zod check: the brand is the only signal, so an object that
+    // also carries a `toJSONSchema` still passes through via the brand.
+    const branded = jsonSchemaOf(schema);
+    if (branded !== undefined) return deepFreezeCopy(branded);
 
     // Recognize schemas by the public conversion method.
     const candidate = schema as Partial<Zod4SchemaLike> | undefined | null;

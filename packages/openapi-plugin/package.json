@@ -54,6 +54,7 @@
     "@setu-ts/health-plugin": "workspace:^",
     "@setu-ts/idempotency-plugin": "workspace:^",
     "@setu-ts/kernel": "workspace:^",
+    "@setu-ts/mcp-plugin": "workspace:^",
     "@setu-ts/metrics-plugin": "workspace:^",
     "@setu-ts/runtime": "workspace:^",
     "@setu-ts/session-plugin": "workspace:^",

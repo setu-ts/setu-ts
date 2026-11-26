@@ -2678,6 +2678,9 @@ importers:
       '@setu-ts/kernel':
         specifier: workspace:^
         version: link:../kernel
+      '@setu-ts/mcp-plugin':
+        specifier: workspace:^
+        version: link:../mcp-plugin
       '@setu-ts/metrics-plugin':
         specifier: workspace:^
         version: link:../metrics-plugin
