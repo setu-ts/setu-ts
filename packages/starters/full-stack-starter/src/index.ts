@@ -26,6 +26,12 @@ export type { FromConfigOptions } from './from-config.ts';
 // through the microservice and REST tiers, so naming its type must not require
 // reaching past this package. Routed through the microservice tier, which is the
 // only starter this package pins — the same chain the option types follow.
+// The request-bound localizer token (M143l §3.12): a loader reads the
+// request's localizer with `getService(context, REQUEST_LOCALIZER)`, and
+// kernel code with `resolveRequestService(ctx, REQUEST_LOCALIZER)`. Only the
+// token is exported — the plugin that registers it is internal to the
+// starter's composition.
+export { REQUEST_LOCALIZER } from './request-localizer-plugin.ts';
 export type { RealtimeArm } from '@setu-ts/microservice-starter';
 // Re-exported for the same reason: the gated `static` arm carries this shape,
 // so naming it must not require installing `@setu-ts/static-plugin` separately.

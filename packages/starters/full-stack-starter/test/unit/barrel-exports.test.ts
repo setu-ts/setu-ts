@@ -14,6 +14,7 @@ describe('full-stack-starter / barrel exports', () => {
         'createFullStackAppFromConfig',
         'fullStackConfigOf',
         'FullStackConfigUnavailableError',
+        'REQUEST_LOCALIZER',
       ]),
     );
   });

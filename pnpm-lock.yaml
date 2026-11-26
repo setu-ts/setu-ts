@@ -3130,6 +3130,9 @@ importers:
       '@setu-ts/kernel':
         specifier: workspace:^
         version: link:../../kernel
+      '@setu-ts/localization-plugin':
+        specifier: workspace:^
+        version: link:../../localization-plugin
       '@setu-ts/mail-plugin':
         specifier: workspace:^
         version: link:../../mail-plugin

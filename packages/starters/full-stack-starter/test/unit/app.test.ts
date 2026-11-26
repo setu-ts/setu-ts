@@ -2,7 +2,7 @@
  * @module full-stack-starter unit tests
  */
 import { describe, expect, it } from 'vitest';
-import { buildFullStackPlugins, createFullStackApp } from '../../src/index.ts';
+import { buildFullStackPlugins, createFullStackApp, REQUEST_LOCALIZER } from '../../src/index.ts';
 import type { FullStackStarterOptions } from '../../src/options.ts';
 import { CAPABILITIES } from '@setu-ts/common';
 import { buildMicroservicePlugins } from '@setu-ts/microservice-starter';
@@ -79,6 +79,31 @@ describe('full-stack-starter / buildFullStackPlugins', () => {
     const plugins = buildFullStackPlugins(opts);
     const names = plugins.map((p: IPlugin) => p.name);
     expect(names).toContain('react-router-plugin');
+  });
+
+  // M143l §3.12: the localization arm is gated like the others, and the
+  // starter's request-bound localizer registers right after the plugin.
+  it('registers localization when provided', () => {
+    const opts: FullStackStarterOptions = {
+      localization: {
+        supportedLocales: ['en', 'de'],
+        catalogues: { en: { greeting: 'Hello {name}' }, de: { greeting: 'Hallo {name}' } },
+      },
+    };
+    const plugins = buildFullStackPlugins(opts);
+    const names = plugins.map((p: IPlugin) => p.name);
+    expect(names).toContain('localization-plugin');
+    expect(names).toContain('full-stack-starter:request-localizer');
+  });
+
+  it('gated localization arm is NOT registered by default', () => {
+    const names = buildFullStackPlugins().map((p: IPlugin) => p.name);
+    expect(names).not.toContain('localization-plugin');
+    expect(names).not.toContain('full-stack-starter:request-localizer');
+  });
+
+  it('REQUEST_LOCALIZER is exported as the request-bound token', () => {
+    expect(REQUEST_LOCALIZER).toBe('starter.request-localizer');
   });
 });
 
