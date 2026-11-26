@@ -753,6 +753,43 @@ describe('page policy intent', () => {
     expect(await groups.select(ctx)).toEqual(['a']);
     expect(warns).toEqual(["An action on route 'a' had no intent field; intent policies a ran."]);
   });
+  it('warns once per route id across two requests, not once per request', async () => {
+    const { logger, warns } = warnLogger();
+    const groups = await intentGroups(
+      { a: { middleware: [middleware], intent: 'invite' } },
+      logger,
+    );
+    const empty = () => ({
+      contentType: 'application/x-www-form-urlencoded',
+      formData: formBody([]),
+    });
+    expect(await groups.select(intentCtx('POST', '/a', empty()))).toEqual(['a']);
+    expect(await groups.select(intentCtx('POST', '/a', empty()))).toEqual(['a']);
+    expect(warns).toEqual(["An action on route 'a' had no intent field; intent policies a ran."]);
+  });
+  it('refuses an intent that is not a string or an array of non-empty strings', async () => {
+    // A non-string non-array, an empty string, null, and an array carrying a
+    // non-string or an empty string are all refused.
+    const bad: unknown[] = [42, '', null, [42], ['invite', '']];
+    for (const intent of bad) {
+      await expect(
+        createPagePolicies(
+          { a: { middleware: [middleware], intent: intent as unknown as string } },
+          intentRuntime,
+        ),
+      ).rejects.toThrow("not a string or an array of non-empty strings");
+    }
+    // A plain non-empty string and an array of non-empty strings are accepted.
+    await expect(
+      createPagePolicies({ a: { middleware: [middleware], intent: 'invite' } }, intentRuntime),
+    ).resolves.toBeDefined();
+    await expect(
+      createPagePolicies(
+        { a: { middleware: [middleware], intent: ['invite', 'rename'] } },
+        intentRuntime,
+      ),
+    ).resolves.toBeDefined();
+  });
   it('reads no body for a route with no intent policy', async () => {
     const groups = await intentGroups({
       a: { middleware: [middleware], intent: 'invite' },

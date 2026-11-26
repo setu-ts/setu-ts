@@ -198,9 +198,11 @@ type IntentReading =
   | { readonly kind: 'unreadable' };
 
 /**
- * Reads the top-level `intent` from the request body. Form bodies go through the
- * memoized `formData()` (falling back to `parseFormBody(await bytes(), ct)` when
- * the accessor is absent); JSON object bodies go through the memoized `json()`.
+ * Reads the top-level `intent` from the request body. A `multipart/form-data`
+ * body goes through the runtime's own `FormData` parser (D18, the parser the
+ * React Router action uses); a urlencoded body goes through the memoized
+ * `formData()` (falling back to `parseFormBody(await bytes(), ct)` when the
+ * accessor is absent); JSON object bodies go through the memoized `json()`.
  * Every read is bounded by the runtime's `maxBodyBytes` through `bytes()`.
  *
  * `value` is a single string intent; `missing` is a parsed form or JSON object
@@ -228,7 +230,23 @@ async function readIntentValue(request: IRequestContext['request']): Promise<Int
     if (typeof intent !== 'string') return { kind: 'unreadable' };
     return { kind: 'value', value: intent };
   }
-  if (mediaType !== 'application/x-www-form-urlencoded' && mediaType !== 'multipart/form-data') {
+  if (mediaType === 'multipart/form-data') {
+    // The runtime's own parser, the one the React Router action uses (D18):
+    // the kernel's multipart parser and the runtime's disagree on a duplicate
+    // `name=` parameter and on `name*=`, and a policy that reads a different
+    // `intent` than the action can be skipped while the action runs the
+    // guarded intent.
+    let form: FormData;
+    try {
+      form = await new Response(await request.bytes(), {
+        headers: { 'content-type': contentType ?? '' },
+      }).formData();
+    } catch {
+      return { kind: 'unreadable' };
+    }
+    return intentReadingFrom(form.getAll('intent'));
+  }
+  if (mediaType !== 'application/x-www-form-urlencoded') {
     return { kind: 'unreadable' };
   }
   let form: FormBody;
@@ -245,7 +263,11 @@ async function readIntentValue(request: IRequestContext['request']): Promise<Int
       return { kind: 'unreadable' };
     }
   }
-  const values = form.getAll('intent');
+  return intentReadingFrom(form.getAll('intent'));
+}
+
+/** The one intent reading a form body makes: a single string, an absent field, or an unreadable shape. */
+function intentReadingFrom(values: readonly unknown[]): IntentReading {
   if (values.length === 1 && typeof values[0] === 'string') {
     return { kind: 'value', value: values[0] };
   }
@@ -282,6 +304,17 @@ export function createPageRouteSelector(
   const encoder = new TextEncoder();
   const intentMap = intents;
   const hasIntents = intentMap !== undefined && intentMap.size > 0;
+  // One warning per route id (plan §3.9), not one per request: any anonymous
+  // client could otherwise raise a warn per POST without an intent field.
+  const warnedNoIntent = new Set<string>();
+  const warnOnce =
+    warnNoIntent === undefined
+      ? undefined
+      : (routeId: string, policyNames: readonly string[]): void => {
+          if (warnedNoIntent.has(routeId)) return;
+          warnedNoIntent.add(routeId);
+          warnNoIntent(routeId, policyNames);
+        };
   return async (ctx) => {
     const methodClass = ACTION_VERBS.has(ctx.request.method.toUpperCase()) ? 'action' : 'view';
     if (classes.get(methodClass)!.size === 0) return [];
@@ -357,8 +390,8 @@ export function createPageRouteSelector(
       }
       if (reading.kind === 'value' && !allowed.includes(reading.value)) continue;
       selected.push(id);
-      if (reading.kind === 'missing' && warnNoIntent !== undefined) {
-        warnNoIntent(id, [id]);
+      if (reading.kind === 'missing' && warnOnce !== undefined) {
+        warnOnce(id, [id]);
       }
     }
     return selected;

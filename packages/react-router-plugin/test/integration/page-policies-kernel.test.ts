@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { tempDir } from '../../../../test/node-helpers.ts';
 import { createApplication } from '@setu-ts/kernel';
+import type { IKernelApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import type { MiddlewareFunction } from '@setu-ts/common';
 import { ReactRouterPlugin } from '../../src/index.ts';
@@ -451,6 +452,142 @@ describe('page policies through kernel dispatch', () => {
         expect(actionName).toBe('no-intent');
       } finally {
         await app.stop();
+      }
+    },
+  );
+
+  /**
+   * Builds a raw multipart body from `[disposition, value]` parts. The parts
+   * below are crafted so the kernel's multipart parser and the runtime's
+   * disagree on `intent` (review round 1, D18): the action reads `delete`
+   * while the old reader read `view`, so a policy on `intent: 'delete'` was
+   * skipped while the action ran the guarded intent.
+   */
+  const BOUNDARY = '----m143lboundary123';
+  function multipartBody(parts: readonly (readonly [string, string])[]): {
+    body: string;
+    contentType: string;
+  } {
+    const segments = parts.map(
+      ([disposition, value]) => `--${BOUNDARY}\r\n${disposition}\r\n\r\n${value}`,
+    );
+    return {
+      body: `${segments.join('\r\n')}\r\n--${BOUNDARY}--\r\n`,
+      contentType: `multipart/form-data; boundary=${BOUNDARY}`,
+    };
+  }
+
+  async function multipartApp(): Promise<{
+    app: IKernelApplication;
+    policyCalls: () => number;
+    actionIntent: () => string | null;
+  }> {
+    let policyCalls = 0;
+    let actionIntent: string | null = null;
+    const probe: PageProbe = {
+      middleware: [],
+      actions: [],
+      errors: [],
+      emptyDocument: true,
+      onAction: async (request) => {
+        const form = await request.formData();
+        const intent = form.get('intent');
+        actionIntent = typeof intent === 'string' ? intent : null;
+        return { received: true };
+      },
+    };
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        ReactRouterPlugin({
+          serverBuild: pagePolicyBuild('/', probe),
+          pagePolicies: {
+            'routes/login': {
+              middleware: [
+                (_ctx, next) => {
+                  policyCalls++;
+                  return next();
+                },
+              ],
+              intent: 'delete',
+            },
+          },
+        }),
+      ],
+    });
+    await app.start();
+    return {
+      app,
+      policyCalls: () => policyCalls,
+      actionIntent: () => actionIntent,
+    };
+  }
+
+  async function injectMultipart(
+    app: IKernelApplication,
+    parts: readonly (readonly [string, string])[],
+  ): Promise<number> {
+    const { body, contentType } = multipartBody(parts);
+    const response = await app.inject({
+      method: 'POST',
+      url: '/login',
+      headers: { 'content-type': contentType },
+      body,
+    });
+    return response.statusCode;
+  }
+
+  it.skipIf(rr === undefined)(
+    'runs the delete policy on a multipart body whose duplicate name= the kernel reader drops (D18)',
+    async () => {
+      const fixture = await multipartApp();
+      try {
+        const status = await injectMultipart(fixture.app, [
+          ['Content-Disposition: form-data; name="x"; name="intent"', 'delete'],
+          ['Content-Disposition: form-data; name="intent"', 'view'],
+        ]);
+        expect(status).toBe(200);
+        // The action sees `delete` (the runtime parser keeps both `intent`
+        // parts), so the policy on `intent: 'delete'` runs.
+        expect(fixture.actionIntent()).toBe('delete');
+        expect(fixture.policyCalls()).toBe(1);
+      } finally {
+        await fixture.app.stop();
+      }
+    },
+  );
+
+  it.skipIf(rr === undefined)(
+    'runs the delete policy on a multipart body whose name*= part the kernel reader drops (D18)',
+    async () => {
+      const fixture = await multipartApp();
+      try {
+        const status = await injectMultipart(fixture.app, [
+          ["Content-Disposition: form-data; name*=UTF-8''intent", 'delete'],
+          ['Content-Disposition: form-data; name="intent"', 'view'],
+        ]);
+        expect(status).toBe(200);
+        expect(fixture.actionIntent()).toBe('delete');
+        expect(fixture.policyCalls()).toBe(1);
+      } finally {
+        await fixture.app.stop();
+      }
+    },
+  );
+
+  it.skipIf(rr === undefined)(
+    'skips the delete policy on a well-formed intent=view multipart body (negative control)',
+    async () => {
+      const fixture = await multipartApp();
+      try {
+        const status = await injectMultipart(fixture.app, [
+          ['Content-Disposition: form-data; name="intent"', 'view'],
+        ]);
+        expect(status).toBe(200);
+        expect(fixture.actionIntent()).toBe('view');
+        expect(fixture.policyCalls()).toBe(0);
+      } finally {
+        await fixture.app.stop();
       }
     },
   );

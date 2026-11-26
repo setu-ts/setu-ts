@@ -55,14 +55,22 @@ export async function createPagePolicies(
       problems.push(`'${id}' has invalid on value (expected 'action' or 'all')`);
     }
     if (policy.intent !== undefined) {
-      const list = typeof policy.intent === 'string' ? [policy.intent] : policy.intent;
-      if (on === 'all') {
-        problems.push(`'${id}' has an intent list with on 'all'`);
+      // The intent must be a string or an array of non-empty strings: a
+      // non-string element could never match a read intent (a policy skipped
+      // for every read string), and a non-string intent would throw in the
+      // matcher's `includes` check on every action that carries an intent.
+      const rawList = typeof policy.intent === 'string' ? [policy.intent] : policy.intent;
+      if (!Array.isArray(rawList) || rawList.some((value) => typeof value !== 'string' || value === '')) {
+        problems.push(`'${id}' has an intent that is not a string or an array of non-empty strings`);
+      } else {
+        if (on === 'all') {
+          problems.push(`'${id}' has an intent list with on 'all'`);
+        }
+        if (rawList.length === 0) {
+          problems.push(`'${id}' has an empty intent list`);
+        }
+        intents.set(id, rawList);
       }
-      if (list.length === 0) {
-        problems.push(`'${id}' has an empty intent list`);
-      }
-      intents.set(id, list);
     }
     // An intent policy with `on` unset runs on actions only; without an intent
     // list, unset `on` stays the existing 'all' default.
