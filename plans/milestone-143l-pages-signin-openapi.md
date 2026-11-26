@@ -805,7 +805,16 @@ revised form.
 | D15 | (a) no header parameter; reserved names dropped with a warning; ROADMAP Outcome reworded                                                                    |
 | D16 | (a) `decorator-plugin` joins the Web lane for `ApiResponseConfig.content`                                                                                   |
 | D18 | (a) a multipart body's `intent` is read with the runtime's own `FormData` parser, the one the action uses (raised by review round 1, maintainer 2026-11-27) |
-| D17 | (a) documents built in `onBootstrap`                                                                                                                        |
+
+| D17 | (a) documents built in `onBootstrap` |
+
+**D18 (2026-11-27).** Comparison as relayed by the coordinator (not independently re-checked): Rails
+`params` and Django `request.POST` parse the body once and share the result. That is the
+repository's own one-implementation rule (CLAUDE.md self-review): the guard reads what the action
+reads. Proof required: a test per runtime (Node, Bun, Deno) with each crafted body, asserting that
+the old reader reads a different `intent` than the runtime does, that the policy now runs whenever
+the action sees the guarded intent, and that a well-formed different intent still skips it (negative
+control).
 
 **D10 conflict, resolved (2026-11-24).** M143o's own D10 (a) (accepted 2026-11-23) put
 `static-plugin` in the Workers lane, and M143o has committed its `Vary` change there. Asked who
