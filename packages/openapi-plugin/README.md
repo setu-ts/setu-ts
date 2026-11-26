@@ -94,6 +94,16 @@ inline. Explicit ids keep names independent of operation order; anonymous nodes 
 their first use site. This changes some component/type names from 0.11.0: regenerate the document
 and client together and review the `setu client --check` diff.
 
+**Single-use and primitive anonymous definitions inline (0.14.0).** An anonymous definition
+referenced exactly once among the reachable references — or one whose content is a primitive, a
+nullable primitive or an enum, whatever its count — is inlined: the `$ref` node is replaced with the
+definition, with any sibling keys already on the ref node (a `description`) kept and winning. Every
+other anonymous definition (an object or array referenced twice or more, or a recursive one) stays
+and is hoisted as before; named definitions (`.meta({ id })`, registry ids) stay components.
+Documents therefore lose components named `<Root><Property>` that were single-use, and their content
+moves inline: a generated client that imported such a type name loses it, and the way out is
+`.meta({ id })` on that child.
+
 ## Options
 
 Swagger defaults to self-hosting. Install `swagger-ui-dist` (supported range `^5`) in the
@@ -151,7 +161,67 @@ throw `TypeError` at construction. `SwaggerUiOptions.assets` selects the same mo
 | `errorSchema`          | `'rfc9457'`                      | —                                     | Give generated error responses an RFC 9457 body.             |
 
 The remaining options come from `OpenApiGeneratorOptions` (title, version, servers,
-`securitySchemes`, and the rest of the document metadata).
+`securitySchemes`, and the rest of the document metadata). `OpenApiPluginOptions.documents` (a
+record of `OpenApiDocumentDefinition`) and `SwaggerOptions.primary` /
+`SwaggerOptions.persistAuthorization` (0.14.0) are described under
+[Several documents in one Swagger UI](#several-documents-in-one-swagger-ui-0140).
+
+### Several documents in one Swagger UI (0.14.0)
+
+`documents` publishes part of the API as its own document, listed in the same Swagger UI. A name
+must match `^[a-z][a-z0-9-]*$` and not be `default`; a string prefix must not end with `/` or
+contain `*` — in the segment-boundary scheme a trailing `/` or a glob matches nothing, so the
+springdoc `'/api/v1/**'` habit is refused at construction rather than matching nothing. Each
+document is served at its own endpoint (default `/openapi/<name>.json`), excluded from every
+document, and built at start-up with the whole document; the built documents are the cached ones the
+spec routes serve (a later `addSchema` invalidates them as today).
+`OpenApiService.getDocument(name)` returns one (unknown name → `OpenApiDocumentOptionsError`).
+
+`OpenApiDocumentDefinition` is
+`{ prefixes, endpoint?, title?, version?, description?, servers?, securitySchemes?, security?, deriveSecurity? }`.
+`prefixes` are the registered route patterns (as `listRoutes()` reports them) the document contains:
+a string prefix matches a registered pattern that equals it or has it as a leading segment
+(`'/api/v1'` matches `/api/v1` and `/api/v1/x`, not `/api/v10`); a `RegExp` prefix matches with
+`test()`. Unset fields inherit the plugin's. A document whose `prefixes` match no route is built
+empty and warned about once, through `onWarning`.
+
+The Swagger UI lists the whole document first (primary) and each named one through `urls`.
+`SwaggerOptions.primary` names the document to load first (refused at construction when it names no
+registered document and is not `'default'`); `SwaggerOptions.persistAuthorization` (default `false`,
+passed through to the page's config) keeps the Authorize credentials in the browser's `localStorage`
+across reloads. `SwaggerUiOptions` gains `urls`, `primaryName` and `persistAuthorization`, each
+JSON-escaped as `specUrl` is.
+
+```typescript
+import { OpenApiPlugin } from '@setu-ts/openapi-plugin';
+
+app.register(
+  OpenApiPlugin({
+    title: 'My API',
+    version: '1.0.0',
+    documents: {
+      v1: { prefixes: ['/api/v1'], title: 'My API v1' },
+    },
+    swagger: { primary: 'v1', persistAuthorization: true },
+  }),
+);
+// GET /openapi/v1.json → the named document, listed in the same Swagger UI
+```
+
+`OpenApiGeneratorOptions.onWarning` (0.14.0) receives the generator's warnings — a reserved header
+name dropped from a route's parameters, an empty named document, and any other diagnostic the
+generator cannot surface in the document itself. Each distinct message fires at most once per
+generator instance. Unset, warnings are discarded: a standalone `OpenApiGenerator` user opts in by
+setting it. `OpenApiPlugin` sets it to the registered logger's `warn` when one is registered.
+
+**The `Authorization` header parameter (0.14.0).** A header parameter named `Authorization`,
+`Accept` or `Content-Type` (case-insensitive) is dropped from the operation's parameters with one
+warning per route through `onWarning`: per OpenAPI 3.1 such a parameter "SHALL be ignored" by
+tooling, and Swagger UI draws it but never sends it. The way out is a security scheme — for an API
+key, `securitySchemes: { apiKey: { type: 'apiKey', in: 'header', name: 'X-API-Key' } }` with
+`deriveSecurity: { scheme: 'apiKey' }` and `swagger: { persistAuthorization: true }` (which keeps
+the key in the browser's `localStorage`), and a named document per credential kind when an app has
+both bearer and API-key routes.
 
 ### Document metadata
 
@@ -493,8 +563,11 @@ and the `@ApiTags`/`@ApiOperation`/`@ApiResponse` decorators from
 
 | Export                        | Kind      |
 | ----------------------------- | --------- |
+| `documentContains`            | function  |
+| `memberRoutes`                | function  |
 | `OpenApiPlugin`               | function  |
 | `swaggerUiHtml`               | function  |
+| `validateDocuments`           | function  |
 | `zodToOpenApi`                | function  |
 | `OpenApiDocumentOptionsError` | class     |
 | `OpenApiGenerator`            | class     |
@@ -503,6 +576,7 @@ and the `@ApiTags`/`@ApiOperation`/`@ApiResponse` decorators from
 | `ZodToOpenApi`                | class     |
 | `IOpenApiService`             | interface |
 | `OpenApiDocument`             | interface |
+| `OpenApiDocumentDefinition`   | interface |
 | `OpenApiEncoding`             | interface |
 | `OpenApiExternalDocs`         | interface |
 | `OpenApiGeneratorOptions`     | interface |

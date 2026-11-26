@@ -233,6 +233,16 @@ export const frontend = ReactRouterPlugin({
   action; page views are not affected. `'all'`, the default, runs it on every request that reaches
   the route. There is no loader-only setting: a mutation document request runs the action and then
   the loaders, so a guard on loader data needs `'all'`.
+- **`intent` names the action intents the policy guards (0.14.0).** When set, the policy runs only
+  on action requests whose body names one of the listed intents — read from an
+  `application/x-www-form-urlencoded` or `multipart/form-data` body through the memoized
+  `formData()`, or from an `application/json` object body through the memoized `json()`, the
+  top-level `intent` property, within the runtime's body bound — fail-safe on a missing, garbled or
+  unreadable field (a guard is never skipped by omitting or garbling the field; it is skipped only
+  when a read body names a different intent), and `on` must be `'action'` or unset. An action
+  request with no `intent` field at all runs the policy and logs one `warn` per route id, which
+  catches a forgotten `name="intent"` in development. A route with no intent policy reads no body.
+  An app with a hand-written intent check in its middleware keeps it.
 - **Same semantics as kernel route middleware.** Policies run after the global pipeline, in the
   kernel, with the page render as the terminal: a policy that answers without calling `next()` ends
   the request (the action never runs), and the client receives that policy's own response (the
@@ -245,12 +255,13 @@ export const frontend = ReactRouterPlugin({
   `ctx.request.formData()`; the action still receives the same body.
 - **Refused at startup:** an id naming no route in the build (the message lists known ids), an empty
   `middleware` array or a non-function entry in it, an `on` value other than `'action'` or `'all'`,
-  or a custom `loadRequestHandler` that returns no `pageRoutes`, a build without a `routes`
-  manifest, and a build with React Router's `future.unstable_routePatternMatching`, which ranks
-  routes differently from `matchRoutes`. In development, a rebuild that drops a page holding a
-  policy makes every request a policy applies to answer `500` (the server log names the missing id)
-  until the policy is removed or the page restored, rather than silently leaving the page unguarded.
-  A `requirePolicy` naming an unregistered policy is refused by `AuthPlugin` as it is on any route.
+  an `on: 'all'` policy carrying an `intent` list, or an empty `intent` list, or a custom
+  `loadRequestHandler` that returns no `pageRoutes`, a build without a `routes` manifest, and a
+  build with React Router's `future.unstable_routePatternMatching`, which ranks routes differently
+  from `matchRoutes`. In development, a rebuild that drops a page holding a policy makes every
+  request a policy applies to answer `500` (the server log names the missing id) until the policy is
+  removed or the page restored, rather than silently leaving the page unguarded. A `requirePolicy`
+  naming an unregistered policy is refused by `AuthPlugin` as it is on any route.
 - **Public files** (`/robots.txt`) are served before policies run, as before.
 - **Cost.** With no `pagePolicies`, nothing changes. With them, a request whose method no policy
   applies to (a page view, with only `on: 'action'` policies) skips matching, and one that cannot
@@ -276,6 +287,18 @@ waiting, and loaders receive the request signal through the bridge, so no wrappe
 Assets are served over `runtime.fs?.readFile` with **symlink-safe containment** via the optional
 `IFileSystem.realPath`. Where a runtime does not implement `realPath`, containment degrades to
 lexical `..` checking.
+
+**Conditional requests (0.14.0).** Public files `stat` the file after containment, set `ETag` and
+(with an `mtime`) `Last-Modified`, and answer `304` with `Cache-Control`, `ETag`, `Last-Modified`
+and no body when the request's `If-None-Match` or `If-Modified-Since` matches — revalidations get
+`304`. The validators come from `@setu-ts/common`'s shared conditional helpers (`computeETag`,
+`shouldReturn304`, `formatHttpDate`), which `@setu-ts/static-plugin` uses too, so the two
+first-party file servers cannot disagree: a strong `"size-mtimeMs"` ETag, weak when `mtime` is
+absent (RFC 9110 §13.1.5), If-None-Match before If-Modified-Since (RFC 9110 §13.1.3), weak
+comparison, whole-second precision (RFC 7232). Hashed assets keep `immutable` and gain the same
+validators. `HEAD` on a public file (for example `HEAD /robots.txt`) answers the file's headers with
+no body instead of rendering the page: the catch-all registers `HEAD` with the public-file stage,
+and the kernel strips the body.
 
 ## Health
 

@@ -57,6 +57,58 @@ boundary. On success the result is `{ ok: true, intent, value }`.
 The page's component renders `<Form method="post">`, the hidden `_csrf` input from `useLoaderData`,
 and `actionData?.error`. `app/routes/_app/products._index.tsx` in the template is a complete page.
 
+## One intent of an action
+
+A page policy can name the action intents it guards (0.14.0). `PagePolicy.intent` takes one intent
+or a list of them; when set, the policy runs only on action requests whose body names one of those
+intents, and `on` must be `'action'` or unset. The intent is read from the same body the action
+reads: an `application/x-www-form-urlencoded` or `multipart/form-data` field named `intent`, or the
+top-level `intent` property of an `application/json` object, within the runtime's body bound.
+
+The match is fail-safe. The policy runs when the field equals one of the listed values, and also in
+three cases: when the body has no single string `intent` field, when it is not a form or JSON
+object, or when it fails to parse. A guard is never skipped by omitting or garbling the field; it is
+skipped only when a read body names a different intent. An action request that carries no `intent`
+field at all still runs the policy, and the plugin logs one `warn` per route id naming the policies
+that ran, which catches a forgotten `name="intent"` in development. A route with no intent policy
+reads no body.
+
+```ts
+import { rateLimitMiddleware } from '@setu-ts/auth-plugin';
+import type { PagePolicy } from '@setu-ts/react-router-plugin';
+
+/** Five invites a minute per caller; the rename intent is not limited. */
+export const invitePolicy: PagePolicy = {
+  on: 'action',
+  intent: 'invite',
+  middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5 })],
+};
+```
+
+Register it in `setu.config.ts` under the starter's `reactRouter.pagePolicies`, keyed by the page's
+route id, as the [Uploads](#uploads) policy is. The form names its intent in a hidden field beside
+the CSRF token:
+
+```tsx
+import { Form } from 'react-router';
+
+/** The invite form names its intent beside the CSRF token. */
+function InviteForm({ csrfToken }: { csrfToken: string }) {
+  return (
+    <Form method="post">
+      <input type="hidden" name="_csrf" value={csrfToken} />
+      <input type="hidden" name="intent" value="invite" />
+      <button type="submit">Invite</button>
+    </Form>
+  );
+}
+```
+
+The limiter is keyed by the signed-in user, because page groups run after the global `auth`
+middleware, so the user is already resolved when the policy runs. For a limit inside the action's
+own code, the documented tool is `createQuota` (`reserve`). An app with a hand-written intent check
+in its middleware keeps it.
+
 ## Refusals in loaders and resource routes: `serviceCall`
 
 React Router answers any error thrown from a loader or an action with 500, except a thrown

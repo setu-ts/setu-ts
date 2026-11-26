@@ -275,6 +275,38 @@ Three things to know:
   `setu new` generates requests `/` as well as `/health`, so the project's own test script catches
   it; keep that request in.
 
+## Localization and `REQUEST_LOCALIZER`
+
+`createFullStackApp({ localization })` registers `LocalizationPlugin(options.localization)` — a
+gated arm, absent unless supplied. With it set, the starter also registers the request-bound
+`REQUEST_LOCALIZER` (`requestServiceToken<ILocalizer>('starter.request-localizer')`, whose factory
+is `localizerFor(ctx)`), so a loader reads the request's already-negotiated localizer in one line:
+
+```typescript
+import { createFullStackApp, REQUEST_LOCALIZER } from '@setu-ts/full-stack-starter';
+import { getService } from '@setu-ts/react-router-plugin';
+
+const app = createFullStackApp({
+  localization: {
+    supportedLocales: ['en', 'de'],
+    catalogues: {
+      en: { greeting: 'Hello' },
+      de: { greeting: 'Hallo' },
+    },
+  },
+});
+
+// In a page loader:
+// const localizer = getService(context, REQUEST_LOCALIZER);
+// localizer.forLocale('de') … — the request's resolved locale, negotiated from Accept-Language
+```
+
+Kernel code reads the same service with `resolveRequestService(ctx, REQUEST_LOCALIZER)`. The
+registration is an internal plugin named `full-stack-starter:request-localizer` (not exported),
+added right after `LocalizationPlugin` in the same gated arm. An app that registers the plugin after
+the starter keeps working; it must not also pass the option — a duplicate plugin name throws at
+startup.
+
 ## Composing from configuration
 
 Plugin options must be decided **before** the plugins are constructed — which is before
@@ -423,6 +455,7 @@ createFullStackApp({ runtime: { maxBodyBytes: 10 * 1024 * 1024 } });
 | `createFullStackAppFromConfig`    | function  |
 | `fullStackConfigOf`               | function  |
 | `FullStackConfigUnavailableError` | class     |
+| `REQUEST_LOCALIZER`               | const     |
 | `FromConfigOptions`               | interface |
 | `FullStackStarterOptions`         | interface |
 | `RealtimeArm`                     | interface |

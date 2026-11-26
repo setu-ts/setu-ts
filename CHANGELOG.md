@@ -11,6 +11,89 @@ All notable changes to this project are documented here. The format follows
 - **`@setu-ts/common` (M143l Core follow-up, X1).** `RouteResponseDocumentation` gains an optional
   `content` map naming the response's media types, and the new `RouteMediaTypeDocumentation` type
   (an entry with no `schema` is the OpenAPI 3.1 form for raw bytes, e.g. `application/pdf`). V13-56.
+- **`@setu-ts/common` (M143l).** `FORM_JSON_METADATA`, `FormJsonMetadata`, `withFormJsonMetadata`
+  and `formJsonMetadataOf` brand a schema with the inner schema of a JSON part of a form —
+  `@setu-ts/validation-plugin`'s `formJson` brands with it, and `@setu-ts/openapi-plugin` reads it
+  to splice the inner schema into the document and to add the per-part `encoding` to the multipart
+  arm. `JSON_SCHEMA_BRAND`, `withJsonSchema` and `jsonSchemaOf` mark a plain JSON Schema object that
+  `ZodToOpenApi.transform` passes through verbatim (a deep-frozen copy) before its Zod check; the
+  brand's value is the schema object, and a foreign value reads as absent. `computeETag`,
+  `shouldReturn304`, `formatHttpDate` and `ConditionalOptions` move from `@setu-ts/static-plugin` to
+  `@setu-ts/common` (`common/src/static/conditional.ts`), unchanged in behaviour — a strong
+  `"size-mtimeMs"` ETag, weak when `mtime` is absent (RFC 9110 §13.1.5), If-None-Match before
+  If-Modified-Since (RFC 9110 §13.1.3), weak comparison, whole-second precision (RFC 7232) — and
+  `@setu-ts/static-plugin` now uses them, so the two first-party file servers cannot disagree again.
+  V13-59, V13-114.
+- **`@setu-ts/openapi-plugin` (M143l).** `OpenApiPluginOptions.documents` publishes part of the API
+  as its own document, listed in the same Swagger UI: a record of `OpenApiDocumentDefinition`
+  (`prefixes` matched at a segment boundary — a string prefix matches a registered pattern that
+  equals it or has it as a leading segment, `'/api/v1'` matches `/api/v1` and `/api/v1/x`, not
+  `/api/v10`; a `RegExp` prefix matches with `test()`; a string prefix ending with `/` or containing
+  `*` is refused at construction, so the springdoc `'/api/v1/**'` habit fails loudly — plus
+  `endpoint` (default `/openapi/<name>.json`), `title`, `version`, `description`, `servers`,
+  `securitySchemes`, `security` and `deriveSecurity`, unset fields inheriting the plugin's). A name
+  must match `^[a-z][a-z0-9-]*$` and not be `default`. Each document is served at its own endpoint,
+  excluded from every document, and built at start-up with the whole document;
+  `OpenApiService.getDocument(name)` returns one (unknown name → `OpenApiDocumentOptionsError`). The
+  Swagger UI lists the whole document first (primary) and each named one through `urls`;
+  `SwaggerOptions` gains `primary` (refused at construction when it names no registered document and
+  is not `'default'`) and `persistAuthorization` (default `false`, passed through to the page's
+  config, keeping the Authorize credentials in the browser's `localStorage`); `SwaggerUiOptions`
+  gains `urls`, `primaryName` and `persistAuthorization`, each JSON-escaped as `specUrl` is.
+  `OpenApiGeneratorOptions.onWarning` receives the generator's warnings — at most once per distinct
+  message per generator instance — and `OpenApiPlugin` sets it to the registered logger's `warn`;
+  unset, a standalone generator's warnings are discarded. `documentContains`, `memberRoutes` and
+  `validateDocuments` are exported. V13-62.
+- **`@setu-ts/validation-plugin` (M143l).** `formJson(schema)` from `@setu-ts/validation-plugin/zod`
+  parses and documents a JSON part of a form body: a string part is parsed with `JSON.parse` and
+  validated with `schema`, a non-string part (the same route's `application/json` arm) is validated
+  with `schema` directly, and a parse failure is a single `custom` issue on the field,
+  `Expected a JSON value`; the handler receives the parsed object. The part is documented as the
+  inner object (not the wrapper's string input) and carries
+  `encoding: { [field]: { contentType: 'application/json' } }` on the multipart arm. V13-59.
+- **`@setu-ts/auth-plugin` (M143l).** `RequireAuthOptions.strategies` names the strategies whose
+  principal a route accepts (built-in names `jwt`, `issuers`, `api-key`, `session`, `auth-session`,
+  or a caller-supplied strategy's `name`); unset means any, as today, and an empty list is refused
+  when `requireAuth()` is built. A principal authenticated by a strategy that is not listed is
+  treated as unauthenticated — `401` `authentication-required`, beside the `credentials` check — and
+  the list is recorded on the refusal so the `bearer-challenge` middleware withholds a Bearer
+  challenge when it names neither `jwt` nor `issuers`. V13-64.
+- **`@setu-ts/auth-plugin` (M143l).** `ResourceServerOptions.resourceHosts` is a predicate over the
+  request's `RequestOrigin`: when set, a request whose origin differs from `resource`'s and for
+  which it returns `true` is served the metadata document and challenge naming `resource` with its
+  origin replaced by the request's (path unchanged), and a token whose `aud` is that substituted
+  resource is accepted on that host's requests only — a token for one tenant host is refused on
+  every other host. The predicate's throw is treated as `false` and warned once; a substituted URL
+  that fails the `resource` URL check (https, or http on a localhost name) falls back to the fixed
+  value, warned once per origin; the per-origin document is built on demand and cached in a bounded
+  map. V13-2.
+- **`@setu-ts/react-router-plugin` (M143l).** `PagePolicy.intent` names the action intents a page
+  policy guards: when set, the policy runs only on action requests whose body names one of the
+  listed intents (read from a form or JSON object body through the memoized `formData()`/`json()`,
+  within the runtime's body bound), fail-safe on a missing, garbled or unreadable field, and `on`
+  must be `'action'` or unset; an `on: 'all'` policy with an `intent` list, or an empty `intent`
+  list, refuses registration. An action request with no `intent` field at all runs the policy and
+  logs one `warn` per route id. V13-192.
+- **`@setu-ts/full-stack-starter` (M143l).** `FullStackStarterOptions.localization` registers
+  `LocalizationPlugin(options.localization)` (a gated arm), and with it set the starter also
+  registers the request-bound `REQUEST_LOCALIZER`
+  (`requestServiceToken<ILocalizer>('starter.request-localizer')`, factory `localizerFor(ctx)`), so
+  a loader reads the request's localizer with `getService(context, REQUEST_LOCALIZER)` and kernel
+  code with `resolveRequestService(ctx, REQUEST_LOCALIZER)`. An app that registers the plugin after
+  the starter keeps working; it must not also pass the option — a duplicate plugin name throws at
+  startup. V12-131.
+- **`@setu-ts/decorator-plugin` (M143l).** `ApiResponseConfig.content`
+  (`Readonly<Record<string, RouteMediaTypeDocumentation>>`) names the response media types, emitted
+  as the OpenAPI response's `content` object (for example `application/pdf` for a download route);
+  `@ApiResponse({ status: 200, content: { 'application/pdf': {} } })` reaches
+  `schema.response[200].content`.
+- **`@setu-ts/mcp-plugin` (M143l).** The MCP endpoint's `POST` is documented with a JSON-RPC 2.0
+  request body (`jsonrpc: '2.0'`, `method`, optional `id`, optional `params` object — a batch is not
+  accepted and is not documented) and responses `200` with `content` `application/json` and
+  `text/event-stream`, `202` (a notification) and `403` (origin refused). The package has no Zod, so
+  the schemas are plain JSON Schema objects branded with `withJsonSchema` from `@setu-ts/common`,
+  which `ZodToOpenApi.transform` passes through verbatim (a deep-frozen copy) before its Zod check.
+  V13-65.
 - **`@setu-ts/common`, `@setu-ts/sdk` (M143 Core follow-up, circuit breaker, #612).** A circuit
   breaker can trip on a failure rate: `CircuitBreakerPolicy` gains a rate arm,
   `{ failureRateThreshold, minimumCalls, timeout, resetTimeout }` (`CircuitBreakerRatePolicy`),
@@ -60,6 +143,33 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **`@setu-ts/openapi-plugin` (M143l; V13-61, V13-63, V13-65).** Documents lose components named
+  `<Root><Property>` that were single-use: an anonymous definition referenced exactly once (or one
+  whose content is a primitive, a nullable primitive or an enum) is now inlined, and its content
+  moves inline; a generated client that imported such a type name loses it, and the way out is
+  `.meta({ id })` on that child. A hand-declared `Authorization`, `Accept` or `Content-Type` header
+  parameter is dropped from the operation's parameters with one warning per route through
+  `onWarning` (OpenAPI 3.1 says such a parameter "SHALL be ignored", and Swagger UI draws it but
+  never sends it); the way out is a security scheme. `GET` and `DELETE` on the MCP path are left out
+  of the document (`excludeFromDocument`), and the MCP `POST` is documented with its JSON-RPC body
+  and responses (see `@setu-ts/mcp-plugin` above).
+- **`@setu-ts/auth-plugin` (M143l; V13-64, V13-240).** A `401` to a request that carried the API-key
+  header (and no bearer credential) no longer gets a `WWW-Authenticate: Bearer` challenge;
+  `requireAuth({ strategies: ['api-key'] })` makes a route accept only API keys and send no Bearer
+  challenge. When a scoped grant source times out, fails, or exceeds its grant limit, the scoped and
+  policy guards answer `503` `Service Unavailable` (`Authorization grants could not be resolved.`)
+  instead of `403` — a client sees `503` where it saw `403` during a grant-store outage; access is
+  never granted on any of them, and the reason is still reported at `error`. Application-code
+  failures (`resolver-*`, `custom-roles-*`, `evaluation-failed`) keep answering `403`; the way out
+  for an app that wants `403` on a source outage is to catch in its grant source and return `[]`.
+- **`@setu-ts/react-router-plugin` (M143l; V13-114, V13-113).** React Router public files now `stat`
+  the file after containment, set `ETag` and (with an `mtime`) `Last-Modified`, and answer `304`
+  with those validators and no body when the request's `If-None-Match` or `If-Modified-Since`
+  matches — revalidations get `304`; hashed assets keep `immutable` and gain the same validators.
+  `HEAD /robots.txt` answers the file's headers (no body) instead of rendering the page. The
+  conditional helpers `computeETag`, `shouldReturn304` and `formatHttpDate` move to
+  `@setu-ts/common`, and `@setu-ts/static-plugin` switches to the shared helpers — its behaviour is
+  unchanged.
 - **BREAKING — `@setu-ts/common`, `@setu-ts/sdk` (M143 Core follow-up, circuit breaker; V13-104,
   #612).** `CircuitBreakerPolicy` is a union of the count and rate arms, so code that reads
   `.threshold` off a `CircuitBreakerPolicy` must narrow first (`policy.threshold !== undefined`).

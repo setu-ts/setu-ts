@@ -162,6 +162,16 @@ a generic tool error. JSON without an output schema and text responses become te
 and unsupported media types are errors, and 5xx/thrown errors never reveal their body or message.
 Only caller-visible 4xx Problem Details/default errors carry titles, details and field lines.
 
+## The OpenAPI document
+
+The route documents what it serves (0.14.0). `POST /mcp` is documented with a JSON-RPC 2.0 request
+body — `jsonrpc: '2.0'`, `method`, an optional `id` and an optional `params` object — and the
+responses `200` (content `application/json` and `text/event-stream`), `202` (a notification, which
+carries no response body) and `403` (the request origin is not allowed). A batch is not accepted by
+the stateless path and is not documented. `GET` and `DELETE` on the MCP path answer `405` with
+`Allow: POST` and are left out of the document: per the 2026-07-28 revision, a server that supports
+only that revision SHOULD answer them with `405`, so they are not operations a client can call.
+
 ## Identity, visibility and retries
 
 Credentials and tenant headers are forwarded to the inner request, and authentication and tenancy

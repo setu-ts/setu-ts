@@ -1599,6 +1599,37 @@ client claims; maxBytes checks parsed bytes and is not a request-size bound.
 paths; the key is omitted otherwise. A present non-true forms value makes a foreign brand
 unreadable.
 
+### JSON parts in form bodies (`@setu-ts/validation-plugin/zod`)
+
+`formJson(schema)` (since 0.14.0) parses and documents a JSON part of a form body. A string part (a
+multipart or urlencoded part) is parsed with `JSON.parse` and the result validated with `schema`; a
+non-string part (the same route's `application/json` arm, which `forms: true` also accepts) is
+validated with `schema` directly. A parse failure is a single `custom` issue on that field,
+`Expected a JSON value`. The handler receives the parsed object. The schema is branded with
+`withFormJsonMetadata` from `@setu-ts/common`; `@setu-ts/openapi-plugin` reads the brand to document
+the part as the inner schema (not the wrapper's string input) and to add
+`encoding: { [field]: { contentType: 'application/json' } }` to the multipart arm. A non-Zod
+argument throws `TypeError` when `formJson` is called. A route that parses the string by hand keeps
+working.
+
+```typescript
+import { z } from 'zod';
+import { validateBody } from '@setu-ts/validation-plugin';
+import { formJson } from '@setu-ts/validation-plugin/zod';
+
+const body = validateBody(
+  z.object({
+    meta: formJson(z.object({ id: z.string() })),
+  }),
+  { forms: true },
+);
+
+app.router.post('/items', {
+  middleware: [body],
+  handler: (ctx) => ctx.response.json(body.value(ctx).meta.id),
+});
+```
+
 ### Programmatic Validation
 
 ```typescript
@@ -3863,7 +3894,7 @@ what changed is that the refusal is legible.
 | `LocalOptions`                      | `src/interfaces/index.ts`                     | Local credential config (`verify(identifier, secret, request?)` callback; `request` is the one passed to `verifyCredentials`, 0.13.0)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `SessionAuthOptions`                | `src/interfaces/index.ts`                     | Session strategy config (required `toPrincipal` callback)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `TrustedIssuer`                     | `src/interfaces/index.ts`                     | M100b outside identity provider: issuer, `audience` (one value or a list, any-match), key source, algorithms, clock tolerance, key-set timings, `requireAccessTokenType`, 0.13.0 `tenantClaim` (checked on the verified claims before `toPrincipal`, refusal reported as `tenant-mismatch`), `toPrincipal`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `ResourceServerOptions`             | `src/interfaces/index.ts`                     | M132 `resourceServer`: the RFC 9728 `resource`, optional `authorizationServers`, `scopesSupported` and `resourceName`; compiled at construction into the metadata path/URL and document                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `ResourceServerOptions`             | `src/interfaces/index.ts`                     | M132 `resourceServer`: the RFC 9728 `resource`, optional `authorizationServers`, `scopesSupported` and `resourceName`; compiled at construction into the metadata path/URL and document; 0.14.0 `resourceHosts?` — a predicate over the request's `RequestOrigin` (`{ protocol, host, origin }`); when set, a request whose origin differs from `resource`'s and for which it returns `true` is served the metadata document and challenge naming `resource` with its origin replaced by the request's (path unchanged), and a token whose `aud` is that substituted resource is accepted on that host's requests only (a token for one tenant host is refused on every other host); a throw is treated as `false` and warned once, and a substituted URL that fails the `resource` URL check falls back to the fixed value, warned once per origin; the per-origin document is built on demand and cached in a bounded map                                                                                                                                                              |
 | `IssuerKeySource`                   | `src/interfaces/index.ts`                     | `{ jwksUri }` or `{ discovery: true }`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `IssuerAlgorithm`                   | `src/interfaces/index.ts`                     | `'RS256' \| 'PS256' \| 'ES256' \| 'ES384' \| 'EdDSA'` issuer allowlist entry                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `IAuthHttp`                         | `src/interfaces/index.ts`                     | Outbound seam: `get` for issuer key sets and discovery documents, `post` (form-encoded) for the sign-in token exchange                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -3881,7 +3912,7 @@ what changed is that the refusal is legible.
 | `PasswordHasherOptions`             | `src/services/password-hasher.ts`             | M113e: `{ iterations? }` — the PBKDF2 count for new hashes, 100,000–10,000,000, default 600,000                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `authMiddleware`                    | `src/middleware/auth-middleware.ts`           | Global middleware: authenticates and populates `ctx.request.user`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `requireAuth`                       | `src/guards/index.ts`                         | Guard: require an authenticated principal (401); M124 `{ signInPage }` redirects a browser navigation (302 with `returnTo`); M132 `{ delegation }` refuses (403) or requires a delegated token; 0.13.0 `{ credentials: 'cookie' \| 'header' }` admits only that credential source (401 otherwise)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `RequireAuthOptions`                | `src/interfaces/index.ts`                     | M124/M132 `requireAuth` options: `signInPage?`, and `delegation?` — `'allow'` (default), `'forbid'` or `'require'`; 0.13.0 `credentials?` — `'any'` (default), `'cookie'` or `'header'`, matched against `CREDENTIAL_SOURCE_STATE_KEY`, a mismatch or unset source answered as unauthenticated                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `RequireAuthOptions`                | `src/interfaces/index.ts`                     | M124/M132 `requireAuth` options: `signInPage?`, and `delegation?` — `'allow'` (default), `'forbid'` or `'require'`; 0.13.0 `credentials?` — `'any'` (default), `'cookie'` or `'header'`, matched against `CREDENTIAL_SOURCE_STATE_KEY`, a mismatch or unset source answered as unauthenticated; 0.14.0 `strategies?` — the names of the strategies whose principal the route accepts (built-in `jwt`, `issuers`, `api-key`, `session`, `auth-session`, or a caller-supplied strategy's `name`); unset means any, an empty list is refused when the guard is built, and an unlisted strategy's principal is answered `401` `authentication-required` beside the `credentials` check, with the list recorded so the Bearer challenge is withheld when it names neither `jwt` nor `issuers`                                                                                                                                                                                                                                                                                                 |
 | `safeReturnTo`                      | `src/sign-in/return-to.ts`                    | M124 export: a same-origin `returnTo` path, else the fallback                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `requireScopes`                     | `src/guards/index.ts`                         | M132 guard: require ALL listed OAuth scopes (`401` anonymous, `403` when one is missing); build-time `scope-token` and duplicate refusal; NOT M110b's tenant scoped grants                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `requireRole`                       | `src/guards/index.ts`                         | Guard: require a role (401/403)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -5865,7 +5896,16 @@ app.router.get('/api/health', (ctx) => {
   runtime provides `IFileSystem.realPath` (the Node/Deno/Bun adapters do), both the assets root and
   the target are canonicalized and the target must stay inside the root — so a symlink inside
   `assetsDir` pointing outside it is **not** served (404). When `realPath` is absent (edge
-  runtimes), containment degrades to the lexical `..` guard.
+  runtimes), containment degrades to the lexical `..` guard. Public files (since 0.14.0) `stat` the
+  file after containment, set `ETag` and (with an `mtime`) `Last-Modified`, and answer `304` with
+  `Cache-Control`, `ETag`, `Last-Modified` and no body when the request's `If-None-Match` or
+  `If-Modified-Since` matches (If-None-Match first, weak comparison; If-Modified-Since at
+  whole-second precision) — revalidations get `304`; hashed assets keep `immutable` and gain the
+  same validators. The conditional helpers come from `@setu-ts/common` (`computeETag`,
+  `shouldReturn304`, `formatHttpDate`), shared with `@setu-ts/static-plugin`. `HEAD` on a public
+  file (for example `HEAD /robots.txt`) answers the file's headers with no body instead of rendering
+  the page: the catch-all registers `HEAD` with the public-file stage, and the kernel strips the
+  body.
 - `assembleHandler(build, createRequestHandler, mode): SsrRequestHandler` — assembles an RR request
   handler from a pre-loaded `ServerBuild` and the `createRequestHandler` factory. Pure function;
   unit-testable without I/O.
@@ -5952,10 +5992,18 @@ app.router.get('/api/health', (ctx) => {
   `pageRoutes` (since 0.13.0) is supplied by the default loader; a custom `loadRequestHandler` must
   supply it when `pagePolicies` is set, or `register()` refuses.
 - `type PagePolicy` (since 0.13.0) —
-  `{ readonly middleware: readonly MiddlewareFunction[]; readonly on?: 'action' | 'all' }`. The
-  value type of `pagePolicies`. `on: 'action'` selects the policy on `POST`, `PUT`, `PATCH` and
+  `{ readonly middleware: readonly MiddlewareFunction[]; readonly on?: 'action' | 'all'; readonly intent?: string | readonly string[] }`.
+  The value type of `pagePolicies`. `on: 'action'` selects the policy on `POST`, `PUT`, `PATCH` and
   `DELETE` (React Router's mutation methods, every request that can run the action); `'all'`, the
-  default, on every request.
+  default, on every request. `intent` (since 0.14.0) names the action intents the policy guards:
+  when set, the policy runs only on action requests whose body names one of the listed intents —
+  read from an `application/x-www-form-urlencoded` or `multipart/form-data` body through the
+  memoized `formData()`, or from an `application/json` object body through the memoized `json()`,
+  the top-level `intent` property, within the runtime's body bound — fail-safe on a missing, garbled
+  or unreadable field (a guard is never skipped by omitting or garbling the field; it is skipped
+  only when a read body names a different intent), and `on` must be `'action'` or unset. An
+  `on: 'all'` policy with an `intent` list, or an empty `intent` list, refuses registration. An
+  action request with no `intent` field at all runs the policy and logs one `warn` per route id.
 - `type PageRouteSource` (since 0.13.0) —
   `{ readonly build: () => unknown | Promise<unknown>; matchRoutes(routes, location, basename?) }`.
   `build` returns the server build React Router serves (awaited at registration to validate route
@@ -10856,11 +10904,12 @@ spec endpoint never appear as API operations. A missing package throws
 `OptionalDependencyUnavailableError`, naming installation or `swagger: { assets: 'cdn' }`. No
 filesystem refuses self-hosting and names CDN and custom-base remedies.
 
-| Export             | Kind      | Contract                                                                                                                                                                                 |
-| ------------------ | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `OperationIdError` | class     | Refuses blank or duplicate declared ids; readonly `reason: 'duplicate' \| 'blank'`                                                                                                       |
-| `SwaggerOptions`   | type      | `{ readonly assets?: 'self' \| 'cdn' \| { readonly baseUrl: string } }`                                                                                                                  |
-| `SwaggerUiOptions` | interface | `specUrl`, optional `title`, `assets` with the same modes, local `endpoint` (default `/docs`), and `csrfTokenUrl` (0.14.0: installs the Try-it-out CSRF interceptor) for `swaggerUiHtml` |
+| Export                      | Kind      | Contract                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| --------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `OperationIdError`          | class     | Refuses blank or duplicate declared ids; readonly `reason: 'duplicate' \| 'blank'`                                                                                                                                                                                                                                                                                                                                                                                       |
+| `SwaggerOptions`            | type      | `{ readonly assets?: 'self' \| 'cdn' \| { readonly baseUrl: string }; readonly primary?: string; readonly persistAuthorization?: boolean }` — `primary` (0.14.0) names the document to load first in the spec selector (refused at construction when it names no registered document and is not `'default'`); `persistAuthorization` (0.14.0, default `false`) persists the Authorize credentials in `localStorage` across reloads                                       |
+| `SwaggerUiOptions`          | interface | `specUrl`, optional `title`, `assets` with the same modes, local `endpoint` (default `/docs`), and `csrfTokenUrl` (0.14.0: installs the Try-it-out CSRF interceptor) for `swaggerUiHtml`; 0.14.0: `urls` (the specs to list in the spec selector; when set the page uses `urls` and drops the single `url`), `primaryName` (set through the flat `urls.primaryName` config key) and `persistAuthorization` (emitted only when `true`), each JSON-escaped as `specUrl` is |
+| `OpenApiDocumentDefinition` | interface | 0.14.0: a named document — `prefixes` (registered route patterns, matched at a segment boundary; a string prefix must not end with `/` or contain `*`), `endpoint` (default `/openapi/<name>.json`), `title`, `version`, `description`, `servers`, `securitySchemes`, `security`, `deriveSecurity` — unset fields inherit the plugin's                                                                                                                                   |
 
 CDN mode uses `https://unpkg.com/swagger-ui-dist@5.33.3` with SHA-384 SRI and
 `crossorigin="anonymous"` on all three asset tags. `{ baseUrl }` uses the same hashes and requires
@@ -11304,6 +11353,16 @@ prior use can change that hint. Use an explicit id for names independent of oper
 nullable primitive stays inline. Regenerating a document/client may rename component types; inspect
 `setu client --check` output before replacing generated code.
 
+**Single-use and primitive anonymous definitions inline (0.14.0).** An anonymous definition
+referenced exactly once among the reachable references — or one whose content is a primitive, a
+nullable primitive or an enum, whatever its count — is inlined: the `$ref` node is replaced with the
+definition, with any sibling keys already on the ref node (a `description`) kept and winning. Every
+other anonymous definition (an object or array referenced twice or more, or a recursive one) stays
+and is hoisted as before; named definitions (`.meta({ id })`, registry ids) stay components.
+Documents therefore lose components named `<Root><Property>` that were single-use, and their content
+moves inline: a generated client that imported such a type name loses it, and the way out is
+`.meta({ id })` on that child.
+
 `SchemaNodeHook` receives `(schema, path?)`, where path is a readonly JSON Schema position array,
 empty for the conversion root. The optional transformer definition-claim callback receives
 `(hint, path?, root?)`: explicit `$defs` ids remain hints, mechanical `__schemaN` names use the
@@ -11391,6 +11450,68 @@ identified by SCHEMA, never by name alone — registering both `Address` and an 
 the unrelated component. It belongs to the document that needed it: a later `generate()` with no
 request site for that schema drops it, exactly as it drops every other per-document component.
 
+### Several documents in one Swagger UI (0.14.0)
+
+`OpenApiPluginOptions.documents` (a record of `OpenApiDocumentDefinition`) publishes part of the API
+as its own document, listed in the same Swagger UI. A name must match `^[a-z][a-z0-9-]*$` and not be
+`default`; a string prefix must not end with `/` or contain `*` — in the segment-boundary scheme a
+trailing `/` or a glob matches nothing, so the springdoc `'/api/v1/**'` habit is refused at
+construction rather than matching nothing. Each document is served at its own endpoint (default
+`/openapi/<name>.json`), excluded from every document, and built at start-up with the whole
+document; the built documents are the cached ones the spec routes serve (a later `addSchema`
+invalidates them as today). `OpenApiService.getDocument(name)` returns one (unknown name →
+`OpenApiDocumentOptionsError`).
+
+`OpenApiDocumentDefinition` is
+`{ readonly prefixes: readonly (string | RegExp)[]; readonly endpoint?: string; readonly title?; readonly version?; readonly description?; readonly servers?; readonly securitySchemes?; readonly security?; readonly deriveSecurity? }`.
+`prefixes` are the registered route patterns (as `listRoutes()` reports them) the document contains:
+a string prefix matches a registered pattern that equals it or has it as a leading segment
+(`'/api/v1'` matches `/api/v1` and `/api/v1/x`, not `/api/v10`); a `RegExp` prefix matches with
+`test()`. Unset fields inherit the plugin's. A document whose `prefixes` match no route is built
+empty and warned about once, through `onWarning`.
+
+The Swagger UI lists the whole document first (primary) and each named one through `urls`.
+`SwaggerOptions` gains `primary?: string` (the document name to load first; refused at construction
+when it names no registered document and is not `'default'`) and `persistAuthorization?: boolean`
+(default `false`, passed through — it keeps the Authorize credentials in the browser's
+`localStorage` across reloads). `SwaggerUiOptions` gains
+`urls?: readonly { readonly name: string; readonly url: string }[]` (when set, the page uses `urls`
+and drops the single `url`; when absent the page is byte-identical to the single-spec page),
+`primaryName?` (set through the flat `urls.primaryName` config key, which Swagger UI's config merge
+re-attaches onto the `urls` array) and `persistAuthorization?` (emitted only when `true`), each
+JSON-escaped as `specUrl` is.
+
+`OpenApiGeneratorOptions.onWarning?: (message: string) => void` receives the generator's warnings —
+a reserved header name dropped from a route's parameters, an empty named document, and any other
+diagnostic the generator cannot surface in the document itself. Each distinct message fires at most
+once per generator instance, so the count and emit passes (which both see the same route) do not
+double it. Unset, warnings are discarded: a standalone `OpenApiGenerator` user opts in by setting
+it. `OpenApiPlugin` sets it to the registered `CAPABILITIES.LOGGER` service's `warn` when one is
+registered.
+
+The membership helpers are exported: `documentContains(prefixes, registeredPath)` is `true` when any
+prefix matches the pattern; `memberRoutes(routes, prefixes, excludedPaths, excludedOwners)` is the
+member routes (those not excluded from the whole document and matching a prefix), in registration
+order; `validateDocuments(documents, onWarn?)` refuses an invalid name
+(`OpenApiDocumentOptionsError`, reason `document-name`) or a bad string prefix (reason
+`document-prefix`), and warns once per prefix-less document when `onWarn` is set.
+
+```typescript
+import { OpenApiPlugin } from '@setu-ts/openapi-plugin';
+
+app.register(
+  OpenApiPlugin({
+    title: 'My API',
+    version: '1.0.0',
+    documents: {
+      v1: { prefixes: ['/api/v1'], title: 'My API v1' },
+    },
+    swagger: { primary: 'v1', persistAuthorization: true },
+  }),
+);
+// GET /openapi/v1.json → the named document, listed in the same Swagger UI
+```
+
 ### Notes
 
 - Every `RouteSchema` position the generator reads becomes part of the operation: `body` becomes the
@@ -11398,9 +11519,11 @@ request site for that schema drops it, exactly as it drops every other per-docum
   `tags`/`summary`/`operationId`/`description` become the operation metadata, and `params`, `query`,
   and `headers` become `parameters` with `in: 'path'`, `in: 'query'`, and `in: 'header'`
   respectively. Path parameters are always `required: true` (they come from the path template);
-  query and header parameters take their `required` flag from the schema. Header parameters are
-  emitted verbatim — per OpenAPI 3.1, tooling ignores definitions named `Accept`, `Content-Type`,
-  and `Authorization`, so the generator does not filter them out.
+  query and header parameters take their `required` flag from the schema. A header parameter named
+  `Authorization`, `Accept` or `Content-Type` (case-insensitive) is dropped from the operation's
+  parameters with one warning per route through `onWarning` (0.14.0): per OpenAPI 3.1 such a
+  parameter "SHALL be ignored" by tooling, and Swagger UI draws it but never sends it — the way out
+  is a security scheme.
 - A path parameter the `params` schema does not describe is emitted as `{ type: 'string' }` rather
   than the empty schema, which OpenAPI reads as "any type". Every path segment arrives as a string,
   so the empty form made Swagger UI render an untyped box and client generators emit `unknown`. A
@@ -12725,19 +12848,21 @@ added to the REST tier is available on all three.
 | `fullStackConfigOf`               | function | Returns the exact config snapshot used by the config-driven factory. |
 | `FullStackConfigUnavailableError` | class    | Thrown when the accessor receives an app built by another factory.   |
 | `FullStackStarterOptions`         | type     | `full-stack-starter`                                                 |
+| `REQUEST_LOCALIZER`               | const    | `full-stack-starter` (0.14.0)                                        |
 
 Each arm is one plugin's option object, threaded through unchanged. **Gated arms are absent unless
 supplied**, so a starter called with no options registers exactly its always-on set:
 
-| Arm                  | Gating | Effect                                                                                        |
-| -------------------- | ------ | --------------------------------------------------------------------------------------------- |
-| `database`, `auth`   | gated  | Adds `DatabasePlugin` / `AuthPlugin`.                                                         |
-| `session`            | gated  | Adds `SessionPlugin`; with `csrf`, its form-CSRF middleware at priority 325.                  |
-| `di`                 | gated  | Adds `DiPlugin`. **Changes how every decorated service is constructed** — see the note below. |
-| `realtime.websocket` | gated  | Adds `WebSocketPlugin`.                                                                       |
-| `realtime.sse`       | gated  | Adds `SsePlugin`.                                                                             |
-| `realtime.backplane` | gated  | Adds `RealtimeBackplanePlugin` at `PLUGIN_PRIORITY.HIGH`, so it precedes both consumers.      |
-| everything else      | on     | Registered with defaults when the arm is omitted.                                             |
+| Arm                  | Gating | Effect                                                                                                 |
+| -------------------- | ------ | ------------------------------------------------------------------------------------------------------ |
+| `database`, `auth`   | gated  | Adds `DatabasePlugin` / `AuthPlugin`.                                                                  |
+| `session`            | gated  | Adds `SessionPlugin`; with `csrf`, its form-CSRF middleware at priority 325.                           |
+| `di`                 | gated  | Adds `DiPlugin`. **Changes how every decorated service is constructed** — see the note below.          |
+| `realtime.websocket` | gated  | Adds `WebSocketPlugin`.                                                                                |
+| `realtime.sse`       | gated  | Adds `SsePlugin`.                                                                                      |
+| `realtime.backplane` | gated  | Adds `RealtimeBackplanePlugin` at `PLUGIN_PRIORITY.HIGH`, so it precedes both consumers.               |
+| `localization`       | gated  | Adds `LocalizationPlugin`; with it set, also registers the request-bound `REQUEST_LOCALIZER` (0.14.0). |
+| everything else      | on     | Registered with defaults when the arm is omitted.                                                      |
 
 Notes:
 
@@ -12751,6 +12876,17 @@ Notes:
 - **`di` is opt-in because it is not additive.** `DecoratorPlugin` branches on the presence of a
   container, so with this arm each `@Injectable` becomes a container provider honoring its `scope`;
   without it those classes are constructed directly and registered in the `ServiceRegistry`.
+- **`localization` is gated and, with it set, registers `REQUEST_LOCALIZER` (0.14.0).**
+  `FullStackStarterOptions.localization` (`LocalizationPluginOptions` from
+  `@setu-ts/localization-plugin`) registers `LocalizationPlugin(options.localization)`; with it set,
+  the starter also registers the request-bound `REQUEST_LOCALIZER`
+  (`requestServiceToken<ILocalizer>('starter.request-localizer')`, factory `localizerFor(ctx)`)
+  through an internal plugin named `full-stack-starter:request-localizer` (not exported), added
+  right after `LocalizationPlugin` in the same gated arm. A loader reads the request's localizer
+  with `getService(context, REQUEST_LOCALIZER)`; kernel code reads it with
+  `resolveRequestService(ctx, REQUEST_LOCALIZER)`. An app that registers the plugin after the
+  starter keeps working; it must not also pass the option — a duplicate plugin name throws at
+  startup.
 - **Workers portability varies by arm.** `di`, `realtime.websocket`, `realtime.sse`, and a
   `'memory'` backplane are Workers-portable. A `'redis'` backplane is not (raw socket); a
   `'messaging'` backplane is portable only if its broker is.
@@ -15645,29 +15781,29 @@ carry full JSDoc.
 
 ### Types
 
-| Export                                                        | Kind | Purpose                                                                                                                                                                                                           |
-| ------------------------------------------------------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DecoratorPluginOptions`                                      | type | Options for `DecoratorPlugin()` (`autoDiscover?`, `controllersPath?`, `controllers?`, `services?`, `ingress?`, `modules?`, `enforceSchemas?`, `enforceRoles?`, `policies?`)                                       |
-| `AbilityOptions` / `PolicyClassAbility` / `PolicyClassTarget` | type | **Since M110a.** `@Ability`'s options, and the helpers typing `@RequirePolicy`'s ability (a policy class's method names) and target (read off the method's second parameter)                                      |
-| `InjectableOptions`                                           | type | Options for `@Injectable()` (`scope?`, `token?`)                                                                                                                                                                  |
-| `ModuleOptions`                                               | type | Options for `@Module()` (`controllers?`, `providers?` — classes and, since `0.13.0`, `ModuleFactoryProvider` entries — `imports?`; no `exports`)                                                                  |
-| `ApiOperationConfig`                                          | type | Config for `@ApiOperation()` (`operationId?`, `summary?`, `description?`, `deprecated?`, `excludeFromDocument?`); metadata reaches RouteSchema, including either document flag alone; only true flags take effect |
-| `ApiResponseConfig`                                           | type | Config for `@ApiResponse()` (`status`, `description?`, `schema?`, `headers?` since 0.13.0 — documented response headers, `RouteResponseHeader` values)                                                            |
-| `HttpMethodDecorator`                                         | type | `(path?: string) => SetuMethodDecorator`                                                                                                                                                                          |
-| `ParamSource`                                                 | type | One entry in a `@Params(...)` declaration; carries the resolved value type                                                                                                                                        |
-| `SourceValues`                                                | type | Maps a source tuple onto the handler parameter tuple it binds                                                                                                                                                     |
-| `InjectToken`                                                 | type | `string \| OptionalToken` — one entry in an `@Inject(...)` list                                                                                                                                                   |
-| `OptionalToken`                                               | type | A token wrapped by `Optional(...)`, marking that argument absent-tolerant                                                                                                                                         |
-| `SetuClassDecorator`                                          | type | A standard class decorator that records metadata and leaves the class unchanged                                                                                                                                   |
-| `SetuMethodDecorator`                                         | type | A standard method decorator that records metadata and leaves the method unchanged                                                                                                                                 |
-| `SetuClassOrMethodDecorator`                                  | type | A standard decorator valid in either position, discriminating on `context.kind`                                                                                                                                   |
-| `MiddlewareLike`                                              | type | `MiddlewareFunction \| (new () => IMiddleware)` — accepted by pipeline decorators                                                                                                                                 |
-| `CustomParameterResolver`                                     | type | `(ctx, metadata?) => unknown \| Promise<unknown>`                                                                                                                                                                 |
-| `ParameterMetadata`                                           | type | Parameter metadata captured by a `@Params(...)` source                                                                                                                                                            |
-| `ParameterType`                                               | type | `'body' \| 'query' \| 'param' \| 'header' \| 'cookie' \| 'custom'`                                                                                                                                                |
-| `DiscoveryOptions`                                            | type | Config for `discoverControllers()` (`path`, `extensions?`, `exclude?`)                                                                                                                                            |
-| `DiscoveryResult`                                             | type | Result of discovery (`controllers`, `services`, `errors`)                                                                                                                                                         |
-| `ModuleImporter`                                              | type | `(specifier: string) => Promise<unknown>` — injectable module loader                                                                                                                                              |
+| Export                                                        | Kind | Purpose                                                                                                                                                                                                                                                                                              |
+| ------------------------------------------------------------- | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DecoratorPluginOptions`                                      | type | Options for `DecoratorPlugin()` (`autoDiscover?`, `controllersPath?`, `controllers?`, `services?`, `ingress?`, `modules?`, `enforceSchemas?`, `enforceRoles?`, `policies?`)                                                                                                                          |
+| `AbilityOptions` / `PolicyClassAbility` / `PolicyClassTarget` | type | **Since M110a.** `@Ability`'s options, and the helpers typing `@RequirePolicy`'s ability (a policy class's method names) and target (read off the method's second parameter)                                                                                                                         |
+| `InjectableOptions`                                           | type | Options for `@Injectable()` (`scope?`, `token?`)                                                                                                                                                                                                                                                     |
+| `ModuleOptions`                                               | type | Options for `@Module()` (`controllers?`, `providers?` — classes and, since `0.13.0`, `ModuleFactoryProvider` entries — `imports?`; no `exports`)                                                                                                                                                     |
+| `ApiOperationConfig`                                          | type | Config for `@ApiOperation()` (`operationId?`, `summary?`, `description?`, `deprecated?`, `excludeFromDocument?`); metadata reaches RouteSchema, including either document flag alone; only true flags take effect                                                                                    |
+| `ApiResponseConfig`                                           | type | Config for `@ApiResponse()` (`status`, `description?`, `schema?`, `headers?` since 0.13.0 — documented response headers, `RouteResponseHeader` values; `content?` since 0.14.0 — the response media types, `RouteMediaTypeDocumentation` values, emitted as the OpenAPI response's `content` object) |
+| `HttpMethodDecorator`                                         | type | `(path?: string) => SetuMethodDecorator`                                                                                                                                                                                                                                                             |
+| `ParamSource`                                                 | type | One entry in a `@Params(...)` declaration; carries the resolved value type                                                                                                                                                                                                                           |
+| `SourceValues`                                                | type | Maps a source tuple onto the handler parameter tuple it binds                                                                                                                                                                                                                                        |
+| `InjectToken`                                                 | type | `string \| OptionalToken` — one entry in an `@Inject(...)` list                                                                                                                                                                                                                                      |
+| `OptionalToken`                                               | type | A token wrapped by `Optional(...)`, marking that argument absent-tolerant                                                                                                                                                                                                                            |
+| `SetuClassDecorator`                                          | type | A standard class decorator that records metadata and leaves the class unchanged                                                                                                                                                                                                                      |
+| `SetuMethodDecorator`                                         | type | A standard method decorator that records metadata and leaves the method unchanged                                                                                                                                                                                                                    |
+| `SetuClassOrMethodDecorator`                                  | type | A standard decorator valid in either position, discriminating on `context.kind`                                                                                                                                                                                                                      |
+| `MiddlewareLike`                                              | type | `MiddlewareFunction \| (new () => IMiddleware)` — accepted by pipeline decorators                                                                                                                                                                                                                    |
+| `CustomParameterResolver`                                     | type | `(ctx, metadata?) => unknown \| Promise<unknown>`                                                                                                                                                                                                                                                    |
+| `ParameterMetadata`                                           | type | Parameter metadata captured by a `@Params(...)` source                                                                                                                                                                                                                                               |
+| `ParameterType`                                               | type | `'body' \| 'query' \| 'param' \| 'header' \| 'cookie' \| 'custom'`                                                                                                                                                                                                                                   |
+| `DiscoveryOptions`                                            | type | Config for `discoverControllers()` (`path`, `extensions?`, `exclude?`)                                                                                                                                                                                                                               |
+| `DiscoveryResult`                                             | type | Result of discovery (`controllers`, `services`, `errors`)                                                                                                                                                                                                                                            |
+| `ModuleImporter`                                              | type | `(specifier: string) => Promise<unknown>` — injectable module loader                                                                                                                                                                                                                                 |
 
 Contract notes:
 
@@ -17704,6 +17840,17 @@ rather than a deliberate empty render.
 routes. It provides no capability token. The optional SDK peer is
 `@modelcontextprotocol/server@^2.4.0`; schemas support Zod `>=4.6.6 <5` through its public
 `toJSONSchema` (tested with 4.6.6).
+
+**The document (0.14.0).** `GET` and `DELETE` on the MCP path carry
+`schema: { excludeFromDocument: true }`, so the document lists only `POST /mcp` (MCP 2026-07-28 says
+a server that supports only that revision SHOULD answer them with `405`, so they are not operations
+a client can call). `POST /mcp` is documented with a JSON-RPC 2.0 request body (`jsonrpc: '2.0'`,
+`method`, optional `id`, optional `params` object — a batch is not accepted by the stateless SDK
+path and is not documented) and responses `200` with `content` `application/json` and
+`text/event-stream`, `202` (a notification) and `403` (origin refused). The package has no Zod, so
+the schemas are plain JSON Schema objects branded with `withJsonSchema` from `@setu-ts/common`,
+which `ZodToOpenApi.transform` passes through verbatim (a deep-frozen copy) before its Zod check;
+nothing duck-types `toJSONSchema`.
 
 | Export                        | Kind      | Purpose                                                                                                          |
 | ----------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------- |
