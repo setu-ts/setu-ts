@@ -564,8 +564,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
     if (
       options.jwt !== undefined ||
       compiledIssuers.length > 0 ||
-      compiledResourceServer !== null ||
-      options.apiKey !== undefined
+      compiledResourceServer !== null
     ) {
       ctx.middleware.add(
         bearerChallenge({

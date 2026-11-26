@@ -142,14 +142,14 @@ describe('AuthPlugin', () => {
   });
 
   it('registers the challenge writer and the global authentication middleware at priority 300 by default', async () => {
-    const plugin = AuthPlugin({ apiKey: { validate: () => Promise.resolve(null) } });
+    const plugin = AuthPlugin({ jwt: { secret: 'x'.repeat(40) } });
     const { ctx, middlewareAdded } = createFakeContext();
 
     await plugin.register!(ctx);
 
-    // M143l §3.5: an API-key-only registration registers the challenge writer
-    // too, so a 401 to a request that presented the API-key header can be
-    // withheld its Bearer challenge.
+    // M143l §3.5: a bearer-capable registration (jwt here) registers the
+    // challenge writer before the global authentication middleware, both at
+    // priority 300 by default.
     expect(middlewareAdded).toHaveLength(2);
     expect(middlewareAdded[0]?.options).toEqual({ name: 'bearer-challenge', priority: 300 });
     expect(middlewareAdded[1]?.options).toEqual({ name: 'auth', priority: 300 });
@@ -157,7 +157,7 @@ describe('AuthPlugin', () => {
 
   it('moves or disables global authentication middleware when configured', async () => {
     const moved = AuthPlugin({
-      apiKey: { validate: () => Promise.resolve(null) },
+      jwt: { secret: 'x'.repeat(40) },
       middleware: { priority: 425 },
     });
     const movedContext = createFakeContext();
@@ -167,7 +167,7 @@ describe('AuthPlugin', () => {
     expect(movedContext.middlewareAdded[1]?.options?.priority).toBe(425);
 
     const disabled = AuthPlugin({
-      apiKey: { validate: () => Promise.resolve(null) },
+      jwt: { secret: 'x'.repeat(40) },
       middleware: false,
     });
     const disabledContext = createFakeContext();

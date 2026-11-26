@@ -345,6 +345,26 @@ describe('resource-server compositions without a Bearer strategy', () => {
     }
   });
 
+  it('sends no Bearer challenge from an API-key-only app (no bearer strategy at all)', async () => {
+    // M143l §3.5 / review H1: an app with only `apiKey` has no bearer strategy,
+    // so a bare `requireAuth()` 401 must not advertise `Bearer`.
+    const app = createApplication({
+      plugins: [RuntimePlugin(), AuthPlugin({ apiKey: { validate: () => Promise.resolve(null) } })],
+    });
+    app.router.get('/plain', {
+      middleware: [requireAuth()],
+      handler: () => ctxOk(),
+    });
+    await app.start();
+    try {
+      const anonymous = await app.inject({ method: 'GET', url: 'http://localhost/plain' });
+      expect(anonymous.statusCode).toBe(401);
+      expect(anonymous.headers.has('www-authenticate')).toBe(false);
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('still challenges when the global auth middleware is disabled', async () => {
     const app = createApplication({
       plugins: [
