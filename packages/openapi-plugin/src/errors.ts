@@ -43,7 +43,13 @@ export class OpenApiDocumentOptionsError extends Error {
    * @since 0.13.0
    */
   readonly reason:
-    'license-identifier-and-url' | 'duplicate-tag' | 'error-schema' | 'response-schema-and-content';
+    | 'license-identifier-and-url'
+    | 'duplicate-tag'
+    | 'error-schema'
+    | 'response-schema-and-content'
+    | 'document-name'
+    | 'document-prefix'
+    | 'unknown-document';
 
   /**
    * Creates a refusal naming the invalid metadata.
@@ -56,7 +62,10 @@ export class OpenApiDocumentOptionsError extends Error {
       | 'license-identifier-and-url'
       | 'duplicate-tag'
       | 'error-schema'
-      | 'response-schema-and-content',
+      | 'response-schema-and-content'
+      | 'document-name'
+      | 'document-prefix'
+      | 'unknown-document',
     message: string,
   ) {
     super(message);

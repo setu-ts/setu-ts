@@ -33,6 +33,10 @@ export type {
   OpenApiTag,
 } from './generators/openapi-generator.ts';
 
+// Named documents (M143l §3.6)
+export { documentContains, memberRoutes, validateDocuments } from './generators/documents.ts';
+export type { OpenApiDocumentDefinition } from './generators/documents.ts';
+
 // Transformer
 export { ZodToOpenApi, zodToOpenApi } from './transformers/zod-to-openapi.ts';
 export type {

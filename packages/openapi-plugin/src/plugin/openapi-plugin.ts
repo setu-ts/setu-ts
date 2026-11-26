@@ -17,6 +17,8 @@ import {
   DEFAULT_EXCLUDED_OWNERS,
   isRouteExcluded,
 } from '../generators/declared-operation-ids.ts';
+import { validateDocuments } from '../generators/documents.ts';
+import type { OpenApiDocumentDefinition } from '../generators/documents.ts';
 
 import type { OpenApiGeneratorOptions } from '../generators/openapi-generator.ts';
 import type { IOpenApiService } from '../interfaces/openapi-service.ts';
@@ -52,6 +54,15 @@ export interface OpenApiPluginOptions extends OpenApiGeneratorOptions {
    * @defaultValue '/openapi.json'
    */
   readonly specEndpoint?: string;
+
+  /**
+   * Named documents, each a slice of the whole document served at its own
+   * endpoint (default `/openapi/<name>.json`) and listed in the Swagger UI
+   * through `urls`. A name must match `^[a-z][a-z0-9-]*$` and not be
+   * `default`; a string prefix must not end with `/` or contain `*`.
+   * @since 0.14.0
+   */
+  readonly documents?: Readonly<Record<string, OpenApiDocumentDefinition>>;
 }
 
 /**
@@ -117,10 +128,42 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
     swagger = true,
     endpoint = '/docs',
     specEndpoint = '/openapi.json',
+    documents,
   } = options;
   const assets = resolveSwaggerAssets(swagger);
   const assetBase = endpoint.replace(/\/+$/, '');
   const csrfTokenRoute = `${assetBase}/csrf-token`;
+  // The swagger options object, or `undefined` when swagger is a boolean.
+  const swaggerOpts = typeof swagger === 'object' ? swagger : undefined;
+
+  // Named documents are validated at construction: a bad name or a string
+  // prefix that would match nothing is refused before the plugin registers,
+  // so it cannot ship a broken or silently-empty document.
+  validateDocuments(documents ?? {});
+  // An unknown `swagger.primary` is refused at construction too: it would name
+  // a spec the selector cannot load, and there is no later point that can
+  // detect it — the page still answers 200.
+  if (swaggerOpts?.primary !== undefined) {
+    const known =
+      swaggerOpts.primary === 'default' ||
+      (documents !== undefined && documents[swaggerOpts.primary] !== undefined);
+    if (!known) {
+      throw new Error(
+        `OpenApiPlugin swagger.primary ${JSON.stringify(swaggerOpts.primary)} is not a registered ` +
+          `document name. Register it in documents, or name 'default' for the whole document.`,
+      );
+    }
+  }
+
+  // Each named document is served at its own endpoint (default
+  // `/openapi/<name>.json`) and excluded from every document, like the whole
+  // document's spec route.
+  const documentEndpoints = new Map<string, string>();
+  if (documents !== undefined) {
+    for (const name of Object.keys(documents)) {
+      documentEndpoints.set(name, documents[name]!.endpoint ?? `/openapi/${name}.json`);
+    }
+  }
 
   // The documentation endpoints are not part of the API being documented, so
   // they are always excluded — a spec that lists `/openapi.json` and `/docs`
@@ -128,6 +171,7 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
   // into every generated client. Caller exclusions are added on top.
   const excludedPaths = [
     specEndpoint,
+    ...documentEndpoints.values(),
     ...(swagger ? [endpoint, csrfTokenRoute] : []),
     // Asset routes exist only when self-hosting; in the external modes an
     // application route at the same path is the application's own.
@@ -200,6 +244,7 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
           ? { onWarning: (message: string): void => logger.warn(message) }
           : {}),
         exclude: excludedPaths,
+        ...(documents !== undefined ? { documents } : {}),
         schemas: [], // Will be populated at onInit
       });
 
@@ -224,6 +269,17 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
         const spec = openApiService.getSpec();
         return ctx.response.status(200).header('Content-Type', 'application/json').json(spec);
       });
+
+      // Register each named document's spec endpoint. The document is served
+      // from the service's per-document cache (built at bootstrap, D17); a
+      // later addSchema invalidates it, as with the whole document.
+      for (const [name, docEndpoint] of documentEndpoints) {
+        ctx.router.get(docEndpoint, (ctx) => {
+          startsNoSession(ctx);
+          const doc = openApiService.getDocument(name);
+          return ctx.response.status(200).header('Content-Type', 'application/json').json(doc);
+        });
+      }
 
       // Register the Swagger UI endpoint
       if (swagger) {
@@ -258,12 +314,34 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
             });
           }
         }
+        // The spec selector lists the whole document first (name 'default'),
+        // then each named document. With no documents the page keeps the
+        // single `url:` line byte-identical to today.
+        const multiDoc =
+          documents !== undefined
+            ? {
+                urls: [
+                  { name: 'default', url: specEndpoint },
+                  // documentEndpoints is populated for every documents key, so
+                  // the lookup is always defined here.
+                  ...Object.keys(documents).map((name) => ({
+                    name,
+                    url: documentEndpoints.get(name)!,
+                  })),
+                ],
+                primaryName: swaggerOpts?.primary ?? 'default',
+                ...(swaggerOpts?.persistAuthorization !== undefined
+                  ? { persistAuthorization: swaggerOpts.persistAuthorization }
+                  : {}),
+              }
+            : {};
         const uiHtml = swaggerUiHtml({
           specUrl: specEndpoint,
           title: `${title ?? 'API'} - Documentation`,
           assets,
           endpoint,
           csrfTokenUrl: csrfTokenRoute,
+          ...multiDoc,
         });
 
         ctx.router.get(endpoint, (ctx) => {
@@ -293,6 +371,16 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
         claimDeclaredOperationIds(ctx.router.listRoutes(), (route) =>
           isRouteExcluded(route, excludedPathSet, excludedOwnerSet),
         );
+        // D17: build the whole document and every named document once, at
+        // start-up, after the operation-id claim. A `schema`+`content`
+        // refusal (B2) therefore fails the start rather than the first
+        // request, and the empty-document warning fires at start-up. The
+        // built documents are the cached ones the spec routes serve; a later
+        // addSchema invalidates them as today.
+        openApiService.getSpec();
+        for (const name of documentEndpoints.keys()) {
+          openApiService.getDocument(name);
+        }
       });
     },
   };

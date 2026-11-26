@@ -261,3 +261,92 @@ describe('swaggerUiHtml CSRF interceptor', () => {
     expect(swaggerUiHtml('/openapi.json')).not.toContain('requestInterceptor');
   });
 });
+
+describe('swaggerUiHtml multi-document options (§3.6)', () => {
+  it('emits the urls array when provided', () => {
+    const html = swaggerUiHtml({
+      specUrl: '/openapi.json',
+      urls: [
+        { name: 'default', url: '/openapi.json' },
+        { name: 'v1', url: '/openapi/v1.json' },
+      ],
+    });
+    // The array is JSON-escaped exactly like specUrl is today.
+    expect(html).toContain(
+      'urls: [{"name":"default","url":"/openapi.json"},{"name":"v1","url":"/openapi/v1.json"}]',
+    );
+    // The single-spec `url:` line is NOT present when urls is provided.
+    expect(html).not.toContain('url: ');
+  });
+
+  it('sets urls.primaryName when primaryName is provided', () => {
+    const html = swaggerUiHtml({
+      specUrl: '/openapi.json',
+      urls: [
+        { name: 'default', url: '/openapi.json' },
+        { name: 'v1', url: '/openapi/v1.json' },
+      ],
+      primaryName: 'v1',
+    });
+    // Swagger UI reads `primaryName` as a property of the `urls` array; the
+    // page sets it through the flat `urls.primaryName` config key, which the
+    // config merge re-attaches onto the array.
+    expect(html).toContain('"urls.primaryName": "v1"');
+    expect(html).toContain('urls: [');
+  });
+
+  it('does not set urls.primaryName when primaryName is absent', () => {
+    const html = swaggerUiHtml({
+      specUrl: '/openapi.json',
+      urls: [{ name: 'default', url: '/openapi.json' }],
+    });
+    expect(html).not.toContain('urls.primaryName');
+  });
+
+  it('emits persistAuthorization: true when set', () => {
+    const html = swaggerUiHtml({
+      specUrl: '/openapi.json',
+      urls: [{ name: 'default', url: '/openapi.json' }],
+      persistAuthorization: true,
+    });
+    expect(html).toContain('persistAuthorization: true');
+  });
+
+  it('does not emit persistAuthorization when unset', () => {
+    const html = swaggerUiHtml({
+      specUrl: '/openapi.json',
+      urls: [{ name: 'default', url: '/openapi.json' }],
+    });
+    expect(html).not.toContain('persistAuthorization');
+  });
+
+  it('escapes a </script> in a urls name so it cannot close the script element', () => {
+    const html = swaggerUiHtml({
+      specUrl: '/openapi.json',
+      urls: [{ name: 'a</script>', url: '/openapi.json' }],
+    });
+    expect(html).not.toContain('a</script>');
+    expect(html).toContain('\\u003c/script>');
+  });
+
+  it('escapes a </script> in the primaryName so it cannot close the script element', () => {
+    const html = swaggerUiHtml({
+      specUrl: '/openapi.json',
+      urls: [{ name: 'default', url: '/openapi.json' }],
+      primaryName: 'a</script>',
+    });
+    expect(html).not.toContain('a</script>');
+    expect(html).toContain('\\u003c/script>');
+  });
+
+  it('keeps the page byte-identical to today when urls is absent', () => {
+    const baseline = swaggerUiHtml({ specUrl: '/openapi.json' });
+    // An app with no `documents` passes no multi-doc options; the legacy
+    // string form and that call both produce the single-spec page.
+    expect(swaggerUiHtml('/openapi.json')).toBe(baseline);
+    // The single-spec line is unchanged, and no multi-doc option leaks in.
+    expect(baseline).toContain('url: "/openapi.json"');
+    expect(baseline).not.toContain('urls:');
+    expect(baseline).not.toContain('persistAuthorization');
+  });
+});

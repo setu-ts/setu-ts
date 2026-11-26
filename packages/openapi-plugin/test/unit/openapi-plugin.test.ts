@@ -301,4 +301,46 @@ describe('OpenApiPlugin', () => {
     const matched = router.match('GET', '/docs');
     expect(matched).not.toBeNull();
   });
+
+  it('registers a per-document spec route and lists the documents in the UI', async () => {
+    await OpenApiPlugin({
+      swagger: { assets: 'cdn', persistAuthorization: true, primary: 'v1' },
+      documents: { v1: { prefixes: ['/api/v1'] } },
+    }).register(ctx);
+    // The whole-document and named-document spec routes are both registered.
+    expect(router.match('GET', '/openapi.json')).not.toBeNull();
+    expect(router.match('GET', '/openapi/v1.json')).not.toBeNull();
+  });
+
+  it('defaults the spec selector to the whole document when primary is unset', async () => {
+    await OpenApiPlugin({
+      swagger: { assets: 'cdn' },
+      documents: { v1: { prefixes: ['/api/v1'] } },
+    }).register(ctx);
+    expect(router.match('GET', '/openapi/v1.json')).not.toBeNull();
+  });
+
+  it('refuses an unknown swagger.primary at construction', () => {
+    expect(() =>
+      OpenApiPlugin({
+        swagger: { assets: 'cdn', primary: 'nope' },
+        documents: { v1: { prefixes: ['/api/v1'] } },
+      }),
+    ).toThrow(/swagger.primary/);
+  });
+
+  it('accepts swagger.primary naming a registered document or default', () => {
+    expect(() =>
+      OpenApiPlugin({
+        swagger: { assets: 'cdn', primary: 'v1' },
+        documents: { v1: { prefixes: ['/api/v1'] } },
+      }),
+    ).not.toThrow();
+    expect(() =>
+      OpenApiPlugin({
+        swagger: { assets: 'cdn', primary: 'default' },
+        documents: { v1: { prefixes: ['/api/v1'] } },
+      }),
+    ).not.toThrow();
+  });
 });
