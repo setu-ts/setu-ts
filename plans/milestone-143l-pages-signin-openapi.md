@@ -69,14 +69,14 @@ Each row becomes a failing-first test in §6.
 
 ### 0.2 Needs outside the Web lane (reported, not edited here)
 
-| #   | Where (owner)                                                                              | What must change                                                                                                                                                                                                                                               |
-| --- | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| X1  | `packages/common/src/http.ts:1433` (Core lane follow-up, D1)                               | `RouteResponseDocumentation.content?: Readonly<Record<string, RouteMediaTypeDocumentation>>` and the new `RouteMediaTypeDocumentation { readonly schema?: unknown }`, JSDoc and PUBLIC_API entry. Built first as `feat/m143-core-response-content`, its own PR |
-| X2  | `packages/sdk` codegen and `http-client.ts:334-346` (CLI lane)                             | A response documented only under a non-JSON media type is typed `Blob` and read with `response.blob()`; today it reads as `data: undefined`. And (V13-32, M143k) the `x-setu-idempotency-key` extension of §3.13 makes the header argument optional            |
-| X3  | `decorator-plugin` `ApiResponseConfig` (`decorators/openapi.ts:39-52`; in no lane, D16)    | `@ApiResponse({ content })` passes through to `schema.response` (`decorator-plugin.ts:643-656` copies it verbatim, so a few lines). With D16 (a) this letter does it                                                                                           |
-| X4  | `static-plugin` (Workers lane; done in THIS letter by maintainer decision 2026-11-24, D10) | See §3.10. Not a hand-over any more                                                                                                                                                                                                                            |
-| X5  | Full-stack template (M143j)                                                                | `setu add localization` on a full-stack project writes the starter's `localization` option, and the template's loaders read `getService(context, REQUEST_LOCALIZER)` (§3.12)                                                                                   |
-| X6  | `multi-tenancy-plugin` `DEFAULT_EXCLUDED_PATHS` (Data lane, §9)                            | Not required by §3.7; recorded only because an application that publishes one resource on its base host would need it                                                                                                                                          |
+| #   | Where (owner)                                                                              | What must change                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| --- | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| X1  | `packages/common/src/http.ts:1433` (Core lane follow-up, D1)                               | `RouteResponseDocumentation.content?: Readonly<Record<string, RouteMediaTypeDocumentation>>` and the new `RouteMediaTypeDocumentation { readonly schema?: unknown }`, JSDoc and PUBLIC_API entry. Built first as `feat/m143-core-response-content`, its own PR                                                                                                                                                                                                                                                                                            |
+| X2  | `packages/sdk` codegen and `http-client.ts:334-346` (CLI lane)                             | A response documented only under a non-JSON media type is typed `Blob` and read with `response.blob()`; today it reads as `data: undefined`. And (V13-32, M143k) the `x-setu-idempotency-key` extension of §3.13 makes the header argument optional Also D20: a multipart field whose encoding is `application/json` (a `formJson` part) is sent as `new Blob([JSON.stringify(value)], { type: 'application/json' })` instead of being refused at `openapi-codegen.ts:680-692`, as openapi-generator's typescript-fetch and typescript-axios templates do |
+| X3  | `decorator-plugin` `ApiResponseConfig` (`decorators/openapi.ts:39-52`; in no lane, D16)    | `@ApiResponse({ content })` passes through to `schema.response` (`decorator-plugin.ts:643-656` copies it verbatim, so a few lines). With D16 (a) this letter does it                                                                                                                                                                                                                                                                                                                                                                                      |
+| X4  | `static-plugin` (Workers lane; done in THIS letter by maintainer decision 2026-11-24, D10) | See §3.10. Not a hand-over any more                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| X5  | Full-stack template (M143j)                                                                | `setu add localization` on a full-stack project writes the starter's `localization` option, and the template's loaders read `getService(context, REQUEST_LOCALIZER)` (§3.12)                                                                                                                                                                                                                                                                                                                                                                              |
+| X6  | `multi-tenancy-plugin` `DEFAULT_EXCLUDED_PATHS` (Data lane, §9)                            | Not required by §3.7; recorded only because an application that publishes one resource on its base host would need it                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 
 ## 1. Contracts verified from SOURCE (not names)
 
@@ -163,14 +163,26 @@ the developer impact: the upgrade-note line and the way out. The D-numbers are t
 
 - **Decision:** `#buildOperation` reads `uploadMetadataOf` from each route middleware. With a brand
   present, the request body is `multipart/form-data` only: the declared `schema.body` properties (if
-  any) plus the brand's `fieldname` as
-  `{ type: 'string', contentMediaType: 'application/octet-stream' }`, an `array` of those unless
+  any) plus the brand's `fieldname` as `{ type: 'string', format: 'binary' }`, the shape the sibling
+  `formFile()` path writes (`openapi-generator.ts:1966`) and the one the SDK codegen maps to `Blob`
+  (`sdk/src/codegen/openapi-codegen.ts:423`) (corrected 2026-11-28, review round 2: the earlier
+  `contentMediaType` form typed the field `string` in generated clients), an `array` of those unless
   `maxFiles` is exactly 1 (unset means any count, `upload-middleware.ts:188-200`), and **not
   required** (the middleware accepts zero files) unless `schema.body` itself lists the field as
   required; `encoding` `{ [fieldname]: { contentType: mimeTypes.join(', ') } }` when the brand lists
-  `mimeTypes`. A validation body brand on the same route without `forms: true` no longer forces JSON
-  when an upload brand is present. The brand is read from `route.definition.middleware`, the same
-  source as every other brand (page groups are out of scope, §9).
+  `mimeTypes`, merged with the encodings `formFile()` and `formJson()` fields of the body would get.
+  The body is always written as one flat inline object, never `allOf`, so two upload routes sharing
+  a body schema stay accepted by the SDK codegen (which refuses `allOf` in a multipart body); a body
+  that is not a plain object (a union, an intersection, a nullable object) cannot be merged flat:
+  the file field is documented alone and the generator warns once through `onWarning`, naming the
+  route and saying its body fields are not in the document (never dropped silently). Every upload
+  middleware on the route contributes its own field. **D19 (maintainer 2026-11-28):** a validation
+  body brand on the same route without `forms: true` does not change the document (multipart, what
+  the upload needs), and the generator warns once through `onWarning`: "route <METHOD path> takes an
+  upload but its body validator does not accept form bodies (`forms: true`)"; that route answers a
+  multipart request with `415` (`validation-middleware.ts:96-103`) until the application adds
+  `forms: true`. The brand is read from `route.definition.middleware`, the same source as every
+  other brand (page groups are out of scope, §9).
 - **Why:** springdoc, Swashbuckle and FastAPI derive multipart from the upload parameter; NestJS and
   Fastify declare it by hand beside the interceptor. Setu's upload is middleware that knows its
   field, so deriving it is the springdoc behaviour at no cost to the app.
@@ -786,25 +798,27 @@ code against it.
 **Maintainer, in this session: "Accept all as revised."** Every recommendation is accepted in its
 revised form.
 
-| D   | Answer                                                                                                                                                      |
-| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| D1  | (a) Core follow-up branch `feat/m143-core-response-content`, built first; this branch merges it                                                             |
-| D2  | (a) `content` map                                                                                                                                           |
-| D3  | (a) `formJson(schema)`                                                                                                                                      |
-| D4  | (a) inline single-use and primitive anonymous definitions                                                                                                   |
-| D5  | (d) the API-key rule plus `requireAuth({ strategies })`; no `challenge.exclude` (§3.5)                                                                      |
-| D6  | (a) `documents` by `prefixes` (segment boundary; trailing `/` or `/*` refused)                                                                              |
-| D7  | (a) revised: `resourceHosts`, and the accepted host's resource is also an accepted audience on that host's requests                                         |
-| D8  | (a) `503` for `source-timeout`, `source-failed`, `grant-limit`; application-code failures stay `403`                                                        |
-| D9  | (a) revised: `PagePolicy.intent` from form and JSON bodies within the runtime bound, fail safe, one warning per route with no intent field                  |
-| D10 | (a) for the helper; `static-plugin`'s switch (X4) done in this letter (maintainer 2026-11-24, "M143l does it"); `static-plugin` stays in the Workers lane   |
-| D11 | (a) `localization` option and `REQUEST_LOCALIZER`                                                                                                           |
-| D12 | (a) `x-setu-idempotency-key: true`                                                                                                                          |
-| D13 | (a) exclude `GET`/`DELETE`, document `POST`                                                                                                                 |
-| D14 | (a) V13-58 (§3.2) is built after #614 merges; Zoo code's run excludes it                                                                                    |
-| D15 | (a) no header parameter; reserved names dropped with a warning; ROADMAP Outcome reworded                                                                    |
-| D16 | (a) `decorator-plugin` joins the Web lane for `ApiResponseConfig.content`                                                                                   |
-| D18 | (a) a multipart body's `intent` is read with the runtime's own `FormData` parser, the one the action uses (raised by review round 1, maintainer 2026-11-27) |
+| D   | Answer                                                                                                                                                                                                                                                       |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| D1  | (a) Core follow-up branch `feat/m143-core-response-content`, built first; this branch merges it                                                                                                                                                              |
+| D2  | (a) `content` map                                                                                                                                                                                                                                            |
+| D3  | (a) `formJson(schema)`                                                                                                                                                                                                                                       |
+| D4  | (a) inline single-use and primitive anonymous definitions                                                                                                                                                                                                    |
+| D5  | (d) the API-key rule plus `requireAuth({ strategies })`; no `challenge.exclude` (§3.5)                                                                                                                                                                       |
+| D6  | (a) `documents` by `prefixes` (segment boundary; trailing `/` or `/*` refused)                                                                                                                                                                               |
+| D7  | (a) revised: `resourceHosts`, and the accepted host's resource is also an accepted audience on that host's requests                                                                                                                                          |
+| D8  | (a) `503` for `source-timeout`, `source-failed`, `grant-limit`; application-code failures stay `403`                                                                                                                                                         |
+| D9  | (a) revised: `PagePolicy.intent` from form and JSON bodies within the runtime bound, fail safe, one warning per route with no intent field                                                                                                                   |
+| D10 | (a) for the helper; `static-plugin`'s switch (X4) done in this letter (maintainer 2026-11-24, "M143l does it"); `static-plugin` stays in the Workers lane                                                                                                    |
+| D11 | (a) `localization` option and `REQUEST_LOCALIZER`                                                                                                                                                                                                            |
+| D12 | (a) `x-setu-idempotency-key: true`                                                                                                                                                                                                                           |
+| D13 | (a) exclude `GET`/`DELETE`, document `POST`                                                                                                                                                                                                                  |
+| D14 | (a) V13-58 (§3.2) is built after #614 merges; Zoo code's run excludes it                                                                                                                                                                                     |
+| D15 | (a) no header parameter; reserved names dropped with a warning; ROADMAP Outcome reworded                                                                                                                                                                     |
+| D16 | (a) `decorator-plugin` joins the Web lane for `ApiResponseConfig.content`                                                                                                                                                                                    |
+| D19 | (a) an upload route whose body validator lacks `forms: true` is documented multipart, with one warning naming the route (review round 2, maintainer 2026-11-28)                                                                                              |
+| D20 | (a) a `formJson` part beside a file field: SDK half for M143k (the codegen sends an object part as a JSON `Blob` typed `application/json`); until then the openapi README says `setu client` refuses such a document (review round 2, maintainer 2026-11-28) |
+| D18 | (a) a multipart body's `intent` is read with the runtime's own `FormData` parser, the one the action uses (raised by review round 1, maintainer 2026-11-27)                                                                                                  |
 
 | D17 | (a) documents built in `onBootstrap` |
 
