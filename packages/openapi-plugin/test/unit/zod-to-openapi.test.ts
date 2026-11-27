@@ -43,6 +43,7 @@ describe('Branded JSON Schema pass-through (M143l §3.14)', () => {
       type: 'object',
       properties: { id: { type: 'string' }, nested: { type: 'array', items: { type: 'number' } } },
       required: ['id'],
+      enum: ['a', 'b'],
     });
     const result = new ZodToOpenApi().transform(source);
     expect(result).toEqual(source);
@@ -53,6 +54,9 @@ describe('Branded JSON Schema pass-through (M143l §3.14)', () => {
     expect(Object.isFrozen(properties.id as object)).toBe(true);
     expect(Object.isFrozen(properties.nested as object)).toBe(true);
     expect(Object.isFrozen((properties.nested as { items: unknown }).items as object)).toBe(true);
+    // The deep-freeze reaches ARRAY levels too, not just object levels.
+    const asRecord = result as { enum: readonly unknown[] };
+    expect(Object.isFrozen(asRecord.enum)).toBe(true);
     // Mutating the copy cannot reach the branded source: a strict-mode write
     // to a frozen property throws, and either way the source keeps its shape.
     expect(() => {
@@ -63,6 +67,7 @@ describe('Branded JSON Schema pass-through (M143l §3.14)', () => {
       type: 'object',
       properties: { id: { type: 'string' }, nested: { type: 'array', items: { type: 'number' } } },
       required: ['id'],
+      enum: ['a', 'b'],
     });
     expect(jsonSchemaOf(source)).toBe(source);
   });

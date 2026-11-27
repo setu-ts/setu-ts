@@ -10,6 +10,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod-v4';
 import type { RouteInfo } from '@setu-ts/common';
+import { withJsonSchema } from '@setu-ts/common';
 import { OpenApiGenerator } from '../../src/generators/openapi-generator.ts';
 import { OpenApiDocumentOptionsError } from '../../src/errors.ts';
 
@@ -138,5 +139,32 @@ describe('a response with a media type of its own (§3.1)', () => {
     expect(JSON.stringify(res)).toBe(
       '{"description":"Successful response","content":{"application/json":{"schema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}}}}',
     );
+  });
+
+  it('treats a branded JSON Schema carrying a description as a schema, not a wrapper', () => {
+    // A `withJsonSchema` object with a top-level `description` keyword is a
+    // SCHEMA (the brand wins over the wrapper read), so its body is kept.
+    const branded = withJsonSchema({
+      type: 'object',
+      description: 'A user',
+      properties: { id: { type: 'string' } },
+      required: ['id'],
+    });
+    const doc = generator().generate([
+      route('POST', '/branded', { response: { 200: branded } }),
+    ]);
+    const res = response(doc, '/branded', '200');
+    // The branded copy passes through VERBATIM: the body is kept (with its
+    // description) and no `additionalProperties` marker is added.
+    expect(res.content).toEqual({
+      'application/json': {
+        schema: {
+          type: 'object',
+          description: 'A user',
+          properties: { id: { type: 'string' } },
+          required: ['id'],
+        },
+      },
+    });
   });
 });

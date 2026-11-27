@@ -65,6 +65,28 @@ describe('documentContains (§3.6 membership)', () => {
     expect(documentContains([/\/internal\//], '/public/metrics')).toBe(false);
   });
 
+  it('matches every route for a RegExp prefix with the g flag (no lastIndex skip)', () => {
+    // A `g` flag makes `test()` advance `lastIndex`, so successive calls skip
+    // routes; the membership check must match with a flag-free copy.
+    const prefix = /^\/api/g;
+    for (const path of ['/api/a', '/api/b', '/api/c', '/api/d']) {
+      expect(documentContains([prefix], path)).toBe(true);
+    }
+    // And through the full membership helper, over four routes.
+    const members = memberRoutes(
+      [
+        route('GET', '/api/a'),
+        route('GET', '/api/b'),
+        route('GET', '/api/c'),
+        route('GET', '/api/d'),
+      ],
+      [/^\/api/g],
+      new Set(),
+      new Set(),
+    );
+    expect(members.map((r) => r.path)).toEqual(['/api/a', '/api/b', '/api/c', '/api/d']);
+  });
+
   it('matches when ANY of several prefixes matches', () => {
     expect(documentContains(['/api/v1', /legacy/], '/legacy/orders')).toBe(true);
     expect(documentContains(['/api/v1', /legacy/], '/api/v1/x')).toBe(true);
@@ -156,6 +178,14 @@ describe('memberRoutes (§3.6 membership minus whole-document exclusions)', () =
 });
 
 describe('OpenApiService.getDocument (§3.6 named documents)', () => {
+  it('validates documents in the constructor, refusing a bad name', () => {
+    // The service is exported and a direct user can construct it, so an
+    // invalid document name is refused at construction, not only in the plugin.
+    expect(() => new OpenApiService({ app: appWith([]), documents: { Bad: { prefixes: ['/x'] } } })).toThrow(
+      expect.objectContaining({ name: 'OpenApiDocumentOptionsError', reason: 'document-name' }),
+    );
+  });
+
   it('throws reason unknown-document for an unregistered name', () => {
     const service = new OpenApiService({
       app: appWith([]),
@@ -170,6 +200,18 @@ describe('OpenApiService.getDocument (§3.6 named documents)', () => {
     const service = new OpenApiService({ app: appWith([]) });
     expect(() => service.getDocument('v1')).toThrow(
       expect.objectContaining({ reason: 'unknown-document' }),
+    );
+  });
+
+  it('refuses a prototype name like constructor with reason unknown-document', () => {
+    // `documents['constructor']` reads through the prototype chain; the lookup
+    // must be an own-property check, so the name is refused as unknown.
+    const service = new OpenApiService({
+      app: appWith([]),
+      documents: { v1: { prefixes: ['/api/v1'] } },
+    });
+    expect(() => service.getDocument('constructor')).toThrow(
+      expect.objectContaining({ name: 'OpenApiDocumentOptionsError', reason: 'unknown-document' }),
     );
   });
 

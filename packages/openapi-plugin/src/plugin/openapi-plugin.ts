@@ -19,6 +19,7 @@ import {
 } from '../generators/declared-operation-ids.ts';
 import { validateDocuments } from '../generators/documents.ts';
 import type { OpenApiDocumentDefinition } from '../generators/documents.ts';
+import { OpenApiDocumentOptionsError } from '../errors.ts';
 
 import type { OpenApiGeneratorOptions } from '../generators/openapi-generator.ts';
 import type { IOpenApiService } from '../interfaces/openapi-service.ts';
@@ -125,6 +126,7 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
     deriveErrorResponses,
     errorSchema,
     exclude,
+    onWarning,
     swagger = true,
     endpoint = '/docs',
     specEndpoint = '/openapi.json',
@@ -142,13 +144,16 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
   validateDocuments(documents ?? {});
   // An unknown `swagger.primary` is refused at construction too: it would name
   // a spec the selector cannot load, and there is no later point that can
-  // detect it — the page still answers 200.
+  // detect it — the page still answers 200. The lookup is an OWN-property
+  // check, so a name like `constructor` (a prototype property) is refused
+  // rather than passing through the prototype chain.
   if (swaggerOpts?.primary !== undefined) {
     const known =
       swaggerOpts.primary === 'default' ||
-      (documents !== undefined && documents[swaggerOpts.primary] !== undefined);
+      (documents !== undefined && Object.hasOwn(documents, swaggerOpts.primary));
     if (!known) {
-      throw new Error(
+      throw new OpenApiDocumentOptionsError(
+        'unknown-document',
         `OpenApiPlugin swagger.primary ${JSON.stringify(swaggerOpts.primary)} is not a registered ` +
           `document name. Register it in documents, or name 'default' for the whole document.`,
       );
@@ -215,8 +220,9 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
         }
       }
 
-      // The generator's warnings go to the registered logger's `warn` when one
-      // is present; without a logger they are discarded (the generator's default).
+      // A user-supplied `onWarning` is honoured; the plugin wires the
+      // registered logger's `warn` only when none was given. Without either,
+      // warnings are discarded (the generator's default).
       const logger = ctx.services.has(CAPABILITIES.LOGGER)
         ? ctx.services.get<ILogger>(CAPABILITIES.LOGGER)
         : undefined;
@@ -240,9 +246,11 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
         ...(deriveResponseStatus !== undefined ? { deriveResponseStatus } : {}),
         ...(deriveErrorResponses !== undefined ? { deriveErrorResponses } : {}),
         ...(errorSchema !== undefined ? { errorSchema } : {}),
-        ...(logger !== undefined
-          ? { onWarning: (message: string): void => logger.warn(message) }
-          : {}),
+        ...(onWarning !== undefined
+          ? { onWarning }
+          : logger !== undefined
+            ? { onWarning: (message: string): void => logger.warn(message) }
+            : {}),
         exclude: excludedPaths,
         ...(documents !== undefined ? { documents } : {}),
         schemas: [], // Will be populated at onInit

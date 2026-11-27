@@ -545,7 +545,7 @@ export type SchemaIo = 'input' | 'output';
 function deepFreezeCopy<T>(value: T): T {
   if (typeof value !== 'object' || value === null) return value;
   if (Array.isArray(value)) {
-    return value.map((entry) => deepFreezeCopy(entry)) as unknown as T;
+    return Object.freeze(value.map((entry) => deepFreezeCopy(entry))) as unknown as T;
   }
   const copy: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value)) copy[key] = deepFreezeCopy(entry);

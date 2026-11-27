@@ -6,6 +6,7 @@ import type {
 } from '@setu-ts/common';
 import {
   idempotencyMetadataOf,
+  jsonSchemaOf,
   responseMetadataOf,
   securityMetadataOf,
   validationMetadataOf,
@@ -1678,9 +1679,13 @@ export class OpenApiGenerator {
     // Recognize supported schemas first; other bare objects still reach the
     // transformer's unrecognized-schema diagnostic without inspecting internals.
     // An object with a `content` key is documentation (M143l §3.1), not a
-    // schema, so it is unwrapped like a `{ schema, description }` wrapper.
+    // schema, so it is unwrapped like a `{ schema, description }` wrapper. A
+    // branded JSON Schema is a schema even when it carries a `description`
+    // keyword (a common JSON Schema keyword), so the brand wins over the
+    // wrapper read — otherwise the body would be lost.
     if (
       typeof (value as { toJSONSchema?: unknown }).toJSONSchema === 'function' ||
+      jsonSchemaOf(value) !== undefined ||
       (!Object.hasOwn(value, 'schema') &&
         !Object.hasOwn(value, 'description') &&
         !Object.hasOwn(value, 'headers') &&

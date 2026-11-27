@@ -158,6 +158,64 @@ describe('the onWarning channel (§3.6, §3.16)', () => {
     expect(warnings[0]).toContain('/warn');
   });
 
+  it('fires at most once per message per SERVICE instance, across an addSchema rebuild and several documents', async () => {
+    const warnings: string[] = [];
+    const { ctx, router } = buildContext();
+    // A user-supplied onWarning is honoured and deduplicated at the service
+    // level: each build makes a fresh generator (and a fresh per-generator
+    // dedup), so only the service-level dedup keeps an addSchema rebuild and
+    // the named documents from repeating the message.
+    await OpenApiPlugin({
+      swagger: false,
+      onWarning: (message: string): void => {
+        warnings.push(message);
+      },
+      documents: {
+        v1: { prefixes: ['/api/v1'] },
+        v2: { prefixes: ['/api/v2'] },
+      },
+    }).register(ctx);
+    router.post('/api/v1/warn', {
+      handler: () => undefined,
+      schema: { headers: z.object({ Authorization: z.string() }) },
+    });
+
+    const service = ctx.services.get(CAPABILITIES.OPENAPI) as IOpenApiService;
+    service.getSpec(); // First build: one warning.
+    service.addSchema('x', z.object({ id: z.string() }));
+    service.getSpec(); // Rebuild: the same message must NOT repeat.
+    service.getDocument('v1'); // A document build: still no repeat.
+    service.getDocument('v2');
+
+    expect(warnings.filter((message) => message.includes('/warn'))).toHaveLength(1);
+  });
+
+  it('wires the logger warn only when no user-supplied onWarning is given', async () => {
+    const logged: string[] = [];
+    const warned: string[] = [];
+    const fakeLogger = {
+      warn: (message: string): void => {
+        logged.push(message);
+      },
+    } as unknown as ILogger;
+    const { ctx, router, services } = buildContext();
+    services.set(CAPABILITIES.LOGGER, fakeLogger);
+    // A user-supplied onWarning wins; the logger's warn is not wired.
+    await OpenApiPlugin({
+      swagger: false,
+      onWarning: (message: string): void => {
+        warned.push(message);
+      },
+    }).register(ctx);
+    router.post('/warn', {
+      handler: () => undefined,
+      schema: { headers: z.object({ Authorization: z.string() }) },
+    });
+    (services.get(CAPABILITIES.OPENAPI) as IOpenApiService).getSpec();
+    expect(warned).toHaveLength(1);
+    expect(logged).toHaveLength(0);
+  });
+
   it('does not throw when onWarning is unset and a warning would fire', () => {
     const generator = new OpenApiGenerator({ title: 'T', version: '1' });
     const route: RouteInfo = {

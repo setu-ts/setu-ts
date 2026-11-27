@@ -30,11 +30,11 @@ export type {
   OpenApiEncoding,
   OpenApiHeader,
   OpenApiResponse,
+  OpenApiResponseMediaTypeObject,
   OpenApiTag,
 } from './generators/openapi-generator.ts';
 
 // Named documents (M143l §3.6)
-export { documentContains, memberRoutes, validateDocuments } from './generators/documents.ts';
 export type { OpenApiDocumentDefinition } from './generators/documents.ts';
 
 // Transformer

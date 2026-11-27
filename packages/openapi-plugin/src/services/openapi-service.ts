@@ -3,7 +3,11 @@ import type { IApplication } from '@setu-ts/common';
 import type { OpenApiDocument, OpenApiGeneratorOptions } from '../generators/openapi-generator.ts';
 import { OpenApiGenerator } from '../generators/openapi-generator.ts';
 import { validateDocumentMetadata } from '../generators/document-metadata.ts';
-import { memberRoutes, type OpenApiDocumentDefinition } from '../generators/documents.ts';
+import {
+  memberRoutes,
+  validateDocuments,
+  type OpenApiDocumentDefinition,
+} from '../generators/documents.ts';
 import { DEFAULT_EXCLUDED_OWNERS } from '../generators/declared-operation-ids.ts';
 import { OpenApiDocumentOptionsError } from '../errors.ts';
 import type { IOpenApiService } from '../interfaces/openapi-service.ts';
@@ -52,12 +56,15 @@ export class OpenApiService implements IOpenApiService {
    */
   readonly #documentCache = new Map<string, OpenApiDocument>();
   /**
-   * Documents already warned about as empty. A document whose prefixes match
-   * no route is warned about at most once per service instance, so a rebuild
-   * after {@linkcode addSchema} does not re-warn.
+   * The warning channel, deduplicated per message for the life of the service.
+   * Each build makes a fresh generator (and a fresh per-generator dedup), so
+   * without this the same message repeats across an `addSchema` rebuild and
+   * across documents. `undefined` when no channel was given.
    * @since 0.14.0
    */
-  readonly #warnedDocuments = new Set<string>();
+  readonly #onWarning: ((message: string) => void) | undefined;
+  /** Messages already delivered through {@linkcode #onWarning}. */
+  readonly #warnedMessages = new Set<string>();
 
   /**
    * Builds generator options from service options, omitting undefined fields.
@@ -96,7 +103,10 @@ export class OpenApiService implements IOpenApiService {
       base.deriveErrorResponses = this.#options.deriveErrorResponses;
     }
     if (this.#options.errorSchema !== undefined) base.errorSchema = this.#options.errorSchema;
-    if (this.#options.onWarning !== undefined) base.onWarning = this.#options.onWarning;
+    // Route the generator's warnings through the service-level dedup, so a
+    // message is delivered at most once per service instance rather than once
+    // per generator (each build makes a fresh one).
+    if (this.#onWarning !== undefined) base.onWarning = (message: string): void => this.#warn(message);
     return base as OpenApiGeneratorOptions;
   }
 
@@ -144,7 +154,7 @@ export class OpenApiService implements IOpenApiService {
       base.deriveErrorResponses = this.#options.deriveErrorResponses;
     }
     if (this.#options.errorSchema !== undefined) base.errorSchema = this.#options.errorSchema;
-    if (this.#options.onWarning !== undefined) base.onWarning = this.#options.onWarning;
+    if (this.#onWarning !== undefined) base.onWarning = (message: string): void => this.#warn(message);
     return base as OpenApiGeneratorOptions;
   }
 
@@ -156,7 +166,13 @@ export class OpenApiService implements IOpenApiService {
    */
   constructor(options: OpenApiServiceOptions) {
     validateDocumentMetadata(options);
+    // Named documents are validated here too, not only in the plugin: the
+    // service is exported and a direct user can construct it, so an invalid
+    // name or a prefix that would match nothing is refused before any document
+    // is published.
+    validateDocuments(options.documents ?? {});
     this.#options = options;
+    this.#onWarning = options.onWarning;
 
     // Seed pre-registered schemas so they are present regardless of whether
     // addSchema() is called before getSpec().
@@ -165,6 +181,20 @@ export class OpenApiService implements IOpenApiService {
         this.#namedSchemas.set(name, schema);
       }
     }
+  }
+
+  /**
+   * Delivers a warning through the service's {@linkcode #onWarning} at most
+   * once per distinct message per service instance. Each build makes a fresh
+   * generator (and a fresh per-generator dedup), so the service-level dedup is
+   * what keeps an `addSchema` rebuild and the named documents from repeating a
+   * message the generator already reported. An unset channel discards the
+   * message.
+   */
+  #warn(message: string): void {
+    if (this.#warnedMessages.has(message)) return;
+    this.#warnedMessages.add(message);
+    this.#onWarning?.(message);
   }
 
   /**
@@ -194,13 +224,17 @@ export class OpenApiService implements IOpenApiService {
    * @since 0.14.0
    */
   getDocument(name: string): Readonly<Record<string, unknown>> {
-    const def = this.#options.documents?.[name];
-    if (def === undefined) {
+    const documents = this.#options.documents;
+    // An OWN-property check, so a name like `constructor` (a prototype
+    // property) is refused as unknown rather than read through the prototype
+    // chain.
+    if (documents === undefined || !Object.hasOwn(documents, name)) {
       throw new OpenApiDocumentOptionsError(
         'unknown-document',
         `OpenAPI document ${JSON.stringify(name)} is not registered in documents.`,
       );
     }
+    const def = documents[name]!;
     const cached = this.#documentCache.get(name);
     if (cached !== undefined) {
       return cached as unknown as Readonly<Record<string, unknown>>;
@@ -271,11 +305,10 @@ export class OpenApiService implements IOpenApiService {
     const members = memberRoutes(allRoutes, def.prefixes, excludedPaths, excludedOwners);
     const doc = generator.generate(members);
 
-    if (members.length === 0 && !this.#warnedDocuments.has(name)) {
-      this.#warnedDocuments.add(name);
-      this.#options.onWarning?.(
-        `OpenAPI document ${JSON.stringify(name)} matches no route; it is empty.`,
-      );
+    if (members.length === 0) {
+      // `#warn` dedupes per message for the life of the service, so a rebuild
+      // after `addSchema` does not re-warn an empty document.
+      this.#warn(`OpenAPI document ${JSON.stringify(name)} matches no route; it is empty.`);
     }
     return doc;
   }

@@ -62,20 +62,13 @@ export interface OpenApiDocumentDefinition {
  * instead of silently publishing an empty document. `RegExp` prefixes are
  * allowed as-is.
  *
- * When `onWarn` is set, a document that declares no prefixes at all is warned
- * about: it can never contain a route. The plugin does not pass `onWarn` at
- * construction (there is no logger yet); the build-time empty-document warning
- * is the one that reaches the logger.
- *
  * @param documents - The named documents to validate
- * @param onWarn - Optional warning channel for a prefix-less document
  * @throws {OpenApiDocumentOptionsError} reason `document-name` for a bad name,
  *   reason `document-prefix` for a bad string prefix
  * @since 0.14.0
  */
 export function validateDocuments(
   documents: Readonly<Record<string, OpenApiDocumentDefinition>>,
-  onWarn?: (message: string) => void,
 ): void {
   for (const [name, def] of Object.entries(documents)) {
     if (!/^[a-z][a-z0-9-]*$/.test(name) || name === 'default') {
@@ -96,9 +89,6 @@ export function validateDocuments(
         );
       }
     }
-    if (def.prefixes.length === 0) {
-      onWarn?.(`OpenAPI document ${JSON.stringify(name)} declares no prefixes; it will be empty.`);
-    }
   }
 }
 
@@ -110,7 +100,8 @@ export function validateDocuments(
  * `'/api/v1'` matches `/api/v1` and `/api/v1/x` but NOT `/api/v10`. A string
  * prefix never has a trailing `/` (refused by {@linkcode validateDocuments}),
  * so the boundary is `path === prefix || path.startsWith(prefix + '/')`. A
- * `RegExp` prefix matches with `test()`.
+ * `RegExp` prefix matches with a flag-free copy, so a `g` or `y` flag (which
+ * makes `test()` advance `lastIndex`) cannot skip routes.
  *
  * @param prefixes - The document's prefixes
  * @param registeredPath - A registered route pattern, as `listRoutes()` reports it
@@ -124,8 +115,12 @@ export function documentContains(
   for (const prefix of prefixes) {
     if (typeof prefix === 'string') {
       if (registeredPath === prefix || registeredPath.startsWith(`${prefix}/`)) return true;
-    } else if (prefix.test(registeredPath)) {
-      return true;
+    } else {
+      // A `g` or `y` flag makes `test()` advance `lastIndex`, so successive
+      // calls skip routes. Match with a flag-free copy so membership is
+      // stateless and every route is tested the same way.
+      const flags = prefix.flags.replace(/[gy]/g, '');
+      if (new RegExp(prefix.source, flags).test(registeredPath)) return true;
     }
   }
   return false;
