@@ -13,6 +13,7 @@ import { CAPABILITIES } from '@setu-ts/common';
 import type { IApplication, ILogger, IPluginContext, RouteInfo } from '@setu-ts/common';
 import { OpenApiPlugin } from '../../src/plugin/openapi-plugin.ts';
 import { OpenApiGenerator } from '../../src/generators/openapi-generator.ts';
+import { OpenApiService } from '../../src/services/openapi-service.ts';
 import type { IOpenApiService } from '../../src/interfaces/openapi-service.ts';
 
 /**
@@ -180,7 +181,7 @@ describe('the onWarning channel (§3.6, §3.16)', () => {
       schema: { headers: z.object({ Authorization: z.string() }) },
     });
 
-    const service = ctx.services.get(CAPABILITIES.OPENAPI) as IOpenApiService;
+    const service = ctx.services.get(CAPABILITIES.OPENAPI) as OpenApiService;
     service.getSpec(); // First build: one warning.
     service.addSchema('x', z.object({ id: z.string() }));
     service.getSpec(); // Rebuild: the same message must NOT repeat.

@@ -90,6 +90,37 @@ describe('static-assets', () => {
     } as never;
   }
 
+  it('stats the file before reading it, both after containment', async () => {
+    // The reader must `stat` before `readFile` (M143l §3.10): a stat that
+    // fails (missing file, a directory, a vanished file) must not pay for a
+    // read, and a read must never run on a path the stat refused.
+    const order: string[] = [];
+    const fs = {
+      stat: (_p: string) => {
+        order.push('stat');
+        return Promise.resolve({
+          isFile: true,
+          isDirectory: false,
+          size: 16,
+          mtime: new Date(0),
+        });
+      },
+      readFile: (_p: string) => {
+        order.push('readFile');
+        return Promise.resolve(new TextEncoder().encode('console.log(1)'));
+      },
+    } as unknown as IFileSystem;
+    const handler = createStaticAssetHandler({
+      fs,
+      assetsDir: '/assets',
+      assetUrlPrefix: '/assets/',
+    });
+    const mockResp = buildMockResponse();
+    const ctx = buildMockCtx('/assets/app.js', mockResp);
+    await handler(ctx);
+    expect(order).toEqual(['stat', 'readFile']);
+  });
+
   it('returns 200 with correct Content-Type for .js file', async () => {
     const fileMap: Record<string, Uint8Array> = {};
     fileMap['/assets/app.js'] = new TextEncoder().encode('console.log(1)');

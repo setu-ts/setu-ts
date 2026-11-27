@@ -110,11 +110,6 @@ const BYPASS_BODIES: readonly { name: string; parts: readonly (readonly [string,
     },
   ];
 
-interface ServerHandle {
-  readonly base: string;
-  close: () => Promise<void>;
-}
-
 /**
  * The per-runtime assertions, shared by the in-process Node arm and the Bun
  * and Deno child-process arms.

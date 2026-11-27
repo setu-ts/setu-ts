@@ -16,6 +16,7 @@ import type { ILogger, IPlugin, LogMetadata } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { ReactRouterPlugin } from '../../src/index.ts';
+import type { RouterContextKey } from '../../src/index.ts';
 import { pagePolicyBuild } from './page-policy-build.ts';
 
 /** One JSON line on stdout. */
@@ -100,10 +101,12 @@ export async function start(port: number): Promise<{ close: () => Promise<void> 
             createLoadContext: () => {
               const store = new Map<string, unknown>();
               return {
-                set: (key: string, value: unknown) => {
-                  store.set(key, value);
+                set: <T>(key: RouterContextKey<T>, value: T) => {
+                  store.set(key as unknown as string, value);
                 },
-                get: (key: string) => store.get(key),
+                get: <T>(key: RouterContextKey<T>): T =>
+                  (store.get(key as unknown as string) as T | undefined) ??
+                  (key.defaultValue as T),
               };
             },
             pageRoutes: {

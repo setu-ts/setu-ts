@@ -238,7 +238,10 @@ async function readIntentValue(request: IRequestContext['request']): Promise<Int
     // guarded intent.
     let form: FormData;
     try {
-      form = await new Response(await request.bytes(), {
+      // A fresh `ArrayBuffer`-backed view: a bare `Uint8Array<ArrayBufferLike>`
+      // does not type as `BodyInit` (the kernel's `inject` uses the same idiom).
+      const body = new Uint8Array(await request.bytes());
+      form = await new Response(body, {
         headers: { 'content-type': contentType ?? '' },
       }).formData();
     } catch {
