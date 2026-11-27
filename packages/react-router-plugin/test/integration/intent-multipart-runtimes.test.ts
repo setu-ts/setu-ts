@@ -7,7 +7,7 @@
  *
  * Per runtime the test asserts: (1) the body really bypassed the old reader —
  * common's `parseFormBody` reads `view` while the runtime's `Request.formData()`
- * reads `delete` (and, if the two ever agree, that is reported instead);
+ * reads `delete`, per body and per runtime (the measured table below);
  * (2) the policy runs whenever the action echoes `delete`; (3) a well-formed
  * `intent=view` body skips the policy.
  *
@@ -110,10 +110,26 @@ const BYPASS_BODIES: readonly { name: string; parts: readonly (readonly [string,
 ];
 
 /**
- * The per-runtime assertions, shared by the in-process Node arm and the Bun
- * and Deno child-process arms.
+ * What each runtime's own parser reads for the `intent` part, per body.
+ * Measured on Node 24.22.1, Bun 1.4.5 and Deno 2.9.6 (probe in the round-2
+ * report): the `duplicate name=` body is read as `delete` by all three; the
+ * `name*=` body is read as `delete` by Node but as `view` by Bun and Deno —
+ * both parsers agree there, so the kernel reader and the runtime agree. The
+ * per-runtime assertion table is the proof that the policy and the action read
+ * the same `intent` on every runtime, per body.
  */
-async function exerciseRuntime(base: string): Promise<void> {
+const EXPECTED_RUNTIME_INTENT: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  Node: { 'duplicate name=': 'delete', 'name*=': 'delete' },
+  Bun: { 'duplicate name=': 'delete', 'name*=': 'view' },
+  Deno: { 'duplicate name=': 'delete', 'name*=': 'view' },
+};
+
+/**
+ * The per-runtime assertions, shared by the in-process Node arm and the Bun
+ * and Deno child-process arms. `runtime` is the runtime the fixture server
+ * runs in — the expectation table is keyed on it, not on this test process.
+ */
+async function exerciseRuntime(base: string, runtime: 'Node' | 'Bun' | 'Deno'): Promise<void> {
   for (const { name, parts } of BYPASS_BODIES) {
     const { body, contentType } = multipartBody(parts);
     const before = ((await (await fetch(`${base}/state`)).json()) as { policyCount: number })
@@ -129,20 +145,14 @@ async function exerciseRuntime(base: string): Promise<void> {
       .policyCount;
 
     // (1) The body really bypassed the old reader: common's `parseFormBody`
-    // reads `view` while the runtime's `Request.formData()` reads `delete`.
+    // reads `view` while the runtime's `Request.formData()` reads the
+    // measured value for this runtime and body (the expectation table above).
     const kernelIntent = parseFormBody(new TextEncoder().encode(body), contentType).get('intent');
     const kernelRead = typeof kernelIntent === 'string' ? kernelIntent : null;
-    if (kernelRead === echoed.intent) {
-      // The two parsers agree on this runtime: report it instead of the bypass.
-      // eslint-disable-next-line no-console -- the D18 proof reports a per-runtime agreement.
-      console.log(
-        `[intent-multipart] ${name}: parseFormBody and the runtime agree on '${echoed.intent}'`,
-      );
-    } else {
-      expect(kernelRead).toBe('view');
-      expect(echoed.intent).toBe('delete');
-    }
-    // (2) It is caught now: the policy runs whenever the action echoes `delete`.
+    const expected = EXPECTED_RUNTIME_INTENT[runtime][name];
+    expect(kernelRead).toBe('view');
+    expect(echoed.intent).toBe(expected);
+    // (2) It is caught now: the policy runs whenever the action sees `delete`.
     if (echoed.intent === 'delete') {
       expect(after - before).toBe(1);
     }
@@ -170,7 +180,7 @@ describe('M143l D18 multipart intent, per runtime', () => {
     const port = await unusedPort();
     const handle = await start(port);
     try {
-      await exerciseRuntime(`http://127.0.0.1:${port}`);
+      await exerciseRuntime(`http://127.0.0.1:${port}`, 'Node');
     } finally {
       await handle.close();
     }
@@ -178,9 +188,9 @@ describe('M143l D18 multipart intent, per runtime', () => {
 });
 
 const runtimes = [
-  { name: 'bun', command: 'bun', args: (port: number) => [fixture, String(port)] },
+  { name: 'Bun', command: 'bun', args: (port: number) => [fixture, String(port)] },
   {
-    name: 'deno',
+    name: 'Deno',
     command: 'deno',
     args: (port: number) => ['run', '-A', fixture, String(port)],
   },
@@ -216,7 +226,7 @@ describe.runIf(runtimes.length > 0).each(runtimes)(
     });
 
     it('reads the multipart intent with the runtime parser and runs the policy', async () => {
-      await exerciseRuntime(`http://127.0.0.1:${port}`);
+      await exerciseRuntime(`http://127.0.0.1:${port}`, runtime.name);
     });
   },
 );

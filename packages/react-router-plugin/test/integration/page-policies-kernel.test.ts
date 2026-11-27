@@ -591,4 +591,30 @@ describe('page policies through kernel dispatch', () => {
       }
     },
   );
+
+  it.skipIf(rr === undefined)(
+    'runs the delete policy on a multipart body the runtime parser rejects (the catch branch)',
+    async () => {
+      // A broken boundary: the runtime's own parser throws (Node raises a
+      // TypeError), so the intent reading is unreadable and the policy runs —
+      // the fail-safe, not a skip. The action echoes the intent the runtime
+      // parser produced; for a body it cannot parse the response is a 500, so
+      // the policy run is what is asserted.
+      const fixture = await multipartApp();
+      try {
+        const response = await fixture.app.inject({
+          method: 'POST',
+          url: '/login',
+          headers: { 'content-type': `multipart/form-data; boundary=${BOUNDARY}` },
+          body: `--${BOUNDARY}\r\nContent-Disposition: form-data; name="intent"\r\n\r\ndelete`,
+        });
+        expect(fixture.policyCalls()).toBe(1);
+        // The policy ran before the action, so the action's own parse failure
+        // is what decides the response status.
+        expect([200, 500]).toContain(response.statusCode);
+      } finally {
+        await fixture.app.stop();
+      }
+    },
+  );
 });
