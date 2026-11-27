@@ -18,7 +18,7 @@ import type {
   PolicyTarget,
 } from '@setu-ts/common';
 import { AuthPluginConfigurationError } from '../errors.ts';
-import { GRANT_OUTAGE_STATE_KEY } from '../scoped/scoped-policy.ts';
+import { clearGrantOutage, GRANT_OUTAGE_STATE_KEY } from '../scoped/scoped-policy.ts';
 import { isAnonymousAbility } from './define-policy.ts';
 
 /**
@@ -187,6 +187,7 @@ export function requirePolicy<A extends string, T>(
     // replacement provider that answers instead is still refused (fail closed).
     const registered = service.describe(name, ability);
     if (registered === undefined) {
+      clearGrantOutage(ctx);
       await service.can(user, name, ability, undefined);
       respondWithAuthorizationFailure(
         ctx,
@@ -209,11 +210,17 @@ export function requirePolicy<A extends string, T>(
       typeof target === 'function'
         ? await (target as (ctx: IRequestContext) => T | undefined | Promise<T | undefined>)(ctx)
         : target;
-    if (!(await service.can(user, name, ability, resolved))) {
-      // The grant outage (M143l §3.8, D8): a `scoped-rbac` check that could
-      // not resolve its grants marks the request, and this guard — which
-      // serves `requirePolicy('scoped-rbac', …)` — reads it after the denial
-      // to answer `503` instead of `403`.
+    // Clear any grant-outage mark a prior evaluation left on this request
+    // (M143l §3.8, D8): the mark is scoped to the evaluation that sets it, so
+    // this guard answers from its own evaluation only — a stale mark from
+    // earlier middleware or a prior guard would otherwise turn an unrelated
+    // `403` into a `503`.
+    clearGrantOutage(ctx);
+    const granted = await service.can(user, name, ability, resolved);
+    if (!granted) {
+      // A `scoped-rbac` check that could not resolve its grants answers `503`
+      // instead of `403`: a `403` would tell the client and its retry logic
+      // the user lacks the grant.
       if (ctx.state.get(GRANT_OUTAGE_STATE_KEY) === true) {
         respondWithError(ctx, {
           status: 503,

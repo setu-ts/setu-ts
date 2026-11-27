@@ -61,6 +61,20 @@ const CLIENT_REASONS: ReadonlySet<string> = new Set([
 export const GRANT_OUTAGE_STATE_KEY = 'auth-plugin:grant-outage';
 
 /**
+ * Clears the grant-outage mark on the request. A guard calls this BEFORE its
+ * own evaluation so the mark is scoped to the evaluation that sets it: a mark
+ * left by an earlier evaluation — application middleware that called a scoped
+ * `can()` directly, or a prior guard — is discarded, and the guard answers
+ * from its own evaluation only. Without this, a later guard reading a stale
+ * mark answers `503` to an unrelated denial (which is a `403`).
+ *
+ * @param ctx - The request the next evaluation runs on
+ */
+export function clearGrantOutage(ctx: IRequestContext): void {
+  ctx.state.delete(GRANT_OUTAGE_STATE_KEY);
+}
+
+/**
  * The reasons a denial is an OUTAGE: the grant source could not answer — it
  * failed, timed out, or answered more than `maxGrantsPerPrincipal`. The guard
  * reading the side channel answers these `503`, never `403` (D8).

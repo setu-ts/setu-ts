@@ -359,9 +359,12 @@ guide:
 
 **A grant source that cannot answer is an outage, not a refusal (0.14.0).** When a scoped grant
 source times out, fails, or exceeds its grant limit, the scoped guards (`requireScopedRole`,
-`requireScopedPermission`) and `requirePolicy('scoped-rbac', …)` answer `503` `Service Unavailable`
+`requireScopedPermission`) answer `503` `Service Unavailable`
 (`Authorization grants could not be resolved.`) instead of `403`: a client sees `503` where it saw
-`403` during a grant-store outage. Access is never granted on any of them, and the reason is still
+`403` during a grant-store outage. `requirePolicy('scoped-rbac', …)` answers `503` only when its
+target includes `context` (the request context the evaluator marks); a target that omits `context`
+still answers `403` on an outage, because the evaluator has no request state to mark. Access is
+never granted on any of them, and the reason is still
 reported at `error`. Application-code failures (`resolver-*`, `custom-roles-*`, `evaluation-failed`)
 keep answering `403` — they are application code, not a backend. An application's own `can()` call
 still returns `false` (its documented boolean); a caller that needs the distinction reads the
@@ -708,7 +711,8 @@ with a typo refuses every request on that route with `401`, which is loud.
 challenge naming `resource` with its origin replaced by the request's (path unchanged, so the route
 registration is unchanged), and a token whose `aud` is that substituted resource is accepted on that
 host's requests only — a token for one tenant host is refused on every other host. The predicate is
-called once per challenge or metadata request; a throw is treated as `false` and warned once, and a
+called on every bearer-carrying request to a non-base host (issuer verification), and again on a
+challenge or metadata request for that host; a throw is treated as `false` and warned once, and a
 substituted URL that fails the `resource` URL check (https, or http on a localhost name) falls back
 to the fixed value, warned once per origin. The per-origin document is built on demand and cached in
 a bounded map (1,000 entries, LRU). Omit the predicate to keep the fixed value for every request.

@@ -31,7 +31,7 @@ import type {
 import { AuthPluginConfigurationError } from '../errors.ts';
 import { brandPolicyGuard } from '../policies/policy-guard.ts';
 import { readName, readScopeRef } from './model.ts';
-import { GRANT_OUTAGE_STATE_KEY } from './scoped-policy.ts';
+import { clearGrantOutage, GRANT_OUTAGE_STATE_KEY } from './scoped-policy.ts';
 
 /**
  * Options of a scoped guard.
@@ -130,6 +130,7 @@ function scopedGuard(
     for (const ability of abilities) {
       const registered = service.describe(SCOPED_RBAC_POLICY, ability);
       if (registered === undefined) {
+        clearGrantOutage(ctx);
         await service.can(user, SCOPED_RBAC_POLICY, ability, undefined);
         respondWithAuthorizationFailure(
           ctx,
@@ -147,9 +148,15 @@ function scopedGuard(
     }
     const scope = await resolveScope(source, ctx);
     const target = { scope, context: ctx } as ScopedRbacTarget;
+    // Clear any grant-outage mark a prior evaluation left on this request
+    // (M143l §3.8, D8): the mark is scoped to the evaluation that sets it, so
+    // this guard answers from its own evaluation only.
+    clearGrantOutage(ctx);
     let allowed = combine === 'all';
+    let grantOutage = false;
     for (const ability of abilities) {
       const granted = await service.can(user, SCOPED_RBAC_POLICY, ability, target);
+      grantOutage ||= ctx.state.get(GRANT_OUTAGE_STATE_KEY) === true;
       if (combine === 'any' && granted) {
         allowed = true;
         break;
@@ -160,11 +167,9 @@ function scopedGuard(
       }
     }
     if (!allowed) {
-      // The grant outage (M143l §3.8, D8): the evaluator marked the
-      // evaluated request, and the guard reads it after a denial to answer
-      // `503` instead of `403` — a `403` would tell the client and its
-      // retry logic the user lacks the grant.
-      if (ctx.state.get(GRANT_OUTAGE_STATE_KEY) === true) {
+      // A grant outage answers `503` instead of `403` — a `403` would tell
+      // the client and its retry logic the user lacks the grant.
+      if (grantOutage) {
         respondWithGrantOutage(ctx);
         return;
       }

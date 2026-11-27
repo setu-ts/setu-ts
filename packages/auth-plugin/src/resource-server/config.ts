@@ -150,6 +150,9 @@ export function compileResourceServer(
   };
 }
 
+/** The LRU bound for the per-origin document cache. */
+const RESOURCE_HOSTS_CACHE_LIMIT = 1000;
+
 /**
  * The per-host resource surface (M143l §3.7).
  *
@@ -160,47 +163,19 @@ export function compileResourceServer(
  * token whose `aud` is that substituted resource is accepted on that host's
  * requests only (the RFC 8707 binding).
  *
- * The predicate is application code, so it runs at most once per challenge or
- * metadata request, and the per-origin document body is built on demand and
- * cached per origin in a bounded LRU (1,000 entries). A throw is treated as
- * `false` and warned once; a substituted URL that fails the same `isAcceptableUrl`
- * check as the configured `resource` (https, or http on a localhost name) uses
- * the fixed value and is warned once per origin.
+ * The predicate is application code, so it is called on every bearer-carrying
+ * request to a non-base host (issuer verification) and again on a challenge or
+ * metadata request for that host; the per-origin document body is built on
+ * demand and cached per origin in a bounded LRU (1,000 entries). A throw is
+ * treated as `false` and warned once; a substituted URL that fails the same
+ * `isAcceptableUrl` check as the configured `resource` (https, or http on a
+ * localhost name) uses the fixed value and is warned once per origin.
  *
  * The per-host document is `public, max-age=300`: it is correct in a shared
  * cache because the cache keys on the host the origin was derived from, which
  * holds for a proxy that sets `X-Forwarded-Host` from `Host`.
- *
- * @module
- */
-
-/** The LRU bound for the per-origin document cache. */
-const RESOURCE_HOSTS_CACHE_LIMIT = 1000;
-
-/**
- * The per-host resource surface. The metadata route, the Bearer challenge and
- * the issuer strategy all read the resource through it, so the predicate runs
- * once per request and the per-origin document is built once per origin.
  */
 export interface ResourceHosts {
-  /**
-   * The resource identifier for a request context (the challenge reads it here
-   * to derive the `resource_metadata` URL).
-   * @param ctx - The request context
-   * @returns The configured resource, or the substituted one when the predicate
-   *   accepts the request's origin
-   */
-  resourceFor(ctx: IRequestContext): string;
-  /**
-   * The resource identifier for a bare request (the issuer strategy reads it
-   * here: a strategy receives an `IRequest`, not a context, so it uses the
-   * request-URL origin — the same fallback `requestOriginOf` uses without
-   * http-security).
-   * @param request - The incoming request
-   * @returns The configured resource, or the substituted one when the predicate
-   *   accepts the request's URL origin
-   */
-  resourceForRequest(request: { readonly url: string }): string;
   /**
    * Records the accepted extra audience for a request (M143l §3.7, revised):
    * the request's substituted resource, computed from the proxy-aware origin
@@ -229,11 +204,6 @@ export interface ResourceHosts {
    * @returns The metadata URL
    */
   metadataUrlFor(ctx: IRequestContext): string;
-  /**
-   * The number of per-origin documents currently cached.
-   * @returns The cache size
-   */
-  size(): number;
 }
 
 /**
@@ -254,12 +224,9 @@ export function createResourceHosts(
 ): ResourceHosts {
   if (predicate === undefined) {
     return {
-      resourceFor: () => compiled.resource,
-      resourceForRequest: () => compiled.resource,
       recordExtraAudienceFor: () => {},
       documentFor: () => compiled.body,
       metadataUrlFor: () => compiled.metadataUrl,
-      size: () => 0,
     };
   }
   const base = new URL(compiled.resource);
@@ -328,14 +295,7 @@ export function createResourceHosts(
     cache.set(origin.origin, entry);
     return entry;
   };
-  const originOf = (request: { readonly url: string }): RequestOrigin => {
-    const url = new URL(request.url);
-    const protocol: 'http' | 'https' = url.protocol === 'https:' ? 'https' : 'http';
-    return { protocol, host: url.host, origin: `${protocol}://${url.host}` };
-  };
   return {
-    resourceFor: (ctx) => resolve(requestOriginOf(ctx)).resource,
-    resourceForRequest: (request) => resolve(originOf(request)).resource,
     recordExtraAudienceFor: (ctx) => {
       // The audience follows the same proxy-aware origin as the challenge and
       // the metadata document, never the request URL (review H2).
@@ -351,6 +311,5 @@ export function createResourceHosts(
         ? compiled.metadataUrl
         : `${origin.origin}${compiled.metadataPath}`;
     },
-    size: () => cache.size,
   };
 }

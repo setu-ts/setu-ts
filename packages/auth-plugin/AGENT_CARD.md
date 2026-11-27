@@ -40,7 +40,8 @@ if (principal === null) {
 ## Behaviour and options
 
 - Passive auth runs at 300; add guards. Missing principal: 401; denied permission: 403; no
-  RBAC: 501.
+  RBAC: 501. A scoped guard (`requireScopedRole`/`requireScopedPermission`) answers 503 when a
+  grant source cannot resolve (timeout, failure, or grant limit), not 403.
 - API-key `validate`: return null for invalid keys; throws become `AuthenticationUnavailableError`
   (503 with `errorHandler`; log names the cause's class only), even on public key-bearing routes.
   Validate format first.

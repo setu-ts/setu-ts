@@ -14,7 +14,7 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import { scopeFromTenant } from '@setu-ts/common';
-import type { ScopedGrant } from '@setu-ts/common';
+import type { MiddlewareFunction, ScopedGrant } from '@setu-ts/common';
 import type { IKernelApplication } from '@setu-ts/kernel';
 import { requirePolicy, requireScopedPermission, requireScopedRole } from '../../src/index.ts';
 import type { AuthPluginOptions } from '../../src/index.ts';
@@ -228,5 +228,35 @@ describe('grant outage — a healthy source answers as before (M143l §3.8)', ()
       403,
     );
     expect(await status(app, '/invoices', TENANT)).toBe(401);
+  });
+
+  it('a stale grant-outage mark from a prior evaluation does not turn an unrelated denial into 503', async () => {
+    // A prior evaluation — application middleware that called a scoped `can()`
+    // directly during a grant-store timeout — left the mark on the request. A
+    // later guard that denies for an UNRELATED reason (a healthy source, no
+    // grant held) must answer `403`, not `503`: the mark is scoped to the
+    // evaluation that sets it, and the guard clears any stale one before its
+    // own evaluation.
+    const guard = requireScopedPermission('invoices:read');
+    const composite: MiddlewareFunction = async (ctx, next) => {
+      ctx.state.set('auth-plugin:grant-outage', true);
+      await guard(ctx, next);
+    };
+    app = await startScopedApp({
+      tenancy: true,
+      auth: {
+        rbac: {
+          roles: {
+            viewer: { permissions: ['invoices:read'] },
+            approver: { permissions: ['invoices:approve'], inherits: ['viewer'] },
+          },
+        },
+        scopedRbac: healthy,
+      },
+      routes: [{ method: 'get', path: '/invoices', guard: composite }],
+    });
+    // `nobody` holds no grant in the scope: an unrelated `403`, not a `503`.
+    const denied = await call(app, '/invoices', { 'x-user': 'nobody', ...TENANT });
+    expect(denied.status).toBe(403);
   });
 });
