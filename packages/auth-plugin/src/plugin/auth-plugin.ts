@@ -209,11 +209,11 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
         // Swallowed deliberately.
       }
     };
-    // Per-host resource surface (M143l §3.7): the predicate runs on every
-    // bearer-carrying request to a non-base host (issuer verification), and on
-    // a challenge or metadata request for that host; the per-origin document is
-    // cached in a bounded LRU. Unset `resourceHosts` keeps the fixed value for
-    // every request.
+    // Per-host resource surface (M143l §3.7): the predicate runs on a
+    // bearer-carrying request to a non-base host (issuer verification, recorded
+    // only when an issuer strategy consumes it) and on a metadata or challenge
+    // request for that host; the per-origin document is cached in a bounded
+    // LRU. Unset `resourceHosts` keeps the fixed value for every request.
     const resourceHosts =
       compiledResourceServer === null
         ? null

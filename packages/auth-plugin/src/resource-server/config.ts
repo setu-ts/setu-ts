@@ -158,18 +158,19 @@ const RESOURCE_HOSTS_CACHE_LIMIT = 1000;
  *
  * When `resourceHosts` is configured, a request whose origin differs from the
  * configured `resource`'s and for which the predicate accepts it is served the
- * metadata document and challenge naming `resource` with its origin replaced by
- * the request's (path unchanged, so the route registration is unchanged), and a
- * token whose `aud` is that substituted resource is accepted on that host's
+ * metadata document naming `resource` and a challenge whose `resource_metadata`
+ * points at the request's host (path unchanged, so the route registration is unchanged),
+ * and a token whose `aud` is that substituted resource is accepted on that host's
  * requests only (the RFC 8707 binding).
  *
- * The predicate is application code, so it is called on every bearer-carrying
- * request to a non-base host (issuer verification) and again on a challenge or
- * metadata request for that host; the per-origin document body is built on
- * demand and cached per origin in a bounded LRU (1,000 entries). A throw is
- * treated as `false` and warned once; a substituted URL that fails the same
- * `isAcceptableUrl` check as the configured `resource` (https, or http on a
- * localhost name) uses the fixed value and is warned once per origin.
+ * The predicate is application code, so it is called on a bearer-carrying
+ * request to a non-base host (issuer verification, recorded only when an
+ * issuer strategy consumes it) and on a metadata or challenge request for that
+ * host; an origin already served is answered from the bounded LRU (1,000
+ * entries) without re-running it. A throw is treated as `false` and warned once;
+ * a substituted URL that fails the same `isAcceptableUrl` check as the
+ * configured `resource` (https, or http on a localhost name) uses the fixed
+ * value and is warned once per origin, the warned set evicting like the cache.
  *
  * The per-host document is `public, max-age=300`: it is correct in a shared
  * cache because the cache keys on the host the origin was derived from, which
@@ -214,7 +215,7 @@ export interface ResourceHosts {
  * @param predicate - The `resourceHosts` predicate, or `undefined` to keep the
  *   fixed value for every request
  * @param warn - Where a predicate throw or an unacceptable substituted URL is
- *   reported (at most once each, per origin)
+ *   reported (at most once per origin, the warned set evicting like the cache)
  * @returns The resource surface
  */
 export function createResourceHosts(
@@ -237,24 +238,40 @@ export function createResourceHosts(
     JSON.stringify({ ...JSON.parse(compiled.body), resource });
   const cache = new Map<string, { readonly resource: string; readonly body: string }>();
   // Bounded like the document cache: an attacker can choose a fresh host per
-  // request, and the side set must not grow without bound (review M1). Once the
-  // cap is reached, new origins are dropped without warning, so a flood of
-  // hosts warns at most `RESOURCE_HOSTS_CACHE_LIMIT` times in total.
-  const warned = new Set<string>();
+  // request, and the side set must not grow without bound (review M1). The cap
+  // evicts the least-recently-used origin rather than dropping it, so a fresh
+  // misconfigured host warns even after the cap is reached.
+  const warned = new Map<string, true>();
   let warnedThrow = false;
   const warnOnce = (origin: string, message: string): void => {
     if (warned.has(origin)) {
+      // LRU: move the entry to the most-recent position.
+      warned.delete(origin);
+      warned.set(origin, true);
       return;
     }
     if (warned.size >= RESOURCE_HOSTS_CACHE_LIMIT) {
-      return;
+      const oldest = warned.keys().next().value;
+      if (oldest !== undefined) {
+        warned.delete(oldest);
+      }
     }
-    warned.add(origin);
+    warned.set(origin, true);
     warn(message);
   };
   const resolve = (origin: RequestOrigin): { readonly resource: string; readonly body: string } => {
     if (origin.origin === base.origin) {
       return { resource: compiled.resource, body: compiled.body };
+    }
+    // The cache is checked before the predicate: the predicate is application
+    // code, so an origin already served is answered from the cache without
+    // re-running it.
+    const cached = cache.get(origin.origin);
+    if (cached !== undefined) {
+      // LRU: move the entry to the most-recent position.
+      cache.delete(origin.origin);
+      cache.set(origin.origin, cached);
+      return cached;
     }
     let accepted: boolean;
     try {
@@ -277,13 +294,6 @@ export function createResourceHosts(
         `auth-plugin: resourceServer.resourceHosts substituted resource '${substituted}' is not acceptable; using the fixed resource`,
       );
       return { resource: compiled.resource, body: compiled.body };
-    }
-    const cached = cache.get(origin.origin);
-    if (cached !== undefined) {
-      // LRU: move the entry to the most-recent position.
-      cache.delete(origin.origin);
-      cache.set(origin.origin, cached);
-      return cached;
     }
     const entry = { resource: substituted, body: documentFor(substituted) };
     if (cache.size >= RESOURCE_HOSTS_CACHE_LIMIT) {

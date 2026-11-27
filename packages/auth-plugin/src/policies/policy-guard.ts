@@ -118,7 +118,9 @@ export function policyGuardOf(middleware: MiddlewareFunction): PolicyGuardBrand 
  * answers `503` instead: a grant source that cannot answer is an outage, and
  * a `403` would tell the client and its retry logic the user lacks the
  * grant. The guard reads the mark on the request after the denial, as the
- * scoped guards do.
+ * scoped guards do — but only when the target carries `context` (the request
+ * context the evaluator marks); a target that omits `context` answers `403`,
+ * because the evaluator has no request state to mark.
  *
  * The policy is evaluated BY NAME through the registered
  * `IAuthorizationPolicyService`, so a replacement provider serves the guard.

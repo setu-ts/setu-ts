@@ -702,19 +702,25 @@ principal the route accepts (built-in names `jwt`, `issuers`, `api-key`, `sessio
 or a caller-supplied strategy's `name`); unset means any, as today, an empty list is refused when
 the guard is built, and a principal authenticated by a strategy that is not listed is treated as
 unauthenticated (`401` `authentication-required`, beside the `credentials` check). A strategy name
-with a typo refuses every request on that route with `401`, which is loud.
+with a typo refuses every request on that route with `401`, which is loud. The recorded strategy
+applies only while `ctx.request.user` is the principal the plugin recorded: application middleware
+that replaces the principal (an impersonation middleware, a test double) leaves the stale name
+behind, and the swapped principal is refused with `401` — the strategy is unknown for it. A custom
+`IAuthService` that lacks `authenticateWithSource` records no strategy, so every request on a
+`strategies` route is refused with `401`.
 
 **Per-host resource (0.14.0).** `resourceServer.resourceHosts` is a predicate over the request's
 `RequestOrigin` (`{ protocol, host, origin }`). When set, a request whose origin differs from
-`resource`'s and for which the predicate returns `true` is served the metadata document and
-challenge naming `resource` with its origin replaced by the request's (path unchanged, so the route
+`resource`'s and for which the predicate returns `true` is served the metadata document naming
+`resource` and a challenge whose `resource_metadata` points at the request's host (path unchanged, so the route
 registration is unchanged), and a token whose `aud` is that substituted resource is accepted on that
 host's requests only — a token for one tenant host is refused on every other host. The predicate is
-called on every bearer-carrying request to a non-base host (issuer verification), and again on a
-challenge or metadata request for that host; a throw is treated as `false` and warned once, and a
-substituted URL that fails the `resource` URL check (https, or http on a localhost name) falls back
-to the fixed value, warned once per origin. The per-origin document is built on demand and cached in
-a bounded map (1,000 entries, LRU). Omit the predicate to keep the fixed value for every request.
+called on a bearer-carrying request to a non-base host (issuer verification, recorded only when an
+issuer strategy consumes it) and on a metadata or challenge request for that host; an origin already
+served is answered from the bounded LRU (1,000 entries) without re-running it. A throw is treated as
+`false` and warned once; a substituted URL that fails the `resource` URL check (https, or http on a
+localhost name) falls back to the fixed value, warned once per origin, the warned set evicting like
+the cache. Omit the predicate to keep the fixed value for every request.
 
 ### Requiring OAuth scopes
 
@@ -791,7 +797,9 @@ recorded nothing — a replaced `IAuthService`, or application middleware that s
 both `'cookie'` and `'header'` refuse. A strategy you pass in `strategies` counts only if it
 declares `credential: 'header'` or `'cookie'`; one that declares neither satisfies only `'any'`.
 Middleware that swaps the principal must also set `CREDENTIAL_SOURCE_STATE_KEY`, or the route uses
-`'any'`. `delegation` is checked after the credential.
+`'any'`; it must also clear or replace the recorded strategy (or the route refuses the swapped
+principal with `401`, because the recorded strategy applies only to the principal it recorded).
+`delegation` is checked after the credential.
 
 ### Binding tokens to the tenant
 

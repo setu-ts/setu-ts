@@ -40,7 +40,9 @@ if (principal === null) {
 ## Behaviour and options
 
 - Passive auth runs at 300; add guards. Missing principal: 401; denied permission: 403; no
-  RBAC: 501. A scoped guard answers 503 when a grant source cannot resolve, not 403.
+  RBAC: 501. A scoped guard answers 503 when a grant source cannot resolve (a source that
+  rejects, throws, exceeds `sourceTimeoutMs` or `maxGrantsPerPrincipal`), not 403 — and
+  `requirePolicy('scoped-rbac', …)` answers 503 only when its target carries `context`.
 - API-key `validate`: return null for invalid keys; throws become `AuthenticationUnavailableError`
   (503), even on public key-bearing routes. Validate format first.
 - API-key, JWT and issuer headers refuse Cookie; use session authentication for cookies.

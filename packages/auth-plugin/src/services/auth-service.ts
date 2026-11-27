@@ -47,10 +47,11 @@ export class AuthService implements IAuthService {
    * must declare it to satisfy a `requireAuth` credential restriction. Internal to the
    * plugin: `authMiddleware` records a declared source under
    * `CREDENTIAL_SOURCE_STATE_KEY` so form CSRF can exempt only header-credential
-   * authentication, and the matching strategy's `name` under
-   * `AUTHENTICATED_STRATEGY_STATE_KEY` so `requireAuth({ strategies })` can refuse a
-   * principal from a strategy the route does not accept. A replaced `IAuthService`
-   * without this method simply records no source and every request stays verified.
+   * authentication, and the matching strategy's `name` together with the principal it
+   * authenticated under `AUTHENTICATED_STRATEGY_STATE_KEY` so `requireAuth({ strategies })`
+   * can refuse a principal from a strategy the route does not accept. A replaced
+   * `IAuthService` without this method simply records no source and every request stays
+   * verified.
    * When the plugin installs a per-host resource surface, the accepted extra
    * audience is recorded before the strategies run (the issuer strategy reads
    * it from the request), so every entry point that reaches this method — the

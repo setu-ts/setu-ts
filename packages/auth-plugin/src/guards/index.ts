@@ -41,9 +41,12 @@ const PUBLIC: RouteSecurityMetadata = Object.freeze({ authenticated: false });
 
 /**
  * The internal `ctx.state` key under which `authMiddleware` records the
- * `name` of the strategy that authenticated the request (M143l §3.5), beside
- * `CREDENTIAL_SOURCE_STATE_KEY`. Internal to `auth-plugin`: declared here,
- * not in `common`, and not exported from the package barrel.
+ * `{ principal, name }` pair for the strategy that authenticated the request
+ * (M143l §3.5), beside `CREDENTIAL_SOURCE_STATE_KEY`. Internal to `auth-plugin`:
+ * declared here, not in `common`, and not exported from the package barrel.
+ * The principal is recorded with the name so the `strategies` check can refuse
+ * a principal that application middleware replaced: the recorded strategy
+ * applies only while `ctx.request.user` is that same principal object.
  */
 export const AUTHENTICATED_STRATEGY_STATE_KEY = 'auth-plugin:authenticated-strategy';
 
@@ -211,7 +214,8 @@ function delegationRefuses(
  *
  * Strategy restrictions (M143l §3.5) read AUTHENTICATED_STRATEGY_STATE_KEY and
  * treat a principal from a strategy the route does not list — or one with no
- * recorded strategy — as unauthenticated, beside the credential check. An
+ * recorded strategy, or whose recorded principal is not the current
+ * `ctx.request.user` — as unauthenticated, beside the credential check. An
  * unlisted principal is refused `401` `authentication-required` exactly like a
  * credentials mismatch, and the route's list is stored under
  * ROUTE_STRATEGIES_STATE_KEY on every such refusal, where the
@@ -256,8 +260,23 @@ export function requireAuth(options?: RequireAuthOptions): MiddlewareFunction {
     if (strategies === undefined) {
       return true;
     }
+    // The recorded strategy applies only to the principal object it recorded:
+    // application middleware that replaces the principal (an impersonation
+    // middleware, a test double) leaves the stale name behind, so the swapped
+    // principal is treated as one whose strategy is unknown.
     const recorded = ctx.state.get(AUTHENTICATED_STRATEGY_STATE_KEY);
-    return typeof recorded === 'string' && strategies.includes(recorded);
+    if (
+      typeof recorded !== 'object' ||
+      recorded === null ||
+      !('principal' in recorded) ||
+      !('name' in recorded)
+    ) {
+      return false;
+    }
+    const { principal, name } = recorded as { readonly principal: unknown; readonly name: unknown };
+    return (
+      principal === ctx.request.user && typeof name === 'string' && strategies.includes(name)
+    );
   };
   /** Records the route's list where the challenge writer reads it, then refuses. */
   const refuseWithStrategies = (ctx: IRequestContext): void => {

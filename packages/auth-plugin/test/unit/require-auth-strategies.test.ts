@@ -23,7 +23,8 @@ const ROUTE_STRATEGIES_STATE_KEY = 'auth-plugin:route-strategies';
 
 /**
  * A context with a pre-set `ctx.request.user` (the authentication middleware's
- * output) and a recorded authenticating strategy, as `authMiddleware` writes it.
+ * output) and a recorded authenticating strategy, as `authMiddleware` writes it:
+ * the principal together with the name of the strategy that authenticated it.
  */
 function createContext(opts: {
   user?: IPrincipal;
@@ -75,8 +76,11 @@ function createContext(opts: {
     bytes: () => Promise.resolve(new Uint8Array()),
   } as never;
   const state = new Map<string, unknown>();
-  if (opts.strategy !== undefined) {
-    state.set('auth-plugin:authenticated-strategy', opts.strategy);
+  if (opts.strategy !== undefined && opts.user !== undefined) {
+    state.set('auth-plugin:authenticated-strategy', {
+      principal: opts.user,
+      name: opts.strategy,
+    });
   }
   const ctx: IRequestContext = {
     id: 'test',
@@ -178,6 +182,27 @@ describe('requireAuth({ strategies }) — guard decision', () => {
     expect(await run(createContext({ user: USER, strategy: 'anything' }).ctx, undefined)).toBe(
       true,
     );
+  });
+
+  it('refuses a principal that application middleware replaced, even when its strategy is listed', async () => {
+    // An impersonation middleware (priority > 300) replaces the API-key principal
+    // with a user. The recorded strategy still names 'api-key', but the recorded
+    // principal is no longer the current one, so the strategy is unknown and the
+    // route refuses with 401 (round-1 L5).
+    const { ctx, status } = createContext({ user: USER, strategy: 'api-key' });
+    const swapped = { id: 'u2' } as IPrincipal;
+    (ctx.request as { user: IPrincipal }).user = swapped;
+    expect(await run(ctx, { strategies: ['api-key'] })).toBe(false);
+    expect(status()).toBe(401);
+  });
+
+  it('admits a principal that application middleware replaced when no list is set', async () => {
+    // The same swap without `strategies` passes, as today: the recorded
+    // strategy is not consulted at all.
+    const { ctx } = createContext({ user: USER, strategy: 'api-key' });
+    const swapped = { id: 'u2' } as IPrincipal;
+    (ctx.request as { user: IPrincipal }).user = swapped;
+    expect(await run(ctx, undefined)).toBe(true);
   });
 });
 

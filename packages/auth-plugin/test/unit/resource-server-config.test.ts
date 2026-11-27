@@ -282,7 +282,7 @@ describe('M143l resourceHosts (per-host resource and audience)', () => {
     expect(resourceOf(hosts, ctxWith(origin('https', 'acme.test'), 'https://acme.test/mcp'))).toBe(
       'https://acme.test/mcp',
     );
-    // The predicate runs once per request (not once per document build): a
+    // The predicate runs once per origin (not once per document build): a
     // single request answers with the cached document without re-running it.
     const calls: RequestOrigin[] = [];
     const hosts2 = createResourceHosts(
@@ -340,7 +340,7 @@ describe('M143l resourceHosts (per-host resource and audience)', () => {
     expect(warns).toHaveLength(1);
   });
 
-  it('the per-origin document cache is reused: the predicate runs once per request', () => {
+  it('the per-origin document cache is reused: the predicate runs once per origin', () => {
     let calls = 0;
     const hosts = createResourceHosts(
       compileResourceServer({ resource: FIXED }, []),
@@ -355,14 +355,18 @@ describe('M143l resourceHosts (per-host resource and audience)', () => {
     const second = resourceOf(hosts, ctx);
     expect(first).toBe('https://acme.test/mcp');
     expect(second).toBe(first);
-    // The predicate is called once per request, not per document build.
-    expect(calls).toBe(2);
+    // The predicate is called once per origin, not per document build.
+    expect(calls).toBe(1);
   });
 
-  it('the per-origin document cache is bounded (LRU, 1,000)', () => {
+  it('the per-origin document cache is bounded (LRU, 1,000) and evicts the least recent', () => {
+    const calls: string[] = [];
     const hosts = createResourceHosts(
       compileResourceServer({ resource: FIXED }, []),
-      () => true,
+      (o) => {
+        calls.push(o.origin);
+        return true;
+      },
       (message) => messages.push(message),
     );
     // Fill the cache with 1,000 distinct origins.
@@ -370,13 +374,21 @@ describe('M143l resourceHosts (per-host resource and audience)', () => {
       const o = origin('https', `h${i}.test`);
       hosts.documentFor(ctxWith(o, `${o.origin}/mcp`));
     }
-    // A 1,001st origin evicts the least-recently-used one, so the cache stays
-    // bounded; the new origin is still substituted correctly.
+    expect(calls).toHaveLength(1000);
+    // A 1,001st origin evicts the least-recently-used one (h0.test).
     const fresh = origin('https', 'h1000.test');
-    expect(resourceOf(hosts, ctxWith(fresh, `${fresh.origin}/mcp`))).toBe('https://h1000.test/mcp');
+    expect(resourceOf(hosts, ctxWith(fresh, `${fresh.origin}/mcp`))).toBe(
+      'https://h1000.test/mcp',
+    );
+    expect(calls).toHaveLength(1001);
+    // Re-requesting the evicted origin rebuilds its document: the predicate
+    // runs again. An unbounded map would keep h0.test cached and never call it.
+    hosts.documentFor(ctxWith(origin('https', 'h0.test'), 'https://h0.test/mcp'));
+    expect(calls).toHaveLength(1002);
+    expect(calls[calls.length - 1]).toBe('https://h0.test');
   });
 
-  it('caps the already-warned origin set like the document cache (review M1)', () => {
+  it('warns once per origin, evicting like the document cache (review M1)', () => {
     messages.length = 0;
     const hosts = createResourceHosts(
       compileResourceServer({ resource: FIXED }, []),
@@ -385,14 +397,18 @@ describe('M143l resourceHosts (per-host resource and audience)', () => {
       (o) => o.protocol === 'http' && o.host.endsWith('.test'),
       (message) => messages.push(message),
     );
-    for (let i = 0; i < 5000; i += 1) {
+    // Warn on 1,001 distinct bad origins.
+    for (let i = 0; i < 1001; i += 1) {
       const o = origin('http', `t${i}.test`);
       hosts.documentFor(ctxWith(o, `${o.origin}/mcp`));
     }
-    // At most 1,000 warnings: the side set is bounded like the cache, so a
-    // flood of attacker-chosen hosts cannot grow it without bound.
     const warns = messages.filter((m) => m.includes('resourceHosts'));
-    expect(warns.length).toBeLessThanOrEqual(1000);
-    expect(warns.length).toBeGreaterThan(0);
+    expect(warns).toHaveLength(1001);
+    // A fresh origin warns too: the cap evicts the least-recently-used origin
+    // rather than dropping the new one.
+    const fresh = origin('http', 'tfresh.test');
+    hosts.documentFor(ctxWith(fresh, `${fresh.origin}/mcp`));
+    const after = messages.filter((m) => m.includes('resourceHosts'));
+    expect(after.some((m) => m.includes('tfresh.test'))).toBe(true);
   });
 });

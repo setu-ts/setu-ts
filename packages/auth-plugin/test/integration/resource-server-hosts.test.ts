@@ -478,4 +478,23 @@ describe('resource-server per-host audience behind a trusted proxy (review-2 G7)
     });
     expect(response.statusCode).toBe(401);
   });
+
+  it('refuses the same forwarded headers from an untrusted hop', async () => {
+    const token = await signToken(
+      signingKey,
+      { iss: 'https://idp.test', aud: 'https://acme.test/mcp', sub: 'u1', exp: 2_000_000_000 },
+      { kid: 'k1' },
+    );
+    // The peer is not in trustedProxies, so the forwarded origin is not
+    // believed: the origin is the request URL's (http://upstream.internal),
+    // which the predicate accepts but is not an acceptable https resource, so
+    // no extra audience is recorded and the token is refused.
+    const response = await app.inject({
+      method: 'GET',
+      url: 'http://upstream.internal/protected',
+      ip: '198.51.100.9',
+      headers: { ...forwarded('acme.test'), authorization: `Bearer ${token}` },
+    });
+    expect(response.statusCode).toBe(401);
+  });
 });

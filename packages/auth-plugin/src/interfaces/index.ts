@@ -333,14 +333,19 @@ export interface ResourceServerOptions {
   /**
    * Per-host resource (M143l §3.7): when set, a request whose origin differs
    * from `resource`'s and for which the predicate returns `true` is served the
-   * metadata document and challenge naming `resource` with its origin replaced
-   * by the request's (path unchanged), and a token whose `aud` is that
-   * substituted resource is accepted on that host's requests only. The
+   * metadata document naming `resource` and a challenge whose
+   * `resource_metadata` points at the request's host (path unchanged), and a token whose
+   * `aud` is that substituted resource is accepted on that host's requests only. The
    * predicate receives the request's `RequestOrigin` (`{ protocol, host,
-   * origin }`); a throw is treated as `false` and warned once, and a
+   * origin }`); it is called on a bearer-carrying request to a non-base host
+   * (issuer verification, recorded only when an issuer strategy consumes it)
+   * and on a metadata or challenge request for that host, and an origin
+   * already served is answered from the bounded LRU (1,000 entries) without
+   * re-running it. A throw is treated as `false` and warned once, and a
    * substituted URL that fails the `resource` URL check (https, or http on a
-   * localhost name) falls back to the fixed value, warned once per origin.
-   * Omit to keep the fixed value for every request.
+   * localhost name) falls back to the fixed value, warned once per origin —
+   * the warned set evicts like the cache. Omit to keep the fixed value for
+   * every request.
    * @since 0.14.0
    */
   readonly resourceHosts?: (origin: RequestOrigin) => boolean;
@@ -777,7 +782,12 @@ export interface RequireAuthOptions {
    * unauthenticated — refused `401` `authentication-required` beside the
    * `credentials` check — and the list is recorded on the refusal so the
    * `bearer-challenge` middleware withholds a Bearer challenge when it names
-   * neither `jwt` nor `issuers`.
+   * neither `jwt` nor `issuers`. The recorded strategy applies only while
+   * `ctx.request.user` is the principal the plugin recorded: application
+   * middleware that replaces the principal leaves the stale name behind, and
+   * the swapped principal is refused with `401`; a custom `IAuthService` that
+   * lacks `authenticateWithSource` records no strategy, so every request on a
+   * `strategies` route is refused with `401`.
    *
    * @since 0.14.0
    */

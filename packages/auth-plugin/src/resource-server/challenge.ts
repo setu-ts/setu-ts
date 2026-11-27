@@ -172,7 +172,8 @@ export function bearerChallenge(deps: BearerChallengeDeps = {}): MiddlewareFunct
   const scheme = (deps.scheme ?? 'bearer').toLowerCase();
   const apiKeyHeader = deps.apiKeyHeader;
   // The `resource_metadata` follows the request's host when `resourceHosts` is
-  // configured (M143l §3.7); the predicate runs once per challenge here.
+  // configured (M143l §3.7); the predicate runs here only on a challenge for a
+  // non-base host the cache does not already hold.
   const withMetadata = (
     ctx: IRequestContext,
     options: BearerChallengeOptions,

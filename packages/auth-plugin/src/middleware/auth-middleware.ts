@@ -44,6 +44,15 @@ type AuthServiceWithSource = IAuthService & {
  * Authentication middleware that runs passive strategies and populates ctx.request.user.
  * Revokes definite session-stamp mismatches before continuing; reader faults
  * leave the session unchanged. Calls next() unless the authentication backend is unavailable.
+ *
+ * The authenticating strategy's name is recorded together with the principal it
+ * authenticated — under `AUTHENTICATED_STRATEGY_STATE_KEY` — so `requireAuth({
+ * strategies })` can refuse a principal whose strategy is not listed. The
+ * recorded strategy applies only while `ctx.request.user` is that same
+ * principal object: application middleware that replaces the principal must
+ * also clear or replace the record, or the route refuses the swapped principal
+ * with `401` (the strategy is unknown for it).
+ *
  * @throws {AuthenticationUnavailableError} When the API-key validator fails
  *
  * @returns Middleware function
@@ -123,7 +132,7 @@ export function authMiddleware(): MiddlewareFunction {
         ctx.state.set(CREDENTIAL_SOURCE_STATE_KEY, source);
       }
       if (strategyName !== undefined) {
-        ctx.state.set(AUTHENTICATED_STRATEGY_STATE_KEY, strategyName);
+        ctx.state.set(AUTHENTICATED_STRATEGY_STATE_KEY, { principal, name: strategyName });
       }
     }
 
