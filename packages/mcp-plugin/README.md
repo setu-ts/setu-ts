@@ -167,8 +167,12 @@ Only caller-visible 4xx Problem Details/default errors carry titles, details and
 The route documents what it serves (0.14.0). `POST /mcp` is documented with a JSON-RPC 2.0 request
 body — `jsonrpc: '2.0'`, `method`, an optional `id` and an optional `params` object — and the
 responses `200` (content `application/json` and `text/event-stream`), `202` (a notification, which
-carries no response body) and `403` (the request origin is not allowed). A batch is not accepted by
-the stateless path and is not documented. `GET` and `DELETE` on the MCP path answer `405` with
+carries no response body), `400` (a JSON-RPC error: a parse error, an invalid message, or an
+already-initialized session), `401` (the request is not authenticated), `403` (the request origin is
+not allowed, or the caller lacks the privileges the tool requires), `406` (the `Accept` header
+lacks either `application/json` or `text/event-stream`), `413` (the body exceeds the size limit),
+`415` (the `Content-Type` is not `application/json`) and `500` (an internal server error). A batch is
+not accepted by the stateless path and is not documented. `GET` and `DELETE` on the MCP path answer `405` with
 `Allow: POST` and are left out of the document: per the 2026-07-28 revision, a server that supports
 only that revision SHOULD answer them with `405`, so they are not operations a client can call.
 

@@ -107,7 +107,10 @@ All notable changes to this project are documented here. The format follows
 - **`@setu-ts/mcp-plugin` (M143l).** The MCP endpoint's `POST` is documented with a JSON-RPC 2.0
   request body (`jsonrpc: '2.0'`, `method`, optional `id`, optional `params` object — a batch is not
   accepted and is not documented) and responses `200` with `content` `application/json` and
-  `text/event-stream`, `202` (a notification) and `403` (origin refused). The package has no Zod, so
+  `text/event-stream`, `202` (a notification), `400` (a JSON-RPC error), `401` (not authenticated),
+  `403` (origin not allowed, or the caller lacks the privileges the tool requires), `406` (the
+  `Accept` header lacks either content type), `413` (the body exceeds the size limit), `415` (the
+  `Content-Type` is not `application/json`) and `500` (an internal server error). The package has no Zod, so
   the schemas are plain JSON Schema objects branded with `withJsonSchema` from `@setu-ts/common`,
   which `ZodToOpenApi.transform` passes through verbatim (a deep-frozen copy) before its Zod check.
   V13-65.
