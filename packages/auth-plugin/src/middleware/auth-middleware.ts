@@ -30,7 +30,10 @@ import {
  * (fail closed).
  */
 type AuthServiceWithSource = IAuthService & {
-  authenticateWithSource: (request: IRequest) => Promise<{
+  authenticateWithSource: (
+    request: IRequest,
+    ctx?: IRequestContext,
+  ) => Promise<{
     principal: IPrincipal;
     credential: 'header' | 'cookie' | undefined;
     name: string;
@@ -76,7 +79,9 @@ export function authMiddleware(): MiddlewareFunction {
     try {
       if (withSource) {
         const service = authService as AuthServiceWithSource;
-        const result = await service.authenticateWithSource(ctx.request);
+        // The context is passed so the plugin's own service can record the
+        // accepted extra audience (M143l §3.7) before the strategies run.
+        const result = await service.authenticateWithSource(ctx.request, ctx);
         if (result !== null) {
           principal = result.principal;
           source = result.credential;

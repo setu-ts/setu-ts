@@ -9,11 +9,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod-v4';
 import type { MiddlewareFunction, RouteInfo, UploadMetadata } from '@setu-ts/common';
-import {
-  withFormFileMetadata,
-  withUploadMetadata,
-  withValidationMetadata,
-} from '@setu-ts/common';
+import { withFormFileMetadata, withUploadMetadata, withValidationMetadata } from '@setu-ts/common';
 import { OpenApiGenerator } from '../../src/index.ts';
 
 const binary = {
@@ -119,14 +115,10 @@ describe('an upload route is documented as multipart (§3.2)', () => {
 describe('upload routes: every upload middleware contributes (§3.2)', () => {
   it('documents every file field, not just the first', () => {
     const doc = generator().generate([
-      route(
-        '/multi',
-        z.object({ title: z.string() }),
-        [
-          upload({ fieldname: 'file', maxBytes: 10 }),
-          upload({ fieldname: 'avatar', maxBytes: 10, mimeTypes: ['image/png'] }),
-        ],
-      ),
+      route('/multi', z.object({ title: z.string() }), [
+        upload({ fieldname: 'file', maxBytes: 10 }),
+        upload({ fieldname: 'avatar', maxBytes: 10, mimeTypes: ['image/png'] }),
+      ]),
     ]);
     const media = doc.paths['/multi']!.post!.requestBody!.content['multipart/form-data']!;
     expect(media.schema.properties?.['file']).toEqual(array);
@@ -153,11 +145,9 @@ describe('upload routes: every upload middleware contributes (§3.2)', () => {
       version: '1',
       onWarning: (message: string) => warnings.push(message),
     }).generate([
-      route(
-        '/union',
-        z.union([z.object({ title: z.string() }), z.object({ other: z.string() })]),
-        [upload({ fieldname: 'file', maxBytes: 10 })],
-      ),
+      route('/union', z.union([z.object({ title: z.string() }), z.object({ other: z.string() })]), [
+        upload({ fieldname: 'file', maxBytes: 10 }),
+      ]),
     ]);
     const media = doc.paths['/union']!.post!.requestBody!.content['multipart/form-data']!;
     expect(media.schema.properties?.['file']).toEqual(array);
@@ -178,9 +168,7 @@ describe('upload routes: every upload middleware contributes (§3.2)', () => {
       title: 'Uploads',
       version: '1',
       onWarning: (message: string) => warnings.push(message),
-    }).generate([
-      route('/warn', body, [validator, upload({ fieldname: 'file', maxBytes: 10 })]),
-    ]);
+    }).generate([route('/warn', body, [validator, upload({ fieldname: 'file', maxBytes: 10 })])]);
     // The document is still multipart, and the warning names the route.
     expect(Object.keys(doc.paths['/warn']!.post!.requestBody!.content)).toEqual([
       'multipart/form-data',
@@ -203,9 +191,7 @@ describe('upload routes: every upload middleware contributes (§3.2)', () => {
       title: 'Uploads',
       version: '1',
       onWarning: (message: string) => warnings.push(message),
-    }).generate([
-      route('/ok', body, [validator, upload({ fieldname: 'file', maxBytes: 10 })]),
-    ]);
+    }).generate([route('/ok', body, [validator, upload({ fieldname: 'file', maxBytes: 10 })])]);
     expect(warnings.filter((message) => message.includes('/ok'))).toHaveLength(0);
   });
 });

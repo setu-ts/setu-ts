@@ -19,7 +19,7 @@ import type { IKernelApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { MultiTenancyPlugin } from '@setu-ts/multi-tenancy-plugin';
 import { HttpSecurityPlugin } from '@setu-ts/http-security-plugin';
-import { AuthPlugin, requireAuth } from '../../src/index.ts';
+import { AuthPlugin, authMiddleware, requireAuth } from '../../src/index.ts';
 import type { TrustedIssuer } from '../../src/index.ts';
 import {
   createFakeHttp,
@@ -258,6 +258,221 @@ describe('resource-server audience follows the proxy-aware origin (review H2)', 
     const response = await app.inject({
       method: 'GET',
       url: 'http://beta.test/protected',
+      ip: '10.1.2.3',
+      headers: { ...forwarded('beta.test'), authorization: `Bearer ${token}` },
+    });
+    expect(response.statusCode).toBe(401);
+  });
+});
+
+/**
+ * The per-host audience follows the route-level entry points (review-2 G7):
+ * `middleware: false` with a route-level `authMiddleware()`, and an excluded
+ * path that attaches `authMiddleware()` itself, both reach the issuer strategy
+ * without passing through the plugin's global `auth` middleware. The accepted
+ * extra audience must be recorded by `authMiddleware()` itself, so a token for
+ * the tenant host is accepted on that host and refused on every other host.
+ */
+describe('resource-server per-host audience without the global middleware (review-2 G7)', () => {
+  let app: IKernelApplication;
+  let signingKey: TestKey;
+
+  beforeAll(async () => {
+    signingKey = await generateTestKey('RS256', 'k1');
+    const fake = createFakeHttp({ 'https://idp.test/jwks': { body: { keys: [signingKey.jwk] } } });
+    app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        MultiTenancyPlugin({ resolver: 'subdomain', subdomain: { baseDomain: 'test' } }),
+        AuthPlugin({
+          issuers: [ISSUER],
+          http: fake.http,
+          middleware: false,
+          resourceServer: {
+            resource: BASE,
+            resourceHosts: (origin) =>
+              origin.host.endsWith('.test') && !origin.host.startsWith('bad.'),
+          },
+        }),
+      ],
+    });
+    app.router.get('/protected', {
+      middleware: [authMiddleware(), requireAuth()],
+      handler: (ctx) => ctx.response.json({ id: ctx.request.user!.id }),
+    });
+    await app.start();
+  });
+
+  afterAll(async () => {
+    await app.stop();
+  });
+
+  /** Fetches `https://host${path}` and returns the status, headers and body. */
+  async function json(host: string, path: string, headers: Record<string, string> = {}) {
+    const response = await app.fetch(new Request(`https://${host}${path}`, { headers }));
+    const body = response.body === null ? undefined : await response.text();
+    return { status: response.status, headers: response.headers, body };
+  }
+
+  function acmeToken(): Promise<string> {
+    return signToken(
+      signingKey,
+      { iss: 'https://idp.test', aud: 'https://acme.test/mcp', sub: 'u1', exp: 2_000_000_000 },
+      { kid: 'k1' },
+    );
+  }
+
+  it('accepts a tenant-host token on the tenant host with no global middleware', async () => {
+    const token = await acmeToken();
+    const accepted = await json('acme.test', '/protected', { authorization: `Bearer ${token}` });
+    expect(accepted.status).toBe(200);
+  });
+
+  it('refuses the same token on beta', async () => {
+    const token = await acmeToken();
+    const refused = await json('beta.test', '/protected', { authorization: `Bearer ${token}` });
+    expect(refused.status).toBe(401);
+  });
+});
+
+describe('resource-server per-host audience on an excluded path with route-level auth (review-2 G7)', () => {
+  let app: IKernelApplication;
+  let signingKey: TestKey;
+
+  beforeAll(async () => {
+    signingKey = await generateTestKey('RS256', 'k1');
+    const fake = createFakeHttp({ 'https://idp.test/jwks': { body: { keys: [signingKey.jwk] } } });
+    app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        MultiTenancyPlugin({ resolver: 'subdomain', subdomain: { baseDomain: 'test' } }),
+        AuthPlugin({
+          issuers: [ISSUER],
+          http: fake.http,
+          middleware: { exclude: ['/excluded'] },
+          resourceServer: {
+            resource: BASE,
+            resourceHosts: (origin) =>
+              origin.host.endsWith('.test') && !origin.host.startsWith('bad.'),
+          },
+        }),
+      ],
+    });
+    app.router.get('/excluded', {
+      middleware: [authMiddleware(), requireAuth()],
+      handler: (ctx) => ctx.response.json({ id: ctx.request.user!.id }),
+    });
+    await app.start();
+  });
+
+  afterAll(async () => {
+    await app.stop();
+  });
+
+  async function json(host: string, path: string, headers: Record<string, string> = {}) {
+    const response = await app.fetch(new Request(`https://${host}${path}`, { headers }));
+    const body = response.body === null ? undefined : await response.text();
+    return { status: response.status, headers: response.headers, body };
+  }
+
+  function acmeToken(): Promise<string> {
+    return signToken(
+      signingKey,
+      { iss: 'https://idp.test', aud: 'https://acme.test/mcp', sub: 'u1', exp: 2_000_000_000 },
+      { kid: 'k1' },
+    );
+  }
+
+  it('accepts a tenant-host token on the tenant host on an excluded path', async () => {
+    const token = await acmeToken();
+    const accepted = await json('acme.test', '/excluded', { authorization: `Bearer ${token}` });
+    expect(accepted.status).toBe(200);
+  });
+
+  it('refuses the same token on beta', async () => {
+    const token = await acmeToken();
+    const refused = await json('beta.test', '/excluded', { authorization: `Bearer ${token}` });
+    expect(refused.status).toBe(401);
+  });
+});
+
+/**
+ * The forwarded host differs from the request URL's host (review-2 G7): the
+ * published origin is the proxy's `X-Forwarded-Host`, not the internal `Host`,
+ * so a token for the forwarded host is accepted. The request URL is plain http
+ * on the internal host; the proxy published https.
+ */
+describe('resource-server per-host audience behind a trusted proxy (review-2 G7)', () => {
+  let app: IKernelApplication;
+  let signingKey: TestKey;
+
+  beforeAll(async () => {
+    signingKey = await generateTestKey('RS256', 'k1');
+    const fake = createFakeHttp({ 'https://idp.test/jwks': { body: { keys: [signingKey.jwk] } } });
+    app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        HttpSecurityPlugin({
+          ipSecurity: {
+            trustProxy: true,
+            trustedProxies: ['10.0.0.0/8'],
+            trustForwardedHost: true,
+          },
+        }),
+        AuthPlugin({
+          issuers: [ISSUER],
+          http: fake.http,
+          resourceServer: {
+            resource: BASE,
+            resourceHosts: (o) => o.host.endsWith('.test') && !o.host.startsWith('bad.'),
+          },
+        }),
+      ],
+    });
+    app.router.get('/protected', {
+      middleware: [requireAuth()],
+      handler: (ctx) => ctx.response.json({ id: ctx.request.user!.id }),
+    });
+    await app.start();
+  });
+
+  afterAll(async () => {
+    await app.stop();
+  });
+
+  /** The forwarded headers a TLS-terminating proxy in front of `host` would write. */
+  const forwarded = (host: string): Record<string, string> => ({
+    'X-Forwarded-For': '192.0.2.1',
+    'X-Forwarded-Proto': 'https',
+    'X-Forwarded-Host': host,
+  });
+
+  it('accepts a token for the forwarded host while the URL host is internal', async () => {
+    const token = await signToken(
+      signingKey,
+      { iss: 'https://idp.test', aud: 'https://acme.test/mcp', sub: 'u1', exp: 2_000_000_000 },
+      { kid: 'k1' },
+    );
+    // The request URL is plain http on the internal host; the proxy published
+    // https://acme.test. The audience is the published origin's resource.
+    const response = await app.inject({
+      method: 'GET',
+      url: 'http://upstream.internal/protected',
+      ip: '10.1.2.3',
+      headers: { ...forwarded('acme.test'), authorization: `Bearer ${token}` },
+    });
+    expect(response.statusCode).toBe(200);
+  });
+
+  it('refuses the same token when the forwarded host is beta', async () => {
+    const token = await signToken(
+      signingKey,
+      { iss: 'https://idp.test', aud: 'https://acme.test/mcp', sub: 'u1', exp: 2_000_000_000 },
+      { kid: 'k1' },
+    );
+    const response = await app.inject({
+      method: 'GET',
+      url: 'http://upstream.internal/protected',
       ip: '10.1.2.3',
       headers: { ...forwarded('beta.test'), authorization: `Bearer ${token}` },
     });

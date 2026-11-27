@@ -209,9 +209,11 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
         // Swallowed deliberately.
       }
     };
-    // Per-host resource surface (M143l §3.7): the predicate runs once per
-    // challenge or metadata request, and the per-origin document is cached in a
-    // bounded LRU. Unset `resourceHosts` keeps the fixed value for every request.
+    // Per-host resource surface (M143l §3.7): the predicate runs on every
+    // bearer-carrying request to a non-base host (issuer verification), and on
+    // a challenge or metadata request for that host; the per-origin document is
+    // cached in a bounded LRU. Unset `resourceHosts` keeps the fixed value for
+    // every request.
     const resourceHosts =
       compiledResourceServer === null
         ? null
@@ -545,8 +547,34 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
       ? new LocalStrategy(options.local.verify)
       : new LocalStrategy(() => Promise.resolve(null));
 
-    // Create auth service
-    const authService = new AuthService(strategies, localStrategy);
+    // Create auth service. When a per-host resource surface exists and an
+    // issuer strategy consumes it, the service records the accepted extra
+    // audience before the strategies run, so every entry point that reaches
+    // `authMiddleware()` — the global middleware, a route-level `authMiddleware()`,
+    // and an excluded path — records it (review-2 G7). A service with no issuer
+    // strategy never runs the predicate.
+    const authService = new AuthService(
+      strategies,
+      localStrategy,
+      resourceHosts !== null && compiledIssuers.length > 0
+        ? (ctx) => {
+            // Only record when the request carries a bearer credential: the
+            // issuer strategy reads the extra audience only for a bearer-carrying
+            // request, and an anonymous or headerless request has nothing to read.
+            const header = options.jwt?.header ?? 'authorization';
+            const scheme = (options.jwt?.scheme ?? 'bearer').toLowerCase();
+            const value = ctx.request.headers.get(header);
+            if (value === null) {
+              return;
+            }
+            const parts = value.split(' ');
+            if (parts.length !== 2 || parts[0].toLowerCase() !== scheme || parts[1] === '') {
+              return;
+            }
+            resourceHosts.recordExtraAudienceFor(ctx);
+          }
+        : undefined,
+    );
 
     // Register services
     if (jwtService !== null) {
@@ -604,10 +632,9 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
             await next();
             return;
           }
-          // Record the accepted extra audience for this request before the
-          // strategies run, so the issuer strategy reads the proxy-aware
-          // origin the challenge and metadata use (M143l §3.7, revised).
-          resourceHosts?.recordExtraAudienceFor(requestContext);
+          // The accepted extra audience is recorded inside `authMiddleware()`
+          // itself, before the strategies run, so it is recorded on every
+          // entry point that reaches it — not only here (review-2 G7).
           await authenticate(requestContext, next);
         },
         {
