@@ -362,6 +362,7 @@ describe('swaggerUiHtml emitted script parses (§3.6, review round 1)', () => {
   /** Compiles the script body as a function; throws on a syntax error. */
   function parseScript(body: string): void {
     // `new Function` is forbidden in src/ but allowed in tests to parse the page.
+    // eslint-disable-next-line no-restricted-syntax -- the test parses the emitted page script.
     new Function(body);
   }
 

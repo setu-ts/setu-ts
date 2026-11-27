@@ -96,7 +96,8 @@ export function compileTools(
         isRecord(response) && 'schema' in response
           ? response.schema
           : content !== undefined
-            ? (content['application/json'] as { schema?: unknown } | undefined)?.schema ?? response
+            ? ((content['application/json'] as { schema?: unknown } | undefined)?.schema ??
+              response)
             : response;
       let outputSchema: JsonSchema | undefined;
       if (

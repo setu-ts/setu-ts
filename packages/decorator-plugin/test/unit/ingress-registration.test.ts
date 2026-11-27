@@ -542,9 +542,7 @@ describe('non-HTTP ingress registration', () => {
 
     expect(recorded.map((entry) => entry.topic)).toEqual(['orders', 'invoices', 'audit']);
     expect(warns).toHaveLength(1);
-    expect(warns[0].message).toBe(
-      '@Subscribe fanOut subscription was not confirmed by the broker',
-    );
+    expect(warns[0].message).toBe('@Subscribe fanOut subscription was not confirmed by the broker');
     expect(warns[0].meta).toEqual({
       topic: 'invoices',
       handler: 'Orders.onInvoice',

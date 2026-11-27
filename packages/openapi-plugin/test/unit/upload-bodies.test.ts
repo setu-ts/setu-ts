@@ -17,14 +17,15 @@ const array = { type: 'array', items: binary };
 
 /** A middleware branded as an upload (the shape `createUploadMiddleware` uses). */
 const upload = (metadata: UploadMetadata): MiddlewareFunction =>
-  withUploadMetadata(
-    async (_ctx, next) => {
-      await next();
-    },
-    metadata,
-  );
+  withUploadMetadata(async (_ctx, next) => {
+    await next();
+  }, metadata);
 
-const route = (path: string, body: unknown, middleware: readonly MiddlewareFunction[] = []): RouteInfo => ({
+const route = (
+  path: string,
+  body: unknown,
+  middleware: readonly MiddlewareFunction[] = [],
+): RouteInfo => ({
   method: 'POST',
   path,
   definition: {
@@ -37,13 +38,16 @@ const route = (path: string, body: unknown, middleware: readonly MiddlewareFunct
 const generator = () => new OpenApiGenerator({ title: 'Uploads', version: '1' });
 
 const multipart = (path: string) =>
-  generator().generate([route(path, z.object({ title: z.string() }), [upload({ fieldname: 'file', maxBytes: 10 })])])
-    .paths[path]!.post!.requestBody!.content['multipart/form-data']!;
+  generator().generate([
+    route(path, z.object({ title: z.string() }), [upload({ fieldname: 'file', maxBytes: 10 })]),
+  ]).paths[path]!.post!.requestBody!.content['multipart/form-data']!;
 
 describe('an upload route is documented as multipart (§3.2)', () => {
   it('is multipart only, with the brand field as a binary file', () => {
     const doc = generator().generate([
-      route('/upload', z.object({ title: z.string() }), [upload({ fieldname: 'file', maxBytes: 10 })]),
+      route('/upload', z.object({ title: z.string() }), [
+        upload({ fieldname: 'file', maxBytes: 10 }),
+      ]),
     ]);
     const content = doc.paths['/upload']!.post!.requestBody!.content;
     expect(Object.keys(content)).toEqual(['multipart/form-data']);
@@ -63,9 +67,11 @@ describe('an upload route is documented as multipart (§3.2)', () => {
         upload({ fieldname: 'file', maxBytes: 10, maxFiles: 1 }),
       ]),
     ]);
-    expect(doc.paths['/one']!.post!.requestBody!.content['multipart/form-data']!.schema.properties?.['file']).toEqual(
-      binary,
-    );
+    expect(
+      doc.paths['/one']!.post!.requestBody!.content['multipart/form-data']!.schema.properties?.[
+        'file'
+      ],
+    ).toEqual(binary);
   });
 
   it('names the accepted MIME types in the field encoding', () => {

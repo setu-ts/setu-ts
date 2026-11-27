@@ -92,23 +92,22 @@ function multipartBody(parts: readonly (readonly [string, string])[]): {
 }
 
 /** The two review bodies: the kernel reader drops the `delete` part in both. */
-const BYPASS_BODIES: readonly { name: string; parts: readonly (readonly [string, string])[] }[] =
-  [
-    {
-      name: 'duplicate name=',
-      parts: [
-        ['Content-Disposition: form-data; name="x"; name="intent"', 'delete'],
-        ['Content-Disposition: form-data; name="intent"', 'view'],
-      ],
-    },
-    {
-      name: 'name*=',
-      parts: [
-        ["Content-Disposition: form-data; name*=UTF-8''intent", 'delete'],
-        ['Content-Disposition: form-data; name="intent"', 'view'],
-      ],
-    },
-  ];
+const BYPASS_BODIES: readonly { name: string; parts: readonly (readonly [string, string])[] }[] = [
+  {
+    name: 'duplicate name=',
+    parts: [
+      ['Content-Disposition: form-data; name="x"; name="intent"', 'delete'],
+      ['Content-Disposition: form-data; name="intent"', 'view'],
+    ],
+  },
+  {
+    name: 'name*=',
+    parts: [
+      ["Content-Disposition: form-data; name*=UTF-8''intent", 'delete'],
+      ['Content-Disposition: form-data; name="intent"', 'view'],
+    ],
+  },
+];
 
 /**
  * The per-runtime assertions, shared by the in-process Node arm and the Bun
@@ -117,7 +116,7 @@ const BYPASS_BODIES: readonly { name: string; parts: readonly (readonly [string,
 async function exerciseRuntime(base: string): Promise<void> {
   for (const { name, parts } of BYPASS_BODIES) {
     const { body, contentType } = multipartBody(parts);
-    const before = (await (await fetch(`${base}/state`)).json() as { policyCount: number })
+    const before = ((await (await fetch(`${base}/state`)).json()) as { policyCount: number })
       .policyCount;
     const response = await fetch(`${base}/login`, {
       method: 'POST',
@@ -126,7 +125,7 @@ async function exerciseRuntime(base: string): Promise<void> {
     });
     expect(response.status).toBe(200);
     const echoed = (await response.json()) as { intent: string | null };
-    const after = (await (await fetch(`${base}/state`)).json() as { policyCount: number })
+    const after = ((await (await fetch(`${base}/state`)).json()) as { policyCount: number })
       .policyCount;
 
     // (1) The body really bypassed the old reader: common's `parseFormBody`
@@ -135,6 +134,7 @@ async function exerciseRuntime(base: string): Promise<void> {
     const kernelRead = typeof kernelIntent === 'string' ? kernelIntent : null;
     if (kernelRead === echoed.intent) {
       // The two parsers agree on this runtime: report it instead of the bypass.
+      // eslint-disable-next-line no-console -- the D18 proof reports a per-runtime agreement.
       console.log(
         `[intent-multipart] ${name}: parseFormBody and the runtime agree on '${echoed.intent}'`,
       );
@@ -150,7 +150,7 @@ async function exerciseRuntime(base: string): Promise<void> {
 
   // (3) Negative control: a well-formed intent=view body skips the policy.
   const negative = multipartBody([['Content-Disposition: form-data; name="intent"', 'view']]);
-  const before = (await (await fetch(`${base}/state`)).json() as { policyCount: number })
+  const before = ((await (await fetch(`${base}/state`)).json()) as { policyCount: number })
     .policyCount;
   const response = await fetch(`${base}/login`, {
     method: 'POST',
@@ -159,7 +159,7 @@ async function exerciseRuntime(base: string): Promise<void> {
   });
   expect(response.status).toBe(200);
   const echoed = (await response.json()) as { intent: string | null };
-  const after = (await (await fetch(`${base}/state`)).json() as { policyCount: number })
+  const after = ((await (await fetch(`${base}/state`)).json()) as { policyCount: number })
     .policyCount;
   expect(echoed.intent).toBe('view');
   expect(after).toBe(before);
@@ -186,34 +186,37 @@ const runtimes = [
   },
 ].filter((runtime) => installed(runtime.command));
 
-describe.runIf(runtimes.length > 0).each(runtimes)('M143l D18 multipart intent on $name', (runtime) => {
-  let child: ChildProcess;
-  let port: number;
-  let stdout = '';
-  let stderr = '';
+describe.runIf(runtimes.length > 0).each(runtimes)(
+  'M143l D18 multipart intent on $name',
+  (runtime) => {
+    let child: ChildProcess;
+    let port: number;
+    let stdout = '';
+    let stderr = '';
 
-  beforeAll(async () => {
-    await bundleFixture();
-    port = await unusedPort();
-    child = spawn(runtime.command, runtime.args(port), { stdio: ['ignore', 'pipe', 'pipe'] });
-    child.stdout!.setEncoding('utf8').on('data', (chunk: string) => {
-      stdout += chunk;
+    beforeAll(async () => {
+      await bundleFixture();
+      port = await unusedPort();
+      child = spawn(runtime.command, runtime.args(port), { stdio: ['ignore', 'pipe', 'pipe'] });
+      child.stdout!.setEncoding('utf8').on('data', (chunk: string) => {
+        stdout += chunk;
+      });
+      child.stderr!.setEncoding('utf8').on('data', (chunk: string) => {
+        stderr += chunk;
+      });
+      const deadline = Date.now() + 20_000;
+      while (!stdout.includes('"ready":true')) {
+        if (Date.now() > deadline) throw new Error(`child never became ready: ${stderr}`);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }, 30_000);
+
+    afterAll(() => {
+      child.kill();
     });
-    child.stderr!.setEncoding('utf8').on('data', (chunk: string) => {
-      stderr += chunk;
+
+    it('reads the multipart intent with the runtime parser and runs the policy', async () => {
+      await exerciseRuntime(`http://127.0.0.1:${port}`);
     });
-    const deadline = Date.now() + 20_000;
-    while (!stdout.includes('"ready":true')) {
-      if (Date.now() > deadline) throw new Error(`child never became ready: ${stderr}`);
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-  }, 30_000);
-
-  afterAll(() => {
-    child.kill();
-  });
-
-  it('reads the multipart intent with the runtime parser and runs the policy', async () => {
-    await exerciseRuntime(`http://127.0.0.1:${port}`);
-  });
-});
+  },
+);

@@ -777,7 +777,7 @@ describe('page policy intent', () => {
           { a: { middleware: [middleware], intent: intent as unknown as string } },
           intentRuntime,
         ),
-      ).rejects.toThrow("not a string or an array of non-empty strings");
+      ).rejects.toThrow('not a string or an array of non-empty strings');
     }
     // A plain non-empty string and an array of non-empty strings are accepted.
     await expect(

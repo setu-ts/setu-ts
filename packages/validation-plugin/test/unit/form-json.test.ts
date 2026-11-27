@@ -22,7 +22,7 @@ describe('formJson', () => {
       message: 'Expected a JSON value',
     });
   });
-  it('reports the inner issue\'s own path and message when the inner schema rejects', () => {
+  it("reports the inner issue's own path and message when the inner schema rejects", () => {
     // A well-formed JSON value the inner schema rejects must report the inner
     // issue's own path and message — not a top-level union "Invalid input"
     // with a false "Expected a JSON value" (the pre-fix union shape).

@@ -60,8 +60,13 @@ export async function createPagePolicies(
       // for every read string), and a non-string intent would throw in the
       // matcher's `includes` check on every action that carries an intent.
       const rawList = typeof policy.intent === 'string' ? [policy.intent] : policy.intent;
-      if (!Array.isArray(rawList) || rawList.some((value) => typeof value !== 'string' || value === '')) {
-        problems.push(`'${id}' has an intent that is not a string or an array of non-empty strings`);
+      if (
+        !Array.isArray(rawList) ||
+        rawList.some((value) => typeof value !== 'string' || value === '')
+      ) {
+        problems.push(
+          `'${id}' has an intent that is not a string or an array of non-empty strings`,
+        );
       } else {
         if (on === 'all') {
           problems.push(`'${id}' has an intent list with on 'all'`);

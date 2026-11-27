@@ -364,12 +364,11 @@ source times out, fails, or exceeds its grant limit, the scoped guards (`require
 `403` during a grant-store outage. `requirePolicy('scoped-rbac', …)` answers `503` only when its
 target includes `context` (the request context the evaluator marks); a target that omits `context`
 still answers `403` on an outage, because the evaluator has no request state to mark. Access is
-never granted on any of them, and the reason is still
-reported at `error`. Application-code failures (`resolver-*`, `custom-roles-*`, `evaluation-failed`)
-keep answering `403` — they are application code, not a backend. An application's own `can()` call
-still returns `false` (its documented boolean); a caller that needs the distinction reads the
-decision explanation. The way out for an app that wants `403` on a source outage is to catch in its
-grant source and return `[]`.
+never granted on any of them, and the reason is still reported at `error`. Application-code failures
+(`resolver-*`, `custom-roles-*`, `evaluation-failed`) keep answering `403` — they are application
+code, not a backend. An application's own `can()` call still returns `false` (its documented
+boolean); a caller that needs the distinction reads the decision explanation. The way out for an app
+that wants `403` on a source outage is to catch in its grant source and return `[]`.
 
 ## Guards
 

@@ -334,11 +334,10 @@ unless configured otherwise — as a header parameter on every method except GET
 which the middleware passes through. It is `required` unless the route set `required: false`, and
 its schema is a string of 1–255 characters. The parameter carries the vendor extension
 `x-setu-idempotency-key: true`, which the generated client reads to supply the key the server
-requires. A key read from a body field or a function has no
-header, so nothing is added, and a header the route declares in its own `headers` schema wins.
-Swagger UI therefore shows a field for the key, and a request sent from it is not refused for
-lacking one. This is not governed by `deriveRequestSchemas`: the middleware refuses the request
-either way.
+requires. A key read from a body field or a function has no header, so nothing is added, and a
+header the route declares in its own `headers` schema wins. Swagger UI therefore shows a field for
+the key, and a request sent from it is not refused for lacking one. This is not governed by
+`deriveRequestSchemas`: the middleware refuses the request either way.
 
 ## Form bodies and file uploads
 

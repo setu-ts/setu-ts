@@ -13,7 +13,7 @@ import { CAPABILITIES } from '@setu-ts/common';
 import type { IApplication, ILogger, IPluginContext, RouteInfo } from '@setu-ts/common';
 import { OpenApiPlugin } from '../../src/plugin/openapi-plugin.ts';
 import { OpenApiGenerator } from '../../src/generators/openapi-generator.ts';
-import { OpenApiService } from '../../src/services/openapi-service.ts';
+import type { OpenApiService } from '../../src/services/openapi-service.ts';
 import type { IOpenApiService } from '../../src/interfaces/openapi-service.ts';
 
 /**

@@ -181,7 +181,9 @@ describe('OpenApiService.getDocument (§3.6 named documents)', () => {
   it('validates documents in the constructor, refusing a bad name', () => {
     // The service is exported and a direct user can construct it, so an
     // invalid document name is refused at construction, not only in the plugin.
-    expect(() => new OpenApiService({ app: appWith([]), documents: { Bad: { prefixes: ['/x'] } } })).toThrow(
+    expect(
+      () => new OpenApiService({ app: appWith([]), documents: { Bad: { prefixes: ['/x'] } } }),
+    ).toThrow(
       expect.objectContaining({ name: 'OpenApiDocumentOptionsError', reason: 'document-name' }),
     );
   });

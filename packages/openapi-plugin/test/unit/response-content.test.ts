@@ -150,9 +150,7 @@ describe('a response with a media type of its own (§3.1)', () => {
       properties: { id: { type: 'string' } },
       required: ['id'],
     });
-    const doc = generator().generate([
-      route('POST', '/branded', { response: { 200: branded } }),
-    ]);
+    const doc = generator().generate([route('POST', '/branded', { response: { 200: branded } })]);
     const res = response(doc, '/branded', '200');
     // The branded copy passes through VERBATIM: the body is kept (with its
     // description) and no `additionalProperties` marker is added.

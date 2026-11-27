@@ -279,9 +279,9 @@ describe('M143l resourceHosts (per-host resource and audience)', () => {
       (o) => o.origin === 'https://acme.test',
       (message) => messages.push(message),
     );
-    expect(
-      resourceOf(hosts, ctxWith(origin('https', 'acme.test'), 'https://acme.test/mcp')),
-    ).toBe('https://acme.test/mcp');
+    expect(resourceOf(hosts, ctxWith(origin('https', 'acme.test'), 'https://acme.test/mcp'))).toBe(
+      'https://acme.test/mcp',
+    );
     // The predicate runs once per request (not once per document build): a
     // single request answers with the cached document without re-running it.
     const calls: RequestOrigin[] = [];
@@ -303,9 +303,9 @@ describe('M143l resourceHosts (per-host resource and audience)', () => {
       () => false,
       (message) => messages.push(message),
     );
-    expect(
-      resourceOf(hosts, ctxWith(origin('https', 'acme.test'), 'https://acme.test/mcp')),
-    ).toBe(FIXED);
+    expect(resourceOf(hosts, ctxWith(origin('https', 'acme.test'), 'https://acme.test/mcp'))).toBe(
+      FIXED,
+    );
   });
 
   it('a predicate that throws is treated as false and warns once', () => {
@@ -373,9 +373,7 @@ describe('M143l resourceHosts (per-host resource and audience)', () => {
     // A 1,001st origin evicts the least-recently-used one, so the cache stays
     // bounded; the new origin is still substituted correctly.
     const fresh = origin('https', 'h1000.test');
-    expect(resourceOf(hosts, ctxWith(fresh, `${fresh.origin}/mcp`))).toBe(
-      'https://h1000.test/mcp',
-    );
+    expect(resourceOf(hosts, ctxWith(fresh, `${fresh.origin}/mcp`))).toBe('https://h1000.test/mcp');
   });
 
   it('caps the already-warned origin set like the document cache (review M1)', () => {

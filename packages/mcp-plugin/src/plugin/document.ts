@@ -70,13 +70,13 @@ export function mcpDocumentSchema(): RouteSchema {
       400: {
         description:
           'Bad request: the body is not a JSON-RPC 2.0 request (a parse error, an ' +
-            'invalid message, an oversized batch, or an already-initialized session)',
+          'invalid message, an oversized batch, or an already-initialized session)',
       },
       401: { description: 'Unauthorized: the request is not authenticated' },
       403: {
         description:
           'Forbidden: the request origin is not allowed, or the caller lacks the ' +
-            'privileges the tool requires',
+          'privileges the tool requires',
       },
       406: {
         description:

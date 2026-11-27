@@ -106,7 +106,8 @@ export class OpenApiService implements IOpenApiService {
     // Route the generator's warnings through the service-level dedup, so a
     // message is delivered at most once per service instance rather than once
     // per generator (each build makes a fresh one).
-    if (this.#onWarning !== undefined) base.onWarning = (message: string): void => this.#warn(message);
+    if (this.#onWarning !== undefined)
+      base.onWarning = (message: string): void => this.#warn(message);
     return base as OpenApiGeneratorOptions;
   }
 
@@ -154,7 +155,8 @@ export class OpenApiService implements IOpenApiService {
       base.deriveErrorResponses = this.#options.deriveErrorResponses;
     }
     if (this.#options.errorSchema !== undefined) base.errorSchema = this.#options.errorSchema;
-    if (this.#onWarning !== undefined) base.onWarning = (message: string): void => this.#warn(message);
+    if (this.#onWarning !== undefined)
+      base.onWarning = (message: string): void => this.#warn(message);
     return base as OpenApiGeneratorOptions;
   }
 

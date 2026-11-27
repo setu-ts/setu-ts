@@ -105,8 +105,7 @@ export async function start(port: number): Promise<{ close: () => Promise<void> 
                   store.set(key as unknown as string, value);
                 },
                 get: <T>(key: RouterContextKey<T>): T =>
-                  (store.get(key as unknown as string) as T | undefined) ??
-                  (key.defaultValue as T),
+                  (store.get(key as unknown as string) as T | undefined) ?? (key.defaultValue as T),
               };
             },
             pageRoutes: {
