@@ -4,7 +4,8 @@
  * The stateless SDK path serves ONE JSON-RPC 2.0 request object per POST — a
  * batch is not accepted and is not documented. The response is a JSON-RPC 2.0
  * response object (`application/json`) or a raw stream (`text/event-stream`),
- * a bodyless `202` for notifications, and a `403` when the origin is refused.
+ * a bodyless `202` for notifications, a `401`/`403` from the access gate, and
+ * the `400`, `406`, `413` and `415` the SDK path answers.
  *
  * This package has no Zod: the schemas are plain JSON Schema objects branded
  * with `withJsonSchema`, which `ZodToOpenApi.transform` passes through
@@ -41,8 +42,18 @@ const RESPONSE_SCHEMA = withJsonSchema({
 /**
  * The route schema for the MCP endpoint's `POST` route.
  *
+ * The access gate answers a hidden tool call with `401` (authentication
+ * required) or `403` (insufficient privileges); the plugin answers `403` when
+ * the origin is refused. The stateless SDK path (`@modelcontextprotocol/server`
+ * 2.4.0, `handlePostRequest`) answers `400` (a JSON-RPC error: a parse error,
+ * an invalid message, an oversized batch, or an already-initialized session),
+ * `406` (the `Accept` header names neither `application/json` nor
+ * `text/event-stream`), `413` (the body exceeds the size limit) and `415` (the
+ * `Content-Type` is not `application/json`).
+ *
  * @returns The route schema: the branded JSON-RPC request body and the
- *   `200` (both content arms), `202` and `403` responses
+ *   `200` (both content arms), `202`, `400`, `401`, `403`, `406`, `413` and
+ *   `415` responses
  * @since 0.14.0
  */
 export function mcpDocumentSchema(): RouteSchema {
@@ -56,7 +67,25 @@ export function mcpDocumentSchema(): RouteSchema {
         },
       },
       202: { description: 'Accepted: the request was a notification and carries no response body' },
-      403: { description: 'Forbidden: the request origin is not allowed' },
+      400: {
+        description:
+          'Bad request: the body is not a JSON-RPC 2.0 request (a parse error, an ' +
+            'invalid message, an oversized batch, or an already-initialized session)',
+      },
+      401: { description: 'Unauthorized: the request is not authenticated' },
+      403: {
+        description:
+          'Forbidden: the request origin is not allowed, or the caller lacks the ' +
+            'privileges the tool requires',
+      },
+      406: {
+        description:
+          'Not acceptable: the Accept header names neither application/json nor text/event-stream',
+      },
+      413: { description: 'Payload too large: the request body exceeds the size limit' },
+      415: {
+        description: 'Unsupported media type: the Content-Type is not application/json',
+      },
     },
   };
 }

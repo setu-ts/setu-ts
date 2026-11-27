@@ -60,7 +60,7 @@ describe('MCP route document (M143l §3.14)', () => {
     });
   });
 
-  it('documents 200 with both content arms, 202 and 403 without schemas', () => {
+  it('documents 200 with both content arms, 202, 400, 401, 403, 406, 413 and 415 without schemas', () => {
     const route = registeredRoutes().find((r) => r.method === 'POST' && r.path === '/mcp');
     const response = route?.definition.schema?.response as Readonly<
       Record<
@@ -84,9 +84,14 @@ describe('MCP route document (M143l §3.14)', () => {
       response?.[200]?.content?.['text/event-stream'],
       'the SSE arm is raw, no schema',
     ).toEqual({});
-    expect(response?.[202]?.description).toBeTypeOf('string');
-    expect(response?.[202]?.content).toBeUndefined();
-    expect(response?.[403]?.description).toBeTypeOf('string');
-    expect(response?.[403]?.content).toBeUndefined();
+    // Every status the access gate and the SDK path send is documented, with a
+    // description and no schema.
+    for (const status of [202, 400, 401, 403, 406, 413, 415]) {
+      expect(response?.[status]?.description, `the ${status} description`).toBeTypeOf('string');
+      expect(response?.[status]?.content, `the ${status} has no content`).toBeUndefined();
+    }
+    // The 403 covers BOTH the refused origin and missing privileges.
+    expect(response?.[403]?.description).toMatch(/privileges/);
+    expect(response?.[403]?.description).toMatch(/origin/);
   });
 });
