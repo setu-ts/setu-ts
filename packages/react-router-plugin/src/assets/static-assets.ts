@@ -79,10 +79,10 @@ const CACHE_CONTROL_MUST_REVALIDATE = 'public, max-age=0, must-revalidate';
  *
  * The `stat` runs AFTER the containment guard, on the same resolved path, so a
  * traversal or symlinked-outside path is never stat'ed or served. A stat that
- * fails (a minimal fake fs without `stat`, or a file that vanishes between
- * the read and the stat) degrades to a size-only `StatResult` — the validators
- * then degrade to a weak ETag, which is the honest answer for a file whose
- * mtime the runtime cannot report.
+ * fails (a minimal fake fs without `stat`, or a file that vanished between the
+ * stat and the read) does not abort the read: the file may still be served, and
+ * the validators then degrade to a weak size-only ETag built from the bytes'
+ * length — the honest answer for a file whose mtime the runtime cannot report.
  *
  * @param fs - The injected filesystem seam
  * @param baseDir - The directory every read must stay inside
@@ -117,17 +117,16 @@ function createContainedReader(
       }
     }
 
-    // Stat first (M143l §3.10): a stat that fails — a missing file, a
-    // directory, a file that vanished — must not pay for a read, and the
-    // validators (ETag, Last-Modified) come from the stat, not the bytes.
-    let stat: StatResult;
+    // Stat first (M143l §3.10): the validators (ETag, Last-Modified) come from
+    // the stat, not the bytes, so a file rewritten between the stat and the
+    // read answers with the stat's validator rather than a fresh one. A stat
+    // that fails does NOT skip the read — the file may still be served, and its
+    // size is then the bytes' length, not a fabricated one.
+    let stat: StatResult | undefined;
     try {
       stat = await fs.stat(fullPath);
     } catch {
-      // A minimal fs without `stat` (or a file that vanished between the stat
-      // and the read) degrades to a size-only stat: the validators then answer
-      // a weak ETag, the honest value for a file with no reportable mtime.
-      stat = { isFile: true, isDirectory: false, size: 0 };
+      stat = undefined;
     }
 
     let bytes: Uint8Array;
@@ -136,7 +135,10 @@ function createContainedReader(
     } catch {
       return undefined;
     }
-    return { bytes, stat };
+    return {
+      bytes,
+      stat: stat ?? { isFile: true, isDirectory: false, size: bytes.length },
+    };
   };
 }
 

@@ -91,9 +91,11 @@ describe('static-assets', () => {
   }
 
   it('stats the file before reading it, both after containment', async () => {
-    // The reader must `stat` before `readFile` (M143l §3.10): a stat that
-    // fails (missing file, a directory, a vanished file) must not pay for a
-    // read, and a read must never run on a path the stat refused.
+    // The reader must `stat` before `readFile` (M143l §3.10): the validators
+    // come from the stat, so a file rewritten between the two is served with
+    // the stat's validator rather than a fresh one. A failed stat does NOT
+    // skip the read — the file may still be served, with the size taken from
+    // the bytes.
     const order: string[] = [];
     const fs = {
       stat: (_p: string) => {
@@ -378,6 +380,47 @@ describe('static-assets', () => {
       expect(mockResp.headers.get('ETag')).toBe('"14-1793491200000"');
       expect(mockResp.headers.get('Last-Modified')).toBe(mtime.toUTCString());
       expect(statCalls).toEqual(['/assets/app-abc123.js']);
+    });
+
+    it('a failed stat serves the file with a size-based weak ETag that tracks the bytes', async () => {
+      // The fake fs's `stat` throws (a minimal fs without `stat`): the file
+      // is still served, and the weak ETag is built from the bytes' length —
+      // never a fabricated 0, and never a constant across files.
+      const bytes = new TextEncoder().encode('console.log(1)');
+      const fs = {
+        stat: () => Promise.reject(new Error('stat failed')),
+        readFile: () => Promise.resolve(bytes),
+      } as unknown as IFileSystem;
+      const handler = createStaticAssetHandler({
+        fs,
+        assetsDir: '/assets',
+        assetUrlPrefix: '/assets/',
+      });
+      const mockResp = buildMockResponse();
+      const ctx = buildMockCtx('/assets/app-abc123.js', mockResp);
+
+      await handler(ctx);
+
+      expect(mockResp.status).toBe(200);
+      expect(mockResp.headers.get('ETag')).toBe(`W/"${bytes.length}"`);
+      expect(mockResp.headers.get('Last-Modified')).toBeUndefined();
+
+      // A longer file yields a different ETag — the validator tracks size.
+      const longer = new TextEncoder().encode('console.log(1) — a longer file');
+      const fs2 = {
+        stat: () => Promise.reject(new Error('stat failed')),
+        readFile: () => Promise.resolve(longer),
+      } as unknown as IFileSystem;
+      const handler2 = createStaticAssetHandler({
+        fs: fs2,
+        assetsDir: '/assets',
+        assetUrlPrefix: '/assets/',
+      });
+      const mockResp2 = buildMockResponse();
+      await handler2(buildMockCtx('/assets/app-abc123.js', mockResp2));
+
+      expect(mockResp2.headers.get('ETag')).toBe(`W/"${longer.length}"`);
+      expect(mockResp2.headers.get('ETag')).not.toBe(mockResp.headers.get('ETag'));
     });
 
     it('a hashed asset without mtime gets a weak ETag and no Last-Modified', async () => {

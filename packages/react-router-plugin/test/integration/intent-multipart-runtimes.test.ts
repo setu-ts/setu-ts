@@ -187,14 +187,20 @@ describe('M143l D18 multipart intent, per runtime', () => {
   });
 });
 
-const runtimes = [
+const RUNTIMES = [
   { name: 'Bun', command: 'bun', args: (port: number) => [fixture, String(port)] },
   {
     name: 'Deno',
     command: 'deno',
     args: (port: number) => ['run', '-A', fixture, String(port)],
   },
-].filter((runtime) => installed(runtime.command));
+] as const satisfies readonly {
+  name: 'Bun' | 'Deno';
+  command: string;
+  args: (port: number) => readonly string[];
+}[];
+
+const runtimes = RUNTIMES.filter((runtime) => installed(runtime.command));
 
 describe.runIf(runtimes.length > 0).each(runtimes)(
   'M143l D18 multipart intent on $name',
