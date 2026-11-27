@@ -46,7 +46,11 @@ describe('a real upload route is documented as multipart (§3.2)', () => {
       ]);
       expect(media.schema.properties?.['file']).toEqual({
         type: 'array',
-        items: { type: 'string', contentMediaType: 'application/octet-stream' },
+        items: {
+          type: 'string',
+          format: 'binary',
+          contentMediaType: 'application/octet-stream',
+        },
       });
       expect(media.schema.properties?.['title']).toEqual({ type: 'string' });
 
@@ -55,6 +59,7 @@ describe('a real upload route is documented as multipart (§3.2)', () => {
       const one = doc.paths['/upload-one']!.post!.requestBody!.content['multipart/form-data']!;
       expect(one.schema.properties?.['file']).toEqual({
         type: 'string',
+        format: 'binary',
         contentMediaType: 'application/octet-stream',
       });
       expect(one.encoding).toEqual({ file: { contentType: 'image/png' } });

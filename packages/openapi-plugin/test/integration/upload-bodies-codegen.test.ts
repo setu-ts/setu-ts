@@ -1,0 +1,47 @@
+/**
+ * The generated client of a real upload route (M143l §3.2, review round 2):
+ * the field the upload middleware documents must be a binary string, so the
+ * SDK codegen types it `Blob` — not `string`, which would make the upload
+ * arrive as a non-file part and be dropped.
+ *
+ * @module
+ */
+
+import { describe, expect, it } from 'vitest';
+import { z } from 'zod-v4';
+import { createApplication } from '@setu-ts/kernel';
+import { RuntimePlugin } from '@setu-ts/runtime';
+import { ValidationPlugin, validateBody } from '@setu-ts/validation-plugin';
+import { createUploadMiddleware } from '@setu-ts/storage-plugin';
+import { OpenApiPlugin } from '../../src/index.ts';
+import type { OpenApiDocument } from '../../src/index.ts';
+import { generateOpenApiClient } from '../../../sdk/src/codegen/openapi-codegen.ts';
+import type { SdkOpenApiDocument } from '../../../sdk/src/codegen/openapi-types.ts';
+
+describe('the generated client of a real upload route', () => {
+  it('types the upload field as Blob, not string', async () => {
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        ValidationPlugin(),
+        OpenApiPlugin({ title: 'Uploads', version: '1', swagger: false }),
+      ],
+    });
+    const body = z.object({ title: z.string() });
+    app.router.post('/upload', {
+      middleware: [createUploadMiddleware(), validateBody(body, { forms: true })],
+      handler: (ctx) => ctx.response.json({ ok: true }),
+    });
+    try {
+      await app.start();
+      const served = await app.fetch(new Request('http://localhost/openapi.json'));
+      expect(served.status).toBe(200);
+      const doc = (await served.json()) as OpenApiDocument;
+      const source = generateOpenApiClient(doc as unknown as SdkOpenApiDocument);
+      expect(source).toContain("'file'?: globalThis.Blob[];");
+      expect(source).not.toContain("'file'?: string[];");
+    } finally {
+      await app.stop();
+    }
+  });
+});

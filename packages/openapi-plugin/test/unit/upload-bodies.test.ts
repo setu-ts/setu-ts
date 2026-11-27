@@ -9,10 +9,18 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod-v4';
 import type { MiddlewareFunction, RouteInfo, UploadMetadata } from '@setu-ts/common';
-import { withUploadMetadata } from '@setu-ts/common';
+import {
+  withFormFileMetadata,
+  withUploadMetadata,
+  withValidationMetadata,
+} from '@setu-ts/common';
 import { OpenApiGenerator } from '../../src/index.ts';
 
-const binary = { type: 'string', contentMediaType: 'application/octet-stream' };
+const binary = {
+  type: 'string',
+  format: 'binary',
+  contentMediaType: 'application/octet-stream',
+};
 const array = { type: 'array', items: binary };
 
 /** A middleware branded as an upload (the shape `createUploadMiddleware` uses). */
@@ -90,18 +98,114 @@ describe('an upload route is documented as multipart (§3.2)', () => {
     expect(Object.keys(content)).toEqual(['application/json']);
   });
 
-  it('combines a shared (hoisted) body with the field through allOf', () => {
+  it('combines a shared (hoisted) body with the field into one flat object', () => {
     const shared = z.object({ title: z.string() });
     const doc = generator().generate([
       route('/a', shared, [upload({ fieldname: 'file', maxBytes: 10 })]),
       route('/b', shared, [upload({ fieldname: 'file', maxBytes: 10 })]),
     ]);
     const media = doc.paths['/a']!.post!.requestBody!.content['multipart/form-data']!;
+    // One flat object, never allOf: the SDK codegen refuses allOf in a
+    // multipart body.
     expect(media.schema.$ref).toBeUndefined();
-    expect(media.schema.allOf?.[0].$ref).toBeDefined();
-    expect(media.schema.allOf?.[1]).toEqual({
-      type: 'object',
-      properties: { file: array },
+    expect(media.schema.allOf).toBeUndefined();
+    expect(media.schema.type).toBe('object');
+    expect(media.schema.properties?.['title']).toEqual({ type: 'string' });
+    expect(media.schema.properties?.['file']).toEqual(array);
+    expect(media.schema.required).toEqual(['title']);
+  });
+});
+
+describe('upload routes: every upload middleware contributes (§3.2)', () => {
+  it('documents every file field, not just the first', () => {
+    const doc = generator().generate([
+      route(
+        '/multi',
+        z.object({ title: z.string() }),
+        [
+          upload({ fieldname: 'file', maxBytes: 10 }),
+          upload({ fieldname: 'avatar', maxBytes: 10, mimeTypes: ['image/png'] }),
+        ],
+      ),
+    ]);
+    const media = doc.paths['/multi']!.post!.requestBody!.content['multipart/form-data']!;
+    expect(media.schema.properties?.['file']).toEqual(array);
+    expect(media.schema.properties?.['avatar']).toEqual(array);
+    expect(media.encoding).toEqual({ avatar: { contentType: 'image/png' } });
+  });
+
+  it('keeps the declared body’s own file-field encodings', () => {
+    const body = z.object({
+      title: z.string(),
+      photo: withFormFileMetadata(z.custom<unknown>(), { mimeTypes: ['image/jpeg'] }),
     });
+    const doc = generator().generate([
+      route('/merge', body, [upload({ fieldname: 'file', maxBytes: 10 })]),
+    ]);
+    const media = doc.paths['/merge']!.post!.requestBody!.content['multipart/form-data']!;
+    expect(media.encoding).toEqual({ photo: { contentType: 'image/jpeg' } });
+  });
+
+  it('warns and documents the file fields alone when the body is not a plain object', () => {
+    const warnings: string[] = [];
+    const doc = new OpenApiGenerator({
+      title: 'Uploads',
+      version: '1',
+      onWarning: (message: string) => warnings.push(message),
+    }).generate([
+      route(
+        '/union',
+        z.union([z.object({ title: z.string() }), z.object({ other: z.string() })]),
+        [upload({ fieldname: 'file', maxBytes: 10 })],
+      ),
+    ]);
+    const media = doc.paths['/union']!.post!.requestBody!.content['multipart/form-data']!;
+    expect(media.schema.properties?.['file']).toEqual(array);
+    expect(media.schema.properties?.['title']).toBeUndefined();
+    expect(warnings.some((message) => message.includes('/union'))).toBe(true);
+  });
+
+  it('warns once when a body validator does not accept form bodies (D19)', () => {
+    const warnings: string[] = [];
+    const body = z.object({ title: z.string() });
+    const validator = withValidationMetadata(
+      async (_ctx, next) => {
+        await next();
+      },
+      { target: 'body', schema: body },
+    );
+    const doc = new OpenApiGenerator({
+      title: 'Uploads',
+      version: '1',
+      onWarning: (message: string) => warnings.push(message),
+    }).generate([
+      route('/warn', body, [validator, upload({ fieldname: 'file', maxBytes: 10 })]),
+    ]);
+    // The document is still multipart, and the warning names the route.
+    expect(Object.keys(doc.paths['/warn']!.post!.requestBody!.content)).toEqual([
+      'multipart/form-data',
+    ]);
+    const matching = warnings.filter((message) => message.includes('/warn'));
+    expect(matching).toHaveLength(1);
+    expect(matching[0]).toContain('forms: true');
+  });
+
+  it('does not warn when a body validator accepts form bodies', () => {
+    const warnings: string[] = [];
+    const body = z.object({ title: z.string() });
+    const validator = withValidationMetadata(
+      async (_ctx, next) => {
+        await next();
+      },
+      { target: 'body', schema: body, forms: true },
+    );
+    new OpenApiGenerator({
+      title: 'Uploads',
+      version: '1',
+      onWarning: (message: string) => warnings.push(message),
+    }).generate([
+      route('/ok', body, [validator, upload({ fieldname: 'file', maxBytes: 10 })]),
+    ]);
+    expect(warnings.filter((message) => message.includes('/ok'))).toHaveLength(0);
   });
 });

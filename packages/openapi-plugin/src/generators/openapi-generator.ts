@@ -153,6 +153,22 @@ function schemaId(schema: unknown): string | undefined {
  * @param hint - The raw name hint
  * @returns A PascalCase identifier safe as a component name
  */
+/**
+ * The binary file field both the `formFile()` path and the upload branch
+ * document: a string in binary form, so the SDK codegen types it `Blob`.
+ *
+ * @param description - An optional description copied onto the field
+ * @returns The binary field schema
+ */
+function binaryField(description: unknown): OpenApiSchemaObject {
+  return {
+    type: 'string',
+    format: 'binary',
+    contentMediaType: 'application/octet-stream',
+    ...(typeof description === 'string' ? { description } : {}),
+  };
+}
+
 function toPascalCase(hint: string): string {
   const parts = hint.split(/[^A-Za-z0-9]+/).filter(Boolean);
   const joined = parts.map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join('');
@@ -1052,47 +1068,99 @@ export class OpenApiGenerator {
       schema?.body === undefined
         ? undefined
         : this.#resolveSchema(schema.body, `${operationId}Body`, 'input');
-    // An upload brand (M143l §3.2) documents the route as multipart only, with
-    // or without a declared body: the middleware knows the field it accepts, so
-    // the document derives it the way springdoc derives it from the upload
-    // parameter. A validation body brand without `forms: true` no longer forces
-    // JSON when an upload brand is present — the upload branch wins.
-    const upload = (route.definition.middleware ?? [])
+    // Every upload brand on the route (M143l §3.2) documents the route as
+    // multipart only: the middleware knows the field it accepts, so the
+    // document derives it the way springdoc derives it from the upload
+    // parameter. A validation body brand without `forms: true` does not change
+    // the document — the upload branch wins — but the generator warns once
+    // through `onWarning`, naming the route and saying the validator answers
+    // a multipart request with `415` until the application adds `forms: true`.
+    const uploads = (route.definition.middleware ?? [])
       .map(uploadMetadataOf)
-      .find((brand) => brand !== undefined);
-    if (upload !== undefined) {
-      const binary: OpenApiSchemaObject = {
-        type: 'string',
-        contentMediaType: 'application/octet-stream',
-      };
-      // `maxFiles` exactly 1 means one file; unset (or more) means an array
-      // (the middleware accepts any count when it is unset).
-      const field: OpenApiSchemaObject =
-        upload.maxFiles === 1 ? binary : { type: 'array', items: binary };
+      .filter((brand) => brand !== undefined);
+    if (uploads.length > 0) {
+      const fileFields = uploads.map((upload) => {
+        const binary: OpenApiSchemaObject = binaryField(undefined);
+        // `maxFiles` exactly 1 means one file; unset (or more) means an array
+        // (the middleware accepts any count when it is unset).
+        const field: OpenApiSchemaObject =
+          upload.maxFiles === 1 ? binary : { type: 'array', items: binary };
+        return { upload, field };
+      });
       // The file field is not required (the middleware accepts zero files)
-      // unless the declared body already lists it as required. A unique body is
-      // inline, so the declared properties and the field share one object; a
-      // shared body is hoisted to a `$ref`, which is combined with the field
-      // through `allOf` (siblings on a `$ref` would be ignored).
-      const fileOnly: OpenApiSchemaObject = {
+      // unless the declared body itself lists the field as required. The body
+      // is written as ONE flat object, never `allOf`: the SDK codegen refuses
+      // `allOf` in a multipart body, and two upload routes sharing a body
+      // schema must stay accepted. A body that is not a plain object (a union,
+      // an intersection, a nullable object) cannot be merged flat — the file
+      // fields are documented alone and the generator warns once, naming the
+      // route and saying its body fields are not in the document.
+      const inline = resolved === undefined ? undefined : this.#unwrapComponentRef(resolved);
+      const plain =
+        inline !== undefined &&
+        (inline.type === 'object' || inline.properties !== undefined) &&
+        inline.$ref === undefined &&
+        inline.allOf === undefined;
+      const properties: Record<string, OpenApiSchemaObject> = {};
+      const required: string[] = [];
+      if (plain && inline !== undefined) {
+        for (const [key, value] of Object.entries(inline.properties ?? {})) {
+          properties[key] = value;
+        }
+        if (Array.isArray(inline.required)) {
+          for (const key of inline.required) {
+            if (typeof key === 'string') required.push(key);
+          }
+        }
+      } else if (inline !== undefined) {
+        this.#warn(
+          `${route.method} ${route.path}: the declared body is not a plain object, so its fields are not in the document — the upload field(s) are.`,
+        );
+      }
+      const fileNames = new Set<string>();
+      for (const { upload, field } of fileFields) {
+        properties[upload.fieldname] = field;
+        fileNames.add(upload.fieldname);
+      }
+      const bodySchema: OpenApiSchemaObject = {
         type: 'object',
-        properties: { [upload.fieldname]: field },
+        properties,
+        ...(required.length === 0 ? {} : { required }),
       };
-      const bodySchema: OpenApiSchemaObject =
-        resolved === undefined
-          ? fileOnly
-          : typeof resolved.$ref === 'string'
-            ? { allOf: [resolved, fileOnly] }
-            : resolved.type === 'object' || resolved.properties !== undefined
-              ? {
-                  ...resolved,
-                  properties: { ...(resolved.properties ?? {}), [upload.fieldname]: field },
-                }
-              : fileOnly;
-      const encoding =
-        upload.mimeTypes === undefined
-          ? {}
-          : { [upload.fieldname]: { contentType: upload.mimeTypes.join(', ') } };
+      const encoding: Record<string, { contentType: string }> = {};
+      for (const { upload } of fileFields) {
+        if (upload.mimeTypes !== undefined) {
+          encoding[upload.fieldname] = { contentType: upload.mimeTypes.join(', ') };
+        }
+      }
+      // The encodings the body's own file fields would get, merged under the
+      // upload fields' (a file field under an upload field's name is the
+      // upload's own field, so the upload wins).
+      if (schema?.body !== undefined) {
+        const declaredFiles = formFileFieldsOf(schema.body);
+        for (const [key, metadata] of declaredFiles) {
+          if (fileNames.has(key)) continue;
+          if (metadata.mimeTypes !== undefined) {
+            encoding[key] = { contentType: metadata.mimeTypes.join(', ') };
+          }
+        }
+        const declaredJsons = formJsonFieldsOf(schema.body);
+        for (const key of declaredJsons.keys()) {
+          if (fileNames.has(key)) continue;
+          encoding[key] = { contentType: 'application/json' };
+        }
+      }
+      // D19: a validation body brand without `forms: true` no longer changes
+      // the document, but the route answers a multipart request with `415`
+      // until the application adds `forms: true`.
+      const brands = (route.definition.middleware ?? [])
+        .map(validationMetadataOf)
+        .filter((brand) => brand?.target === 'body');
+      if (brands.some((brand) => brand?.forms !== true)) {
+        this.#warn(
+          `route ${route.method} ${route.path} takes an upload but its body validator does not accept form bodies (\`forms: true\`)`,
+        );
+      }
       requestBody = {
         required: true,
         content: {
@@ -1960,13 +2028,7 @@ export class OpenApiGenerator {
     if (this.#hoisting.has(schema)) return undefined;
 
     if (fileMetadataOf(schema) !== undefined) {
-      const description = (schema as { description?: unknown }).description;
-      return {
-        type: 'string',
-        format: 'binary',
-        contentMediaType: 'application/octet-stream',
-        ...(typeof description === 'string' ? { description } : {}),
-      };
+      return binaryField((schema as { description?: unknown }).description);
     }
 
     // A `formJson` node is a `z.preprocess` over the inner schema, so its
