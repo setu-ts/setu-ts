@@ -94,10 +94,10 @@ All notable changes to this project are documented here. The format follows
   code with `resolveRequestService(ctx, REQUEST_LOCALIZER)`. An app that registers the plugin after
   the starter keeps working; it must not also pass the option — a duplicate plugin name throws at
   startup. V12-131.
-- **`@setu-ts/decorator-plugin` (M143l).** `ApiResponseConfig.content`
-  (`Readonly<Record<string, RouteMediaTypeDocumentation>>`) names the response media types, emitted
-  as the OpenAPI response's `content` object (for example `application/pdf` for a download route);
-  `@ApiResponse({ status: 200, content: { 'application/pdf': {} } })` reaches
+- **`@setu-ts/decorator-plugin` (M143l).** `@ApiResponse({ content })` names the response media
+  types: `ApiResponseConfig.content` (`Readonly<Record<string, RouteMediaTypeDocumentation>>`) is
+  emitted as the OpenAPI response's `content` object (for example `application/pdf` for a download
+  route), so `@ApiResponse({ status: 200, content: { 'application/pdf': {} } })` reaches
   `schema.response[200].content`.
 - **`@setu-ts/decorator-plugin` (M143l, §3.18).** `@Subscribe(topic, { fanOut: true })` warns when
   the broker does not confirm fan-out: the subscription `broker.subscribe` returns is read, and when

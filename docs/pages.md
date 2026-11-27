@@ -90,16 +90,14 @@ route id, as the [Uploads](#uploads) policy is. The form names its intent in a h
 the CSRF token:
 
 ```tsx
-import { Form } from 'react-router';
-
 /** The invite form names its intent beside the CSRF token. */
 function InviteForm({ csrfToken }: { csrfToken: string }) {
   return (
-    <Form method="post">
+    <form method="post">
       <input type="hidden" name="_csrf" value={csrfToken} />
       <input type="hidden" name="intent" value="invite" />
       <button type="submit">Invite</button>
-    </Form>
+    </form>
   );
 }
 ```

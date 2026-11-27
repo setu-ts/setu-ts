@@ -571,39 +571,37 @@ and the `@ApiTags`/`@ApiOperation`/`@ApiResponse` decorators from
 
 ## Exports
 
-| Export                        | Kind      |
-| ----------------------------- | --------- |
-| `documentContains`            | function  |
-| `memberRoutes`                | function  |
-| `OpenApiPlugin`               | function  |
-| `swaggerUiHtml`               | function  |
-| `validateDocuments`           | function  |
-| `zodToOpenApi`                | function  |
-| `OpenApiDocumentOptionsError` | class     |
-| `OpenApiGenerator`            | class     |
-| `OpenApiService`              | class     |
-| `OperationIdError`            | class     |
-| `ZodToOpenApi`                | class     |
-| `IOpenApiService`             | interface |
-| `OpenApiDocument`             | interface |
-| `OpenApiDocumentDefinition`   | interface |
-| `OpenApiEncoding`             | interface |
-| `OpenApiExternalDocs`         | interface |
-| `OpenApiGeneratorOptions`     | interface |
-| `OpenApiHeader`               | interface |
-| `OpenApiMediaTypeObject`      | interface |
-| `OpenApiOperation`            | interface |
-| `OpenApiParameter`            | interface |
-| `OpenApiPluginOptions`        | interface |
-| `OpenApiRequestBody`          | interface |
-| `OpenApiResponse`             | interface |
-| `OpenApiSchemaObject`         | interface |
-| `OpenApiServiceOptions`       | interface |
-| `OpenApiTag`                  | interface |
-| `SwaggerUiOptions`            | interface |
-| `SchemaIo`                    | type      |
-| `SchemaNodeHook`              | type      |
-| `SwaggerOptions`              | type      |
+| Export                           | Kind      |
+| -------------------------------- | --------- |
+| `OpenApiPlugin`                  | function  |
+| `swaggerUiHtml`                  | function  |
+| `zodToOpenApi`                   | function  |
+| `OpenApiDocumentOptionsError`    | class     |
+| `OpenApiGenerator`               | class     |
+| `OpenApiService`                 | class     |
+| `OperationIdError`               | class     |
+| `ZodToOpenApi`                   | class     |
+| `IOpenApiService`                | interface |
+| `OpenApiDocument`                | interface |
+| `OpenApiDocumentDefinition`      | interface |
+| `OpenApiEncoding`                | interface |
+| `OpenApiExternalDocs`            | interface |
+| `OpenApiGeneratorOptions`        | interface |
+| `OpenApiHeader`                  | interface |
+| `OpenApiMediaTypeObject`         | interface |
+| `OpenApiOperation`               | interface |
+| `OpenApiParameter`               | interface |
+| `OpenApiPluginOptions`           | interface |
+| `OpenApiRequestBody`             | interface |
+| `OpenApiResponse`                | interface |
+| `OpenApiResponseMediaTypeObject` | interface |
+| `OpenApiSchemaObject`            | interface |
+| `OpenApiServiceOptions`          | interface |
+| `OpenApiTag`                     | interface |
+| `SwaggerUiOptions`               | interface |
+| `SchemaIo`                       | type      |
+| `SchemaNodeHook`                 | type      |
+| `SwaggerOptions`                 | type      |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.
