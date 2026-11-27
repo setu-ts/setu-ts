@@ -97,23 +97,24 @@ describe('served form-body document and accepted media types', () => {
       const served = await app.fetch(new Request('http://localhost/openapi.json'));
       expect(served.status).toBe(200);
       const doc = (await served.json()) as OpenApiDocument;
+      // No file field: the body is accepted as JSON, urlencoded and multipart;
+      // encoding (the JSON part's content type) goes on the multipart arm only.
       expect(Object.keys(doc.paths['/json-part']!.post!.requestBody!.content)).toEqual([
+        'application/json',
+        'application/x-www-form-urlencoded',
         'multipart/form-data',
       ]);
       const media = doc.paths['/json-part']!.post!.requestBody!.content['multipart/form-data']!;
       expect(media.encoding).toEqual({ part: { contentType: 'application/json' } });
-      // DEVIATION (plan §3.3 "single-use inner inlines"): the `formJson` node is a
-      // `z.preprocess` (the only shape that transforms the string to the parsed
-      // object the handler receives), and its `#hook` splice double-counts the
-      // inner, so the inner HOISTS to a component and the part is a `$ref` to it
-      // rather than inlined. The part still RESOLVES to the inner object.
+      // The single-use inner inlines: the part is the inner object, not a `$ref`.
       const part = media.schema.properties?.['part'] as { $ref?: string };
-      expect(part.$ref).toBeDefined();
-      expect(Object.values(doc.components?.schemas ?? {})).toContainEqual({
+      expect(part).toEqual({
         type: 'object',
         properties: { id: { type: 'string' } },
         required: ['id'],
       });
+      expect(part.$ref).toBeUndefined();
+      expect(doc.components?.schemas).toBeUndefined();
 
       const form = new FormData();
       form.append('part', JSON.stringify({ id: 'x' }));

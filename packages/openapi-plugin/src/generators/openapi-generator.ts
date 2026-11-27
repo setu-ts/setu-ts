@@ -5,7 +5,6 @@ import type {
   SecurityRequirement,
 } from '@setu-ts/common';
 import {
-  formJsonMetadataOf,
   idempotencyMetadataOf,
   responseMetadataOf,
   securityMetadataOf,
@@ -1058,16 +1057,30 @@ export class OpenApiGenerator {
       const media = { schema: resolved };
       if (!forms) {
         requestBody = { required: true, content: { 'application/json': media } };
-      } else if (files.size === 0 && jsons.size === 0) {
+      } else if (files.size === 0) {
+        // No file field: the body is accepted as JSON, urlencoded and multipart
+        // (a formJson part validates the object directly on the JSON arm and a
+        // string part on the urlencoded arm). A JSON part is documented as the
+        // object it parses to, so the multipart arm names its content type; the
+        // JSON and urlencoded arms share `media` and carry no encoding.
+        const encoding = Object.fromEntries(
+          [...jsons.keys()].map((key) => [key, { contentType: 'application/json' }]),
+        );
         requestBody = {
           required: true,
           content: {
             'application/json': media,
             'application/x-www-form-urlencoded': media,
-            'multipart/form-data': media,
+            'multipart/form-data': {
+              ...media,
+              ...(Object.keys(encoding).length === 0 ? {} : { encoding }),
+            },
           },
         };
       } else {
+        // A file field makes the body multipart-only. A JSON part is documented
+        // as the object it parses to, so the multipart arm names its content
+        // type; the JSON arm is not present and carries no encoding.
         const encoding = Object.fromEntries(
           [...files].flatMap(([key, metadata]) =>
             metadata.mimeTypes === undefined
@@ -1075,9 +1088,6 @@ export class OpenApiGenerator {
               : [[key, { contentType: metadata.mimeTypes.join(', ') }]],
           ),
         );
-        // A JSON part is documented as the object it parses to, so the multipart
-        // arm names its content type. Multipart only: the JSON arm shares `media`
-        // and carries no encoding.
         for (const key of jsons.keys()) encoding[key] = { contentType: 'application/json' };
         requestBody = {
           required: true,
@@ -1900,25 +1910,14 @@ export class OpenApiGenerator {
       };
     }
 
-    // A `formJson` node's `toJSONSchema` throws (its union carries a `custom`
-    // marker), so in BOTH passes the part is documented as the INNER schema, not
-    // the wrapper's string input — the same splice `formFile` uses. The nested
-    // `transform` re-enters `#transformZod4`, whose state is saved/restored
-    // around the call. Unlike the `formFile` `z.custom` LEAF, a `formJson` node
-    // is a `z.preprocess` whose union child carries the inner, so the inner is
-    // counted by BOTH the splice's `transform(inner)` and the transformer's
-    // descent into the union: a single-use inner therefore HOISTS (the part is
-    // a `$ref` to a component) rather than inlining, and a reused inner hoists
-    // to one component. This is a deviation from the plan's "single-use inlines"
-    // (which holds for the `formFile` leaf, not a transforming `z.preprocess`).
-    const jsonMetadata = formJsonMetadataOf(schema);
-    if (jsonMetadata?.schema !== undefined) {
-      const description = (schema as { description?: unknown }).description;
-      return {
-        ...this.#transformer.transform(jsonMetadata.schema, this.#io),
-        ...(typeof description === 'string' ? { description } : {}),
-      };
-    }
+    // A `formJson` node is a `z.preprocess` over the inner schema, so its
+    // `toJSONSchema` natively produces the INNER schema (not a wrapper string):
+    // a single-use inner inlines and a reused inner becomes a `$defs` pointer
+    // that `#adaptDocument` hoists to a component. No splice is needed — and a
+    // splice would re-enter the transformer and double-count the inner, hoisting
+    // a single-use inner (the deviation the old union-based `formJson` had).
+    // A `.describe()`/`.meta()` clone of the node documents the inner plus its
+    // annotation through the same native conversion.
 
     if (this.#pass === 'count') {
       const bucket = this.#bucket(schema);

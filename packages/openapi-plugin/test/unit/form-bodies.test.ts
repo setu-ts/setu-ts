@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod-v4';
 import type { MiddlewareFunction, RouteInfo } from '@setu-ts/common';
-import { withValidationMetadata, withFormJsonMetadata } from '@setu-ts/common';
+import { withValidationMetadata } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { Controller, DecoratorPlugin, Post, ValidateBody } from '@setu-ts/decorator-plugin';
 import { ValidationPlugin } from '@setu-ts/validation-plugin';
-import { formFile } from '@setu-ts/validation-plugin/zod';
+import { formFile, formJson } from '@setu-ts/validation-plugin/zod';
 import { OpenApiGenerator } from '../../src/index.ts';
 
 const TYPES = ['application/json', 'application/x-www-form-urlencoded', 'multipart/form-data'];
@@ -147,24 +147,27 @@ describe('form request body documents', () => {
 
   it('documents a formJson node as the inner object, not the wrapper string input', () => {
     const inner = z.object({ id: z.string() });
-    const node = withFormJsonMetadata(z.custom<unknown>(), { schema: inner });
-    const body = z.object({ part: node, title: z.string() });
+    const body = z.object({ part: formJson(inner), title: z.string() });
     const content = generator().generate([route(body)]).paths['/form']!.post!.requestBody!.content;
-    expect(Object.keys(content)).toEqual(['multipart/form-data']);
-    const media = content['multipart/form-data']!;
-    expect(media.encoding).toEqual({ part: { contentType: 'application/json' } });
-    expect(media.schema.properties?.['part']).toEqual({
+    // No file field: json, urlencoded and multipart; encoding on multipart only.
+    expect(Object.keys(content)).toEqual(TYPES);
+    const multipart = content['multipart/form-data']!;
+    expect(multipart.encoding).toEqual({ part: { contentType: 'application/json' } });
+    expect(multipart.schema.properties?.['part']).toEqual({
       type: 'object',
       properties: { id: { type: 'string' } },
       required: ['id'],
     });
-    expect(JSON.stringify(media.schema)).not.toContain('binary');
+    // The JSON and urlencoded arms share the schema and carry no encoding.
+    expect(content['application/json']!.schema).toBe(multipart.schema);
+    expect(content['application/json']).not.toHaveProperty('encoding');
+    expect(content['application/x-www-form-urlencoded']).not.toHaveProperty('encoding');
+    expect(JSON.stringify(multipart.schema)).not.toContain('binary');
   });
   it('documents the inner object through optional, nullable, described and array wrappers', () => {
     // Distinct inner per field: a shared node in N fields would count the inner
     // N times and hoist it, which is the reused-inner case, not the wrapper case.
-    const node = (name: string) =>
-      withFormJsonMetadata(z.custom<unknown>(), { schema: z.object({ [name]: z.string() }) });
+    const node = (name: string) => formJson(z.object({ [name]: z.string() }));
     const body = z.object({
       a: node('a').optional(),
       b: node('b').nullable(),
@@ -183,17 +186,15 @@ describe('form request body documents', () => {
     // adds the null branch.
     expect(props['a']).toEqual(object('a'));
     expect(props['b']).toEqual({ anyOf: [object('b'), { type: 'null' }] });
-    // `.describe()` carries the description; the `z.preprocess` splice does not
-    // re-emit the inner object through the described wrapper (same limitation as
-    // the hoist deviation), so assert the description and that it is not the
-    // wrapper's string input.
-    expect(props['c']).toMatchObject({ description: 'the part' });
+    // `.describe()` is found through the parent-walking brand read, so the
+    // described clone still documents the inner object, with its description.
+    expect(props['c']).toEqual({ ...object('c'), description: 'the part' });
     expect(JSON.stringify(props['c'])).not.toContain('binary');
     expect(props['d']).toEqual({ type: 'array', items: object('d') });
   });
   it('hoists a reused formJson inner schema to one component and $refs it', () => {
     const inner = z.object({ id: z.string() });
-    const node = withFormJsonMetadata(z.custom<unknown>(), { schema: inner });
+    const node = formJson(inner);
     const body = z.object({ first: node, second: node });
     const doc = generator().generate([route(body)]);
     const props =
@@ -205,8 +206,8 @@ describe('form request body documents', () => {
   });
   it('inlines single-use formJson inner schemas (no component)', () => {
     const body = z.object({
-      first: withFormJsonMetadata(z.custom<unknown>(), { schema: z.object({ id: z.string() }) }),
-      second: withFormJsonMetadata(z.custom<unknown>(), { schema: z.object({ id: z.string() }) }),
+      first: formJson(z.object({ id: z.string() })),
+      second: formJson(z.object({ id: z.string() })),
     });
     const doc = generator().generate([route(body)]);
     const props =
@@ -220,7 +221,7 @@ describe('form request body documents', () => {
   });
   it('adds no application/json encoding to the JSON arm for a formJson field', () => {
     const inner = z.object({ id: z.string() });
-    const body = z.object({ part: withFormJsonMetadata(z.custom<unknown>(), { schema: inner }) });
+    const body = z.object({ part: formJson(inner) });
     const content = generator().generate([route(body, [brand(body, false)])]).paths['/form']!.post!
       .requestBody!.content;
     expect(Object.keys(content)).toEqual(['application/json']);

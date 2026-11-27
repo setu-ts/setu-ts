@@ -22,8 +22,26 @@ describe('formJson', () => {
       message: 'Expected a JSON value',
     });
   });
-  it('fails a valid-JSON value that the inner schema rejects', () => {
-    expect(formJson(inner).safeParse('{"id":123}').success).toBe(false);
+  it('reports the inner issue\'s own path and message when the inner schema rejects', () => {
+    // A well-formed JSON value the inner schema rejects must report the inner
+    // issue's own path and message — not a top-level union "Invalid input"
+    // with a false "Expected a JSON value" (the pre-fix union shape).
+    const fromString = formJson(inner).safeParse('{"id":123}');
+    expect(fromString.success).toBe(false);
+    if (!fromString.success) {
+      expect(fromString.error.issues).toHaveLength(1);
+      expect(fromString.error.issues[0]).toMatchObject({
+        code: 'invalid_type',
+        path: ['id'],
+      });
+      expect(fromString.error.issues[0]).not.toMatchObject({ message: 'Expected a JSON value' });
+    }
+    // The same on the non-string (application/json) arm.
+    const fromObject = formJson(inner).safeParse({ id: 123 });
+    expect(fromObject.success).toBe(false);
+    if (!fromObject.success) {
+      expect(fromObject.error.issues[0]).toMatchObject({ code: 'invalid_type', path: ['id'] });
+    }
   });
   it('carries the form-json brand with the inner schema', () => {
     const schema = formJson(inner);
