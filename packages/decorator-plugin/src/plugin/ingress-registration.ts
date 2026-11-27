@@ -370,10 +370,14 @@ export async function registerIngresses(
             entry.options,
           );
           if (entry.options?.fanOut === true && subscription.fanOut !== true) {
-            ctx.logger?.warn('@Subscribe fanOut subscription was not confirmed by the broker', {
-              topic: entry.topic,
-              handler: `${className(target)}.${entry.handler}`,
-            });
+            try {
+              ctx.logger?.warn('@Subscribe fanOut subscription was not confirmed by the broker', {
+                topic: entry.topic,
+                handler: `${className(target)}.${entry.handler}`,
+              });
+            } catch {
+              /* Diagnostics cannot change subscription startup. */
+            }
           }
           break;
         }

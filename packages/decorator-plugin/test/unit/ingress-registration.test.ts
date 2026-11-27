@@ -548,4 +548,38 @@ describe('non-HTTP ingress registration', () => {
       handler: 'Orders.onInvoice',
     });
   });
+
+  it('completes registration when the fan-out warning throws', async () => {
+    // A logger whose `warn` throws must not abort the `onInit` hook: the
+    // subscription is already established, and diagnostics cannot change
+    // subscription startup (the declarative path wraps its warn the same way).
+    const throwingLogger: ILogger = {
+      level: 'debug',
+      fatal: () => {},
+      error: () => {},
+      warn: () => {
+        throw new Error('logger is broken');
+      },
+      info: () => {},
+      debug: () => {},
+      trace: () => {},
+      child: () => throwingLogger,
+    };
+    const recorded: RecordedSubscribe[] = [];
+    const { ctx, lifecycleHooks } = createFakeContext({ logger: throwingLogger });
+    ctx.services.register(
+      CAPABILITIES.MESSAGING,
+      brokerDouble(recorded, () => ({ unsubscribe: () => Promise.resolve() })),
+    );
+    class Orders {
+      @Subscribe('orders', { fanOut: true })
+      onOrder(): void {}
+    }
+
+    await DecoratorPlugin({ ingress: [Orders] }).register(ctx);
+    const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
+    await hook?.fn();
+
+    expect(recorded.map((entry) => entry.topic)).toEqual(['orders']);
+  });
 });
