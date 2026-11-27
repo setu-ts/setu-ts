@@ -377,9 +377,7 @@ describe('M143l resourceHosts (per-host resource and audience)', () => {
     expect(calls).toHaveLength(1000);
     // A 1,001st origin evicts the least-recently-used one (h0.test).
     const fresh = origin('https', 'h1000.test');
-    expect(resourceOf(hosts, ctxWith(fresh, `${fresh.origin}/mcp`))).toBe(
-      'https://h1000.test/mcp',
-    );
+    expect(resourceOf(hosts, ctxWith(fresh, `${fresh.origin}/mcp`))).toBe('https://h1000.test/mcp');
     expect(calls).toHaveLength(1001);
     // Re-requesting the evicted origin rebuilds its document: the predicate
     // runs again. An unbounded map would keep h0.test cached and never call it.

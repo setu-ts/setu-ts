@@ -214,8 +214,8 @@ app.register(
 name dropped from a route's parameters, an empty named document, and any other diagnostic the
 generator cannot surface in the document itself. Each distinct message fires at most once per
 generator instance. Unset, warnings are discarded: a standalone `OpenApiGenerator` user opts in by
-setting it. `OpenApiPlugin` sets it to the registered logger's `warn` when none is given and a logger
-is registered.
+setting it. `OpenApiPlugin` sets it to the registered logger's `warn` when none is given and a
+logger is registered.
 
 **The `Authorization` header parameter (0.14.0).** A header parameter named `Authorization`,
 `Accept` or `Content-Type` (case-insensitive) is dropped from the operation's parameters with one
@@ -337,10 +337,11 @@ unless configured otherwise — as a header parameter on every method except GET
 which the middleware passes through. It is `required` unless the route set `required: false`, and
 its schema is a string of 1–255 characters. The parameter carries the vendor extension
 `x-setu-idempotency-key: true`, for a generated client to read to supply the key the server
-requires. No first-party client reads it yet — the SDK half is M143k's. A key read from a body field or a function has no header, so nothing is added, and a
-header the route declares in its own `headers` schema wins. Swagger UI therefore shows a field for
-the key, and a request sent from it is not refused for lacking one. This is not governed by
-`deriveRequestSchemas`: the middleware refuses the request either way.
+requires. No first-party client reads it yet — the SDK half is M143k's. A key read from a body field
+or a function has no header, so nothing is added, and a header the route declares in its own
+`headers` schema wins. Swagger UI therefore shows a field for the key, and a request sent from it is
+not refused for lacking one. This is not governed by `deriveRequestSchemas`: the middleware refuses
+the request either way.
 
 ## Form bodies and file uploads
 
@@ -395,8 +396,8 @@ A declared body's properties are merged in, and a `mimeTypes` allow-list becomes
 `encoding` `contentType`. A validation body brand without `forms: true` no longer forces
 `application/json` when an upload brand is present.
 
-A route whose multipart body has a file field **and** a `formJson()` field cannot yet be
-generated into a typed client: `setu client` refuses the document. The SDK half is M143k's.
+A route whose multipart body has a file field **and** a `formJson()` field cannot yet be generated
+into a typed client: `setu client` refuses the document. The SDK half is M143k's.
 
 ## Derived error responses
 

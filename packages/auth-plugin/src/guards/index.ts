@@ -274,9 +274,7 @@ export function requireAuth(options?: RequireAuthOptions): MiddlewareFunction {
       return false;
     }
     const { principal, name } = recorded as { readonly principal: unknown; readonly name: unknown };
-    return (
-      principal === ctx.request.user && typeof name === 'string' && strategies.includes(name)
-    );
+    return principal === ctx.request.user && typeof name === 'string' && strategies.includes(name);
   };
   /** Records the route's list where the challenge writer reads it, then refuses. */
   const refuseWithStrategies = (ctx: IRequestContext): void => {

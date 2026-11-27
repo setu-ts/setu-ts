@@ -108,7 +108,8 @@ describe('served form-body document and accepted media types', () => {
       const media = doc.paths['/json-part']!.post!.requestBody!.content['multipart/form-data']!;
       expect(media.encoding).toEqual({ part: { contentType: 'application/json' } });
       expect(
-        doc.paths['/json-part']!.post!.requestBody!.content['application/x-www-form-urlencoded']!.encoding,
+        doc.paths['/json-part']!.post!.requestBody!.content['application/x-www-form-urlencoded']!
+          .encoding,
       ).toEqual({ part: { contentType: 'application/json' } });
       // The single-use inner inlines: the part is the inner object, not a `$ref`.
       const part = media.schema.properties?.['part'] as { $ref?: string };

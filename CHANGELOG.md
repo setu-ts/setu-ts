@@ -34,9 +34,9 @@ All notable changes to this project are documented here. The format follows
   `securitySchemes`, `security` and `deriveSecurity`, unset fields inheriting the plugin's). A name
   must match `^[a-z][a-z0-9-]*$` and not be `default`. Each document is served at its own endpoint,
   excluded from every document, and built at start-up with the whole document;
-  `OpenApiService.getDocument(name)` returns one (unknown name → `OpenApiDocumentOptionsError`);
-  it is a method on the class, not on the `IOpenApiService` interface a capability lookup returns.
-  The Swagger UI lists the whole document first (primary) and each named one through `urls`;
+  `OpenApiService.getDocument(name)` returns one (unknown name → `OpenApiDocumentOptionsError`); it
+  is a method on the class, not on the `IOpenApiService` interface a capability lookup returns. The
+  Swagger UI lists the whole document first (primary) and each named one through `urls`;
   `SwaggerOptions` gains `primary` (refused at construction when it names no registered document and
   is not `'default'`) and `persistAuthorization` (default `false`, passed through to the page's
   config, keeping the Authorize credentials in the browser's `localStorage`); `SwaggerUiOptions`
@@ -48,8 +48,8 @@ All notable changes to this project are documented here. The format follows
   discarded. V13-62.
 - **`@setu-ts/openapi-plugin` (M143l, §3.13).** The derived `Idempotency-Key` header parameter (a
   route carrying `idempotent()`) now carries the vendor extension `x-setu-idempotency-key: true`;
-  `required` is unchanged. The parameter carries the extension for a generated client to read;
-  no first-party client reads it yet — the SDK half is M143k's.
+  `required` is unchanged. The parameter carries the extension for a generated client to read; no
+  first-party client reads it yet — the SDK half is M143k's.
 - **`@setu-ts/openapi-plugin` (M143l, §3.2).** A route that uploads through `createUploadMiddleware`
   is documented as `multipart/form-data` only: the generator reads the upload brand the middleware
   carries (`uploadMetadataOf` from `@setu-ts/common`) and documents the brand's field as a binary
@@ -83,10 +83,10 @@ All notable changes to this project are documented here. The format follows
   which it returns `true` is served the metadata document naming `resource` and a challenge whose
   `resource_metadata` points at the request's host (path unchanged), and a token whose `aud` is that
   substituted resource is accepted on that host's requests only — a token for one tenant host is
-  refused on every other host. The predicate's throw is treated as `false` and warned once; a substituted URL
-  that fails the `resource` URL check (https, or http on a localhost name) falls back to the fixed
-  value, warned once per origin (the warned set evicts like the cache); the per-origin document is
-  built on demand and cached in a bounded LRU (1,000 entries). V13-2.
+  refused on every other host. The predicate's throw is treated as `false` and warned once; a
+  substituted URL that fails the `resource` URL check (https, or http on a localhost name) falls
+  back to the fixed value, warned once per origin (the warned set evicts like the cache); the
+  per-origin document is built on demand and cached in a bounded LRU (1,000 entries). V13-2.
 - **`@setu-ts/react-router-plugin` (M143l).** `PagePolicy.intent` names the action intents a page
   policy guards: when set, the policy runs only on action requests whose body names one of the
   listed intents (read from a urlencoded body through the memoized `formData()`, a multipart body
@@ -119,10 +119,10 @@ All notable changes to this project are documented here. The format follows
   `text/event-stream`, `202` (a notification), `400` (a JSON-RPC error), `401` (not authenticated),
   `403` (origin not allowed, or the caller lacks the privileges the tool requires), `406` (the
   `Accept` header lacks either content type), `413` (the body exceeds the size limit), `415` (the
-  `Content-Type` is not `application/json`) and `500` (an internal server error). The package has no Zod, so
-  the schemas are plain JSON Schema objects branded with `withJsonSchema` from `@setu-ts/common`,
-  which `ZodToOpenApi.transform` passes through verbatim (a deep-frozen copy) before its Zod check.
-  V13-65.
+  `Content-Type` is not `application/json`) and `500` (an internal server error). The package has no
+  Zod, so the schemas are plain JSON Schema objects branded with `withJsonSchema` from
+  `@setu-ts/common`, which `ZodToOpenApi.transform` passes through verbatim (a deep-frozen copy)
+  before its Zod check. V13-65.
 - **`@setu-ts/worker-pool-plugin` (M143r, #614; V13-131).** `WorkerRunOptions.signal` cancels a call
   with `signal.reason` unchanged: pre-aborted work is not queued, queued work is withdrawn, and a
   running call's worker is terminated and replaced as on timeout. Each cancellation increments
@@ -262,11 +262,12 @@ All notable changes to this project are documented here. The format follows
   challenge. When a scoped grant source times out, fails, or exceeds its grant limit, the scoped and
   policy guards answer `503` `Service Unavailable` (`Authorization grants could not be resolved.`)
   instead of `403` — a client sees `503` where it saw `403` during a grant-store outage; access is
-  never granted on any of them, and the reason is still reported at `error`. `requirePolicy('scoped-rbac', …)`
-  answers `503` only when its target carries `context` (the request context the evaluator marks); a
-  target that omits `context` answers `403`. Application-code
-  failures (`resolver-*`, `custom-roles-*`, `evaluation-failed`) keep answering `403`; the way out
-  for an app that wants `403` on a source outage is to catch in its grant source and return `[]`.
+  never granted on any of them, and the reason is still reported at `error`.
+  `requirePolicy('scoped-rbac', …)` answers `503` only when its target carries `context` (the
+  request context the evaluator marks); a target that omits `context` answers `403`.
+  Application-code failures (`resolver-*`, `custom-roles-*`, `evaluation-failed`) keep answering
+  `403`; the way out for an app that wants `403` on a source outage is to catch in its grant source
+  and return `[]`.
 - **`@setu-ts/react-router-plugin` (M143l; V13-114, V13-113).** React Router public files now `stat`
   the file after containment, set `ETag` and (with an `mtime`) `Last-Modified`, and answer `304`
   with those validators and no body when the request's `If-None-Match` or `If-Modified-Since`
