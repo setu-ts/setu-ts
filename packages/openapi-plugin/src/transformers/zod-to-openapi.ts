@@ -237,6 +237,46 @@ function mapRefs(node: unknown, map: (ref: string) => string): unknown {
 }
 
 /**
+ * Whether a definition's content is an object or array schema (M143l §3.4).
+ * A nullable object or array is still one: a `z.object().nullable()` def is
+ * `{ anyOf: [{ type: 'object', … }, { type: 'null' }] }`, so the check looks
+ * through a single `anyOf`/`oneOf`/`allOf` combinator. A primitive, a nullable
+ * primitive and an enum are NOT, so they inline whatever their reference count
+ * is.
+ *
+ * @param node - The definition's content
+ * @returns `true` when the content is an object or array schema
+ */
+function isObjectOrArraySchema(node: unknown): boolean {
+  if (node === null || typeof node !== 'object') return false;
+  const record = node as Record<string, unknown>;
+  const type = record['type'];
+  if (type === 'object' || type === 'array') return true;
+  for (const combinator of ['anyOf', 'oneOf', 'allOf'] as const) {
+    const branches = record[combinator];
+    if (Array.isArray(branches) && branches.some((branch) => isObjectOrArraySchema(branch))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether a definition's content is a binary FILE schema (the `formFile`
+ * splice's `{ type: 'string', format: 'binary', contentMediaType: … }`). A
+ * reused file shares one binary component, so it is never inlined by the
+ * primitive arm even though its content is not an object or array.
+ *
+ * @param node - The definition's content
+ * @returns `true` when the content is a binary file schema
+ */
+function isBinaryFileSchema(node: unknown): boolean {
+  if (node === null || typeof node !== 'object') return false;
+  const record = node as Record<string, unknown>;
+  return record['type'] === 'string' && record['format'] === 'binary';
+}
+
+/**
  * Counts how many `#/$defs/<name>` pointers a tree carries.
  *
  * @param node - The tree to walk
@@ -840,7 +880,20 @@ export class ZodToOpenApi {
     const inlineKeys = new Set<string>();
     for (const key of anonymousKeys) {
       if (aliases.has(key) || isRecursive(key)) continue;
-      if (totalRefs(key) === 1) inlineKeys.add(key);
+      // Inline a single-use definition, and — whatever its count — an
+      // anonymous definition whose content is NOT an object or array schema
+      // (M143l §3.4, the primitive arm): a primitive, a nullable primitive or
+      // an enum is small enough that a `$ref` to it is never smaller than the
+      // schema it replaces, and hoisting it would only add a component a
+      // reader looks at for MODELS. A binary FILE definition is a model, not a
+      // primitive: a reused file still shares one binary component.
+      const content = defs[key];
+      if (
+        totalRefs(key) === 1 ||
+        (!isObjectOrArraySchema(content) && !isBinaryFileSchema(content))
+      ) {
+        inlineKeys.add(key);
+      }
     }
     if (inlineKeys.size > 0) {
       // Splice into the root AND every definition's content: a KEPT definition

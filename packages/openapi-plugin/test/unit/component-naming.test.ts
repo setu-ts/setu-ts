@@ -174,6 +174,31 @@ describe('M143l §3.4 — an id names one component (anonymous def inlining)', (
     expect(schemaA).toMatchObject({ properties: { a: { type: 'string' } } });
   });
 
+  it('inlines a non-object, non-array definition whatever its count (primitive, nullable primitive, enum)', () => {
+    // ONE route whose body uses the same nullable uuid string twice and the
+    // same enum twice. Before the primitive arm both hoisted to components;
+    // after it neither does, because their content is not an object or array
+    // schema.
+    const s = z.string().uuid().nullable();
+    const e = z.enum(['a', 'b']);
+    const doc = new OpenApiGenerator({}).generate([
+      route('/a', z.object({ a: s, b: s, c: e, d: e })),
+    ]);
+    const names = Object.keys(doc.components?.schemas ?? {});
+    // No component for the nullable primitive or the enum, and no `__schemaN`
+    // leaks.
+    expect(names).not.toContain(expect.stringMatching(/^__schema\d+$/));
+    expect(names).toHaveLength(0);
+    const body = doc.paths['/a']!.post!.requestBody!.content['application/json']!.schema;
+    // Both fields are inline (no `$ref`): the nullable primitive keeps its
+    // `anyOf` shape, the enum its `enum` list.
+    expect(JSON.stringify(body)).not.toContain('$ref');
+    expect(body.properties?.['a']).toMatchObject({ anyOf: [{ type: 'string' }, { type: 'null' }] });
+    expect(body.properties?.['c']).toMatchObject({ type: 'string', enum: ['a', 'b'] });
+    expect(body.properties?.['b']).toEqual(body.properties?.['a']);
+    expect(body.properties?.['d']).toEqual(body.properties?.['c']);
+  });
+
   it('a shared object referenced twice is kept as a component', () => {
     const child = z.object({ n: z.string() });
     const doc = new OpenApiGenerator({}).generate([route('/a', z.object({ x: child, y: child }))]);
