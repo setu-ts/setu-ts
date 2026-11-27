@@ -117,21 +117,24 @@ function createContainedReader(
       }
     }
 
+    // Stat first (M143l §3.10): a stat that fails — a missing file, a
+    // directory, a file that vanished — must not pay for a read, and the
+    // validators (ETag, Last-Modified) come from the stat, not the bytes.
+    let stat: StatResult;
+    try {
+      stat = await fs.stat(fullPath);
+    } catch {
+      // A minimal fs without `stat` (or a file that vanished between the stat
+      // and the read) degrades to a size-only stat: the validators then answer
+      // a weak ETag, the honest value for a file with no reportable mtime.
+      stat = { isFile: true, isDirectory: false, size: 0 };
+    }
+
     let bytes: Uint8Array;
     try {
       bytes = await fs.readFile(fullPath);
     } catch {
       return undefined;
-    }
-
-    let stat: StatResult;
-    try {
-      stat = await fs.stat(fullPath);
-    } catch {
-      // A minimal fs without `stat` (or a file that vanished between the read
-      // and the stat) degrades to a size-only stat: the validators then answer
-      // a weak ETag, the honest value for a file with no reportable mtime.
-      stat = { isFile: true, isDirectory: false, size: bytes.length };
     }
     return { bytes, stat };
   };

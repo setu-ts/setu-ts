@@ -17,6 +17,7 @@
 import type { ILocalizer, IPlugin, IPluginContext } from '@setu-ts/common';
 import { CAPABILITIES, requestService, requestServiceToken } from '@setu-ts/common';
 import { localizerFor } from '@setu-ts/localization-plugin';
+import { VERSION } from './version.ts';
 
 /**
  * The starter's request-bound localizer token — `ILocalizer`, built per
@@ -34,7 +35,7 @@ export const REQUEST_LOCALIZER = requestServiceToken<ILocalizer>('starter.reques
 export function RequestLocalizerPlugin(): IPlugin {
   return {
     name: 'full-stack-starter:request-localizer',
-    version: '0.13.0',
+    version: VERSION,
     dependencies: [CAPABILITIES.LOCALIZATION],
     register(ctx: IPluginContext): void {
       ctx.services.register(REQUEST_LOCALIZER, requestService(localizerFor));
