@@ -11568,6 +11568,13 @@ list forms. Without a file the three types share one schema, JSON first; a top-l
 array of files lists only multipart, with binary string schemas
 (`OpenApiSchemaObject.contentMediaType?: string` records application/octet-stream) and per-field
 MIME encoding constraints when present. The effective declared body wins over the derived schema.
+A route that uploads through `createUploadMiddleware` from `@setu-ts/storage-plugin` is documented
+as `multipart/form-data` only (whether or not it declares a body): the generator reads the upload
+brand the middleware carries (`uploadMetadataOf`) and documents its field as a binary file — an
+array unless `maxFiles` is exactly 1, not required unless the declared body lists it as required,
+with the field's `encoding` `contentType` from the brand's MIME allow-list. A declared body's
+properties are merged in; a validation body brand without `forms: true` no longer forces JSON when
+an upload brand is present.
 
 ### Deriving The Success Status From The Handler
 

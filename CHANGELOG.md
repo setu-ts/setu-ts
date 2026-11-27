@@ -48,6 +48,14 @@ All notable changes to this project are documented here. The format follows
  (a route carrying `idempotent()`) now carries the vendor extension
  `x-setu-idempotency-key: true`; `required` is unchanged. The generated client reads the extension
  to supply the key the server requires.
+- **`@setu-ts/openapi-plugin` (M143l, §3.2).** A route that uploads through
+ `createUploadMiddleware` is documented as `multipart/form-data` only: the generator reads the
+ upload brand the middleware carries (`uploadMetadataOf` from `@setu-ts/common`) and documents the
+ brand's field as a binary file — an array unless `maxFiles` is exactly 1, not required (the
+ middleware accepts zero files) unless the declared body lists it as required, with
+ `encoding: { [field]: { contentType } }` when the brand lists MIME types. A declared body's
+ properties are merged in (a shared body, hoisted to a `$ref`, is combined through `allOf`); a
+ validation body brand without `forms: true` no longer forces JSON when an upload brand is present.
 - **`@setu-ts/validation-plugin` (M143l).** `formJson(schema)` from `@setu-ts/validation-plugin/zod`
   parses and documents a JSON part of a form body: a string part is parsed with `JSON.parse` and
   validated with `schema`, a non-string part (the same route's `application/json` arm) is validated

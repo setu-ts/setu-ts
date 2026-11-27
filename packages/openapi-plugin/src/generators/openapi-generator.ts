@@ -9,6 +9,7 @@ import {
   jsonSchemaOf,
   responseMetadataOf,
   securityMetadataOf,
+  uploadMetadataOf,
   validationMetadataOf,
 } from '@setu-ts/common';
 
@@ -1047,8 +1048,61 @@ export class OpenApiGenerator {
 
     // Build request body from body schema
     let requestBody: OpenApiRequestBody | undefined;
-    if (schema?.body) {
-      const resolved = this.#resolveSchema(schema.body, `${operationId}Body`, 'input');
+    const resolved =
+      schema?.body === undefined
+        ? undefined
+        : this.#resolveSchema(schema.body, `${operationId}Body`, 'input');
+    // An upload brand (M143l §3.2) documents the route as multipart only, with
+    // or without a declared body: the middleware knows the field it accepts, so
+    // the document derives it the way springdoc derives it from the upload
+    // parameter. A validation body brand without `forms: true` no longer forces
+    // JSON when an upload brand is present — the upload branch wins.
+    const upload = (route.definition.middleware ?? [])
+      .map(uploadMetadataOf)
+      .find((brand) => brand !== undefined);
+    if (upload !== undefined) {
+      const binary: OpenApiSchemaObject = {
+        type: 'string',
+        contentMediaType: 'application/octet-stream',
+      };
+      // `maxFiles` exactly 1 means one file; unset (or more) means an array
+      // (the middleware accepts any count when it is unset).
+      const field: OpenApiSchemaObject =
+        upload.maxFiles === 1 ? binary : { type: 'array', items: binary };
+      // The file field is not required (the middleware accepts zero files)
+      // unless the declared body already lists it as required. A unique body is
+      // inline, so the declared properties and the field share one object; a
+      // shared body is hoisted to a `$ref`, which is combined with the field
+      // through `allOf` (siblings on a `$ref` would be ignored).
+      const fileOnly: OpenApiSchemaObject = {
+        type: 'object',
+        properties: { [upload.fieldname]: field },
+      };
+      const bodySchema: OpenApiSchemaObject =
+        resolved === undefined
+          ? fileOnly
+          : typeof resolved.$ref === 'string'
+            ? { allOf: [resolved, fileOnly] }
+            : resolved.type === 'object' || resolved.properties !== undefined
+              ? {
+                  ...resolved,
+                  properties: { ...(resolved.properties ?? {}), [upload.fieldname]: field },
+                }
+              : fileOnly;
+      const encoding =
+        upload.mimeTypes === undefined
+          ? {}
+          : { [upload.fieldname]: { contentType: upload.mimeTypes.join(', ') } };
+      requestBody = {
+        required: true,
+        content: {
+          'multipart/form-data': {
+            schema: bodySchema,
+            ...(Object.keys(encoding).length === 0 ? {} : { encoding }),
+          },
+        },
+      };
+    } else if (schema?.body !== undefined && resolved !== undefined) {
       const brands = (route.definition.middleware ?? [])
         .map(validationMetadataOf)
         .filter((brand) => brand?.target === 'body');

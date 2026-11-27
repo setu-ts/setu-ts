@@ -381,6 +381,15 @@ For example, a file field accepting PNG and JPEG produces this request body:
 }
 ```
 
+A route that uploads through `createUploadMiddleware` from `@setu-ts/storage-plugin` is documented
+as `multipart/form-data` only, whether or not it declares a body schema: the generator reads the
+upload brand the middleware carries and documents the brand's field as a binary file — an array of
+`{ type: 'string', contentMediaType: 'application/octet-stream' }` unless `maxFiles` is exactly 1,
+and not required (the middleware accepts zero files) unless the declared body lists it as required.
+A declared body's properties are merged in, and a `mimeTypes` allow-list becomes the field's
+`encoding` `contentType`. A validation body brand without `forms: true` no longer forces
+`application/json` when an upload brand is present.
+
 ## Derived error responses
 
 `deriveErrorResponses` (default `true`) documents the statuses and headers a route's **own**

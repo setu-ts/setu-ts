@@ -45,6 +45,13 @@ cutting a release renames that heading to the version and is a rename, not a rec
   name, refused at construction when unknown) and `persistAuthorization` (default `false`, passed
   through — it keeps the Authorize credentials in the browser's `localStorage`). An app that
   hand-wrote a picker page can delete it.
+- **Upload routes are documented as multipart.** A route that uploads through
+  `createUploadMiddleware` from `@setu-ts/storage-plugin` changes from `application/json` (or the
+  form media types) to `multipart/form-data` only in the document: the generator reads the upload
+  brand the middleware carries and documents its field as a binary file. A document patched by hand
+  for this can drop the patch. An app that wants a JSON document for such a route sets
+  `schema.excludeFromDocument` and contributes its own path through the document it builds
+  (`getSpec()`), as it does today.
 
 ### `formJson` (`@setu-ts/validation-plugin`)
 

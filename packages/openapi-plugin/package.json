@@ -58,6 +58,7 @@
     "@setu-ts/metrics-plugin": "workspace:^",
     "@setu-ts/runtime": "workspace:^",
     "@setu-ts/session-plugin": "workspace:^",
+    "@setu-ts/storage-plugin": "workspace:^",
     "@setu-ts/validation-plugin": "workspace:^",
     "@types/node": "^24",
     "@types/swagger-ui-dist": "^3.30.6",
