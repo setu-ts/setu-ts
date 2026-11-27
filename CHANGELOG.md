@@ -34,20 +34,22 @@ All notable changes to this project are documented here. The format follows
   `securitySchemes`, `security` and `deriveSecurity`, unset fields inheriting the plugin's). A name
   must match `^[a-z][a-z0-9-]*$` and not be `default`. Each document is served at its own endpoint,
   excluded from every document, and built at start-up with the whole document;
-  `OpenApiService.getDocument(name)` returns one (unknown name → `OpenApiDocumentOptionsError`). The
-  Swagger UI lists the whole document first (primary) and each named one through `urls`;
+  `OpenApiService.getDocument(name)` returns one (unknown name → `OpenApiDocumentOptionsError`);
+  it is a method on the class, not on the `IOpenApiService` interface a capability lookup returns.
+  The Swagger UI lists the whole document first (primary) and each named one through `urls`;
   `SwaggerOptions` gains `primary` (refused at construction when it names no registered document and
   is not `'default'`) and `persistAuthorization` (default `false`, passed through to the page's
   config, keeping the Authorize credentials in the browser's `localStorage`); `SwaggerUiOptions`
-  gains `urls`, `primaryName` and `persistAuthorization`, each JSON-escaped as `specUrl` is.
+  gains `urls`, `primaryName` and `persistAuthorization`. `urls` and `primaryName` are JSON-escaped;
+  `specUrl` is HTML-escaped; `persistAuthorization` is a boolean.
   `OpenApiGeneratorOptions.onWarning` receives the generator's warnings — at most once per distinct
-  message per generator instance — and `OpenApiPlugin` sets it to the registered logger's `warn`;
-  unset, a standalone generator's warnings are discarded. `documentContains`, `memberRoutes` and
-  `validateDocuments` are exported. V13-62.
+  message per generator instance — and `OpenApiPlugin` sets it to the registered logger's `warn`
+  when none is given and a logger is registered; unset, a standalone generator's warnings are
+  discarded. V13-62.
 - **`@setu-ts/openapi-plugin` (M143l, §3.13).** The derived `Idempotency-Key` header parameter (a
   route carrying `idempotent()`) now carries the vendor extension `x-setu-idempotency-key: true`;
-  `required` is unchanged. The generated client reads the extension to supply the key the server
-  requires.
+  `required` is unchanged. The parameter carries the extension for a generated client to read;
+  no first-party client reads it yet — the SDK half is M143k's.
 - **`@setu-ts/openapi-plugin` (M143l, §3.2).** A route that uploads through `createUploadMiddleware`
   is documented as `multipart/form-data` only: the generator reads the upload brand the middleware
   carries (`uploadMetadataOf` from `@setu-ts/common`) and documents the brand's field as a binary
@@ -62,30 +64,37 @@ All notable changes to this project are documented here. The format follows
   with `schema` directly, and a parse failure is a single `custom` issue on the field,
   `Expected a JSON value`; the handler receives the parsed object. The part is documented as the
   inner object (not the wrapper's string input) and carries
-  `encoding: { [field]: { contentType: 'application/json' } }` on the multipart arm. V13-59.
+  `encoding: { [field]: { contentType: 'application/json' } }` on the multipart and urlencoded arms
+  (OpenAPI 3.1.1: `encoding` applies to both), or on the multipart arm only when the body has a file
+  field. V13-59.
 - **`@setu-ts/auth-plugin` (M143l).** `RequireAuthOptions.strategies` names the strategies whose
   principal a route accepts (built-in names `jwt`, `issuers`, `api-key`, `session`, `auth-session`,
   or a caller-supplied strategy's `name`); unset means any, as today, and an empty list is refused
   when `requireAuth()` is built. A principal authenticated by a strategy that is not listed is
   treated as unauthenticated — `401` `authentication-required`, beside the `credentials` check — and
   the list is recorded on the refusal so the `bearer-challenge` middleware withholds a Bearer
-  challenge when it names neither `jwt` nor `issuers`. V13-64.
+  challenge when it names neither `jwt` nor `issuers`. The recorded strategy applies only while
+  `ctx.request.user` is the principal the plugin recorded: application middleware that replaces the
+  principal leaves the stale name behind, and the swapped principal is refused with `401`; a custom
+  `IAuthService` that lacks `authenticateWithSource` records no strategy, so every request on a
+  `strategies` route is refused with `401`. V13-64.
 - **`@setu-ts/auth-plugin` (M143l).** `ResourceServerOptions.resourceHosts` is a predicate over the
   request's `RequestOrigin`: when set, a request whose origin differs from `resource`'s and for
-  which it returns `true` is served the metadata document and challenge naming `resource` with its
-  origin replaced by the request's (path unchanged), and a token whose `aud` is that substituted
-  resource is accepted on that host's requests only — a token for one tenant host is refused on
-  every other host. The predicate's throw is treated as `false` and warned once; a substituted URL
+  which it returns `true` is served the metadata document naming `resource` and a challenge whose
+  `resource_metadata` points at the request's host (path unchanged), and a token whose `aud` is that
+  substituted resource is accepted on that host's requests only — a token for one tenant host is
+  refused on every other host. The predicate's throw is treated as `false` and warned once; a substituted URL
   that fails the `resource` URL check (https, or http on a localhost name) falls back to the fixed
-  value, warned once per origin; the per-origin document is built on demand and cached in a bounded
-  map. V13-2.
+  value, warned once per origin (the warned set evicts like the cache); the per-origin document is
+  built on demand and cached in a bounded LRU (1,000 entries). V13-2.
 - **`@setu-ts/react-router-plugin` (M143l).** `PagePolicy.intent` names the action intents a page
   policy guards: when set, the policy runs only on action requests whose body names one of the
-  listed intents (read from a form or JSON object body through the memoized `formData()`/`json()`,
+  listed intents (read from a urlencoded body through the memoized `formData()`, a multipart body
+  through the runtime's own `FormData` parser over `bytes()`, a JSON object body through `json()`,
   within the runtime's body bound), fail-safe on a missing, garbled or unreadable field, and `on`
   must be `'action'` or unset; an `on: 'all'` policy with an `intent` list, or an empty `intent`
   list, refuses registration. An action request with no `intent` field at all runs the policy and
-  logs one `warn` per route id. V13-192.
+  logs one `warn` per policy route id, naming that policy. V13-192.
 - **`@setu-ts/full-stack-starter` (M143l).** `FullStackStarterOptions.localization` registers
   `LocalizationPlugin(options.localization)` (a gated arm), and with it set the starter also
   registers the request-bound `REQUEST_LOCALIZER`
@@ -253,7 +262,9 @@ All notable changes to this project are documented here. The format follows
   challenge. When a scoped grant source times out, fails, or exceeds its grant limit, the scoped and
   policy guards answer `503` `Service Unavailable` (`Authorization grants could not be resolved.`)
   instead of `403` — a client sees `503` where it saw `403` during a grant-store outage; access is
-  never granted on any of them, and the reason is still reported at `error`. Application-code
+  never granted on any of them, and the reason is still reported at `error`. `requirePolicy('scoped-rbac', …)`
+  answers `503` only when its target carries `context` (the request context the evaluator marks); a
+  target that omits `context` answers `403`. Application-code
   failures (`resolver-*`, `custom-roles-*`, `evaluation-failed`) keep answering `403`; the way out
   for an app that wants `403` on a source outage is to catch in its grant source and return `[]`.
 - **`@setu-ts/react-router-plugin` (M143l; V13-114, V13-113).** React Router public files now `stat`

@@ -234,14 +234,15 @@ export const frontend = ReactRouterPlugin({
   the route. There is no loader-only setting: a mutation document request runs the action and then
   the loaders, so a guard on loader data needs `'all'`.
 - **`intent` names the action intents the policy guards (0.14.0).** When set, the policy runs only
-  on action requests whose body names one of the listed intents — read from an
-  `application/x-www-form-urlencoded` or `multipart/form-data` body through the memoized
-  `formData()`, or from an `application/json` object body through the memoized `json()`, the
-  top-level `intent` property, within the runtime's body bound — fail-safe on a missing, garbled or
-  unreadable field (a guard is never skipped by omitting or garbling the field; it is skipped only
-  when a read body names a different intent), and `on` must be `'action'` or unset. An action
-  request with no `intent` field at all runs the policy and logs one `warn` per route id, which
-  catches a forgotten `name="intent"` in development. A route with no intent policy reads no body.
+  on action requests whose body names one of the listed intents — read from a
+  `application/x-www-form-urlencoded` body through the memoized `formData()`, a `multipart/form-data`
+  body through the runtime's own `FormData` parser over `bytes()`, or an `application/json` object body
+  through the memoized `json()`, the top-level `intent` property, within the runtime's body bound —
+  fail-safe on a missing, garbled or unreadable field (a guard is never skipped by omitting or
+  garbling the field; it is skipped only when a read body names a different intent), and `on` must be
+  `'action'` or unset. An action request with no `intent` field at all runs the policy and logs one
+  `warn` per policy route id, naming that policy, which catches a forgotten `name="intent"` in
+  development. A route with no intent policy reads no body.
   An app with a hand-written intent check in its middleware keeps it.
 - **Same semantics as kernel route middleware.** Policies run after the global pipeline, in the
   kernel, with the page render as the terminal: a policy that answers without calling `next()` ends

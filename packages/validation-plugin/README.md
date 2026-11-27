@@ -175,8 +175,8 @@ app.router.post('/items', {
 
 The schema is branded with `withFormJsonMetadata` from `@setu-ts/common`; `@setu-ts/openapi-plugin`
 reads the brand to document the part as the inner schema (not the wrapper's string input) and to add
-`encoding: { [field]: { contentType: 'application/json' } }` to the multipart arm, so the wire and
-the document agree. A non-Zod argument throws `TypeError` when `formJson` is called. A route that
+`encoding: { [field]: { contentType: 'application/json' } }` to the multipart and urlencoded arms
+(OpenAPI 3.1.1: `encoding` applies to both), so the wire and the document agree. A non-Zod argument throws `TypeError` when `formJson` is called. A route that
 parses the string by hand keeps working.
 
 ## Options

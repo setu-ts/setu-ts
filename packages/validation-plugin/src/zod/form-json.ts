@@ -12,8 +12,9 @@ import { withFormJsonMetadata } from '@setu-ts/common';
  * the inner schema reports the inner issue's OWN path and message (a `meta.id`
  * type error stays `meta.id`, not a top-level "Invalid input"), and only a
  * bad-JSON string is reported as the single `custom` issue. The OpenAPI
- * generator's `#hook` splice documents it as the inner schema (not the
- * wrapper's string input), in both passes.
+ * generator documents it as the inner schema natively (a `z.preprocess` over
+ * `schema` produces the inner schema through `toJSONSchema`), not the wrapper's
+ * string input.
  * @param schema - The schema the parsed (or direct) value is validated with
  * @returns A Zod schema that brands the JSON part
  * @throws {TypeError} When `schema` is not a Zod schema

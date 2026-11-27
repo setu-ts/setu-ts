@@ -95,8 +95,8 @@ their first use site. This changes some component/type names from 0.11.0: regene
 and client together and review the `setu client --check` diff.
 
 **Single-use and primitive anonymous definitions inline (0.14.0).** An anonymous definition
-referenced exactly once among the reachable references — or one whose content is a primitive, a
-nullable primitive or an enum, whatever its count — is inlined: the `$ref` node is replaced with the
+referenced exactly once among the reachable references — or one whose content is a primitive or a
+nullable primitive, whatever its count — is inlined: the `$ref` node is replaced with the
 definition, with any sibling keys already on the ref node (a `description`) kept and winning. Every
 other anonymous definition (an object or array referenced twice or more, or a recursive one) stays
 and is hoisted as before; named definitions (`.meta({ id })`, registry ids) stay components.
@@ -175,7 +175,9 @@ springdoc `'/api/v1/**'` habit is refused at construction rather than matching n
 document is served at its own endpoint (default `/openapi/<name>.json`), excluded from every
 document, and built at start-up with the whole document; the built documents are the cached ones the
 spec routes serve (a later `addSchema` invalidates them as today).
-`OpenApiService.getDocument(name)` returns one (unknown name → `OpenApiDocumentOptionsError`).
+`OpenApiService.getDocument(name)` returns one (unknown name → `OpenApiDocumentOptionsError`);
+`getDocument` is a method on the class, not on the `IOpenApiService` interface a capability lookup
+returns, so it is reached through the class instance.
 
 `OpenApiDocumentDefinition` is
 `{ prefixes, endpoint?, title?, version?, description?, servers?, securitySchemes?, security?, deriveSecurity? }`.
@@ -189,8 +191,8 @@ The Swagger UI lists the whole document first (primary) and each named one throu
 `SwaggerOptions.primary` names the document to load first (refused at construction when it names no
 registered document and is not `'default'`); `SwaggerOptions.persistAuthorization` (default `false`,
 passed through to the page's config) keeps the Authorize credentials in the browser's `localStorage`
-across reloads. `SwaggerUiOptions` gains `urls`, `primaryName` and `persistAuthorization`, each
-JSON-escaped as `specUrl` is.
+across reloads. `SwaggerUiOptions` gains `urls`, `primaryName` and `persistAuthorization`. `urls`
+and `primaryName` are JSON-escaped; `specUrl` is HTML-escaped; `persistAuthorization` is a boolean.
 
 ```typescript
 import { OpenApiPlugin } from '@setu-ts/openapi-plugin';
@@ -212,7 +214,8 @@ app.register(
 name dropped from a route's parameters, an empty named document, and any other diagnostic the
 generator cannot surface in the document itself. Each distinct message fires at most once per
 generator instance. Unset, warnings are discarded: a standalone `OpenApiGenerator` user opts in by
-setting it. `OpenApiPlugin` sets it to the registered logger's `warn` when one is registered.
+setting it. `OpenApiPlugin` sets it to the registered logger's `warn` when none is given and a logger
+is registered.
 
 **The `Authorization` header parameter (0.14.0).** A header parameter named `Authorization`,
 `Accept` or `Content-Type` (case-insensitive) is dropped from the operation's parameters with one
@@ -333,8 +336,8 @@ A route carrying `idempotent()` (or `IdempotencyService.middleware()`) from
 unless configured otherwise — as a header parameter on every method except GET, HEAD and OPTIONS,
 which the middleware passes through. It is `required` unless the route set `required: false`, and
 its schema is a string of 1–255 characters. The parameter carries the vendor extension
-`x-setu-idempotency-key: true`, which the generated client reads to supply the key the server
-requires. A key read from a body field or a function has no header, so nothing is added, and a
+`x-setu-idempotency-key: true`, for a generated client to read to supply the key the server
+requires. No first-party client reads it yet — the SDK half is M143k's. A key read from a body field or a function has no header, so nothing is added, and a
 header the route declares in its own `headers` schema wins. Swagger UI therefore shows a field for
 the key, and a request sent from it is not refused for lacking one. This is not governed by
 `deriveRequestSchemas`: the middleware refuses the request either way.
@@ -351,6 +354,9 @@ For a body validated by `validateBody(schema, { forms: true })` or
   an array contains those binary strings. `formFile` comes from `@setu-ts/validation-plugin/zod`.
 - Each file field that sets `mimeTypes` gets an `encoding` entry whose `contentType` joins those
   types with `", "`. Fields without that option have no encoding entry.
+- A `formJson()` part carries an `encoding` entry (`contentType: 'application/json'`) — on the
+  multipart and urlencoded arms when the body has no file field, on the multipart arm only when it
+  does (OpenAPI 3.1.1 says `encoding` applies to both) — so the wire and the document agree.
 - If any body validator on the route omits `forms: true`, only `application/json` is listed: that
   validator answers 415 to a form body. A JSON route's document is unchanged.
 
@@ -388,6 +394,9 @@ and not required (the middleware accepts zero files) unless the declared body li
 A declared body's properties are merged in, and a `mimeTypes` allow-list becomes the field's
 `encoding` `contentType`. A validation body brand without `forms: true` no longer forces
 `application/json` when an upload brand is present.
+
+A route whose multipart body has a file field **and** a `formJson()` field cannot yet be
+generated into a typed client: `setu client` refuses the document. The SDK half is M143k's.
 
 ## Derived error responses
 

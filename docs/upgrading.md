@@ -25,15 +25,15 @@ cutting a release renames that heading to the version and is a rename, not a rec
   without a null check no longer compiles under `strict` — the way out is a `?.` or a presence
   check.
 - **Documents lose single-use components named `<Root><Property>`.** An anonymous definition
-  referenced exactly once (or one that is a primitive, a nullable primitive or an enum) is now
+  referenced exactly once (or one that is a primitive or a nullable primitive) is now
   inlined; its content moves inline. A generated client that imported such a type name loses it; the
   way out is `.meta({ id })` on that child.
 - **`onWarning`** (a `OpenApiGeneratorOptions` callback) is the plugin's warning channel: a
   hand-declared `Authorization`, `Accept` or `Content-Type` header parameter is dropped from the
   operation's parameters with one warning per route (OpenAPI 3.1 says such a parameter "SHALL be
   ignored", and Swagger UI draws it but never sends it), and a named document that matches no route
-  warns once. `OpenApiPlugin` sets it to the registered logger's `warn`; unset, a standalone
-  generator's warnings are discarded. The way out for the dropped header is a security scheme.
+  warns once. `OpenApiPlugin` sets it to the registered logger's `warn` when none is given and a
+  logger is registered; unset, a standalone generator's warnings are discarded. The way out for the dropped header is a security scheme.
 - **`documents`** publishes part of the API as its own document, listed in the same Swagger UI:
   `OpenApiPluginOptions.documents` is a record of `OpenApiDocumentDefinition` (`prefixes` matched at
   a segment boundary, plus `endpoint`, `title`, `version`, `description`, `servers`,
@@ -41,7 +41,8 @@ cutting a release renames that heading to the version and is a rename, not a rec
   match `^[a-z][a-z0-9-]*$` and not be `default`; a string prefix must not end with `/` or contain
   `*` (the springdoc `'/api/v1/**'` habit is refused at construction rather than matching nothing).
   Each is served at its own endpoint (default `/openapi/<name>.json`) and excluded from every
-  document; `OpenApiService.getDocument(name)` returns one. The Swagger UI lists the whole document
+  document; `OpenApiService.getDocument(name)` returns one — it is a method on the class, not
+  on the `IOpenApiService` interface a capability lookup returns. The Swagger UI lists the whole document
   first (primary) and each named one through `urls`; `SwaggerOptions` gains `primary` (a document
   name, refused at construction when unknown) and `persistAuthorization` (default `false`, passed
   through — it keeps the Authorize credentials in the browser's `localStorage`). An app that
@@ -61,7 +62,9 @@ a string part is parsed with `JSON.parse` and validated with `schema`, a non-str
 route's `application/json` arm) is validated with `schema` directly, and a parse failure is one
 `custom` issue on the field, `Expected a JSON value`. The handler receives the parsed object. The
 part is documented as the inner object (not the wrapper's string input) and carries
-`encoding: { [field]: { contentType: 'application/json' } }` on the multipart arm. A route that
+`encoding: { [field]: { contentType: 'application/json' } }` on the multipart and urlencoded arms
+(OpenAPI 3.1.1: `encoding` applies to both), or on the multipart arm only when the body has a file
+field. A route that
 parses the string by hand keeps working.
 
 ### The Bearer challenge, `strategies`, `resourceHosts` and the grant-outage status (`@setu-ts/auth-plugin`)
@@ -73,20 +76,26 @@ parses the string by hand keeps working.
   caller-supplied strategy's `name`); unset means any, as today, and an empty list is refused when
   the guard is built. A principal authenticated by a strategy that is not listed is treated as
   unauthenticated (`401` `authentication-required`, beside the `credentials` check). A strategy name
-  with a typo refuses every request on that route with `401`, which is loud.
+  with a typo refuses every request on that route with `401`, which is loud. The recorded strategy
+  applies only while `ctx.request.user` is the principal the plugin recorded: application middleware
+  that replaces the principal leaves the stale name behind, and the swapped principal is refused with
+  `401`; a custom `IAuthService` that lacks `authenticateWithSource` records no strategy, so every
+  request on a `strategies` route is refused with `401`.
 - **`resourceServer.resourceHosts`** serves the metadata and challenge for each tenant host, and
   accepts a token whose `aud` is that host's resource: when set, a request whose origin differs from
   `resource`'s and for which the predicate returns `true` is served the metadata document and
-  challenge naming `resource` with its origin replaced by the request's (path unchanged), and a
+  a challenge whose `resource_metadata` points at the request's host (path unchanged), and a
   token whose `aud` is that substituted resource is accepted on that host's requests only. The
   predicate receives the request's `RequestOrigin`; a throw is treated as `false` and warned once,
   and a substituted URL that fails the `resource` URL check falls back to the fixed value, warned
-  once per origin.
+  once per origin (the warned set evicts like the cache).
 - **A client sees `503` where it saw `403` during a grant-store outage.** When a scoped grant source
   times out, fails, or exceeds its grant limit, the scoped and policy guards answer `503`
   `Service Unavailable` (`Authorization grants could not be resolved.`) instead of `403`; access is
-  never granted on any of them, and the reason is still reported at `error`. The way out for an app
-  that wants `403` is to catch in its grant source and return `[]`.
+  never granted on any of them, and the reason is still reported at `error`. `requirePolicy('scoped-rbac', …)`
+  answers `503` only when its target carries `context` (the request context the evaluator marks); a
+  target that omits `context` answers `403`. The way out for an app that wants `403` is to catch in
+  its grant source and return `[]`.
 
 ### Page policy intents, public-file `304`/`HEAD` (`@setu-ts/react-router-plugin`)
 

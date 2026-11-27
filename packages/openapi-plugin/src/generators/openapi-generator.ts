@@ -1184,8 +1184,9 @@ export class OpenApiGenerator {
         // No file field: the body is accepted as JSON, urlencoded and multipart
         // (a formJson part validates the object directly on the JSON arm and a
         // string part on the urlencoded arm). A JSON part is documented as the
-        // object it parses to, so the multipart arm names its content type; the
-        // JSON and urlencoded arms share `media` and carry no encoding.
+        // object it parses to, so the multipart and urlencoded arms name its
+        // content type (OpenAPI 3.1.1: `encoding` applies to both); the JSON
+        // arm shares `media` and carries no encoding.
         const encoding = Object.fromEntries(
           [...jsons.keys()].map((key) => [key, { contentType: 'application/json' }]),
         );
@@ -1193,7 +1194,10 @@ export class OpenApiGenerator {
           required: true,
           content: {
             'application/json': media,
-            'application/x-www-form-urlencoded': media,
+            'application/x-www-form-urlencoded': {
+              ...media,
+              ...(Object.keys(encoding).length === 0 ? {} : { encoding }),
+            },
             'multipart/form-data': {
               ...media,
               ...(Object.keys(encoding).length === 0 ? {} : { encoding }),

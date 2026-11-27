@@ -69,8 +69,8 @@ The match is fail-safe. The policy runs when the field equals one of the listed 
 three cases: when the body has no single string `intent` field, when it is not a form or JSON
 object, or when it fails to parse. A guard is never skipped by omitting or garbling the field; it is
 skipped only when a read body names a different intent. An action request that carries no `intent`
-field at all still runs the policy, and the plugin logs one `warn` per route id naming the policies
-that ran, which catches a forgotten `name="intent"` in development. A route with no intent policy
+field at all still runs the policy, and the plugin logs one `warn` per policy route id, naming
+that policy, which catches a forgotten `name="intent"` in development. A route with no intent policy
 reads no body.
 
 ```ts
@@ -102,8 +102,9 @@ function InviteForm({ csrfToken }: { csrfToken: string }) {
 }
 ```
 
-The limiter is keyed by the signed-in user, because page groups run after the global `auth`
-middleware, so the user is already resolved when the policy runs. For a limit inside the action's
+The limiter is keyed by the signed-in user, or by client address for a signed-out caller (`user:<id>`
+→ `ip:<CLIENT_IP_STATE_KEY>` → `ip:<request.ip>` → `'anonymous'`), because page groups run after the
+global `auth` middleware, so the user is usually already resolved when the policy runs. For a limit inside the action's
 own code, the documented tool is `createQuota` (`reserve`). An app with a hand-written intent check
 in its middleware keeps it.
 

@@ -298,7 +298,7 @@ const app = createFullStackApp({
 
 // In a page loader:
 // const localizer = getService(context, REQUEST_LOCALIZER);
-// localizer.forLocale('de') … — the request's resolved locale, negotiated from Accept-Language
+// localizer.t('greeting') … — formats in the request's resolved locale, negotiated from Accept-Language
 ```
 
 Kernel code reads the same service with `resolveRequestService(ctx, REQUEST_LOCALIZER)`. The

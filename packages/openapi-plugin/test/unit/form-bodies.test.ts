@@ -149,7 +149,8 @@ describe('form request body documents', () => {
     const inner = z.object({ id: z.string() });
     const body = z.object({ part: formJson(inner), title: z.string() });
     const content = generator().generate([route(body)]).paths['/form']!.post!.requestBody!.content;
-    // No file field: json, urlencoded and multipart; encoding on multipart only.
+    // No file field: json, urlencoded and multipart; encoding on the multipart
+    // and urlencoded arms (OpenAPI 3.1.1: `encoding` applies to both).
     expect(Object.keys(content)).toEqual(TYPES);
     const multipart = content['multipart/form-data']!;
     expect(multipart.encoding).toEqual({ part: { contentType: 'application/json' } });
@@ -158,10 +159,14 @@ describe('form request body documents', () => {
       properties: { id: { type: 'string' } },
       required: ['id'],
     });
-    // The JSON and urlencoded arms share the schema and carry no encoding.
+    // The JSON and urlencoded arms share the schema; the JSON arm carries no
+    // encoding, the urlencoded arm carries the same one as multipart.
     expect(content['application/json']!.schema).toBe(multipart.schema);
     expect(content['application/json']).not.toHaveProperty('encoding');
-    expect(content['application/x-www-form-urlencoded']).not.toHaveProperty('encoding');
+    expect(content['application/x-www-form-urlencoded']!.schema).toBe(multipart.schema);
+    expect(content['application/x-www-form-urlencoded']!.encoding).toEqual({
+      part: { contentType: 'application/json' },
+    });
     expect(JSON.stringify(multipart.schema)).not.toContain('binary');
   });
   it('documents the inner object through optional, nullable, described and array wrappers', () => {
@@ -186,8 +191,9 @@ describe('form request body documents', () => {
     // adds the null branch.
     expect(props['a']).toEqual(object('a'));
     expect(props['b']).toEqual({ anyOf: [object('b'), { type: 'null' }] });
-    // `.describe()` is found through the parent-walking brand read, so the
-    // described clone still documents the inner object, with its description.
+    // `.describe()` documents the inner object natively (a `z.preprocess` over
+    // the inner schema converts through `toJSONSchema`), with its description;
+    // the brand is still read, but only for the multipart `encoding`.
     expect(props['c']).toEqual({ ...object('c'), description: 'the part' });
     expect(JSON.stringify(props['c'])).not.toContain('binary');
     expect(props['d']).toEqual({ type: 'array', items: object('d') });

@@ -98,7 +98,8 @@ describe('served form-body document and accepted media types', () => {
       expect(served.status).toBe(200);
       const doc = (await served.json()) as OpenApiDocument;
       // No file field: the body is accepted as JSON, urlencoded and multipart;
-      // encoding (the JSON part's content type) goes on the multipart arm only.
+      // encoding (the JSON part's content type) goes on the multipart and
+      // urlencoded arms (OpenAPI 3.1.1: `encoding` applies to both).
       expect(Object.keys(doc.paths['/json-part']!.post!.requestBody!.content)).toEqual([
         'application/json',
         'application/x-www-form-urlencoded',
@@ -106,6 +107,9 @@ describe('served form-body document and accepted media types', () => {
       ]);
       const media = doc.paths['/json-part']!.post!.requestBody!.content['multipart/form-data']!;
       expect(media.encoding).toEqual({ part: { contentType: 'application/json' } });
+      expect(
+        doc.paths['/json-part']!.post!.requestBody!.content['application/x-www-form-urlencoded']!.encoding,
+      ).toEqual({ part: { contentType: 'application/json' } });
       // The single-use inner inlines: the part is the inner object, not a `$ref`.
       const part = media.schema.properties?.['part'] as { $ref?: string };
       expect(part).toEqual({
