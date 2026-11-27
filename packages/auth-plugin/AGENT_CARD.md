@@ -1,7 +1,7 @@
 # @setu-ts/auth-plugin — request authentication
 
 **Add it:** `setu add auth`; register `AuthPlugin({ jwt: {}, rbac: { roles: {} } })`. Provides
-`CAPABILITIES.AUTH`, `CAPABILITIES.JWT` with `jwt`, and `CAPABILITIES.AUTHORIZATION` with `rbac`.
+`CAPABILITIES.AUTH`, `CAPABILITIES.JWT` and `CAPABILITIES.AUTHORIZATION`.
 
 ## Protect orders
 
@@ -40,19 +40,19 @@ if (principal === null) {
 ## Behaviour and options
 
 - Passive auth runs at 300; add guards. Missing principal: 401; denied permission: 403; no
-  RBAC: 501. A scoped guard answers 503 when a grant source cannot resolve (a source that rejects,
-  throws, exceeds `sourceTimeoutMs` or `maxGrantsPerPrincipal`), not 403 — and
-  `requirePolicy('scoped-rbac', …)` answers 503 only when its target carries `context`.
+  RBAC: 501. A scoped guard answers 503 when a grant source cannot resolve (rejects, throws, exceeds
+  `sourceTimeoutMs` or `maxGrantsPerPrincipal`), not 403 — and `requirePolicy('scoped-rbac', …)`
+  answers 503 only when its target carries `context`.
 - API-key `validate`: return null for invalid keys; throws become `AuthenticationUnavailableError`
-  (503), even on public key-bearing routes. Validate format first.
-- API-key, JWT and issuer headers refuse Cookie; use session authentication for cookies.
-- JWT_SECRET: option → secrets → config → environment. HS256 needs ≥32 UTF-8/raw bytes; missing or
-  short keys throw `AuthPluginConfigurationError`; RS256 skips lookup.
-- Sign-in/MFA clear CSRF. `signIn.sessionStamp` revokes sessions.
-- JWTs need non-empty `sub`; scoped tokens fail RBAC guards. `tenantClaim` binds tokens to tenants.
+  (503).
+- API-key, JWT and issuer headers refuse Cookie; use session auth for cookies.
+- JWT_SECRET: option → secrets → config → environment. HS256 needs ≥32 bytes; missing/short keys
+  throw `AuthPluginConfigurationError`; RS256 skips lookup.
+- Sign-in/MFA clear CSRF. `signIn.sessionStamp` revokes sessions. JWTs need non-empty `sub`; scoped
+  tokens fail RBAC guards. `tenantClaim` binds tokens to tenants.
 - `requireAuth({ credentials: 'header' })` restricts credential kind; `signInPage` redirects browser
   navigations with `returnTo`. APIs keep 401.
 - `requireScopes` is ALL-of; `definePolicy`/`requirePolicy` cover policies; `scopedRbac` scopes
   roles.
-- `createQuota({ message })` sets the shared 429 detail; empty/non-string messages are refused.
-  `quota.usage(key)` reads budgets. See README for factors and exchanges.
+- `createQuota({ message })` sets the shared 429 detail; refused if empty/non-string.
+  `quota.usage(key)` reads budgets.
