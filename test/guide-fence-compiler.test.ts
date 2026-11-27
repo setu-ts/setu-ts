@@ -246,7 +246,9 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
   // M135: the retrieval guide; every TypeScript fence compiles.
   'docs/retrieval.md': { total: 10, ts: 8, compile: 8, external: 0, pseudocode: 0, skipped: 2 },
   // M142: the pages guide; every TypeScript fence compiles.
-  'docs/pages.md': { total: 8, ts: 8, compile: 8, external: 0, pseudocode: 0, skipped: 0 },
+  // M143l: +2 compiling fences — the `PagePolicy` `intent` example and the
+  // invite form that names its intent beside the CSRF token.
+  'docs/pages.md': { total: 10, ts: 10, compile: 10, external: 0, pseudocode: 0, skipped: 0 },
 };
 
 const EXPECTED_AGGREGATE: FenceCounts = {
@@ -294,9 +296,11 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // grpc-workspace example: +2 skipped shell fences in docs/examples.md.
   // M140e: docs/durable-runs.md's run-budget recipe (+1 compiling).
   // M142: docs/pages.md joins (+8 compiling) and docs/ai.md gains one (+1 compiling).
-  total: 372,
-  ts: 273,
-  compile: 240,
+  // M143l: docs/pages.md gains the PagePolicy intent example and the invite form
+  // (+2 compiling).
+  total: 374,
+  ts: 275,
+  compile: 242,
   external: 33,
   pseudocode: 0,
   skipped: 99,

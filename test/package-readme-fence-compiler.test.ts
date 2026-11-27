@@ -116,7 +116,8 @@ const READMES: Readonly<Record<string, number>> = {
   // of the browser recipe (the exposing plugin and the `/format` client).
   'packages/localization-plugin/README.md': 7,
   // M137c: +1 for the formFile() upload example (imports the `/zod` subpath).
-  'packages/validation-plugin/README.md': 4,
+  // M143l: +1 for the formJson() JSON-part example (the real `formJson`, not a stand-in).
+  'packages/validation-plugin/README.md': 5,
   'packages/sse-plugin/README.md': 6,
   'packages/websocket-plugin/README.md': 11,
   'packages/realtime-backplane-plugin/README.md': 3,
@@ -124,7 +125,8 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/react-router-plugin/README.md': 7,
   'packages/starters/rest-starter/README.md': 8,
   'packages/starters/microservice-starter/README.md': 6,
-  'packages/starters/full-stack-starter/README.md': 9,
+  // M143l: +1 for the localization example (the `localization` option and `REQUEST_LOCALIZER`).
+  'packages/starters/full-stack-starter/README.md': 10,
   // v0.6.0 follow-up: half of the package READMEs had never had a single fence
   // compiled — the list only ever grew when a milestone happened to touch a
   // README, so `kernel`, `runtime`, `sdk`, `exceptions` and `testing` sat
@@ -173,7 +175,8 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/cqrs-plugin/README.md': 2,
   'packages/database-plugin/README.md': 20,
   'packages/notification-plugin/README.md': 3,
-  'packages/openapi-plugin/README.md': 7,
+  // M143l: +1 for the `documents` + `swagger` (urls/primaryName/persistAuthorization) example.
+  'packages/openapi-plugin/README.md': 8,
   'packages/secrets-plugin/README.md': 6,
   'packages/service-discovery-plugin/README.md': 6,
 };

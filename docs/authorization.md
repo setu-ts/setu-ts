@@ -350,7 +350,7 @@ await app.start();
 | A role or permission the principal carries itself (a JWT `roles` claim, `'*'`) | Counts in no scope — set `principalAuthorityIsGlobal: true` to count it everywhere |
 | A route scope naming a different tenant than the resolved request tenant       | Denied — a parameter cannot reach outside the caller's tenant                      |
 | A parent tenant's grant, checked in a child that names it in `inheritsFrom`    | Allowed — child requests inherit parent grants, never the reverse                  |
-| Any grant source rejects, throws, or exceeds `sourceTimeoutMs`                 | Denied, and logged with the source name and error class only                       |
+| Any grant source rejects, throws, or exceeds `sourceTimeoutMs`                 | Denied: the guard answers `503` (a grant source that cannot resolve), logged with the source name and error class only |
 | More grants, a deeper walk, or more scopes than the configured bounds          | Denied                                                                             |
 | A guard naming a permission or role outside the catalogue                      | `app.start()` fails, naming the route — a typo is never a silent 403               |
 

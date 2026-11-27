@@ -44,6 +44,10 @@ All notable changes to this project are documented here. The format follows
   message per generator instance — and `OpenApiPlugin` sets it to the registered logger's `warn`;
   unset, a standalone generator's warnings are discarded. `documentContains`, `memberRoutes` and
   `validateDocuments` are exported. V13-62.
+- **`@setu-ts/openapi-plugin` (M143l, §3.13).** The derived `Idempotency-Key` header parameter
+ (a route carrying `idempotent()`) now carries the vendor extension
+ `x-setu-idempotency-key: true`; `required` is unchanged. The generated client reads the extension
+ to supply the key the server requires.
 - **`@setu-ts/validation-plugin` (M143l).** `formJson(schema)` from `@setu-ts/validation-plugin/zod`
   parses and documents a JSON part of a form body: a string part is parsed with `JSON.parse` and
   validated with `schema`, a non-string part (the same route's `application/json` arm) is validated
@@ -87,6 +91,11 @@ All notable changes to this project are documented here. The format follows
   as the OpenAPI response's `content` object (for example `application/pdf` for a download route);
   `@ApiResponse({ status: 200, content: { 'application/pdf': {} } })` reaches
   `schema.response[200].content`.
+- **`@setu-ts/decorator-plugin` (M143l, §3.18).** `@Subscribe(topic, { fanOut: true })` warns when
+  the broker does not confirm fan-out: the subscription `broker.subscribe` returns is read, and when
+  its `fanOut` is not `true` the registration logs one `warn` naming the topic and the
+  `<Class>.<method>` handler. Additive — a log line where there was silence — and it matches the
+  declarative `subscribeDefinition` rule and wording.
 - **`@setu-ts/mcp-plugin` (M143l).** The MCP endpoint's `POST` is documented with a JSON-RPC 2.0
   request body (`jsonrpc: '2.0'`, `method`, optional `id`, optional `params` object — a batch is not
   accepted and is not documented) and responses `200` with `content` `application/json` and

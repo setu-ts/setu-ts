@@ -19,9 +19,10 @@ cutting a release renames that heading to the version and is a rename, not a rec
   `RouteResponseDocumentation`, each entry a `RouteMediaTypeDocumentation` — an entry with no
   `schema` is the OpenAPI 3.1 form for raw bytes). A `schema` and a `content` on the same response
   entry are refused at document build with `OpenApiDocumentOptionsError` naming the route and
-  status. A consumer of the exported `OpenApiResponse` type that indexes
-  `content['application/json']` under `noUncheckedIndexedAccess` now gets `| undefined`; the way out
-  is a `?.`.
+  status. On the exported `OpenApiResponse` type, `.schema` on a media-type entry
+  (`content['application/json'].schema`) is now optional (`OpenApiSchemaObject | undefined`), because
+  a media type may be documented with no schema (raw bytes); a consumer that reads it without a null
+  check no longer compiles under `strict` — the way out is a `?.` or a presence check.
 - **Documents lose single-use components named `<Root><Property>`.** An anonymous definition
   referenced exactly once (or one that is a primitive, a nullable primitive or an enum) is now
   inlined; its content moves inline. A generated client that imported such a type name loses it; the
