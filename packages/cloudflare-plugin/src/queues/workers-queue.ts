@@ -518,15 +518,18 @@ export class WorkersQueue implements IQueue {
   }
 
   /**
-   * A job's attempt budget: `maxRetries`, or the job's own `maxAttempts` when
-   * lower. A larger `maxAttempts` is capped (the platform stops first), with
+   * A job's attempt budget: `maxRetries`, or the job's own `maxAttempts`
+   * (as a whole number of at least 1) when lower. A larger `maxAttempts` is capped (the platform stops first), with
    * one warning per job name.
    */
   #budget(name: string, envelope: JobEnvelope): number {
-    const requested = envelope.maxAttempts;
-    // Another producer can send any number through structured clone; one that
-    // is not finite (NaN would disable both budget checks) counts as unset.
-    if (requested === undefined || !Number.isFinite(requested)) return this.#maxRetries;
+    const given = envelope.maxAttempts;
+    // Another producer can send any number through structured clone, and
+    // `add` writes the caller's: one that is not finite (NaN would disable
+    // both budget checks) counts as unset, and any other is a whole number of
+    // at least 1, so every job runs and its last attempt reaches onFailed.
+    if (given === undefined || !Number.isFinite(given)) return this.#maxRetries;
+    const requested = Math.max(1, Math.floor(given));
     if (requested > this.#maxRetries && !this.#capWarned.has(name)) {
       this.#capWarned.add(name);
       this.#reportQuietly(

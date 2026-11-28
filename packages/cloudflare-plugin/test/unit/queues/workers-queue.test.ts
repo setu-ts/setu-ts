@@ -975,6 +975,61 @@ describe('WorkersQueue exhausted jobs (V13-197)', () => {
     expect(dlq.sends).toHaveLength(1);
   });
 
+  describe.each([
+    ['through add', true],
+    ['from another producer', false],
+  ])('a maxAttempts below 1 or not whole, %s', (_label, viaAdd) => {
+    /** The envelope for `j` with `maxAttempts`, as `add` writes it or as given. */
+    async function envelopeFor(maxAttempts: number): Promise<unknown> {
+      if (!viaAdd) return delivered('j', {}, { maxAttempts }).body;
+      const { queue, producer } = build();
+      await queue.add('j', {}, { maxAttempts });
+      return producer.sends[0]?.body;
+    }
+
+    it.each([
+      [1.5, 1],
+      [0, 1],
+      [-1, 1],
+      [2.7, 2],
+    ])(
+      '%s runs %i time(s), calling onFailed once on its last attempt',
+      async (maxAttempts, runs) => {
+        const body = await envelopeFor(maxAttempts);
+        const { queue, dlq } = build();
+        let ran = 0;
+        let failed = 0;
+        queue.process(
+          'j',
+          () => {
+            ran++;
+            throw new Error('fails');
+          },
+          {
+            onFailed: () => {
+              failed++;
+            },
+          },
+        );
+
+        const deliveries: FakeQueueMessage[] = [];
+        for (let attempt = 1; attempt <= runs; attempt++) {
+          const message = new FakeQueueMessage(`cf-${String(attempt)}`, body, attempt);
+          deliveries.push(message);
+          await queue.dispatch(new FakeQueueBatch('q', [message]));
+        }
+
+        expect(ran).toBe(runs);
+        expect(failed).toBe(1);
+        expect(deliveries.at(-1)?.disposition).toBe('acked');
+        expect(deliveries.slice(0, -1).map((m) => m.disposition)).toEqual(
+          Array.from({ length: runs - 1 }, () => 'retried'),
+        );
+        expect(dlq.sends).toHaveLength(1);
+      },
+    );
+  });
+
   it('on the last delivery, retries when the original job is refused too', async () => {
     const { queue, dlq } = build();
     dlq.send = () => Promise.reject(new TypeError('queue unavailable'));

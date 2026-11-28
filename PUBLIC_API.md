@@ -17947,7 +17947,9 @@ by `D1Adapter`'s constructor instead, where the adapter is built.)
   `CloudflareUnsupportedError` unless `deadLetterQueue` (constructor: `deadLetter`) is a producer or
   `false`: the platform deletes a message that exhausts `max_retries` unless `wrangler.toml` has a
   `dead_letter_queue`, which the binding does not expose. A job's budget is
-  `min(AddJobOptions.maxAttempts, maxRetries)` (`maxRetries` default 3, must equal `max_retries`); a
+  `min(AddJobOptions.maxAttempts, maxRetries)` (`maxRetries` default 3, must equal `max_retries`; a
+  `maxAttempts` below 1 or not a whole number counts as `max(1, floor(maxAttempts))`, so every job
+  runs at least once and `onFailed` runs on its last attempt; a non-finite one counts as unset); a
   larger `maxAttempts` is capped with one warning per job name. On the final attempt
   `ProcessOptions.onFailed` runs once (guarded), then the envelope plus `failedAt`, `attempts` and a
   bounded `error` text is sent to the producer and the message acked; with `false` it is acked and

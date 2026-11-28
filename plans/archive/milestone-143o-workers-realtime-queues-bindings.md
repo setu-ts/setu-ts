@@ -341,16 +341,9 @@ Looked up 2026-11-22. A cell marked "not verified" was not read at a primary sou
       3 times, then stays closed"); one `warn` per outage per link once the third reopen fails
       (`cloudflare: backplane link still reopening`, `{ topic, connection, dropped }`, no frame
       content), the queue dropped and frames refused until recovery so broadcasts go through the
-      hub, one `info` on recovery. No jitter, per the decided design.
-  - **A link queues only during its first open (CodeRabbit 4727443564, maintainer decision
-    2026-11-28: "A: refuse, use hub").** A route broadcast with `except` set to a connection whose
-    link waited to reopen was queued on that link; since retry-forever the wait lasts as long as the
-    outage, so frames piled up there to the byte budget and a close dropped them. While a link waits
-    to reopen, `publish` now returns `false` and every caller goes through the hub POST; the first
-    open still queues, so `onOpen` broadcasts keep link ordering. Tests in
-    `test/realtime-link-byte-budget.test.ts` (the route case and the after-`await` case fail on the
-    old code). A link is closed when its connection closes, so the hub's socket count follows live
-    connections.
+      hub, one `info` on recovery. No jitter, per the decided design. Only the first open queues: a
+      link that waits to reopen refuses every frame (see the decision log). A link is closed when
+      its connection closes, so the hub's socket count follows live connections.
 - **Why:** it is the smallest change that satisfies the outcome with the programming model the
   framework already has: application handlers stay in the Worker's `ws.route()`; every write happens
   in the owning request, the only thing workerd allows. Terminating sockets in a Durable Object (the
@@ -1652,6 +1645,20 @@ Each is measured, registered, given a CHANGELOG line and a test that fails on th
         reconnecting and leave client sockets open. A lost link reopens with a backoff capped at 30
         s while its connection is open, warns once per outage and logs its recovery; the `onLost`
         close path was removed.
+    - **A link queues only during its first open (CodeRabbit 4727443564, maintainer decision
+      2026-11-28: "A: refuse, use hub").** A route broadcast with `except` set to a connection whose
+      link waited to reopen was queued on that link; since retry-forever the wait lasts as long as
+      the outage, so frames piled up there to the byte budget and a close dropped them. While a link
+      waits to reopen, `publish` now returns `false` and every caller goes through the hub POST; the
+      first open still queues, so `onOpen` broadcasts keep link ordering. Tests in
+      `test/realtime-link-byte-budget.test.ts` (the route case and the after-`await` case fail on
+      the old code).
+    - **`maxAttempts` normalized at dispatch (code review of d31ee079f after CodeRabbit 4727443524,
+      maintainer decision 2026-11-28: "Go with the recommendation", option A).** `add` wrote
+      `maxAttempts` unchecked, so 1.5 skipped `onFailed` and 0 or -1 never ran the job. A finite
+      value now counts as `max(1, floor(maxAttempts))`, capped by `maxRetries`; a non-finite one is
+      unset. No new throw. Matches BullMQ's total-attempts meaning and `SqsQueue`'s `Math.max(1, …)`
+      floor. Tests run 1.5, 0, -1 and 2.7 through `add` and a foreign envelope.
     - **Size check order.** It refuses on `frame.data.length` before serializing, and a queued frame
       is never serialized for measuring. Only an open link's send measures the serialized bytes.
     - **Docs.** The websocket README now has the ordering exception. The storage class is named as
