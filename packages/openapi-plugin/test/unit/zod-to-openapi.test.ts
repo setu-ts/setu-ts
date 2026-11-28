@@ -3,6 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod-v4';
 import { jsonSchemaOf, withJsonSchema } from '@setu-ts/common';
 import { ZodToOpenApi, zodToOpenApi } from '../../src/transformers/zod-to-openapi.ts';
+import { OpenApiGenerator } from '../../src/index.ts';
+import type { OpenApiSchemaObject } from '../../src/index.ts';
+import type { RouteInfo } from '@setu-ts/common';
 
 describe('Zod to OpenAPI public entry points', () => {
   it('converts supported schemas through the convenience function', () => {
@@ -110,5 +113,66 @@ describe('Branded JSON Schema pass-through (M143l §3.14)', () => {
     expect(transformer.transform(plain)).toEqual({});
     expect(reasons).toEqual(['not a recognized zod schema']);
     expect(zodToOpenApi(plain)).toEqual({});
+  });
+});
+
+describe('inlining a primitive definition (review: siblings and instance data)', () => {
+  /** A structural stand-in for a zod schema that returns a fixed tree. */
+  const producing = (tree: Record<string, unknown>) => ({
+    toJSONSchema: () => structuredClone(tree),
+  });
+  /** The JSON body schema the generator documents for `body` (the hoisting path). */
+  const bodyOf = (body: unknown): OpenApiSchemaObject => {
+    const doc = new OpenApiGenerator({ title: 't', version: '1' }).generate([
+      {
+        method: 'POST',
+        path: '/x',
+        definition: { handler: () => undefined as never, schema: { body } },
+      } as RouteInfo,
+    ]);
+    return doc.paths['/x']!.post!.requestBody!.content['application/json']!.schema;
+  };
+
+  it('conjoins an assertion sibling that names a keyword the definition carries', () => {
+    const out = bodyOf(
+      producing({
+        type: 'object',
+        properties: { code: { $ref: '#/$defs/__schema0', minLength: 2 } },
+        $defs: { __schema0: { type: 'string', minLength: 5 } },
+      }),
+    );
+    // Both constraints apply: the definition's 5 is not replaced by the 2.
+    expect(out.properties?.['code']).toEqual({
+      allOf: [{ type: 'string', minLength: 5 }],
+      minLength: 2,
+    });
+  });
+
+  it('lets an annotation sibling replace the copied annotation, merged flat', () => {
+    const out = bodyOf(
+      producing({
+        type: 'object',
+        properties: { code: { $ref: '#/$defs/__schema0', description: 'the code' } },
+        $defs: { __schema0: { type: 'string', description: 'generic' } },
+      }),
+    );
+    expect(out.properties?.['code']).toEqual({ type: 'string', description: 'the code' });
+  });
+
+  it('never splices or rewrites a `$ref` key inside a `default` value (instance data)', () => {
+    const data = { $ref: '#/$defs/__schema0', count: 'x' };
+    const out = bodyOf(
+      producing({
+        type: 'object',
+        properties: {
+          code: { $ref: '#/$defs/__schema0' },
+          blob: { type: 'object', default: data, examples: [data] },
+        },
+        $defs: { __schema0: { type: 'string' } },
+      }),
+    );
+    expect(out.properties?.['code']).toEqual({ type: 'string' });
+    expect((out.properties?.['blob'] as { default?: unknown }).default).toEqual(data);
+    expect((out.properties?.['blob'] as { examples?: unknown }).examples).toEqual([data]);
   });
 });

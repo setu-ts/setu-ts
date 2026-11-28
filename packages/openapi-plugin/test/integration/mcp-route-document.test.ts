@@ -48,24 +48,59 @@ describe('MCP route document (M143l §3.14)', () => {
       expect(operation, 'the POST operation exists').toBeDefined();
       const body = operation?.requestBody?.content['application/json']?.schema;
       expect(body).toEqual({
-        type: 'object',
-        properties: {
-          jsonrpc: { const: '2.0' },
-          method: { type: 'string' },
-          id: { type: ['string', 'number', 'null'] },
-          params: { type: 'object' },
-        },
-        required: ['jsonrpc', 'method'],
+        anyOf: [
+          {
+            type: 'object',
+            properties: {
+              jsonrpc: { const: '2.0' },
+              method: { type: 'string' },
+              id: { type: ['string', 'number', 'null'] },
+              params: { type: 'object' },
+            },
+            required: ['jsonrpc', 'method'],
+          },
+          {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                jsonrpc: { const: '2.0' },
+                method: { type: 'string' },
+                id: { type: ['string', 'number', 'null'] },
+                params: { type: 'object' },
+              },
+              required: ['jsonrpc', 'method'],
+            },
+            minItems: 1,
+            maxItems: 100,
+          },
+        ],
       });
       const responses = operation?.responses;
       expect(responses?.[200]?.content?.['application/json']?.schema).toEqual({
-        type: 'object',
-        properties: {
-          jsonrpc: { const: '2.0' },
-          id: { type: ['string', 'number', 'null'] },
-          result: { type: ['object', 'array', 'string', 'number', 'boolean', 'null'] },
-        },
-        required: ['jsonrpc'],
+        anyOf: [
+          {
+            type: 'object',
+            properties: {
+              jsonrpc: { const: '2.0' },
+              id: { type: ['string', 'number', 'null'] },
+              result: { type: ['object', 'array', 'string', 'number', 'boolean', 'null'] },
+            },
+            required: ['jsonrpc'],
+          },
+          {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                jsonrpc: { const: '2.0' },
+                id: { type: ['string', 'number', 'null'] },
+                result: { type: ['object', 'array', 'string', 'number', 'boolean', 'null'] },
+              },
+              required: ['jsonrpc'],
+            },
+          },
+        ],
       });
       expect(responses?.[200]?.content?.['text/event-stream'], 'the SSE arm is raw').toEqual({});
       expect(responses?.[202]?.description).toBeTypeOf('string');

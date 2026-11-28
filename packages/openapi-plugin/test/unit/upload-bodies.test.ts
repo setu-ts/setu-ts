@@ -357,3 +357,29 @@ describe('components nothing references are not emitted (D24)', () => {
     expect(doc.components?.schemas?.['Extra']).toBeDefined();
   });
 });
+
+describe('an upload body keeps its declared closure (review)', () => {
+  it('keeps additionalProperties: false from a strict body', () => {
+    const media = generator().generate([
+      route('/strict', z.strictObject({ title: z.string() }), [
+        upload({ fieldname: 'file', maxBytes: 10 }),
+      ]),
+    ]).paths['/strict']!.post!.requestBody!.content['multipart/form-data']!;
+    expect(media.schema.additionalProperties).toBe(false);
+    expect(Object.keys(media.schema.properties ?? {})).toEqual(['title', 'file']);
+  });
+
+  it('adds no closure to a body that declares none, or to an upload-only route', () => {
+    const open = generator().generate([
+      route('/open', z.looseObject({ title: z.string() }), [
+        upload({ fieldname: 'file', maxBytes: 10 }),
+      ]),
+      route('/bare', undefined, [upload({ fieldname: 'file', maxBytes: 10 })]),
+    ]);
+    for (const path of ['/open', '/bare']) {
+      const media = open.paths[path]!.post!.requestBody!.content['multipart/form-data']!;
+      expect(media.schema.additionalProperties, path).not.toBe(false);
+    }
+  });
+});
+

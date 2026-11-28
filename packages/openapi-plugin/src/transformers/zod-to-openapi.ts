@@ -218,7 +218,8 @@ function collectRefs(node: unknown, visit: (ref: string) => void): void {
 }
 
 /**
- * Copies a JSON-Schema tree, mapping every `$ref` through `map`.
+ * Copies a JSON-Schema tree, mapping every `$ref` in a schema position through
+ * `map`; instance values are copied without rewriting.
  *
  * @param node - The node to copy
  * @param map - Applied to each `$ref` value
@@ -231,9 +232,33 @@ function mapRefs(node: unknown, map: (ref: string) => string): unknown {
   if (node === null || typeof node !== 'object') return node;
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(node)) {
-    out[key] = key === '$ref' && typeof value === 'string' ? map(value) : mapRefs(value, map);
+    if (key === '$ref' && typeof value === 'string') {
+      out[key] = map(value);
+    } else if (SUBSCHEMA_KEYWORDS.has(key) || SUBSCHEMA_LIST_KEYWORDS.has(key)) {
+      out[key] = mapRefs(value, map);
+    } else if (SUBSCHEMA_MAP_KEYWORDS.has(key) && isSchemaMap(value)) {
+      out[key] = Object.fromEntries(
+        Object.entries(value).map(([name, schema]) => [name, mapRefs(schema, map)]),
+      );
+    } else {
+      // Instance data (`default`, `const`, `enum`, `examples`, a vendor
+      // extension) is copied as it is: a `$ref` key inside it is a field name.
+      out[key] = copyValue(value);
+    }
   }
   return out;
+}
+
+/**
+ * A deep copy of a JSON value, with no reference rewriting.
+ *
+ * @param value - The value to copy
+ * @returns The copy
+ */
+function copyValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(copyValue);
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, copyValue(item)]));
 }
 
 /**
@@ -327,7 +352,8 @@ function inlineAnonymousDefs(
 
 /**
  * One inlining pass over a tree: replaces every `$ref` to an inlined
- * definition with a deep copy of its content (siblings win), then recurses into
+ * definition with a deep copy of its content (annotation siblings win;
+ * colliding assertion siblings are conjoined), then recurses into
  * the freshly-spliced content so nested inlined references are expanded too.
  *
  * @param node - The node to walk (mutated)
@@ -340,40 +366,69 @@ function inlineOnePass(
   defs: Record<string, Record<string, unknown>>,
   inline: ReadonlySet<string>,
 ): boolean {
-  if (Array.isArray(node)) {
-    let changed = false;
-    for (const item of node) if (inlineOnePass(item, defs, inline)) changed = true;
-    return changed;
-  }
-  if (node === null || typeof node !== 'object') return false;
+  if (node === null || typeof node !== 'object' || Array.isArray(node)) return false;
   const record = node as Record<string, unknown>;
   const ref = record.$ref;
   if (typeof ref === 'string' && ref.startsWith(DEFS_REF_PREFIX)) {
     const key = ref.slice(DEFS_REF_PREFIX.length);
     const def = defs[key];
     if (def !== undefined && inline.has(key)) {
-      // SIBLINGS WIN: deep-copy the definition's content, then re-apply the
-      // node's own keys EXCEPT the `$ref` itself (which is what is being
-      // replaced), so the siblings overwrite the copied keys and the pointer is
-      // gone. A deep copy (rather than a shared reference) keeps every spliced
-      // site independent and never mutates the definition it was copied from.
-      const merged = mapRefs(def, (value) => value) as Record<string, unknown>;
-      for (const [key2, value] of Object.entries(record)) {
-        if (key2 !== '$ref') merged[key2] = value;
-      }
+      // A deep copy (rather than a shared reference) keeps every spliced site
+      // independent and never mutates the definition it was copied from.
+      const copy = mapRefs(def, (value) => value) as Record<string, unknown>;
+      const siblings = Object.entries(record).filter(([key2]) => key2 !== '$ref');
+      // An annotation sibling (a `description`, a `default`) replaces the
+      // copied one, as before. An ASSERTION sibling beside `$ref` is applied
+      // IN ADDITION to the referenced schema (JSON Schema 2020-12 §8.2.3.1),
+      // so when one names a keyword the definition also carries, both are
+      // kept: the definition under `allOf` and the siblings beside it.
+      const conflicting = siblings.some(
+        ([key2]) => !ANNOTATION_KEYWORDS.has(key2) && Object.hasOwn(copy, key2),
+      );
       for (const key2 of Object.keys(record)) delete record[key2];
-      for (const [key2, value] of Object.entries(merged)) record[key2] = value;
-      // Recurse into the freshly-spliced content to expand nested inlined refs.
-      let changed = true;
-      for (const value of Object.values(record)) {
-        if (inlineOnePass(value, defs, inline)) changed = true;
+      if (conflicting) {
+        record.allOf = [copy];
+      } else {
+        for (const [key2, value] of Object.entries(copy)) record[key2] = value;
       }
-      return changed;
+      for (const [key2, value] of siblings) record[key2] = value;
+      // Recurse into the freshly-spliced content to expand nested inlined refs.
+      inlineInSubschemas(record, defs, inline);
+      return true;
     }
   }
+  return inlineInSubschemas(record, defs, inline);
+}
+
+/**
+ * Applies {@linkcode inlineOnePass} to every subschema of a node, and to
+ * nothing else: `default`, `const`, `enum`, `examples` and vendor extensions
+ * hold instance VALUES, so an object there that happens to carry a `$ref` key
+ * is application data and is never spliced.
+ *
+ * @param record - The schema node whose subschemas are walked
+ * @param defs - The definitions, keyed by name
+ * @param inline - The definition names to inline
+ * @returns `true` when a reference was replaced
+ */
+function inlineInSubschemas(
+  record: Record<string, unknown>,
+  defs: Record<string, Record<string, unknown>>,
+  inline: ReadonlySet<string>,
+): boolean {
   let changed = false;
-  for (const value of Object.values(record)) {
+  const visit = (value: unknown): void => {
     if (inlineOnePass(value, defs, inline)) changed = true;
+  };
+  for (const [keyword, value] of Object.entries(record)) {
+    if (SUBSCHEMA_KEYWORDS.has(keyword)) {
+      if (Array.isArray(value)) value.forEach(visit);
+      else visit(value);
+    } else if (SUBSCHEMA_LIST_KEYWORDS.has(keyword) && Array.isArray(value)) {
+      value.forEach(visit);
+    } else if (SUBSCHEMA_MAP_KEYWORDS.has(keyword) && isSchemaMap(value)) {
+      Object.values(value).forEach(visit);
+    }
   }
   return changed;
 }

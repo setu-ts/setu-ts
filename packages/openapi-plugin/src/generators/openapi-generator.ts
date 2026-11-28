@@ -1175,10 +1175,18 @@ export class OpenApiGenerator {
         properties[upload.fieldname] = field;
         fileNames.add(upload.fieldname);
       }
+      // The declared body's own closure is kept: a body that refuses unknown
+      // fields (`additionalProperties: false`) still refuses them with the
+      // upload fields added, since those are declared properties too.
+      const closure =
+        plain && inline !== undefined && inline.additionalProperties !== undefined
+          ? { additionalProperties: inline.additionalProperties }
+          : {};
       const bodySchema: OpenApiSchemaObject = {
         type: 'object',
         properties,
         ...(required.length === 0 ? {} : { required }),
+        ...closure,
       };
       const encoding: Record<string, { contentType: string }> = {};
       for (const { upload } of fileFields) {
