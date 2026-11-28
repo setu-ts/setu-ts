@@ -139,6 +139,11 @@ All notable changes to this project are documented here. The format follows
   is passed to the SDK. The package has no Zod, so the schemas are plain JSON Schema objects branded
   with `withJsonSchema` from `@setu-ts/common`, which `ZodToOpenApi.transform` passes through
   verbatim (a deep-frozen copy) before its Zod check. V13-65.
+- **`@setu-ts/service-discovery-plugin` (M143c, #618).** `resolveTimeoutMs` (2000 ms, `0` unbounded)
+  and `emptyAnswerGraceMs` (30000 ms, `0` immediate), per-name refresh retry spacing and
+  `staleForMs`. Direct `new DnsProvider(...)` construction refuses non-finite or out-of-range
+  `resolveTimeoutMs` (0–2147483647) with `RangeError`.
+
 - **`@setu-ts/worker-pool-plugin` (M143r, #614; V13-131).** `WorkerRunOptions.signal` cancels a call
   with `signal.reason` unchanged: pre-aborted work is not queued, queued work is withdrawn, and a
   running call's worker is terminated and replaced as on timeout. Each cancellation increments
@@ -185,9 +190,29 @@ All notable changes to this project are documented here. The format follows
   beside the count arm (`CircuitBreakerCountPolicy`). `createBreakerWindow(policy, now)` is the trip
   rule, written once, that the SDK client's breaker runs on (returning an `IBreakerWindow`), also
   served alone as `@setu-ts/common/breaker-window`, and `breakerPolicyRangeError(policy)` is the one
-  policy check. The SDK client's `circuitBreaker` takes either arm; `@setu-ts/resilience-plugin`
-  still takes only the count arm and refuses a rate policy with a `RangeError` when `wrap()` builds
-  the breaker. V13-104.
+  policy check. The SDK client's `circuitBreaker` takes either arm; the resilience plugin also
+  consumes the shared window in the M143c follow-up below. V13-104.
+- **`@setu-ts/resilience-plugin` (M143c, #618).** Count and failure-rate breaker policies run
+  through `createBreakerWindow`; rate policies count successes toward `minimumCalls` and use ten
+  buckets with bucket-granular expiry. Invalid defaults fail at registration and invalid explicit
+  policies fail at `wrap()` through `breakerPolicyRangeError`. V13-104.
+- **`@setu-ts/service-discovery-plugin` (M143c, #618).** DNS `servers` selects IP-literal name
+  servers through `runtime.createDnsResolver` (Node, Bun, Deno). `resolveTimeoutMs` bounds the whole
+  lookup across all servers with one attempt each; fractional bounds round up for the runtime.
+  Record TTLs are not read; `cacheTtlMs` is the age threshold for starting a background refresh, not
+  a bound on returned data. On Deno SERVFAIL reads as absence and an underlying lookup may end about
+  2 s past the bound. V13-246. Reads and watches share one pending raw DNS lookup per name across
+  caller timeouts. Discovery close invalidates all watches before attempting every stop and
+  surfacing cleanup failures; a watch still in setup is stopped when setup settles, its stop failure
+  rejecting every `watch()` waiting on it; reads still queued at close never call the provider.
+  Nested watch deliveries cannot send an older list after a newer one.
+- **`@setu-ts/grpc-plugin` (M143c, #618).** Unary `Unavailable` with exactly
+  `x-setu-unprocessed: shutdown` is resent once on a new pick within the remaining deadline,
+  regardless of wire status. Streaming calls and unmarked errors are not resent. The reserved header
+  claims no processing; applications setting it on their own `Unavailable` get the same resend. The
+  instance still reports failure; a second marked failure surfaces. Retry setup now races caller
+  abort and the remaining deadline; if stopped before sending, it preserves the original refusal and
+  records no outcome for the unsent attempt. V13-23.
 
 - **`@setu-ts/common`, `@setu-ts/kernel`, `@setu-ts/runtime` (M143i, #611).** A process that dies
   from an uncaught exception or an unhandled rejection leaves one `fatal` line, `Process failed`,
@@ -292,6 +317,109 @@ All notable changes to this project are documented here. The format follows
   conditional helpers `computeETag`, `shouldReturn304` and `formatHttpDate` move to
   `@setu-ts/common`, and `@setu-ts/static-plugin` switches to the shared helpers — its behaviour is
   unchanged.
+- **`@setu-ts/grpc-plugin` (M143c, #618).** Connect and connect-node now require `^2.2.0`, the first
+  version with `isWireError`. A status Connect itself cannot decode fails the instance; valid status
+  13 remains an application answer. Header limits count Node's Latin-1 octets. A resend checks its
+  remaining deadline after discovery picks and sends nothing or reports nothing if it is spent.
+- **`@setu-ts/service-discovery-plugin` (M143c, #618).** Consul ids escape `%` and `@` within
+  serviceName/address as `%25` and `%40`, then join as `<serviceName>@<address>:<port>`; explicit
+  ids still win. DNS aggregate failure codes take precedence over absent members, and watches keep
+  at most one raw lookup pending even after timeout. Late Kubernetes token reads cannot overwrite
+  newer credentials or send after cancellation. Watch setup respects close; last unsubscribe
+  reapplies the empty-only cap. Async listener rejections are isolated, and delivery skips removed
+  subscribers. Cold failures cannot evict warm reporters; superseded read failures open no outage.
+  Held empty answers preserve served-list age, and change comparison reads all instance fields.
+- **Docs (`@setu-ts/resilience-plugin`, M143c, #618).** Clarify that mid-flight cancellation counts
+  as failure only when the protected function rejects; a resolving function counts as success.
+
+- **BREAKING — `@setu-ts/service-discovery-plugin` (M143c, #618).** Provider reads now default to a
+  2 s bound; set `resolveTimeoutMs: 0` to restore unbounded reads.
+- **BREAKING — `@setu-ts/service-discovery-plugin` (M143c, #618).** Warm names always answer from
+  cache and refresh in the background. `cacheTtlMs: 0` now refreshes every warm call, coalesced; no
+  setting restores waiting on every warm read. Applications requiring that policy must provide their
+  own `IServiceDiscovery` implementation.
+- **BREAKING — `@setu-ts/service-discovery-plugin` (M143c, #618).** `cacheTtlMs` outside
+  0–2147483647, or `NaN` or `Infinity`, is now refused with `RangeError` at
+  `ServiceDiscoveryPlugin(...)`. A `NaN` (an unset variable read through `Number()`) used to make
+  every call read the backend; with background refresh it would have kept a warm list forever. Pass
+  a finite value.
+- **BREAKING — `@setu-ts/service-discovery-plugin` (M143c, #618).** Empty answers hold a nonempty
+  list for 30000 ms; set `emptyAnswerGraceMs: 0` to restore immediate replacement. A grace timer
+  re-reads without another backend event and broadcasts replacement to all watchers; read changes
+  also reach watchers once.
+- **BREAKING — `@setu-ts/service-discovery-plugin` (M143c, #618).** DNS absent-name answers now
+  resolve `[]`; no built-in DNS option restores the old rejection/stale-on-absence behavior. Set
+  `provider: 'custom'` with a `discovery` provider that rejects absent-name lookups if that policy
+  is required.
+- **BREAKING — `@setu-ts/service-discovery-plugin` (M143c, #618).** Consul ids default to
+  `<serviceName>@<address>:<port>` across restarts. Set `selfRegistration.id` explicitly to preserve
+  an existing identity; `address` must be the instance's own address, never a shared hostname.
+- **BREAKING — `@setu-ts/grpc-plugin` (M143c, #618).** Instance outcomes now distinguish server
+  answers from transport faults. A server's `Internal`, `Unknown` or `DataLoss` answer counts as
+  success, except an `Internal` for a status Connect itself cannot decode, so a throwing handler
+  does not eject replicas. The same codes without a server answer fail. Take a replica whose
+  handlers fail every call out through readiness (health checks). No answer, a refused stream,
+  `Unavailable`, `Unimplemented`, `DeadlineExceeded` (wire or not), and the peer's own `Canceled`
+  still fail. Every other server answer reports success, except an `Internal` for a status Connect
+  itself cannot decode. Caller aborts and pre-send faults (binary serialization, `writeMaxBytes`, a
+  request header Node refuses) report nothing; a header name or value `Headers` rejects now fails
+  the call before any instance is picked. No option restores the old outcome mapping;
+  `ejection: false` on discovery disables automatic ejection if the changed classifications are
+  unsuitable, without restoring old reports. A response-stream cancel now aborts the handler's
+  signal before awaiting cleanup without a bound.
+- **`@setu-ts/grpc-plugin` (M143c, #618).** `GrpcHeaderListTooLargeError`: a client call whose
+  header list is over the peer's advertised HTTP/2 `SETTINGS_MAX_HEADER_LIST_SIZE` (RFC 7541 §4.1
+  sizes) is stopped before the peer processes it. Only a list also over 8 KiB (8192 octets) is the
+  caller's fault, with this error as the call error's `cause`: no report or resend. At or under 8
+  KiB, exceeding the advertised limit counts as `failure` against the instance; unary calls are
+  resent once to another pick within the remaining deadline, like a refused stream: the peer
+  advertised less than any gRPC default. Calls started before peer SETTINGS skip that
+  advertised-limit check. When no header-list limit was known when the call started, a
+  `REFUSED_STREAM` on a sent list over 65536 octets instead fails with this same error: `size` is
+  the RFC list size, `limit` is the client's 65536 threshold, no outcome is reported, and no resend
+  occurs. Smaller or equal lists retain refused stream handling; an accepted larger list is
+  unaffected. On Node that refusal comes from the client's own HTTP/2 library, which refuses to send
+  a list over 64 KiB. A refusal from a peer shutting down (its session closed or destroyed) stays a
+  refused stream and is resent.
+- **`@setu-ts/grpc-plugin` (M143c, #618).** `GrpcExcessiveLoadError`: a call whose stream is reset
+  with HTTP/2 `ENHANCE_YOUR_CALM` before the response headers (by the server, or by this client's
+  own HTTP/2 session when it is over its memory cap) is never counted against the instance and is
+  not resent (RFC 9113 §7: this client's behaviour looked excessive, as Node's server says for more
+  than 128 header fields). It fails as `ResourceExhausted` with this error as its `cause`. Before,
+  12 calls with 130 small headers ejected a healthy replica. On the default `connect` protocol a
+  non-gRPC well-formed `application/json` error object on a non-200 is read as a server answer, and
+  so is not ejected unless its code maps to `Unavailable`, `Unimplemented`, `DeadlineExceeded` or
+  `Canceled` (README).
+- **`@setu-ts/service-discovery-plugin` (M143c, #618).** At most 256 unwatched names that have only
+  ever answered empty (absent DNS names, services not yet registered) stay cached; the oldest is
+  evicted, and a watched name never is. `cacheTtlMs` outside 0–2147483647 is refused (see above).
+  The resolve warnings of names with no non-empty list (never resolved, or only ever empty) share a
+  budget of 20 `warn` lines a minute; past it they log at `debug`, with one notice per minute
+  window.
+- **`@setu-ts/service-discovery-plugin` (M143c, #618).** Health reflects DNS's last lookup outcome,
+  preserves it on watch unsubscribe, and sets `data.degraded` for warm failed reads or held empty
+  answers while the status stays `up` (visible with `HealthPlugin({ details: true })`). Cold
+  failures leave no cached failure state. A name keeps its reporter while its failure run is open
+  (repeats at debug, recovery at info), bounded at 256 concurrently failing cold names; warm
+  reporters are protected. Watch listener errors are isolated and warn once per failing run. A read
+  that started before a newer watch delivery neither replaces the delivered list nor marks the name
+  failed or starts retry spacing; a superseded failure opens no outage or recovery log. Kubernetes
+  probe timeouts name the API and bound.
+- **Docs (`@setu-ts/service-discovery-plugin`, `@setu-ts/grpc-plugin`; M143c, #618).** Clarify
+  per-pod discovery for connection balancing, the marked drain-503 unary resend rule, grace-expiry
+  watch delivery, the shared 5 s provider-health cache and instance-address requirements for
+  registration.
+- **BREAKING — `@setu-ts/resilience-plugin` (M143c, #618; V13-104).** Every breaker policy now goes
+  through `breakerPolicyRangeError`: an invalid `defaultCircuitBreaker` throws a `RangeError` at
+  `ResiliencePlugin()` registration and an invalid explicit policy at `wrap()`. 0.13.0 checked only
+  that `threshold` was present, so it accepted, and now refuses: `NaN`, a numeric string (formerly
+  coerced) or a missing value for `threshold`, `timeout` or `resetTimeout`; a `threshold` of 0, a
+  non-integer or one above `Number.MAX_SAFE_INTEGER`; a `timeout` of 0 or less, `Infinity` or above
+  2147483647; a negative, infinite or over-range `resetTimeout`; a count policy that also sets
+  `minimumCalls` or `failureRateThreshold` (formerly ignored). Use a positive safe integer
+  `threshold`, a finite `timeout` greater than 0 (at least 10 on the rate arm) and at most
+  2147483647, a finite `resetTimeout` from 0 to 2147483647, and one arm.
+
 - **BREAKING — provider arms (M143r, #614; `@setu-ts/storage-plugin`, `@setu-ts/secrets-plugin`,
   `@setu-ts/mail-plugin`, `@setu-ts/feature-flags-plugin`, `@setu-ts/notification-plugin`; V13-232,
   V13-233, V13-234, V13-235, V13-217, V13-245, V13-248, V13-4, V13-193, V13-257).** LaunchDarkly
@@ -531,6 +659,81 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **`@setu-ts/messaging-plugin` request deadline, on every built-in broker:**
+  `RequestOptions.timeoutMs` now counts from the `request()` call, so it also bounds opening the
+  reply inbox and publishing; it previously started once the inbox was open. A request still waiting
+  for its inbox is rejected when the broker disconnects. A slow first inbox open uses part of the
+  budget, and a refusal that arrives after the deadline surfaces as `RequestTimeoutError`. The
+  Cloudflare `WorkersBroker` is unchanged.
+- **`@setu-ts/messaging-plugin`, `@setu-ts/queue-plugin`, `@setu-ts/realtime-backplane-plugin`
+  (M143m, #620).** RPC `RequestTimeoutError` now carries `topic`/`timeoutMs` and answers 504;
+  `RemoteHandlerError` answers 502 without serving remote text. RabbitMQ publish paths distinguish
+  503 refusals from 504 uncertain confirms or expiry, with sources `queue-plugin: rabbitmq enqueue`,
+  `queue-plugin: rabbitmq requeue`, `queue-plugin: rabbitmq dead-letter` and
+  `queue-plugin: rabbitmq quarantine`. Driver-error causes name the queue in a wrapper whose own
+  `cause` is the original driver error; synthetic deadline or channel-close causes need not have a
+  driver error. Declaration refusals say
+  `RabbitMQ could not declare queue <name> before <operation>`, without implying a publish occurred.
+  A failed quarantine move emits a safe warning with its source, without exposing driver text or
+  rejecting reserve for that move. Service Bus adds `publishTimeoutMs` (15000 ms, 0 unbounded),
+  `maxConcurrentCalls` (1, range 1–1000), five-minute idle reply-inbox cleanup, and receive-side
+  outage and delivery evidence. A receive-side outage longer than the five-minute inbox idle
+  lifetime can expire it: a missing-entity receive report or a send confirming the shared reply
+  topic is missing invalidates the local cached inbox, and the next request recreates it once that
+  topic exists (a missing topic fails with `ReplyInboxUnavailableError` when the refusal arrives
+  within `timeoutMs`; the broker creates no topics); requests in flight may time out. A request
+  whose inbox is retired while it opens waits for the next one, and is refused after three in a row.
+  Service Bus `disconnect()` also drops an inbox a request cached during its drain once the
+  transport closes. `disconnect()` waits at most 5 s for reply-inbox cleanup still in flight, then
+  logs one warning and continues; an inbox open that answers later is still closed. Fan-out
+  receivers also recreate their same per-instance subscription after a missing-entity receive
+  report, resuming after an outage longer than the idle lifetime. Recovery retries every second
+  through outages, transient administration failures and a receiver open that finds the subscription
+  missing (each create, and the cleanup recovery waits on, bounded at 5 s; `unsubscribe()` and
+  `disconnect()` also stop waiting for a receiver recovery retired after 5 s); the first failure
+  logs one warning, and any other failure, such as 401, 403 or a 404 on a create, stops recovery for
+  that subscription. Copies published during the missing-subscription gap are lost, without replay.
+  Transient receive failures retain inboxes and fan-out receivers; durable competing subscriptions
+  are not recreated. Service Bus refusal codes take precedence over `retryable` and stay unchanged
+  without marking it down. An aggregate stays a refusal only when its last inner error has a refusal
+  code; every other aggregate is an outage, regardless of the last error's `retryable` value.
+  Non-aggregate outages include `retryable: true`, SDK codes `ServiceCommunicationProblem`,
+  `ServiceTimeout` and `ServiceBusy`, and socket codes `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`,
+  `EHOSTUNREACH`, `ENETUNREACH`, `EPIPE`, `ENOTFOUND` and `EAI_AGAIN`. The fallback requires
+  undefined `code` and `retryable` and no numeric `statusCode`; numeric status-only errors stay
+  unchanged without changing reachability evidence. Pub/Sub adds `PubSubTopicMissingError` and
+  bounds dead-letter topic inspection at 1500 ms. **Prerelease removal:** the unused
+  `PubSubSdkModule.topic().exists?` facade member is removed; substitute SDK modules use
+  `getMetadata` for inspection. `IPubSubTransport.topicExists` remains supported. The exported
+  `ICustomMessageBroker` documents optional trace-header members; every custom publish validates
+  options and consumers use `subscribe` metadata headers. Queue adds `retryDelayMs` and `health`
+  probe settings. Retry delay accepts a function or a finite non-negative number; omitted/undefined
+  keeps backoff, while other runtime types (including null) and invalid numbers throw `RangeError`
+  at plugin-factory and service construction. Every queue loop-failure line (`queue reserve failed`,
+  `queue poll failed`, `queue recurring failed`, `queue depth-probe failed`,
+  `queue recurring enqueue failed`) warns once per episode (error when warn is absent) and recovers
+  at info with a failure count. Its `error` uses one-line `describeError`, including the error name
+  and available classifiers/causes, masking URL userinfo without adding a stack field. Job-error
+  reports keep their existing format. SQS's SDK path now has the documented per-queue
+  `GetQueueAttributes` probe, explicitly selects its separate one-attempt SDK client and aborts each
+  request at `min(1500, floor(0.75 * health.probeTimeoutMs))` ms. It adds `requestTimeoutMs` (15000
+  ms, 0 unbounded) and `waitTimeSeconds` (20, range 0–20); SNS adds the same request bound. SDK
+  abort signals and 503/504 classification cover calls; redrive reads retain a finite 10 s ceiling
+  at disabled bounds. Receive adds the long-poll duration, capped at 2147483647 ms (0 stays
+  unbounded). Per-name reserves run independently and disconnect fences late results. Full
+  failure-free outbox sweeps follow up with a macrotask yield between batches, warning once on
+  saturation and logging catch-up; any failure stops the chain. Backlogs drain back-to-back with one
+  claim and one mark per delivered row; there is no chain switch or tuning option. Call `dispatch()`
+  after commit to avoid interval latency. An injected Redis backplane open now shares the 15000 ms
+  command bound and close cancels pending opens before late registration. Once the backplane's own
+  open installs a connected pair, any close UNSUBSCRIBEs then QUITs both injected clients, with
+  disconnect on failed QUIT, preserving 0.13.0 normal-close behavior. This includes kernel cleanup
+  after a later plugin fails or `stop()` cancels application start; retry startup in a new
+  application with new injected clients. A cancelled, failed or timed-out backplane open never
+  disconnects or QUITs injected clients; it removes its listeners and watches and undoes late
+  subscriptions unless a newer open is using the subscriber. Owned clients now force-disconnect when
+  close cancels an in-flight SUBSCRIBE even with a finite bound. See the
+  [upgrade guide](docs/upgrading.md#broker-and-queue-bounds-health-and-delivery-setu-tsmessaging-plugin-setu-tsqueue-plugin-setu-tsrealtime-backplane-plugin).
 - **`@setu-ts/database-plugin` (M143q; V13-230, V13-242, V13-243, V13-244, V13-251, V13-231,
   V13-239, V13-240, V13-249, #617).** On Prisma with MySQL a conditional or versioned write that
   lost its race reports the miss (409 or 404) instead of returning the stale row: connectors other

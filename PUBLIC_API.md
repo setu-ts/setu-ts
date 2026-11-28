@@ -5562,6 +5562,23 @@ const app = createApplication({
 Its priority is `PLUGIN_PRIORITY.HIGH`, so the transport is connected before either consumer
 registers and subscribes.
 
+Since 0.14.0 its close hook is registered before connecting. Cancelling application start closes
+pending transport waits and registers no service, health indicator or diagnostics source afterwards.
+An injected Redis pair's connect and first subscribe share `commandTimeoutMs` (default 15000 ms, 0
+unbounded); expiry fails as `BackendUnavailableError` with source
+`realtime-backplane-plugin: redis transport`. Close cancels that wait even with a finite bound. Once
+the Redis backplane's own open installs its connected pair, any close UNSUBSCRIBEs then QUITs both
+injected clients, with disconnect as the fallback if QUIT fails, as for built clients and in 0.13.0.
+This includes kernel cleanup after a later plugin fails or `stop()` cancels application start; retry
+startup in a new application with new injected clients. A failed, cancelled or timed-out backplane
+open never disconnects or QUITs injected clients. It stops waiting, removes the backplane's
+listeners and watches, and undoes late subscriptions unless a newer open is using the subscriber.
+`commandTimeoutMs` bounds built-client commands and an injected pair's whole backplane open (default
+15000 ms, 0 disables); injected commands after connect retain their own settings. Owned clients are
+still force-disconnected when close cancels an in-flight SUBSCRIBE, including with a finite bound.
+Closing a messaging backplane during connect rejects the connect promise and cleans up a late
+subscription; the broker still owns its subscribe timeout.
+
 ### Options
 
 Discriminated on `transport`.
@@ -5586,7 +5603,7 @@ supplied and own their reporting.
 | `url`                     | `'redis'`                | —                        | Connection URL, read only on the lazy `ioredis` path                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `client` / `subscriber`   | `'redis'`                | —                        | Injected client pair. **Required together** — see Notes                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `module`                  | `'redis'`                | —                        | An `ioredis`-shaped module, for testing without the real driver                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `commandTimeoutMs`        | `'redis'`                | `15000`                  | Per-command `ioredis` timeout on the two connections the lazy path builds, so a publish on an open-but-silent connection rejects instead of hanging. `0` disables; a value outside `0`–`2147483647` (the largest timer delay — beyond it the timer overflows to 1 ms and every command times out) throws `RangeError` at construction. Ignored for an injected pair                                                                                                    |
+| `commandTimeoutMs`        | `'redis'`                | `15000`                  | Per-command `ioredis` timeout on the two connections the lazy path builds, so a publish on an open-but-silent connection rejects instead of hanging. `0` disables; a value outside `0`–`2147483647` (the largest timer delay — beyond it the timer overflows to 1 ms and every command times out) throws `RangeError` at construction. Also bounds an injected pair’s connect and first subscribe together (0.14.0)                                                    |
 | `maxFrameAgeMs`           | `'messaging'`, `'redis'` | `0` (off)                | 0.14.0 opt-in: a receiver drops a frame whose `sentAtMs` stamp is older than this by its own clock; `0` delivers every frame. Assumes the replicas' clocks agree. Outside `0`–`2147483647` throws `RangeError` at construction                                                                                                                                                                                                                                         |
 | `connectionErrorReporter` | `'redis'`                | logger-backed            | Receives the `'error'`/`'ready'` events of both built and injected connections. Watches attach on open and detach on close. The plugin defaults it to a `createConnectionErrorReporter` over the application logger (first error `warn`, repeats `debug`, recovery `info`); supply one to route them elsewhere. Without a listener `ioredis` prints every reconnect failure to `console.error`. Injected pairs retain their caller's listeners and connection settings |
 | `instance`                | `'custom'`               | —                        | The `IRealtimeBackplane` to register, used as-is                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -7206,6 +7223,77 @@ app.router.get('/users/:id', async (ctx) => {
 
 Provides message broker abstraction for cross-service integration events.
 
+### Broker bounds and custom transport contract (0.14.0)
+
+- `RequestTimeoutError(message?, details?: { topic: string; timeoutMs: number })` exposes readonly
+  `topic: string | undefined` and `timeoutMs: number | undefined`. The broker supplies both. Its
+  status hint is
+  `{ status: 504, title: 'Gateway Timeout', detail: 'No reply arrived in time; the request may have been handled.' }`.
+  `RemoteHandlerError` carries
+  `{ status: 502, title: 'Bad Gateway', detail: 'The service that handled the request failed.' }`;
+  its `remoteMessage` remains diagnostic only. `errorHandler` serves the hint, never remote text.
+- Both Service Bus plugin arms and `ServiceBusOptions` add `publishTimeoutMs?: number` (15000 ms, 0
+  unbounded, validated through `deadlineRangeError`) and `maxConcurrentCalls?: number` (integer
+  1–1000, default 1). Every application subscription, fan-out included, receives that concurrency;
+  reply inboxes remain at 1 and expire after 300000 idle ms, including during a longer receive-side
+  outage. A receive report of `MessagingEntityNotFound`, or a send confirming the shared reply topic
+  is missing, invalidates the local cached inbox; the next request recreates it once the shared
+  reply topic exists (a missing topic fails with `ReplyInboxUnavailableError`; the broker creates no
+  topics), while requests already in flight may time out. A request whose inbox is retired while it
+  opens waits for the next one, and is refused after three in a row. `disconnect()` waits at most 5
+  s for reply-inbox cleanup still in flight, then logs one warning and continues; an inbox open that
+  answers later is still closed. Transient receive errors retain it. `IServiceBusTransport.send`
+  adds a fifth optional `{ abortSignal?: AbortSignal }`; `open` adds a fourth optional
+  `{ maxConcurrentCalls?: number; onReceiveError?: (error: unknown, errorSource: string) => void }`.
+  The SDK adapter forwards both, including `processError`. Publish expiry aborts and throws
+  `PublishTimeoutError` (504); outages throw `BackendOutcomeUnknownError` (504). Classification
+  checks refusal codes `UnauthorizedAccess`, `MessagingEntityNotFound`, `MessagingEntityDisabled`,
+  `MessageSizeExceeded` and `QuotaExceeded` before `retryable`: even `UnauthorizedAccess` with
+  `retryable: true` is a refusal, returned unchanged without marking the data plane down. An
+  `AggregateError` stays a refusal only when its last inner error has one of these refusal codes;
+  every other aggregate is an outage, even with a final `SessionLockLost` and `retryable: false`.
+  For non-aggregate errors, outages are `retryable: true`, codes `ServiceCommunicationProblem`,
+  `ServiceTimeout` or `ServiceBusy`, and socket codes `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`,
+  `EHOSTUNREACH`, `ENETUNREACH`, `EPIPE`, `ENOTFOUND` and `EAI_AGAIN`. The fallback applies only
+  when `code` and `retryable` are undefined and `statusCode` is not a number. Status-only errors
+  with a numeric `statusCode` are returned unchanged without changing reachability evidence.
+  Evidence includes real publish outcomes (including deadlines), receive outages only from source
+  `receive`, and delivered application and reply-inbox messages. A successful publish, delivery or
+  positive management probe restores reachability.
+- Exported `PubSubTopicMissingError(topic, subscription, cause, possibleDeadLetterTopic?)` exposes
+  readonly `topic` and `subscription`, preserves `cause`, and advises creating the topic. Only a
+  create-path gRPC 5 is wrapped, after dead-letter inspection; a proven absent dead-letter topic
+  retains `PubSubDeadLetterTopicMissingError`. Inconclusive inspection names the possible target.
+  `IPubSubTransport.topicExists` keeps its signature and is bounded at 1500 ms; the SDK uses
+  `Topic.getMetadata({ timeout: 1500, retry: null })`, mapping code 5 to false. Other subscription
+  administration calls retain their SDK bounds. The exported `PubSubSdkModule.topic()` facade uses
+  `getMetadata` for topic inspection.
+- Exported `ICustomMessageBroker extends IMessageBroker` adds optional methods:
+
+  ```typescript
+  interface ICustomMessageBroker extends IMessageBroker {
+    publishWithHeaders?<T>(topic: string, message: T, headers: Readonly<Record<string, string>>, options?: PublishOptions): Promise<void>;
+    requestWithHeaders?<TReq, TRes>(topic: string, request: TReq, headers: Readonly<Record<string, string>>, options?: RequestOptions): Promise<TRes>;
+  }
+  ```
+
+  `CustomMessagingOptions.instance` has this type. The wrapper always validates caller publish
+  options, then calls the header member when available; absence falls back, warning once when
+  non-empty trace headers would be dropped. Framework trace headers must arrive as
+  `MessageMetadata.headers` from `subscribe`. RPC and `fanOut` delivery/confirmation remain the
+  instance's responsibility. Health derives from `isHealthy`, not a private `reachability`;
+  `subscribeWithHeaders` is not called.
+
+- A full outbox sweep (`endedBy: 'publish-limit'`, zero failures) starts one coalesced follow-up and
+  continues while full, including after `dispatch()` with scheduling off. Follow-ups yield through
+  `runtime.setTimeout(..., 0)` so event-loop timers run between batches. A sweep with any failure is
+  never followed up. Saturation warns once with `publishLimit` and `intervalMs`, recovery logs at
+  info after a failure-free completed lap. Failures never start or clear an episode. Rows publish
+  serially through claim/publish/mark; call `dispatch()` after commit to avoid up to `intervalMs`
+  (1000 ms default) of waiting. The backlog drains back-to-back, with one claim and one mark per
+  delivered row; there is no chain switch or tuning option. `publishLimit` caps a sweep and
+  `intervalMs` spaces scheduled sweeps; neither throttles the follow-up chain.
+
 ### Registration
 
 ```typescript
@@ -7592,6 +7680,10 @@ type PubSubMessagingOptions = PubSubMessagingOptionsInjected | PubSubMessagingOp
 
 // ── Azure Service Bus — injected transport (client required; credentials optional) ───
 interface ServiceBusMessagingOptionsInjected extends MessagingCommonOptions {
+  /** Whole publish bound, 15000 ms; 0 disables. @since 0.14.0 */
+  publishTimeoutMs?: number;
+  /** Application receive concurrency, integer 1–1000, default 1. @since 0.14.0 */
+  maxConcurrentCalls?: number;
   broker: 'service-bus';
   /** Injected transport (bypasses the lazy SDK load). Required for this arm. */
   client: IServiceBusTransport;
@@ -7613,6 +7705,10 @@ interface ServiceBusMessagingOptionsInjected extends MessagingCommonOptions {
 
 // ── Azure Service Bus — production (connectionString required; client must be omitted) ─
 interface ServiceBusMessagingOptionsProduction extends MessagingCommonOptions {
+  /** Whole publish bound, 15000 ms; 0 disables. @since 0.14.0 */
+  publishTimeoutMs?: number;
+  /** Application receive concurrency, integer 1–1000, default 1. @since 0.14.0 */
+  maxConcurrentCalls?: number;
   broker: 'service-bus';
   /** Connection string for the Service Bus namespace. Required for production. */
   connectionString: string;
@@ -7653,10 +7749,16 @@ interface ServiceBusRetryOptions {
 
 `ServiceBusOptions` — the exported options type of a directly constructed `ServiceBusBroker` —
 carries one more member (**since M95b**): `dataPlaneEvidenceMs?: number`, how long a positive
-data-plane outcome stays authoritative. Default `5000`. A negative outcome remains authoritative
-until a successful publish or a positive management probe contradicts it; elapsed time alone never
-reports a known outage as healthy. It is a broker option rather than a plugin-wide one because no
-other broker has two planes to choose between; the plugin arm does not forward it.
+data-plane outcome (a successful publish or delivered application or reply-inbox message) stays
+authoritative. Default `5000`. Real publish outages and deadlines, and receive outages only from
+source `receive`, record negative evidence under the classification in
+[Broker bounds and custom transport contract](#broker-bounds-and-custom-transport-contract-0140).
+Refusal codes take precedence over `retryable`. An aggregate stays a refusal only when its last
+inner error has a refusal code; every other aggregate is an outage. Refusals stay unchanged and do
+not mark the data plane down. A negative outcome remains authoritative until a successful publish, a
+delivery or a positive management probe contradicts it; elapsed time alone never reports a known
+outage as healthy. It is a broker option rather than a plugin-wide one because no other broker has
+two planes to choose between; the plugin arm does not forward it.
 
 **It must be a safe positive integer, and the constructor REFUSES anything else** rather than
 accepting a value that reads as configured while the window misbehaves. `NaN` — what `Number(env.X)`
@@ -7673,7 +7775,7 @@ type ServiceBusMessagingOptions =
 interface CustomMessagingOptions extends MessagingCommonOptions {
   broker: 'custom';
   /** Pre-built IMessageBroker instance. Required for this arm. */
-  instance: IMessageBroker;
+  instance: ICustomMessageBroker;
 }
 
 /** The factory's single options parameter. */
@@ -7819,7 +7921,7 @@ Signatures (on `IMessageBroker`, from `@setu-ts/common`):
 
 ```typescript
 interface RequestOptions {
-  /** Reply wait budget in ms. @defaultValue 5000 */
+  /** Reply budget in ms; built-in messaging-plugin brokers count it from the call. @defaultValue 5000 */
   readonly timeoutMs?: number;
 }
 
@@ -7854,25 +7956,26 @@ consumer group, needs `IRedisStreamsClient.xread` and `xrevrange` (optional memb
 client without them is refused at that `subscribe()` with `TypeError`), and is not retried by
 `consumerRetry`.
 
-Three errors added in 0.14.0:
+Errors added in 0.14.0:
 
 | Error                                  | Thrown when                                                                                                                                                                       |
 | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `UnroutableMessageError`               | A RabbitMQ publish that required a route (the outbox relay's) came back unroutable. Names the topic and routing key, never the payload. The relay retries the row, then fails it. |
 | `OutboxPublisherConfirmsRequiredError` | The outbox is configured on a RabbitMQ connection without `createConfirmChannel` and return listeners; thrown when the outbox is activated, so `start()` fails.                   |
 | `PubSubDeadLetterTopicMissingError`    | The broker created a subscription with a dead-letter policy and `deadLetterTopic` does not exist. The SDK error is the `cause`.                                                   |
+| `PubSubTopicMissingError`              | A Pub/Sub subscription create failed with gRPC 5; names the topic and subscription, with the SDK error as `cause`.                                                                |
 
 `request` rejects with one of four exported error classes (import from `@setu-ts/messaging-plugin`
 for `instanceof` handling):
 
 <!-- version:history -->
 
-| Error                        | Thrown when                                                                                                                                                                                                                               |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `RequestTimeoutError`        | No reply arrived within `timeoutMs`.                                                                                                                                                                                                      |
-| `RemoteHandlerError`         | The responder threw; `.remoteMessage` carries the remote message.                                                                                                                                                                         |
-| `MessagingNotSupportedError` | **Deprecated — no broker throws this.** Retained for `instanceof` compatibility.                                                                                                                                                          |
-| `PublishTimeoutError`        | The request's publish outlived `publishTimeoutMs`; the message may still be delivered. Carries `topic` and `timeoutMs`, and since 0.12.0 a `504 Gateway Timeout` hint ("The backend did not answer; the request may have been applied."). |
+| Error                        | Thrown when                                                                                                                                                                                                                                                                                                                                      |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `RequestTimeoutError`        | No reply arrived within `timeoutMs`.                                                                                                                                                                                                                                                                                                             |
+| `RemoteHandlerError`         | The responder threw; `.remoteMessage` carries the remote message.                                                                                                                                                                                                                                                                                |
+| `MessagingNotSupportedError` | **Deprecated — no broker throws this.** Retained for `instanceof` compatibility.                                                                                                                                                                                                                                                                 |
+| `PublishTimeoutError`        | The request's publish outlived `publishTimeoutMs`, and that happened within `timeoutMs` (otherwise the request rejects with `RequestTimeoutError` first); the message may still be delivered. Carries `topic` and `timeoutMs`, and since 0.12.0 a `504 Gateway Timeout` hint ("The backend did not answer; the request may have been applied."). |
 
 Two more error classes are exported for the NATS broker's startup prerequisites (M90d / X28-3). Each
 carries the platform error as `cause` **when there is one** — the absent-stream refusal below is a
@@ -7894,7 +7997,7 @@ thrown by `subscribe()`, so a declared subscription rejects `start()` with it:
 
 > **Broker support.** Request-reply is available on **all supported broker types** — in-memory,
 > Redis Streams, RabbitMQ, NATS, Kafka, GCP Pub/Sub, Azure Service Bus, and `custom` (which
-> delegates to the injected `IMessageBroker`).
+> delegates to the injected `ICustomMessageBroker`).
 >
 > **Kafka has one operational prerequisite.** Replies travel on a shared reply topic (`replyTopic`,
 > default `'messaging.replies'`) which **must already exist** — the broker creates no topics, so
@@ -7993,6 +8096,7 @@ export {
   NatsConsumerNameCollisionError,
   OutboxPublisherConfirmsRequiredError, // 0.14.0
   PubSubDeadLetterTopicMissingError, // 0.14.0
+  PubSubTopicMissingError, // 0.14.0
   PubSubSubscriptionBoundElsewhereError,
   PublishTimeoutError,
   RemoteHandlerError,
@@ -8006,6 +8110,7 @@ export type {
   ConsumerRetryOptions,
   CustomMessagingOptions,
   EventsMessagingBridgeOptions,
+  ICustomMessageBroker,
   InMemoryBrokerOptions,
   KafkaMessagingOptions,
   KafkaOptions,
@@ -8264,26 +8369,30 @@ at most one round trip per TTL.
 `data` reports `{ broker, reachable }`, where `reachable` is `true`, `false`, or `'unknown'`.
 
 **Since M95b** reachability reads the plane the application actually uses. The Service Bus broker
-records the outcome of every real publish — the **data plane** — and `reachability()` consults it
-FIRST: a positive success resolves `true` for `ServiceBusOptions.dataPlaneEvidenceMs` (default
-`5000`), while a network-layer failure (a rejection carrying no `statusCode`; a rejected topic or a
-quota error is an application-level fact, never an outage) resolves `false` until a successful
-publish or a positive management probe contradicts it. **Since M101a** that retained failure is
-answered at once: the management probe runs in the background and only a `true` answer clears the
-outcome, for the NEXT read. Before, `reachability()` awaited the probe, whose own 2-second bound
-tied the indicator's, so the indicator's bound fired first and a recorded outage was reported `up`.
-A failure inside a window the indicator has already cached as `up` is reported at the first poll
-after that 5-second cache expires. The plane distinction is the substance: the management round trip
-proves the **management** plane is reachable — evidence about the data plane, never proof of it —
-and that gap is what let a stopped namespace report `up` while every publish threw. Two further
-changes: every arm's probe is bounded by the indicator's `createCachedProbe` (5-second TTL, 2-second
-bound), so a probe that cannot answer — a **hung** broker, the condition a stopped one never
-produces — settles `reachable: 'unknown'` instead of holding `/health` open; and the RabbitMQ probe
-is a real round trip (a throwaway channel open/close), replacing the connection-fault flag read that
-a hung broker never trips. Residual exposure, stated rather than implied: a deployment whose Service
-Bus management plane is unreachable and that publishes nothing keeps reporting
-`reachable: 'unknown'` with status `up` until its first publish — an operator who needs the signal
-can publish synthetically.
+records real publish outcomes (including timeouts), receive outages only from source `receive`, and
+delivered application and reply-inbox messages as **data-plane** evidence. `reachability()` consults
+it FIRST: a successful publish or delivery resolves `true` for
+`ServiceBusOptions.dataPlaneEvidenceMs` (default `5000`); a publish outage or deadline, or a receive
+outage, resolves `false` until a successful publish, delivery or positive management probe
+contradicts it. Refusal codes take precedence over `retryable`. An `AggregateError` stays a refusal
+only when its last inner error has a refusal code; every other aggregate is an outage. See
+[Broker bounds and custom transport contract](#broker-bounds-and-custom-transport-contract-0140) for
+the full classification. Refusals stay unchanged and do not mark the data plane down. **Since
+M101a** that retained failure is answered at once: the management probe runs in the background and
+only a `true` answer clears the outcome, for the NEXT read. Before, `reachability()` awaited the
+probe, whose own 2-second bound tied the indicator's, so the indicator's bound fired first and a
+recorded outage was reported `up`. A failure inside a window the indicator has already cached as
+`up` is reported at the first poll after that 5-second cache expires. The plane distinction is the
+substance: the management round trip proves the **management** plane is reachable — evidence about
+the data plane, never proof of it — and that gap is what let a stopped namespace report `up` while
+every publish threw. Two further changes: every arm's probe is bounded by the indicator's
+`createCachedProbe` (5-second TTL, 2-second bound), so a probe that cannot answer — a **hung**
+broker, the condition a stopped one never produces — settles `reachable: 'unknown'` instead of
+holding `/health` open; and the RabbitMQ probe is a real round trip (a throwaway channel
+open/close), replacing the connection-fault flag read that a hung broker never trips. Residual
+exposure, stated rather than implied: a deployment whose Service Bus management plane is unreachable
+and that has no publish outcome, receive outage or delivery keeps reporting `reachable: 'unknown'`
+with status `up` — an operator who needs the signal can publish synthetically.
 
 Kafka and Pub/Sub also own cached probes (5 s TTL, 2 s bound), protecting direct `isHealthy()`
 callers. Kafka uses `describeCluster()` on a second `<clientId>-health` client (zero retries, 1500
@@ -8742,6 +8851,74 @@ the store's.
 
 Provides background job queue with Memory and Redis adapters.
 
+### Queue bounds and polling options (0.14.0)
+
+`QueuePluginOptions.retryDelayMs?: number | ((attempts: number) => number)` applies to every
+adapter. A number must be finite and non-negative; the function receives the attempt that just
+failed (1 on first delivery). Omitted or `undefined` retains exponential backoff. Other runtime
+types (including `null`, strings, objects and booleans) and negative or non-finite numbers throw
+`RangeError` synchronously at `QueuePlugin(...)` and `QueueService` construction. Results clamp to
+0–2147483647; a throwing function or non-finite result warns once and retries without delay.
+`health?: { probeCacheMs?: number; probeTimeoutMs?: number }` configures the cached reachability
+probe: defaults 5000/2000 ms, integer ranges 0–2147483647 / 1–2147483647. TTL 0 probes every read;
+failures share the cache TTL. Invalid values throw `RangeError` at construction.
+
+Every queue loop-failure line (`queue reserve failed`, `queue poll failed`,
+`queue recurring failed`, `queue depth-probe failed`, `queue recurring enqueue failed`) reports once
+per failure episode at warn (error when warn is absent), then info on recovery with the failure
+count. Their `error` metadata is the one-line `describeError` rendering, including the error name
+and available classifiers/causes, with URL userinfo masked and no stack field added. Job-error
+reports keep their existing format.
+
+`SqsQueueOptions.requestTimeoutMs` and `SnsPublisherOptions.requestTimeoutMs` default to 15000 ms; 0
+disables the whole-call bound (SDK retries included). `deadlineRangeError` validates the range. SQS
+send, delete and visibility commands and both SNS publish methods use it and abort SDK calls on
+expiry. Receive, redrive reads and health probes have the separate bounds below. An operation expiry
+is `BackendOutcomeUnknownError` (504); refused network, HTTP 5xx and throttling answers are 503,
+upgraded to 504 after more than one SDK attempt. In-flight connection loss is 504; other refusals
+pass through unchanged. Redrive reads always use a finite bound: `min(requestTimeoutMs, 10000)` ms,
+or 10000 ms when `requestTimeoutMs` is 0. SNS uses runtime timers when supplied and ambient deadline
+timers otherwise.
+
+`SqsQueueOptions.waitTimeSeconds?: number` defaults to 20, an integer 0–20, and reaches
+`ReceiveMessage.WaitTimeSeconds`. Receive's bound is
+`min(2147483647, waitTimeSeconds * 1000 + requestTimeoutMs)` ms (0 remains unbounded when
+`requestTimeoutMs` is 0). Each name reserves independently, at most one in flight per name.
+Disconnect aborts receives and drains reserve tasks; old generations dispatch and report nothing. An
+injected transport ignoring the abort signal may hold stop until its receive returns. At 50
+configured names with long polling the adapter warns about the SDK's default 50 HTTP sockets.
+
+`ISqsTransport.send`, `getQueueAttributes`, `getQueueUrl`, `delete` and `changeVisibility` gain
+optional trailing `options?: { abortSignal?: AbortSignal }`;
+`receive(queueUrl, max, visibilitySeconds, waitTimeSeconds?, options?)` gains the wait and the same
+signal options. `SqsSdkModule.SQSClient` config accepts `maxAttempts?: number`, and its `send`
+accepts signal options. The SDK probe explicitly selects its own `maxAttempts: 1` client,
+independently of the requested attribute names, and forwards `abortSignal` to the SDK request.
+`SqsQueue.isHealthy(probeTimeoutMs?: number)` uses a 2000 ms default when called directly;
+`QueueService` supplies `health.probeTimeoutMs`. The method exists when `getQueueAttributes` exists
+and reads every distinct configured source URL with `['QueueArn']`, in parallel under individual
+`min(1500, floor(0.75 * health.probeTimeoutMs))` ms bounds: 1500 ms with the default outer 2000 ms,
+750 ms when configured to 1000 ms. With a 1 ms outer bound, the rounded budget is 0 and the probe
+reads false without issuing a request. Expiry aborts a request and reads false before the outer
+timeout. Missing queue, network fault or HTTP 5xx reads false; another response below 500 proves
+reachability. It never rejects. Without the attribute method, an injected `isHealthy` is used if
+available; otherwise reachability is unknown. `ISnsTransport.publish(topicArn, body, options?)` and
+`SnsSdkModule`'s send forward the abort signal. `sqs:GetQueueAttributes` is needed to detect missing
+queues; a 403 still proves reachability, so readiness can pass without that permission.
+Redrive-policy reads retain their permission requirements.
+
+Reserve failures warn once per name and episode and recover at info with `failures`; poll and
+recurring-enqueue failures follow the same rule. RabbitMQ publish paths use the operation-specific
+sources `queue-plugin: rabbitmq enqueue`, `queue-plugin: rabbitmq requeue`,
+`queue-plugin: rabbitmq dead-letter` and `queue-plugin: rabbitmq quarantine`. Definite refusals
+throw `BackendUnavailableError` (503); uncertain confirmations, expiry or close after writing but
+before confirmation throw `BackendOutcomeUnknownError` (504). `QueueService.add` preserves both.
+Driver-error causes are queue-naming wrappers whose own `cause` is the original driver error;
+synthetic deadline or channel-close causes need not have an underlying driver error. Declaration
+rejections say `RabbitMQ could not declare queue <name> before <operation>`, without implying a
+publish occurred. A failed quarantine move produces a safe warning carrying the quarantine source;
+reserve does not reject for that move, and the warning does not expose driver text.
+
 ### Exports
 
 - **`QueuePlugin`** — Plugin factory for registering the queue service
@@ -8793,16 +8970,23 @@ Provides background job queue with Memory and Redis adapters.
     revives an expired claim.
 
 - **`SqsQueueOptions`** — SQS adapter configuration (`queues`, `deadLetterQueues?`,
-  `visibilityTimeoutSeconds?`, `region?`, `credentials?`, `endpoint?`, `client?`).
-  `deadLetterQueues` maps a consumed job name to a target URL, or to `false` to discard that name's
-  exhausted jobs (`onFailed` still runs, the message is deleted with a warning and counted
-  `discarded`); a URL wins over the queue's redrive policy. `visibilityTimeoutSeconds` (default 30)
-  must be an integer from 1 to 43,200, else a `RangeError`.
+  `visibilityTimeoutSeconds?`, `region?`, `credentials?`, `endpoint?`, `client?`,
+  `requestTimeoutMs?`, `waitTimeSeconds?`); bounds and defaults are in
+  [Queue bounds and polling options](#queue-bounds-and-polling-options-0140). `deadLetterQueues`
+  maps a consumed job name to a target URL, or to `false` to discard that name's exhausted jobs
+  (`onFailed` still runs, the message is deleted with a warning and counted `discarded`); a URL wins
+  over the queue's redrive policy. `visibilityTimeoutSeconds` (default 30) must be an integer from 1
+  to 43,200, else a `RangeError`.
 - **`ISqsTransport`** — Structural SQS transport port (injected via `SqsQueueOptions.client`). Since
-  0.14.0: `send(queueUrl, body, delaySeconds?, attributes?)` takes optional SQS message attributes,
-  and two optional members are used to find a dead-letter target:
-  `getQueueAttributes?(queueUrl, names)` and `getQueueUrl?(queueName, ownerAccountId)`. A transport
-  without `getQueueAttributes` can consume only names with an explicit `deadLetterQueues` entry.
+  0.14.0: `send(queueUrl, body, delaySeconds?, attributes?, options?)` takes optional SQS message
+  attributes; `receive(queueUrl, max, visibilitySeconds, waitTimeSeconds?, options?)`,
+  `delete(queueUrl, receiptHandle, options?)` and
+  `changeVisibility(queueUrl, receiptHandle, seconds, options?)` accept the same trailing
+  `options?: { abortSignal?: AbortSignal }`. Two optional members find a dead-letter target:
+  `getQueueAttributes?(queueUrl, names, options?)` and
+  `getQueueUrl?(queueName, ownerAccountId, options?)`, both with the same signal options. A
+  transport without `getQueueAttributes` can consume only names with an explicit `deadLetterQueues`
+  entry.
 - **`SqsReceivedMessage`** — SQS received message shape (`messageId?`, `body`, `receiptHandle`,
   `approximateReceiveCount`)
 - **`SqsSdkModule`** additions (0.14.0) — `GetQueueAttributesCommand`, `GetQueueUrlCommand`
@@ -8838,8 +9022,8 @@ Provides background job queue with Memory and Redis adapters.
 - **`QueueDepths`** — `{ ready, processing, dead }` per job name, as the health indicator publishes
   them
 - **`RecurringOptions`** — Options for `queue.addRecurring()` (re-exported)
-- **`QueueLogger`** — Minimal `error`/`warn` logger surface the service reports background failures
-  through (structurally compatible with `ILogger`)
+- **`QueueLogger`** — Required `error`, optional `warn`/`info` logger surface for background
+  failures and recovery (structurally compatible with `ILogger`)
 - **`QueueDiagnosticsOptions`** — Opt-in minimized attempt/depth observations for the diagnostics
   connector (M98f): `{ enabled: true, instanceAlias, queues, depths? }`
 - **`QueueDepthDiagnosticsOptions`** — Separately bounded depth collection:
@@ -9626,9 +9810,12 @@ asymmetry: a fixed window genuinely knows when it resets.
 - **`WrapOptions`** — Pattern-selection options for `wrap` (re-exported)
 - **`CircuitBreakerPolicy`** — the count arm `{ threshold, timeout, resetTimeout }` (`threshold`
   failures within the rolling `timeout` window, ms) or the rate arm
-  `{ failureRateThreshold, minimumCalls, timeout, resetTimeout }` (re-exported). This version of the
-  plugin supports the count arm only: a rate policy is refused with a `RangeError` when `wrap()`
-  builds the breaker, not at `ResiliencePlugin()`.
+  `{ failureRateThreshold, minimumCalls, timeout, resetTimeout }` (re-exported). Both arms use
+  `createBreakerWindow`; successes never clear failures. The rate arm counts successes and failures
+  toward `minimumCalls`, then trips on a failure at or above the percentage. Its ten buckets of
+  `timeout / 10` ms expire at bucket granularity. Invalid policies throw the shared
+  `breakerPolicyRangeError` refusal during plugin registration for `defaultCircuitBreaker` and at
+  `wrap()` for the selected explicit or default policy; fields of both arms are refused.
 - **`RetryPolicy`** — `limit`, `delay`, `backoff` (re-exported). `limit` is a safe integer at least
   1 (total attempts); `delay` is finite and non-negative in milliseconds. `ResiliencePlugin`
   registration throws `RangeError` for an invalid `defaultRetry`. `IResilienceService.wrap` throws
@@ -9728,11 +9915,18 @@ const pending = guarded(controller.signal);
 controller.abort(); // pending rejects with the caller's reason
 ```
 
-Cancellation is **cooperative**: a call that ignores the signal still runs to completion, and only
-the caller's `await` rejects. Passing a zero-argument `() => Promise<T>` remains valid — it simply
-cannot be cancelled.
+Cancellation is **cooperative**: a function ignoring its signal can still run to completion. The
+timeout layer rejects the caller's wait if its deadline elapses first; without that layer, ignoring
+an abort does not itself reject the call. Passing a zero-argument `() => Promise<T>` remains valid —
+it simply cannot be cancelled.
 
 Breaker/bulkhead state is per-process and per-`wrap`; there is no shared state across instances.
+
+Breaker accounting skips already-aborted calls and records the result of the inner retry/timeout
+layers: rejection is failure, resolution is success. It sees the final result after retries, so a
+timed-out attempt followed by a successful retry records success. A timeout that no retry recovers
+is failure even if the function ignores its signal and later resolves; without a timeout, that
+resolution records success.
 
 ---
 
@@ -13959,8 +14153,8 @@ app.router.post('/users', {
 ## Service Discovery (`@setu-ts/service-discovery-plugin`)
 
 Provider reachability probes are invoked as methods, retaining their receiver. Healthy Kubernetes
-and Consul providers therefore report reachable and allow `/ready` to return 200. Stale-cache
-`degraded` semantics remain unchanged.
+and Consul providers therefore report reachable and allow `/ready` to return 200. Warm lists are
+served from cache and refreshed in the background.
 
 The discovery service caches reachability for 5 s, coalesces concurrent reads, and bounds each probe
 at 2 s; a hung or rejecting probe reports `false`. Consul and Kubernetes probe requests carry an
@@ -14060,29 +14254,32 @@ token from.
 
 ### Options
 
-| Option             | Arms               | Default                      | Behavior                                                             |
-| ------------------ | ------------------ | ---------------------------- | -------------------------------------------------------------------- |
-| `provider`         | all                | —                            | Discriminant; always explicit                                        |
-| `cacheTtlMs`       | all                | `30_000`                     | `0` disables caching so every `resolve` hits the backend             |
-| `strategy`         | all                | `'round-robin'`              | Overridable per `pick()` call via `PickOptions.strategy`             |
-| `ejection`         | all                | see below                    | `false` disables outlier ejection entirely                           |
-| `selfRegistration` | consul, custom     | —                            | Throws `SelfRegistrationNotSupportedError` on the other arms         |
-| `watchIntervalMs`  | static, dns        | `30_000`                     | Absent from the push-based arms rather than silently unread          |
-| `services`         | static             | —                            | Unknown name resolves to `[]`, never a throw                         |
-| `address`          | consul             | —                            | Agent base URL                                                       |
-| `token`            | consul             | —                            | Sent as `X-Consul-Token`; the header is omitted entirely when unset  |
-| `datacenter`       | consul             | —                            | Sent as `?dc=`                                                       |
-| `waitSeconds`      | consul             | `30`                         | Blocking-query `wait`, clamped to Consul's documented maximum of 600 |
-| `namespace`        | kubernetes         | —                            | Required                                                             |
-| `apiServer`        | kubernetes         | in-cluster env               | Absent both, `register()` throws                                     |
-| `token`            | kubernetes         | projected token file         | Used verbatim; otherwise the file is re-read behind a 60 s memo      |
-| `portName`         | kubernetes         | —                            | Unset with one port uses it; unset with several throws               |
-| `mode`             | dns                | —                            | `'srv'` honours RFC 2782 priority tiers; `'a'` reads address records |
-| `domainTemplate`   | dns                | `'{service}.service.consul'` | `{service}` is substituted with the requested name                   |
-| `port`             | dns (`'a'` only)   | —                            | Mandatory on that arm: DNS address records carry no port             |
-| `secure`           | consul, k8s, dns   | `false`                      | Sets `ServiceInstance.secure`, which decides the `https` scheme      |
-| `http`             | consul, kubernetes | `fetch`                      | Overrides `createDefaultDiscoveryHttp()`                             |
-| `discovery`        | custom             | —                            | The application's own `DiscoveryProvider`, used as supplied          |
+| Option               | Arms               | Default                      | Behavior                                                                                                                            |
+| -------------------- | ------------------ | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `provider`           | all                | —                            | Discriminant; always explicit                                                                                                       |
+| `cacheTtlMs`         | all                | `30_000`                     | Age that starts background refresh; `0` refreshes every warm call; outside 0–2147483647 or `NaN` refused                            |
+| `resolveTimeoutMs`   | all                | `2000`                       | Read bound (DNS watch too); `0` unbounded; finite 0–2147483647                                                                      |
+| `emptyAnswerGraceMs` | all                | `30_000`                     | Hold nonempty lists on empty answers; `0` immediate; finite 0–2147483647                                                            |
+| `strategy`           | all                | `'round-robin'`              | Overridable per `pick()` call via `PickOptions.strategy`                                                                            |
+| `ejection`           | all                | see below                    | `false` disables outlier ejection entirely                                                                                          |
+| `selfRegistration`   | consul, custom     | —                            | Throws `SelfRegistrationNotSupportedError` on the other arms                                                                        |
+| `watchIntervalMs`    | static, dns        | `30_000`                     | Absent from the push-based arms rather than silently unread                                                                         |
+| `services`           | static             | —                            | Unknown name resolves to `[]`, never a throw                                                                                        |
+| `address`            | consul             | —                            | Agent base URL                                                                                                                      |
+| `token`              | consul             | —                            | Sent as `X-Consul-Token`; the header is omitted entirely when unset                                                                 |
+| `datacenter`         | consul             | —                            | Sent as `?dc=`                                                                                                                      |
+| `waitSeconds`        | consul             | `30`                         | Blocking-query `wait`, clamped to Consul's documented maximum of 600                                                                |
+| `namespace`          | kubernetes         | —                            | Required                                                                                                                            |
+| `apiServer`          | kubernetes         | in-cluster env               | Absent both, `register()` throws                                                                                                    |
+| `token`              | kubernetes         | projected token file         | Used verbatim; otherwise the file is re-read behind a 60 s memo                                                                     |
+| `portName`           | kubernetes         | —                            | Unset with one port uses it; unset with several throws                                                                              |
+| `mode`               | dns                | —                            | `'srv'` honours RFC 2782 priority tiers; `'a'` reads address records                                                                |
+| `domainTemplate`     | dns                | `'{service}.service.consul'` | `{service}` is substituted with the requested name                                                                                  |
+| `port`               | dns (`'a'` only)   | —                            | Mandatory on that arm: DNS address records carry no port                                                                            |
+| `servers`            | dns                | host resolver                | Nonempty IP literals with optional ports, IPv6 ports bracketed; requires `runtime.createDnsResolver` (Node, Bun, Deno; not Workers) |
+| `secure`             | consul, k8s, dns   | `false`                      | Sets `ServiceInstance.secure`, which decides the `https` scheme                                                                     |
+| `http`               | consul, kubernetes | `fetch`                      | Overrides `createDefaultDiscoveryHttp()`                                                                                            |
+| `discovery`          | custom             | —                            | The application's own `DiscoveryProvider`, used as supplied                                                                         |
 
 ### Outlier ejection
 
@@ -14113,45 +14310,103 @@ before the socket binds, so the instance is advertised a moment before it can se
 harmless only because Consul marks a newly registered service critical until its first check passes
 and every read here sends `passing=true`.
 
+The Consul default id is `<serviceName>@<address>:<port>`, stable across restarts. An explicit `id`
+wins. Within the service name and address, `%` becomes `%25` and `@` becomes `%40`; other characters
+(including IPv6 colons) remain readable. Deregistration encodes the whole id in the URL path.
+
 ### Exports
 
-| Export                              | Kind      | Purpose                                                                  |
-| ----------------------------------- | --------- | ------------------------------------------------------------------------ |
-| `ServiceDiscoveryPlugin`            | function  | The plugin factory                                                       |
-| `ServiceDiscoveryPluginOptions`     | type      | The discriminated option union                                           |
-| `StaticDiscoveryOptions`            | interface | The `'static'` arm                                                       |
-| `ConsulDiscoveryOptions`            | interface | The `'consul'` arm                                                       |
-| `KubernetesDiscoveryOptions`        | interface | The `'kubernetes'` arm                                                   |
-| `DnsDiscoveryOptions`               | type      | The `'dns'` arm (`SrvDnsDiscoveryOptions \| ADnsDiscoveryOptions`)       |
-| `CustomDiscoveryOptions`            | interface | The `'custom'` arm                                                       |
-| `StaticServiceDefinition`           | interface | One entry of a static service list                                       |
-| `EjectionOptions`                   | interface | Ejection tuning                                                          |
-| `SelfRegistration`                  | interface | What this instance advertises                                            |
-| `SelfRegistrationCheck`             | interface | The mandatory health check                                               |
-| `DiscoveryProvider`                 | interface | The provider port, for the `'custom'` arm                                |
-| `StaticProvider`                    | class     | The `'static'` provider                                                  |
-| `ConsulProvider`                    | class     | The `'consul'` provider                                                  |
-| `KubernetesProvider`                | class     | The `'kubernetes'` provider                                              |
-| `DnsProvider`                       | class     | The `'dns'` provider                                                     |
-| `IDiscoveryHttp`                    | interface | The injectable HTTP seam (buffered + streaming)                          |
-| `DiscoveryHttpResponse`             | interface | Buffered response shape                                                  |
-| `DiscoveryHttpStream`               | interface | Streaming response shape                                                 |
-| `createDefaultDiscoveryHttp`        | function  | The default seam over `fetch`                                            |
-| `DiscoveryUnavailableError`         | class     | Cold backend failure (branded 503), missing DNS resolver, k8s multi-port |
-| `SelfRegistrationNotSupportedError` | class     | `selfRegistration` on an arm that cannot register                        |
+| Export                              | Kind      | Purpose                                                                                                  |
+| ----------------------------------- | --------- | -------------------------------------------------------------------------------------------------------- |
+| `ServiceDiscoveryPlugin`            | function  | The plugin factory                                                                                       |
+| `ServiceDiscoveryPluginOptions`     | type      | The discriminated option union                                                                           |
+| `StaticDiscoveryOptions`            | interface | The `'static'` arm                                                                                       |
+| `ConsulDiscoveryOptions`            | interface | The `'consul'` arm                                                                                       |
+| `KubernetesDiscoveryOptions`        | interface | The `'kubernetes'` arm                                                                                   |
+| `DnsDiscoveryOptions`               | type      | The `'dns'` arm (`SrvDnsDiscoveryOptions \| ADnsDiscoveryOptions`)                                       |
+| `CustomDiscoveryOptions`            | interface | The `'custom'` arm                                                                                       |
+| `StaticServiceDefinition`           | interface | One entry of a static service list                                                                       |
+| `EjectionOptions`                   | interface | Ejection tuning                                                                                          |
+| `SelfRegistration`                  | interface | What this instance advertises                                                                            |
+| `SelfRegistrationCheck`             | interface | The mandatory health check                                                                               |
+| `DiscoveryProvider`                 | interface | The provider port, for the `'custom'` arm                                                                |
+| `StaticProvider`                    | class     | The `'static'` provider                                                                                  |
+| `ConsulProvider`                    | class     | The `'consul'` provider                                                                                  |
+| `KubernetesProvider`                | class     | The `'kubernetes'` provider                                                                              |
+| `DnsProvider`                       | class     | The `'dns'` provider; constructor throws `RangeError` for `resolveTimeoutMs` outside finite 0–2147483647 |
+| `IDiscoveryHttp`                    | interface | The injectable HTTP seam (buffered + streaming)                                                          |
+| `DiscoveryHttpResponse`             | interface | Buffered response shape                                                                                  |
+| `DiscoveryHttpStream`               | interface | Streaming response shape                                                                                 |
+| `createDefaultDiscoveryHttp`        | function  | The default seam over `fetch`                                                                            |
+| `DiscoveryUnavailableError`         | class     | Cold backend failure (branded 503), missing DNS resolver, k8s multi-port                                 |
+| `SelfRegistrationNotSupportedError` | class     | `selfRegistration` on an arm that cannot register                                                        |
 
 ### Notes
 
-- Registers a `service-discovery` health indicator reporting `provider`, `cachedServices`,
-  `watchedServices`, `ejectedInstances`, and `degraded`. It reads the cache's own observed state and
-  never issues a backend call, so a health scrape does not become load against Consul. `'degraded'`
-  means a refresh failed and a stale snapshot is being served; `'down'` is unreachable by
-  construction, because with nothing cached the caller already received a
-  `DiscoveryUnavailableError`.
-- `onClose` unsubscribes every active watch and clears ejection state.
-- The cache is read-through on the **monotonic** clock, with per-service in-flight coalescing (a
-  burst of concurrent `pick()`s for one cold service issues one backend read) and stale-on-failure.
-  A watch event invalidates that name's entry immediately.
+- Registers a `service-discovery` indicator: `provider`, `cachedServices`, `watchedServices`,
+  `ejectedInstances`, `degraded`, `reachable`, `everResolved`, `staleForMs`. Consul and Kubernetes
+  issue reachability probes cached 5 s and bounded at 2 s. DNS uses its last lookup outcome,
+  including a bounded-out lookup; before a lookup or after an absent-name answer it is reachable.
+  `down` means never resolved and unreachable; otherwise `up`, so a warm cache at any age stays
+  ready.
+- `data.degraded` is true if a warm name's last read failed or an empty answer is held during its
+  grace; the status stays `up`. Visible with `HealthPlugin({ details: true })`. `staleForMs` is the
+  age of the oldest list whose last refresh failed, zero when none is failing. Empty grace does not
+  raise the age. Both read and watch paths hold nonempty lists for `emptyAnswerGraceMs`; the watch
+  listener receives the held list. A per-name timer starts a coalesced, retry-spaced background read
+  at the grace deadline. If still empty, replacement reaches every watcher without another backend
+  event. Changes from reads also notify watchers once; unchanged watch deliveries still notify. A
+  nested delivery stops the older broadcast, so remaining subscribers never receive it after the new
+  list. Nonempty answers, replacement and close clear the timer. A cold empty answer (a name with no
+  list yet, such as an absent DNS name) is cached like any other, but at most 256 unwatched names
+  that have only ever answered empty stay cached; past that, the oldest is evicted (a failing one
+  last), and watched names are never evicted. The cap covers only empty-only names. Nonempty cached
+  names remain until `close()`: a provider answering arbitrary request-supplied names can grow the
+  cache without bound. A read of a watched name still starts a background refresh once its list is
+  `cacheTtlMs` old. Subscribers to one name share one provider watch; a later subscriber receives
+  the cached list at once. A listener may receive the current list on subscription and the same list
+  more than once. The provider watch stops when the last subscriber unsubscribes. Each listener
+  failure is isolated from discovery and other subscribers; it is logged at `warn` as
+  `service-discovery-plugin: watch listener for '<name>' failed` with the masked error and no
+  instance data, once per name until every failing listener has succeeded, unsubscribed, or its
+  watch stopped. A read that started before a newer watch delivery neither replaces the delivered
+  list nor marks the name failed or starts retry spacing; a superseded failure opens no outage or
+  recovery log.
+- Warm names are served from cache, refreshed in the background on the monotonic clock; cold reads
+  await one bounded, coalesced read. Failed background refreshes retry per name after 1, 2, 4, 8,
+  16, then 30 s; success resets spacing. Cold failures are not spaced and leave no cached failure
+  state. A name keeps its reporter while its failure run is open and drops it at recovery; at most
+  256 cold names keep one at once; a 257th cold failure evicts the least recently failing cold name.
+  Warm names with nonempty lists retain their reporter until recovery. Resolve warnings of names
+  with no non-empty list (never resolved, or only ever empty) share a budget of 20 `warn` lines a
+  minute (past it `debug`, with one notice per minute window); a name with a non-empty list always
+  warns. Per-name reporters warn on first/changed error, debug on identical repeats, info on
+  recovery, with URL userinfo masked. DNS can also log its probe failure.
+- DNS absent-name codes `ENOTFOUND`, `ENODATA` and Deno `NotFound` through bounded causes and
+  aggregates resolve `[]` only when every member says absent; other failures reject and affect
+  health. Use a trusted resolver. On Deno SERVFAIL also reads as absence after the grace rule.
+- DNS `servers` accepts `127.0.0.1`, `127.0.0.1:7853`, `::1`, `[::1]:53`; ports are decimal 1–65535,
+  default 53. Host names, empty lists/entries, malformed addresses and IPv6 zones are refused at
+  construction with `RangeError` naming the entry (an empty list:
+  `servers must be a non-empty array`). Bare `::1:5353` is an IPv6 address on port 53; a port suffix
+  needs brackets. The option requires `runtime.createDnsResolver` (Node, Bun, Deno; not Workers);
+  otherwise startup refuses naming `servers`. Without it, `runtime.dns` is used. `resolveTimeoutMs`
+  bounds the whole lookup across all servers, one attempt each; fractional values round up for the
+  runtime's integer bound. On Deno the underlying lookup may end about 2 s past the bound. Record
+  TTLs are not read: `cacheTtlMs` is the age threshold for starting a background refresh, not a
+  bound on returned data.
+- `DiscoveryProvider.resolve(serviceName, signal?)` receives the read bound's signal. Consul and
+  Kubernetes forward it; DNS races its resolver and ignores late outcomes. DNS watch ticks are
+  bounded and arm the interval before the first lookup. Reads and watches share at most one raw
+  lookup per name until it settles, including across aborted or timed-out cold reads. Each watch
+  skips ticks while that lookup remains pending, even after the caller-facing bound. An abandoned
+  lookup may keep running in the resolver until its own timeout: the resolver takes no signal.
+  Stopping a watch preserves the prior lookup outcome.
+- `onClose` invalidates every watch and clears cache, in-flight, retry, reporter and ejection state
+  before attempting every provider stop; cleanup failures surface together after all stops. A watch
+  whose provider setup is still pending at close is stopped when that setup settles, and a failure
+  of that stop rejects every `watch()` waiting on that setup. Late refreshes do not write state, and
+  reads still queued when close runs never call the provider.
 - `pick` and `resolveUrl` funnel through one implementation, so both honour the same configured
   strategy and the same ejection filter.
 - Ejection state is **per-process**. A cluster-wide view is a distributed-consensus problem and is
@@ -14160,26 +14415,39 @@ and every read here sends `passing=true`.
   `/var/run/secrets/kubernetes.io/serviceaccount/ca.crt`; no code change fixes the cluster CA from
   inside the process. The `http` option is the escape hatch for a caller-supplied TLS-configured
   client.
+- Async watch listener rejections follow the same isolated warning path as synchronous throws. A
+  fulfilled listener promise clears its failure without blocking other subscribers. Only the latest
+  call to each listener can settle its failure state; older settlements are ignored. Unsubscribing
+  or closing during a delivery skips removed listeners in the snapshot. Stopping the last watch
+  reapplies the empty-only cap and releases watch sequencing once no older read can settle.
+  `staleForMs` measures time since the last successful refresh that was not a held empty answer; an
+  identical successful list resets that age too. Abandoned or older Kubernetes token reads cannot
+  overwrite newer cached credentials or send after cancellation.
 
 ---
 
 ### Health status
 
 Since M70c the indicator composes three facts. `everResolved` is `false` until the first successful
-provider read, so a backend that was never reached is `down`, not `up` (the X10-3 fix). `degraded`
-means a stale cache is being served. `isHealthy()` is the cached reachability probe (Consul
-`/v1/status/leader`, Kubernetes a `limit=1` EndpointSlice LIST).
+provider read, so a backend that was never reached is `down`, not `up` (the X10-3 fix).
+`data.degraded` is true when a warm name's last read failed or an empty answer is held during its
+grace; the status stays `up`. Visible with `HealthPlugin({ details: true })`. `isHealthy()` is
+Consul's `/v1/status/leader` probe, Kubernetes' `limit=1` EndpointSlice LIST, or DNS's last lookup
+outcome. Every provider's `isHealthy()` is read through the same 5 s cache.
 
 Since 0.13.0 a failing probe logs its reason through the application logger: one `warn` naming the
 cause when the failure starts (a Deno `UnknownIssuer` TLS rejection, an HTTP status), `debug` for
 identical repeats, and one `info` on recovery, under the source `service-discovery-plugin: <kind>`.
 `DiscoveryProvider.isHealthy?()` may reject with that reason instead of resolving `false`; the
-service counts a rejection as unreachable, and the Kubernetes provider rejects this way. A
-cold-resolve `DiscoveryUnavailableError` message now ends with the cause; its public `503` detail is
-unchanged. A Kubernetes service-account token or Consul ACL token holding anything but visible ASCII
-is refused with a fixed `DiscoveryUnavailableError` that never contains the token, before any
-request is built; as a configuration fault it passes through unbranded, so a cold resolve that needs
-it answers `500`.
+service counts a rejection as unreachable. The Kubernetes provider (since 0.13.0) and the DNS
+provider (since 0.14.0) reject this way. A cold backend failure is wrapped in a branded
+`DiscoveryUnavailableError` whose message ends with the cause; its public `503` detail is unchanged.
+This includes a Kubernetes API token rejection (`401`/`403`). Every provider-thrown
+`DiscoveryUnavailableError` passes through unbranded, so a cold resolve answers `500`. The built-in
+providers throw it for a multi-port Kubernetes service with no `portName`, a missing projected token
+file or no runtime `fs` when no explicit token was supplied, or a Kubernetes service-account /
+Consul ACL token holding anything but visible ASCII. The token fault has a fixed message that never
+contains the token and is raised before any request is built.
 
 | Status | Meaning                                                                                                                                                                              |
 | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -14187,7 +14455,7 @@ it answers `500`.
 | `down` | The provider has never resolved and is unreachable.                                                                                                                                  |
 
 `data` reports
-`{ provider, cachedServices, watchedServices, ejectedInstances, degraded, reachable, everResolved }`.
+`{ provider, cachedServices, watchedServices, ejectedInstances, degraded, reachable, everResolved, staleForMs }`.
 
 Since M113o, serving a stale cache or losing backend reachability after resolution keeps `up`.
 `data.degraded` and `data.reachable` preserve visibility without draining serving replicas.
@@ -14644,7 +14912,7 @@ reaches `redactors[<string>]`):
 | `createCachedProbe(options)`                           | function  | Builds a cached, coalesced, time-bounded reachability probe from `{ probe, hrtime, ttlMs?, timeoutMs?, setTimer?, clearTimer? }`. `hrtime` and the timer seam come from `IRuntimeServices` so a custom runtime's clock and timers are honoured; the timers fall back to the ambient ones. Every plugin's `isHealthy()` is built through it so a `/health` scrape cannot become load against the backend; a probe that rejects or exceeds `timeoutMs` resolves `false`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `withDeadline(run, options)`                           | function  | **Since M101a.** Runs one backend call under a bound whose expiry is a recorded failure: `run` receives an `AbortSignal` to forward; the call is raced against the deadline (an injected seam may ignore the signal), and on expiry the signal is aborted and the promise REJECTS with `options.onTimeout()`. The call's own rejection is never swallowed. `timeoutMs: 0` arms no timer. The request-path counterpart of `createCachedProbe`, which never rejects. Prefer a client's native per-command timeout where one exists                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `deadlineRangeError(name, timeoutMs)`                  | function  | **Since M101a.** Returns the `RangeError` naming `name` for a deadline outside `0`–`2147483647` (including `NaN`), or `null` when valid — so an option holder can refuse a bad value at construction with the same message `withDeadline` uses                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `createBreakerWindow(policy, now)`                     | function  | **Since 0.14.0.** The circuit-breaker trip rule, written once; the SDK client's breaker runs on it, the resilience plugin keeps its own count-arm window in this release (also served alone at `@setu-ts/common/breaker-window`, which imports nothing at run time). Returns an `IBreakerWindow` (`recordSuccess()`, `recordFailure(): boolean` — `true` when the failure trips the policy —, `reset()`, `failures`). Count arm: exact timestamps, trips at `threshold` failures less than `timeout` old, keeps at most `threshold`. Rate arm: ten buckets of `timeout / 10` ms aligned on the clock (a call counts for between `0.9 · timeout` and `timeout`), trips when the window holds at least `minimumCalls` calls and `failures * 100 / calls >= failureRateThreshold`; a success never trips. A success never clears failures. `now` is a monotonic millisecond clock; the policy is checked with `breakerPolicyRangeError` (thrown) and copied                                                                                                                                                                                                                                                                                                                     |
+| `createBreakerWindow(policy, now)`                     | function  | **Since 0.14.0.** The circuit-breaker trip rule, written once; the SDK client's breaker and the resilience plugin both run on it (also served alone at `@setu-ts/common/breaker-window`, which imports nothing at run time). Returns an `IBreakerWindow` (`recordSuccess()`, `recordFailure(): boolean` — `true` when the failure trips the policy —, `reset()`, `failures`). Count arm: exact timestamps, trips at `threshold` failures less than `timeout` old, keeps at most `threshold`. Rate arm: ten buckets of `timeout / 10` ms aligned on the clock (a call counts for between `0.9 · timeout` and `timeout`), trips when the window holds at least `minimumCalls` calls and `failures * 100 / calls >= failureRateThreshold`; a success never trips. A success never clears failures. `now` is a monotonic millisecond clock; the policy is checked with `breakerPolicyRangeError` (thrown) and copied                                                                                                                                                                                                                                                                                                                                                             |
 | `breakerPolicyRangeError(policy)`                      | function  | **Since 0.14.0.** Returns the `RangeError` for an invalid `CircuitBreakerPolicy`, or `null`: fields of both arms or neither are refused; `threshold` and `minimumCalls` are positive safe integers; `failureRateThreshold` is 1–100; `timeout` is above 0 (count) or at least 10 (rate) and at most `2147483647`; `resetTimeout` is `0`–`2147483647`. Messages read `circuitBreaker.<field> must be <rule>; received <value>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `IBreakerWindow`                                       | type      | **Since 0.14.0.** The window `createBreakerWindow` returns                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `DeadlineOptions`                                      | type      | **Since M101a.** `{ timeoutMs, onTimeout, timing? }` for `withDeadline`; `timing` is the `setTimer`/`clearTimer` surface, typically `resolveProbeTiming(ctx.runtime)`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
@@ -17150,28 +17418,100 @@ grpc.addService(AnotherDefinition, anotherImpl);
 | `serve`         | `boolean`                                | `true`  | `false` registers the capability for calling only: no request is claimed and no procedure, health or reflection service is served; `services` must then be empty. Not a boolean → `TypeError` at `GrpcPlugin()`. Since `0.13.0`.                                             |
 | `clients`       | `Record<string, GrpcClientOptions>`      | `{}`    | Per-target client defaults, keyed by the `target` passed to `grpcClient()`. Each entry is validated at `GrpcPlugin()`. Since `0.13.0`.                                                                                                                                       |
 
-> Native gRPC-binary requests (`application/grpc`, `+proto`, `+json`) are refused with a
-> Trailers-Only `UNIMPLEMENTED` (`grpc-status: 12`). No runtime the plugin loads on exposes the
-> HTTP/2 trailers the native protocol requires. Connect and gRPC-Web are fully supported.
+> Native gRPC-binary (`application/grpc`, `+proto`, `+json`) is served on Node and Bun with
+> `RuntimePlugin({ http2 })`; elsewhere it is refused with a Trailers-Only `UNIMPLEMENTED`
+> (`grpc-status: 12`). Connect and gRPC-Web are fully supported.
 
 ### Exports
 
-| Export                 | Kind     | Purpose                                                                                       |
-| ---------------------- | -------- | --------------------------------------------------------------------------------------------- |
-| `GrpcPlugin`           | function | Plugin factory — registers `IGrpcService` under `CAPABILITIES.GRPC`                           |
-| `grpcClient`           | function | `grpcClient(services, definition, target, options?)`: a typed Connect `Client` (`0.13.0`)     |
-| `grpcClientProvider`   | function | The same client as an `@Module` provider entry under a token (`0.13.0`)                       |
-| `GrpcService`          | class    | The `IGrpcService` implementation; exported so tests can compose it without subclassing       |
-| `adaptConnectModule`   | function | Structural adaptation of raw Connect/Protobuf modules into the internal `ConnectRuntime` port |
-| `GrpcUnavailableError` | class    | **Deprecated** — nothing throws it since M70a; `handleRequest` needs no adapter capability    |
-| `GrpcRuntimeLoadError` | class    | A Connect/Protobuf-ES specifier, or connect-node on a client's first call, cannot be imported |
-| `GrpcDescriptorError`  | class    | Thrown when an embedded descriptor set cannot be decoded or lacks its expected service        |
-| `GrpcPluginOptions`    | type     | The factory parameter shape; `readMaxBytes`, `serve`, `clients` are `@since 0.13.0`           |
-| `GrpcClientOptions`    | type     | Re-exported from `@setu-ts/common`: `basePath`, `protocol`, `httpVersion`, `timeoutMs`        |
-| `ConnectModuleLike`    | type     | The four-module bundle `adaptConnectModule` accepts                                           |
+| Export                        | Kind     | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ----------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GrpcPlugin`                  | function | Plugin factory — registers `IGrpcService` under `CAPABILITIES.GRPC`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `grpcClient`                  | function | `grpcClient(services, definition, target, options?)`: a typed Connect `Client` (`0.13.0`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `grpcClientProvider`          | function | The same client as an `@Module` provider entry under a token (`0.13.0`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `GrpcService`                 | class    | The `IGrpcService` implementation; exported so tests can compose it without subclassing                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `adaptConnectModule`          | function | Structural adaptation of raw Connect/Protobuf modules into the internal `ConnectRuntime` port                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `GrpcUnavailableError`        | class    | **Deprecated** — nothing throws it since M70a; `handleRequest` needs no adapter capability                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `GrpcRuntimeLoadError`        | class    | A Connect/Protobuf-ES specifier, or connect-node on a client's first call, cannot be imported                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `GrpcDescriptorError`         | class    | Thrown when an embedded descriptor set cannot be decoded or lacks its expected service                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `GrpcExcessiveLoadError`      | class    | `@since 0.14.0`. The `cause` of a `ResourceExhausted` client call whose stream was reset with HTTP/2 `ENHANCE_YOUR_CALM` before the response headers, by the server or by this client's own session over its memory cap (this client's behaviour looked excessive); never reported against the instance and not resent                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `GrpcHeaderListTooLargeError` | class    | `@since 0.14.0`. The `cause` of a call over both the peer's advertised HTTP/2 header-list limit and 8 KiB, or over 65536 octets when no header-list limit was known when the call started and its stream is refused on an open session (on Node, the client's HTTP/2 library refused to send it). `size` is the sent list's RFC 7541 §4.1 size; `limit` is the advertised limit or the client's 65536-octet threshold. Constructor: `(size, limit, reason?: 'unadvertised-refusal')`; the optional reason selects the message for the latter case. Never reported or resent. At or under 8 KiB, exceeding an advertised limit instead counts against the instance and is resent once. Calls started before peer SETTINGS skip the advertised-limit check |
+| `GrpcPluginOptions`           | type     | The factory parameter shape; `readMaxBytes`, `serve`, `clients` are `@since 0.13.0`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `GrpcClientOptions`           | type     | Re-exported from `@setu-ts/common`: `basePath`, `protocol`, `httpVersion`, `timeoutMs`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `ConnectModuleLike`           | type     | The four-module bundle `adaptConnectModule` accepts                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 > `ConnectRuntime` and the structural Connect facades are **not** exported. They are an internal
 > port; publishing them would commit the package to a shape that tracks Connect's own API.
+
+### Client outcomes and cancellation
+
+An instance fails when it did not answer, refused the stream, returned `Unavailable`,
+`Unimplemented`, `DeadlineExceeded` (wire or not), or returned `Canceled` on its own. Every other
+server answer reports success, including application codes and `Internal`, `Unknown`, `DataLoss`,
+except an `Internal` for a status Connect itself cannot decode. The same codes without a server
+answer fail. A request that makes a healthy handler throw must not eject replicas. A replica whose
+handlers fail every call with `Internal` (a broken dependency, say) is not ejected by call outcomes.
+Take it out through readiness (health checks) instead. On the default `connect` protocol a
+well-formed JSON error object (`application/json`) on any non-200 unary answer is read as a server
+answer, its code taken from the body's `code` field or else from the HTTP status (404
+`Unimplemented`; 429, 502, 503, 504 `Unavailable`; 400 `Internal`; 401 and 403 their auth codes; any
+other status `Unknown`); it fails only when that code is `Unavailable`, `Unimplemented`,
+`DeadlineExceeded` or `Canceled`, so a wrong service or proxy answering a JSON 400, 401, 403 or 500
+is not ejected either; an HTML error page is no answer and fails. A stream reset with HTTP/2
+`ENHANCE_YOUR_CALM` before the response headers (by the server, or by this client's own HTTP/2
+session when it is over its memory cap) (RFC 9113 §7: this client's behaviour looked excessive, as
+Node's server says for more than 128 header fields) is never counted against the instance and is not
+resent, whatever the call sent: it fails as `ResourceExhausted` (grpc-go's mapping) with
+`GrpcExcessiveLoadError` as its `cause`. Caller abort reports nothing. A few client-side faults
+raised before the request leaves (serialization, `writeMaxBytes`, a request header Node refuses)
+report nothing. The serialization and write-size exclusions apply only with no response metadata:
+Connect's binary serialization failure (`serialize binary: …`, `Internal`) and its exact
+`writeMaxBytes` refusal (`ResourceExhausted`). A refused-header code
+(`ERR_HTTP2_INVALID_CONNECTION_HEADERS`, `ERR_INVALID_CHAR`) within five cause-chain objects is
+excluded whatever the metadata: a connection-specific header on HTTP/2 (`connection`, `keep-alive`,
+`proxy-connection`, `upgrade`, `transfer-encoding`, `http2-settings`, `te` other than `trailers`) or
+a control character in a header value on HTTP/1.1. A header name or value the WHATWG `Headers`
+rejects fails the call before any instance is picked, so it is never reported. A list over the
+peer's advertised `SETTINGS_MAX_HEADER_LIST_SIZE` is stopped immediately once SETTINGS are known. If
+it is also over 8 KiB (8192 octets), it is the caller's fault: `GrpcHeaderListTooLargeError`, no
+report and no resend. At or under 8 KiB it counts as `failure` against the instance; unary calls are
+resent once to another pick within the remaining deadline, like a refused stream: that peer
+advertised less than any gRPC default. If the resend meets the same fault, the caller gets
+`Unavailable` with a message naming the header size and advertised limit. When no header-list limit
+was known when the call started, only a `REFUSED_STREAM` on a sent list over 65536 octets becomes
+`GrpcHeaderListTooLargeError` (on Node the client's HTTP/2 library refused to send it; another peer
+may refuse it itself), with `size` equal to that RFC 7541 §4.1 list size and `limit` equal to the
+client's 65536-octet threshold. At or under 65536, a refusal still reports failure and is resent; an
+accepted larger list passes through. A refusal from a peer shutting down (its session closed or
+destroyed) stays a refused stream and is resent. Any other error follows the outcome rule above; a
+marked drain `Unavailable` reports failure too, whether or not it is resent. Streaming reports
+success at headers; later iteration errors report nothing. Aborting thousands of in-flight calls at
+once can trip a Node peer's stream-reset limit (GOAWAY `INTERNAL_ERROR`), which fails the session's
+calls and reports the instance failed, with the same ejection bounds. Tight caller deadlines can
+eject healthy instances under discovery's ejection limits. Unary refused streams and `Unavailable`
+errors whose metadata carries exactly `x-setu-unprocessed: shutdown` are resent once on a new pick
+within the remaining deadline, regardless of wire status. The kernel's pre-pipeline drain answer
+carries this marker even with a custom error responder; over HTTP/2 a draining Setu server on Node
+refuses the new stream instead, so the marked 503 reaches a client over HTTP/1.1 or through a proxy.
+Streaming calls, unmarked errors, other marker values and other codes are not resent; the second
+refusal surfaces. Caller abort prevents resend. The instance still reports failure. The header is
+reserved: an application setting it on its own `Unavailable` claims no processing and gets one
+resend of that unary call; the kernel does not strip it. The plugin's own post-close 503 is
+unmarked. Discover per-pod addresses (headless DNS mode `'a'` or Kubernetes) to balance calls: one
+Service address pins the session to one pod.
+
+Cancelling a response stream aborts the handler's combined `ctx.signal` before awaiting iterator
+cleanup with no bound. A handler ignoring the signal holds the stream until it yields. Unary signals
+are unchanged.
+
+A wire `Internal` for a status Connect itself cannot decode is a protocol failure when the server
+sent it as its own status; a peer relaying a downstream's invalid-status message under a valid
+status stays an answer. Status details (`grpc-status-details-bin`) take precedence over the header.
+A valid `grpc-status: 13` remains an application answer. The resend's remaining deadline is checked
+after discovery picks again; an exhausted budget sends nothing and records no outcome for that
+attempt. Header-list size uses Node's Latin-1 encoding, one octet per UTF-16 code unit in names and
+values, plus 32 per field. Bun sends UTF-8, so values above U+007F are undercounted there; gRPC
+metadata values are ASCII by spec.
 
 ### Notes
 
@@ -17200,8 +17540,9 @@ grpc.addService(AnotherDefinition, anotherImpl);
 - The request handed to `handleRequest` is **reconstructed** from the mapped `IRequest` (method,
   URL, headers, buffered body), because the framework mapping has already consumed the original
   body. Cloning every request before mapping would tax the whole application to serve the gRPC
-  minority. Trailers do not survive the round trip — M49 already records that native gRPC-binary
-  trailers work on no runtime this plugin runs on, so no working path regresses.
+  minority. Trailers do not survive the round trip — M49 recorded that native gRPC-binary trailers
+  then worked on no runtime this plugin ran on, so no working path regressed (native gRPC over
+  HTTP/2 arrived in 0.13.0).
 - **`inject()` CAN exercise RPC.** Since M70a the kernel dispatches gRPC from its terminal handler,
   and `inject()` attaches the undisturbed web `Request` as `IRequest.raw` before running the
   pipeline, so an injected request reaches RPC dispatch exactly as a socket request does — the
@@ -17236,33 +17577,39 @@ grpc.addService(AnotherDefinition, anotherImpl);
   `grpcClient(services, definition, target, options?)` resolves `IGrpcService` and calls the
   optional `IGrpcService.client?(definition, target, options?): unknown`, returning Connect's typed
   `Client`. A `target` that is a service name resolves through `CAPABILITIES.SERVICE_DISCOVERY` on
-  every call, and the client reports each outcome (`failure` for `Unavailable`, `success` otherwise)
-  so a refusing instance is ejected; an absolute `http(s)://` URL is used as is. A name with no
-  discovery registered throws `TypeError` at `grpcClient()`, as does a target carrying credentials
-  (`user:password@`, with or without a scheme) a URL target with a query or fragment, a URL that
-  does not parse, or a name outside the service-name grammar (letters, digits, `.`, `_`, `-`),
-  without repeating it. Each reply message is bounded by `GrpcPluginOptions.readMaxBytes` (default 4
-  MiB). Each client HTTP/2 session may buffer 64 MB (`maxSessionMemory`; Node's 10 MB default reset
-  streams with several 1 MB replies in flight). Calls share one HTTP/2 session per instance (64
-  origins at most; the least recently used is forgotten, never closed by the client, and closed by
-  connect-node after 60 s with no stream; the application's stop closes the rest), have a 5 s
-  deadline, carry the active span as `traceparent` when telemetry is registered, and reject with
-  `ConnectError(Unavailable)` when no instance is known, when the discovery backend fails
-  (`could not resolve "<target>"`, cause kept), or after the application stops. Each definition
-  caches at most 256 clients (least recently used evicted). A stream the server refused
-  (`REFUSED_STREAM`, never processed — a server shutting down) is reported as the instance's failure
-  and rejects as `Unavailable`; a unary call is first sent once more on a fresh pick, within what is
-  left of its deadline (its own or the configured one). Only the refusal itself is resent, never an
-  error a server sent whose message names the code. `GrpcClientOptions` (`common`): `basePath`
-  (`''`), `protocol` (`'connect'` | `'grpc'` | `'grpc-web'`, default `'connect'`), `httpVersion`
-  (`'2'` | `'1.1'`, default `'2'`; `'grpc'` needs `'2'`), `timeoutMs` (1–2147483647, default
-  `5000`); per-call options override `GrpcPluginOptions.clients[target]`, which overrides the
-  defaults. The transport is `@connectrpc/connect-node`, an optional peer loaded on the first call.
-  On Cloudflare Workers the client refuses with a `TypeError` at `grpcClient()`/`client()`
-  (`workerd` has no `node:http2` client; HTTP/1.1 calls hang). On Deno it is not safe yet: Deno's
-  Node-style HTTP clients can crash the process natively when their peer goes away (a Deno defect,
-  reproduced without Setu). `grpcClientProvider(provide, definition, target, options?)` returns the
-  same client as a `ModuleFactoryProvider` (`inject: [CAPABILITIES.GRPC]`, `scope: 'singleton'`) for
+  every call, and reports outcomes by the instance-reporting rule above: no answer, a refused
+  stream, `Unavailable`, `Unimplemented`, `DeadlineExceeded` or peer `Canceled` reports failure;
+  other server answers succeed, except a status Connect itself cannot decode. Caller cancellation
+  and the client-fault exclusions above report nothing. A refusing instance can be ejected; an
+  absolute `http(s)://` URL is used as is. A name with no discovery registered throws `TypeError` at
+  `grpcClient()`, as does a target carrying credentials (`user:password@`, with or without a scheme)
+  a URL target with a query or fragment, a URL that does not parse, or a name outside the
+  service-name grammar (letters, digits, `.`, `_`, `-`), without repeating it. Each reply message is
+  bounded by `GrpcPluginOptions.readMaxBytes` (default 4 MiB). Each client HTTP/2 session may buffer
+  64 MB (`maxSessionMemory`; Node's 10 MB default reset streams with several 1 MB replies in
+  flight). Calls share one HTTP/2 session per instance (64 origins at most; the least recently used
+  is forgotten, never closed by the client, and closed by connect-node after 60 s with no stream;
+  the application's stop closes the rest), have a 5 s deadline, carry the active span as
+  `traceparent` when telemetry is registered, and reject with `ConnectError(Unavailable)` when no
+  instance is known, when the discovery backend fails (`could not resolve "<target>"`, cause kept),
+  or after the application stops. Each definition caches at most 256 clients (least recently used
+  evicted). A stream the server refused (`REFUSED_STREAM`, never processed — a server shutting down)
+  is reported as the instance's failure and rejects as `Unavailable`; a unary call is first sent
+  once more on a fresh pick, within what is left of its deadline (its own or the configured one).
+  The retry setup wait races caller abort and the remaining deadline; if stopped before sending, the
+  original refusal remains the answer and that unsent attempt records no outcome. A unary
+  `Unavailable` whose metadata carries exactly `x-setu-unprocessed: shutdown` (a server draining
+  before its pipeline ran) is resent once in the same way. Only these two are resent, never an error
+  a server sent whose message names the code. `GrpcClientOptions` (`common`): `basePath` (`''`),
+  `protocol` (`'connect'` | `'grpc'` | `'grpc-web'`, default `'connect'`), `httpVersion` (`'2'` |
+  `'1.1'`, default `'2'`; `'grpc'` needs `'2'`), `timeoutMs` (1–2147483647, default `5000`);
+  per-call options override `GrpcPluginOptions.clients[target]`, which overrides the defaults. The
+  transport is `@connectrpc/connect-node`, an optional peer loaded on the first call. On Cloudflare
+  Workers the client refuses with a `TypeError` at `grpcClient()`/`client()` (`workerd` has no
+  `node:http2` client; HTTP/1.1 calls hang). On Deno it is not safe yet: Deno's Node-style HTTP
+  clients can crash the process natively when their peer goes away (a Deno defect, reproduced
+  without Setu). `grpcClientProvider(provide, definition, target, options?)` returns the same client
+  as a `ModuleFactoryProvider` (`inject: [CAPABILITIES.GRPC]`, `scope: 'singleton'`) for
   `@Module({ providers })`, so a decorated class takes it with `@Inject(provide)`; its options and
   target are checked when it is called, and the container's client is the one `grpcClient` returns
   for the same arguments.
@@ -17292,7 +17639,7 @@ grpc.addService(AnotherDefinition, anotherImpl);
 - **Descriptors are addressed by their suffixed proto path.** Reflection clients ask for
   `example/echo.proto`; Protobuf-ES's `DescFile.name` drops the `.proto` suffix while `proto.name`
   retains it, and the registry keys on the latter.
-- **Lazy loading.** The four npm specifiers (`@connectrpc/connect@^2.1.2`,
+- **Lazy loading.** The four npm specifiers (`@connectrpc/connect@^2.2.0`,
   `@bufbuild/protobuf@^2.7.0`, `@bufbuild/protobuf@^2.7.0/wkt`) are loaded on first `register()`.
   Absence throws `GrpcRuntimeLoadError` with the install command.
 - **No adapter seam.** Since M70a the kernel dispatches gRPC from its terminal handler after the
