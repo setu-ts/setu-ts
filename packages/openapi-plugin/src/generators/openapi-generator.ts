@@ -153,6 +153,13 @@ function schemaId(schema: unknown): string | undefined {
  * @param hint - The raw name hint
  * @returns A PascalCase identifier safe as a component name
  */
+function toPascalCase(hint: string): string {
+  const parts = hint.split(/[^A-Za-z0-9]+/).filter(Boolean);
+  const joined = parts.map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join('');
+  const prefixed = joined.replace(/^[0-9]+/, (digits) => `N${digits}`);
+  return prefixed || 'Schema';
+}
+
 /**
  * The binary file field both the `formFile()` path and the upload branch
  * document: a string in binary form, so the SDK codegen types it `Blob`.
@@ -167,13 +174,6 @@ function binaryField(description: unknown): OpenApiSchemaObject {
     contentMediaType: 'application/octet-stream',
     ...(typeof description === 'string' ? { description } : {}),
   };
-}
-
-function toPascalCase(hint: string): string {
-  const parts = hint.split(/[^A-Za-z0-9]+/).filter(Boolean);
-  const joined = parts.map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join('');
-  const prefixed = joined.replace(/^[0-9]+/, (digits) => `N${digits}`);
-  return prefixed || 'Schema';
 }
 
 /**

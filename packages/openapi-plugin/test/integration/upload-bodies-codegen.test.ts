@@ -44,4 +44,48 @@ describe('the generated client of a real upload route', () => {
       await app.stop();
     }
   });
+
+  it('generates a client for two upload routes that share one body schema', async () => {
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        ValidationPlugin(),
+        OpenApiPlugin({ title: 'Uploads', version: '1', swagger: false }),
+      ],
+    });
+    const body = z.object({ title: z.string() });
+    for (const path of ['/a', '/b']) {
+      app.router.post(path, {
+        middleware: [createUploadMiddleware(), validateBody(body, { forms: true })],
+        handler: (ctx) => ctx.response.json({ ok: true }),
+      });
+    }
+    // A non-upload route sharing the same schema keeps the hoisted component.
+    app.router.post('/plain', {
+      handler: (ctx) => ctx.response.json({ ok: true }),
+      schema: { body },
+    });
+    try {
+      await app.start();
+      const served = await app.fetch(new Request('http://localhost/openapi.json'));
+      expect(served.status).toBe(200);
+      const doc = (await served.json()) as OpenApiDocument;
+      for (const path of ['/a', '/b']) {
+        const media = doc.paths[path]!.post!.requestBody!.content['multipart/form-data']!;
+        expect(media.schema.$ref, `${path} is flat`).toBeUndefined();
+        expect(media.schema.allOf, `${path} is not allOf`).toBeUndefined();
+        expect(media.schema.properties?.['title']).toEqual({ type: 'string' });
+        expect(media.schema.properties?.['file']).toBeDefined();
+      }
+      const plain = doc.paths['/plain']!.post!.requestBody!.content['application/json']!;
+      const ref = plain.schema.$ref;
+      expect(ref, 'the non-upload route keeps its $ref').toMatch(/^#\/components\/schemas\//);
+      const name = ref!.slice('#/components/schemas/'.length);
+      expect(doc.components?.schemas?.[name], 'the component exists').toBeDefined();
+      // The real SDK codegen accepts the whole document (no allOf in multipart).
+      expect(() => generateOpenApiClient(doc as unknown as SdkOpenApiDocument)).not.toThrow();
+    } finally {
+      await app.stop();
+    }
+  });
 });

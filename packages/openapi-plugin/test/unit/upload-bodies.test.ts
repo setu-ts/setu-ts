@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod-v4';
 import type { MiddlewareFunction, RouteInfo, UploadMetadata } from '@setu-ts/common';
 import { withFormFileMetadata, withUploadMetadata, withValidationMetadata } from '@setu-ts/common';
+import { formFile, formJson } from '@setu-ts/validation-plugin/zod';
 import { OpenApiGenerator } from '../../src/index.ts';
 
 const binary = {
@@ -138,7 +139,26 @@ describe('upload routes: every upload middleware contributes (§3.2)', () => {
     expect(media.encoding).toEqual({ photo: { contentType: 'image/jpeg' } });
   });
 
-  it('warns and documents the file fields alone when the body is not a plain object', () => {
+  it('merges the upload field, a formFile field and a formJson field into one encoding object', () => {
+    const body = z.object({
+      title: z.string(),
+      photo: formFile({ mimeTypes: ['image/jpeg'] }),
+      data: formJson(z.object({ id: z.string() })),
+    });
+    const doc = generator().generate([
+      route('/all-encodings', body, [
+        upload({ fieldname: 'file', maxBytes: 10, mimeTypes: ['image/png', 'image/jpeg'] }),
+      ]),
+    ]);
+    const media = doc.paths['/all-encodings']!.post!.requestBody!.content['multipart/form-data']!;
+    expect(media.encoding).toEqual({
+      file: { contentType: 'image/png, image/jpeg' },
+      photo: { contentType: 'image/jpeg' },
+      data: { contentType: 'application/json' },
+    });
+  });
+
+  it('warns once and documents the file fields alone when the body is not a plain object', () => {
     const warnings: string[] = [];
     const doc = new OpenApiGenerator({
       title: 'Uploads',
@@ -152,7 +172,64 @@ describe('upload routes: every upload middleware contributes (§3.2)', () => {
     const media = doc.paths['/union']!.post!.requestBody!.content['multipart/form-data']!;
     expect(media.schema.properties?.['file']).toEqual(array);
     expect(media.schema.properties?.['title']).toBeUndefined();
-    expect(warnings.some((message) => message.includes('/union'))).toBe(true);
+    const matching = warnings.filter((message) => message.includes('/union'));
+    expect(matching).toHaveLength(1);
+  });
+
+  it('warns once and documents the file fields alone for a nullable object body', () => {
+    const warnings: string[] = [];
+    const doc = new OpenApiGenerator({
+      title: 'Uploads',
+      version: '1',
+      onWarning: (message: string) => warnings.push(message),
+    }).generate([
+      route('/nullable', z.object({ title: z.string() }).nullable(), [
+        upload({ fieldname: 'file', maxBytes: 10 }),
+      ]),
+    ]);
+    const media = doc.paths['/nullable']!.post!.requestBody!.content['multipart/form-data']!;
+    expect(media.schema.properties?.['file']).toEqual(array);
+    expect(media.schema.properties?.['title']).toBeUndefined();
+    const matching = warnings.filter((message) => message.includes('/nullable'));
+    expect(matching).toHaveLength(1);
+  });
+
+  it('flattens an intersection body without warning', () => {
+    const warnings: string[] = [];
+    const doc = new OpenApiGenerator({
+      title: 'Uploads',
+      version: '1',
+      onWarning: (message: string) => warnings.push(message),
+    }).generate([
+      route(
+        '/both',
+        z.intersection(z.object({ title: z.string() }), z.object({ other: z.string() })),
+        [upload({ fieldname: 'file', maxBytes: 10 })],
+      ),
+    ]);
+    const media = doc.paths['/both']!.post!.requestBody!.content['multipart/form-data']!;
+    expect(media.schema.$ref).toBeUndefined();
+    expect(media.schema.allOf).toBeUndefined();
+    expect(media.schema.properties).toMatchObject({
+      title: { type: 'string' },
+      other: { type: 'string' },
+      file: array,
+    });
+    expect(warnings.filter((message) => message.includes('/both'))).toHaveLength(0);
+  });
+
+  it('does not warn for a plain-object body', () => {
+    const warnings: string[] = [];
+    new OpenApiGenerator({
+      title: 'Uploads',
+      version: '1',
+      onWarning: (message: string) => warnings.push(message),
+    }).generate([
+      route('/plain-body', z.object({ title: z.string() }), [
+        upload({ fieldname: 'file', maxBytes: 10 }),
+      ]),
+    ]);
+    expect(warnings).toHaveLength(0);
   });
 
   it('warns once when a body validator does not accept form bodies (D19)', () => {
