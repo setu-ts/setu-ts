@@ -17975,8 +17975,8 @@ by `D1Adapter`'s constructor instead, where the adapter is built.)
   queue's own binding, or a `deadLetter` that is its own producer, is refused, since each exhausted
   job would loop; a second binding to the same queue cannot be detected (a binding does not expose
   its queue's name), so it must name a different queue in `wrangler.toml`. `retryDelaySeconds` (a
-  number, or a function of the failed attempt) passes `retry({ delaySeconds })`, bounded by
-  `maxDelaySeconds` (floored to whole seconds).
+  number, or a function of the failed attempt) passes `retry({ delaySeconds })`, rounded up to whole
+  seconds and bounded by `maxDelaySeconds`, itself floored to whole seconds.
 - **A trace crosses the queue (0.14.0).** `WorkersBrokerOptions.telemetry` (a thunk;
   `CloudflarePlugin` resolves `CAPABILITIES.TELEMETRY` per message) runs `publish` and `request` in
   a `producer` span whose `traceparent` is written to the envelope's framework `trace` field (never

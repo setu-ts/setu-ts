@@ -222,8 +222,9 @@ Cloudflare deletes a message that runs out of retries, so the adapter keeps the 
   binding does not expose its queue's name: point the dead-letter binding at a different queue in
   `wrangler.toml`.
 - **`retryDelaySeconds`** spaces redeliveries: a number of seconds, or a function of the attempt
-  that failed, bounded by `maxDelaySeconds` (floored to whole seconds). `0` redelivers at once,
-  overriding the queue's `retry_delay`; omitted, the queue's own `retry_delay` applies.
+  that failed, rounded up to whole seconds and bounded by `maxDelaySeconds`, itself floored to whole
+  seconds. `0` redelivers at once, overriding the queue's `retry_delay`; omitted, the queue's own
+  `retry_delay` applies.
 
 ## Messaging
 
@@ -508,9 +509,10 @@ when that connection is a member of the room. Without the arm, `ws.room()` and `
   which route broadcasts count against.
 - **`room.size` is this isolate's count** of open members, as everywhere else.
 - **While a link makes its first open** it queues up to 64 frames and 1 MiB of frame data, counted
-  in UTF-8 bytes as the hub's cap is. A broadcast that would pass the byte budget, or is above the
-  hub's 32 MiB cap, goes through the hub's HTTP publish instead, where the hub refuses one above the
-  cap with 413 and the failure is logged.
+  in UTF-8 bytes as the hub's cap is. A broadcast that would pass the byte budget, is above the
+  hub's 32 MiB cap, or already excludes the 16 connections a frame can name (so the link cannot add
+  its own), goes through the hub's HTTP publish instead, where the hub refuses one above the cap
+  with 413 and the failure is logged.
 - **A lost link** reopens for as long as its connection is open: after 0.5 s, 1 s and 2 s, then
   doubling to a 30 s cap. While it waits to reopen it refuses every frame, so broadcasts go through
   the hub's HTTP publish rather than waiting on a socketless link for as long as the outage lasts. A

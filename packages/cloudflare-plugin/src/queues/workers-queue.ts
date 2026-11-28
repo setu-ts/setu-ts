@@ -153,7 +153,8 @@ export interface WorkersQueueOptions {
   /**
    * Largest `delayMs` this queue will accept, in **seconds**. Defaults to
    * 86400, the platform maximum. A larger delay throws rather than being
-   * silently truncated by the platform.
+   * silently truncated by the platform. As the cap on `retryDelaySeconds` it
+   * is floored to whole seconds.
    */
   readonly maxDelaySeconds?: number;
   /**
@@ -178,8 +179,9 @@ export interface WorkersQueueOptions {
   readonly deadLetter?: IQueueProducer | false;
   /**
    * Seconds before a failed job is redelivered: a number, or a function of
-   * the attempt that failed. Bounded to 0 to `maxDelaySeconds`. Omitted, the
-   * queue's own `retry_delay` applies.
+   * the attempt that failed. Rounded up to whole seconds and bounded to 0 to
+   * `maxDelaySeconds` (itself floored, since the platform takes whole seconds
+   * only). Omitted, the queue's own `retry_delay` applies.
    * @since 0.14.0
    */
   readonly retryDelaySeconds?: RetryDelaySeconds;
