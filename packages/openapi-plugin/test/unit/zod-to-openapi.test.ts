@@ -192,3 +192,58 @@ describe('inlining a primitive definition (review: siblings and instance data)',
     expect((out.properties?.['blob'] as { examples?: unknown }).examples).toEqual([data]);
   });
 });
+
+describe('a branded JSON Schema carrying $defs is refused (review)', () => {
+  const withDefs = (keyword: '$defs' | 'definitions') =>
+    withJsonSchema({
+      type: 'object',
+      properties: { a: { $ref: `#/${keyword}/A` } },
+      [keyword]: { A: { type: 'string' } },
+    });
+  const generate = (schema: Record<string, unknown>) =>
+    new OpenApiGenerator({ title: 't', version: '1' }).generate([
+      {
+        method: 'POST',
+        path: '/x/:a',
+        definition: { handler: () => undefined as never, schema },
+      } as RouteInfo,
+    ]);
+  const sites: readonly (readonly [string, (s: unknown) => Record<string, unknown>])[] = [
+    ['params', (s) => ({ params: s })],
+    ['query', (s) => ({ query: s })],
+    ['headers', (s) => ({ headers: s })],
+    ['body', (s) => ({ body: s })],
+    ['response', (s) => ({ response: { 200: { schema: s } } })],
+    [
+      'response header',
+      (s) => ({ response: { 200: { description: 'ok', headers: { 'x-a': { schema: s } } } } }),
+    ],
+  ];
+  for (const [site, at] of sites) {
+    for (const keyword of ['$defs', 'definitions'] as const) {
+      it(`refuses one at the ${site} site (${keyword})`, () => {
+        expect(() => generate(at(withDefs(keyword)))).toThrow(
+          expect.objectContaining({
+            name: 'OpenApiDocumentOptionsError',
+            reason: 'json-schema-defs',
+            message: expect.stringMatching(/addSchema.*#\/components\/schemas\//),
+          }),
+        );
+      });
+    }
+  }
+
+  it('refuses a nested $defs, and accepts a $defs key inside a default value', () => {
+    expect(() =>
+      zodToOpenApi(
+        withJsonSchema({
+          type: 'object',
+          properties: { a: { type: 'object', $defs: { B: { type: 'string' } } } },
+        }),
+      ),
+    ).toThrow(expect.objectContaining({ reason: 'json-schema-defs' }));
+    expect(
+      zodToOpenApi(withJsonSchema({ type: 'object', default: { $defs: { not: 'a schema' } } })),
+    ).toEqual({ type: 'object', default: { $defs: { not: 'a schema' } } });
+  });
+});

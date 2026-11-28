@@ -10,6 +10,7 @@
  */
 
 import { jsonSchemaOf } from '@setu-ts/common';
+import { OpenApiDocumentOptionsError } from '../errors.ts';
 
 /**
  * OpenAPI 3.1 schema object.
@@ -438,6 +439,47 @@ function inlineInSubschemas(
 }
 
 /**
+ * Refuses a branded JSON Schema that carries its own `$defs` or `definitions`.
+ *
+ * A branded schema is placed into the OpenAPI document verbatim, where a
+ * `#/$defs/...` pointer resolves against the DOCUMENT root, which has no
+ * `$defs`: the reference would dangle and strict validators and client
+ * generators reject the document. Shared parts belong in
+ * `components/schemas`, registered through `addSchema`, and referenced as
+ * `#/components/schemas/<name>`. Only schema positions are searched, so a
+ * `default` or `examples` value with a `$defs` key is not refused.
+ *
+ * @param schema - The branded schema
+ * @throws {OpenApiDocumentOptionsError} reason `json-schema-defs`
+ */
+function refuseLocalDefinitions(schema: object): void {
+  const visit = (node: unknown): void => {
+    if (node === null || typeof node !== 'object' || Array.isArray(node)) return;
+    const record = node as Record<string, unknown>;
+    for (const keyword of ['$defs', 'definitions'] as const) {
+      if (Object.hasOwn(record, keyword)) {
+        throw new OpenApiDocumentOptionsError(
+          'json-schema-defs',
+          `A JSON Schema branded with withJsonSchema carries '${keyword}', whose '#/${keyword}/...' ` +
+            `pointers would dangle in an OpenAPI document. Register each shared part with ` +
+            `addSchema (or the OPENAPI_SCHEMA contribution) and reference it as ` +
+            `'#/components/schemas/<name>'.`,
+        );
+      }
+    }
+    for (const [keyword, value] of Object.entries(record)) {
+      if (SUBSCHEMA_KEYWORDS.has(keyword) || SUBSCHEMA_LIST_KEYWORDS.has(keyword)) {
+        if (Array.isArray(value)) value.forEach(visit);
+        else visit(value);
+      } else if (SUBSCHEMA_MAP_KEYWORDS.has(keyword) && isSchemaMap(value)) {
+        Object.values(value).forEach(visit);
+      }
+    }
+  };
+  visit(schema);
+}
+
+/**
  * Keywords whose value IS a schema. `items` is listed here because 2020-12
  * makes it a single schema; a pre-2020-12 document spelling it as a list is
  * still handled, so an adapted document never depends on the draft.
@@ -707,7 +749,10 @@ export class ZodToOpenApi {
     // before the Zod check: the brand is the only signal, so an object that
     // also carries a `toJSONSchema` still passes through via the brand.
     const branded = jsonSchemaOf(schema);
-    if (branded !== undefined) return deepFreezeCopy(branded);
+    if (branded !== undefined) {
+      refuseLocalDefinitions(branded);
+      return deepFreezeCopy(branded);
+    }
 
     // Recognize schemas by the public conversion method.
     const candidate = schema as Partial<Zod4SchemaLike> | undefined | null;
