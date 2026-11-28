@@ -9811,13 +9811,13 @@ middleware can decline to read; capping the read for every reader needs a stream
 Since 0.14.0 the middleware `createUploadMiddleware` returns is branded with the uploads it accepts
 (`withUploadMetadata` from `@setu-ts/common`: the field name, `maxSize` as `maxBytes`, `maxFiles`,
 `allowedMimeTypes` as `mimeTypes`), so a documentation generator can describe the route's multipart
-body (`@setu-ts/openapi-plugin` does not read it yet); the brand itself changes no behaviour.
-Options it cannot describe are refused when the middleware is built (`RangeError` naming the rule: a
-non-empty `fieldname`, whole-number `maxSize` and `maxFiles` of at least 1, `allowedMimeTypes` an
-array of strings). Since 0.14.0 every `StorageService` call refuses a key with a `.` or `..` path
-segment with a `400` hint (fixed detail); the S3, B2, GCS and Azure providers, used directly, refuse
-one too. An empty key or one of only `/`, or one that is not a string (a `String` object included),
-is refused the same way.
+body (`@setu-ts/openapi-plugin` documents the route as multipart from it); the brand itself changes
+no request behaviour. Options it cannot describe are refused when the middleware is built
+(`RangeError` naming the rule: a non-empty `fieldname`, whole-number `maxSize` and `maxFiles` of at
+least 1, `allowedMimeTypes` an array of strings). Since 0.14.0 every `StorageService` call refuses a
+key with a `.` or `..` path segment with a `400` hint (fixed detail); the S3, B2, GCS and Azure
+providers, used directly, refuse one too. An empty key or one of only `/`, or one that is not a
+string (a `String` object included), is refused the same way.
 
 Since M94b the middleware parses through the request's `formData` accessor (or the same shared
 `parseFormBody` when the request omits it), and a part carrying NO `filename` under the field name
@@ -11577,15 +11577,20 @@ array of files lists only multipart, with binary string schemas
 MIME encoding constraints when present. The effective declared body wins over the derived schema. A
 route that uploads through `createUploadMiddleware` from `@setu-ts/storage-plugin` is documented as
 `multipart/form-data` only (whether or not it declares a body): the generator reads the upload brand
-the middleware carries (`uploadMetadataOf`) and documents its field as a binary file — an array
-unless `maxFiles` is exactly 1, not required unless the declared body lists it as required, with the
-field's `encoding` `contentType` from the brand's MIME allow-list. A declared body's properties are
-merged in; a validation body brand without `forms: true` no longer forces JSON when an upload brand
-is present. A `formJson()` part carries an `encoding` entry (`contentType: 'application/json'`) on
-the multipart and urlencoded arms (OpenAPI 3.1.1: `encoding` applies to both), or on the multipart
-arm only when the body has a file field. A route whose multipart body has a file field and a
-`formJson()` field cannot yet be generated into a typed client: `setu client` refuses the document
-(the SDK half is M143k's).
+each upload middleware carries (`uploadMetadataOf`), and every one adds its field as a binary file,
+`{ type: 'string', format: 'binary', contentMediaType: 'application/octet-stream' }` (an array of it
+unless `maxFiles` is exactly 1), not required unless the declared body lists it as required, with
+the field's `encoding` `contentType` from the brand's MIME allow-list; the body's own `formFile()`
+and `formJson()` encodings are kept. The declared body is merged into one flat object, never
+`allOf`, and a component that inlining leaves unreferenced is not emitted (no document emits a
+component nothing references, `addSchema` registrations excepted). A body that is not a plain object
+(a union or a nullable object; an intersection of objects is merged with no warning) is documented
+by its file fields alone, with one `onWarning` naming the route. A validation body brand without
+`forms: true` keeps the document multipart and warns once, naming the route. A `formJson()` part
+carries an `encoding` entry (`contentType: 'application/json'`) on the multipart and urlencoded arms
+(OpenAPI 3.1.1: `encoding` applies to both), or on the multipart arm only when the body has a file
+field. A route whose multipart body has a file field and a `formJson()` field cannot yet be
+generated into a typed client: `setu client` refuses the document (the SDK half is M143k's).
 
 ### Deriving The Success Status From The Handler
 

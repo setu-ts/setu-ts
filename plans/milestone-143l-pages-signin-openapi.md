@@ -337,13 +337,15 @@ the developer impact: the upgrade-note line and the way out. The D-numbers are t
   per-origin document body is built on demand and cached per origin in a bounded map (1,000 entries,
   LRU), since the predicate is app code. The predicate receives `{ protocol, host, origin }` from
   `requestOriginOf`, whose proxy trust is http-security's (`TRUSTED_PROXIES`; without http-security
-  it falls back to the request URL, `common/src/request-origin.ts:27-36`); it is called once per
-  challenge or metadata request; a throw is treated as `false` and logged once at `warn`. The
-  substituted URL passes the same `isAcceptableUrl` check as the configured one (https, or http on a
-  localhost name, `config.ts:97-100`); one that fails uses the fixed value and is warned about once
-  per origin. Assumption stated in the README: the per-host `public, max-age=300` document is
-  correct in a shared cache because the cache keys on the host the origin was derived from, which
-  holds for a proxy that sets `X-Forwarded-Host` from `Host`.
+  it falls back to the request URL, `common/src/request-origin.ts:27-36`); it is called before the
+  per-origin cache on every challenge and metadata request for a non-base host, and on every bearer
+  request to one when `issuers` is configured (D21); a throw, or a result other than `true` (D23: a
+  Promise, whose rejection is swallowed, or any non-boolean), is treated as `false` and logged once
+  at `warn`. The substituted URL passes the same `isAcceptableUrl` check as the configured one
+  (https, or http on a localhost name, `config.ts:97-100`); one that fails uses the fixed value and
+  is warned about once per origin. Assumption stated in the README: the per-host
+  `public, max-age=300` document is correct in a shared cache because the cache keys on the host the
+  origin was derived from, which holds for a proxy that sets `X-Forwarded-Host` from `Host`.
 - **Why:** RFC 9728 §3.1 forms the metadata URL from the resource identifier and §3.3 requires the
   returned `resource` to equal it, so a per-host resource needs a per-host document. Keeping the
   host decision behind an app predicate preserves the module's rule that a spoofed `Host` cannot

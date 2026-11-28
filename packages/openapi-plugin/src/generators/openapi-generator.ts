@@ -1122,8 +1122,9 @@ export class OpenApiGenerator {
     // document derives it the way springdoc derives it from the upload
     // parameter. A validation body brand without `forms: true` does not change
     // the document — the upload branch wins — but the generator warns once
-    // through `onWarning`, naming the route and saying the validator answers
-    // a multipart request with `415` until the application adds `forms: true`.
+    // through `onWarning`, naming the route and saying its body validator does
+    // not accept form bodies (`forms: true`); until it does, that validator
+    // answers a multipart request `415`.
     const uploads = (route.definition.middleware ?? [])
       .map(uploadMetadataOf)
       .filter((brand) => brand !== undefined);

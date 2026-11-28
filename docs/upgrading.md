@@ -28,6 +28,11 @@ cutting a release renames that heading to the version and is a rename, not a rec
   referenced exactly once (or one that is a primitive or a nullable primitive) is now inlined; its
   content moves inline. A generated client that imported such a type name loses it; the way out is
   `.meta({ id })` on that child.
+- **Documents drop components nothing references.** A `components.schemas` entry no operation
+  reaches through a `$ref` (directly or through another emitted component) is no longer emitted —
+  for example the body an upload route now inlines flat. A schema registered through `addSchema` is
+  always kept. A generated client that imported such an unused type loses it; the way out is to
+  register the schema with `addSchema`.
 - **`onWarning`** (a `OpenApiGeneratorOptions` callback) is the plugin's warning channel: a
   hand-declared `Authorization`, `Accept` or `Content-Type` header parameter is dropped from the
   operation's parameters with one warning per route (OpenAPI 3.1 says such a parameter "SHALL be
