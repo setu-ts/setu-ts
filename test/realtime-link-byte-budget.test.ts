@@ -140,9 +140,13 @@ describe('a room broadcast while a link waits to reopen', () => {
     fixture: Awaited<ReturnType<typeof world>>,
     member: IWebSocketConnection,
   ): Promise<void> {
+    const before = fixture.namespace.clients.length;
     fixture.rooms.open(member, () => true);
     await settle();
-    const socket = fixture.namespace.clients.at(-1);
+    // Exactly one new socket, this member's: the test must reach the reopen
+    // state rather than a member with no link at all.
+    expect(fixture.namespace.clients).toHaveLength(before + 1);
+    const socket = fixture.namespace.clients[before];
     socket?.close();
     socket?.fire('close', { data: '' });
   }

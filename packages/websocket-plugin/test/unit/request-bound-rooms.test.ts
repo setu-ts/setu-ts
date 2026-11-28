@@ -191,6 +191,8 @@ describe('request-bound rooms on Workers', () => {
 
     expect(a.transport.sent).toEqual(['all']);
     expect(b.transport.sent).toEqual(['all']);
+    // Over a's own link: a lost dispatch context would go through the hub.
+    expect(h.hub.posts).toBe(0);
     expect(h.world.violations).toEqual([]);
   });
 

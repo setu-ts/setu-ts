@@ -42,6 +42,12 @@ const DEFAULT_CONCURRENCY = 1;
 /** The platform's default `max_retries`, and this queue's default `maxRetries`. */
 const DEFAULT_MAX_RETRIES = 3;
 
+/**
+ * Serialization for a forwarded body JSON carries, named rather than left to
+ * the default, which `no_queues_json_messages` turns to `v8`.
+ */
+const JSON_BODY: QueueSendOptions = { contentType: 'json' };
+
 /** Serialization for a forwarded body JSON cannot carry: structured clone. */
 const STRUCTURED_CLONE: QueueSendOptions = { contentType: 'v8' };
 
@@ -481,6 +487,9 @@ export class WorkersQueue implements IQueue {
       return;
     }
 
+    // The final attempt's dead-letter copy is the payload as it arrived: the
+    // processor and onFailed get `job.data` itself and may change it.
+    const arrived = message.attempts >= budget ? cloneOf(envelope) : envelope;
     const headers = readEnvelopeHeaders(envelope.headers);
     const job: IJob = {
       id: envelope.id,
@@ -502,7 +511,7 @@ export class WorkersQueue implements IQueue {
           budget,
         });
         await this.#notifyFailed(registration, job, error);
-        await this.#settleExhausted(registration.deadLetter, queue, message, envelope, error);
+        await this.#settleExhausted(registration.deadLetter, queue, message, arrived, error);
         return;
       }
       this.#reportQuietly('error', 'cloudflare-queue: processor failed, message retried', {
@@ -594,20 +603,29 @@ export class WorkersQueue implements IQueue {
     // On a delivery past the processor's last attempt the copy carries no
     // error text, so a payload near the Queues size limit is not pushed over it.
     const lastChance = message.attempts > this.#maxRetries;
-    const now = this.#now;
-    const copy = {
-      ...(envelope === undefined ? { body: message.body } : envelope),
-      ...(now === undefined ? {} : { failedAt: now() }),
+    // A clock that throws leaves `failedAt` out, as having none does.
+    let failedAt: number | undefined;
+    try {
+      failedAt = this.#now?.();
+    } catch {
+      failedAt = undefined;
+    }
+    // Cloned as one graph and the fields added to the clone, so an envelope
+    // that refers to itself still does in the copy.
+    const base: object = envelope === undefined ? { body: message.body } : envelope;
+    const copy = cloneOf(base) as Record<string, unknown>;
+    Object.assign(copy, {
+      ...(failedAt === undefined ? {} : { failedAt }),
       attempts: message.attempts,
       ...(lastChance ? {} : { error: describeError(reason) }),
-    };
+    });
     // A body JSON cannot carry (an ArrayBuffer becomes `{}`, a Date a string),
     // whether or not it is a job envelope, is forwarded with structured clone.
     // Everything else stays JSON: pull consumers and the dashboard cannot
     // decode `v8`.
     const lossless = !isJsonCarried(message.body);
     try {
-      await (lossless ? target.send(copy, STRUCTURED_CLONE) : target.send(copy));
+      await target.send(copy, lossless ? STRUCTURED_CLONE : JSON_BODY);
     } catch (error: unknown) {
       // On the last delivery the added fields can push a job near the Queues
       // size limit over it; the original body is sent instead, once, so
@@ -658,9 +676,7 @@ export class WorkersQueue implements IQueue {
     lossless: boolean,
   ): Promise<boolean> {
     try {
-      await (lossless
-        ? target.send(message.body, originalSerialization(message.body))
-        : target.send(message.body));
+      await target.send(message.body, lossless ? originalSerialization(message.body) : JSON_BODY);
       return true;
     } catch {
       return false;
@@ -705,7 +721,8 @@ export class WorkersQueue implements IQueue {
     }
     // Passed even when 0: a bare retry() keeps the consumer's `retry_delay`,
     // and an explicit 0 is how Cloudflare overrides it.
-    const bounded = Math.min(this.#maxDelaySeconds, Math.max(0, Math.ceil(seconds)));
+    // The cap is floored too: the platform takes whole seconds only.
+    const bounded = Math.min(Math.floor(this.#maxDelaySeconds), Math.max(0, Math.ceil(seconds)));
     message.retry({ delaySeconds: bounded });
   }
 
@@ -784,5 +801,17 @@ function failureKind(value: unknown): string {
     return value instanceof Error ? value.name : typeof value;
   } catch {
     return 'object';
+  }
+}
+
+/**
+ * A structured clone of `value`, which keeps shared and self references as
+ * they are, or a shallow copy when it cannot be cloned.
+ */
+function cloneOf<T extends object>(value: T): T {
+  try {
+    return structuredClone(value);
+  } catch {
+    return { ...value };
   }
 }

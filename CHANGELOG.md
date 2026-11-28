@@ -197,21 +197,23 @@ All notable changes to this project are documented here. The format follows
   needs a dead-letter target: `queue.process()` throws `CloudflareUnsupportedError` unless the queue
   arm sets `deadLetterQueue` to a producer binding name or to `false`, because the platform deletes
   an exhausted job unless `wrangler.toml` has a `dead_letter_queue`, which the adapter cannot see. A
-  job that exhausts its attempts calls `onFailed` once and is forwarded to that producer (or
-  discarded with a warning for `false`) instead of being acked away; `maxRetries` (default 3, a
-  whole number from 1 to 100, else a `RangeError`) must equal `max_retries`, a `maxAttempts` below 1
-  or not whole counts as `max(1, floor(maxAttempts))` and a non-finite one as unset, so no job's
-  budget is 0 and a job that fails its last attempt reaches `onFailed`, and a larger `maxAttempts`
-  is capped with one warning per job name; a `deadLetterQueue` naming the queue's own binding fails
-  `app.start()` (V13-197). `cacheApiMiddleware` no longer stores or serves per-visitor responses,
-  the same rule as `cacheMiddleware`: `private` (qualified or not) and `no-store` are refused,
-  including `private=Set-Cookie`, which now logs one warning naming the header; a credentialed
-  request is served only a `public` entry that does not vary on a credential; the session plugin's
-  per-visitor and cookie-dependent flags are honoured; `ttlSeconds` writes `max-age` without
-  `public`; `CacheRefusal` gains `'private'` (V13-111). `DurableObjectLock.acquire` throws a
-  `RangeError` for a TTL that is not a whole number of milliseconds from 1 to 2147483647, and the
-  lock object answers 400 for one (V13-204). `isKvNamespace` refuses an R2-shaped binding, and
-  `d1()` and `service()` check the binding's kind (V13-201).
+  job whose last attempt fails calls `onFailed` once and is forwarded to that producer (or discarded
+  with a warning for `false`) instead of being acked away; a delivery that arrives already past its
+  budget (the budget lowered by a deploy, or an earlier delivery that could not be routed) is
+  forwarded the same way without `onFailed`; `maxRetries` (default 3, a whole number from 1 to 100,
+  else a `RangeError`) must equal `max_retries`, a `maxAttempts` below 1 or not whole counts as
+  `max(1, floor(maxAttempts))` and a non-finite one as unset, so no job's budget is 0 and a job that
+  fails its last attempt reaches `onFailed`, and a larger `maxAttempts` is capped with one warning
+  per job name; a `deadLetterQueue` naming the queue's own binding fails `app.start()` (V13-197).
+  `cacheApiMiddleware` no longer stores or serves per-visitor responses, the same rule as
+  `cacheMiddleware`: `private` (qualified or not) and `no-store` are refused, including
+  `private=Set-Cookie`, which now logs one warning naming the header; a credentialed request is
+  served only a `public` entry that does not vary on a credential; the session plugin's per-visitor
+  and cookie-dependent flags are honoured; `ttlSeconds` writes `max-age` without `public`;
+  `CacheRefusal` gains `'private'` (V13-111). `DurableObjectLock.acquire` throws a `RangeError` for
+  a TTL that is not a whole number of milliseconds from 1 to 2147483647, and the lock object answers
+  400 for one (V13-204). `isKvNamespace` refuses an R2-shaped binding, and `d1()` and `service()`
+  check the binding's kind (V13-201).
 - **`@setu-ts/websocket-plugin` (M143o, #619).** On Cloudflare Workers the service runs in
   request-bound mode: rooms deliver through per-connection links of the Durable Object backplane,
   each connection runs its own heartbeat, and `room.size` touches no socket (V13-195). Without the
@@ -670,14 +672,15 @@ All notable changes to this project are documented here. The format follows
 - **`@setu-ts/cloudflare-plugin`, `@setu-ts/websocket-plugin`, `@setu-ts/runtime`, `@setu-ts/kernel`
   (M143o, #619, review).**
   - **Queues:** on its last delivery, a Workers job whose dead-letter copy is refused is forwarded
-    as it arrived, without the dead-letter fields. A body JSON would change (binary, a `Date` or
-    `Map`, a cycle), a job envelope or not, is forwarded with `contentType: 'v8'` (the original
-    alone as `bytes` when it is an `ArrayBuffer`), so it is not turned into `{}`; every other body
-    stays JSON for pull consumers. `retryDelaySeconds: 0` overrides the queue's `retry_delay`, also
-    when a dead-letter send fails and the job is retried. A forwarded job is acknowledged before its
-    outcome is logged, so a logger that throws cannot cause a second dead-letter copy; the
-    `retryDelaySeconds` and `deadLetterQueue: false` warnings also follow their settlement and are
-    guarded.
+    as it arrived, without the dead-letter fields; if that send is refused too, the job leaves the
+    adapter (the platform's `dead_letter_queue`, or deleted), which is logged. A body JSON would
+    change (binary, a `Date` or `Map`, a cycle), a job envelope or not, is forwarded with
+    `contentType: 'v8'` (the original alone as `bytes` when it is an `ArrayBuffer`), so it is not
+    turned into `{}`; every other body stays JSON for pull consumers. `retryDelaySeconds: 0`
+    overrides the queue's `retry_delay`, also when a dead-letter send fails and the job is retried.
+    A forwarded job is acknowledged before its outcome is logged, so a logger that throws cannot
+    cause a second dead-letter copy; the `retryDelaySeconds` and `deadLetterQueue: false` warnings
+    also follow their settlement and are guarded.
   - **Backplane links:** a link keeps the frames a failed drain did not send, and reports those a
     closing link could not. A link closed while it opens, with nothing queued, hands the open to
     `waitUntil`, so its socket is still closed at the hub after the connection's request ends. While
@@ -700,13 +703,13 @@ All notable changes to this project are documented here. The format follows
     connection whose link cannot open is closed with 1011, also when the logger throws while
     reporting it. A lost link never gives up while its connection is open: it reopens after 0.5 s, 1
     s and 2 s, then doubling to a 30 s cap, warns once per outage per connection
-    (`cloudflare: backplane link still reopening`, with the count of queued frames it dropped),
-    refuses frames from the moment it loses its socket until it reopens (only the first open
-    queues), so broadcasts go through the hub rather than waiting on a link a close would empty, a
-    first open that fails hands what it queued to the hub at once, and then logs
-    `cloudflare: backplane link restored` at `info`; a hub publish that fails for the hub's reason
-    is warned about once per run of failures rather than once per broadcast; the connection stays
-    open meanwhile, as on other backplanes.
+    (`cloudflare: backplane link still reopening`, with the count of frames still queued after a
+    socket was lost mid-send, which it drops), refuses frames from the moment it loses its socket
+    until it reopens (only the first open queues), so broadcasts go through the hub rather than
+    waiting on a link a close would empty, a first open that fails hands what it queued to the hub
+    at once, and then logs `cloudflare: backplane link restored` at `info`; a hub publish that fails
+    for the hub's reason is warned about once per run of failures rather than once per broadcast;
+    the connection stays open meanwhile, as on other backplanes.
   - **Shutdown:** `closeAll` closes every connection when one close throws, and every link when a
     link close or the logger throws. A peer's close removes it, its rooms and its link even when the
     runtime's heartbeat stop throws.

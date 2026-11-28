@@ -17,6 +17,7 @@ import type {
   RealtimeFrame,
   TimerHandle,
 } from '@setu-ts/common';
+import { REALTIME_FRAME_EXCEPT_IDS_LIMIT } from '@setu-ts/common';
 
 import type { IServiceBinding } from '../bindings/facades.ts';
 import type {
@@ -273,11 +274,17 @@ export class ConnectionLink implements IRealtimeConnectionLink {
       return;
     }
     socket.addEventListener('message', (event) => {
+      // A closed link, or one that replaced this socket, delivers nothing more,
+      // even when the native close threw and left the socket reachable.
+      if (this.#closed || this.#socket !== socket) return;
       this.#receive(event);
     });
     const dropped = (): void => {
       if (this.#socket !== socket) return;
       this.#socket = undefined;
+      // Answered before reopening: before the 2026-04-07 compatibility date
+      // workerd needs the reciprocal close, and a second one is harmless.
+      closeQuietly(socket);
       this.#lost();
     };
     socket.addEventListener('close', dropped);
@@ -313,17 +320,22 @@ export class ConnectionLink implements IRealtimeConnectionLink {
   }
 
   /**
-   * Hands every queued frame, in order, to the hub publish and empties the
-   * queue. A publish that throws is skipped; the backplane logs its failures.
+   * Hands every queued frame to the hub publish and empties the queue. Each
+   * frame excludes this link's connection: it is the sender, which already has
+   * its local copy, or the excluded member, and the hub sends a POST to every
+   * socket, this connection's reopened link included. Each is its own POST, so
+   * they can arrive out of order. A publish that throws is skipped; the
+   * backplane logs its failures.
    *
    * @returns Whether there was a hub publish to hand them to
    */
   #handQueueToHub(): boolean {
     const handToHub = this.#options.handToHub;
     if (handToHub === undefined) return false;
+    const self = this.#options.connectionId;
     for (const entry of this.#queue) {
       try {
-        handToHub(entry.frame);
+        handToHub(excluding(entry.frame, self));
       } catch {
         // The remaining frames still go.
       }
@@ -346,10 +358,11 @@ export class ConnectionLink implements IRealtimeConnectionLink {
 
   /**
    * Schedules the next reopen. A link reopens for as long as its connection is
-   * open, backing off to {@linkcode LINK_REOPEN_MAX_DELAY_MS}. A link that lost
-   * its socket refuses frames until it reopens; once the routine reopens have
-   * failed, the outage is warned about once, and what the first open had
-   * queued is dropped (counted, never its content).
+   * open, backing off to {@linkcode LINK_REOPEN_MAX_DELAY_MS}. A first open
+   * that fails hands what it queued to the hub. A link that lost its socket
+   * refuses frames until it reopens; once the routine reopens have failed, the
+   * outage is warned about once, and frames still queued after a socket was
+   * lost mid-send are dropped (counted, never their content).
    */
   #lost(): void {
     if (this.#flushing) {
@@ -367,11 +380,18 @@ export class ConnectionLink implements IRealtimeConnectionLink {
     if (this.#closed) return;
     // The first open failed: what it queued goes through the hub now rather
     // than waiting for a reopen that may not come before a close.
-    if (!this.#firstOpenSettled) this.#handQueueToHub();
+    if (!this.#firstOpenSettled) {
+      this.#handQueueToHub();
+      // A hub publish can log, and a logger can close the link.
+      if (this.#closed) {
+        this.#flushing = false;
+        return;
+      }
+    }
     this.#firstOpenSettled = true;
     if (this.#reopens >= LINK_REOPEN_DELAYS_MS.length && !this.#outageReported) {
-      // What was queued is now stale; dropped rather than sent in a burst on
-      // recovery, and new frames are refused until then.
+      // Anything still queued (a socket lost mid-send) is now stale; dropped
+      // rather than sent in a burst on recovery.
       this.#outageReported = true;
       const dropped = this.#queue.length;
       this.#clearQueue();
@@ -496,4 +516,16 @@ function utf8ByteLength(text: string): number {
 /** Whether a UTF-16 unit is a low (trailing) surrogate; `NaN` past the end is not. */
 function isLowSurrogate(unit: number): boolean {
   return unit >= 0xdc00 && unit <= 0xdfff;
+}
+
+/**
+ * `frame`, also excluding `connectionId` (as `exceptId` when it names nobody,
+ * else in `exceptIds`, within the contract's limit).
+ */
+function excluding(frame: RealtimeFrame, connectionId: string): RealtimeFrame {
+  if (frame.exceptId === undefined) return { ...frame, exceptId: connectionId };
+  const ids = frame.exceptIds ?? [];
+  if (frame.exceptId === connectionId || ids.includes(connectionId)) return frame;
+  if (ids.length >= REALTIME_FRAME_EXCEPT_IDS_LIMIT) return frame;
+  return { ...frame, exceptIds: [...ids, connectionId] };
 }

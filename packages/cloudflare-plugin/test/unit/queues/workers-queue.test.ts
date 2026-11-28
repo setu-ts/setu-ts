@@ -785,8 +785,8 @@ describe('WorkersQueue exhausted jobs (V13-197)', () => {
     );
 
     expect(dlq.sends.map((s) => s.options)).toEqual([
-      undefined,
-      undefined,
+      { contentType: 'json' },
+      { contentType: 'json' },
       ...Array.from({ length: 8 }, () => ({ contentType: 'v8' })),
     ]);
   });
@@ -811,17 +811,24 @@ describe('WorkersQueue exhausted jobs (V13-197)', () => {
 
   it('checks a body that shares one object many times in linear time, sending it as v8', async () => {
     // JSON writes a shared object out at every reference, so `x = [x, x]`
-    // repeated n times is 2^n copies; structured clone stores it once. 26 levels
-    // take seconds walked once per reference, and microseconds walked once.
+    // repeated n times is 2^n copies; structured clone stores it once.
     const { queue, dlq } = build();
     queue.process('known', () => {});
-    let shared: unknown = 'leaf';
+    // Its getter counts the reads: a walk that visits each object once reads
+    // it once, one that visits per reference reads it 2^26 times.
+    let reads = 0;
+    let shared: unknown = {
+      get leaf(): string {
+        reads++;
+        return 'leaf';
+      },
+    };
     for (let i = 0; i < 26; i++) shared = [shared, shared];
 
-    const started = performance.now();
     await queue.dispatch(new FakeQueueBatch('q', [new FakeQueueMessage('cf-s', shared, 3)]));
 
-    expect(performance.now() - started).toBeLessThan(500);
+    // Once by the JSON check, once by the clone the dead-letter copy is built from.
+    expect(reads).toBeLessThanOrEqual(2);
     expect(dlq.sends.map((s) => s.options)).toEqual([{ contentType: 'v8' }]);
   });
 
@@ -885,13 +892,14 @@ describe('WorkersQueue exhausted jobs (V13-197)', () => {
     expect(dlq.sends.map((s) => s.options)).toEqual([{ contentType: 'v8' }]);
   });
 
-  it('keeps a job envelope on the default JSON serialization when forwarding it', async () => {
+  it('forwards a job envelope as JSON, named explicitly', async () => {
     const { queue, dlq } = build();
     queue.process('j', always);
 
     await queue.dispatch(new FakeQueueBatch('q', [delivered('j', { n: 1 }, { attempts: 3 })]));
 
-    expect(dlq.sends.map((s) => s.options)).toEqual([undefined]);
+    // Explicit, so a Worker with no_queues_json_messages still sends JSON.
+    expect(dlq.sends.map((s) => s.options)).toEqual([{ contentType: 'json' }]);
   });
 
   it('settles every exhausted, past-budget and failing job when every log line throws', async () => {
@@ -1030,6 +1038,71 @@ describe('WorkersQueue exhausted jobs (V13-197)', () => {
     );
   });
 
+  it('forwards the payload as it arrived when the processor changes it on the final attempt', async () => {
+    const { queue, dlq } = build();
+    queue.process('j', (job) => {
+      (job.data as { to: string }).to = 'changed';
+      throw new Error('fails');
+    });
+
+    await queue.dispatch(new FakeQueueBatch('q', [delivered('j', { to: 'a@x' }, { attempts: 3 })]));
+
+    expect((dlq.sends[0]?.body as { data: unknown }).data).toEqual({ to: 'a@x' });
+  });
+
+  it('forwards the payload as it arrived when onFailed changes it', async () => {
+    const { queue, dlq } = build();
+    queue.process('j', always, {
+      onFailed: (job) => {
+        (job.data as { to: string }).to = 'changed';
+      },
+    });
+
+    await queue.dispatch(new FakeQueueBatch('q', [delivered('j', { to: 'a@x' }, { attempts: 3 })]));
+
+    expect((dlq.sends[0]?.body as { data: unknown }).data).toEqual({ to: 'a@x' });
+  });
+
+  it('keeps a self-reference in a foreign envelope it forwards', async () => {
+    const { queue, dlq } = build();
+    queue.process('j', always);
+    const envelope = delivered('j', {}, { attempts: 3 }).body as Record<string, unknown>;
+    envelope['data'] = envelope;
+
+    await queue.dispatch(new FakeQueueBatch('q', [new FakeQueueMessage('cf-s', envelope, 3)]));
+
+    const copy = dlq.sends[0]?.body as Record<string, unknown>;
+    expect(copy['data']).toBe(copy);
+    expect(copy).toHaveProperty('attempts', 3);
+  });
+
+  it('still forwards an envelope it cannot clone, as a shallow copy', async () => {
+    // Only a hand-built batch can carry a function; the platform never does.
+    const { queue, dlq } = build();
+    queue.process('j', always);
+
+    const last = delivered('j', { run: () => 'x' }, { attempts: 3 });
+    await queue.dispatch(new FakeQueueBatch('q', [last]));
+
+    expect(last.disposition).toBe('acked');
+    expect(dlq.sends).toHaveLength(1);
+  });
+
+  it('forwards without failedAt when the clock throws', async () => {
+    const { queue, dlq } = build({
+      now: () => {
+        throw new Error('no clock');
+      },
+    });
+    queue.process('j', always);
+
+    const last = delivered('j', {}, { attempts: 3 });
+    await expect(queue.dispatch(new FakeQueueBatch('q', [last]))).resolves.toBeUndefined();
+
+    expect(last.disposition).toBe('acked');
+    expect(dlq.sends[0]?.body).not.toHaveProperty('failedAt');
+  });
+
   it('on the last delivery, retries when the original job is refused too', async () => {
     const { queue, dlq } = build();
     dlq.send = () => Promise.reject(new TypeError('queue unavailable'));
@@ -1164,11 +1237,14 @@ describe('WorkersQueue retry spacing (V13-220, Workers half)', () => {
     queue.process('j', always);
     const message = delivered('j', {}, { attempts });
     await queue.dispatch(new FakeQueueBatch('q', [message]));
-    return { options: message.retryOptions, logger };
+    return { options: message.retryOptions, disposition: message.disposition, logger };
   }
 
   it('keeps the queue retry_delay when unset', async () => {
-    expect((await retryOf({})).options).toBeUndefined();
+    // A bare retry(): retried, with no delay option.
+    const unset = await retryOf({});
+    expect(unset.disposition).toBe('retried');
+    expect(unset.options).toBeUndefined();
   });
 
   it('passes a fixed delay, rounded up and bounded by maxDelaySeconds', async () => {
@@ -1178,6 +1254,10 @@ describe('WorkersQueue retry spacing (V13-220, Workers half)', () => {
     });
     // An explicit 0 overrides the queue's retry_delay; a bare retry() would keep it.
     expect((await retryOf({ retryDelaySeconds: 0 })).options).toEqual({ delaySeconds: 0 });
+    // A fractional cap is still a whole number of seconds on the platform.
+    expect((await retryOf({ retryDelaySeconds: 10, maxDelaySeconds: 2.5 })).options).toEqual({
+      delaySeconds: 2,
+    });
   });
 
   it('calls a function with the attempt that failed', async () => {
@@ -1193,6 +1273,7 @@ describe('WorkersQueue retry spacing (V13-220, Workers half)', () => {
         throw new Error('bug');
       },
     });
+    expect(throwing.disposition).toBe('retried');
     expect(throwing.options).toBeUndefined();
     expect(throwing.logger.messages()).toContain(
       "cloudflare-queue: retryDelaySeconds threw or returned a non-finite value; retried with the queue's own retry_delay",
@@ -1200,9 +1281,12 @@ describe('WorkersQueue retry spacing (V13-220, Workers half)', () => {
 
     const { queue, logger } = build({ retryDelaySeconds: () => Number.NaN });
     queue.process('j', always);
-    await queue.dispatch(
-      new FakeQueueBatch('q', [delivered('j', {}), delivered('j', {}, { id: 'b' })]),
-    );
+    const both = [delivered('j', {}), delivered('j', {}, { id: 'b' })];
+    await queue.dispatch(new FakeQueueBatch('q', both));
+    expect(both.map((m) => [m.disposition, m.retryOptions])).toEqual([
+      ['retried', undefined],
+      ['retried', undefined],
+    ]);
     expect(logger.messages().filter((m) => m.includes('retryDelaySeconds'))).toHaveLength(1);
   });
 

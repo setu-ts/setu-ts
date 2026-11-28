@@ -231,9 +231,11 @@ const HAND_OFFS: readonly Row[] = [
     // the platform's cancel() settles.
     file: 'packages/cloudflare-plugin/src/cache-api/cache-api-middleware.ts',
     count: 1,
-    cancelSettles: 'always',
+    cancelSettles: 'unknown',
     kind: 'pass-through',
     evidence: /response\.stream\(cached\.body\);/,
+    handOver:
+      "M143o (Workers lane): an injected ICacheApi's body; only workerd-stored bodies were measured",
   },
   {
     file: 'packages/graphql-plugin/src/transports/sse/graphql-sse-handler.ts',

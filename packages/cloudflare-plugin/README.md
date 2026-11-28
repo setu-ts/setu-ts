@@ -217,7 +217,10 @@ Cloudflare deletes a message that runs out of retries, so the adapter keeps the 
   `maxRetries` carries none. A queue with no dead-letter target (one that only produces) keeps
   retrying it for the platform's own `dead_letter_queue`.
 - **`deadLetterQueue` must be another queue.** Naming the queue's own binding fails `app.start()`:
-  each exhausted job would be re-enqueued and run again without end.
+  each exhausted job would be re-enqueued and run again without end. A second binding to the same
+  queue (`binding = "JOBS_DLQ"` with `queue = "jobs"` beside `JOBS`) cannot be detected, since a
+  binding does not expose its queue's name: point the dead-letter binding at a different queue in
+  `wrangler.toml`.
 - **`retryDelaySeconds`** spaces redeliveries: a number of seconds, or a function of the attempt
   that failed, bounded by `maxDelaySeconds`. `0` redelivers at once, overriding the queue's
   `retry_delay`; omitted, the queue's own `retry_delay` applies.
@@ -496,9 +499,10 @@ when that connection is a member of the room. Without the arm, `ws.room()` and `
 - **Ordering.** A broadcast from inside a member's handler (as `setu g ws-route` writes it, with
   `except: connection`) travels over that member's link, so one member's frames arrive in order. The
   exceptions are a link still in its first open whose 1 MiB queue budget the next frame would pass,
-  and a link waiting to reopen, which refuses every frame until it reopens: those frames go through
-  the hub and can arrive out of order. A broadcast from a route has no sender connection: it is
-  POSTed to the hub, with no order relative to members' frames, as with any cross-replica backplane.
+  a link waiting to reopen, which refuses every frame until it reopens, and frames a failed first
+  open hands to the hub: those frames go through the hub and can arrive out of order. A broadcast
+  from a route has no sender connection: it is POSTed to the hub, with no order relative to members'
+  frames, as with any cross-replica backplane.
 - **Cost.** The hub sends every frame of a topic to every link of that topic, so one topic per
   application area keeps fan-out small. The hub object's soft limit is 1,000 requests per second,
   which route broadcasts count against.
@@ -510,12 +514,14 @@ when that connection is a member of the room. Without the arm, `ws.room()` and `
 - **A lost link** reopens for as long as its connection is open: after 0.5 s, 1 s and 2 s, then
   doubling to a 30 s cap. While it waits to reopen it refuses every frame, so broadcasts go through
   the hub's HTTP publish rather than waiting on a socketless link for as long as the outage lasts. A
-  first open that fails hands what it queued to the hub's HTTP publish at once, in order, so a frame
-  the link accepted is not left on a link that may not reopen, or dropped by a close. Once the third
-  reopen has failed, each connection's link logs `cloudflare: backplane link still reopening` once,
-  with `{ topic, connection, dropped }` and no frame content; when a reopen then succeeds it logs
-  `cloudflare: backplane link restored` at `info`. The connection stays open meanwhile, and frames
-  other replicas publish during the outage are not delivered to it.
+  first open that fails hands what it queued to the hub's HTTP publish at once, each frame excluding
+  that connection (the sender already has its copy, or it was the `except`), so a frame the link
+  accepted is not left on a link that may not reopen, or dropped by a close; those frames can arrive
+  out of order. Once the third reopen has failed, each connection's link logs
+  `cloudflare: backplane link still reopening` once, with `{ topic, connection, dropped }` and no
+  frame content (`dropped` counts frames still queued after a socket was lost mid-send); when a
+  reopen then succeeds it logs `cloudflare: backplane link restored` at `info`. The connection stays
+  open meanwhile, and frames other replicas publish during the outage are not delivered to it.
 
 **SSE channels** use one isolate-level socket to the hub, for receiving only. A channel publish is
 POSTed to the hub, so publishes from concurrent requests never touch a socket another request owns.

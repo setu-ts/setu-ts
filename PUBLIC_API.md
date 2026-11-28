@@ -17818,9 +17818,11 @@ Only the first open queues: while a link waits to reopen it refuses every frame 
 `false`), so a broadcast goes through the hub's HTTP publish instead of waiting, for as long as the
 outage lasts, on a link that a close would empty. Once the third reopen has failed, each
 connection's link logs `cloudflare: backplane link still reopening` once, with
-`{ topic, connection, dropped }` and no frame content. A first open that fails hands what it queued
-to the hub's HTTP publish at once, in order, so a frame the link accepted is not left on a link that
-may not reopen, or dropped by a close. When a reopen then succeeds it logs
+`{ topic, connection, dropped }` and no frame content (`dropped` counts frames still queued after a
+socket was lost mid-send). A first open that fails hands what it queued to the hub's HTTP publish at
+once, each frame excluding that connection (the sender already has its copy, or it was the
+`except`), so a frame the link accepted is not left on a link that may not reopen, or dropped by a
+close; those frames can arrive out of order. When a reopen then succeeds it logs
 `cloudflare: backplane link restored` at `info`. The connection stays open meanwhile, and frames
 other replicas publish during the outage are not delivered to it. Its connection's `close()` clears
 the pending reopen. The isolate socket (`connect`/`subscribe`) stays for `sse-plugin` and receives
@@ -17971,8 +17973,10 @@ by `D1Adapter`'s constructor instead, where the adapter is built.)
   `maxRetries`). On a queue with no dead-letter target (producer-only), an unroutable message on its
   last attempt is retried for the platform's own `dead_letter_queue`. A `deadLetterQueue` naming the
   queue's own binding, or a `deadLetter` that is its own producer, is refused, since each exhausted
-  job would loop. `retryDelaySeconds` (a number, or a function of the failed attempt) passes
-  `retry({ delaySeconds })`, bounded by `maxDelaySeconds`.
+  job would loop; a second binding to the same queue cannot be detected (a binding does not expose
+  its queue's name), so it must name a different queue in `wrangler.toml`. `retryDelaySeconds` (a
+  number, or a function of the failed attempt) passes `retry({ delaySeconds })`, bounded by
+  `maxDelaySeconds` (floored to whole seconds).
 - **A trace crosses the queue (0.14.0).** `WorkersBrokerOptions.telemetry` (a thunk;
   `CloudflarePlugin` resolves `CAPABILITIES.TELEMETRY` per message) runs `publish` and `request` in
   a `producer` span whose `traceparent` is written to the envelope's framework `trace` field (never

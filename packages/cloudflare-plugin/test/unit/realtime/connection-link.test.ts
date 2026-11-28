@@ -561,6 +561,49 @@ describe('ConnectionLink', () => {
     expect(logger.records).toEqual([]);
   });
 
+  it('excludes its own connection from every frame it hands to the hub, so that connection never gets a second copy', async () => {
+    // The link's connection is the sender (it already has its local copy) or
+    // the excluded member; the hub POST reaches every socket, its own reopened
+    // link included.
+    const namespace = new FakeDurableObjectNamespace();
+    namespace.omitSocket = true;
+    const handed: RealtimeFrame[] = [];
+    const l = link(namespace, () => {}, { handToHub: (f) => handed.push(f) });
+    l.publish(frame('own')); // the sender's onOpen broadcast
+    l.publish({ ...frame('excluding me'), exceptId: 'conn-1' });
+    l.publish({ ...frame('excluding another'), exceptId: 'other' });
+    l.publish({ ...frame('already listed'), exceptId: 'other', exceptIds: ['conn-1'] });
+    // At the contract's limit nothing can be added; the frame goes as it is.
+    const full = Array.from({ length: 16 }, (_, i) => `x${String(i)}`);
+    l.publish({ ...frame('full list'), exceptId: 'other', exceptIds: full });
+    await setImmediate();
+
+    expect(handed.map((f) => [f.data, f.exceptId, f.exceptIds])).toEqual([
+      ['own', 'conn-1', undefined],
+      ['excluding me', 'conn-1', undefined],
+      ['excluding another', 'other', ['conn-1']],
+      ['already listed', 'other', ['conn-1']],
+      ['full list', 'other', full],
+    ]);
+  });
+
+  it('schedules no reopen when a hub hand-off closes the link', async () => {
+    const namespace = new FakeDurableObjectNamespace();
+    namespace.omitSocket = true;
+    const timers = manualTimers();
+    const ref: { link?: ConnectionLink } = {};
+    ref.link = link(namespace, () => {}, {
+      timers,
+      handToHub: () => {
+        ref.link?.close();
+      },
+    });
+    ref.link.publish(frame('x'));
+    await setImmediate();
+
+    expect(timers.pending.filter((t) => !t.cleared)).toEqual([]);
+  });
+
   it('hands every frame on when the hub publish throws for one', async () => {
     const namespace = new FakeDurableObjectNamespace();
     namespace.omitSocket = true;
@@ -576,6 +619,53 @@ describe('ConnectionLink', () => {
     await setImmediate();
 
     expect(handed).toEqual(['a', 'b']);
+  });
+
+  it('delivers nothing from a socket once closed, even when its native close throws', async () => {
+    const namespace = new FakeDurableObjectNamespace();
+    const got: RealtimeFrame[] = [];
+    const l = link(namespace, (f) => got.push(f));
+    await setImmediate();
+    const socket = namespace.clients.at(-1);
+    if (socket === undefined) throw new Error('no socket');
+    socket.close = () => {
+      throw new Error('already closing');
+    };
+
+    l.close();
+    socket.receive(JSON.stringify(frame('late')));
+
+    expect(got).toEqual([]);
+  });
+
+  it('delivers nothing from a socket it has replaced', async () => {
+    const namespace = new FakeDurableObjectNamespace();
+    const timers = manualTimers();
+    const got: RealtimeFrame[] = [];
+    link(namespace, (f) => got.push(f), { timers });
+    await setImmediate();
+    const old = namespace.clients.at(-1);
+    old?.fire('close', { data: '' });
+    timers.runNext();
+    await setImmediate();
+
+    old?.receive(JSON.stringify(frame('from the old socket')));
+    namespace.clients.at(-1)?.receive(JSON.stringify(frame('from the new one')));
+
+    expect(got.map((f) => f.data)).toEqual(['from the new one']);
+  });
+
+  it('answers a lost socket with its own close before reopening', async () => {
+    // Before the 2026-04-07 compatibility date workerd needs the reciprocal close.
+    const namespace = new FakeDurableObjectNamespace();
+    const timers = manualTimers();
+    link(namespace, () => {}, { timers });
+    await setImmediate();
+    const socket = namespace.clients.at(-1);
+
+    socket?.fire('close', { data: '' });
+
+    expect(socket?.closed).toBe(true);
   });
 
   it('resets the reopen count once a reopen succeeds', async () => {

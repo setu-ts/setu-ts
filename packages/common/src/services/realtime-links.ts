@@ -82,7 +82,9 @@ export interface IRealtimeLinkBackplane extends IRealtimeBackplane {
    * every link, the caller's own connection's link included.
    *
    * @param frame - The frame to publish
-   * @returns Resolves once the hub has accepted the frame
+   * @returns Resolves once the publish attempt has completed, including one
+   *   that failed (an implementation logs that); resolving does not prove the
+   *   hub accepted the frame
    */
   publishViaHub(frame: RealtimeFrame): Promise<void>;
 }
