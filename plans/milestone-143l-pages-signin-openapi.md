@@ -173,16 +173,17 @@ the developer impact: the upgrade-note line and the way out. The D-numbers are t
   `mimeTypes`, merged with the encodings `formFile()` and `formJson()` fields of the body would get.
   The body is always written as one flat inline object, never `allOf`, so two upload routes sharing
   a body schema stay accepted by the SDK codegen (which refuses `allOf` in a multipart body); a body
-  that is not a plain object (a union, an intersection, a nullable object) cannot be merged flat:
-  the file field is documented alone and the generator warns once through `onWarning`, naming the
-  route and saying its body fields are not in the document (never dropped silently). Every upload
-  middleware on the route contributes its own field. **D19 (maintainer 2026-11-28):** a validation
-  body brand on the same route without `forms: true` does not change the document (multipart, what
-  the upload needs), and the generator warns once through `onWarning`: "route <METHOD path> takes an
-  upload but its body validator does not accept form bodies (`forms: true`)"; that route answers a
-  multipart request with `415` (`validation-middleware.ts:96-103`) until the application adds
-  `forms: true`. The brand is read from `route.definition.middleware`, the same source as every
-  other brand (page groups are out of scope, §9).
+  that is not a plain object (a union or a nullable object) cannot be merged flat (an intersection
+  of objects is already flattened by the transformer, so it is merged with no warning): the file
+  field is documented alone and the generator warns once through `onWarning`, naming the route and
+  saying its body fields are not in the document (never dropped silently). Every upload middleware
+  on the route contributes its own field. **D19 (maintainer 2026-11-28):** a validation body brand
+  on the same route without `forms: true` does not change the document (multipart, what the upload
+  needs), and the generator warns once through `onWarning`: "route <METHOD path> takes an upload but
+  its body validator does not accept form bodies (`forms: true`)"; that route answers a multipart
+  request with `415` (`validation-middleware.ts:96-103`) until the application adds `forms: true`.
+  The brand is read from `route.definition.middleware`, the same source as every other brand (page
+  groups are out of scope, §9).
 - **Why:** springdoc, Swashbuckle and FastAPI derive multipart from the upload parameter; NestJS and
   Fastify declare it by hand beside the interceptor. Setu's upload is middleware that knows its
   field, so deriving it is the springdoc behaviour at no cost to the app.
@@ -513,15 +514,16 @@ the developer impact: the upgrade-note line and the way out. The D-numbers are t
 
 - **Decision:** `GET` and `DELETE` on the MCP path carry `schema: { excludeFromDocument: true }`.
   `POST` carries a `schema` with a JSON-RPC 2.0 request body (`jsonrpc: '2.0'`, `method`, optional
-  `id`, optional `params` object; a batch is not accepted by the stateless SDK path and is not
-  documented) and responses `200` with `content` `application/json` and `text/event-stream` (§3.1),
-  `202` (a notification), `403` (origin refused). `mcp-plugin` has no Zod, and the transformer turns
-  any non-Zod object into `{}` with `x-setu-unrepresentable` (`zod-to-openapi.ts:478-493`), so the
-  schemas are plain JSON Schema objects branded with a new `common` helper, `withJsonSchema(schema)`
-  / `jsonSchemaOf(value)` in `common/src/openapi/json-schema-brand.ts`
-  (`JSON_SCHEMA_BRAND = Symbol.for('setu.json-schema')`, non-enumerable, the shape of the other
-  brands). `ZodToOpenApi.transform` returns a branded object's JSON Schema verbatim (a deep-frozen
-  copy) before its Zod check; nothing duck-types `toJSONSchema`.
+  `id`, optional `params` object; a JSON-RPC batch of at most 100 messages is passed to the SDK,
+  which answers a larger one `400`) and responses `200` with `content` `application/json` and
+  `text/event-stream` (§3.1), `202` (a notification), `403` (origin refused). `mcp-plugin` has no
+  Zod, and the transformer turns any non-Zod object into `{}` with `x-setu-unrepresentable`
+  (`zod-to-openapi.ts:478-493`), so the schemas are plain JSON Schema objects branded with a new
+  `common` helper, `withJsonSchema(schema)` / `jsonSchemaOf(value)` in
+  `common/src/openapi/json-schema-brand.ts` (`JSON_SCHEMA_BRAND = Symbol.for('setu.json-schema')`,
+  non-enumerable, the shape of the other brands). `ZodToOpenApi.transform` returns a branded
+  object's JSON Schema verbatim (a deep-frozen copy) before its Zod check; nothing duck-types
+  `toJSONSchema`.
 - **Why:** MCP 2026-07-28: a server that supports only that revision SHOULD answer `GET` and
   `DELETE` with `405`, so they are not operations a client can call.
 - **Developer impact:** the document stops listing `GET`/`DELETE /mcp`. Upgrade note.
@@ -819,6 +821,9 @@ revised form.
 | D19 | (a) an upload route whose body validator lacks `forms: true` is documented multipart, with one warning naming the route (review round 2, maintainer 2026-11-28)                                                                                                                                                                                                                                                                      |
 | D20 | (a) a `formJson` part beside a file field: SDK half for M143k (the codegen sends an object part as a JSON `Blob` typed `application/json`); until then the openapi README says `setu client` refuses such a document (review round 2, maintainer 2026-11-28)                                                                                                                                                                         |
 | D21 | the `resourceHosts` predicate runs before the per-origin cache on every bearer request, challenge and metadata request for a non-base host, so a host the app stops accepting is refused on its next request (Spring's trusted-issuer resolver tests its predicate before its cache; IdentityModel and passport-jwt call the app's delegate per validation); the cache holds only the built document; maintainer decision 2026-11-28 |
+| D22 | the `resourceHosts` warned-origin set keeps one warning per origin over a 1,000-origin LRU with no total budget (Spring, ASP.NET host filtering and Django log every rejected request); maintainer decision 2026-11-28                                                                                                                                                                                                               |
+| D23 | a `resourceHosts` predicate result other than `true` (a Promise, any non-boolean) is treated as `false` and warned once, failing closed like a throw (Hono and @fastify/cors await async origin callbacks; async support is out of scope here); maintainer decision 2026-11-28                                                                                                                                                       |
+| D24 | a component no operation references after upload inlining is not emitted (FastAPI collects only route-derived models; NestJS leaves unreferenced models out without `extraModels`); the pass runs once at document build; maintainer decision 2026-11-28                                                                                                                                                                             |
 | D18 | (a) a multipart body's `intent` is read with the runtime's own `FormData` parser, the one the action uses (raised by review round 1, maintainer 2026-11-27)                                                                                                                                                                                                                                                                          |
 
 | D17 | (a) documents built in `onBootstrap` |
