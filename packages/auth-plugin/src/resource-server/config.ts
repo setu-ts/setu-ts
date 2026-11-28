@@ -272,7 +272,16 @@ export function createResourceHosts(
     try {
       const answer: unknown = predicate(origin);
       // Only `true` accepts (D23): a Promise from an async lookup, or any other
-      // non-boolean, is truthy and would otherwise accept every host.
+      // non-boolean, is truthy and would otherwise accept every host. A
+      // thenable's rejection is swallowed: left unhandled it would end the
+      // process, and any client can reach this through the challenge route.
+      if (
+        typeof answer === 'object' &&
+        answer !== null &&
+        typeof (answer as { then?: unknown }).then === 'function'
+      ) {
+        (answer as PromiseLike<unknown>).then(undefined, () => undefined);
+      }
       accepted = answer === true;
       if (answer !== true && answer !== false && !warnedNonBoolean) {
         warnedNonBoolean = true;

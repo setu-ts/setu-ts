@@ -211,9 +211,9 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
       }
     };
     // Per-host resource surface (M143l §3.7): the predicate runs before the
-    // per-origin cache on every bearer request, challenge and metadata request
-    // for a non-base host (D21); the cache holds only the built document in a
-    // bounded LRU. Unset `resourceHosts` keeps the fixed value for every
+    // per-origin cache on every challenge and metadata request for a non-base
+    // host, and on every bearer request to one when `issuers` is configured
+    // (D21); the cache holds only the built document in a bounded LRU. Unset `resourceHosts` keeps the fixed value for every
     // request.
     const resourceHosts =
       compiledResourceServer === null

@@ -353,6 +353,21 @@ describe('M143l resourceHosts (per-host resource and audience)', () => {
     expect(nonBoolean).toHaveLength(1);
   });
 
+  it('swallows a rejecting Promise from the predicate: no unhandled rejection, fixed value (D23)', async () => {
+    messages.length = 0;
+    const hosts = createResourceHosts(
+      compileResourceServer({ resource: FIXED }, []),
+      // An async lookup whose backend is down: the Promise rejects.
+      (() => Promise.reject(new Error('db down'))) as unknown as (o: RequestOrigin) => boolean,
+      (message) => messages.push(message),
+    );
+    const ctx = ctxWith(origin('https', 'acme.test'), 'https://acme.test/mcp');
+    expect(resourceOf(hosts, ctx)).toBe(FIXED);
+    // Let the rejection settle: an unhandled one fails this test run.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(messages.filter((m) => m.includes('must return a boolean'))).toHaveLength(1);
+  });
+
   it('never calls the predicate for the base host', () => {
     let calls = 0;
     const hosts = createResourceHosts(
