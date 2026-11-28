@@ -899,9 +899,15 @@ here.
   Prisma (Branch B, by connector) and Drizzle, NoSQL call bounds, readiness probes and transactional
   conditional writes, the Bigtable emulator defaults, the Drizzle mysql2 `NO_BACKSLASH_ESCAPES`
   refusal; 12 V13 rows plus V13-272) — complete (PR #617).
+- **Milestone 143l** (`openapi-plugin`, `auth-plugin`, `react-router-plugin` and 4 more — pages,
+  sign-in options and the OpenAPI document: multipart upload documents, `formJson`, named documents
+  by prefix, Bearer challenges and `requireAuth({ strategies })`, per-host `resourceHosts` audience
+  checked before its cache, grant outages as 503, `PagePolicy.intent` read with the runtime's parser
+  and failing safe on list `Content-Type`s, the MCP route document; D1–D25) — complete (PR pending).
 - **Next milestone** — Milestone 143, the `v0.13.0` smoke closeout: 248 rows in eighteen letters
   (M143a–M143r) cut into eight lanes that can be built in parallel sessions, all shipping in
-  `0.14.0`; of the first wave (M143a, b, c, i, o, p, q and r), M143c and o are still open.
+  `0.14.0`; of the first wave (M143a, b, c, i, o, p, q and r), M143o is still open; M143l is
+  complete.
 
 ## Verification (run before declaring any work done)
 
