@@ -703,16 +703,17 @@ describe('DurableObjectBackplane links and hub publish', () => {
       idFromName: (name: string) => name,
       get: () => ({ fetch: () => Promise.resolve(new Response(null, { status: 503 })) }),
     } as unknown as IDurableObjectNamespace;
-    let logger: RecordingLogger | undefined;
+    const ref: { logger?: RecordingLogger } = {};
     const backplane = new DurableObjectBackplane(namespace, {
       origin: 'a',
       binding: 'REALTIME',
       topic: 'chat',
       timers,
-      logger: () => logger,
+      logger: () => ref.logger,
     });
     await backplane.publishViaHub(FRAME); // no logger registered yet
-    logger = new RecordingLogger();
+    const logger = new RecordingLogger();
+    ref.logger = logger;
     await backplane.publishViaHub(FRAME);
     await backplane.publishViaHub(FRAME);
 

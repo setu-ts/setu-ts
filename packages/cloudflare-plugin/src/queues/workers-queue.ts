@@ -553,7 +553,7 @@ export class WorkersQueue implements IQueue {
       this.#reportQuietly('error', 'cloudflare-queue: onFailed callback threw', {
         job: job.name,
         id: job.id,
-        error: callbackError instanceof Error ? callbackError.name : typeof callbackError,
+        error: failureKind(callbackError),
       });
     }
   }
@@ -632,7 +632,7 @@ export class WorkersQueue implements IQueue {
           queue,
           ...where,
           attempts: message.attempts,
-          error: error instanceof Error ? error.name : typeof error,
+          error: failureKind(error),
         },
       );
       return;
@@ -766,5 +766,18 @@ function failureText(value: unknown): string {
   } catch {
     // A revoked proxy or a throwing getter: `describeError` never throws.
     return describeError(value);
+  }
+}
+
+/**
+ * A failure's kind for a log line, never its text: an `Error`'s name, or the
+ * value's type. `instanceof` can throw (a revoked proxy); that reads as
+ * `object`, the only type such a value has.
+ */
+function failureKind(value: unknown): string {
+  try {
+    return value instanceof Error ? value.name : typeof value;
+  } catch {
+    return 'object';
   }
 }

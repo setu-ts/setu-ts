@@ -245,13 +245,14 @@ describe('ConnectionLink', () => {
     link(namespace, (f) => got.push(f));
     await setImmediate();
     const logger = new RecordingLogger();
-    let opening: ConnectionLink | undefined;
+    const ref: { opening?: ConnectionLink } = {};
     logger.warn = () => {
       // A logger that publishes on the same link while it reports.
-      opening?.publish(frame('nested'));
+      ref.opening?.publish(frame('nested'));
     };
     const share = 'x'.repeat(Math.floor(LINK_QUEUE_BYTE_BUDGET / LINK_QUEUE_LIMIT));
-    opening = link(namespace, () => {}, { logger });
+    const opening = link(namespace, () => {}, { logger });
+    ref.opening = opening;
     for (let i = 0; i < LINK_QUEUE_LIMIT; i++) opening.publish(frame(share));
     opening.publish(frame(share));
     await setImmediate();
@@ -494,11 +495,11 @@ describe('ConnectionLink', () => {
     const namespace = new FakeDurableObjectNamespace();
     const timers = manualTimers();
     const logger = new RecordingLogger();
-    let l: ConnectionLink | undefined;
+    const ref: { link?: ConnectionLink } = {};
     logger.warn = () => {
-      l?.close();
+      ref.link?.close();
     };
-    l = link(namespace, () => {}, { timers, logger });
+    ref.link = link(namespace, () => {}, { timers, logger });
     await setImmediate();
 
     await failReopens(namespace, timers, LINK_REOPEN_DELAYS_MS.length);

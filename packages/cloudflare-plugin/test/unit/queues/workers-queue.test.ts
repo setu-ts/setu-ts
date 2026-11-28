@@ -962,6 +962,19 @@ describe('WorkersQueue exhausted jobs (V13-197)', () => {
     expect(logger.messages()).toContain('cloudflare-queue: processor failed, message retried');
   });
 
+  it('still forwards a job whose onFailed rejects with a value that cannot be printed', async () => {
+    const { queue, dlq } = build();
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    queue.process('j', always, { onFailed: () => Promise.reject(revoked.proxy) });
+
+    const last = delivered('j', {}, { attempts: 3 });
+    await expect(queue.dispatch(new FakeQueueBatch('q', [last]))).resolves.toBeUndefined();
+
+    expect(last.disposition).toBe('acked');
+    expect(dlq.sends).toHaveLength(1);
+  });
+
   it('on the last delivery, retries when the original job is refused too', async () => {
     const { queue, dlq } = build();
     dlq.send = () => Promise.reject(new TypeError('queue unavailable'));

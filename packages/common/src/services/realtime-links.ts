@@ -41,8 +41,8 @@ export interface IRealtimeConnectionLink {
    * @param frame - The frame to publish
    * @returns `false` when the frame could not be handed to the link (it is
    *   closed, the call came from a request that does not own it, the
-   *   implementation's queue or frame bound refuses it, or the link is in an
-   *   outage); the caller then publishes another way
+   *   implementation's queue or frame bound refuses it, or the link is waiting
+   *   to reopen); the caller then publishes another way
    */
   publish(frame: RealtimeFrame): boolean;
   /**
@@ -50,8 +50,9 @@ export interface IRealtimeConnectionLink {
    * open (the first or a reopen) is in flight, frames queued before it are
    * sent once it opens and the link then closes, so a connection that leaves
    * quickly does not lose what it already broadcast (an implementation keeps
-   * that flush alive where its platform allows). Frames queued while a lost
-   * link waits to reopen are dropped and reported.
+   * that flush alive where its platform allows). Frames a failed first open
+   * queued, still held while the link waits to reopen, are dropped and
+   * reported.
    */
   close(): void;
 }
