@@ -31,8 +31,9 @@ export interface IRealtimeConnectionLink {
    * Sends a frame over this link. Frames sent while the first open is in
    * flight are queued (bounded) and sent once it opens. With no socket yet,
    * an implementation cannot tell which request is calling, so it may queue a
-   * frame from a request that does not own the link; it must then not lose
-   * it if that open fails (the Durable Object backplane hands it to its hub).
+   * frame from a request that does not own the link; if that open fails it
+   * must then send the frame another way (the Durable Object backplane hands
+   * it to its hub).
    * An implementation may refuse frames once that open has settled without a
    * socket (while it waits to reopen), and drop what it queued during a
    * lasting outage, so other replicas never receive it late.
@@ -54,8 +55,8 @@ export interface IRealtimeConnectionLink {
    * sent once it opens and the link then closes, so a connection that leaves
    * quickly does not lose what it already broadcast (an implementation keeps
    * that flush alive where its platform allows). Frames a failed first open
-   * queued are sent another way (the Durable Object backplane hands them to
-   * its hub) or, where it has none, dropped and reported.
+   * queued are sent another way, as {@linkcode IRealtimeLinkBackplane.publishViaHub}
+   * would (the Durable Object backplane hands them to its hub).
    */
   close(): void;
 }

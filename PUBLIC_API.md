@@ -14698,14 +14698,14 @@ the authoritative export list (AI_GUIDELINES §10.5). All exports carry full JSD
 
 `IRealtimeConnectionLink` is one connection's link to a backplane hub: `publish(frame): boolean`
 (queued while the first open is in flight, including a call from a request that does not own the
-link, since with no socket yet it cannot be told apart, and the frame must then not be lost if that
-open fails; an implementation may refuse once that open has settled without a socket, and drop the
-queue in a lasting outage; `false` when closed, called from a request that does not own an open
-socket, refused by the implementation's queue or frame bound, or while it waits to reopen, so the
-caller publishes another way) and `close(): void` (idempotent; while an open, the first or a reopen,
-is in flight, frames already queued are still sent once it opens, kept alive through `waitUntil`
-where the backplane has one; frames a failed first open queued are sent another way, as the Durable
-Object backplane does through the hub, or dropped with one `warn`).
+link, since with no socket yet it cannot be told apart, and the frame must then be sent another way
+if that open fails; an implementation may refuse once that open has settled without a socket, and
+drop the queue in a lasting outage; `false` when closed, called from a request that does not own an
+open socket, refused by the implementation's queue or frame bound, or while it waits to reopen, so
+the caller publishes another way) and `close(): void` (idempotent; while an open, the first or a
+reopen, is in flight, frames already queued are still sent once it opens, kept alive through
+`waitUntil` where the backplane has one; frames a failed first open queued are sent another way, as
+the Durable Object backplane does through the hub).
 `IRealtimeLinkBackplane extends IRealtimeBackplane` adds
 `openConnectionLink(connectionId, deliver): IRealtimeConnectionLink` (called from the request that
 owns the connection; `deliver` receives every frame the hub sends, unfiltered, in that request) and

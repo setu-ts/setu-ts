@@ -567,9 +567,12 @@ describe('WorkersQueue exhausted jobs (V13-197)', () => {
     },
   );
 
-  it('accepts a fractional maxDelaySeconds, floored where it caps a retry', () => {
-    expect(() => build({ maxDelaySeconds: 2.5 })).not.toThrow();
-  });
+  it.each([0, 2.5, 86_400])(
+    'accepts maxDelaySeconds %s (a fraction is floored where it caps a retry)',
+    (maxDelaySeconds) => {
+      expect(() => build({ maxDelaySeconds })).not.toThrow();
+    },
+  );
 
   it.each([-1, Infinity, Number.NaN])('refuses retryDelaySeconds %s', (retryDelaySeconds) => {
     expect(() => build({ retryDelaySeconds })).toThrow(/retryDelaySeconds/);
