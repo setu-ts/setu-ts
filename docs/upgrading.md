@@ -23,7 +23,8 @@ Worker-to-Worker socket over a service binding or Durable Object stub opens as b
 `wrangler dev` or behind a gateway Worker that rebuilds the handshake the original headers never
 arrive. How the Cloudflare edge itself presents a client's handshake has not been verified. A client
 that sends a real handshake, as every browser does, sees no change; a hand-written test or script
-that sends `Upgrade: websocket` without a valid key and version now gets the refusal.
+that sends `Upgrade: websocket` without a valid key and version now gets the refusal wherever those
+headers reach Setu as sent (not through `wrangler dev` or a gateway Worker that rebuilds them).
 
 ### A missing R2 object is `StorageObjectNotFoundError` (`@setu-ts/cloudflare-plugin`)
 
