@@ -558,6 +558,19 @@ describe('WorkersQueue exhausted jobs (V13-197)', () => {
     expect(() => build({ maxRetries })).toThrow(/maxRetries must be a whole number from 1 to 100/);
   });
 
+  it.each([-1, Number.POSITIVE_INFINITY, Number.NaN, 86_401])(
+    'refuses maxDelaySeconds %s',
+    (maxDelaySeconds) => {
+      expect(() => build({ maxDelaySeconds })).toThrow(
+        /maxDelaySeconds must be a number from 0 to 86400/,
+      );
+    },
+  );
+
+  it('accepts a fractional maxDelaySeconds, floored where it caps a retry', () => {
+    expect(() => build({ maxDelaySeconds: 2.5 })).not.toThrow();
+  });
+
   it.each([-1, Infinity, Number.NaN])('refuses retryDelaySeconds %s', (retryDelaySeconds) => {
     expect(() => build({ retryDelaySeconds })).toThrow(/retryDelaySeconds/);
   });
@@ -629,12 +642,14 @@ describe('WorkersQueue exhausted jobs (V13-197)', () => {
     const { queue, dlq, logger } = build();
     const accepted: unknown[] = [];
     let first = true;
-    dlq.send = (body: unknown) => {
+    const acceptedOptions: unknown[] = [];
+    dlq.send = (body: unknown, options?: unknown) => {
       if (first) {
         first = false;
         return Promise.reject(new RangeError('message too large'));
       }
       accepted.push(body);
+      acceptedOptions.push(options);
       return Promise.resolve();
     };
     queue.process('j', always);
@@ -646,6 +661,8 @@ describe('WorkersQueue exhausted jobs (V13-197)', () => {
     expect(accepted).toHaveLength(1);
     expect(accepted[0]).not.toHaveProperty('attempts');
     expect(accepted[0]).toMatchObject({ name: 'j', data: { n: 1 } });
+    // JSON named on the fallback too, so no_queues_json_messages cannot change it.
+    expect(acceptedOptions).toEqual([{ contentType: 'json' }]);
     expect(logger.messages()).toContain(
       'cloudflare-queue: dead-letter copy refused on the last delivery; the original job was sent',
     );
@@ -1252,13 +1269,19 @@ describe('WorkersQueue retry spacing (V13-220, Workers half)', () => {
     queue.process('j', always);
     const message = delivered('j', {}, { attempts });
     await queue.dispatch(new FakeQueueBatch('q', [message]));
-    return { options: message.retryOptions, disposition: message.disposition, logger };
+    return {
+      options: message.retryOptions,
+      disposition: message.disposition,
+      retries: message.retried,
+      logger,
+    };
   }
 
   it('keeps the queue retry_delay when unset', async () => {
     // A bare retry(): retried, with no delay option.
     const unset = await retryOf({});
     expect(unset.disposition).toBe('retried');
+    expect(unset.retries).toBe(1);
     expect(unset.options).toBeUndefined();
   });
 
@@ -1289,6 +1312,7 @@ describe('WorkersQueue retry spacing (V13-220, Workers half)', () => {
       },
     });
     expect(throwing.disposition).toBe('retried');
+    expect(throwing.retries).toBe(1);
     expect(throwing.options).toBeUndefined();
     expect(throwing.logger.messages()).toContain(
       "cloudflare-queue: retryDelaySeconds threw or returned a non-finite value; retried with the queue's own retry_delay",
@@ -1298,9 +1322,9 @@ describe('WorkersQueue retry spacing (V13-220, Workers half)', () => {
     queue.process('j', always);
     const both = [delivered('j', {}), delivered('j', {}, { id: 'b' })];
     await queue.dispatch(new FakeQueueBatch('q', both));
-    expect(both.map((m) => [m.disposition, m.retryOptions])).toEqual([
-      ['retried', undefined],
-      ['retried', undefined],
+    expect(both.map((m) => [m.disposition, m.retried, m.retryOptions])).toEqual([
+      ['retried', 1, undefined],
+      ['retried', 1, undefined],
     ]);
     expect(logger.messages().filter((m) => m.includes('retryDelaySeconds'))).toHaveLength(1);
   });

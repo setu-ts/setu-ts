@@ -154,7 +154,8 @@ export interface WorkersQueueOptions {
    * Largest `delayMs` this queue will accept, in **seconds**. Defaults to
    * 86400, the platform maximum. A larger delay throws rather than being
    * silently truncated by the platform. As the cap on `retryDelaySeconds` it
-   * is floored to whole seconds.
+   * is floored to whole seconds. A value that is not a number from 0 to 86400
+   * throws a `RangeError` when the queue is built.
    */
   readonly maxDelaySeconds?: number;
   /**
@@ -260,12 +261,28 @@ export class WorkersQueue implements IQueue {
    * @param producer - The Queues producer binding
    * @param ids - Unique id source; pass `IRuntimeServices`
    * @param options - Logger and delay cap
+   * @throws {RangeError} When `maxRetries` is not a whole number from 1 to
+   *   100, `retryDelaySeconds` is a negative or non-finite number, or
+   *   `maxDelaySeconds` is not a number from 0 to 86400
    */
   constructor(producer: IQueueProducer, ids: JobIdSource, options?: WorkersQueueOptions) {
     this.#producer = producer;
     this.#ids = ids;
     this.#logger = options?.logger;
-    this.#maxDelaySeconds = options?.maxDelaySeconds ?? PLATFORM_MAX_DELAY_SECONDS;
+    const maxDelaySeconds = options?.maxDelaySeconds ?? PLATFORM_MAX_DELAY_SECONDS;
+    // A fraction is allowed and floored where it caps a retry; a value outside
+    // the platform's range would reach `retry()` or `send()` as one it refuses.
+    if (
+      !Number.isFinite(maxDelaySeconds) ||
+      maxDelaySeconds < 0 ||
+      maxDelaySeconds > PLATFORM_MAX_DELAY_SECONDS
+    ) {
+      throw new RangeError(
+        `WorkersQueue: maxDelaySeconds must be a number from 0 to ${PLATFORM_MAX_DELAY_SECONDS}, ` +
+          `got ${String(maxDelaySeconds)}`,
+      );
+    }
+    this.#maxDelaySeconds = maxDelaySeconds;
     const maxRetries = options?.maxRetries ?? DEFAULT_MAX_RETRIES;
     if (!Number.isInteger(maxRetries) || maxRetries < 1 || maxRetries > MAX_RETRIES_LIMIT) {
       throw new RangeError(

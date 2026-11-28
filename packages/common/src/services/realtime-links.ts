@@ -29,10 +29,13 @@ import type { IRealtimeBackplane, RealtimeFrame } from './realtime.ts';
 export interface IRealtimeConnectionLink {
   /**
    * Sends a frame over this link. Frames sent while the first open is in
-   * flight are queued (bounded) and sent once it opens. An implementation may
-   * refuse frames once that open has settled without a socket (while it waits
-   * to reopen), and drop what it queued during a lasting outage, so other
-   * replicas never receive it late.
+   * flight are queued (bounded) and sent once it opens. With no socket yet,
+   * an implementation cannot tell which request is calling, so it may queue a
+   * frame from a request that does not own the link; it must then not lose
+   * it if that open fails (the Durable Object backplane hands it to its hub).
+   * An implementation may refuse frames once that open has settled without a
+   * socket (while it waits to reopen), and drop what it queued during a
+   * lasting outage, so other replicas never receive it late.
    *
    * The hub delivers a link's own frame to every other link, never back to
    * this one, so the caller delivers to its own connection itself when it
@@ -40,9 +43,9 @@ export interface IRealtimeConnectionLink {
    *
    * @param frame - The frame to publish
    * @returns `false` when the frame could not be handed to the link (it is
-   *   closed, the call came from a request that does not own it, the
-   *   implementation's queue or frame bound refuses it, or the link is waiting
-   *   to reopen); the caller then publishes another way
+   *   closed, the call came from a request that does not own an open socket,
+   *   the implementation's queue or frame bound refuses it, or the link is
+   *   waiting to reopen); the caller then publishes another way
    */
   publish(frame: RealtimeFrame): boolean;
   /**

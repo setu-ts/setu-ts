@@ -14697,13 +14697,15 @@ the authoritative export list (AI_GUIDELINES §10.5). All exports carry full JSD
 ### Per-connection realtime links (0.14.0)
 
 `IRealtimeConnectionLink` is one connection's link to a backplane hub: `publish(frame): boolean`
-(queued while the first open is in flight; an implementation may refuse once that open has settled
-without a socket, and drop the queue in a lasting outage; `false` when closed, called from a request
-that does not own the link, refused by the implementation's queue or frame bound, or while it waits
-to reopen, so the caller publishes another way) and `close(): void` (idempotent; while an open, the
-first or a reopen, is in flight, frames already queued are still sent once it opens, kept alive
-through `waitUntil` where the backplane has one; frames a failed first open queued are sent another
-way, as the Durable Object backplane does through the hub, or dropped with one `warn`).
+(queued while the first open is in flight, including a call from a request that does not own the
+link, since with no socket yet it cannot be told apart, and the frame must then not be lost if that
+open fails; an implementation may refuse once that open has settled without a socket, and drop the
+queue in a lasting outage; `false` when closed, called from a request that does not own an open
+socket, refused by the implementation's queue or frame bound, or while it waits to reopen, so the
+caller publishes another way) and `close(): void` (idempotent; while an open, the first or a reopen,
+is in flight, frames already queued are still sent once it opens, kept alive through `waitUntil`
+where the backplane has one; frames a failed first open queued are sent another way, as the Durable
+Object backplane does through the hub, or dropped with one `warn`).
 `IRealtimeLinkBackplane extends IRealtimeBackplane` adds
 `openConnectionLink(connectionId, deliver): IRealtimeConnectionLink` (called from the request that
 owns the connection; `deliver` receives every frame the hub sends, unfiltered, in that request) and
@@ -17626,7 +17628,7 @@ other runtime — and injection is what the platform docs recommend for testabil
 | `storage.prefix`                 | `string`                         | —            | `R2Storage` — object-key prefix                                                                                                                                                                                                                       |
 | `queue.binding`                  | `string`                         | —            | `WorkersQueue` — the producer binding serving `CAPABILITIES.QUEUE`                                                                                                                                                                                    |
 | `queue.name`                     | `string`                         | `'default'`  | Plugin factory — derives `queue.<name>` when not `'default'`                                                                                                                                                                                          |
-| `queue.maxDelaySeconds`          | `number`                         | `86400`      | `WorkersQueue.add` — a larger `delayMs` throws rather than being truncated                                                                                                                                                                            |
+| `queue.maxDelaySeconds`          | `number`                         | `86400`      | `WorkersQueue.add` — a larger `delayMs` throws rather than being truncated; a number from 0 to 86400, refused at `register()` otherwise                                                                                                               |
 | `queue.maxRetries`               | `number`                         | `3`          | `WorkersQueue` — the consumer's `max_retries`; whole number 1 to 100, refused at `register()` otherwise; a job's budget is `min(maxAttempts, maxRetries)`, with a `maxAttempts` below 1 or not whole counted as `max(1, floor(maxAttempts))` (0.14.0) |
 | `queue.deadLetterQueue`          | `string \| false`                | —            | `WorkersQueue.process` — a producer binding for exhausted jobs (shape-checked at `register()`), or `false` to discard them; absent, `process()` throws (0.14.0)                                                                                       |
 | `queue.retryDelaySeconds`        | `number \| (attempts) => number` | —            | `WorkersQueue` — redelivery delay, bounded by `maxDelaySeconds`; `0` overrides the queue's `retry_delay`, absent keeps it (0.14.0)                                                                                                                    |

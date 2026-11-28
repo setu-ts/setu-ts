@@ -71,7 +71,8 @@ export interface WorkersQueueArm {
   /**
    * Largest accepted `AddJobOptions.delayMs`, in **seconds**. Defaults to
    * 86400, the platform maximum; a larger delay throws rather than being
-   * silently truncated.
+   * silently truncated. Must be a number from 0 to 86400, refused at
+   * `register()` otherwise; as the cap on `retryDelaySeconds` it is floored.
    */
   readonly maxDelaySeconds?: number;
   /**

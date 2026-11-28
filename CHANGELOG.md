@@ -676,11 +676,12 @@ All notable changes to this project are documented here. The format follows
     adapter (the platform's `dead_letter_queue`, or deleted), which is logged. A body JSON would
     change (binary, a `Date` or `Map`, a cycle), a job envelope or not, is forwarded with
     `contentType: 'v8'` (the original alone as `bytes` when it is an `ArrayBuffer`), so it is not
-    turned into `{}`; every other body stays JSON for pull consumers. `retryDelaySeconds: 0`
-    overrides the queue's `retry_delay`, also when a dead-letter send fails and the job is retried.
-    A forwarded job is acknowledged before its outcome is logged, so a logger that throws cannot
-    cause a second dead-letter copy; the `retryDelaySeconds` and `deadLetterQueue: false` warnings
-    also follow their settlement and are guarded.
+    turned into `{}`; every other body stays JSON for pull consumers. `maxDelaySeconds` must be a
+    number from 0 to 86400 (a `RangeError` otherwise) and is floored where it caps a retry.
+    `retryDelaySeconds: 0` overrides the queue's `retry_delay`, also when a dead-letter send fails
+    and the job is retried. A forwarded job is acknowledged before its outcome is logged, so a
+    logger that throws cannot cause a second dead-letter copy; the `retryDelaySeconds` and
+    `deadLetterQueue: false` warnings also follow their settlement and are guarded.
   - **Backplane links:** a link keeps the frames a failed drain did not send, and reports those a
     closing link could not. A link closed while it opens, with nothing queued, hands the open to
     `waitUntil`, so its socket is still closed at the hub after the connection's request ends. While
