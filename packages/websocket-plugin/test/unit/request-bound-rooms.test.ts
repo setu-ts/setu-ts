@@ -599,6 +599,39 @@ describe('RequestBoundRooms', () => {
   });
 });
 
+describe('ingress behaviours on Workers', () => {
+  it("keeps a handler's broadcast on its own link when a behaviour awaits before next()", async () => {
+    const ref: { service?: WebSocketService } = {};
+    const h = await rooms({
+      onMessage: (_conn, data) => {
+        ref.service?.room('lobby').broadcast(String(data));
+      },
+    });
+    ref.service = h.service;
+    h.service.replaceIngressBehaviors([
+      {
+        handle: async (_ctx, next) => {
+          await Promise.resolve();
+          // workerd keeps an awaited continuation in the request that owns it;
+          // the fake's request context is synchronous, so it is entered again.
+          await h.world.run('a', () => next());
+        },
+      },
+    ]);
+    const { transport: ta } = await h.connect('a');
+    const { transport: tb } = await h.connect('b');
+
+    h.message('a', 'hi');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Over a's link, in order, with a's own copy sent locally: not the hub.
+    expect(h.hub.posts).toBe(0);
+    expect(ta.sent).toEqual(['hi']);
+    expect(tb.sent).toEqual(['hi']);
+    expect(h.world.violations).toEqual([]);
+  });
+});
+
 describe('a throwing logger on the hub fallback', () => {
   it('leaves no unhandled rejection when a failed hub publish is reported', async () => {
     const unhandled: unknown[] = [];

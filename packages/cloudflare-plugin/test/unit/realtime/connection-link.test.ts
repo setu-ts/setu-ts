@@ -127,10 +127,16 @@ describe('ConnectionLink', () => {
     logger.warn = () => {
       throw new Error('logger down');
     };
-    // A full queue warns as it drops the oldest frame; the new one is still queued.
+    // A full queue warns as it drops the oldest frame; the new one is still
+    // queued, and delivered once the link opens.
+    const got: RealtimeFrame[] = [];
+    link(namespace, (f) => got.push(f));
+    await setImmediate();
     const opening = link(namespace, () => {}, { logger });
     for (let i = 0; i < LINK_QUEUE_LIMIT; i++) opening.publish(frame(`m${String(i)}`));
     expect(opening.publish(frame('one more'))).toBe(true);
+    await setImmediate();
+    expect(got.at(-1)?.data).toBe('one more');
 
     // Closed while waiting to reopen, with frames queued: it still clears its
     // timer and closes.
@@ -225,6 +231,35 @@ describe('ConnectionLink', () => {
     for (let i = 0; i < 10; i++) expect(sender.publish(frame(share))).toBe(true);
   });
 
+  it('refuses a frame above the hub cap while opening, even with little data', () => {
+    // The budget counts data; the cap counts the whole frame, name included.
+    const namespace = new FakeDurableObjectNamespace();
+    const opening = link(namespace, () => {});
+    expect(opening.publish(frame('x', 'n'.repeat(33_554_433)))).toBe(false);
+    expect(opening.publish(frame('x'))).toBe(true);
+  });
+
+  it('commits a replacement frame before reporting the eviction, so a nested publish sees it', async () => {
+    const namespace = new FakeDurableObjectNamespace();
+    const got: RealtimeFrame[] = [];
+    link(namespace, (f) => got.push(f));
+    await setImmediate();
+    const logger = new RecordingLogger();
+    let opening: ConnectionLink | undefined;
+    logger.warn = () => {
+      // A logger that publishes on the same link while it reports.
+      opening?.publish(frame('nested'));
+    };
+    const share = 'x'.repeat(Math.floor(LINK_QUEUE_BYTE_BUDGET / LINK_QUEUE_LIMIT));
+    opening = link(namespace, () => {}, { logger });
+    for (let i = 0; i < LINK_QUEUE_LIMIT; i++) opening.publish(frame(share));
+    opening.publish(frame(share));
+    await setImmediate();
+
+    expect(got).toHaveLength(LINK_QUEUE_LIMIT);
+    expect(got.reduce((n, f) => n + f.data.length, 0)).toBeLessThanOrEqual(LINK_QUEUE_BYTE_BUDGET);
+  });
+
   it('refuses a frame above the hub cap even on an open link', async () => {
     const namespace = new FakeDurableObjectNamespace();
     const sender = link(namespace, () => {});
@@ -251,23 +286,25 @@ describe('ConnectionLink', () => {
     expect(namespace.clients[0]?.sent).toHaveLength(2);
   });
 
-  it('gives a drained frame its bytes back, so a reopen can queue the full budget again', async () => {
+  it('sends a full-budget first-open queue once open, then refuses while it waits to reopen', async () => {
+    // Only the first open queues: a frame queued while a link waits to reopen
+    // could wait as long as the outage and be dropped by a close.
     const namespace = new FakeDurableObjectNamespace();
     const timers = manualTimers();
     const sender = link(namespace, () => {}, { timers });
     const full = 'x'.repeat(LINK_QUEUE_BYTE_BUDGET);
     expect(sender.publish(frame(full))).toBe(true);
     await setImmediate(); // opens and drains
+    expect(namespace.clients[0]?.sent).toHaveLength(1);
 
     namespace.clients[0]?.fire('close', { data: '' });
-    // Waiting to reopen: queued again, against an emptied budget.
-    expect(sender.publish(frame(full))).toBe(true);
+    expect(sender.publish(frame('small'))).toBe(false);
     timers.runNext();
     await setImmediate();
 
-    expect(namespace.clients[1]?.sent).toHaveLength(1);
-    namespace.clients[1]?.fire('close', { data: '' });
+    // Reopened: sent over the new socket at once.
     expect(sender.publish(frame(full))).toBe(true);
+    expect(namespace.clients[1]?.sent).toHaveLength(1);
   });
 
   it('gives a frame dropped by the count bound its bytes back', () => {
@@ -355,7 +392,7 @@ describe('ConnectionLink', () => {
     expect(l.publish(frame('during'))).toBe(false);
   });
 
-  it('drops what it queued once an outage is warned about, so recovery sends nothing stale', async () => {
+  it('drops what its failed first open queued once an outage is warned about, so recovery sends nothing stale', async () => {
     // Other replicas would get minutes-old frames in a burst; a stale frame is
     // worse than none, as on the Redis backplane during an outage.
     const namespace = new FakeDurableObjectNamespace();
@@ -364,13 +401,13 @@ describe('ConnectionLink', () => {
     const got: RealtimeFrame[] = [];
     link(namespace, (f) => got.push(f));
     await setImmediate();
+    namespace.omitSocket = true; // the sender's first open fails
     const sender = link(namespace, () => {}, { timers, logger });
+    expect(sender.publish(frame('early'))).toBe(true); // queued: its first open
     await setImmediate();
-    const senderSocket = namespace.clients.at(-1);
 
-    await failReopens(namespace, timers, 1, senderSocket);
-    expect(sender.publish(frame('early'))).toBe(true); // queued: a routine reopen
-    await failReopens(namespace, timers, LINK_REOPEN_DELAYS_MS.length - 1, null);
+    expect(sender.publish(frame('while waiting'))).toBe(false); // refused: through the hub
+    await failReopens(namespace, timers, LINK_REOPEN_DELAYS_MS.length, null);
     expect(
       logger.records.find((r) => r.message === 'cloudflare: backplane link still reopening')?.meta,
     ).toEqual({ topic: 'chat', connection: 'conn-1', dropped: 1 });
@@ -451,6 +488,26 @@ describe('ConnectionLink', () => {
 
     expect(timers.pending.filter((t) => !t.cleared)).toEqual([]);
     expect(l.publish(frame('after'))).toBe(false);
+  });
+
+  it('schedules no reopen when the outage warning closes the link', async () => {
+    const namespace = new FakeDurableObjectNamespace();
+    const timers = manualTimers();
+    const logger = new RecordingLogger();
+    let l: ConnectionLink | undefined;
+    logger.warn = () => {
+      l?.close();
+    };
+    l = link(namespace, () => {}, { timers, logger });
+    await setImmediate();
+
+    await failReopens(namespace, timers, LINK_REOPEN_DELAYS_MS.length);
+    const opened = namespace.clients.length;
+
+    expect(timers.pending.filter((t) => !t.cleared)).toEqual([]);
+    timers.runNext();
+    await setImmediate();
+    expect(namespace.clients).toHaveLength(opened);
   });
 
   it('keeps reopening when the logger throws on the outage warning', async () => {
@@ -715,7 +772,7 @@ describe('ConnectionLink', () => {
     expect(namespace.state('chat').getWebSockets()).toHaveLength(0);
   });
 
-  it('hands an early close flush to waitUntil, and warns when closed while waiting to reopen', async () => {
+  it('hands an early close flush to waitUntil, and warns when a failed first open is closed while waiting', async () => {
     const namespace = new FakeDurableObjectNamespace();
     const held: Promise<unknown>[] = [];
     const quick = new ConnectionLink({
@@ -734,12 +791,15 @@ describe('ConnectionLink', () => {
     expect(held).toHaveLength(1);
     await held[0];
 
+    // A first open that failed leaves its queue in place while the link waits
+    // to reopen; a close then drops it, said once.
     const logger = new RecordingLogger();
     const timers = manualTimers();
-    const waiting = link(namespace, () => {}, { logger, timers });
+    const failing = new FakeDurableObjectNamespace();
+    failing.omitSocket = true;
+    const waiting = link(failing, () => {}, { logger, timers });
+    waiting.publish(frame('queued in the first open'));
     await setImmediate();
-    namespace.clients.at(-1)?.fire('close', { data: '' });
-    waiting.publish(frame('queued while reopening'));
     waiting.close();
     expect(logger.records.map((r) => r.message)).toEqual([
       'cloudflare: backplane link closed with frames unsent',

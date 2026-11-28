@@ -987,7 +987,16 @@ export class WebSocketService implements IWebSocketService {
               composeBehaviorChain<IngressContext<string | Uint8Array>, void>(
                 { kind: 'websocket', name: routePath, payload: frame },
                 behaviors,
-                () => Promise.resolve(handlers.onMessage?.(messageConn, frame)),
+                () => {
+                  // Entered again here: a behaviour that awaited before
+                  // next() has left the outer dispatch, and a broadcast the
+                  // handler makes must still go over this connection's link.
+                  let result: unknown;
+                  dispatch(target, () => {
+                    result = handlers.onMessage?.(messageConn, frame);
+                  });
+                  return Promise.resolve(result).then(() => undefined);
+                },
               ),
             target,
             data,

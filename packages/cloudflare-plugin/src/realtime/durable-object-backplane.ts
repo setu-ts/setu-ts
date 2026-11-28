@@ -301,7 +301,7 @@ export class DurableObjectBackplane implements IRealtimeLinkBackplane {
       });
       status = response.status;
     } catch (error) {
-      this.#reportOutage({ error: error instanceof Error ? error.message : String(error) });
+      this.#reportOutage({ error: failureText(error) });
       return;
     }
     if (status >= 200 && status < 300) {
@@ -318,19 +318,29 @@ export class DurableObjectBackplane implements IRealtimeLinkBackplane {
   /** Reports a hub failure once per run of them: while a hub is down every broadcast lands here. */
   #reportOutage(detail: { readonly status: number } | { readonly error: string }): void {
     if (this.#publishFailing) return;
-    this.#publishFailing = true;
-    this.#reportPublishFailure(detail);
+    // Marked only once the warning reached a logger, so an outage that began
+    // before one was registered is still reported once it is.
+    this.#publishFailing = this.#reportPublishFailure(detail);
   }
 
-  /** Logs one failed hub publish, without frame content; a logger that throws is ignored. */
-  #reportPublishFailure(detail: { readonly status: number } | { readonly error: string }): void {
+  /**
+   * Logs one failed hub publish, without frame content; a logger that throws
+   * is ignored.
+   *
+   * @returns Whether a logger took the line
+   */
+  #reportPublishFailure(detail: { readonly status: number } | { readonly error: string }): boolean {
+    const logger = this.#options.logger?.();
+    if (logger === undefined) return false;
     try {
-      this.#options.logger?.()?.warn('cloudflare: backplane publish failed', {
+      logger.warn('cloudflare: backplane publish failed', {
         topic: this.#options.topic,
         ...detail,
       });
+      return true;
     } catch {
       // Only the log line is lost.
+      return false;
     }
   }
 
@@ -420,5 +430,18 @@ export class DurableObjectBackplane implements IRealtimeLinkBackplane {
       return;
     }
     dispatchRealtimeFrame(this.#handlers, parsed, this.#handlerReporter);
+  }
+}
+
+/**
+ * A failure's text for a log line: an `Error`'s message, or `String(value)`,
+ * which can itself throw (a null-prototype object), then a fixed marker.
+ */
+function failureText(value: unknown): string {
+  if (value instanceof Error) return value.message;
+  try {
+    return String(value);
+  } catch {
+    return '[unprintable value]';
   }
 }

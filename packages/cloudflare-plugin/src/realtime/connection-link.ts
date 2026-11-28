@@ -91,8 +91,8 @@ export interface ConnectionLinkOptions {
  */
 export class ConnectionLink implements IRealtimeConnectionLink {
   readonly #options: ConnectionLinkOptions;
-  /** Queued frames, each with the UTF-8 length of its data. */
-  readonly #queue: { readonly frame: RealtimeFrame; readonly bytes: number }[] = [];
+  /** Queued frames, serialized, each with the UTF-8 length of its data. */
+  readonly #queue: { readonly message: string; readonly bytes: number }[] = [];
   /** The `bytes` of {@linkcode #queue}, summed. */
   #queuedBytes = 0;
   #socket: IDurableObjectClientSocket | undefined;
@@ -108,6 +108,12 @@ export class ConnectionLink implements IRealtimeConnectionLink {
   #reopens = 0;
   /** Set once an outage passed the routine reopens and was warned about. */
   #outageReported = false;
+  /**
+   * Set once the first open has settled, either way. Only the first open
+   * queues: a frame queued while a link waits to reopen could wait as long as
+   * the outage and be dropped by a close, so it goes through the hub instead.
+   */
+  #firstOpenSettled = false;
   #timer: TimerHandle | undefined;
   #overflowReported = false;
 
@@ -130,9 +136,9 @@ export class ConnectionLink implements IRealtimeConnectionLink {
     if (frame.data.length > MAX_FRAME_BYTES) return false;
     const socket = this.#socket;
     if (socket === undefined) {
-      // In an outage past the routine reopens a queued frame could reach
-      // other replicas minutes late; the caller publishes through the hub.
-      if (this.#outageReported) return false;
+      // Waiting to reopen: a queued frame could reach other replicas late,
+      // or be dropped by a close; the caller publishes through the hub.
+      if (this.#firstOpenSettled) return false;
       // Within the budget a frame serializes far below the hub's cap, so a
       // queued frame needs no measuring beyond its data.
       // A full queue drops its oldest frame to take this one, so those bytes
@@ -145,17 +151,21 @@ export class ConnectionLink implements IRealtimeConnectionLink {
       if (frame.data.length > room) return false;
       const size = utf8ByteLength(frame.data);
       if (size > room) return false;
-      if (full) {
-        this.#shift();
-        if (!this.#overflowReported) {
-          this.#overflowReported = true;
-          this.#report('warn', 'cloudflare: backplane link queue full, oldest dropped', {
-            limit: LINK_QUEUE_LIMIT,
-          });
-        }
-      }
-      this.#queue.push({ frame, bytes: size });
+      // The data fits the budget, but the hub's cap is on the whole frame: a
+      // long name or exclusion list can still pass it.
+      const queued = JSON.stringify(frame);
+      if (exceedsHubCap(queued)) return false;
+      if (full) this.#shift();
+      // Committed before anything is reported, so a logger that publishes on
+      // this link sees the queue as it now is.
+      this.#queue.push({ message: queued, bytes: size });
       this.#queuedBytes += size;
+      if (full && !this.#overflowReported) {
+        this.#overflowReported = true;
+        this.#report('warn', 'cloudflare: backplane link queue full, oldest dropped', {
+          limit: LINK_QUEUE_LIMIT,
+        });
+      }
       return true;
     }
     const message = JSON.stringify(frame);
@@ -262,6 +272,7 @@ export class ConnectionLink implements IRealtimeConnectionLink {
     socket.addEventListener('close', dropped);
     socket.addEventListener('error', dropped);
     this.#socket = socket;
+    this.#firstOpenSettled = true;
     this.#reopens = 0;
     if (this.#outageReported) {
       this.#outageReported = false;
@@ -279,9 +290,9 @@ export class ConnectionLink implements IRealtimeConnectionLink {
    * @returns How many frames are still queued
    */
   #drain(socket: IDurableObjectClientSocket): number {
-    while (this.#queue.length > 0) {
+    for (let head = this.#queue[0]; head !== undefined; head = this.#queue[0]) {
       try {
-        socket.send(JSON.stringify(this.#queue[0]?.frame));
+        socket.send(head.message);
       } catch {
         break;
       }
@@ -321,6 +332,7 @@ export class ConnectionLink implements IRealtimeConnectionLink {
       return;
     }
     if (this.#closed) return;
+    this.#firstOpenSettled = true;
     if (this.#reopens >= LINK_REOPEN_DELAYS_MS.length && !this.#outageReported) {
       // What was queued is now stale; dropped rather than sent in a burst on
       // recovery, and new frames are refused until then.
@@ -328,6 +340,8 @@ export class ConnectionLink implements IRealtimeConnectionLink {
       const dropped = this.#queue.length;
       this.#clearQueue();
       this.#report('warn', 'cloudflare: backplane link still reopening', { dropped });
+      // A logger can close the link while it reports; nothing then reopens.
+      if (this.#closed) return;
     }
     const delay = reopenDelay(this.#reopens);
     this.#reopens++;

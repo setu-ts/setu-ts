@@ -679,6 +679,48 @@ describe('DurableObjectBackplane links and hub publish', () => {
     expect(logger.records.map((r) => r.meta)).toEqual([{ topic: 'chat', error: 'hub down' }]);
   });
 
+  it('resolves, and warns, when the hub call rejects with a value that cannot be printed', async () => {
+    const unprintable: unknown = Object.create(null);
+    const namespace = {
+      idFromName: (name: string) => name,
+      get: () => ({ fetch: () => Promise.reject(unprintable) }),
+    } as unknown as IDurableObjectNamespace;
+    const logger = new RecordingLogger();
+    const backplane = new DurableObjectBackplane(namespace, {
+      origin: 'a',
+      binding: 'REALTIME',
+      topic: 'chat',
+      timers,
+      logger: () => logger,
+    });
+
+    await expect(backplane.publishViaHub(FRAME)).resolves.toBeUndefined();
+    expect(logger.records.map((r) => r.message)).toEqual(['cloudflare: backplane publish failed']);
+  });
+
+  it('warns about an outage still under way once a logger is there to hear it', async () => {
+    const namespace = {
+      idFromName: (name: string) => name,
+      get: () => ({ fetch: () => Promise.resolve(new Response(null, { status: 503 })) }),
+    } as unknown as IDurableObjectNamespace;
+    let logger: RecordingLogger | undefined;
+    const backplane = new DurableObjectBackplane(namespace, {
+      origin: 'a',
+      binding: 'REALTIME',
+      topic: 'chat',
+      timers,
+      logger: () => logger,
+    });
+    await backplane.publishViaHub(FRAME); // no logger registered yet
+    logger = new RecordingLogger();
+    await backplane.publishViaHub(FRAME);
+    await backplane.publishViaHub(FRAME);
+
+    expect(
+      logger.records.filter((r) => r.message === 'cloudflare: backplane publish failed'),
+    ).toHaveLength(1);
+  });
+
   it('passes its waitUntil to each link, and survives a host that throws', async () => {
     const namespace = new FakeDurableObjectNamespace();
     const held: Promise<unknown>[] = [];

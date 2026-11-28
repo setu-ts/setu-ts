@@ -461,7 +461,7 @@ export class WorkersQueue implements IQueue {
       // apart from a job whose final attempt did, so it is not run again.
       if (!this.#pastBudgetWarned.has(name)) {
         this.#pastBudgetWarned.add(name);
-        this.#logger?.()?.warn('cloudflare-queue: job arrived past its attempt budget', {
+        this.#reportQuietly('warn', 'cloudflare-queue: job arrived past its attempt budget', {
           queue,
           job: name,
           id: envelope.id,
@@ -492,7 +492,7 @@ export class WorkersQueue implements IQueue {
       await registration.processor(job);
     } catch (error: unknown) {
       if (message.attempts >= budget) {
-        this.#logger?.()?.warn('cloudflare-queue: job exhausted its attempts', {
+        this.#reportQuietly('warn', 'cloudflare-queue: job exhausted its attempts', {
           queue,
           job: name,
           id: envelope.id,
@@ -503,12 +503,12 @@ export class WorkersQueue implements IQueue {
         await this.#settleExhausted(registration.deadLetter, queue, message, envelope, error);
         return;
       }
-      this.#logger?.()?.error('cloudflare-queue: processor failed, message retried', {
+      this.#reportQuietly('error', 'cloudflare-queue: processor failed, message retried', {
         queue,
         job: name,
         id: envelope.id,
         attempts: message.attempts,
-        error: error instanceof Error ? error.message : String(error),
+        error: failureText(error),
       });
       this.#retry(message);
       return;
@@ -524,16 +524,24 @@ export class WorkersQueue implements IQueue {
    */
   #budget(name: string, envelope: JobEnvelope): number {
     const requested = envelope.maxAttempts;
-    if (requested === undefined) return this.#maxRetries;
+    // `add` writes a whole number of at least 1; another producer can send
+    // any number (NaN would disable both budget checks), which counts as unset.
+    if (requested === undefined || !Number.isInteger(requested) || requested < 1) {
+      return this.#maxRetries;
+    }
     if (requested > this.#maxRetries && !this.#capWarned.has(name)) {
       this.#capWarned.add(name);
-      this.#logger?.()?.warn('cloudflare-queue: maxAttempts above what the queue retries; capped', {
-        job: name,
-        maxAttempts: requested,
-        maxRetries: this.#maxRetries,
-        budget: this.#maxRetries,
-        advice: "raise max_retries in wrangler.toml and the queue arm's maxRetries together",
-      });
+      this.#reportQuietly(
+        'warn',
+        'cloudflare-queue: maxAttempts above what the queue retries; capped',
+        {
+          job: name,
+          maxAttempts: requested,
+          maxRetries: this.#maxRetries,
+          budget: this.#maxRetries,
+          advice: "raise max_retries in wrangler.toml and the queue arm's maxRetries together",
+        },
+      );
     }
     return Math.min(requested, this.#maxRetries);
   }
@@ -544,7 +552,7 @@ export class WorkersQueue implements IQueue {
     try {
       await registration.onFailed(job, error);
     } catch (callbackError: unknown) {
-      this.#logger?.()?.error('cloudflare-queue: onFailed callback threw', {
+      this.#reportQuietly('error', 'cloudflare-queue: onFailed callback threw', {
         job: job.name,
         id: job.id,
         error: callbackError instanceof Error ? callbackError.name : typeof callbackError,
@@ -656,7 +664,10 @@ export class WorkersQueue implements IQueue {
     }
   }
 
-  /** Logs a settled message's outcome; a logger that throws does not reach dispatch. */
+  /**
+   * Logs a queue event; a logger that throws loses only the line, never a
+   * message's settlement or its dead-letter forward.
+   */
   #reportQuietly(level: 'warn' | 'error', text: string, meta?: LogMetadata): void {
     try {
       this.#logger?.()?.[level](text, meta);
@@ -709,7 +720,8 @@ export class WorkersQueue implements IQueue {
     envelope: JobEnvelope | undefined,
     outcome: 'retried' | 'discarded' | 'forwarding to the dead-letter queue' = 'retried',
   ): void {
-    this.#logger?.()?.error(
+    this.#reportQuietly(
+      'error',
       outcome === 'retried'
         ? 'cloudflare-queue: message not routable, retried'
         : `cloudflare-queue: message not routable on its last attempt, ${outcome}`,
@@ -743,5 +755,18 @@ export class WorkersQueue implements IQueue {
       );
     }
     return { delaySeconds };
+  }
+}
+
+/**
+ * A failure's text for a log line: an `Error`'s message, or `String(value)`,
+ * which can itself throw (a null-prototype object), then a fixed marker.
+ */
+function failureText(value: unknown): string {
+  if (value instanceof Error) return value.message;
+  try {
+    return String(value);
+  } catch {
+    return '[unprintable value]';
   }
 }

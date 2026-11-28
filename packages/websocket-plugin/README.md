@@ -431,22 +431,24 @@ fail for every member but the sender. On Workers this plugin runs in **request-b
   link, so one member's frames arrive in order. `onClose` is the exception after an `await`: the
   closing connection's link is closed once the handler's synchronous part returns, so a later
   broadcast goes through the hub and can arrive before that member's earlier frames. The exceptions
-  are a link still opening whose 1 MiB queue budget (UTF-8 bytes of frame data) the next frame would
-  pass, and a link in an outage, which refuses frames until it recovers: those frames go through the
-  hub and can arrive out of order. A sender that is an open member of the room is still sent its own
-  such broadcast exactly once when `except` names nobody or another member (a send that throws on a
-  closing socket is dropped): it is sent locally, and the hub's copy excludes the sender. A sender
-  that names itself as `except` gets no copy, as on every runtime. A broadcast from a route is
-  published through the hub with no order relative to members' frames, as with any cross-replica
-  backplane.
+  are a link still in its first open whose 1 MiB queue budget (UTF-8 bytes of frame data) the next
+  frame would pass, and a link that lost its socket: it refuses frames for as long as it waits to
+  reopen, which lasts as long as the outage, so a frame never waits on a socketless link that a
+  close could drop. Those frames go through the hub and can arrive out of order. A sender that is an
+  open member of the room is still sent its own such broadcast exactly once when `except` names
+  nobody or another member (a send that throws on a closing socket is dropped): it is sent locally,
+  and the hub's copy excludes the sender. A sender that names itself as `except` gets no copy, as on
+  every runtime. A broadcast from a route is published through the hub with no order relative to
+  members' frames, as with any cross-replica backplane.
 - **A connection whose link cannot open is closed** with 1011 after its `onOpen` runs, rather than
   left as a member that receives nothing. Only a backplane built without its timers fails this way;
   `CloudflarePlugin` always passes them.
 - **A connection whose link is lost stays open.** Its link keeps reopening, backing off to 30 s, for
   as long as the connection is open, and room delivery resumes once it reopens; frames other members
-  broadcast meanwhile do not reach it, as with any backplane during an outage. A lasting outage is
-  logged once per connection by the Cloudflare plugin, and that connection's broadcasts go through
-  the hub's HTTP publish meanwhile.
+  broadcast meanwhile do not reach it, as with any backplane during an outage. Only the link's first
+  open queues frames; from the moment a link loses its socket until it reopens, that connection's
+  broadcasts go through the hub's HTTP publish, and a lasting outage is logged once per connection
+  by the Cloudflare plugin.
 - **`room.size`** counts this isolate's open members, without touching any socket.
 - **Heartbeats** run per connection, each from its own request, instead of one shared interval.
 - **A clean close is answered at once.** The Workers adapter replies to the peer's close frame

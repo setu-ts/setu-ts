@@ -493,25 +493,27 @@ when that connection is a member of the room. Without the arm, `ws.room()` and `
 
 - **Ordering.** A broadcast from inside a member's handler (as `setu g ws-route` writes it, with
   `except: connection`) travels over that member's link, so one member's frames arrive in order. The
-  exceptions are a link still opening whose 1 MiB queue budget the next frame would pass, and a link
-  in an outage, which refuses frames until it recovers: those frames go through the hub and can
-  arrive out of order. A broadcast from a route has no sender connection: it is POSTed to the hub,
-  with no order relative to members' frames, as with any cross-replica backplane.
+  exceptions are a link still in its first open whose 1 MiB queue budget the next frame would pass,
+  and a link waiting to reopen, which refuses every frame until it reopens: those frames go through
+  the hub and can arrive out of order. A broadcast from a route has no sender connection: it is
+  POSTed to the hub, with no order relative to members' frames, as with any cross-replica backplane.
 - **Cost.** The hub sends every frame of a topic to every link of that topic, so one topic per
   application area keeps fan-out small. The hub object's soft limit is 1,000 requests per second,
   which route broadcasts count against.
 - **`room.size` is this isolate's count** of open members, as everywhere else.
-- **While a link opens** it queues up to 64 frames and 1 MiB of frame data, counted in UTF-8 bytes
-  as the hub's cap is. A broadcast that would pass the byte budget, or is above the hub's 32 MiB
-  cap, goes through the hub's HTTP publish instead, where the hub refuses one above the cap with 413
-  and the failure is logged.
+- **While a link makes its first open** it queues up to 64 frames and 1 MiB of frame data, counted
+  in UTF-8 bytes as the hub's cap is. A broadcast that would pass the byte budget, or is above the
+  hub's 32 MiB cap, goes through the hub's HTTP publish instead, where the hub refuses one above the
+  cap with 413 and the failure is logged.
 - **A lost link** reopens for as long as its connection is open: after 0.5 s, 1 s and 2 s, then
-  doubling to a 30 s cap. Once the third reopen has failed, each connection's link logs
+  doubling to a 30 s cap. While it waits to reopen it refuses every frame, so broadcasts go through
+  the hub's HTTP publish rather than waiting on a socketless link for as long as the outage lasts.
+  Once the third reopen has failed, each connection's link logs
   `cloudflare: backplane link still reopening` once, with `{ topic, connection, dropped }` and no
-  frame content, drops the frames it had queued (they would reach other replicas late) and refuses
-  new ones, so broadcasts go through the hub's HTTP publish; when a reopen then succeeds it logs
-  `cloudflare: backplane link restored` at `info`. The connection stays open meanwhile, and frames
-  other replicas publish during the outage are not delivered to it.
+  frame content, and drops any frames its first open had queued (they would reach other replicas
+  late); when a reopen then succeeds it logs `cloudflare: backplane link restored` at `info`. The
+  connection stays open meanwhile, and frames other replicas publish during the outage are not
+  delivered to it.
 
 **SSE channels** use one isolate-level socket to the hub, for receiving only. A channel publish is
 POSTed to the hub, so publishes from concurrent requests never touch a socket another request owns.

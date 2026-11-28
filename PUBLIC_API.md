@@ -17800,10 +17800,12 @@ sender: as `exceptId` when the broadcast has no `except`, otherwise in `exceptId
 caller's `except`, so its link drops that copy whether or not the hub had accepted the link yet.
 Frames sent through the hub while queued ones wait can arrive before them. A link reopens a lost
 socket for as long as its connection is open: after 0.5 s, 1 s and 2 s, then doubling to a 30 s cap.
-Once the third reopen has failed, each connection's link logs
-`cloudflare: backplane link still reopening` once, with `{ topic, connection, dropped }` and no
-frame content, drops the frames it had queued (they would reach other replicas late) and refuses new
-ones, so broadcasts go through the hub's HTTP publish; when a reopen then succeeds it logs
+Only the first open queues: while a link waits to reopen it refuses every frame (`publish` returns
+`false`), so a broadcast goes through the hub's HTTP publish instead of waiting, for as long as the
+outage lasts, on a link that a close would empty. Once the third reopen has failed, each
+connection's link logs `cloudflare: backplane link still reopening` once, with
+`{ topic, connection, dropped }` and no frame content, and drops any frames its first open had
+queued (they would reach other replicas late); when a reopen then succeeds it logs
 `cloudflare: backplane link restored` at `info`. The connection stays open meanwhile, and frames
 other replicas publish during the outage are not delivered to it. Its connection's `close()` clears
 the pending reopen. The isolate socket (`connect`/`subscribe`) stays for `sse-plugin` and receives

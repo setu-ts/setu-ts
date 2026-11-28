@@ -894,6 +894,61 @@ describe('WorkersQueue exhausted jobs (V13-197)', () => {
     expect(dlq.sends.map((s) => s.options)).toEqual([undefined]);
   });
 
+  it('settles every exhausted, past-budget and failing job when every log line throws', async () => {
+    // A diagnostic before settlement must not stop the dead-letter forward:
+    // without a platform dead_letter_queue the last failed delivery deletes it.
+    const throwing = new RecordingLogger();
+    throwing.warn = () => {
+      throw new Error('logger down');
+    };
+    throwing.error = () => {
+      throw new Error('logger down');
+    };
+    const { queue, dlq } = build({ logger: () => throwing });
+    queue.process('j', always, {
+      onFailed: () => {
+        throw new Error('callback down');
+      },
+    });
+
+    const exhausted = delivered('j', {}, { id: 'a', attempts: 3 });
+    const pastBudget = delivered('j', {}, { id: 'b', attempts: 4 });
+    const failing = delivered('j', {}, { id: 'c', attempts: 1 });
+    const capped = delivered('j', {}, { id: 'd', attempts: 1, maxAttempts: 50 });
+    await expect(
+      queue.dispatch(new FakeQueueBatch('q', [exhausted, pastBudget, failing, capped])),
+    ).resolves.toBeUndefined();
+
+    expect([exhausted, pastBudget, failing, capped].map((m) => m.disposition)).toEqual([
+      'acked',
+      'acked',
+      'retried',
+      'retried',
+    ]);
+    expect(dlq.sends).toHaveLength(2);
+  });
+
+  it.each([Number.NaN, 0, -1, 1.5, Number.POSITIVE_INFINITY])(
+    'treats an envelope maxAttempts of %s as unset, keeping the queue budget',
+    async (maxAttempts) => {
+      // A foreign producer can send any number through structured clone.
+      const { queue, dlq } = build();
+      let ran = 0;
+      queue.process('j', () => {
+        ran++;
+        throw new Error('fails');
+      });
+
+      // Attempt 3 of the queue's 3: the processor runs, then the job is forwarded.
+      const last = delivered('j', {}, { attempts: 3, maxAttempts });
+      await queue.dispatch(new FakeQueueBatch('q', [last]));
+
+      expect(ran).toBe(1);
+      expect(last.disposition).toBe('acked');
+      expect(dlq.sends).toHaveLength(1);
+    },
+  );
+
   it('on the last delivery, retries when the original job is refused too', async () => {
     const { queue, dlq } = build();
     dlq.send = () => Promise.reject(new TypeError('queue unavailable'));

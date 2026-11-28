@@ -1,7 +1,7 @@
 /**
- * A WebSocket room on Workers, while the publishing connection's link is still
- * opening: what the link's byte budget refuses goes through the hub's HTTP
- * publish, and still arrives.
+ * A WebSocket room on Workers, while a connection's link is still opening or
+ * waiting to reopen: what the link refuses goes through the hub's HTTP
+ * publish, and still arrives. A link queues only during its first open.
  *
  * Drives websocket-plugin's `RequestBoundRooms` (the caller that falls back)
  * against cloudflare-plugin's `DurableObjectBackplane` and the real hub core
@@ -39,6 +39,7 @@ async function world(): Promise<{
   got: string[];
   posts: () => number;
   logger: RecordingLogger;
+  namespace: FakeDurableObjectNamespace;
 }> {
   const real = new FakeDurableObjectNamespace();
   let posts = 0;
@@ -63,6 +64,7 @@ async function world(): Promise<{
     logger: () => logger,
   });
   const rooms = new RequestBoundRooms(backplane);
+  opened.push(rooms);
   const got: string[] = [];
   const receiver = {
     id: 'receiver',
@@ -74,8 +76,14 @@ async function world(): Promise<{
   await setImmediate();
   // The sender's link starts opening now and is not open until a later tick.
   rooms.open(sender, () => true);
-  return { rooms, sender, got, posts: () => posts, logger };
+  return { rooms, sender, got, posts: () => posts, logger, namespace: real };
 }
+
+/** Every fixture's links, closed after each test so no reopen timer outlives it. */
+const opened: RequestBoundRooms[] = [];
+afterEach(() => {
+  for (const rooms of opened.splice(0)) rooms.closeAll();
+});
 
 const settle = async (): Promise<void> => {
   for (let i = 0; i < 5; i++) await setImmediate();
@@ -119,5 +127,68 @@ describe('a room broadcast while its link opens, past the link byte budget', () 
     expect(logger.records.map((r) => [r.message, r.meta])).toEqual([
       ['cloudflare: backplane publish failed', { topic: 'chat', status: 413 }],
     ]);
+  });
+});
+
+describe('a room broadcast while a link waits to reopen', () => {
+  /** Opens `member`'s link, then loses its socket, so the link waits to reopen. */
+  async function reopening(
+    fixture: Awaited<ReturnType<typeof world>>,
+    member: IWebSocketConnection,
+  ): Promise<void> {
+    fixture.rooms.open(member, () => true);
+    await settle();
+    const socket = fixture.namespace.clients.at(-1);
+    socket?.close();
+    socket?.fire('close', { data: '' });
+  }
+
+  it('sends a route broadcast excluding that member through the hub, so its leaving loses nothing', async () => {
+    const fixture = await world();
+    await settle(); // the sender's first open completes
+    const leaving = {
+      id: 'leaving',
+      isOpen: true,
+      send: () => {},
+    } as unknown as IWebSocketConnection;
+    await reopening(fixture, leaving);
+
+    // From a route: no connection is dispatching, and `except` names the reopening member.
+    fixture.rooms.broadcast(new Room('lobby'), 'for the others', { except: leaving });
+    fixture.rooms.close(leaving);
+    await settle();
+
+    expect(fixture.posts()).toBe(1);
+    expect(fixture.got).toEqual(['for the others']);
+  });
+
+  it("sends a handler's broadcast after an await through the hub while its own link reopens", async () => {
+    const fixture = await world();
+    await settle();
+    const member = {
+      id: 'member',
+      isOpen: true,
+      send: () => {},
+    } as unknown as IWebSocketConnection;
+    await reopening(fixture, member);
+
+    // After an `await` the handler is no longer dispatching; it names itself as `except`.
+    fixture.rooms.broadcast(new Room('lobby'), 'after await', { except: member });
+    await settle();
+
+    expect(fixture.posts()).toBe(1);
+    expect(fixture.got).toEqual(['after await']);
+  });
+
+  it("still queues during a link's first open, so an onOpen broadcast goes over the link", async () => {
+    const fixture = await world(); // the sender's link is in its first open
+
+    fixture.rooms.dispatching(fixture.sender, () => {
+      fixture.rooms.broadcast(new Room('lobby'), 'from onOpen');
+    });
+    await settle();
+
+    expect(fixture.posts()).toBe(0);
+    expect(fixture.got).toEqual(['from onOpen']);
   });
 });

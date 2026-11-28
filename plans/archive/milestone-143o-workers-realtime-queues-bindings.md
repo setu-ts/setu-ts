@@ -341,8 +341,16 @@ Looked up 2026-11-22. A cell marked "not verified" was not read at a primary sou
       3 times, then stays closed"); one `warn` per outage per link once the third reopen fails
       (`cloudflare: backplane link still reopening`, `{ topic, connection, dropped }`, no frame
       content), the queue dropped and frames refused until recovery so broadcasts go through the
-      hub, one `info` on recovery. No jitter, per the decided design. A link is closed when its
-      connection closes, so the hub's socket count follows live connections.
+      hub, one `info` on recovery. No jitter, per the decided design.
+  - **A link queues only during its first open (CodeRabbit 4727443564, maintainer decision
+    2026-11-28: "A: refuse, use hub").** A route broadcast with `except` set to a connection whose
+    link waited to reopen was queued on that link; since retry-forever the wait lasts as long as the
+    outage, so frames piled up there to the byte budget and a close dropped them. While a link waits
+    to reopen, `publish` now returns `false` and every caller goes through the hub POST; the first
+    open still queues, so `onOpen` broadcasts keep link ordering. Tests in
+    `test/realtime-link-byte-budget.test.ts` (the route case and the after-`await` case fail on the
+    old code). A link is closed when its connection closes, so the hub's socket count follows live
+    connections.
 - **Why:** it is the smallest change that satisfies the outcome with the programming model the
   framework already has: application handlers stay in the Worker's `ws.route()`; every write happens
   in the owning request, the only thing workerd allows. Terminating sockets in a Durable Object (the
