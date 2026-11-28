@@ -19,7 +19,7 @@ import { withJsonSchema } from '@setu-ts/common';
 import type { RouteSchema } from '@setu-ts/common';
 
 /** The single JSON-RPC 2.0 request object the endpoint accepts; a batch is an array of these. */
-const REQUEST_SCHEMA = withJsonSchema({
+const REQUEST_MESSAGE = {
   type: 'object',
   properties: {
     jsonrpc: { const: '2.0' },
@@ -28,10 +28,15 @@ const REQUEST_SCHEMA = withJsonSchema({
     params: { type: 'object' },
   },
   required: ['jsonrpc', 'method'],
+} as const;
+
+/** One request object, or a batch of 1 to 100 of them (the SDK's `MAX_BATCH_SIZE`). */
+const REQUEST_SCHEMA = withJsonSchema({
+  anyOf: [REQUEST_MESSAGE, { type: 'array', items: REQUEST_MESSAGE, minItems: 1, maxItems: 100 }],
 });
 
 /** The JSON-RPC 2.0 response object; `result` is any JSON-RPC value. */
-const RESPONSE_SCHEMA = withJsonSchema({
+const RESPONSE_MESSAGE = {
   type: 'object',
   properties: {
     jsonrpc: { const: '2.0' },
@@ -39,6 +44,11 @@ const RESPONSE_SCHEMA = withJsonSchema({
     result: { type: ['object', 'array', 'string', 'number', 'boolean', 'null'] },
   },
   required: ['jsonrpc'],
+} as const;
+
+/** One response object, or the array a batch request is answered with. */
+const RESPONSE_SCHEMA = withJsonSchema({
+  anyOf: [RESPONSE_MESSAGE, { type: 'array', items: RESPONSE_MESSAGE }],
 });
 
 /**

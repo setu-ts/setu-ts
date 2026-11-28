@@ -165,10 +165,10 @@ Only caller-visible 4xx Problem Details/default errors carry titles, details and
 ## The OpenAPI document
 
 The route documents what it serves (0.14.0). `POST /mcp` is documented with a JSON-RPC 2.0 request
-body — `jsonrpc: '2.0'`, `method`, an optional `id` and an optional `params` object — and the
-responses `200` (content `application/json` and `text/event-stream`), `202` (a notification, which
-carries no response body), `400` (a JSON-RPC error: a parse error, an invalid message, an
-already-initialized session, or a batch over 100 messages), `401` (the request is not
+body — `jsonrpc: '2.0'`, `method`, an optional `id` and an optional `params` object, or a batch of 1
+to 100 of them — and the responses `200` (content `application/json` and `text/event-stream`), `202`
+(a notification, which carries no response body), `400` (a JSON-RPC error: a parse error, an invalid
+message, an already-initialized session, or a batch over 100 messages), `401` (the request is not
 authenticated), `403` (the request origin is not allowed, or the caller lacks the privileges the
 tool requires), `406` (the `Accept` header lacks either `application/json` or `text/event-stream`),
 `413` (the body exceeds the size limit), `415` (the `Content-Type` is not `application/json`) and

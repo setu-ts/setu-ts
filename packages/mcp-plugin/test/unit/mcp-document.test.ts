@@ -49,14 +49,33 @@ describe('MCP route document (M143l §3.14)', () => {
     const body = route?.definition.schema?.body;
     expect(jsonSchemaOf(body), 'the body schema is branded').toBeDefined();
     expect(jsonSchemaOf(body)).toEqual({
-      type: 'object',
-      properties: {
-        jsonrpc: { const: '2.0' },
-        method: { type: 'string' },
-        id: { type: ['string', 'number', 'null'] },
-        params: { type: 'object' },
-      },
-      required: ['jsonrpc', 'method'],
+      anyOf: [
+        {
+          type: 'object',
+          properties: {
+            jsonrpc: { const: '2.0' },
+            method: { type: 'string' },
+            id: { type: ['string', 'number', 'null'] },
+            params: { type: 'object' },
+          },
+          required: ['jsonrpc', 'method'],
+        },
+        {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              jsonrpc: { const: '2.0' },
+              method: { type: 'string' },
+              id: { type: ['string', 'number', 'null'] },
+              params: { type: 'object' },
+            },
+            required: ['jsonrpc', 'method'],
+          },
+          minItems: 1,
+          maxItems: 100,
+        },
+      ],
     });
   });
 
@@ -72,13 +91,29 @@ describe('MCP route document (M143l §3.14)', () => {
     const jsonArm = response?.[200]?.content?.['application/json'];
     expect(jsonArm?.schema, 'the 200 application/json arm is branded').toBeDefined();
     expect(jsonSchemaOf(jsonArm?.schema)).toEqual({
-      type: 'object',
-      properties: {
-        jsonrpc: { const: '2.0' },
-        id: { type: ['string', 'number', 'null'] },
-        result: { type: ['object', 'array', 'string', 'number', 'boolean', 'null'] },
-      },
-      required: ['jsonrpc'],
+      anyOf: [
+        {
+          type: 'object',
+          properties: {
+            jsonrpc: { const: '2.0' },
+            id: { type: ['string', 'number', 'null'] },
+            result: { type: ['object', 'array', 'string', 'number', 'boolean', 'null'] },
+          },
+          required: ['jsonrpc'],
+        },
+        {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              jsonrpc: { const: '2.0' },
+              id: { type: ['string', 'number', 'null'] },
+              result: { type: ['object', 'array', 'string', 'number', 'boolean', 'null'] },
+            },
+            required: ['jsonrpc'],
+          },
+        },
+      ],
     });
     expect(
       response?.[200]?.content?.['text/event-stream'],
