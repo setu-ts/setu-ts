@@ -5,7 +5,7 @@ import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import type { IPluginContext } from '@setu-ts/common';
 import { McpPlugin } from '../../src/index.ts';
-import { appFor, clientFor, rpcResult } from './app.ts';
+import { appFor, clientFor, rpc, rpcResult } from './app.ts';
 import { BASE, declaration } from '../fixtures.ts';
 it.each(['GET', 'DELETE'])('answers 405 for %s', async (method) => {
   const app = await appFor();
@@ -29,6 +29,21 @@ it('checks Origin before reading a malformed body', async () => {
     );
     expect(r.status).toBe(403);
     expect(await r.json()).toMatchObject({ error: 'Forbidden' });
+  } finally {
+    await app.stop();
+  }
+});
+it('passes a batch to the SDK and refuses one over 100 messages', async () => {
+  const app = await appFor();
+  try {
+    const batch = Array.from({ length: 101 }, (_, id) => ({
+      jsonrpc: '2.0',
+      id,
+      method: 'tools/list',
+    }));
+    const r = await rpc(app, batch);
+    expect(r.status).toBe(400);
+    expect((await rpcResult(r)).error).toMatchObject({ code: -32600 });
   } finally {
     await app.stop();
   }

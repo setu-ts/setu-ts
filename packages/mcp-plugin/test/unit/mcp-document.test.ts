@@ -93,5 +93,7 @@ describe('MCP route document (M143l §3.14)', () => {
     // The 403 covers BOTH the refused origin and missing privileges.
     expect(response?.[403]?.description).toMatch(/privileges/);
     expect(response?.[403]?.description).toMatch(/origin/);
+    // A batch over 100 messages is a 400 (SDK MAX_BATCH_SIZE).
+    expect(response?.[400]?.description).toMatch(/batch over 100 messages/);
   });
 });

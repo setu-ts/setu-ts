@@ -1,8 +1,10 @@
 /**
  * The OpenAPI route schema the MCP endpoint registers (M143l §3.14).
  *
- * The stateless SDK path serves ONE JSON-RPC 2.0 request object per POST — a
- * batch is not accepted and is not documented. The response is a JSON-RPC 2.0
+ * The stateless SDK path serves a JSON-RPC 2.0 request object per POST, or a
+ * batch of at most 100 messages (`handlePostRequest` maps an array body when
+ * `Array.isArray`, and refuses one over `MAX_BATCH_SIZE = 100` with `400`).
+ * The response is a JSON-RPC 2.0
  * response object (`application/json`) or a raw stream (`text/event-stream`),
  * a bodyless `202` for notifications, a `401`/`403` from the access gate, and
  * the `400`, `406`, `413`, `415` and `500` the SDK path answers.
@@ -16,7 +18,7 @@
 import { withJsonSchema } from '@setu-ts/common';
 import type { RouteSchema } from '@setu-ts/common';
 
-/** The JSON-RPC 2.0 request object the endpoint accepts (no batch arm). */
+/** The single JSON-RPC 2.0 request object the endpoint accepts; a batch is an array of these. */
 const REQUEST_SCHEMA = withJsonSchema({
   type: 'object',
   properties: {
@@ -46,7 +48,8 @@ const RESPONSE_SCHEMA = withJsonSchema({
  * required) or `403` (insufficient privileges); the plugin answers `403` when
  * the origin is refused. The stateless SDK path (`@modelcontextprotocol/server`
  * 2.4.0, `handlePostRequest`) answers `400` (a JSON-RPC error: a parse error,
- * an invalid message, or an already-initialized session), `406` (the `Accept`
+ * an invalid message, an already-initialized session, or a batch over 100
+ * messages), `406` (the `Accept`
  * header lacks either `application/json` or `text/event-stream`), `413` (the
  * body exceeds the size limit), `415` (the `Content-Type` is not
  * `application/json`) and `500` (an internal server error).
@@ -70,7 +73,7 @@ export function mcpDocumentSchema(): RouteSchema {
       400: {
         description:
           'Bad request: the body is not a JSON-RPC 2.0 request (a parse error, an ' +
-          'invalid message, or an already-initialized session)',
+          'invalid message, an already-initialized session, or a batch over 100 messages)',
       },
       401: { description: 'Unauthorized: the request is not authenticated' },
       403: {
