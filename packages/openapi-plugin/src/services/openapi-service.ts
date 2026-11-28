@@ -6,6 +6,7 @@ import { validateDocumentMetadata } from '../generators/document-metadata.ts';
 import {
   memberRoutes,
   validateDocuments,
+  validateDocumentSecurity,
   type OpenApiDocumentDefinition,
 } from '../generators/documents.ts';
 import { DEFAULT_EXCLUDED_OWNERS } from '../generators/declared-operation-ids.ts';
@@ -125,7 +126,11 @@ export class OpenApiService implements IOpenApiService {
     const servers = def.servers ?? this.#options.servers;
     const securitySchemes = def.securitySchemes ?? this.#options.securitySchemes;
     const security = def.security ?? this.#options.security;
-    const deriveSecurity = def.deriveSecurity ?? this.#options.deriveSecurity;
+    // `false` turns derivation off for this document rather than inheriting.
+    const deriveSecurity =
+      def.deriveSecurity === false
+        ? undefined
+        : (def.deriveSecurity ?? this.#options.deriveSecurity);
     const base: Record<string, unknown> = {
       title: def.title ?? this.#options.title ?? 'API',
       version: def.version ?? this.#options.version ?? '1.0.0',
@@ -164,7 +169,7 @@ export class OpenApiService implements IOpenApiService {
    * Creates a new OpenAPI service.
    *
    * @param options - Service options
-   * @throws {OpenApiDocumentOptionsError} If license keys conflict, tag names repeat or `errorSchema` is unknown
+   * @throws {OpenApiDocumentOptionsError} If license keys conflict, tag names repeat, `errorSchema` is unknown, a named document is invalid, or a named document requires a security scheme it does not declare (`document-security`)
    */
   constructor(options: OpenApiServiceOptions) {
     validateDocumentMetadata(options);
@@ -173,6 +178,9 @@ export class OpenApiService implements IOpenApiService {
     // name or a prefix that would match nothing is refused before any document
     // is published.
     validateDocuments(options.documents ?? {});
+    // The undeclared-scheme rule the whole document is held to, applied to
+    // each named document's effective (own or inherited) security.
+    validateDocumentSecurity(options.documents ?? {}, options);
     this.#options = options;
     this.#onWarning = options.onWarning;
 

@@ -47,8 +47,78 @@ export interface OpenApiDocumentDefinition {
   readonly securitySchemes?: Record<string, unknown>;
   /** Document-level security requirements. Inherits the plugin's when unset. */
   readonly security?: readonly SecurityRequirement[];
-  /** Derives operation security from guards. Inherits the plugin's when unset. */
+  /**
+   * Derives operation security from guards. Inherits the plugin's when unset;
+   * `false` turns derivation off for this document (the way out when the
+   * plugin's derived scheme is not among this document's `securitySchemes`).
+   */
+  readonly deriveSecurity?: { readonly scheme: string } | false;
+}
+
+/** The plugin-level security fields a named document inherits when it leaves them unset. */
+export interface InheritedDocumentSecurity {
+  /** The plugin's security schemes. */
+  readonly securitySchemes?: Record<string, unknown>;
+  /** The plugin's document-level security requirements. */
+  readonly security?: readonly SecurityRequirement[];
+  /** The plugin's guard-derived security scheme. */
   readonly deriveSecurity?: { readonly scheme: string };
+}
+
+/**
+ * Refuses a named document whose effective security names a scheme its
+ * effective `securitySchemes` does not declare — the same rule the whole
+ * document is held to. A document's unset field inherits the plugin's, so a
+ * document that declares its own `securitySchemes` but inherits `security` (or
+ * `deriveSecurity`) can end up requiring a scheme it does not declare; such a
+ * document has no Authorize entry for that requirement, and strict validators
+ * and client generators reject it.
+ *
+ * @param documents - The named documents
+ * @param inherited - The plugin-level fields a document inherits
+ * @throws {OpenApiDocumentOptionsError} reason `document-security`, naming the
+ *   document, the scheme and which field it was inherited through
+ * @since 0.14.0
+ */
+export function validateDocumentSecurity(
+  documents: Readonly<Record<string, OpenApiDocumentDefinition>>,
+  inherited: InheritedDocumentSecurity,
+): void {
+  for (const [name, def] of Object.entries(documents)) {
+    const schemesOwn = def.securitySchemes !== undefined;
+    const declared = Object.keys(def.securitySchemes ?? inherited.securitySchemes ?? {});
+    const derive =
+      def.deriveSecurity === false ? undefined : (def.deriveSecurity ?? inherited.deriveSecurity);
+    const required: { readonly scheme: string; readonly field: string }[] = [
+      ...(def.security ?? inherited.security ?? []).flatMap((requirement) =>
+        Object.keys(requirement).map((scheme) => ({
+          scheme,
+          field: def.security !== undefined ? 'its security' : "the plugin's security",
+        })),
+      ),
+      ...(derive === undefined
+        ? []
+        : [
+            {
+              scheme: derive.scheme,
+              field:
+                def.deriveSecurity !== undefined
+                  ? 'its deriveSecurity'
+                  : "the plugin's deriveSecurity",
+            },
+          ]),
+    ];
+    for (const { scheme, field } of required) {
+      if (declared.includes(scheme)) continue;
+      throw new OpenApiDocumentOptionsError(
+        'document-security',
+        `OpenAPI document ${JSON.stringify(name)} requires the scheme '${scheme}' through ` +
+          `${field}, which ${schemesOwn ? 'its securitySchemes' : "the plugin's securitySchemes"} ` +
+          `do not declare. Declared: ${declared.length > 0 ? declared.join(', ') : '(none)'}. ` +
+          `Declare the scheme, set the document's own security, or set deriveSecurity: false.`,
+      );
+    }
+  }
 }
 
 /**

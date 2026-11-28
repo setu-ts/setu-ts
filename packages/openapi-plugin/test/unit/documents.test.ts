@@ -8,6 +8,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { IApplication, RouteInfo } from '@setu-ts/common';
+import { withSecurityMetadata } from '@setu-ts/common';
 import { OpenApiService } from '../../src/services/openapi-service.ts';
 import {
   documentContains,
@@ -15,6 +16,7 @@ import {
   validateDocuments,
 } from '../../src/generators/documents.ts';
 import { OpenApiDocumentOptionsError } from '../../src/errors.ts';
+import type { OpenApiDocument } from '../../src/index.ts';
 
 /**
  * Builds a minimal `RouteInfo` for membership tests. A route with no `schema`
@@ -322,5 +324,96 @@ describe('OpenApiService.getDocument (§3.6 named documents)', () => {
       '/api/v1/a',
       '/other/b',
     ]);
+  });
+});
+
+describe('named document security (review: undeclared schemes)', () => {
+  const bearer = { type: 'http', scheme: 'bearer' };
+  const apiKey = { type: 'apiKey', in: 'header', name: 'x-api-key' };
+
+  it('refuses a document whose inherited security names a scheme it does not declare', () => {
+    expect(
+      () =>
+        new OpenApiService({
+          app: appWith([]),
+          securitySchemes: { bearer },
+          security: [{ bearer: [] }],
+          documents: { partner: { prefixes: ['/p'], securitySchemes: { apiKey } } },
+        }),
+    ).toThrow(
+      expect.objectContaining({
+        name: 'OpenApiDocumentOptionsError',
+        reason: 'document-security',
+        message: expect.stringMatching(/"partner".*'bearer'.*the plugin's security/),
+      }),
+    );
+  });
+
+  it('refuses a document whose inherited deriveSecurity names an undeclared scheme', () => {
+    expect(
+      () =>
+        new OpenApiService({
+          app: appWith([]),
+          securitySchemes: { bearer },
+          deriveSecurity: { scheme: 'bearer' },
+          documents: { partner: { prefixes: ['/p'], securitySchemes: { apiKey }, security: [] } },
+        }),
+    ).toThrow(
+      expect.objectContaining({
+        reason: 'document-security',
+        message: expect.stringMatching(/the plugin's deriveSecurity/),
+      }),
+    );
+  });
+
+  it('deriveSecurity: false is the way out, and the document derives no security', () => {
+    const guarded = withSecurityMetadata(
+      async (_ctx, next) => {
+        await next();
+      },
+      { authenticated: true },
+    );
+    const routes: RouteInfo[] = [
+      {
+        method: 'GET',
+        path: '/p/x',
+        definition: { handler: () => undefined as never, middleware: [guarded] },
+      },
+    ];
+    const service = new OpenApiService({
+      app: appWith(routes),
+      securitySchemes: { bearer },
+      deriveSecurity: { scheme: 'bearer' },
+      documents: {
+        partner: {
+          prefixes: ['/p'],
+          securitySchemes: { apiKey },
+          security: [],
+          deriveSecurity: false,
+        },
+      },
+    });
+    const doc = service.getDocument('partner') as unknown as OpenApiDocument;
+    expect(doc.paths['/p/x']?.get).toBeDefined();
+    expect(doc.paths['/p/x']?.get?.security).toBeUndefined();
+    // The whole document still derives its own scheme.
+    const whole = service.getSpec() as unknown as OpenApiDocument;
+    expect(whole.paths['/p/x']?.get?.security).toEqual([{ bearer: [] }]);
+  });
+
+  it('keeps building a document whose requirements name only declared schemes, or none', () => {
+    expect(
+      () =>
+        new OpenApiService({
+          app: appWith([]),
+          securitySchemes: { bearer },
+          security: [{ bearer: [] }],
+          documents: {
+            inherits: { prefixes: ['/a'] },
+            own: { prefixes: ['/b'], securitySchemes: { apiKey }, security: [{ apiKey: [] }] },
+            open: { prefixes: ['/c'], securitySchemes: { apiKey }, security: [] },
+          },
+        }),
+    ).not.toThrow();
   });
 });

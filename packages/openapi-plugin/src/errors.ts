@@ -49,7 +49,9 @@ export class OpenApiDocumentOptionsError extends Error {
     | 'response-schema-and-content'
     | 'document-name'
     | 'document-prefix'
-    | 'unknown-document';
+    | 'unknown-document'
+    | 'document-security'
+    | 'json-schema-defs';
 
   /**
    * Creates a refusal naming the invalid metadata.
@@ -65,7 +67,9 @@ export class OpenApiDocumentOptionsError extends Error {
       | 'response-schema-and-content'
       | 'document-name'
       | 'document-prefix'
-      | 'unknown-document',
+      | 'unknown-document'
+      | 'document-security'
+      | 'json-schema-defs',
     message: string,
   ) {
     super(message);
