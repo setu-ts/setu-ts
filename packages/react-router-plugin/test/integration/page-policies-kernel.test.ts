@@ -610,8 +610,9 @@ describe('page policies through kernel dispatch', () => {
         });
         expect(fixture.policyCalls()).toBe(1);
         // The policy ran before the action, so the action's own parse failure
-        // is what decides the response status.
-        expect([200, 500]).toContain(response.statusCode);
+        // decides the response status: the runtime's `formData()` throws on the
+        // broken boundary, the action rejects, and the kernel answers 500.
+        expect(response.statusCode).toBe(500);
       } finally {
         await fixture.app.stop();
       }
