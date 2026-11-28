@@ -198,6 +198,33 @@ type IntentReading =
   | { readonly kind: 'unreadable' };
 
 /**
+ * Whether a `Content-Type` value names more than one media type: a comma
+ * outside a quoted parameter value (D25). Quoted strings and their backslash
+ * escapes are skipped, as Fetch's "get, decode, and split" does, so
+ * `multipart/form-data; boundary="a,b"` (RFC 2046 allows a comma in a quoted
+ * boundary) names one type. Internal only.
+ *
+ * @param value - The raw header value
+ * @returns `true` when a comma separates two values
+ */
+export function listsSeveralMediaTypes(value: string): boolean {
+  if (!value.includes(',')) return false;
+  let quoted = false;
+  for (let index = 0; index < value.length; index++) {
+    const char = value[index];
+    if (quoted) {
+      if (char === '\\') index++;
+      else if (char === '"') quoted = false;
+    } else if (char === '"') {
+      quoted = true;
+    } else if (char === ',') {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Reads the top-level `intent` from the request body. A `multipart/form-data`
  * body goes through the runtime's own `FormData` parser (D18, the parser the
  * React Router action uses); a urlencoded body goes through the memoized
@@ -212,6 +239,13 @@ type IntentReading =
  */
 async function readIntentValue(request: IRequestContext['request']): Promise<IntentReading> {
   const contentType = request.headers.get('content-type');
+  // D25: a header listing several media types is unreadable. The runtime the
+  // action reads with takes the LAST type of a list (Fetch "extract a MIME
+  // type"), while this reader takes the first, so a body crafted for both
+  // arms would read one intent here and another in the action.
+  if (contentType !== null && listsSeveralMediaTypes(contentType)) {
+    return { kind: 'unreadable' };
+  }
   const mediaType =
     contentType === null ? '' : (contentType.split(';')[0]?.trim().toLowerCase() ?? '');
   if (mediaType === 'application/json') {

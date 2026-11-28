@@ -238,12 +238,13 @@ export const frontend = ReactRouterPlugin({
   `application/x-www-form-urlencoded` body through the memoized `formData()`, a
   `multipart/form-data` body through the runtime's own `FormData` parser over `bytes()`, or an
   `application/json` object body through the memoized `json()`, the top-level `intent` property,
-  within the runtime's body bound — fail-safe on a missing, garbled or unreadable field (a guard is
-  never skipped by omitting or garbling the field; it is skipped only when a read body names a
-  different intent), and `on` must be `'action'` or unset. An action request with no `intent` field
-  at all runs the policy and logs one `warn` per policy route id, naming that policy, which catches
-  a forgotten `name="intent"` in development. A route with no intent policy reads no body. An app
-  with a hand-written intent check in its middleware keeps it.
+  within the runtime's body bound — fail-safe on a missing, garbled or unreadable field, and on a
+  `Content-Type` that lists several media types (a guard is never skipped by omitting or garbling
+  the field; it is skipped only when a read body names a different intent), and `on` must be
+  `'action'` or unset. An action request with no `intent` field at all runs the policy and logs one
+  `warn` per policy route id, naming that policy, which catches a forgotten `name="intent"` in
+  development. A route with no intent policy reads no body. An app with a hand-written intent check
+  in its middleware keeps it.
 - **Same semantics as kernel route middleware.** Policies run after the global pipeline, in the
   kernel, with the page render as the terminal: a policy that answers without calling `next()` ends
   the request (the action never runs), and the client receives that policy's own response (the

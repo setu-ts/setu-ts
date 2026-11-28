@@ -537,6 +537,101 @@ describe('page policies through kernel dispatch', () => {
     return response.statusCode;
   }
 
+  /** Posts a raw body under a raw `Content-Type` and returns the status. */
+  async function injectRaw(
+    app: IKernelApplication,
+    contentType: string,
+    body: string,
+  ): Promise<number> {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/login',
+      headers: { 'content-type': contentType },
+      body,
+    });
+    return response.statusCode;
+  }
+
+  // D25: a `Content-Type` that lists several media types. The policy took the
+  // first type while the runtime's own parser (the action's) takes the last,
+  // so a body crafted for both arms read `view` in the policy and `delete` in
+  // the action (security audit F1).
+  it.skipIf(rr === undefined)(
+    'runs the delete policy on a urlencoded-then-multipart Content-Type list (D25)',
+    async () => {
+      const fixture = await multipartApp();
+      try {
+        const status = await injectRaw(
+          fixture.app,
+          'application/x-www-form-urlencoded;a=b, multipart/form-data; boundary=X',
+          'intent=view&x=\r\n--X\r\nContent-Disposition: form-data; name="intent"\r\n\r\ndelete\r\n--X--\r\n',
+        );
+        expect(status).toBe(200);
+        expect(fixture.actionIntent()).toBe('delete');
+        expect(fixture.policyCalls()).toBe(1);
+      } finally {
+        await fixture.app.stop();
+      }
+    },
+  );
+
+  it.skipIf(rr === undefined)(
+    'runs the delete policy on a JSON-then-urlencoded Content-Type list (D25)',
+    async () => {
+      const fixture = await multipartApp();
+      try {
+        const status = await injectRaw(
+          fixture.app,
+          'application/json;a=b, application/x-www-form-urlencoded',
+          '{"intent":"view","x":"&intent=delete&"}',
+        );
+        expect(status).toBe(200);
+        expect(fixture.actionIntent()).toBe('delete');
+        expect(fixture.policyCalls()).toBe(1);
+      } finally {
+        await fixture.app.stop();
+      }
+    },
+  );
+
+  it.skipIf(rr === undefined)(
+    'reads a single-type urlencoded intent normally: view skips, delete runs (D25 control)',
+    async () => {
+      const fixture = await multipartApp();
+      try {
+        expect(
+          await injectRaw(fixture.app, 'application/x-www-form-urlencoded', 'intent=view'),
+        ).toBe(200);
+        expect(fixture.actionIntent()).toBe('view');
+        expect(fixture.policyCalls()).toBe(0);
+        expect(
+          await injectRaw(fixture.app, 'application/x-www-form-urlencoded', 'intent=delete'),
+        ).toBe(200);
+        expect(fixture.policyCalls()).toBe(1);
+      } finally {
+        await fixture.app.stop();
+      }
+    },
+  );
+
+  it.skipIf(rr === undefined)(
+    'reads a multipart body whose quoted boundary holds a comma (D25 control)',
+    async () => {
+      const fixture = await multipartApp();
+      try {
+        const body =
+          '--a,b\r\nContent-Disposition: form-data; name="intent"\r\n\r\nview\r\n--a,b--\r\n';
+        expect(await injectRaw(fixture.app, 'multipart/form-data; boundary="a,b"', body)).toBe(200);
+        expect(fixture.actionIntent()).toBe('view');
+        // The comma sits inside a quoted parameter, so the header names one
+        // type: the intent is read and the delete policy is skipped.
+        expect(fixture.policyCalls()).toBe(0);
+      } finally {
+        await fixture.app.stop();
+      }
+    },
+  );
+
   it.skipIf(rr === undefined)(
     'runs the delete policy on a multipart body whose duplicate name= the kernel reader drops (D18)',
     async () => {

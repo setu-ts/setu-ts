@@ -98,7 +98,8 @@ export type PagePolicy = {
   /**
    * The action intents this policy guards. When set, the policy runs only on
    * action requests whose body names one of these intents — fail safe on a
-   * missing, garbled, or unreadable field — and `on` must be `'action'` or
+   * missing, garbled, or unreadable field, and on a `Content-Type` that lists
+   * several media types — and `on` must be `'action'` or
    * unset. An `on: 'all'` policy with an `intent` list, or an empty `intent`
    * list, refuses registration.
    * @since 0.14.0

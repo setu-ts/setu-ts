@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { IRequestContext } from '@setu-ts/common';
-import { createPageRouteSelector } from '../../src/policies/page-route-matcher.ts';
+import {
+  createPageRouteSelector,
+  listsSeveralMediaTypes,
+} from '../../src/policies/page-route-matcher.ts';
 import type { PageRouteSource } from '../../src/interfaces/index.ts';
 
 function request(path: string): IRequestContext {
@@ -278,4 +281,22 @@ describe('page route selector matching', () => {
     expect(await select(ctx('rename'))).toEqual([]);
     expect(matcher).toHaveBeenCalledTimes(1);
   });
+});
+
+describe('listsSeveralMediaTypes (D25)', () => {
+  const cases: readonly (readonly [string, boolean])[] = [
+    ['application/x-www-form-urlencoded', false],
+    ['multipart/form-data; boundary=X', false],
+    ['multipart/form-data; boundary="a,b"', false],
+    ['multipart/form-data; boundary="a\\",b"', false],
+    ['application/json;a=b, application/x-www-form-urlencoded', true],
+    ['application/x-www-form-urlencoded;a=b, multipart/form-data; boundary=X', true],
+    ['multipart/form-data; boundary="a,b", application/json', true],
+    ['text/plain; x="unterminated, still quoted', false],
+  ];
+  for (const [value, expected] of cases) {
+    it(`${JSON.stringify(value)} → ${expected}`, () => {
+      expect(listsSeveralMediaTypes(value)).toBe(expected);
+    });
+  }
 });
