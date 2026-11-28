@@ -6140,15 +6140,15 @@ app.router.get('/api/health', (ctx) => {
   `DELETE` (React Router's mutation methods, every request that can run the action); `'all'`, the
   default, on every request. `intent` (since 0.14.0) names the action intents the policy guards:
   when set, the policy runs only on action requests whose body names one of the listed intents —
-  read from a `application/x-www-form-urlencoded` body through the memoized `formData()`, a
-  `multipart/form-data` body through the runtime's own `FormData` parser over `bytes()`, or an
-  `application/json` object body through the memoized `json()`, the top-level `intent` property,
-  within the runtime's body bound — fail-safe on a missing, garbled or unreadable field, and on a
-  `Content-Type` that lists several media types (a guard is never skipped by omitting or garbling
-  the field; it is skipped only when a read body names a different intent), and `on` must be
-  `'action'` or unset. An `on: 'all'` policy with an `intent` list, or an empty `intent` list,
-  refuses registration. An action request with no `intent` field at all runs the policy and logs one
-  `warn` per policy route id, naming that policy.
+  read from a `application/x-www-form-urlencoded` or `multipart/form-data` body through the
+  runtime's own `FormData` parser over `bytes()` (the one the action uses), or an `application/json`
+  object body through the memoized `json()`, the top-level `intent` property, within the runtime's
+  body bound — fail-safe on a missing, garbled or unreadable field, and on a `Content-Type` that
+  lists several media types (a guard is never skipped by omitting or garbling the field; it is
+  skipped only when a read body names a different intent), and `on` must be `'action'` or unset. An
+  `on: 'all'` policy with an `intent` list, or an empty `intent` list, refuses registration. An
+  action request with no `intent` field at all runs the policy and logs one `warn` per policy route
+  id, naming that policy.
 - `type PageRouteSource` (since 0.13.0) —
   `{ readonly build: () => unknown | Promise<unknown>; matchRoutes(routes, location, basename?) }`.
   `build` returns the server build React Router serves (awaited at registration to validate route
@@ -18606,15 +18606,15 @@ routes. It provides no capability token. The optional SDK peer is
 `schema: { excludeFromDocument: true }`, so the document lists only `POST /mcp` (MCP 2026-07-28 says
 a server that supports only that revision SHOULD answer them with `405`, so they are not operations
 a client can call). `POST /mcp` is documented with a JSON-RPC 2.0 request body (`jsonrpc: '2.0'`,
-`method`, optional `id`, optional `params` object) and responses `200` with `content`
-`application/json` and `text/event-stream`, `202` (a notification), `400` (a JSON-RPC error,
-including a batch over 100 messages), `401` (not authenticated), `403` (origin not allowed, or the
-caller lacks the privileges the tool requires), `406` (the `Accept` header lacks either content
-type), `413` (the body exceeds the size limit), `415` (the `Content-Type` is not `application/json`)
-and `500` (an internal server error). A JSON-RPC batch of at most 100 messages is passed to the SDK.
-The package has no Zod, so the schemas are plain JSON Schema objects branded with `withJsonSchema`
-from `@setu-ts/common`, which `ZodToOpenApi.transform` passes through verbatim (a deep-frozen copy)
-before its Zod check; nothing duck-types `toJSONSchema`.
+`method`, optional `id`, optional `params` object; or a batch of 1 to 100 of them) and responses
+`200` with `content` `application/json` and `text/event-stream`, `202` (a notification), `400` (a
+JSON-RPC error, including a batch over 100 messages), `401` (not authenticated), `403` (origin not
+allowed, or the caller lacks the privileges the tool requires), `406` (the `Accept` header lacks
+either content type), `413` (the body exceeds the size limit), `415` (the `Content-Type` is not
+`application/json`) and `500` (an internal server error). A JSON-RPC batch of at most 100 messages
+is passed to the SDK. The package has no Zod, so the schemas are plain JSON Schema objects branded
+with `withJsonSchema` from `@setu-ts/common`, which `ZodToOpenApi.transform` passes through verbatim
+(a deep-frozen copy) before its Zod check; nothing duck-types `toJSONSchema`.
 
 | Export                        | Kind      | Purpose                                                                                                          |
 | ----------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------- |

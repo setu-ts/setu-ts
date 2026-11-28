@@ -106,13 +106,13 @@ All notable changes to this project are documented here. The format follows
   answer. V13-2.
 - **`@setu-ts/react-router-plugin` (M143l, #622).** `PagePolicy.intent` names the action intents a
   page policy guards: when set, the policy runs only on action requests whose body names one of the
-  listed intents (read from a urlencoded body through the memoized `formData()`, a multipart body
-  through the runtime's own `FormData` parser over `bytes()`, a JSON object body through `json()`,
-  within the runtime's body bound), fail-safe on a `Content-Type` that lists several media types
-  (the runtime takes the last one), on a missing, garbled or unreadable field, and `on` must be
-  `'action'` or unset; an `on: 'all'` policy with an `intent` list, or an empty `intent` list,
-  refuses registration. An action request with no `intent` field at all runs the policy and logs one
-  `warn` per policy route id, naming that policy. V13-192.
+  listed intents (read from a urlencoded or multipart body through the runtime's own `FormData`
+  parser over `bytes()`, a JSON object body through `json()`, within the runtime's body bound),
+  fail-safe on a `Content-Type` that lists several media types (the runtime takes the last one), on
+  a missing, garbled or unreadable field, and `on` must be `'action'` or unset; an `on: 'all'`
+  policy with an `intent` list, or an empty `intent` list, refuses registration. An action request
+  with no `intent` field at all runs the policy and logs one `warn` per policy route id, naming that
+  policy. V13-192.
 - **`@setu-ts/full-stack-starter` (M143l, #622).** `FullStackStarterOptions.localization` registers
   `LocalizationPlugin(options.localization)` (a gated arm), and with it set the starter also
   registers the request-bound `REQUEST_LOCALIZER`
@@ -132,16 +132,16 @@ All notable changes to this project are documented here. The format follows
   `<Class>.<method>` handler. Additive — a log line where there was silence — and it matches the
   declarative `subscribeDefinition` rule and wording.
 - **`@setu-ts/mcp-plugin` (M143l, #622).** The MCP endpoint's `POST` is documented with a JSON-RPC
-  2.0 request body (`jsonrpc: '2.0'`, `method`, optional `id`, optional `params` object) and
-  responses `200` with `content` `application/json` and `text/event-stream`, `202` (a notification),
-  `400` (a JSON-RPC error, including a batch over 100 messages), `401` (not authenticated), `403`
-  (origin not allowed, or the caller lacks the privileges the tool requires), `406` (the `Accept`
-  header lacks either content type), `413` (the body exceeds the size limit), `415` (the
-  `Content-Type` is not `application/json`) and `500` (an internal server error). A JSON-RPC batch
-  of at most 100 messages is passed to the SDK. The package has no Zod, so the schemas are plain
-  JSON Schema objects branded with `withJsonSchema` from `@setu-ts/common`, which
-  `ZodToOpenApi.transform` passes through verbatim (a deep-frozen copy) before its Zod check.
-  V13-65.
+  2.0 request body (`jsonrpc: '2.0'`, `method`, optional `id`, optional `params` object, or a batch
+  of 1 to 100 of them) and responses `200` with `content` `application/json` and
+  `text/event-stream`, `202` (a notification), `400` (a JSON-RPC error, including a batch over 100
+  messages), `401` (not authenticated), `403` (origin not allowed, or the caller lacks the
+  privileges the tool requires), `406` (the `Accept` header lacks either content type), `413` (the
+  body exceeds the size limit), `415` (the `Content-Type` is not `application/json`) and `500` (an
+  internal server error). A JSON-RPC batch of at most 100 messages is passed to the SDK. The package
+  has no Zod, so the schemas are plain JSON Schema objects branded with `withJsonSchema` from
+  `@setu-ts/common`, which `ZodToOpenApi.transform` passes through verbatim (a deep-frozen copy)
+  before its Zod check. V13-65.
 - **`@setu-ts/common` (M143h; V13-139, V13-9, #621).** `ERROR_TYPE_BASE` is the literal
   `https://setu-ts.dev/errors`, now shared with exceptions. `DATABASE_PROBLEM_TYPES` is the frozen
   table of eleven `{ type, title }` entries; each entry is frozen too. `AuditLogOptions` supplies

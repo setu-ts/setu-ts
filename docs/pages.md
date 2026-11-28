@@ -62,8 +62,7 @@ and `actionData?.error`. `app/routes/_app/products._index.tsx` in the template i
 A page policy can name the action intents it guards (0.14.0). `PagePolicy.intent` takes one intent
 or a list of them; when set, the policy runs only on action requests whose body names one of those
 intents, and `on` must be `'action'` or unset. The intent is read the way the action reads its body:
-an `application/x-www-form-urlencoded` field named `intent` through the memoized `formData()`, a
-`multipart/form-data` field through the runtime's own `FormData` parser, or the top-level `intent`
+an `application/x-www-form-urlencoded` or `multipart/form-data` field named `intent` through the runtime's own `FormData` parser (the one the action uses), or the top-level `intent`
 property of an `application/json` object, within the runtime's body bound. A `Content-Type` that
 lists several media types (a comma outside a quoted parameter) counts as unreadable, because the
 runtime takes the last type of a list and the policy cannot tell which arm the action reads.
