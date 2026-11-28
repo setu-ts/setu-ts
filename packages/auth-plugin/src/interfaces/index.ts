@@ -333,15 +333,16 @@ export interface ResourceServerOptions {
   /**
    * Per-host resource (M143l §3.7): when set, a request whose origin differs
    * from `resource`'s and for which the predicate returns `true` is served the
-   * metadata document naming `resource` and a challenge whose
-   * `resource_metadata` points at the request's host (path unchanged), and a token whose
+   * metadata document naming the substituted resource (`resource` with its origin replaced
+   * by the request's) and a challenge whose `resource_metadata` points at the request's host (path unchanged), and a token whose
    * `aud` is that substituted resource is accepted on that host's requests only. The
    * predicate receives the request's `RequestOrigin` (`{ protocol, host,
-   * origin }`); it runs before the per-origin cache on every bearer request,
-   * challenge and metadata request for a non-base host, so a host the
+   * origin }`); it runs before the per-origin cache on every challenge and metadata request
+   * for a non-base host, and on every bearer request to one when `issuers` is configured, so a host the
    * application stops accepting is refused on its next request. The bounded
    * LRU (1,000 entries) holds only the built document, never the predicate's
-   * answer. A throw is treated as `false` and warned once, and a
+   * answer. A throw, or a result other than `true` (a Promise from an async lookup, any
+   * non-boolean), is treated as `false` and warned once, and a
    * substituted URL that fails the `resource` URL check (https, or http on a
    * localhost name) falls back to the fixed value, warned once per origin —
    * the warned set evicts like the cache. Omit to keep the fixed value for

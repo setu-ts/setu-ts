@@ -337,6 +337,22 @@ describe('M143l resourceHosts (per-host resource and audience)', () => {
     expect(resourceOf(hosts, ctx)).toBe(FIXED);
   });
 
+  it('treats a predicate result other than true (a Promise) as false and warns once (D23)', () => {
+    messages.length = 0;
+    const hosts = createResourceHosts(
+      compileResourceServer({ resource: FIXED }, []),
+      // An async lookup cast past the type: a Promise is truthy, never `true`.
+      (() => Promise.resolve(true)) as unknown as (o: RequestOrigin) => boolean,
+      (message) => messages.push(message),
+    );
+    const ctx = ctxWith(origin('https', 'acme.test'), 'https://acme.test/mcp');
+    expect(resourceOf(hosts, ctx)).toBe(FIXED);
+    expect(resourceOf(hosts, ctx)).toBe(FIXED);
+    expect(resourceOf(hosts, ctx)).toBe(FIXED);
+    const nonBoolean = messages.filter((m) => m.includes('must return a boolean'));
+    expect(nonBoolean).toHaveLength(1);
+  });
+
   it('never calls the predicate for the base host', () => {
     let calls = 0;
     const hosts = createResourceHosts(

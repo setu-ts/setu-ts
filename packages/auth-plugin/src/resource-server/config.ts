@@ -158,16 +158,17 @@ const RESOURCE_HOSTS_CACHE_LIMIT = 1000;
  *
  * When `resourceHosts` is configured, a request whose origin differs from the
  * configured `resource`'s and for which the predicate accepts it is served the
- * metadata document naming `resource` and a challenge whose `resource_metadata`
- * points at the request's host (path unchanged, so the route registration is unchanged),
+ * metadata document naming the substituted resource (`resource` with its origin replaced
+ * by the request's) and a challenge whose `resource_metadata` points at the request's host (path unchanged, so the route registration is unchanged),
  * and a token whose `aud` is that substituted resource is accepted on that host's
  * requests only (the RFC 8707 binding).
  *
- * The predicate is application code, so it runs before the per-origin cache on
- * every bearer request, challenge and metadata request for a non-base host
+ * The predicate is application code, so it runs before the per-origin cache on every challenge and metadata request
+ * for a non-base host, and on every bearer request to one when `issuers` is configured
  * (D21): a host the application stops accepting is refused on its next request.
  * The bounded LRU (1,000 entries) holds only the built document, never the
- * predicate's answer. A throw is treated as `false` and warned once; a
+ * predicate's answer. A throw, or a result other than `true` (a Promise from an async lookup, any
+ * non-boolean), is treated as `false` and warned once; a
  * substituted URL that fails the same `isAcceptableUrl` check as the configured
  * `resource` (https, or http on a localhost name) uses the fixed value and is
  * warned once per origin, the warned set evicting like the cache.
@@ -243,6 +244,7 @@ export function createResourceHosts(
   // misconfigured host warns even after the cap is reached.
   const warned = new Map<string, true>();
   let warnedThrow = false;
+  let warnedNonBoolean = false;
   const warnOnce = (origin: string, message: string): void => {
     if (warned.has(origin)) {
       // LRU: move the entry to the most-recent position.
@@ -268,7 +270,16 @@ export function createResourceHosts(
     // request. The cache holds only the built document, never its answer.
     let accepted: boolean;
     try {
-      accepted = predicate(origin);
+      const answer: unknown = predicate(origin);
+      // Only `true` accepts (D23): a Promise from an async lookup, or any other
+      // non-boolean, is truthy and would otherwise accept every host.
+      accepted = answer === true;
+      if (answer !== true && answer !== false && !warnedNonBoolean) {
+        warnedNonBoolean = true;
+        warn(
+          'auth-plugin: resourceServer.resourceHosts predicate must return a boolean synchronously; a Promise or other non-boolean result is treated as false',
+        );
+      }
     } catch {
       // A throwing predicate is treated as `false` and warned once.
       if (!warnedThrow) {

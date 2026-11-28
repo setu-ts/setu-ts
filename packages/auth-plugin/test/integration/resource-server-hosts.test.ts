@@ -14,6 +14,8 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { CAPABILITIES } from '@setu-ts/common';
+import type { ILogger } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import type { IKernelApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
@@ -558,8 +560,8 @@ describe('resource-server per-host audience behind a trusted proxy (review-2 G7)
     );
     // The peer is not in trustedProxies, so the forwarded origin is not
     // believed: the origin is the request URL's (http://upstream.internal),
-    // which the predicate accepts but is not an acceptable https resource, so
-    // no extra audience is recorded and the token is refused.
+    // which the predicate refuses (it accepts only `*.test` hosts), so no extra
+    // audience is recorded and the token is refused.
     const response = await app.inject({
       method: 'GET',
       url: 'http://upstream.internal/protected',
@@ -614,5 +616,77 @@ describe('resource-server audience recorder skips a headerless request (H2)', ()
     expect(response.status).toBe(200);
     await response.text();
     expect(predicateCalls).toBe(0);
+  });
+});
+
+/**
+ * D23: a predicate whose result is not `true` — here an async lookup that
+ * returns a Promise — is treated as `false`, so a tenant-host token is
+ * refused instead of every host being accepted.
+ */
+describe('resource-server predicate returning a Promise (D23)', () => {
+  let app: IKernelApplication;
+  let signingKey: TestKey;
+  const warnings: string[] = [];
+
+  beforeAll(async () => {
+    signingKey = await generateTestKey('RS256', 'k1');
+    const fake = createFakeHttp({ 'https://idp.test/jwks': { body: { keys: [signingKey.jwk] } } });
+    const logger: ILogger = {
+      level: 'debug',
+      fatal: () => {},
+      error: () => {},
+      warn: (message: string) => {
+        warnings.push(message);
+      },
+      info: () => {},
+      debug: () => {},
+      trace: () => {},
+      child() {
+        return logger;
+      },
+    };
+    app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        MultiTenancyPlugin({ resolver: 'subdomain', subdomain: { baseDomain: 'test' } }),
+        AuthPlugin({
+          issuers: [ISSUER],
+          http: fake.http,
+          resourceServer: {
+            resource: BASE,
+            resourceHosts: (() => Promise.resolve(true)) as unknown as () => boolean,
+          },
+        }),
+      ],
+    });
+    app.services.register(CAPABILITIES.LOGGER, logger);
+    app.router.get('/protected', {
+      middleware: [requireAuth()],
+      handler: (ctx) => ctx.response.json({ id: ctx.request.user!.id }),
+    });
+    await app.start();
+  });
+
+  afterAll(async () => {
+    await app.stop();
+  });
+
+  it('refuses a tenant-host token and warns once over three requests', async () => {
+    const token = await signToken(
+      signingKey,
+      { iss: 'https://idp.test', aud: 'https://acme.test/mcp', sub: 'u1', exp: 2_000_000_000 },
+      { kid: 'k1' },
+    );
+    for (let i = 0; i < 3; i += 1) {
+      const response = await app.fetch(
+        new Request('https://acme.test/protected', {
+          headers: { authorization: `Bearer ${token}` },
+        }),
+      );
+      expect(response.status).toBe(401);
+      await response.text();
+    }
+    expect(warnings.filter((m) => m.includes('must return a boolean'))).toHaveLength(1);
   });
 });
