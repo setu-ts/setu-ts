@@ -6040,15 +6040,16 @@ app.router.get('/api/health', (ctx) => {
   the target are canonicalized and the target must stay inside the root — so a symlink inside
   `assetsDir` pointing outside it is **not** served (404). When `realPath` is absent (edge
   runtimes), containment degrades to the lexical `..` guard. Public files (since 0.14.0) `stat` the
-  file after containment, set `ETag` and (with an `mtime`) `Last-Modified`, and answer `304` with
-  `Cache-Control`, `ETag`, `Last-Modified` and no body when the request's `If-None-Match` or
-  `If-Modified-Since` matches (If-None-Match first, weak comparison; If-Modified-Since at
-  whole-second precision) — revalidations get `304`; hashed assets keep `immutable` and gain the
-  same validators. The conditional helpers come from `@setu-ts/common` (`computeETag`,
-  `shouldReturn304`, `formatHttpDate`), shared with `@setu-ts/static-plugin`. `HEAD` on a public
-  file (for example `HEAD /robots.txt`) answers the file's headers with no body instead of rendering
-  the page: the catch-all registers `HEAD` with the public-file stage, and the kernel strips the
-  body.
+  file after containment and again after the read; when both stats agree on size and `mtime` and
+  match the bytes read, they set `ETag` and `Last-Modified` and answer `304` with `Cache-Control`,
+  `ETag`, `Last-Modified` and no body when the request's `If-None-Match` or `If-Modified-Since`
+  matches (If-None-Match first, weak comparison; If-Modified-Since at whole-second precision) —
+  revalidations get `304`; otherwise (a changed file, a failed stat, no `mtime`) the file is sent
+  with no validators and never a `304`; hashed assets keep `immutable` and gain the same validators.
+  The conditional helpers come from `@setu-ts/common` (`computeETag`, `shouldReturn304`,
+  `formatHttpDate`), shared with `@setu-ts/static-plugin`. `HEAD` on a public file (for example
+  `HEAD /robots.txt`) answers the file's headers with no body instead of rendering the page: the
+  catch-all registers `HEAD` with the public-file stage, and the kernel strips the body.
 - `assembleHandler(build, createRequestHandler, mode): SsrRequestHandler` — assembles an RR request
   handler from a pre-loaded `ServerBuild` and the `createRequestHandler` factory. Pure function;
   unit-testable without I/O.
@@ -11475,12 +11476,12 @@ spec endpoint never appear as API operations. A missing package throws
 `OptionalDependencyUnavailableError`, naming installation or `swagger: { assets: 'cdn' }`. No
 filesystem refuses self-hosting and names CDN and custom-base remedies.
 
-| Export                      | Kind      | Contract                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| --------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `OperationIdError`          | class     | Refuses blank or duplicate declared ids; readonly `reason: 'duplicate' \| 'blank'`                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `SwaggerOptions`            | type      | `{ readonly assets?: 'self' \| 'cdn' \| { readonly baseUrl: string }; readonly primary?: string; readonly persistAuthorization?: boolean }` — `primary` (0.14.0) names the document to load first in the spec selector (refused at construction when it names no registered document and is not `'default'`); `persistAuthorization` (0.14.0, default `false`) persists the Authorize credentials in `localStorage` across reloads                                                                                                               |
-| `SwaggerUiOptions`          | interface | `specUrl`, optional `title`, `assets` with the same modes, local `endpoint` (default `/docs`), and `csrfTokenUrl` (0.14.0: installs the Try-it-out CSRF interceptor) for `swaggerUiHtml`; 0.14.0: `urls` (the specs to list in the spec selector; when set the page uses `urls` and drops the single `url`), `primaryName` (set through the flat `urls.primaryName` config key) and `persistAuthorization` (emitted only when `true`). `urls` and `primaryName` are JSON-escaped; `specUrl` is HTML-escaped; `persistAuthorization` is a boolean |
-| `OpenApiDocumentDefinition` | interface | 0.14.0: a named document — `prefixes` (registered route patterns, matched at a segment boundary; a string prefix must not end with `/` or contain `*`), `endpoint` (default `/openapi/<name>.json`), `title`, `version`, `description`, `servers`, `securitySchemes`, `security`, `deriveSecurity` — unset fields inherit the plugin's                                                                                                                                                                                                           |
+| Export                      | Kind      | Contract                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| --------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OperationIdError`          | class     | Refuses blank or duplicate declared ids; readonly `reason: 'duplicate' \| 'blank'`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `SwaggerOptions`            | type      | `{ readonly assets?: 'self' \| 'cdn' \| { readonly baseUrl: string }; readonly primary?: string; readonly persistAuthorization?: boolean }` — `primary` (0.14.0) names the document to load first in the spec selector (refused at construction when it names no registered document and is not `'default'`); `persistAuthorization` (0.14.0, default `false`) persists the Authorize credentials in `localStorage` across reloads                                                                                                                                     |
+| `SwaggerUiOptions`          | interface | `specUrl`, optional `title`, `assets` with the same modes, local `endpoint` (default `/docs`), and `csrfTokenUrl` (0.14.0: installs the Try-it-out CSRF interceptor) for `swaggerUiHtml`; 0.14.0: `urls` (the specs to list in the spec selector; when set the page uses `urls` and drops the single `url`), `primaryName` (set through the flat `urls.primaryName` config key) and `persistAuthorization` (emitted only when `true`). `urls` and `primaryName` are JSON-escaped; `specUrl` is HTML-escaped; `persistAuthorization` is a boolean                       |
+| `OpenApiDocumentDefinition` | interface | 0.14.0: a named document — `prefixes` (registered route patterns, matched at a segment boundary; a string prefix must not end with `/` or contain `*`), `endpoint` (default `/openapi/<name>.json`), `title`, `version`, `description`, `servers`, `securitySchemes`, `security`, `deriveSecurity` (`{ scheme }`, or `false` to turn derivation off for the document) — unset fields inherit the plugin's; a document whose effective security names a scheme its effective `securitySchemes` does not declare is refused at construction (reason `document-security`) |
 
 CDN mode uses `https://unpkg.com/swagger-ui-dist@5.33.3` with SHA-384 SRI and
 `crossorigin="anonymous"` on all three asset tags. `{ baseUrl }` uses the same hashes and requires
@@ -11572,11 +11573,11 @@ Since 0.13.0, `OpenApiGeneratorOptions` (also accepted by `OpenApiPluginOptions`
 
 New exports from `@setu-ts/openapi-plugin`:
 
-| Export                        | Kind      | Contract                                                                                                                                                                                                                 |
-| ----------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `OpenApiExternalDocs`         | interface | `{ readonly url: string; readonly description?: string }`                                                                                                                                                                |
-| `OpenApiTag`                  | interface | `{ readonly name: string; readonly description?: string; readonly externalDocs?: OpenApiExternalDocs }`                                                                                                                  |
-| `OpenApiDocumentOptionsError` | class     | `extends Error`; constructor `(reason: 'license-identifier-and-url' \| 'duplicate-tag' \| 'error-schema', message: string)`; readonly `reason`, `name: 'OpenApiDocumentOptionsError'`, diagnostic naming the keys or tag |
+| Export                        | Kind      | Contract                                                                                                                                                                                                                                                                                                                                                             |
+| ----------------------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OpenApiExternalDocs`         | interface | `{ readonly url: string; readonly description?: string }`                                                                                                                                                                                                                                                                                                            |
+| `OpenApiTag`                  | interface | `{ readonly name: string; readonly description?: string; readonly externalDocs?: OpenApiExternalDocs }`                                                                                                                                                                                                                                                              |
+| `OpenApiDocumentOptionsError` | class     | `extends Error`; constructor `(reason: 'license-identifier-and-url' \| 'duplicate-tag' \| 'error-schema' \| 'response-schema-and-content' \| 'document-name' \| 'document-prefix' \| 'unknown-document' \| 'document-security' \| 'json-schema-defs', message: string)`; readonly `reason`, `name: 'OpenApiDocumentOptionsError'`, diagnostic naming the keys or tag |
 
 All fields are optional at the option and document level. Objects contain only their defined keys;
 `tags: []` is omitted. Tag entries retain order and must have unique names within the document list;
@@ -15298,10 +15299,13 @@ Contract notes:
   `withJsonSchema<T extends object>(schema: T): T` and
   `jsonSchemaOf(value: unknown): object | undefined` mark a plain JSON Schema object that
   `@setu-ts/openapi-plugin`'s `ZodToOpenApi.transform` passes through verbatim (a deep-frozen copy)
-  before its Zod check; nothing duck-types `toJSONSchema`. The brand's value IS the schema object,
-  so the reader hands it back verbatim. The brand is symbol-keyed and non-enumerable, and a foreign
-  value — including a brand whose value is not the branded object — reads as absent rather than
-  being trusted.
+  before its Zod check; nothing duck-types `toJSONSchema`. A branded schema that carries `$defs` or
+  `definitions` (anywhere in its schema positions) is refused at document build with
+  `OpenApiDocumentOptionsError`, reason `json-schema-defs`: its `#/$defs/...` pointers would dangle
+  in an OpenAPI document; register shared parts with `addSchema` and reference them as
+  `#/components/schemas/<name>`. The brand's value IS the schema object, so the reader hands it back
+  verbatim. The brand is symbol-keyed and non-enumerable, and a foreign value — including a brand
+  whose value is not the branded object — reads as absent rather than being trusted.
 - `ConditionalOptions`, `computeETag(stat: StatResult): string`,
   `shouldReturn304(options: ConditionalOptions): boolean` and `formatHttpDate(date: Date): string`
   are the shared conditional-request helpers moved from `@setu-ts/static-plugin` (M143l, X4): a

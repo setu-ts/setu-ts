@@ -60,9 +60,12 @@ reader rejects foreign brands and a present `schema` key that is not an object o
 `JSON_SCHEMA_BRAND` (`Symbol.for('setu.json-schema')`), `withJsonSchema(schema)` and
 `jsonSchemaOf(value)` mark a plain JSON Schema object that `@setu-ts/openapi-plugin`'s
 `ZodToOpenApi.transform` passes through verbatim (a deep-frozen copy) before its Zod check; nothing
-duck-types `toJSONSchema`. The brand's value IS the schema object, so the reader hands it back
-verbatim; a foreign value — including a brand whose value is not the branded object — reads as
-absent rather than being trusted.
+duck-types `toJSONSchema`. A branded schema that carries `$defs` or `definitions` (anywhere in its
+schema positions) is refused at document build with `OpenApiDocumentOptionsError`, reason
+`json-schema-defs`: its `#/$defs/...` pointers would dangle in an OpenAPI document; register shared
+parts with `addSchema` and reference them as `#/components/schemas/<name>`. The brand's value IS the
+schema object, so the reader hands it back verbatim; a foreign value — including a brand whose value
+is not the branded object — reads as absent rather than being trusted.
 
 `computeETag(stat)`, `shouldReturn304(options)` and `formatHttpDate(date)` (with the
 `ConditionalOptions` type) are the shared conditional-request helpers moved from

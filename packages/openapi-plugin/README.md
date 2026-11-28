@@ -180,12 +180,17 @@ spec routes serve (a later `addSchema` invalidates them as today).
 returns, so it is reached through the class instance.
 
 `OpenApiDocumentDefinition` is
-`{ prefixes, endpoint?, title?, version?, description?, servers?, securitySchemes?, security?, deriveSecurity? }`.
-`prefixes` are the registered route patterns (as `listRoutes()` reports them) the document contains:
-a string prefix matches a registered pattern that equals it or has it as a leading segment
-(`'/api/v1'` matches `/api/v1` and `/api/v1/x`, not `/api/v10`); a `RegExp` prefix matches with
-`test()`. Unset fields inherit the plugin's. A document whose `prefixes` match no route is built
-empty and warned about once, through `onWarning`.
+`{ prefixes, endpoint?, title?, version?, description?, servers?, securitySchemes?, security?, deriveSecurity? }`,
+where `deriveSecurity` is `{ scheme }` or `false`. `prefixes` are the registered route patterns (as
+`listRoutes()` reports them) the document contains: a string prefix matches a registered pattern
+that equals it or has it as a leading segment (`'/api/v1'` matches `/api/v1` and `/api/v1/x`, not
+`/api/v10`); a `RegExp` prefix matches with `test()`. Unset fields inherit the plugin's. A document
+whose effective `security` or `deriveSecurity` (its own, or inherited) names a scheme its effective
+`securitySchemes` does not declare is refused at construction (`OpenApiDocumentOptionsError`, reason
+`document-security`, naming the document, the scheme and the field it came through) — the rule the
+whole document is held to. `deriveSecurity: false` turns derivation off for one document, the way
+out when the plugin's derived scheme is not among the document's own `securitySchemes`. A document
+whose `prefixes` match no route is built empty and warned about once, through `onWarning`.
 
 The Swagger UI lists the whole document first (primary) and each named one through `urls`.
 `SwaggerOptions.primary` names the document to load first (refused at construction when it names no

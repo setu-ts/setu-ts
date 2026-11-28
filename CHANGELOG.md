@@ -22,13 +22,15 @@ All notable changes to this project are documented here. The format follows
   `@setu-ts/openapi-plugin` reads it to splice the inner schema into the document and to add the
   per-part `encoding` to the multipart arm. `JSON_SCHEMA_BRAND`, `withJsonSchema` and `jsonSchemaOf`
   mark a plain JSON Schema object that `ZodToOpenApi.transform` passes through verbatim (a
-  deep-frozen copy) before its Zod check; the brand's value is the schema object, and a foreign
-  value reads as absent. `computeETag`, `shouldReturn304`, `formatHttpDate` and `ConditionalOptions`
-  move from `@setu-ts/static-plugin` to `@setu-ts/common` (`common/src/static/conditional.ts`),
-  unchanged in behaviour — a strong `"size-mtimeMs"` ETag, weak when `mtime` is absent (RFC 9110
-  §13.1.5), If-None-Match before If-Modified-Since (RFC 9110 §13.1.3), weak comparison, whole-second
-  precision (RFC 7232) — and `@setu-ts/static-plugin` now uses them, so the two first-party file
-  servers cannot disagree again. V13-59, V13-114.
+  deep-frozen copy) before its Zod check; one that carries `$defs` or `definitions` is refused at
+  document build (reason `json-schema-defs`), since its `#/$defs/...` pointers would dangle; the
+  brand's value is the schema object, and a foreign value reads as absent. `computeETag`,
+  `shouldReturn304`, `formatHttpDate` and `ConditionalOptions` move from `@setu-ts/static-plugin` to
+  `@setu-ts/common` (`common/src/static/conditional.ts`), unchanged in behaviour — a strong
+  `"size-mtimeMs"` ETag, weak when `mtime` is absent (RFC 9110 §13.1.5), If-None-Match before
+  If-Modified-Since (RFC 9110 §13.1.3), weak comparison, whole-second precision (RFC 7232) — and
+  `@setu-ts/static-plugin` now uses them, so the two first-party file servers cannot disagree again.
+  V13-59, V13-114.
 - **`@setu-ts/openapi-plugin` (M143l, #622).** `OpenApiPluginOptions.documents` publishes part of
   the API as its own document, listed in the same Swagger UI: a record of
   `OpenApiDocumentDefinition` (`prefixes` matched at a segment boundary — a string prefix matches a
@@ -36,9 +38,12 @@ All notable changes to this project are documented here. The format follows
   and `/api/v1/x`, not `/api/v10`; a `RegExp` prefix matches with `test()`; a string prefix ending
   with `/` or containing `*` is refused at construction, so the springdoc `'/api/v1/**'` habit fails
   loudly — plus `endpoint` (default `/openapi/<name>.json`), `title`, `version`, `description`,
-  `servers`, `securitySchemes`, `security` and `deriveSecurity`, unset fields inheriting the
-  plugin's). A name must match `^[a-z][a-z0-9-]*$` and not be `default`. Each document is served at
-  its own endpoint, excluded from every document, and built at start-up with the whole document;
+  `servers`, `securitySchemes`, `security` and `deriveSecurity` (or `deriveSecurity: false` to turn
+  derivation off for the document), unset fields inheriting the plugin's). A document whose
+  effective `security` or `deriveSecurity` names a scheme its effective `securitySchemes` does not
+  declare is refused at construction (`OpenApiDocumentOptionsError`, reason `document-security`). A
+  name must match `^[a-z][a-z0-9-]*$` and not be `default`. Each document is served at its own
+  endpoint, excluded from every document, and built at start-up with the whole document;
   `OpenApiService.getDocument(name)` returns one (unknown name → `OpenApiDocumentOptionsError`); it
   is a method on the class, not on the `IOpenApiService` interface a capability lookup returns. The
   Swagger UI lists the whole document first (primary) and each named one through `urls`;
@@ -331,11 +336,13 @@ All notable changes to this project are documented here. The format follows
   `403`; the way out for an app that wants `403` on a source outage is to catch in its grant source
   and return `[]`.
 - **`@setu-ts/react-router-plugin` (M143l; V13-114, V13-113, #622).** React Router public files now
-  `stat` the file after containment, set `ETag` and (with an `mtime`) `Last-Modified`, and answer
-  `304` with those validators and no body when the request's `If-None-Match` or `If-Modified-Since`
-  matches — revalidations get `304`; hashed assets keep `immutable` and gain the same validators.
-  `HEAD /robots.txt` answers the file's headers (no body) instead of rendering the page. The
-  conditional helpers `computeETag`, `shouldReturn304` and `formatHttpDate` move to
+  `stat` the file after containment and again after the read; when both stats agree on size and
+  `mtime` and match the bytes read, they set `ETag` and `Last-Modified` and answer `304` with those
+  validators and no body when the request's `If-None-Match` or `If-Modified-Since` matches —
+  revalidations get `304`; a file that changed during the read, a failed stat or a missing `mtime`
+  is sent with no validators and never a `304`; hashed assets keep `immutable` and gain the same
+  validators. `HEAD /robots.txt` answers the file's headers (no body) instead of rendering the page.
+  The conditional helpers `computeETag`, `shouldReturn304` and `formatHttpDate` move to
   `@setu-ts/common`, and `@setu-ts/static-plugin` switches to the shared helpers — its behaviour is
   unchanged.
 - **BREAKING — `@setu-ts/common`, `@setu-ts/database-plugin`, `@setu-ts/exceptions` (M143h; V13-139,
