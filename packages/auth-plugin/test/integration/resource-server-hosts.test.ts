@@ -156,6 +156,77 @@ describe('resource-server per-host resource and audience (M143l §3.7)', () => {
 });
 
 /**
+ * D21: the `resourceHosts` predicate runs before the per-origin cache, so a
+ * host the application stops accepting is refused on its very next request —
+ * both its metadata document and a token whose `aud` named that host.
+ */
+describe('resource-server host revocation (D21)', () => {
+  let app: IKernelApplication;
+  let signingKey: TestKey;
+  const accepted = new Set(['https://acme.test']);
+
+  beforeAll(async () => {
+    signingKey = await generateTestKey('RS256', 'k1');
+    const fake = createFakeHttp({ 'https://idp.test/jwks': { body: { keys: [signingKey.jwk] } } });
+    app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        MultiTenancyPlugin({ resolver: 'subdomain', subdomain: { baseDomain: 'test' } }),
+        AuthPlugin({
+          issuers: [ISSUER],
+          http: fake.http,
+          resourceServer: {
+            resource: BASE,
+            resourceHosts: (origin) => accepted.has(origin.origin),
+          },
+        }),
+      ],
+    });
+    app.router.get('/protected', {
+      middleware: [requireAuth()],
+      handler: (ctx) => ctx.response.json({ id: ctx.request.user!.id }),
+    });
+    await app.start();
+  });
+
+  afterAll(async () => {
+    await app.stop();
+  });
+
+  /** Fetches `https://host${path}` and returns the status and body. */
+  async function json(host: string, path: string, headers: Record<string, string> = {}) {
+    const response = await app.fetch(new Request(`https://${host}${path}`, { headers }));
+    const body = response.body === null ? undefined : await response.text();
+    return { status: response.status, body };
+  }
+
+  it('refuses a removed host on its next metadata request and token request', async () => {
+    const token = await signToken(
+      signingKey,
+      { iss: 'https://idp.test', aud: 'https://acme.test/mcp', sub: 'u1', exp: 2_000_000_000 },
+      { kid: 'k1' },
+    );
+
+    // Accepted while the predicate still accepts the host.
+    const before = await json('acme.test', '/protected', { authorization: `Bearer ${token}` });
+    expect(before.status).toBe(200);
+    expect(JSON.parse((await json('acme.test', METADATA_PATH)).body as string)).toMatchObject({
+      resource: 'https://acme.test/mcp',
+    });
+
+    accepted.delete('https://acme.test');
+
+    // The very next request falls back to the fixed resource: the cached
+    // accepted answer is never consulted before the predicate.
+    expect(JSON.parse((await json('acme.test', METADATA_PATH)).body as string)).toMatchObject({
+      resource: BASE,
+    });
+    const after = await json('acme.test', '/protected', { authorization: `Bearer ${token}` });
+    expect(after.status).toBe(401);
+  });
+});
+
+/**
  * The audience follows the proxy-aware origin (M143l §3.7, revised / review
  * H2): behind a TLS-terminating proxy the request URL is plain http, but the
  * challenge and metadata name the published https origin, so the accepted
@@ -496,5 +567,52 @@ describe('resource-server per-host audience behind a trusted proxy (review-2 G7)
       headers: { ...forwarded('acme.test'), authorization: `Bearer ${token}` },
     });
     expect(response.statusCode).toBe(401);
+  });
+});
+
+/**
+ * H2 negative: the audience recorder runs only for a request that carries a
+ * bearer credential. A headerless request on a non-base host must not call the
+ * predicate — the route answers 200, so no 401 challenge runs either.
+ */
+describe('resource-server audience recorder skips a headerless request (H2)', () => {
+  let app: IKernelApplication;
+  let predicateCalls = 0;
+
+  beforeAll(async () => {
+    app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        MultiTenancyPlugin({ resolver: 'subdomain', subdomain: { baseDomain: 'test' } }),
+        AuthPlugin({
+          issuers: [ISSUER],
+          middleware: false,
+          resourceServer: {
+            resource: BASE,
+            resourceHosts: () => {
+              predicateCalls += 1;
+              return true;
+            },
+          },
+        }),
+      ],
+    });
+    app.router.get('/public', {
+      middleware: [authMiddleware()],
+      handler: (ctx) => ctx.response.json({ ok: true }),
+    });
+    await app.start();
+  });
+
+  afterAll(async () => {
+    await app.stop();
+  });
+
+  it('does not call the predicate when there is no Authorization header', async () => {
+    predicateCalls = 0;
+    const response = await app.fetch(new Request('https://acme.test/public'));
+    expect(response.status).toBe(200);
+    await response.text();
+    expect(predicateCalls).toBe(0);
   });
 });

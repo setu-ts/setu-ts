@@ -163,14 +163,14 @@ const RESOURCE_HOSTS_CACHE_LIMIT = 1000;
  * and a token whose `aud` is that substituted resource is accepted on that host's
  * requests only (the RFC 8707 binding).
  *
- * The predicate is application code, so it is called on a bearer-carrying
- * request to a non-base host (issuer verification, recorded only when an
- * issuer strategy consumes it) and on a metadata or challenge request for that
- * host; an origin already served is answered from the bounded LRU (1,000
- * entries) without re-running it. A throw is treated as `false` and warned once;
- * a substituted URL that fails the same `isAcceptableUrl` check as the
- * configured `resource` (https, or http on a localhost name) uses the fixed
- * value and is warned once per origin, the warned set evicting like the cache.
+ * The predicate is application code, so it runs before the per-origin cache on
+ * every bearer request, challenge and metadata request for a non-base host
+ * (D21): a host the application stops accepting is refused on its next request.
+ * The bounded LRU (1,000 entries) holds only the built document, never the
+ * predicate's answer. A throw is treated as `false` and warned once; a
+ * substituted URL that fails the same `isAcceptableUrl` check as the configured
+ * `resource` (https, or http on a localhost name) uses the fixed value and is
+ * warned once per origin, the warned set evicting like the cache.
  *
  * The per-host document is `public, max-age=300`: it is correct in a shared
  * cache because the cache keys on the host the origin was derived from, which
@@ -263,16 +263,9 @@ export function createResourceHosts(
     if (origin.origin === base.origin) {
       return { resource: compiled.resource, body: compiled.body };
     }
-    // The cache is checked before the predicate: the predicate is application
-    // code, so an origin already served is answered from the cache without
-    // re-running it.
-    const cached = cache.get(origin.origin);
-    if (cached !== undefined) {
-      // LRU: move the entry to the most-recent position.
-      cache.delete(origin.origin);
-      cache.set(origin.origin, cached);
-      return cached;
-    }
+    // The predicate runs before the cache (D21): it is application code, and a
+    // host the application stops accepting must be refused on its next
+    // request. The cache holds only the built document, never its answer.
     let accepted: boolean;
     try {
       accepted = predicate(origin);
@@ -286,6 +279,13 @@ export function createResourceHosts(
     }
     if (!accepted) {
       return { resource: compiled.resource, body: compiled.body };
+    }
+    const cached = cache.get(origin.origin);
+    if (cached !== undefined) {
+      // LRU: move the entry to the most-recent position.
+      cache.delete(origin.origin);
+      cache.set(origin.origin, cached);
+      return cached;
     }
     const substituted = `${origin.origin}${base.pathname}`;
     if (!isAcceptableUrl(substituted)) {

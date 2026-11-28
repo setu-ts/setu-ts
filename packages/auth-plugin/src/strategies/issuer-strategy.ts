@@ -21,6 +21,7 @@ import { decodeJsonSegment, JwtVerifier } from '../issuers/jwt-verifier.ts';
 import { parseActClaim, parseScopeClaim } from '../resource-server/claims.ts';
 import { extraAudienceOf } from '../resource-server/extra-audience.ts';
 import { AuthPluginConfigurationError } from '../errors.ts';
+import { bearerTokenOf } from './bearer-token.ts';
 
 /** Reports why a token was refused. `reason` is a fixed code. */
 export type TokenRefusalReporter = (issuer: string, reason: string) => void;
@@ -100,15 +101,10 @@ export class IssuerStrategy implements IAuthStrategy {
    * @returns The principal, or `null` to continue the chain
    */
   async authenticate(request: IRequest): Promise<IPrincipal | null> {
-    const value = request.headers.get(this.#header);
-    if (!value) {
+    const compact = bearerTokenOf(request.headers.get(this.#header), this.#scheme);
+    if (compact === undefined) {
       return null;
     }
-    const parts = value.split(' ');
-    if (parts.length !== 2 || parts[0].toLowerCase() !== this.#scheme || !parts[1]) {
-      return null;
-    }
-    const compact = parts[1];
     const segments = compact.split('.');
     if (segments.length !== 3) {
       return null;

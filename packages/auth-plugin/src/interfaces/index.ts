@@ -337,11 +337,11 @@ export interface ResourceServerOptions {
    * `resource_metadata` points at the request's host (path unchanged), and a token whose
    * `aud` is that substituted resource is accepted on that host's requests only. The
    * predicate receives the request's `RequestOrigin` (`{ protocol, host,
-   * origin }`); it is called on a bearer-carrying request to a non-base host
-   * (issuer verification, recorded only when an issuer strategy consumes it)
-   * and on a metadata or challenge request for that host, and an origin
-   * already served is answered from the bounded LRU (1,000 entries) without
-   * re-running it. A throw is treated as `false` and warned once, and a
+   * origin }`); it runs before the per-origin cache on every bearer request,
+   * challenge and metadata request for a non-base host, so a host the
+   * application stops accepting is refused on its next request. The bounded
+   * LRU (1,000 entries) holds only the built document, never the predicate's
+   * answer. A throw is treated as `false` and warned once, and a
    * substituted URL that fails the `resource` URL check (https, or http on a
    * localhost name) falls back to the fixed value, warned once per origin —
    * the warned set evicts like the cache. Omit to keep the fixed value for

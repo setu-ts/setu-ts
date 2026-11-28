@@ -5,7 +5,7 @@
  * @module
  */
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IRequest, IRequestContext, RequestOrigin } from '@setu-ts/common';
 import { AuthPluginConfigurationError } from '../../src/errors.ts';
 import { compileResourceServer, createResourceHosts } from '../../src/resource-server/config.ts';
@@ -195,6 +195,22 @@ describe('M139a resource name URLs', () => {
 describe('M143l resourceHosts (per-host resource and audience)', () => {
   const FIXED = 'https://base.test/mcp';
 
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /**
+   * Counts document builds without counting predicate calls: the builder is
+   * the only place that re-parses the compiled fixed body, so a spy on
+   * `JSON.parse` filtered by that exact string counts builds (D21).
+   */
+  function buildCounter(compiledBody: string): { count: () => number } {
+    const parse = vi.spyOn(JSON, 'parse');
+    return {
+      count: () => parse.mock.calls.filter(([text]) => text === compiledBody).length,
+    };
+  }
+
   /** A minimal request context carrying a `requestOriginOf`-shaped state entry. */
   function ctxWith(origin: RequestOrigin | undefined, url: string): IRequestContext {
     const state = new Map<string, unknown>();
@@ -282,22 +298,64 @@ describe('M143l resourceHosts (per-host resource and audience)', () => {
     expect(resourceOf(hosts, ctxWith(origin('https', 'acme.test'), 'https://acme.test/mcp'))).toBe(
       'https://acme.test/mcp',
     );
-    // The predicate runs once per origin (not once per document build): a
-    // single request answers with the cached document without re-running it.
-    const calls: RequestOrigin[] = [];
-    const hosts2 = createResourceHosts(
-      compileResourceServer({ resource: FIXED }, []),
-      (o) => {
-        calls.push(o);
+  });
+
+  it('runs the predicate on every request and reuses only the built document', () => {
+    const compiled = compileResourceServer({ resource: FIXED }, []);
+    const builds = buildCounter(compiled.body);
+    let calls = 0;
+    const hosts = createResourceHosts(
+      compiled,
+      () => {
+        calls += 1;
         return true;
       },
       (message) => messages.push(message),
     );
-    hosts2.documentFor(ctxWith(origin('https', 'acme.test'), 'https://acme.test/mcp'));
-    expect(calls).toHaveLength(1);
+    const ctx = ctxWith(origin('https', 'acme.test'), 'https://acme.test/mcp');
+    const first = hosts.documentFor(ctx);
+    const second = hosts.documentFor(ctx);
+    const third = hosts.documentFor(ctx);
+    // D21: the predicate runs before the cache on every request.
+    expect(calls).toBe(3);
+    expect(first).toBe(second);
+    expect(second).toBe(third);
+    // The cache holds the document, not the predicate's answer.
+    expect(builds.count()).toBe(1);
   });
 
-  it('predicate false keeps the fixed value', () => {
+  it('revokes a host on its next request: removing it from the set falls back to the fixed value', () => {
+    const accepted = new Set(['https://acme.test']);
+    const hosts = createResourceHosts(
+      compileResourceServer({ resource: FIXED }, []),
+      (o) => accepted.has(o.origin),
+      (message) => messages.push(message),
+    );
+    const ctx = ctxWith(origin('https', 'acme.test'), 'https://acme.test/mcp');
+    expect(resourceOf(hosts, ctx)).toBe('https://acme.test/mcp');
+    accepted.delete('https://acme.test');
+    expect(resourceOf(hosts, ctx)).toBe(FIXED);
+  });
+
+  it('never calls the predicate for the base host', () => {
+    let calls = 0;
+    const hosts = createResourceHosts(
+      compileResourceServer({ resource: FIXED }, []),
+      () => {
+        calls += 1;
+        return true;
+      },
+      (message) => messages.push(message),
+    );
+    const ctx = ctxWith(origin('https', 'base.test'), 'https://base.test/mcp');
+    expect(hosts.documentFor(ctx)).toBe(compileResourceServer({ resource: FIXED }, []).body);
+    hosts.metadataUrlFor(ctx);
+    hosts.recordExtraAudienceFor(ctx);
+    expect(calls).toBe(0);
+  });
+
+  it('predicate false keeps the fixed value without warning', () => {
+    messages.length = 0;
     const hosts = createResourceHosts(
       compileResourceServer({ resource: FIXED }, []),
       () => false,
@@ -306,6 +364,7 @@ describe('M143l resourceHosts (per-host resource and audience)', () => {
     expect(resourceOf(hosts, ctxWith(origin('https', 'acme.test'), 'https://acme.test/mcp'))).toBe(
       FIXED,
     );
+    expect(messages).toHaveLength(0);
   });
 
   it('a predicate that throws is treated as false and warns once', () => {
@@ -340,33 +399,12 @@ describe('M143l resourceHosts (per-host resource and audience)', () => {
     expect(warns).toHaveLength(1);
   });
 
-  it('the per-origin document cache is reused: the predicate runs once per origin', () => {
-    let calls = 0;
+  it('the per-origin document cache is bounded (LRU, 1,000), proved by document builds', () => {
+    const compiled = compileResourceServer({ resource: FIXED }, []);
+    const builds = buildCounter(compiled.body);
     const hosts = createResourceHosts(
-      compileResourceServer({ resource: FIXED }, []),
-      () => {
-        calls += 1;
-        return true;
-      },
-      (message) => messages.push(message),
-    );
-    const ctx = ctxWith(origin('https', 'acme.test'), 'https://acme.test/mcp');
-    const first = resourceOf(hosts, ctx);
-    const second = resourceOf(hosts, ctx);
-    expect(first).toBe('https://acme.test/mcp');
-    expect(second).toBe(first);
-    // The predicate is called once per origin, not per document build.
-    expect(calls).toBe(1);
-  });
-
-  it('the per-origin document cache is bounded (LRU, 1,000) and evicts the least recent', () => {
-    const calls: string[] = [];
-    const hosts = createResourceHosts(
-      compileResourceServer({ resource: FIXED }, []),
-      (o) => {
-        calls.push(o.origin);
-        return true;
-      },
+      compiled,
+      () => true,
       (message) => messages.push(message),
     );
     // Fill the cache with 1,000 distinct origins.
@@ -374,16 +412,18 @@ describe('M143l resourceHosts (per-host resource and audience)', () => {
       const o = origin('https', `h${i}.test`);
       hosts.documentFor(ctxWith(o, `${o.origin}/mcp`));
     }
-    expect(calls).toHaveLength(1000);
+    expect(builds.count()).toBe(1000);
     // A 1,001st origin evicts the least-recently-used one (h0.test).
     const fresh = origin('https', 'h1000.test');
     expect(resourceOf(hosts, ctxWith(fresh, `${fresh.origin}/mcp`))).toBe('https://h1000.test/mcp');
-    expect(calls).toHaveLength(1001);
-    // Re-requesting the evicted origin rebuilds its document: the predicate
-    // runs again. An unbounded map would keep h0.test cached and never call it.
+    expect(builds.count()).toBe(1001);
+    // Re-requesting the evicted origin rebuilds its document: an unbounded map
+    // would keep h0.test cached and never build it again.
     hosts.documentFor(ctxWith(origin('https', 'h0.test'), 'https://h0.test/mcp'));
-    expect(calls).toHaveLength(1002);
-    expect(calls[calls.length - 1]).toBe('https://h0.test');
+    expect(builds.count()).toBe(1002);
+    // An origin still cached is NOT built again.
+    hosts.documentFor(ctxWith(origin('https', 'h500.test'), 'https://h500.test/mcp'));
+    expect(builds.count()).toBe(1002);
   });
 
   it('warns once per origin, evicting like the document cache (review M1)', () => {

@@ -715,12 +715,12 @@ behind, and the swapped principal is refused with `401` — the strategy is unkn
 `resource` and a challenge whose `resource_metadata` points at the request's host (path unchanged,
 so the route registration is unchanged), and a token whose `aud` is that substituted resource is
 accepted on that host's requests only — a token for one tenant host is refused on every other host.
-The predicate is called on a bearer-carrying request to a non-base host (issuer verification,
-recorded only when an issuer strategy consumes it) and on a metadata or challenge request for that
-host; an origin already served is answered from the bounded LRU (1,000 entries) without re-running
-it. A throw is treated as `false` and warned once; a substituted URL that fails the `resource` URL
-check (https, or http on a localhost name) falls back to the fixed value, warned once per origin,
-the warned set evicting like the cache. Omit the predicate to keep the fixed value for every
+The predicate is called before the per-origin cache on every bearer request, challenge and metadata
+request for a non-base host, so a host the application stops accepting is refused on its next
+request; the bounded LRU (1,000 entries) holds only the built document, never the predicate's
+answer. A throw is treated as `false` and warned once; a substituted URL that fails the `resource`
+URL check (https, or http on a localhost name) falls back to the fixed value, warned once per
+origin, the warned set evicting like the cache. Omit the predicate to keep the fixed value for every
 request.
 
 ### Requiring OAuth scopes

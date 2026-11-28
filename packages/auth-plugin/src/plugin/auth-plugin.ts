@@ -42,6 +42,7 @@ import { IssuerKeySet } from '../issuers/key-set-cache.ts';
 import { createStateChangeReporter } from '../issuers/failure-reporter.ts';
 import { createDefaultAuthHttp } from '../issuers/auth-http.ts';
 import { IssuerStrategy } from '../strategies/issuer-strategy.ts';
+import { bearerTokenOf } from '../strategies/bearer-token.ts';
 import { compileSignIn } from '../sign-in/config.ts';
 import type { CompiledSignIn } from '../sign-in/config.ts';
 import { compileResourceServer, createResourceHosts } from '../resource-server/config.ts';
@@ -209,11 +210,11 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
         // Swallowed deliberately.
       }
     };
-    // Per-host resource surface (M143l §3.7): the predicate runs on a
-    // bearer-carrying request to a non-base host (issuer verification, recorded
-    // only when an issuer strategy consumes it) and on a metadata or challenge
-    // request for that host; the per-origin document is cached in a bounded
-    // LRU. Unset `resourceHosts` keeps the fixed value for every request.
+    // Per-host resource surface (M143l §3.7): the predicate runs before the
+    // per-origin cache on every bearer request, challenge and metadata request
+    // for a non-base host (D21); the cache holds only the built document in a
+    // bounded LRU. Unset `resourceHosts` keeps the fixed value for every
+    // request.
     const resourceHosts =
       compiledResourceServer === null
         ? null
@@ -561,14 +562,11 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
             // Only record when the request carries a bearer credential: the
             // issuer strategy reads the extra audience only for a bearer-carrying
             // request, and an anonymous or headerless request has nothing to read.
+            // The token is read by the same helper the issuer strategy uses.
             const header = options.jwt?.header ?? 'authorization';
-            const scheme = (options.jwt?.scheme ?? 'bearer').toLowerCase();
-            const value = ctx.request.headers.get(header);
-            if (value === null) {
-              return;
-            }
-            const parts = value.split(' ');
-            if (parts.length !== 2 || parts[0].toLowerCase() !== scheme || parts[1] === '') {
+            const scheme = options.jwt?.scheme ?? 'bearer';
+            const token = bearerTokenOf(ctx.request.headers.get(header), scheme);
+            if (token === undefined) {
               return;
             }
             resourceHosts.recordExtraAudienceFor(ctx);
