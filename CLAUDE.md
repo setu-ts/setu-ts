@@ -919,7 +919,7 @@ here.
   sign-in options and the OpenAPI document: multipart upload documents, `formJson`, named documents
   by prefix, Bearer challenges and `requireAuth({ strategies })`, per-host `resourceHosts` audience
   checked before its cache, grant outages as 503, `PagePolicy.intent` read with the runtime's parser
-  and failing safe on list `Content-Type`s, the MCP route document; D1–D25) — complete (PR pending).
+  and failing safe on list `Content-Type`s, the MCP route document; D1–D26) — complete (PR #622).
 - **Next milestone** — Milestone 143, the `v0.13.0` smoke closeout: 248 rows in eighteen letters
   (M143a–M143r) cut into eight lanes that can be built in parallel sessions, all shipping in
   `0.14.0`; of the first wave (M143a, b, c, i, o, p, q and r), M143o is still open.
