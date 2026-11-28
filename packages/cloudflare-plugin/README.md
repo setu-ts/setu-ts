@@ -187,9 +187,9 @@ Cloudflare deletes a message that runs out of retries, so the adapter keeps the 
 - **`maxRetries` must equal `max_retries` in `wrangler.toml`** (default 3, both sides). It must be a
   whole number from 1 to 100; anything else throws a `RangeError` when the queue is built. A job's
   attempt budget is `min(maxAttempts, maxRetries)`. A `maxAttempts` below 1 or not a whole number
-  counts as `max(1, floor(maxAttempts))`, so every job runs at least once and `onFailed` runs on its
-  last attempt; a non-finite one counts as unset. A larger `maxAttempts` is capped, with one warning
-  per job name; raise both settings together to allow more attempts.
+  counts as `max(1, floor(maxAttempts))`, so no job's budget is 0 and a job that fails its last
+  attempt reaches `onFailed`; a non-finite one counts as unset. A larger `maxAttempts` is capped,
+  with one warning per job name; raise both settings together to allow more attempts.
 - **`onFailed` runs once, on the final attempt**, with the error the processor threw. Then the job
   is sent to the dead-letter queue unchanged, plus `failedAt`, `attempts` and a bounded `error`
   text, and acked.

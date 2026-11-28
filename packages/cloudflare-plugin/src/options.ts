@@ -78,7 +78,8 @@ export interface WorkersQueueArm {
    * The consumer's `max_retries` in `wrangler.toml`: a whole number from 1 to
    * 100, default 3 (the platform's default). The binding does not expose it,
    * so the two must match; refused at `register()` otherwise. A job's budget
-   * is `min(maxAttempts, maxRetries)`: a larger `maxAttempts` is capped with
+   * is `min(maxAttempts, maxRetries)`, with a `maxAttempts` below 1 or not
+   * whole counted as `max(1, floor(maxAttempts))`: a larger one is capped with
    * one warning per job name, and the platform's last delivery is kept in
    * reserve for a dead-letter send that failed.
    * @since 0.14.0

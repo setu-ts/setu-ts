@@ -154,7 +154,8 @@ export interface WorkersQueueOptions {
    * The consumer's `max_retries` from `wrangler.toml`, which the binding does
    * not expose: a whole number from 1 to 100, default 3 (the platform's
    * default). The two must match. A job's attempt budget is
-   * `min(maxAttempts, maxRetries)`, which keeps the platform's last delivery
+   * `min(maxAttempts, maxRetries)` (a `maxAttempts` below 1 or not whole
+   * counts as `max(1, floor(maxAttempts))`), which keeps the platform's last delivery
    * (`maxRetries + 1`) in reserve for a dead-letter send that failed; 0 is
    * refused because it leaves no such reserve.
    * @since 0.14.0
@@ -379,7 +380,8 @@ export class WorkersQueue implements IQueue {
    *   (`maxRetries`) it is forwarded to the dead-letter producer, or discarded
    *   with a warning when the target is `false`, or (no target at all, a
    *   producer-only queue) retried for the platform's own `dead_letter_queue`;
-   * - `attempts` past the job's budget (`min(maxAttempts, maxRetries)`) →
+   * - `attempts` past the job's budget (`min(maxAttempts, maxRetries)`, at
+   *   least 1) →
    *   forwarded or discarded without running the processor;
    * - a processor that throws before its last attempt → `retry()` (spaced by
    *   `retryDelaySeconds`); on its last attempt → `onFailed`, then forwarded
@@ -527,7 +529,7 @@ export class WorkersQueue implements IQueue {
     // Another producer can send any number through structured clone, and
     // `add` writes the caller's: one that is not finite (NaN would disable
     // both budget checks) counts as unset, and any other is a whole number of
-    // at least 1, so every job runs and its last attempt reaches onFailed.
+    // at least 1, so no budget is 0 and a failed last attempt reaches onFailed.
     if (given === undefined || !Number.isFinite(given)) return this.#maxRetries;
     const requested = Math.max(1, Math.floor(given));
     if (requested > this.#maxRetries && !this.#capWarned.has(name)) {
