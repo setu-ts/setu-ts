@@ -28,10 +28,11 @@ import type { IRealtimeBackplane, RealtimeFrame } from './realtime.ts';
  */
 export interface IRealtimeConnectionLink {
   /**
-   * Sends a frame over this link. Frames sent before the link is open are
-   * queued (bounded) and sent once it opens, unless the implementation
-   * declares an outage first: it may then drop what it queued, so other
-   * replicas never receive it late, and refuse frames until it recovers.
+   * Sends a frame over this link. Frames sent while the first open is in
+   * flight are queued (bounded) and sent once it opens. An implementation may
+   * refuse frames once that open has settled without a socket (while it waits
+   * to reopen), and drop what it queued during a lasting outage, so other
+   * replicas never receive it late.
    *
    * The hub delivers a link's own frame to every other link, never back to
    * this one, so the caller delivers to its own connection itself when it

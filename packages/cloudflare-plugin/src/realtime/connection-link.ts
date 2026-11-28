@@ -139,8 +139,8 @@ export class ConnectionLink implements IRealtimeConnectionLink {
       // Waiting to reopen: a queued frame could reach other replicas late,
       // or be dropped by a close; the caller publishes through the hub.
       if (this.#firstOpenSettled) return false;
-      // Within the budget a frame serializes far below the hub's cap, so a
-      // queued frame needs no measuring beyond its data.
+      // The data is measured against the budget first, then the whole frame,
+      // serialized, against the hub's cap.
       // A full queue drops its oldest frame to take this one, so those bytes
       // are free for it.
       const full = this.#queue.length >= LINK_QUEUE_LIMIT;
@@ -315,10 +315,10 @@ export class ConnectionLink implements IRealtimeConnectionLink {
 
   /**
    * Schedules the next reopen. A link reopens for as long as its connection is
-   * open, backing off to {@linkcode LINK_REOPEN_MAX_DELAY_MS}. Once the routine
-   * reopens have failed, the outage is warned about once (with how many queued
-   * frames it dropped, never their content), and the link refuses frames
-   * until it recovers.
+   * open, backing off to {@linkcode LINK_REOPEN_MAX_DELAY_MS}. A link that lost
+   * its socket refuses frames until it reopens; once the routine reopens have
+   * failed, the outage is warned about once, and what the first open had
+   * queued is dropped (counted, never its content).
    */
   #lost(): void {
     if (this.#flushing) {

@@ -721,6 +721,24 @@ describe('DurableObjectBackplane links and hub publish', () => {
     ).toHaveLength(1);
   });
 
+  it('resolves a failed hub publish even when the logger accessor itself throws', async () => {
+    const namespace = {
+      idFromName: (name: string) => name,
+      get: () => ({ fetch: () => Promise.resolve(new Response(null, { status: 503 })) }),
+    } as unknown as IDurableObjectNamespace;
+    const backplane = new DurableObjectBackplane(namespace, {
+      origin: 'a',
+      binding: 'REALTIME',
+      topic: 'chat',
+      timers,
+      logger: () => {
+        throw new Error('no logger yet');
+      },
+    });
+
+    await expect(backplane.publishViaHub(FRAME)).resolves.toBeUndefined();
+  });
+
   it('passes its waitUntil to each link, and survives a host that throws', async () => {
     const namespace = new FakeDurableObjectNamespace();
     const held: Promise<unknown>[] = [];

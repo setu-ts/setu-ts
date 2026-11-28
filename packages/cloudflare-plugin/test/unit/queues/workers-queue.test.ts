@@ -928,8 +928,8 @@ describe('WorkersQueue exhausted jobs (V13-197)', () => {
     expect(dlq.sends).toHaveLength(2);
   });
 
-  it.each([Number.NaN, 0, -1, 1.5, Number.POSITIVE_INFINITY])(
-    'treats an envelope maxAttempts of %s as unset, keeping the queue budget',
+  it.each([Number.NaN, Number.POSITIVE_INFINITY])(
+    'treats a non-finite envelope maxAttempts (%s) as unset, keeping the queue budget',
     async (maxAttempts) => {
       // A foreign producer can send any number through structured clone.
       const { queue, dlq } = build();
@@ -948,6 +948,19 @@ describe('WorkersQueue exhausted jobs (V13-197)', () => {
       expect(dlq.sends).toHaveLength(1);
     },
   );
+
+  it('retries a job whose processor rejects with a value that cannot be printed', async () => {
+    const { queue, logger } = build();
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    queue.process('j', () => Promise.reject(revoked.proxy));
+
+    const message = delivered('j', {}, { attempts: 1 });
+    await expect(queue.dispatch(new FakeQueueBatch('q', [message]))).resolves.toBeUndefined();
+
+    expect(message.disposition).toBe('retried');
+    expect(logger.messages()).toContain('cloudflare-queue: processor failed, message retried');
+  });
 
   it('on the last delivery, retries when the original job is refused too', async () => {
     const { queue, dlq } = build();

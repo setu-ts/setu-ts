@@ -524,11 +524,9 @@ export class WorkersQueue implements IQueue {
    */
   #budget(name: string, envelope: JobEnvelope): number {
     const requested = envelope.maxAttempts;
-    // `add` writes a whole number of at least 1; another producer can send
-    // any number (NaN would disable both budget checks), which counts as unset.
-    if (requested === undefined || !Number.isInteger(requested) || requested < 1) {
-      return this.#maxRetries;
-    }
+    // Another producer can send any number through structured clone; one that
+    // is not finite (NaN would disable both budget checks) counts as unset.
+    if (requested === undefined || !Number.isFinite(requested)) return this.#maxRetries;
     if (requested > this.#maxRetries && !this.#capWarned.has(name)) {
       this.#capWarned.add(name);
       this.#reportQuietly(
@@ -672,7 +670,7 @@ export class WorkersQueue implements IQueue {
     try {
       this.#logger?.()?.[level](text, meta);
     } catch {
-      // The message is already settled; only the log line is lost.
+      // Only the log line is lost; the caller settles the message either way.
     }
   }
 
@@ -759,14 +757,14 @@ export class WorkersQueue implements IQueue {
 }
 
 /**
- * A failure's text for a log line: an `Error`'s message, or `String(value)`,
- * which can itself throw (a null-prototype object), then a fixed marker.
+ * A failure's text for a log line: an `Error`'s message or `String(value)`,
+ * either of which can throw (a null-prototype object, a revoked proxy).
  */
 function failureText(value: unknown): string {
-  if (value instanceof Error) return value.message;
   try {
-    return String(value);
+    return value instanceof Error ? value.message : String(value);
   } catch {
-    return '[unprintable value]';
+    // A revoked proxy or a throwing getter: `describeError` never throws.
+    return describeError(value);
   }
 }

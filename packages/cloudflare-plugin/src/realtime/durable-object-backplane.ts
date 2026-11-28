@@ -14,7 +14,11 @@ import type {
   RealtimeFrame,
   RealtimeFrameHandler,
 } from '@setu-ts/common';
-import { createRealtimeHandlerErrorReporter, dispatchRealtimeFrame } from '@setu-ts/common';
+import {
+  createRealtimeHandlerErrorReporter,
+  describeError,
+  dispatchRealtimeFrame,
+} from '@setu-ts/common';
 
 import type { IDurableObjectNamespace } from '../bindings/facades.ts';
 import type {
@@ -330,9 +334,9 @@ export class DurableObjectBackplane implements IRealtimeLinkBackplane {
    * @returns Whether a logger took the line
    */
   #reportPublishFailure(detail: { readonly status: number } | { readonly error: string }): boolean {
-    const logger = this.#options.logger?.();
-    if (logger === undefined) return false;
     try {
+      const logger = this.#options.logger?.();
+      if (logger === undefined) return false;
       logger.warn('cloudflare: backplane publish failed', {
         topic: this.#options.topic,
         ...detail,
@@ -434,14 +438,14 @@ export class DurableObjectBackplane implements IRealtimeLinkBackplane {
 }
 
 /**
- * A failure's text for a log line: an `Error`'s message, or `String(value)`,
- * which can itself throw (a null-prototype object), then a fixed marker.
+ * A failure's text for a log line: an `Error`'s message or `String(value)`,
+ * either of which can throw (a null-prototype object, a revoked proxy).
  */
 function failureText(value: unknown): string {
-  if (value instanceof Error) return value.message;
   try {
-    return String(value);
+    return value instanceof Error ? value.message : String(value);
   } catch {
-    return '[unprintable value]';
+    // A revoked proxy or a throwing getter: `describeError` never throws.
+    return describeError(value);
   }
 }

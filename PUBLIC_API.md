@@ -14689,13 +14689,13 @@ the authoritative export list (AI_GUIDELINES §10.5). All exports carry full JSD
 ### Per-connection realtime links (0.14.0)
 
 `IRealtimeConnectionLink` is one connection's link to a backplane hub: `publish(frame): boolean`
-(queued until open, unless the implementation declares an outage first and drops the queue; `false`
-when closed, called from a request that does not own the link, refused by the implementation's queue
-or frame bound, or in an outage, so the caller publishes another way) and `close(): void`
-(idempotent; while an open, the first or a reopen, is in flight, frames already queued are still
-sent once it opens, kept alive through `waitUntil` where the backplane has one; frames queued while
-a lost link waits to reopen are dropped with one `warn`).
-`IRealtimeLinkBackplane extends IRealtimeBackplane` adds
+(queued while the first open is in flight; an implementation may refuse once that open has settled
+without a socket, and drop the queue in a lasting outage; `false` when closed, called from a request
+that does not own the link, refused by the implementation's queue or frame bound, or in an outage,
+so the caller publishes another way) and `close(): void` (idempotent; while an open, the first or a
+reopen, is in flight, frames already queued are still sent once it opens, kept alive through
+`waitUntil` where the backplane has one; frames queued while a lost link waits to reopen are dropped
+with one `warn`). `IRealtimeLinkBackplane extends IRealtimeBackplane` adds
 `openConnectionLink(connectionId, deliver): IRealtimeConnectionLink` (called from the request that
 owns the connection; `deliver` receives every frame the hub sends, unfiltered, in that request) and
 `publishViaHub(frame): Promise<void>` (publishes without a socket, from any request; reaches every
