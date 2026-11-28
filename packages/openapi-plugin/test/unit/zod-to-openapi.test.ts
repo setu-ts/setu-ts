@@ -247,3 +247,41 @@ describe('a branded JSON Schema carrying $defs is refused (review)', () => {
     ).toEqual({ type: 'object', default: { $defs: { not: 'a schema' } } });
   });
 });
+
+describe('a `__proto__` key in instance data survives copying (review)', () => {
+  const tree = (): Record<string, unknown> =>
+    JSON.parse(
+      '{"type":"object","properties":{"code":{"$ref":"#/$defs/__schema0"},' +
+        '"blob":{"type":"object","default":{"__proto__":"literal","n":1}}},' +
+        '"$defs":{"__schema0":{"type":"string"}}}',
+    ) as Record<string, unknown>;
+  const hasLiteralProto = (value: unknown): boolean =>
+    typeof value === 'object' &&
+    value !== null &&
+    Object.hasOwn(value, '__proto__') &&
+    (value as Record<string, unknown>)['__proto__'] === 'literal';
+
+  it('keeps it through the branded pass-through copy', () => {
+    // A branded schema may not carry `$defs`, so this one has none.
+    const branded = JSON.parse(
+      '{"type":"object","properties":{"blob":{"type":"object","default":{"__proto__":"literal","n":1}}}}',
+    ) as Record<string, unknown>;
+    const out = zodToOpenApi(withJsonSchema(branded));
+    const blob = out.properties?.['blob'] as { default?: unknown };
+    expect(hasLiteralProto(blob.default)).toBe(true);
+  });
+
+  it('keeps it through the generator path, where references are rewritten', () => {
+    const source = { toJSONSchema: () => tree() };
+    const doc = new OpenApiGenerator({ title: 't', version: '1' }).generate([
+      {
+        method: 'POST',
+        path: '/x',
+        definition: { handler: () => undefined as never, schema: { body: source } },
+      } as RouteInfo,
+    ]);
+    const body = doc.paths['/x']!.post!.requestBody!.content['application/json']!.schema;
+    const blob = body.properties?.['blob'] as { default?: unknown };
+    expect(hasLiteralProto(blob.default)).toBe(true);
+  });
+});

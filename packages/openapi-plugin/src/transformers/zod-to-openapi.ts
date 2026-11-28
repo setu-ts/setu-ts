@@ -234,17 +234,21 @@ function mapRefs(node: unknown, map: (ref: string) => string): unknown {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(node)) {
     if (key === '$ref' && typeof value === 'string') {
-      out[key] = map(value);
+      setOwn(out, key, map(value));
     } else if (SUBSCHEMA_KEYWORDS.has(key) || SUBSCHEMA_LIST_KEYWORDS.has(key)) {
-      out[key] = mapRefs(value, map);
+      setOwn(out, key, mapRefs(value, map));
     } else if (SUBSCHEMA_MAP_KEYWORDS.has(key) && isSchemaMap(value)) {
-      out[key] = Object.fromEntries(
-        Object.entries(value).map(([name, schema]) => [name, mapRefs(schema, map)]),
+      setOwn(
+        out,
+        key,
+        Object.fromEntries(
+          Object.entries(value).map(([name, schema]) => [name, mapRefs(schema, map)]),
+        ),
       );
     } else {
       // Instance data (`default`, `const`, `enum`, `examples`, a vendor
       // extension) is copied as it is: a `$ref` key inside it is a field name.
-      out[key] = copyValue(value);
+      setOwn(out, key, copyValue(value));
     }
   }
   return out;
@@ -649,8 +653,26 @@ function deepFreezeCopy<T>(value: T): T {
     return Object.freeze(value.map((entry) => deepFreezeCopy(entry))) as unknown as T;
   }
   const copy: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(value)) copy[key] = deepFreezeCopy(entry);
+  for (const [key, entry] of Object.entries(value)) setOwn(copy, key, deepFreezeCopy(entry));
   return Object.freeze(copy) as T;
+}
+
+/**
+ * Sets `key` as an own enumerable data property. A plain assignment would send
+ * a `__proto__` key (JSON-parsed instance data can carry one) to the inherited
+ * setter and drop it from the copy.
+ *
+ * @param target - The object being built
+ * @param key - The property name
+ * @param value - The property value
+ */
+function setOwn(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
 }
 
 /**
