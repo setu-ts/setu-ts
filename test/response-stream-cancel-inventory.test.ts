@@ -225,13 +225,17 @@ const HAND_OFFS: readonly Row[] = [
     evidence: /return ctx\.response\.stream\(stream\);/,
   },
   {
-    // The Workers Cache API's stored body (workerd's own stream).
+    // The Workers Cache API's stored body (workerd's own stream). Measured on
+    // local workerd (M143o): a client that leaves mid-body on a HIT has the
+    // body cancelled and the request's ctx.defer cleanup runs ~64 ms later, so
+    // the platform's cancel() settles.
     file: 'packages/cloudflare-plugin/src/cache-api/cache-api-middleware.ts',
     count: 1,
     cancelSettles: 'unknown',
     kind: 'pass-through',
     evidence: /response\.stream\(cached\.body\);/,
-    handOver: "M143o (Workers lane): confirm workerd's cached body needs no cancel() wait",
+    handOver:
+      "M143o (Workers lane): an injected ICacheApi's body; only workerd-stored bodies were measured",
   },
   {
     file: 'packages/graphql-plugin/src/transports/sse/graphql-sse-handler.ts',
@@ -436,7 +440,8 @@ describe('response stream sources and the cancel contract', () => {
       }
       if (
         row.kind === 'cancel-does-not-await' ||
-        row.kind === 'pass-through' ||
+        // A pass-through whose source was measured to settle needs no owner.
+        (row.kind === 'pass-through' && row.cancelSettles !== 'always') ||
         row.cancelSettles === 'may-hang' ||
         row.cancelSettles === 'unknown'
       ) {
