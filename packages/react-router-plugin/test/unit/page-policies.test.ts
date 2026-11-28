@@ -568,11 +568,33 @@ describe('page policy intent', () => {
   ): IRequestContext {
     const headers = new Headers();
     if (body.contentType !== undefined) headers.set('content-type', body.contentType);
+    // A form body is read with the runtime's own parser over `bytes()` (D18),
+    // so the fake carries the real bytes of its entries: urlencoded when every
+    // value is a string, multipart when one is a file (urlencoded cannot carry
+    // a file).
+    let bytes = body.bytes;
+    if (bytes === undefined && body.formData !== undefined) {
+      const entries = [...body.formData.entries()];
+      if (entries.every(([, value]) => typeof value === 'string')) {
+        bytes = new TextEncoder().encode(
+          new URLSearchParams(entries as [string, string][]).toString(),
+        );
+      } else {
+        const boundary = 'policy-test-boundary';
+        const parts = entries.map(([name, value]) =>
+          typeof value === 'string'
+            ? `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`
+            : `--${boundary}\r\nContent-Disposition: form-data; name="${name}"; filename="${value.filename}"\r\nContent-Type: ${value.mimeType}\r\n\r\n\r\n`,
+        );
+        bytes = new TextEncoder().encode(`${parts.join('')}--${boundary}--\r\n`);
+        headers.set('content-type', `multipart/form-data; boundary=${boundary}`);
+      }
+    }
     const request: Record<string, unknown> = {
       method,
       url: `http://local${path}`,
       headers,
-      bytes: vi.fn().mockResolvedValue(body.bytes ?? new Uint8Array(0)),
+      bytes: vi.fn().mockResolvedValue(bytes ?? new Uint8Array(0)),
     };
     if (body.formData !== undefined) {
       request.formData = vi.fn().mockResolvedValue(body.formData);

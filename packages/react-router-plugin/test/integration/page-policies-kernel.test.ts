@@ -595,6 +595,28 @@ describe('page policies through kernel dispatch', () => {
   );
 
   it.skipIf(rr === undefined)(
+    'runs the delete policy on a urlencoded body that starts with a UTF-8 BOM (review)',
+    async () => {
+      const fixture = await multipartApp();
+      try {
+        // EF BB BF then `intent=view`: the runtime keeps the BOM in the first
+        // field name, so the action sees no `intent`; the policy reads the
+        // same way, finds no intent field, and runs (the fail-safe).
+        const status = await injectRaw(
+          fixture.app,
+          'application/x-www-form-urlencoded',
+          '\uFEFFintent=view',
+        );
+        expect(status).toBe(200);
+        expect(fixture.actionIntent()).toBeNull();
+        expect(fixture.policyCalls()).toBe(1);
+      } finally {
+        await fixture.app.stop();
+      }
+    },
+  );
+
+  it.skipIf(rr === undefined)(
     'reads a single-type urlencoded intent normally: view skips, delete runs (D25 control)',
     async () => {
       const fixture = await multipartApp();

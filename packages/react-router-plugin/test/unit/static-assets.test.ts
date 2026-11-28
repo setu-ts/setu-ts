@@ -423,6 +423,25 @@ describe('static-assets', () => {
       expect(mockResp2.headers.get('ETag')).not.toBe(mockResp.headers.get('ETag'));
     });
 
+    it('drops a stat whose size disagrees with the bytes read (file rewritten in between)', async () => {
+      const bytes = new TextEncoder().encode('console.log(2) // rewritten');
+      const fs = {
+        stat: () =>
+          Promise.resolve({ isFile: true, isDirectory: false, size: 14, mtime: new Date(0) }),
+        readFile: () => Promise.resolve(bytes),
+      } as unknown as IFileSystem;
+      const handler = createStaticAssetHandler({
+        fs,
+        assetsDir: '/assets',
+        assetUrlPrefix: '/assets/',
+      });
+      const mockResp = buildMockResponse();
+      await handler(buildMockCtx('/assets/app-abc123.js', mockResp));
+      expect(mockResp.status).toBe(200);
+      expect(mockResp.headers.get('ETag')).toBe(`W/"${bytes.length}"`);
+      expect(mockResp.headers.get('Last-Modified')).toBeUndefined();
+    });
+
     it('a hashed asset without mtime gets a weak ETag and no Last-Modified', async () => {
       const { fs } = buildStatFs(new TextEncoder().encode('console.log(1)'), { size: 14 });
       const handler = createStaticAssetHandler({

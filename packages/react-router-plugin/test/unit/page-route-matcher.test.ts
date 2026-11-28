@@ -262,14 +262,9 @@ describe('page route selector matching', () => {
         url: 'http://local/a',
         headers,
       };
-      if (intent !== undefined) {
-        request.formData = () =>
-          Promise.resolve({
-            get: (name: string) => (name === 'intent' ? intent : undefined),
-            getAll: (name: string) => (name === 'intent' ? [intent] : []),
-            entries: () => [['intent', intent]][Symbol.iterator](),
-          });
-      }
+      // A form body is read with the runtime's own parser over `bytes()` (D18).
+      request.bytes = () =>
+        Promise.resolve(new TextEncoder().encode(intent === undefined ? '' : `intent=${intent}`));
       return { request } as unknown as IRequestContext;
     };
     expect(await select(ctx('invite'))).toEqual(['a']);

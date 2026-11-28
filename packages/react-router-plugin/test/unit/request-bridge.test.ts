@@ -539,14 +539,15 @@ describe('request-bridge multi-value headers', () => {
 });
 
 /**
- * Stream cancel (M143l §3.15): the kernel waits for the handed-off response
- * stream's `cancel()` with no time limit, so a cancel that never settles keeps
- * the request's resources. React's `cancel()` is synchronous — it aborts the
- * render work without waiting — and loaders receive `ctx.signal` through the
- * bridge, so the work it does not wait for is bounded by the request signal.
+ * Stream cancel hand-off (M143l §3.15): the bridge hands the handler's response
+ * stream to the kernel unchanged, so cancelling it settles as that stream's own
+ * cancel does, and loaders receive `ctx.signal`, so aborting the request aborts
+ * them. This checks only the bridge: the handler here returns a plain stream
+ * with no `cancel` callback, so no React renderer runs and React's own cancel
+ * behaviour is not exercised.
  */
 describe('request-bridge stream cancel (M143l §3.15)', () => {
-  it('a cancel settles while a loader is pending, and the loader signal aborts', async () => {
+  it('hands the handler stream to the kernel, whose cancel settles, and passes ctx.signal to the loader', async () => {
     const controller = new AbortController();
     let capturedStream: ReadableStream<Uint8Array> | undefined;
     const handlerResult = { __handlerResult: true } as HandlerResult;
@@ -603,13 +604,13 @@ describe('request-bridge stream cancel (M143l §3.15)', () => {
     let loaderSignal: AbortSignal | undefined;
     const handler: SsrRequestHandler = (_req) => {
       loaderSignal = _req.signal as AbortSignal | undefined;
-      // A pending loader: the render stream never ends on its own, so the
-      // work the cancel does not wait for is still in flight.
+      // A stream that never ends on its own and has no `cancel` callback: its
+      // cancel settles through the default algorithm.
       return Promise.resolve(
         new Response(
           new ReadableStream<Uint8Array>({
             pull: () => {
-              // pending forever — the loader never settles on its own
+              // never enqueues and never closes
             },
           }),
         ),
@@ -620,9 +621,8 @@ describe('request-bridge stream cancel (M143l §3.15)', () => {
 
     expect(capturedStream).toBeDefined();
 
-    // The kernel waits for the handed-off stream's cancel() with no time
-    // limit: React's cancel() settles at once, without waiting for the
-    // pending render work.
+    // The handed-off stream's cancel settles (here through the default
+    // algorithm, since the handler's stream defines no cancel).
     await capturedStream!.cancel();
 
     // The loader's signal is ctx.signal through the bridge (request-bridge.ts:53):

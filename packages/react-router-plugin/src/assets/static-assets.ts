@@ -135,9 +135,17 @@ function createContainedReader(
     } catch {
       return undefined;
     }
+    // A stat whose size disagrees with the bytes read describes a different
+    // version of the file (it was rewritten between the two calls), so its
+    // validators would pair the old ETag and `Last-Modified` with the new
+    // body, and a client holding the old ETag would get a `304` for a stale
+    // copy. It is dropped, as a failed stat is: the bytes' length gives a weak
+    // ETag and there is no `Last-Modified`. A same-size rewrite in that window
+    // is not detectable from the stat.
+    const current = stat !== undefined && stat.size === bytes.length ? stat : undefined;
     return {
       bytes,
-      stat: stat ?? { isFile: true, isDirectory: false, size: bytes.length },
+      stat: current ?? { isFile: true, isDirectory: false, size: bytes.length },
     };
   };
 }

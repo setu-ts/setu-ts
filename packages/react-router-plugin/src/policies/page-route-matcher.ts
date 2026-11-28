@@ -1,5 +1,4 @@
-import type { FormBody, IRequestContext, RouteMiddlewareGroups } from '@setu-ts/common';
-import { parseFormBody } from '@setu-ts/common';
+import type { IRequestContext, RouteMiddlewareGroups } from '@setu-ts/common';
 import type { PageRouteSource } from '../interfaces/index.ts';
 
 const PAGE_MATCH_CACHE_LIMIT = 1_000;
@@ -226,10 +225,9 @@ export function listsSeveralMediaTypes(value: string): boolean {
 
 /**
  * Reads the top-level `intent` from the request body. A `multipart/form-data`
- * body goes through the runtime's own `FormData` parser (D18, the parser the
- * React Router action uses); a urlencoded body goes through the memoized
- * `formData()` (falling back to `parseFormBody(await bytes(), ct)` when the
- * accessor is absent); JSON object bodies go through the memoized `json()`.
+ * or `application/x-www-form-urlencoded` body goes through the runtime's own
+ * `FormData` parser over `bytes()` (D18, the parser the React Router action
+ * uses); JSON object bodies go through the memoized `json()`.
  * Every read is bounded by the runtime's `maxBodyBytes` through `bytes()`.
  *
  * `value` is a single string intent; `missing` is a parsed form or JSON object
@@ -264,41 +262,26 @@ async function readIntentValue(request: IRequestContext['request']): Promise<Int
     if (typeof intent !== 'string') return { kind: 'unreadable' };
     return { kind: 'value', value: intent };
   }
-  if (mediaType === 'multipart/form-data') {
-    // The runtime's own parser, the one the React Router action uses (D18):
-    // the kernel's multipart parser and the runtime's disagree on a duplicate
-    // `name=` parameter and on `name*=`, and a policy that reads a different
-    // `intent` than the action can be skipped while the action runs the
-    // guarded intent.
-    let form: FormData;
-    try {
-      // A fresh `ArrayBuffer`-backed view: a bare `Uint8Array<ArrayBufferLike>`
-      // does not type as `BodyInit` (the kernel's `inject` uses the same idiom).
-      const body = new Uint8Array(await request.bytes());
-      form = await new Response(body, {
-        headers: { 'content-type': contentType ?? '' },
-      }).formData();
-    } catch {
-      return { kind: 'unreadable' };
-    }
-    return intentReadingFrom(form.getAll('intent'));
-  }
-  if (mediaType !== 'application/x-www-form-urlencoded') {
+  if (mediaType !== 'multipart/form-data' && mediaType !== 'application/x-www-form-urlencoded') {
     return { kind: 'unreadable' };
   }
-  let form: FormBody;
-  if (request.formData !== undefined) {
-    try {
-      form = await request.formData();
-    } catch {
-      return { kind: 'unreadable' };
-    }
-  } else {
-    try {
-      form = parseFormBody(await request.bytes(), contentType);
-    } catch {
-      return { kind: 'unreadable' };
-    }
+  // Both form encodings are read with the runtime's own parser, the one the
+  // React Router action uses (D18): the kernel's readers and the runtime's
+  // disagree on a duplicate `name=` or a `name*=` multipart parameter, and on
+  // a leading UTF-8 BOM in a urlencoded body (the kernel strips it; the
+  // runtime keeps it in the first field name). A policy that reads a different
+  // `intent` than the action can be skipped while the action runs the guarded
+  // intent.
+  let form: FormData;
+  try {
+    // A fresh `ArrayBuffer`-backed view: a bare `Uint8Array<ArrayBufferLike>`
+    // does not type as `BodyInit` (the kernel's `inject` uses the same idiom).
+    const body = new Uint8Array(await request.bytes());
+    form = await new Response(body, {
+      headers: { 'content-type': contentType ?? '' },
+    }).formData();
+  } catch {
+    return { kind: 'unreadable' };
   }
   return intentReadingFrom(form.getAll('intent'));
 }

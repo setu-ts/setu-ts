@@ -235,8 +235,7 @@ export const frontend = ReactRouterPlugin({
   the loaders, so a guard on loader data needs `'all'`.
 - **`intent` names the action intents the policy guards (0.14.0).** When set, the policy runs only
   on action requests whose body names one of the listed intents — read from a
-  `application/x-www-form-urlencoded` body through the memoized `formData()`, a
-  `multipart/form-data` body through the runtime's own `FormData` parser over `bytes()`, or an
+  `application/x-www-form-urlencoded` or `multipart/form-data` body through the runtime's own `FormData` parser over `bytes()` (the one the action uses), or an
   `application/json` object body through the memoized `json()`, the top-level `intent` property,
   within the runtime's body bound — fail-safe on a missing, garbled or unreadable field, and on a
   `Content-Type` that lists several media types (a guard is never skipped by omitting or garbling

@@ -10,6 +10,7 @@ import { RuntimePlugin } from '@setu-ts/runtime';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
 import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
+import type { IRequestContext, RouteDefinition, RouteHandler } from '@setu-ts/common';
 import type { SsrRuntime } from '../../src/interfaces/index.ts';
 import { ReactRouterPlugin } from '../../src/plugin/react-router-plugin.ts';
 import { SsrService } from '../../src/services/ssr-service.ts';
@@ -323,15 +324,11 @@ describe('react-router-plugin', () => {
   it('HEAD /robots.txt answers the public file headers without a body (M143l §3.11)', async () => {
     // A router that CAPTURES the registered definitions so the test can drive
     // the HEAD catch-all directly and see the public-file stage answer.
-    const captured = new Map<string, { definition: unknown; middleware?: unknown[] }>();
+    const captured = new Map<string, RouteDefinition>();
     const capture =
       (method: string) =>
-      (path: string, definition: unknown): void => {
-        const d = definition as { handler?: unknown; middleware?: unknown[] };
-        captured.set(`${method} ${path}`, {
-          definition: d.handler ?? definition,
-          ...(d.middleware === undefined ? {} : { middleware: d.middleware }),
-        });
+      (path: string, route: RouteHandler | RouteDefinition): void => {
+        captured.set(`${method} ${path}`, typeof route === 'function' ? { handler: route } : route);
       };
     const handlerResult = { __handlerResult: true };
     const fakeCtx = buildFakeCtx();
@@ -377,7 +374,7 @@ describe('react-router-plugin', () => {
 
     // Drive the registered HEAD definition: the public-file stage must answer
     // the file's headers and stop before the render.
-    const headHandler = head!.definition as (ctx: Any) => Promise<unknown>;
+    const headHandler: RouteHandler = head!.handler;
     const respState: { status: number; headers: Map<string, string>; sentBody: Uint8Array | null } =
       {
         status: 200,
@@ -434,7 +431,7 @@ describe('react-router-plugin', () => {
       state: new Map(),
       startTime: 0,
       signal: new AbortController().signal,
-    } as never;
+    } as unknown as IRequestContext;
 
     await headHandler(headCtx);
 
