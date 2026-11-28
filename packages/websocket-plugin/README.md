@@ -434,13 +434,12 @@ fail for every member but the sender. On Workers this plugin runs in **request-b
   are a link still in its first open whose 1 MiB queue budget (UTF-8 bytes of frame data) the next
   frame would pass, and a link that lost its socket: it refuses frames for as long as it waits to
   reopen, which lasts as long as the outage, so a new frame never waits on a socketless link that a
-  close could drop (only frames a failed first open had queued do: a later reopen still sends them,
-  and a close drops them with one warning unless a reopen is then in flight). Those frames go
-  through the hub and can arrive out of order. A sender that is an open member of the room is still
-  sent its own such broadcast exactly once when `except` names nobody or another member (a send that
-  throws on a closing socket is dropped): it is sent locally, and the hub's copy excludes the
-  sender. A sender that names itself as `except` gets no copy, as on every runtime. A broadcast from
-  a route is published through the hub with no order relative to members' frames, as with any
+  close could drop (a first open that fails hands what it queued to the hub at once). Those frames
+  go through the hub and can arrive out of order. A sender that is an open member of the room is
+  still sent its own such broadcast exactly once when `except` names nobody or another member (a
+  send that throws on a closing socket is dropped): it is sent locally, and the hub's copy excludes
+  the sender. A sender that names itself as `except` gets no copy, as on every runtime. A broadcast
+  from a route is published through the hub with no order relative to members' frames, as with any
   cross-replica backplane.
 - **A connection whose link cannot open is closed** with 1011 after its `onOpen` runs, rather than
   left as a member that receives nothing. Only a backplane built without its timers fails this way;

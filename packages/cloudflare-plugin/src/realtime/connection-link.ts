@@ -80,6 +80,13 @@ export interface ConnectionLinkOptions {
    * unprotected, and on workerd the hub can keep that socket open.
    */
   readonly waitUntil?: (promise: Promise<unknown>) => void;
+  /**
+   * Publishes a frame through the hub without a socket (the backplane's
+   * `publishViaHub`). A first open that fails hands what it queued here, so a
+   * frame the link accepted is never left waiting on a link that may not
+   * reopen, or dropped by a close. Absent, those frames wait for a reopen.
+   */
+  readonly handToHub?: (frame: RealtimeFrame) => void;
 }
 
 /**
@@ -92,7 +99,11 @@ export interface ConnectionLinkOptions {
 export class ConnectionLink implements IRealtimeConnectionLink {
   readonly #options: ConnectionLinkOptions;
   /** Queued frames, serialized, each with the UTF-8 length of its data. */
-  readonly #queue: { readonly message: string; readonly bytes: number }[] = [];
+  readonly #queue: {
+    readonly frame: RealtimeFrame;
+    readonly message: string;
+    readonly bytes: number;
+  }[] = [];
   /** The `bytes` of {@linkcode #queue}, summed. */
   #queuedBytes = 0;
   #socket: IDurableObjectClientSocket | undefined;
@@ -158,7 +169,7 @@ export class ConnectionLink implements IRealtimeConnectionLink {
       if (full) this.#shift();
       // Committed before anything is reported, so a logger that publishes on
       // this link sees the queue as it now is.
-      this.#queue.push({ message: queued, bytes: size });
+      this.#queue.push({ frame, message: queued, bytes: size });
       this.#queuedBytes += size;
       if (full && !this.#overflowReported) {
         this.#overflowReported = true;
@@ -301,6 +312,26 @@ export class ConnectionLink implements IRealtimeConnectionLink {
     return this.#queue.length;
   }
 
+  /**
+   * Hands every queued frame, in order, to the hub publish and empties the
+   * queue. A publish that throws is skipped; the backplane logs its failures.
+   *
+   * @returns Whether there was a hub publish to hand them to
+   */
+  #handQueueToHub(): boolean {
+    const handToHub = this.#options.handToHub;
+    if (handToHub === undefined) return false;
+    for (const entry of this.#queue) {
+      try {
+        handToHub(entry.frame);
+      } catch {
+        // The remaining frames still go.
+      }
+    }
+    this.#clearQueue();
+    return true;
+  }
+
   /** Takes the oldest queued frame off the queue and its bytes off the budget. */
   #shift(): void {
     const entry = this.#queue.shift();
@@ -323,8 +354,10 @@ export class ConnectionLink implements IRealtimeConnectionLink {
   #lost(): void {
     if (this.#flushing) {
       // The link closed before it opened and the open failed: what it had
-      // queued cannot be sent. Said once, without frame content.
+      // queued goes through the hub, or, with no hub publish, is dropped,
+      // said once without frame content.
       this.#flushing = false;
+      if (this.#handQueueToHub()) return;
       this.#report('warn', 'cloudflare: backplane link closed before its socket opened', {
         dropped: this.#queue.length,
       });
@@ -332,6 +365,9 @@ export class ConnectionLink implements IRealtimeConnectionLink {
       return;
     }
     if (this.#closed) return;
+    // The first open failed: what it queued goes through the hub now rather
+    // than waiting for a reopen that may not come before a close.
+    if (!this.#firstOpenSettled) this.#handQueueToHub();
     this.#firstOpenSettled = true;
     if (this.#reopens >= LINK_REOPEN_DELAYS_MS.length && !this.#outageReported) {
       // What was queued is now stale; dropped rather than sent in a burst on

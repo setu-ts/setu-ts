@@ -1659,6 +1659,15 @@ Each is measured, registered, given a CHANGELOG line and a test that fails on th
       value now counts as `max(1, floor(maxAttempts))`, capped by `maxRetries`; a non-finite one is
       unset. No new throw. Matches BullMQ's total-attempts meaning and `SqsQueue`'s `Math.max(1, …)`
       floor. Tests run 1.5, 0, -1 and 2.7 through `add` and a foreign envelope.
+    - **A failed first open hands its queue to the hub (CodeRabbit 4728121760, maintainer decision
+      2026-11-28: "A′: hand to the hub").** A route broadcast with `except: B` during B's first open
+      was queued on B's link; if that open failed and B left before a reopen, the frame was dropped.
+      When a first open fails, or a close during it is followed by a failed open, the link now hands
+      every queued frame, in order, to the hub POST through an internal `handToHub` callback that
+      `DurableObjectBackplane` passes as its `publishViaHub` (no public API change). `onOpen` frames
+      on a first open that succeeds still go over the link. Tests in
+      `test/realtime-link-byte-budget.test.ts` (the route case, an open that fails without a close,
+      a hub down too logging once) fail on b25bb5a19.
     - **Size check order.** It refuses on `frame.data.length` before serializing, and a queued frame
       is never serialized for measuring. Only an open link's send measures the serialized bytes.
     - **Docs.** The websocket README now has the ordering exception. The storage class is named as

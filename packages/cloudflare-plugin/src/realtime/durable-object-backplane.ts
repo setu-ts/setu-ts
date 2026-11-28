@@ -275,6 +275,9 @@ export class DurableObjectBackplane implements IRealtimeLinkBackplane {
       timers,
       ...(this.#options.logger === undefined ? {} : { logger: this.#options.logger }),
       ...(this.#options.waitUntil === undefined ? {} : { waitUntil: this.#options.waitUntil }),
+      handToHub: (frame) => {
+        void this.publishViaHub(frame);
+      },
     });
   }
 

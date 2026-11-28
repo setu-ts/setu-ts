@@ -51,8 +51,8 @@ export interface IRealtimeConnectionLink {
    * sent once it opens and the link then closes, so a connection that leaves
    * quickly does not lose what it already broadcast (an implementation keeps
    * that flush alive where its platform allows). Frames a failed first open
-   * queued, still held while the link waits to reopen, are dropped and
-   * reported.
+   * queued are sent another way (the Durable Object backplane hands them to
+   * its hub) or, where it has none, dropped and reported.
    */
   close(): void;
 }

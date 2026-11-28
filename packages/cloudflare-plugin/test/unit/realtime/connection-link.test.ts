@@ -68,6 +68,7 @@ function link(
     logger?: RecordingLogger;
     hub?: () => IServiceBinding;
     waitUntil?: (promise: Promise<unknown>) => void;
+    handToHub?: (frame: RealtimeFrame) => void;
   },
 ): ConnectionLink {
   return new ConnectionLink({
@@ -79,6 +80,7 @@ function link(
     timers: extra?.timers ?? manualTimers(),
     ...(extra?.logger === undefined ? {} : { logger: () => extra.logger }),
     ...(extra?.waitUntil === undefined ? {} : { waitUntil: extra.waitUntil }),
+    ...(extra?.handToHub === undefined ? {} : { handToHub: extra.handToHub }),
   });
 }
 
@@ -525,6 +527,55 @@ describe('ConnectionLink', () => {
 
     expect(delays.at(-1)).toBe(16000);
     expect(timers.pending.filter((t) => !t.cleared)).toHaveLength(1);
+  });
+
+  it('hands what a failed first open queued to the hub, in order, and keeps nothing', async () => {
+    const namespace = new FakeDurableObjectNamespace();
+    namespace.omitSocket = true;
+    const timers = manualTimers();
+    const handed: string[] = [];
+    const l = link(namespace, () => {}, { timers, handToHub: (f) => handed.push(f.data) });
+    l.publish(frame('a'));
+    l.publish(frame('b'));
+    await setImmediate();
+
+    expect(handed).toEqual(['a', 'b']);
+    // Nothing left to send on a later reopen.
+    namespace.omitSocket = false;
+    timers.runNext();
+    await setImmediate();
+    expect(namespace.clients.at(-1)?.sent).toEqual([]);
+  });
+
+  it('hands to the hub, rather than dropping, when closed before a first open that fails', async () => {
+    const namespace = new FakeDurableObjectNamespace();
+    namespace.omitSocket = true;
+    const logger = new RecordingLogger();
+    const handed: string[] = [];
+    const l = link(namespace, () => {}, { logger, handToHub: (f) => handed.push(f.data) });
+    l.publish(frame('early'));
+    l.close();
+    await setImmediate();
+
+    expect(handed).toEqual(['early']);
+    expect(logger.records).toEqual([]);
+  });
+
+  it('hands every frame on when the hub publish throws for one', async () => {
+    const namespace = new FakeDurableObjectNamespace();
+    namespace.omitSocket = true;
+    const handed: string[] = [];
+    const l = link(namespace, () => {}, {
+      handToHub: (f) => {
+        handed.push(f.data);
+        if (f.data === 'a') throw new Error('hub publish failed');
+      },
+    });
+    l.publish(frame('a'));
+    l.publish(frame('b'));
+    await setImmediate();
+
+    expect(handed).toEqual(['a', 'b']);
   });
 
   it('resets the reopen count once a reopen succeeds', async () => {

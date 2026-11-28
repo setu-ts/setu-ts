@@ -14702,8 +14702,8 @@ without a socket, and drop the queue in a lasting outage; `false` when closed, c
 that does not own the link, refused by the implementation's queue or frame bound, or while it waits
 to reopen, so the caller publishes another way) and `close(): void` (idempotent; while an open, the
 first or a reopen, is in flight, frames already queued are still sent once it opens, kept alive
-through `waitUntil` where the backplane has one; frames a failed first open queued, still held while
-the link waits to reopen, are dropped with one `warn`).
+through `waitUntil` where the backplane has one; frames a failed first open queued are sent another
+way, as the Durable Object backplane does through the hub, or dropped with one `warn`).
 `IRealtimeLinkBackplane extends IRealtimeBackplane` adds
 `openConnectionLink(connectionId, deliver): IRealtimeConnectionLink` (called from the request that
 owns the connection; `deliver` receives every frame the hub sends, unfiltered, in that request) and
@@ -17818,8 +17818,9 @@ Only the first open queues: while a link waits to reopen it refuses every frame 
 `false`), so a broadcast goes through the hub's HTTP publish instead of waiting, for as long as the
 outage lasts, on a link that a close would empty. Once the third reopen has failed, each
 connection's link logs `cloudflare: backplane link still reopening` once, with
-`{ topic, connection, dropped }` and no frame content, and drops any frames its first open had
-queued (they would reach other replicas late); when a reopen then succeeds it logs
+`{ topic, connection, dropped }` and no frame content. A first open that fails hands what it queued
+to the hub's HTTP publish at once, in order, so a frame the link accepted is not left on a link that
+may not reopen, or dropped by a close. When a reopen then succeeds it logs
 `cloudflare: backplane link restored` at `info`. The connection stays open meanwhile, and frames
 other replicas publish during the outage are not delivered to it. Its connection's `close()` clears
 the pending reopen. The isolate socket (`connect`/`subscribe`) stays for `sse-plugin` and receives

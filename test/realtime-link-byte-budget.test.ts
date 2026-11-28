@@ -33,7 +33,7 @@ afterEach(() => {
 });
 
 /** One fixture: a receiver whose link is open, a sender whose link is not. */
-async function world(): Promise<{
+async function world(options?: { readonly hubDown?: boolean }): Promise<{
   rooms: RequestBoundRooms;
   sender: IWebSocketConnection;
   got: string[];
@@ -47,7 +47,11 @@ async function world(): Promise<{
     idFromName: (name) => real.idFromName(name),
     get: (id) => ({
       fetch: (input: Request | string, init?: RequestInit): Promise<Response> => {
-        if (init?.method === 'POST') posts++;
+        if (init?.method === 'POST') {
+          posts++;
+          if (options?.hubDown === true)
+            return Promise.resolve(new Response(null, { status: 503 }));
+        }
         return real.get(id).fetch(input, init);
       },
     }),
@@ -190,5 +194,73 @@ describe('a room broadcast while a link waits to reopen', () => {
 
     expect(fixture.posts()).toBe(0);
     expect(fixture.got).toEqual(['from onOpen']);
+  });
+});
+
+describe("a frame queued in a link's first open that then fails", () => {
+  /** A member whose first open fails, joined while the hub refuses new sockets. */
+  function failingMember(fixture: Awaited<ReturnType<typeof world>>): IWebSocketConnection {
+    fixture.namespace.omitSocket = true;
+    const member = {
+      id: 'failing',
+      isOpen: true,
+      send: () => {},
+    } as unknown as IWebSocketConnection;
+    fixture.rooms.open(member, () => true);
+    return member;
+  }
+
+  it('goes through the hub when that member leaves before its link opens, so others still get it', async () => {
+    const fixture = await world();
+    await settle(); // the sender's first open completes
+    const leaving = failingMember(fixture);
+
+    // From a route, excluding the member whose link is still in its first open.
+    fixture.rooms.broadcast(new Room('lobby'), 'for the others', { except: leaving });
+    fixture.rooms.close(leaving);
+    await settle();
+
+    expect(fixture.posts()).toBe(1);
+    expect(fixture.got).toEqual(['for the others']);
+  });
+
+  it('goes through the hub as soon as the first open fails, without waiting for a reopen', async () => {
+    const fixture = await world();
+    await settle();
+    const member = failingMember(fixture);
+
+    fixture.rooms.broadcast(new Room('lobby'), 'not held', { except: member });
+    await settle();
+
+    expect(fixture.posts()).toBe(1);
+    expect(fixture.got).toEqual(['not held']);
+  });
+
+  it('logs once when the hub is down too', async () => {
+    const fixture = await world({ hubDown: true });
+    await settle();
+    const member = failingMember(fixture);
+
+    fixture.rooms.broadcast(new Room('lobby'), 'one', { except: member });
+    fixture.rooms.broadcast(new Room('lobby'), 'two', { except: member });
+    await settle();
+
+    expect(fixture.posts()).toBe(2);
+    expect(
+      fixture.logger.records.filter((r) => r.message === 'cloudflare: backplane publish failed'),
+    ).toHaveLength(1);
+  });
+
+  it('still sends onOpen frames over the link, in order, when the first open succeeds', async () => {
+    const fixture = await world(); // the sender's link is in its first open
+
+    fixture.rooms.dispatching(fixture.sender, () => {
+      fixture.rooms.broadcast(new Room('lobby'), 'first');
+      fixture.rooms.broadcast(new Room('lobby'), 'second');
+    });
+    await settle();
+
+    expect(fixture.posts()).toBe(0);
+    expect(fixture.got).toEqual(['first', 'second']);
   });
 });

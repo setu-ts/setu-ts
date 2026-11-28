@@ -509,13 +509,13 @@ when that connection is a member of the room. Without the arm, `ws.room()` and `
   cap with 413 and the failure is logged.
 - **A lost link** reopens for as long as its connection is open: after 0.5 s, 1 s and 2 s, then
   doubling to a 30 s cap. While it waits to reopen it refuses every frame, so broadcasts go through
-  the hub's HTTP publish rather than waiting on a socketless link for as long as the outage lasts.
-  Once the third reopen has failed, each connection's link logs
-  `cloudflare: backplane link still reopening` once, with `{ topic, connection, dropped }` and no
-  frame content, and drops any frames its first open had queued (they would reach other replicas
-  late); when a reopen then succeeds it logs `cloudflare: backplane link restored` at `info`. The
-  connection stays open meanwhile, and frames other replicas publish during the outage are not
-  delivered to it.
+  the hub's HTTP publish rather than waiting on a socketless link for as long as the outage lasts. A
+  first open that fails hands what it queued to the hub's HTTP publish at once, in order, so a frame
+  the link accepted is not left on a link that may not reopen, or dropped by a close. Once the third
+  reopen has failed, each connection's link logs `cloudflare: backplane link still reopening` once,
+  with `{ topic, connection, dropped }` and no frame content; when a reopen then succeeds it logs
+  `cloudflare: backplane link restored` at `info`. The connection stays open meanwhile, and frames
+  other replicas publish during the outage are not delivered to it.
 
 **SSE channels** use one isolate-level socket to the hub, for receiving only. A channel publish is
 POSTed to the hub, so publishes from concurrent requests never touch a socket another request owns.
