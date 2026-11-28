@@ -105,6 +105,20 @@ export function compileResourceServer(
   if (url.search !== '' || url.hash !== '' || url.username !== '' || url.password !== '') {
     refuse('resource must carry no query, fragment or userinfo');
   }
+  // The per-host surface replaces the string's own scheme-and-host prefix, so
+  // that prefix must BE the URL's authority. URL parsing accepts spellings the
+  // prefix does not cover (`https:///host/x`, `https:/host/x`), and a
+  // substitution over them would move the host into the path.
+  const authority = AUTHORITY_PREFIX.exec(resource)?.[0];
+  let authorityMatches: boolean;
+  try {
+    authorityMatches = authority !== undefined && new URL(authority).host === url.host;
+  } catch {
+    authorityMatches = false;
+  }
+  if (!authorityMatches) {
+    refuse("resource must start with its scheme and host, as in 'https://api.example.com/mcp'");
+  }
   // The path becomes a router pattern: a `:name` or `*` segment would make the
   // metadata route match other paths, and URL parsing turns `\` into `/`, so the
   // published `resource` would differ from the path it is served at.

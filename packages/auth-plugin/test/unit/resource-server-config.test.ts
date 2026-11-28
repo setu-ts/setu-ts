@@ -491,6 +491,19 @@ describe('M143l resourceHosts (per-host resource and audience)', () => {
     expect(count()).toBe(before + 1);
   });
 
+  it('refuses a resource whose prefix is not its authority (review)', () => {
+    expect(() => compileResourceServer({ resource: 'https:///base.test/mcp' }, [])).toThrow(
+      /must start with its scheme and host/,
+    );
+    // A single slash is refused too (by this check or the URL check before it).
+    expect(() => compileResourceServer({ resource: 'https:/base.test/mcp' }, [])).toThrow(
+      /auth-plugin: resourceServer/,
+    );
+    expect(() =>
+      compileResourceServer({ resource: 'https://BASE.test:443/mcp' }, []),
+    ).not.toThrow();
+  });
+
   it('replaces only the origin of the configured resource (review: no invented path)', () => {
     for (const [resource, expected] of [
       ['https://base.test', 'https://acme.test'],
