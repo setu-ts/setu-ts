@@ -78,11 +78,14 @@ const CACHE_CONTROL_MUST_REVALIDATE = 'public, max-age=0, must-revalidate';
  * 3. Read failures (missing file, permission) also return `undefined`.
  *
  * The `stat` runs AFTER the containment guard, on the same resolved path, so a
- * traversal or symlinked-outside path is never stat'ed or served. A stat that
- * fails (a minimal fake fs without `stat`, or a file that vanished between the
- * stat and the read) does not abort the read: the file may still be served, and
- * the validators then degrade to a weak size-only ETag built from the bytes'
- * length — the honest answer for a file whose mtime the runtime cannot report.
+ * traversal or symlinked-outside path is never stat'ed or served. The file is
+ * stat'ed again after the read: the stat is returned only when both stats agree
+ * on size and `mtime`, the size matches the bytes read, and an `mtime` is
+ * present. Otherwise (a stat that fails, a minimal fake fs without `stat`, a
+ * file rewritten between the calls, no `mtime`) the bytes are returned with no
+ * stat, and the response carries no validators at all — a validator that might
+ * describe a different version of the file could turn a stale copy into a
+ * `304`.
  *
  * @param fs - The injected filesystem seam
  * @param baseDir - The directory every read must stay inside
@@ -92,7 +95,9 @@ const CACHE_CONTROL_MUST_REVALIDATE = 'public, max-age=0, must-revalidate';
 function createContainedReader(
   fs: IFileSystem,
   baseDir: string,
-): (relativePath: string) => Promise<{ bytes: Uint8Array; stat: StatResult } | undefined> {
+): (
+  relativePath: string,
+) => Promise<{ bytes: Uint8Array; stat: StatResult | undefined } | undefined> {
   let baseRealPath: string | undefined;
 
   return async (relativePath: string) => {
@@ -117,17 +122,18 @@ function createContainedReader(
       }
     }
 
-    // Stat first (M143l §3.10): the validators (ETag, Last-Modified) come from
-    // the stat, not the bytes, so a file rewritten between the stat and the
-    // read answers with the stat's validator rather than a fresh one. A stat
-    // that fails does NOT skip the read — the file may still be served, and its
-    // size is then the bytes' length, not a fabricated one.
-    let stat: StatResult | undefined;
-    try {
-      stat = await fs.stat(fullPath);
-    } catch {
-      stat = undefined;
-    }
+    // Stat, read, stat again (M143l §3.10, maintainer decision on #622): the
+    // validators come from the stat, so they are only trusted when the file
+    // did not change across the read. A stat that fails does NOT skip the
+    // read — the file may still be served, just without validators.
+    const statOf = async (): Promise<StatResult | undefined> => {
+      try {
+        return await fs.stat(fullPath);
+      } catch {
+        return undefined;
+      }
+    };
+    const before = await statOf();
 
     let bytes: Uint8Array;
     try {
@@ -135,33 +141,32 @@ function createContainedReader(
     } catch {
       return undefined;
     }
-    // A stat whose size disagrees with the bytes read describes a different
-    // version of the file (it was rewritten between the two calls), so its
-    // validators would pair the old ETag and `Last-Modified` with the new
-    // body, and a client holding the old ETag would get a `304` for a stale
-    // copy. It is dropped, as a failed stat is: the bytes' length gives a weak
-    // ETag and there is no `Last-Modified`. A same-size rewrite in that window
-    // is not detectable from the stat.
-    const current = stat !== undefined && stat.size === bytes.length ? stat : undefined;
-    return {
-      bytes,
-      stat: current ?? { isFile: true, isDirectory: false, size: bytes.length },
-    };
+    const after = before === undefined ? undefined : await statOf();
+    const stable =
+      before !== undefined &&
+      after !== undefined &&
+      before.mtime !== undefined &&
+      after.mtime !== undefined &&
+      before.mtime.getTime() === after.mtime.getTime() &&
+      before.size === after.size &&
+      before.size === bytes.length;
+    return { bytes, stat: stable ? before : undefined };
   };
 }
 
 /**
  * Sends a served file with its validators (M143l §3.10).
  *
- * Sets `ETag` (strong with an `mtime`, weak without) and, with `mtime`,
- * `Last-Modified`, then answers `304` with `Cache-Control`, `ETag`,
- * `Last-Modified` and no body when the request's validators match —
- * `If-None-Match` before `If-Modified-Since`, weak comparison — otherwise the
- * `200` with the body.
+ * With a trusted stat (one that held across the read, with an `mtime`), sets
+ * the strong `"size-mtimeMs"` `ETag` and `Last-Modified`, then answers `304`
+ * with `Cache-Control`, `ETag`, `Last-Modified` and no body when the request's
+ * validators match — `If-None-Match` before `If-Modified-Since`, weak
+ * comparison — otherwise the `200` with the body. With no trusted stat it sends
+ * the `200` with no validators and never a `304`.
  *
  * @param ctx - The request context
  * @param cacheControl - The `Cache-Control` value for this handler's class
- * @param file - The contained read: the file's bytes and stat
+ * @param file - The contained read: the file's bytes and its trusted stat, if any
  * @param contentType - The `Content-Type` for the `200` answer
  * @returns The sent response
  * @since 0.14.0
@@ -169,9 +174,16 @@ function createContainedReader(
 function sendWithValidators(
   ctx: IRequestContext,
   cacheControl: string,
-  file: { bytes: Uint8Array; stat: StatResult },
+  file: { bytes: Uint8Array; stat: StatResult | undefined },
   contentType: string,
 ): HandlerResult {
+  // No trusted stat: no ETag, no Last-Modified, and no 304 — the body is sent.
+  if (file.stat === undefined) {
+    return ctx.response
+      .header('Content-Type', contentType)
+      .header('Cache-Control', cacheControl)
+      .send(file.bytes);
+  }
   const etag = computeETag(file.stat);
   const ifNoneMatch = ctx.request.headers.get('If-None-Match') ?? undefined;
   const ifModifiedSince = ctx.request.headers.get('If-Modified-Since') ?? undefined;

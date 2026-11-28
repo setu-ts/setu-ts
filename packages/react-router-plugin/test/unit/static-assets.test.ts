@@ -91,11 +91,9 @@ describe('static-assets', () => {
   }
 
   it('stats the file before reading it, both after containment', async () => {
-    // The reader must `stat` before `readFile` (M143l §3.10): the validators
-    // come from the stat, so a file rewritten between the two is served with
-    // the stat's validator rather than a fresh one. A failed stat does NOT
-    // skip the read — the file may still be served, with the size taken from
-    // the bytes.
+    // The reader stats, reads, then stats again (M143l §3.10): the validators
+    // come from the stat, and are trusted only when the file did not change
+    // across the read. A failed stat does NOT skip the read.
     const order: string[] = [];
     const fs = {
       stat: (_p: string) => {
@@ -120,7 +118,7 @@ describe('static-assets', () => {
     const mockResp = buildMockResponse();
     const ctx = buildMockCtx('/assets/app.js', mockResp);
     await handler(ctx);
-    expect(order).toEqual(['stat', 'readFile']);
+    expect(order).toEqual(['stat', 'readFile', 'stat']);
   });
 
   it('returns 200 with correct Content-Type for .js file', async () => {
@@ -379,10 +377,10 @@ describe('static-assets', () => {
       expect(mockResp.headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable');
       expect(mockResp.headers.get('ETag')).toBe('"14-1793491200000"');
       expect(mockResp.headers.get('Last-Modified')).toBe(mtime.toUTCString());
-      expect(statCalls).toEqual(['/assets/app-abc123.js']);
+      expect(statCalls).toEqual(['/assets/app-abc123.js', '/assets/app-abc123.js']);
     });
 
-    it('a failed stat serves the file with a size-based weak ETag that tracks the bytes', async () => {
+    it('a failed stat serves the file 200 with no validators', async () => {
       // The fake fs's `stat` throws (a minimal fs without `stat`): the file
       // is still served, and the weak ETag is built from the bytes' length —
       // never a fabricated 0, and never a constant across files.
@@ -402,10 +400,10 @@ describe('static-assets', () => {
       await handler(ctx);
 
       expect(mockResp.status).toBe(200);
-      expect(mockResp.headers.get('ETag')).toBe(`W/"${bytes.length}"`);
+      expect(mockResp.headers.get('ETag')).toBeUndefined();
       expect(mockResp.headers.get('Last-Modified')).toBeUndefined();
 
-      // A longer file yields a different ETag — the validator tracks size.
+      // A different file served the same way also carries no validator.
       const longer = new TextEncoder().encode('console.log(1) — a longer file');
       const fs2 = {
         stat: () => Promise.reject(new Error('stat failed')),
@@ -419,11 +417,11 @@ describe('static-assets', () => {
       const mockResp2 = buildMockResponse();
       await handler2(buildMockCtx('/assets/app-abc123.js', mockResp2));
 
-      expect(mockResp2.headers.get('ETag')).toBe(`W/"${longer.length}"`);
-      expect(mockResp2.headers.get('ETag')).not.toBe(mockResp.headers.get('ETag'));
+      expect(mockResp2.status).toBe(200);
+      expect(mockResp2.headers.get('ETag')).toBeUndefined();
     });
 
-    it('drops a stat whose size disagrees with the bytes read (file rewritten in between)', async () => {
+    it('a stat whose size disagrees with the bytes read sends no validators (file rewritten in between)', async () => {
       const bytes = new TextEncoder().encode('console.log(2) // rewritten');
       const fs = {
         stat: () =>
@@ -438,11 +436,44 @@ describe('static-assets', () => {
       const mockResp = buildMockResponse();
       await handler(buildMockCtx('/assets/app-abc123.js', mockResp));
       expect(mockResp.status).toBe(200);
-      expect(mockResp.headers.get('ETag')).toBe(`W/"${bytes.length}"`);
+      expect(mockResp.headers.get('ETag')).toBeUndefined();
       expect(mockResp.headers.get('Last-Modified')).toBeUndefined();
     });
 
-    it('a hashed asset without mtime gets a weak ETag and no Last-Modified', async () => {
+    it('a same-size rewrite during the read (a new mtime on the second stat) sends no validators and no 304', async () => {
+      const bytes = new TextEncoder().encode('console.log(1)');
+      let calls = 0;
+      const fs = {
+        stat: () => {
+          calls += 1;
+          return Promise.resolve({
+            isFile: true,
+            isDirectory: false,
+            size: bytes.length,
+            mtime: new Date(calls === 1 ? 1_000 : 2_000),
+          });
+        },
+        readFile: () => Promise.resolve(bytes),
+      } as unknown as IFileSystem;
+      const handler = createStaticAssetHandler({
+        fs,
+        assetsDir: '/assets',
+        assetUrlPrefix: '/assets/',
+      });
+      const mockResp = buildMockResponse();
+      // The validator the FIRST stat would have produced: still a 200.
+      const ctx = buildMockCtx(
+        '/assets/app-abc123.js',
+        mockResp,
+        new Headers({ 'If-None-Match': `"${bytes.length}-1000"` }),
+      );
+      await handler(ctx);
+      expect(mockResp.status).toBe(200);
+      expect(mockResp.headers.get('ETag')).toBeUndefined();
+      expect(mockResp.headers.get('Last-Modified')).toBeUndefined();
+    });
+
+    it('a hashed asset without mtime sends no validators', async () => {
       const { fs } = buildStatFs(new TextEncoder().encode('console.log(1)'), { size: 14 });
       const handler = createStaticAssetHandler({
         fs,
@@ -455,7 +486,7 @@ describe('static-assets', () => {
       await handler(ctx);
 
       expect(mockResp.status).toBe(200);
-      expect(mockResp.headers.get('ETag')).toBe('W/"14"');
+      expect(mockResp.headers.get('ETag')).toBeUndefined();
       expect(mockResp.headers.get('Last-Modified')).toBeUndefined();
     });
 
@@ -631,7 +662,7 @@ describe('static-assets', () => {
         expect(fresh.sentBody).not.toBeNull();
       });
 
-      it('a public file without mtime gets a weak ETag and no Last-Modified', async () => {
+      it('a public file without mtime sends no validators', async () => {
         const fs = buildPublicFs(new TextEncoder().encode('User-agent: *'), { size: 13 });
         const handler = createPublicFileHandler({ fs, assetsDir: '/root' });
         const mockResp = buildMockResponse();
@@ -640,7 +671,7 @@ describe('static-assets', () => {
         await handler(ctx);
 
         expect(mockResp.status).toBe(200);
-        expect(mockResp.headers.get('ETag')).toBe('W/"13"');
+        expect(mockResp.headers.get('ETag')).toBeUndefined();
         expect(mockResp.headers.get('Last-Modified')).toBeUndefined();
       });
 
