@@ -479,5 +479,32 @@ describe('M143l resourceHosts (per-host resource and audience)', () => {
     hosts.documentFor(ctxWith(fresh, `${fresh.origin}/mcp`));
     const after = messages.filter((m) => m.includes('resourceHosts'));
     expect(after.some((m) => m.includes('tfresh.test'))).toBe(true);
+    // The bound is real: `t0.test` was evicted, so it warns again, while a
+    // retained origin does not. An unbounded set would fail the first check.
+    const count = () => messages.filter((m) => m.includes('resourceHosts')).length;
+    const before = count();
+    const evicted = origin('http', 't0.test');
+    hosts.documentFor(ctxWith(evicted, `${evicted.origin}/mcp`));
+    expect(count()).toBe(before + 1);
+    const retained = origin('http', 't1000.test');
+    hosts.documentFor(ctxWith(retained, `${retained.origin}/mcp`));
+    expect(count()).toBe(before + 1);
+  });
+
+  it('replaces only the origin of the configured resource (review: no invented path)', () => {
+    for (const [resource, expected] of [
+      ['https://base.test', 'https://acme.test'],
+      ['https://base.test/', 'https://acme.test/'],
+      ['https://base.test/mcp', 'https://acme.test/mcp'],
+      ['https://base.test:8443/a/b', 'https://acme.test/a/b'],
+    ] as const) {
+      const hosts = createResourceHosts(
+        compileResourceServer({ resource }, []),
+        () => true,
+        (message) => messages.push(message),
+      );
+      const ctx = ctxWith(origin('https', 'acme.test'), 'https://acme.test/x');
+      expect(resourceOf(hosts, ctx), resource).toBe(expected);
+    }
   });
 });

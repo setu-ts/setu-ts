@@ -153,6 +153,9 @@ export function compileResourceServer(
 /** The LRU bound for the per-origin document cache. */
 const RESOURCE_HOSTS_CACHE_LIMIT = 1000;
 
+/** The scheme and authority at the start of an absolute URL string. */
+const AUTHORITY_PREFIX = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i;
+
 /**
  * The per-host resource surface (M143l §3.7).
  *
@@ -307,7 +310,11 @@ export function createResourceHosts(
       cache.set(origin.origin, cached);
       return cached;
     }
-    const substituted = `${origin.origin}${base.pathname}`;
+    // Only the origin is replaced: the configured string keeps its own suffix,
+    // so `https://base.test` (no path) becomes `https://acme.test`, not
+    // `https://acme.test/` — `URL.pathname` would invent the `/` and the
+    // exact `aud` comparison would then refuse the token.
+    const substituted = compiled.resource.replace(AUTHORITY_PREFIX, origin.origin);
     if (!isAcceptableUrl(substituted)) {
       warnOnce(
         origin.origin,
