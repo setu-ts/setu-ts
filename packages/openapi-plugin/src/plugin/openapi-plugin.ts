@@ -17,7 +17,7 @@ import {
   DEFAULT_EXCLUDED_OWNERS,
   isRouteExcluded,
 } from '../generators/declared-operation-ids.ts';
-import { validateDocuments } from '../generators/documents.ts';
+import { validateDocumentSecurity, validateDocuments } from '../generators/documents.ts';
 import type { OpenApiDocumentDefinition } from '../generators/documents.ts';
 import { OpenApiDocumentOptionsError } from '../errors.ts';
 
@@ -142,6 +142,14 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
   // prefix that would match nothing is refused before the plugin registers,
   // so it cannot ship a broken or silently-empty document.
   validateDocuments(documents ?? {});
+  // A named document whose effective security names an undeclared scheme is
+  // refused here too, with the whole document's rule (the service repeats the
+  // check for a direct user).
+  validateDocumentSecurity(documents ?? {}, {
+    ...(securitySchemes !== undefined ? { securitySchemes } : {}),
+    ...(security !== undefined ? { security } : {}),
+    ...(deriveSecurity !== undefined ? { deriveSecurity } : {}),
+  });
   // An unknown `swagger.primary` is refused at construction too: it would name
   // a spec the selector cannot load, and there is no later point that can
   // detect it — the page still answers 200. The lookup is an OWN-property

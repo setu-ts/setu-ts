@@ -923,6 +923,8 @@ export class OpenApiGenerator {
    *
    * @param name - Schema name
    * @param schema - The schema to register
+   * @throws {OpenApiDocumentOptionsError} reason `json-schema-defs` when the
+   *   schema is branded with `withJsonSchema` and carries `$defs` or `definitions`
    */
   addSchema(name: string, schema: unknown): void {
     this.#registered.add(schema);
@@ -946,6 +948,8 @@ export class OpenApiGenerator {
    * @param routes - Array of route information
    * @returns The complete OpenAPI 3.1 document
    * @throws {OperationIdError} If an included declared id is blank or duplicated
+   * @throws {OpenApiDocumentOptionsError} reason `json-schema-defs` when a route
+   *   schema branded with `withJsonSchema` carries `$defs` or `definitions`
    */
   generate(routes: readonly RouteInfo[]): OpenApiDocument {
     // Pre-registered schemas from `addSchema` must persist, so `#resolveSchema`

@@ -737,6 +737,8 @@ export class ZodToOpenApi {
    * @param io - Which side this site describes; see {@linkcode SchemaIo}.
    *   Defaults to `'output'`, so an existing single-argument call is unchanged
    * @returns The OpenAPI schema object representation
+   * @throws {OpenApiDocumentOptionsError} reason `json-schema-defs` when a
+   *   schema branded with `withJsonSchema` carries `$defs` or `definitions`
    */
   transform(schema: unknown, io: SchemaIo = 'output'): OpenApiSchemaObject {
     // Consulted BEFORE recognition, so a hook sees every node the
@@ -1092,6 +1094,8 @@ export class ZodToOpenApi {
  *
  * @param schema - The Zod schema to convert
  * @returns The OpenAPI schema object
+ * @throws {OpenApiDocumentOptionsError} reason `json-schema-defs` when a branded
+ *   schema carries `$defs` or `definitions`
  * @since 0.1.0
  */
 export function zodToOpenApi(schema: unknown): OpenApiSchemaObject {

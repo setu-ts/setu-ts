@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import type { IApplication, RouteInfo } from '@setu-ts/common';
 import { withSecurityMetadata } from '@setu-ts/common';
 import { OpenApiService } from '../../src/services/openapi-service.ts';
+import { OpenApiPlugin } from '../../src/index.ts';
 import {
   documentContains,
   memberRoutes,
@@ -399,6 +400,16 @@ describe('named document security (review: undeclared schemes)', () => {
     // The whole document still derives its own scheme.
     const whole = service.getSpec() as unknown as OpenApiDocument;
     expect(whole.paths['/p/x']?.get?.security).toEqual([{ bearer: [] }]);
+  });
+
+  it('the plugin factory refuses it too, before registration', () => {
+    expect(() =>
+      OpenApiPlugin({
+        securitySchemes: { bearer },
+        security: [{ bearer: [] }],
+        documents: { partner: { prefixes: ['/p'], securitySchemes: { apiKey } } },
+      }),
+    ).toThrow(expect.objectContaining({ reason: 'document-security' }));
   });
 
   it('keeps building a document whose requirements name only declared schemes, or none', () => {
