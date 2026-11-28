@@ -604,6 +604,31 @@ describe('ConnectionLink', () => {
     expect(timers.pending.filter((t) => !t.cleared)).toEqual([]);
   });
 
+  it('hands every queued frame over once when a publish during the hand-off touches the link', async () => {
+    // A hub publish can log, and a logger can publish on this link: what was
+    // queued is taken out first, and the new frame is refused (the caller
+    // then uses the hub) rather than queued behind a first open that failed.
+    const namespace = new FakeDurableObjectNamespace();
+    namespace.omitSocket = true;
+    const handed: string[] = [];
+    const refused: string[] = [];
+    const ref: { link?: ConnectionLink } = {};
+    ref.link = link(namespace, () => {}, {
+      handToHub: (f) => {
+        handed.push(f.data);
+        if (ref.link?.publish(frame(`during ${f.data}`)) === false)
+          refused.push(`during ${f.data}`);
+      },
+    });
+    ref.link.publish(frame('a'));
+    ref.link.publish(frame('b'));
+    ref.link.publish(frame('c'));
+    await setImmediate();
+
+    expect(handed).toEqual(['a', 'b', 'c']);
+    expect(refused).toEqual(['during a', 'during b', 'during c']);
+  });
+
   it('hands every frame on when the hub publish throws for one', async () => {
     const namespace = new FakeDurableObjectNamespace();
     namespace.omitSocket = true;

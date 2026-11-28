@@ -252,7 +252,8 @@ export class DurableObjectBackplane implements IRealtimeLinkBackplane {
   /**
    * Opens one connection's own link to the hub, from the request that owns
    * the connection.
-   * @param connectionId - The connection's id, for log lines
+   * @param connectionId - The connection's own id: excluded from the frames its
+   *   link queues, and named in log lines
    * @param deliver - Receives every frame the hub sends the link
    * @returns The link
    * @throws {Error} When the backplane was built without `timers`

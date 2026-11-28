@@ -66,7 +66,11 @@ export interface ConnectionLinkOptions {
   readonly binding: string;
   /** The topic, for the log line on a lost link. */
   readonly topic: string;
-  /** The owning connection's id, for the log lines. */
+  /**
+   * The owning connection's own id: excluded from every frame the link
+   * queues, so a frame handed to the hub never reaches that connection, and
+   * named in the log lines.
+   */
   readonly connectionId: string;
   /** Receives every frame the hub sends, unfiltered. */
   readonly deliver: (frame: RealtimeFrame) => void;
@@ -337,14 +341,17 @@ export class ConnectionLink implements IRealtimeConnectionLink {
   #handQueueToHub(): boolean {
     const handToHub = this.#options.handToHub;
     if (handToHub === undefined) return false;
-    for (const entry of this.#queue) {
+    // Taken out before any is handed over: a hub publish can log, and a logger
+    // can publish on this link, which must not shift the frames being handed.
+    const frames = this.#queue.map((entry) => entry.frame);
+    this.#clearQueue();
+    for (const frame of frames) {
       try {
-        handToHub(entry.frame);
+        handToHub(frame);
       } catch {
         // The remaining frames still go.
       }
     }
-    this.#clearQueue();
     return true;
   }
 
@@ -385,6 +392,9 @@ export class ConnectionLink implements IRealtimeConnectionLink {
     // The first open failed: what it queued goes through the hub now rather
     // than waiting for a reopen that may not come before a close.
     if (!this.#firstOpenSettled) {
+      // Settled first, so a frame published during the hand-off is refused and
+      // goes through the hub too, rather than queuing behind an open that failed.
+      this.#firstOpenSettled = true;
       this.#handQueueToHub();
       // A hub publish can log, and a logger can close the link.
       if (this.#closed) {

@@ -14707,10 +14707,11 @@ reopen, is in flight, frames already queued are still sent once it opens, kept a
 `waitUntil` where the backplane has one; frames a failed first open queued are sent another way, as
 the Durable Object backplane does through the hub).
 `IRealtimeLinkBackplane extends IRealtimeBackplane` adds
-`openConnectionLink(connectionId, deliver): IRealtimeConnectionLink` (called from the request that
-owns the connection; `deliver` receives every frame the hub sends, unfiltered, in that request) and
-`publishViaHub(frame): Promise<void>` (publishes without a socket, from any request; reaches every
-link, the caller's own included).
+`openConnectionLink(connectionId, deliver): IRealtimeConnectionLink` (`connectionId` the
+connection's own id, which an implementation may exclude from frames it sends for it; called from
+the request that owns the connection; `deliver` receives every frame the hub sends, unfiltered, in
+that request) and `publishViaHub(frame): Promise<void>` (publishes without a socket, from any
+request; reaches every link, the caller's own included).
 `hasConnectionLinks(backplane): backplane is IRealtimeLinkBackplane` is true when both members are
 functions.
 
