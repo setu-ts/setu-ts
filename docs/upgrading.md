@@ -88,7 +88,10 @@ field. A route that parses the string by hand keeps working.
   whose `aud` is that substituted resource is accepted on that host's requests only. The predicate
   receives the request's `RequestOrigin`; a throw is treated as `false` and warned once, and a
   substituted URL that fails the `resource` URL check falls back to the fixed value, warned once per
-  origin (the warned set evicts like the cache).
+  origin (the warned set evicts like the cache). The predicate runs before the per-origin cache on
+  every bearer, challenge and metadata request for a non-base host, so a host the application stops
+  accepting is refused on its next request; the bounded LRU (1,000 entries) holds only the built
+  document, never the predicate's answer.
 - **A client sees `503` where it saw `403` during a grant-store outage.** When a scoped grant source
   times out, fails, or exceeds its grant limit, the scoped and policy guards answer `503`
   `Service Unavailable` (`Authorization grants could not be resolved.`) instead of `403`; access is
@@ -135,14 +138,15 @@ example `application/pdf` for a download route).
 The document stops listing `GET`/`DELETE /mcp`: both carry `schema: { excludeFromDocument: true }`
 (MCP 2026-07-28 says a server that supports only that revision SHOULD answer them with `405`, so
 they are not operations a client can call). `POST /mcp` is documented with a branded JSON-RPC 2.0
-request body (`jsonrpc: '2.0'`, `method`, optional `id`, optional `params` — a batch is not accepted
-and is not documented) and responses `200` with `content` `application/json` and
-`text/event-stream`, `202` (a notification), `400` (a JSON-RPC error), `401` (not authenticated),
-`403` (origin not allowed, or the caller lacks the privileges the tool requires), `406` (the
-`Accept` header lacks either content type), `413` (the body exceeds the size limit), `415` (the
-`Content-Type` is not `application/json`) and `500` (an internal server error). The schemas are
-plain JSON Schema objects branded with `withJsonSchema` from `@setu-ts/common`, which
-`ZodToOpenApi.transform` passes through verbatim (a deep-frozen copy) before its Zod check.
+request body (`jsonrpc: '2.0'`, `method`, optional `id`, optional `params`) and responses `200` with
+`content` `application/json` and `text/event-stream`, `202` (a notification), `400` (a JSON-RPC
+error, including a batch over 100 messages), `401` (not authenticated), `403` (origin not allowed,
+or the caller lacks the privileges the tool requires), `406` (the `Accept` header lacks either
+content type), `413` (the body exceeds the size limit), `415` (the `Content-Type` is not
+`application/json`) and `500` (an internal server error). A JSON-RPC batch of at most 100 messages
+is passed to the SDK. The schemas are plain JSON Schema objects branded with `withJsonSchema` from
+`@setu-ts/common`, which `ZodToOpenApi.transform` passes through verbatim (a deep-frozen copy)
+before its Zod check.
 
 ### Worker call cancellation (`@setu-ts/worker-pool-plugin`)
 

@@ -86,7 +86,9 @@ All notable changes to this project are documented here. The format follows
   refused on every other host. The predicate's throw is treated as `false` and warned once; a
   substituted URL that fails the `resource` URL check (https, or http on a localhost name) falls
   back to the fixed value, warned once per origin (the warned set evicts like the cache); the
-  per-origin document is built on demand and cached in a bounded LRU (1,000 entries). V13-2.
+  predicate runs before the per-origin cache on every bearer, challenge and metadata request for a
+  non-base host, so a host the application stops accepting is refused on its next request, and the
+  bounded LRU (1,000 entries) holds only the built document, never the predicate's answer. V13-2.
 - **`@setu-ts/react-router-plugin` (M143l).** `PagePolicy.intent` names the action intents a page
   policy guards: when set, the policy runs only on action requests whose body names one of the
   listed intents (read from a urlencoded body through the memoized `formData()`, a multipart body
@@ -114,15 +116,15 @@ All notable changes to this project are documented here. The format follows
   `<Class>.<method>` handler. Additive — a log line where there was silence — and it matches the
   declarative `subscribeDefinition` rule and wording.
 - **`@setu-ts/mcp-plugin` (M143l).** The MCP endpoint's `POST` is documented with a JSON-RPC 2.0
-  request body (`jsonrpc: '2.0'`, `method`, optional `id`, optional `params` object — a batch is not
-  accepted and is not documented) and responses `200` with `content` `application/json` and
-  `text/event-stream`, `202` (a notification), `400` (a JSON-RPC error), `401` (not authenticated),
-  `403` (origin not allowed, or the caller lacks the privileges the tool requires), `406` (the
-  `Accept` header lacks either content type), `413` (the body exceeds the size limit), `415` (the
-  `Content-Type` is not `application/json`) and `500` (an internal server error). The package has no
-  Zod, so the schemas are plain JSON Schema objects branded with `withJsonSchema` from
-  `@setu-ts/common`, which `ZodToOpenApi.transform` passes through verbatim (a deep-frozen copy)
-  before its Zod check. V13-65.
+  request body (`jsonrpc: '2.0'`, `method`, optional `id`, optional `params` object) and responses
+  `200` with `content` `application/json` and `text/event-stream`, `202` (a notification), `400` (a
+  JSON-RPC error, including a batch over 100 messages), `401` (not authenticated), `403` (origin not
+  allowed, or the caller lacks the privileges the tool requires), `406` (the `Accept` header lacks
+  either content type), `413` (the body exceeds the size limit), `415` (the `Content-Type` is not
+  `application/json`) and `500` (an internal server error). A JSON-RPC batch of at most 100 messages
+  is passed to the SDK. The package has no Zod, so the schemas are plain JSON Schema objects branded
+  with `withJsonSchema` from `@setu-ts/common`, which `ZodToOpenApi.transform` passes through
+  verbatim (a deep-frozen copy) before its Zod check. V13-65.
 - **`@setu-ts/worker-pool-plugin` (M143r, #614; V13-131).** `WorkerRunOptions.signal` cancels a call
   with `signal.reason` unchanged: pre-aborted work is not queued, queued work is withdrawn, and a
   running call's worker is terminated and replaced as on timeout. Each cancellation increments
