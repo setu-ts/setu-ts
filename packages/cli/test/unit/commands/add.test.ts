@@ -2439,7 +2439,7 @@ describe('runAddCommand', () => {
         count += 1;
       }
     }
-    expect(count).toBe(34);
+    expect(count).toBe(35);
   });
 
   it('names the inherited arms on REST and microservice starters and registers unbundled plugins afterwards', async () => {

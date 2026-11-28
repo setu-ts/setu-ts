@@ -190,7 +190,7 @@ describe('starter arms in setu check', () => {
       )
       .join('\n');
     const gated = new Map(
-      [...sources.matchAll(/options\.(?:(realtime)\?\.)?(\w+) \? \[(\w+)\(/g)].map(
+      [...sources.matchAll(/options\.(?:(realtime)\?\.)?(\w+)\s+\?\s+\[(\w+)\(/g)].map(
         ([, parent, arm, symbol]) => [symbol!, parent === undefined ? arm! : `${parent}.${arm}`],
       ),
     );
