@@ -289,15 +289,20 @@ Assets are served over `runtime.fs?.readFile` with **symlink-safe containment** 
 `IFileSystem.realPath`. Where a runtime does not implement `realPath`, containment degrades to
 lexical `..` checking.
 
-**Conditional requests (0.14.0).** Public files `stat` the file after containment and again after the read. When both stats agree on size and `mtime` and match the bytes read, the response carries `ETag` and `Last-Modified` and can answer `304` with `Cache-Control`, `ETag`, `Last-Modified`
-and no body when the request's `If-None-Match` or `If-Modified-Since` matches — revalidations get
-`304`. The validators come from `@setu-ts/common`'s shared conditional helpers (`computeETag`,
+**Conditional requests (0.14.0).** Public files `stat` the file after containment and again after
+the read. When both stats agree on size and `mtime` and match the bytes read, the response carries
+`ETag` and `Last-Modified` and can answer `304` with `Cache-Control`, `ETag`, `Last-Modified` and no
+body when the request's `If-None-Match` or `If-Modified-Since` matches — revalidations get `304`.
+The validators come from `@setu-ts/common`'s shared conditional helpers (`computeETag`,
 `shouldReturn304`, `formatHttpDate`), which `@setu-ts/static-plugin` uses too, so the two
 first-party file servers cannot disagree: a strong `"size-mtimeMs"` ETag, weak when `mtime` is
 absent (RFC 9110 §13.1.5), If-None-Match before If-Modified-Since (RFC 9110 §13.1.3), weak
-comparison, whole-second precision (RFC 7232). When the stats disagree (the file changed during the read), a stat fails or there is no `mtime`, the file is sent `200` with no `ETag`, no `Last-Modified` and never a `304`, so a stale copy cannot be revalidated. Hashed assets keep `immutable` and gain the same validators. `HEAD` on a public file (for example `HEAD /robots.txt`) answers the file's headers with
-no body instead of rendering the page: the catch-all registers `HEAD` with the public-file stage,
-and the kernel strips the body.
+comparison, whole-second precision (RFC 7232). When the stats disagree (the file changed during the
+read), a stat fails or there is no `mtime`, the file is sent `200` with no `ETag`, no
+`Last-Modified` and never a `304`, so a stale copy cannot be revalidated. Hashed assets keep
+`immutable` and gain the same validators. `HEAD` on a public file (for example `HEAD /robots.txt`)
+answers the file's headers with no body instead of rendering the page: the catch-all registers
+`HEAD` with the public-file stage, and the kernel strips the body.
 
 ## Health
 
