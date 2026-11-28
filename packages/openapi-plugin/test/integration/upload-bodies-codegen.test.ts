@@ -46,11 +46,17 @@ describe('the generated client of a real upload route', () => {
   });
 
   it('generates a client for two upload routes that share one body schema', async () => {
+    const warnings: string[] = [];
     const app = createApplication({
       plugins: [
         RuntimePlugin(),
         ValidationPlugin(),
-        OpenApiPlugin({ title: 'Uploads', version: '1', swagger: false }),
+        OpenApiPlugin({
+          title: 'Uploads',
+          version: '1',
+          swagger: false,
+          onWarning: (message: string) => warnings.push(message),
+        }),
       ],
     });
     const body = z.object({ title: z.string() });
@@ -70,6 +76,8 @@ describe('the generated client of a real upload route', () => {
       const served = await app.fetch(new Request('http://localhost/openapi.json'));
       expect(served.status).toBe(200);
       const doc = (await served.json()) as OpenApiDocument;
+      // Both bodies are plain objects: no "not a plain object" warning.
+      expect(warnings).toHaveLength(0);
       for (const path of ['/a', '/b']) {
         const media = doc.paths[path]!.post!.requestBody!.content['multipart/form-data']!;
         expect(media.schema.$ref, `${path} is flat`).toBeUndefined();

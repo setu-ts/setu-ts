@@ -97,10 +97,18 @@ describe('an upload route is documented as multipart (§3.2)', () => {
 
   it('combines a shared (hoisted) body with the field into one flat object', () => {
     const shared = z.object({ title: z.string() });
-    const doc = generator().generate([
+    const warnings: string[] = [];
+    const doc = new OpenApiGenerator({
+      title: 'Uploads',
+      version: '1',
+      onWarning: (message: string) => warnings.push(message),
+    }).generate([
       route('/a', shared, [upload({ fieldname: 'file', maxBytes: 10 })]),
       route('/b', shared, [upload({ fieldname: 'file', maxBytes: 10 })]),
     ]);
+    // The body is a plain object on both routes: the counting pass's
+    // placeholder must not produce a "not a plain object" warning.
+    expect(warnings).toHaveLength(0);
     const media = doc.paths['/a']!.post!.requestBody!.content['multipart/form-data']!;
     // One flat object, never allOf: the SDK codegen refuses allOf in a
     // multipart body.
@@ -270,5 +278,82 @@ describe('upload routes: every upload middleware contributes (§3.2)', () => {
       onWarning: (message: string) => warnings.push(message),
     }).generate([route('/ok', body, [validator, upload({ fieldname: 'file', maxBytes: 10 })])]);
     expect(warnings.filter((message) => message.includes('/ok'))).toHaveLength(0);
+  });
+});
+
+/** Every `#/components/schemas/<name>` a document's `$ref`s reach from `paths`. */
+function referencedComponents(doc: {
+  paths: unknown;
+  components?: { schemas?: Record<string, unknown> };
+}): Set<string> {
+  const schemas = doc.components?.schemas ?? {};
+  const seen = new Set<string>();
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+    if (node === null || typeof node !== 'object') return;
+    for (const [key, value] of Object.entries(node)) {
+      if (
+        key === '$ref' &&
+        typeof value === 'string' &&
+        value.startsWith('#/components/schemas/')
+      ) {
+        const name = value.slice('#/components/schemas/'.length);
+        if (!seen.has(name)) {
+          seen.add(name);
+          visit(schemas[name]);
+        }
+      } else {
+        visit(value);
+      }
+    }
+  };
+  visit(doc.paths);
+  return seen;
+}
+
+describe('components nothing references are not emitted (D24)', () => {
+  it('drops the body component two upload routes share when nothing else uses it', () => {
+    const shared = z.object({ title: z.string() });
+    const doc = generator().generate([
+      route('/a', shared, [upload({ fieldname: 'file', maxBytes: 10 })]),
+      route('/b', shared, [upload({ fieldname: 'file', maxBytes: 10 })]),
+    ]);
+    const names = Object.keys(doc.components?.schemas ?? {});
+    const referenced = referencedComponents(doc);
+    expect(names.filter((name) => !referenced.has(name))).toEqual([]);
+  });
+
+  it('keeps the component when a non-upload route still references it', () => {
+    const shared = z.object({ title: z.string() });
+    const doc = generator().generate([
+      route('/a', shared, [upload({ fieldname: 'file', maxBytes: 10 })]),
+      route('/b', shared, [upload({ fieldname: 'file', maxBytes: 10 })]),
+      route('/plain', shared),
+    ]);
+    const ref = doc.paths['/plain']!.post!.requestBody!.content['application/json']!.schema.$ref;
+    expect(ref).toMatch(/^#\/components\/schemas\//);
+    const name = ref!.slice('#/components/schemas/'.length);
+    expect(doc.components?.schemas?.[name]).toBeDefined();
+  });
+
+  it('keeps a component referenced only by another component', () => {
+    const child = z.object({ street: z.string() });
+    const parent = z.object({ home: child, work: child });
+    const doc = generator().generate([route('/x', parent), route('/y', parent)]);
+    const schemas = doc.components?.schemas ?? {};
+    const referenced = referencedComponents(doc);
+    // The child is reached only through the parent component, and it stays.
+    expect(Object.keys(schemas).length).toBeGreaterThanOrEqual(2);
+    expect(Object.keys(schemas).filter((name) => !referenced.has(name))).toEqual([]);
+  });
+
+  it('keeps a schema registered through addSchema that nothing references', () => {
+    const generatorWithExtra = generator();
+    generatorWithExtra.addSchema('Extra', z.object({ x: z.string() }));
+    const doc = generatorWithExtra.generate([route('/z', z.object({ y: z.string() }))]);
+    expect(doc.components?.schemas?.['Extra']).toBeDefined();
   });
 });

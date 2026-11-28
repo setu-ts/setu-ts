@@ -646,6 +646,9 @@ export class OpenApiGenerator {
    * exactly why it went unnoticed.
    */
   readonly #registered = new Set<unknown>();
+
+  /** The component names `addSchema` registered; always emitted (D24). */
+  readonly #registeredNames = new Set<string>();
   /**
    * Transformer WITH definition channels but WITHOUT the dedup hook, used at
    * the parameter sites (`params` / `query` / `headers`). The plain
@@ -872,6 +875,50 @@ export class OpenApiGenerator {
   }
 
   /**
+   * The `components.schemas` entries a document emits (D24): every component
+   * a `$ref` reaches from `paths` — directly or through another emitted
+   * component — plus every schema registered through `addSchema`, which the
+   * application named. A component only the upload branch's flat inlining
+   * stopped referencing is left out, so a generated client carries no type
+   * nothing uses. The stored components are not changed.
+   *
+   * @param paths - The document's paths object
+   * @returns The emitted components, in registration order
+   */
+  #referencedComponents(paths: unknown): Map<string, OpenApiSchemaObject> {
+    const keep = new Set<string>(this.#registeredNames);
+    const pending: unknown[] = [paths];
+    for (const name of keep) pending.push(this.#componentSchemas.get(name));
+    while (pending.length > 0) {
+      const node = pending.pop();
+      if (Array.isArray(node)) {
+        pending.push(...node);
+      } else if (node !== null && typeof node === 'object') {
+        for (const [key, value] of Object.entries(node)) {
+          if (
+            key === '$ref' &&
+            typeof value === 'string' &&
+            value.startsWith(COMPONENT_REF_PREFIX)
+          ) {
+            const name = value.slice(COMPONENT_REF_PREFIX.length);
+            if (!keep.has(name)) {
+              keep.add(name);
+              pending.push(this.#componentSchemas.get(name));
+            }
+          } else {
+            pending.push(value);
+          }
+        }
+      }
+    }
+    const emitted = new Map<string, OpenApiSchemaObject>();
+    for (const [name, schema] of this.#componentSchemas) {
+      if (keep.has(name)) emitted.set(name, schema);
+    }
+    return emitted;
+  }
+
+  /**
    * Registers a named schema for deduplication.
    *
    * @param name - Schema name
@@ -890,6 +937,7 @@ export class OpenApiGenerator {
     this.#hoisting.delete(schema);
     this.#schemaMap.set(schema, { output: name });
     this.#componentSchemas.set(name, transformed);
+    this.#registeredNames.add(name);
   }
 
   /**
@@ -993,8 +1041,9 @@ export class OpenApiGenerator {
 
       // Build components section
       const components: Record<string, unknown> = {};
-      if (this.#componentSchemas.size > 0) {
-        components.schemas = Object.fromEntries(this.#componentSchemas);
+      const emitted = this.#referencedComponents(paths);
+      if (emitted.size > 0) {
+        components.schemas = Object.fromEntries(emitted);
       }
       if (this.#options.securitySchemes && Object.keys(this.#options.securitySchemes).length > 0) {
         components.securitySchemes = this.#options.securitySchemes;
@@ -1091,10 +1140,13 @@ export class OpenApiGenerator {
       // unless the declared body itself lists the field as required. The body
       // is written as ONE flat object, never `allOf`: the SDK codegen refuses
       // `allOf` in a multipart body, and two upload routes sharing a body
-      // schema must stay accepted. A body that is not a plain object (a union,
-      // an intersection, a nullable object) cannot be merged flat — the file
-      // fields are documented alone and the generator warns once, naming the
-      // route and saying its body fields are not in the document.
+      // schema must stay accepted. A body that is not a plain object (a union
+      // or a nullable object; an intersection of objects arrives flattened)
+      // cannot be merged flat — the file fields are documented alone and the
+      // generator warns once, naming the route and saying its body fields are
+      // not in the document. The warning is raised in the emit pass only: in
+      // the counting pass a body already seen resolves to a placeholder, which
+      // would read as "not a plain object" and stick through `#warn`'s dedupe.
       const inline = resolved === undefined ? undefined : this.#unwrapComponentRef(resolved);
       const plain =
         inline !== undefined &&
@@ -1112,7 +1164,7 @@ export class OpenApiGenerator {
             if (typeof key === 'string') required.push(key);
           }
         }
-      } else if (inline !== undefined) {
+      } else if (inline !== undefined && this.#pass === 'emit') {
         this.#warn(
           `${route.method} ${route.path}: the declared body is not a plain object, so its fields are not in the document — the upload field(s) are.`,
         );
