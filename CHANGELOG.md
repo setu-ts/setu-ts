@@ -338,10 +338,12 @@ All notable changes to this project are documented here. The format follows
   and return `[]`.
 - **`@setu-ts/react-router-plugin` (M143l; V13-114, V13-113, #622).** React Router public files now
   `stat` the file after containment and again after the read; when both stats agree on size and
-  `mtime` and match the bytes read, they set `ETag` and `Last-Modified` and answer `304` with those
-  validators and no body when the request's `If-None-Match` or `If-Modified-Since` matches —
-  revalidations get `304`; a file that changed during the read, a failed stat or a missing `mtime`
-  is sent with no validators and never a `304`; hashed assets keep `immutable` and gain the same
+  `mtime` and their size equals the byte count read, they set `ETag` and `Last-Modified` and answer
+  `304` with those validators and no body when the request's `If-None-Match` or `If-Modified-Since`
+  matches — revalidations get `304`; a file that changed during the read, a failed stat or a missing
+  `mtime` is sent with no validators and never a `304`; The validators are built from `size` and
+  `mtime`, not the content: they assume a content change moves `mtime`, so a same-size rewrite that
+  restores the old `mtime` keeps the old `ETag`; hashed assets keep `immutable` and gain the same
   validators. `HEAD /robots.txt` answers the file's headers (no body) instead of rendering the page.
   The conditional helpers `computeETag`, `shouldReturn304` and `formatHttpDate` move to
   `@setu-ts/common`, and `@setu-ts/static-plugin` switches to the shared helpers — its behaviour is

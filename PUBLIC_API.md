@@ -6041,15 +6041,18 @@ app.router.get('/api/health', (ctx) => {
   `assetsDir` pointing outside it is **not** served (404). When `realPath` is absent (edge
   runtimes), containment degrades to the lexical `..` guard. Public files (since 0.14.0) `stat` the
   file after containment and again after the read; when both stats agree on size and `mtime` and
-  match the bytes read, they set `ETag` and `Last-Modified` and answer `304` with `Cache-Control`,
-  `ETag`, `Last-Modified` and no body when the request's `If-None-Match` or `If-Modified-Since`
-  matches (If-None-Match first, weak comparison; If-Modified-Since at whole-second precision) —
-  revalidations get `304`; otherwise (a changed file, a failed stat, no `mtime`) the file is sent
-  with no validators and never a `304`; hashed assets keep `immutable` and gain the same validators.
-  The conditional helpers come from `@setu-ts/common` (`computeETag`, `shouldReturn304`,
-  `formatHttpDate`), shared with `@setu-ts/static-plugin`. `HEAD` on a public file (for example
-  `HEAD /robots.txt`) answers the file's headers with no body instead of rendering the page: the
-  catch-all registers `HEAD` with the public-file stage, and the kernel strips the body.
+  their size equals the byte count read, they set `ETag` and `Last-Modified` and answer `304` with
+  `Cache-Control`, `ETag`, `Last-Modified` and no body when the request's `If-None-Match` or
+  `If-Modified-Since` matches (If-None-Match first, weak comparison; If-Modified-Since at
+  whole-second precision) — revalidations get `304`; otherwise (a changed file, a failed stat, no
+  `mtime`) the file is sent with no validators and never a `304`; The validators are built from
+  `size` and `mtime`, not the content: they assume a content change moves `mtime`, so a same-size
+  rewrite that restores the old `mtime` keeps the old `ETag`; hashed assets keep `immutable` and
+  gain the same validators. The conditional helpers come from `@setu-ts/common` (`computeETag`,
+  `shouldReturn304`, `formatHttpDate`), shared with `@setu-ts/static-plugin`. `HEAD` on a public
+  file (for example `HEAD /robots.txt`) answers the file's headers with no body instead of rendering
+  the page: the catch-all registers `HEAD` with the public-file stage, and the kernel strips the
+  body.
 - `assembleHandler(build, createRequestHandler, mode): SsrRequestHandler` — assembles an RR request
   handler from a pre-loaded `ServerBuild` and the `createRequestHandler` factory. Pure function;
   unit-testable without I/O.

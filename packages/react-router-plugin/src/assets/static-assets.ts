@@ -22,7 +22,10 @@
  * `Last-Modified` and no body when the request's validators match — through
  * the shared `computeETag`, `shouldReturn304` and `formatHttpDate`. Otherwise
  * (no trusted stat: a failed stat, a file changed during the read, no `mtime`)
- * the file is sent with no validators and never a `304`.
+ * the file is sent with no validators and never a `304`. The validators come
+ * from `size` and `mtime`, not the content, so they assume a content change
+ * moves `mtime`: a same-size rewrite that restores the old `mtime` keeps the
+ * old `ETag`.
  *
  * @module
  * @since 0.1.0
