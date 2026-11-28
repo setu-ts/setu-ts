@@ -14,7 +14,7 @@
  *
  * @module
  */
-import type { ILocalizer, IPlugin, IPluginContext } from '@setu-ts/common';
+import type { ILocalizer, IPlugin, IPluginContext, RequestServiceToken } from '@setu-ts/common';
 import { CAPABILITIES, requestService, requestServiceToken } from '@setu-ts/common';
 import { localizerFor } from '@setu-ts/localization-plugin';
 import { VERSION } from './version.ts';
@@ -25,7 +25,9 @@ import { VERSION } from './version.ts';
  *
  * @since 0.14.0
  */
-export const REQUEST_LOCALIZER = requestServiceToken<ILocalizer>('starter.request-localizer');
+export const REQUEST_LOCALIZER: RequestServiceToken<ILocalizer> = requestServiceToken<ILocalizer>(
+  'starter.request-localizer',
+);
 
 /**
  * Creates the internal plugin that registers {@linkcode REQUEST_LOCALIZER}.

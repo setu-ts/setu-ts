@@ -11,6 +11,10 @@ All notable changes to this project are documented here. The format follows
 - **`@setu-ts/common` (M143l Core follow-up, X1).** `RouteResponseDocumentation` gains an optional
   `content` map naming the response's media types, and the new `RouteMediaTypeDocumentation` type
   (an entry with no `schema` is the OpenAPI 3.1 form for raw bytes, e.g. `application/pdf`). V13-56.
+- **`@setu-ts/openapi-plugin` (M143l, X1).** `OpenApiResponseMediaTypeObject`
+  (`{ schema?: OpenApiSchemaObject }`) is the type of each entry in a response's `content` map: an
+  entry with no `schema` documents raw bytes. It is the response-side sibling of
+  `OpenApiMediaTypeObject`, whose `schema` is required.
 - **`@setu-ts/common` (M143l).** `FORM_JSON_METADATA`, `FormJsonMetadata`, `withFormJsonMetadata`
   and `formJsonMetadataOf` brand a schema with the inner schema of a JSON part of a form —
   `@setu-ts/validation-plugin`'s `formJson` brands with it, and `@setu-ts/openapi-plugin` reads it
