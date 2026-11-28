@@ -148,6 +148,22 @@ describe('inlining a primitive definition (review: siblings and instance data)',
     });
   });
 
+  it('keeps the definition when the reference also carries an allOf sibling', () => {
+    const out = bodyOf(
+      producing({
+        type: 'object',
+        properties: {
+          code: { $ref: '#/$defs/__schema0', minLength: 2, allOf: [{ maxLength: 10 }] },
+        },
+        $defs: { __schema0: { type: 'string', minLength: 5 } },
+      }),
+    );
+    expect(out.properties?.['code']).toEqual({
+      allOf: [{ type: 'string', minLength: 5 }, { maxLength: 10 }],
+      minLength: 2,
+    });
+  });
+
   it('lets an annotation sibling replace the copied annotation, merged flat', () => {
     const out = bodyOf(
       producing({

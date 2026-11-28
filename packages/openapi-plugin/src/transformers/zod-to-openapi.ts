@@ -387,11 +387,15 @@ function inlineOnePass(
       );
       for (const key2 of Object.keys(record)) delete record[key2];
       if (conflicting) {
-        record.allOf = [copy];
+        for (const [key2, value] of siblings) record[key2] = value;
+        // A sibling `allOf` is conjoined too, not replaced: the definition
+        // joins the sibling's own branches.
+        const siblingAllOf = Array.isArray(record.allOf) ? (record.allOf as unknown[]) : [];
+        record.allOf = [copy, ...siblingAllOf];
       } else {
         for (const [key2, value] of Object.entries(copy)) record[key2] = value;
+        for (const [key2, value] of siblings) record[key2] = value;
       }
-      for (const [key2, value] of siblings) record[key2] = value;
       // Recurse into the freshly-spliced content to expand nested inlined refs.
       inlineInSubschemas(record, defs, inline);
       return true;
