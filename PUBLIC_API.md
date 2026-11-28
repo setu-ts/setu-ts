@@ -15312,8 +15312,8 @@ Contract notes:
   strong `"size-mtimeMs"` ETag, weak when `mtime` is absent (RFC 9110 §13.1.5), If-None-Match before
   If-Modified-Since (RFC 9110 §13.1.3), weak comparison, whole-second precision (RFC 7232), and
   `Date.toUTCString()` as the HTTP-date (RFC 7231). `@setu-ts/static-plugin` and
-  `@setu-ts/react-router-plugin` read them, so the two first-party file servers cannot disagree
-  again.
+  `@setu-ts/react-router-plugin` read them, so both first-party file servers compute validators the
+  same way (React Router public files send them only from a stat that held across the read).
 - `withResponseMetadata` brands a **`RouteHandler`** with a `RouteResponseMetadata`
   (`{ status: number }`), and `responseMetadataOf` reads it back — the same mechanism as the two
   brands above, applied to the status a handler answers with on success. Every route

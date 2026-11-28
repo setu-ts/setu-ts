@@ -15,12 +15,14 @@
  *   `favicon.ico`) are not content-hashed and an `immutable` year would be
  *   unrecoverable from the browser's side.
  *
- * Both handlers `stat` the file after containment and answer conditional
- * requests (M143l §3.10): they set `ETag` (strong `"size-mtimeMs"`, weak
- * `W/"size"` when the runtime has no `mtime`) and, with `mtime`,
- * `Last-Modified`, and answer `304` with `Cache-Control`, `ETag`,
+ * Both handlers `stat` the file after containment and again after the read,
+ * and answer conditional requests (M143l §3.10): when the two stats agree, match
+ * the bytes read and carry an `mtime`, they set the strong `"size-mtimeMs"`
+ * `ETag` and `Last-Modified`, and answer `304` with `Cache-Control`, `ETag`,
  * `Last-Modified` and no body when the request's validators match — through
- * the shared `computeETag`, `shouldReturn304` and `formatHttpDate`.
+ * the shared `computeETag`, `shouldReturn304` and `formatHttpDate`. Otherwise
+ * (no trusted stat: a failed stat, a file changed during the read, no `mtime`)
+ * the file is sent with no validators and never a `304`.
  *
  * @module
  * @since 0.1.0

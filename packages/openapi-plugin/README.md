@@ -95,8 +95,8 @@ their first use site. This changes some component/type names from 0.11.0: regene
 and client together and review the `setu client --check` diff.
 
 **Single-use and primitive anonymous definitions inline (0.14.0).** An anonymous definition
-referenced exactly once among the reachable references — or one whose content is a primitive or a
-nullable primitive, whatever its count — is inlined: the `$ref` node is replaced with the
+referenced exactly once among the reachable references — or one whose content is a primitive, a
+nullable primitive or an enum, whatever its count — is inlined: the `$ref` node is replaced with the
 definition, with any sibling keys already on the ref node (a `description`) kept and winning. Every
 other anonymous definition (an object or array referenced twice or more, or a recursive one) stays
 and is hoisted as before; named definitions (`.meta({ id })`, registry ids) stay components.

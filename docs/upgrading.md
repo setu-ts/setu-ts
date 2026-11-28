@@ -25,9 +25,9 @@ cutting a release renames that heading to the version and is a rename, not a rec
   without a null check no longer compiles under `strict` — the way out is a `?.` or a presence
   check.
 - **Documents lose single-use components named `<Root><Property>`.** An anonymous definition
-  referenced exactly once (or one that is a primitive or a nullable primitive) is now inlined; its
-  content moves inline. A generated client that imported such a type name loses it; the way out is
-  `.meta({ id })` on that child.
+  referenced exactly once (or one that is a primitive, a nullable primitive or an enum) is now
+  inlined; its content moves inline. A generated client that imported such a type name loses it; the
+  way out is `.meta({ id })` on that child.
 - **Documents drop components nothing references.** A `components.schemas` entry no operation
   reaches through a `$ref` (directly or through another emitted component) is no longer emitted —
   for example the body an upload route now inlines flat. A schema registered through `addSchema` is

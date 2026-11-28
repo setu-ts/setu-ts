@@ -294,15 +294,15 @@ the read. When both stats agree on size and `mtime` and match the bytes read, th
 `ETag` and `Last-Modified` and can answer `304` with `Cache-Control`, `ETag`, `Last-Modified` and no
 body when the request's `If-None-Match` or `If-Modified-Since` matches — revalidations get `304`.
 The validators come from `@setu-ts/common`'s shared conditional helpers (`computeETag`,
-`shouldReturn304`, `formatHttpDate`), which `@setu-ts/static-plugin` uses too, so the two
-first-party file servers cannot disagree: a strong `"size-mtimeMs"` ETag, weak when `mtime` is
-absent (RFC 9110 §13.1.5), If-None-Match before If-Modified-Since (RFC 9110 §13.1.3), weak
-comparison, whole-second precision (RFC 7232). When the stats disagree (the file changed during the
-read), a stat fails or there is no `mtime`, the file is sent `200` with no `ETag`, no
-`Last-Modified` and never a `304`, so a stale copy cannot be revalidated. Hashed assets keep
-`immutable` and gain the same validators. `HEAD` on a public file (for example `HEAD /robots.txt`)
-answers the file's headers with no body instead of rendering the page: the catch-all registers
-`HEAD` with the public-file stage, and the kernel strips the body.
+`shouldReturn304`, `formatHttpDate`), which `@setu-ts/static-plugin` uses too: a strong
+`"size-mtimeMs"` ETag, If-None-Match before If-Modified-Since (RFC 9110 §13.1.3), weak comparison,
+whole-second precision (RFC 7232). When the stats disagree (the file changed during the read), a
+stat fails or there is no `mtime`, the file is sent `200` with no `ETag`, no `Last-Modified` and
+never a `304`, so a stale copy cannot be revalidated. This is where the two file servers differ:
+`@setu-ts/static-plugin` stats once and sends a weak `W/"size"` ETag when `mtime` is absent. Hashed
+assets keep `immutable` and gain the same validators. `HEAD` on a public file (for example
+`HEAD /robots.txt`) answers the file's headers with no body instead of rendering the page: the
+catch-all registers `HEAD` with the public-file stage, and the kernel strips the body.
 
 ## Health
 

@@ -382,8 +382,8 @@ describe('static-assets', () => {
 
     it('a failed stat serves the file 200 with no validators', async () => {
       // The fake fs's `stat` throws (a minimal fs without `stat`): the file
-      // is still served, and the weak ETag is built from the bytes' length —
-      // never a fabricated 0, and never a constant across files.
+      // is still served, with no ETag and no Last-Modified, since there is no
+      // stat to build a validator from.
       const bytes = new TextEncoder().encode('console.log(1)');
       const fs = {
         stat: () => Promise.reject(new Error('stat failed')),
@@ -468,6 +468,38 @@ describe('static-assets', () => {
         new Headers({ 'If-None-Match': `"${bytes.length}-1000"` }),
       );
       await handler(ctx);
+      expect(mockResp.status).toBe(200);
+      expect(mockResp.headers.get('ETag')).toBeUndefined();
+      expect(mockResp.headers.get('Last-Modified')).toBeUndefined();
+    });
+
+    it.each([
+      ['the second stat fails', (call: number) => (call === 1 ? 'ok' : 'throw')],
+      ['the size changes while the mtime stays', (call: number) => (call === 1 ? 'ok' : 'grown')],
+    ] as const)('sends no validators when %s', async (_label, second) => {
+      const bytes = new TextEncoder().encode('console.log(1)');
+      let calls = 0;
+      const fs = {
+        stat: () => {
+          calls += 1;
+          const mode = second(calls);
+          if (mode === 'throw') return Promise.reject(new Error('gone'));
+          return Promise.resolve({
+            isFile: true,
+            isDirectory: false,
+            size: mode === 'grown' ? bytes.length + 1 : bytes.length,
+            mtime: new Date(1_000),
+          });
+        },
+        readFile: () => Promise.resolve(bytes),
+      } as unknown as IFileSystem;
+      const handler = createStaticAssetHandler({
+        fs,
+        assetsDir: '/assets',
+        assetUrlPrefix: '/assets/',
+      });
+      const mockResp = buildMockResponse();
+      await handler(buildMockCtx('/assets/app-abc123.js', mockResp));
       expect(mockResp.status).toBe(200);
       expect(mockResp.headers.get('ETag')).toBeUndefined();
       expect(mockResp.headers.get('Last-Modified')).toBeUndefined();

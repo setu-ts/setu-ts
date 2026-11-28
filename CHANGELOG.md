@@ -29,8 +29,9 @@ All notable changes to this project are documented here. The format follows
   `@setu-ts/common` (`common/src/static/conditional.ts`), unchanged in behaviour — a strong
   `"size-mtimeMs"` ETag, weak when `mtime` is absent (RFC 9110 §13.1.5), If-None-Match before
   If-Modified-Since (RFC 9110 §13.1.3), weak comparison, whole-second precision (RFC 7232) — and
-  `@setu-ts/static-plugin` now uses them, so the two first-party file servers cannot disagree again.
-  V13-59, V13-114.
+  `@setu-ts/static-plugin` now uses them, so both first-party file servers compute validators the
+  same way (React Router public files send them only from a stat that held across the read). V13-59,
+  V13-114.
 - **`@setu-ts/openapi-plugin` (M143l, #622).** `OpenApiPluginOptions.documents` publishes part of
   the API as its own document, listed in the same Swagger UI: a record of
   `OpenApiDocumentDefinition` (`prefixes` matched at a segment boundary — a string prefix matches a
