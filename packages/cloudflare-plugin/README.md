@@ -222,8 +222,8 @@ Cloudflare deletes a message that runs out of retries, so the adapter keeps the 
   binding does not expose its queue's name: point the dead-letter binding at a different queue in
   `wrangler.toml`.
 - **`retryDelaySeconds`** spaces redeliveries: a number of seconds, or a function of the attempt
-  that failed, bounded by `maxDelaySeconds`. `0` redelivers at once, overriding the queue's
-  `retry_delay`; omitted, the queue's own `retry_delay` applies.
+  that failed, bounded by `maxDelaySeconds` (floored to whole seconds). `0` redelivers at once,
+  overriding the queue's `retry_delay`; omitted, the queue's own `retry_delay` applies.
 
 ## Messaging
 

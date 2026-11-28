@@ -163,14 +163,19 @@ export class ConnectionLink implements IRealtimeConnectionLink {
       if (frame.data.length > room) return false;
       const size = utf8ByteLength(frame.data);
       if (size > room) return false;
+      // Queued excluding this link's own connection, so the frame stays right
+      // if a failed first open hands it to the hub, whose POST reaches every
+      // socket. A frame whose exclusion list is already full is refused.
+      const own = excluding(frame, this.#options.connectionId);
+      if (own === undefined) return false;
       // The data fits the budget, but the hub's cap is on the whole frame: a
       // long name or exclusion list can still pass it.
-      const queued = JSON.stringify(frame);
+      const queued = JSON.stringify(own);
       if (exceedsHubCap(queued)) return false;
       if (full) this.#shift();
       // Committed before anything is reported, so a logger that publishes on
       // this link sees the queue as it now is.
-      this.#queue.push({ frame, message: queued, bytes: size });
+      this.#queue.push({ frame: own, message: queued, bytes: size });
       this.#queuedBytes += size;
       if (full && !this.#overflowReported) {
         this.#overflowReported = true;
@@ -321,10 +326,10 @@ export class ConnectionLink implements IRealtimeConnectionLink {
 
   /**
    * Hands every queued frame to the hub publish and empties the queue. Each
-   * frame excludes this link's connection: it is the sender, which already has
-   * its local copy, or the excluded member, and the hub sends a POST to every
-   * socket, this connection's reopened link included. Each is its own POST, so
-   * they can arrive out of order. A publish that throws is skipped; the
+   * frame was queued excluding this link's connection (the sender, which has
+   * its local copy, or the excluded member), since the hub sends a POST to
+   * every socket, this connection's reopened link included. Each is its own
+   * POST, so they can arrive out of order. A publish that throws is skipped; the
    * backplane logs its failures.
    *
    * @returns Whether there was a hub publish to hand them to
@@ -332,10 +337,9 @@ export class ConnectionLink implements IRealtimeConnectionLink {
   #handQueueToHub(): boolean {
     const handToHub = this.#options.handToHub;
     if (handToHub === undefined) return false;
-    const self = this.#options.connectionId;
     for (const entry of this.#queue) {
       try {
-        handToHub(excluding(entry.frame, self));
+        handToHub(entry.frame);
       } catch {
         // The remaining frames still go.
       }
@@ -519,13 +523,14 @@ function isLowSurrogate(unit: number): boolean {
 }
 
 /**
- * `frame`, also excluding `connectionId` (as `exceptId` when it names nobody,
- * else in `exceptIds`, within the contract's limit).
+ * `frame`, also excluding `connectionId`: as `exceptId` when it names nobody,
+ * else in `exceptIds`. `undefined` when the list is already at the contract's
+ * limit and cannot take it.
  */
-function excluding(frame: RealtimeFrame, connectionId: string): RealtimeFrame {
+function excluding(frame: RealtimeFrame, connectionId: string): RealtimeFrame | undefined {
   if (frame.exceptId === undefined) return { ...frame, exceptId: connectionId };
   const ids = frame.exceptIds ?? [];
   if (frame.exceptId === connectionId || ids.includes(connectionId)) return frame;
-  if (ids.length >= REALTIME_FRAME_EXCEPT_IDS_LIMIT) return frame;
+  if (ids.length >= REALTIME_FRAME_EXCEPT_IDS_LIMIT) return undefined;
   return { ...frame, exceptIds: [...ids, connectionId] };
 }

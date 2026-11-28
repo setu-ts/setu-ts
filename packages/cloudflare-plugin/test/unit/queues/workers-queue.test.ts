@@ -1050,6 +1050,21 @@ describe('WorkersQueue exhausted jobs (V13-197)', () => {
     expect((dlq.sends[0]?.body as { data: unknown }).data).toEqual({ to: 'a@x' });
   });
 
+  it('chooses the serialization from the payload as it arrived, not as the processor left it', async () => {
+    // The processor swaps binary data for a string; the copy still holds the
+    // bytes, which JSON would turn into {}.
+    const { queue, dlq } = build();
+    queue.process('j', (job) => {
+      (job.data as { blob: unknown }).blob = 'replaced';
+      throw new Error('fails');
+    });
+
+    const last = delivered('j', { blob: new Uint8Array([1, 2]).buffer }, { attempts: 3 });
+    await queue.dispatch(new FakeQueueBatch('q', [last]));
+
+    expect(dlq.sends.map((s) => s.options)).toEqual([{ contentType: 'v8' }]);
+  });
+
   it('forwards the payload as it arrived when onFailed changes it', async () => {
     const { queue, dlq } = build();
     queue.process('j', always, {

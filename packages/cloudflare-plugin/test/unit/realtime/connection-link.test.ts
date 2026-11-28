@@ -573,9 +573,10 @@ describe('ConnectionLink', () => {
     l.publish({ ...frame('excluding me'), exceptId: 'conn-1' });
     l.publish({ ...frame('excluding another'), exceptId: 'other' });
     l.publish({ ...frame('already listed'), exceptId: 'other', exceptIds: ['conn-1'] });
-    // At the contract's limit nothing can be added; the frame goes as it is.
+    // At the contract's limit the link's own id cannot be added: refused, so
+    // the caller publishes through the hub instead.
     const full = Array.from({ length: 16 }, (_, i) => `x${String(i)}`);
-    l.publish({ ...frame('full list'), exceptId: 'other', exceptIds: full });
+    expect(l.publish({ ...frame('full list'), exceptId: 'other', exceptIds: full })).toBe(false);
     await setImmediate();
 
     expect(handed.map((f) => [f.data, f.exceptId, f.exceptIds])).toEqual([
@@ -583,7 +584,6 @@ describe('ConnectionLink', () => {
       ['excluding me', 'conn-1', undefined],
       ['excluding another', 'other', ['conn-1']],
       ['already listed', 'other', ['conn-1']],
-      ['full list', 'other', full],
     ]);
   });
 

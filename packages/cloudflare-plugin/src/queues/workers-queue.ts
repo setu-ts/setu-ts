@@ -623,7 +623,9 @@ export class WorkersQueue implements IQueue {
     // whether or not it is a job envelope, is forwarded with structured clone.
     // Everything else stays JSON: pull consumers and the dashboard cannot
     // decode `v8`.
-    const lossless = !isJsonCarried(message.body);
+    // Judged on the payload as it arrived, which the processor cannot have
+    // changed.
+    const lossless = !isJsonCarried(base);
     try {
       await target.send(copy, lossless ? STRUCTURED_CLONE : JSON_BODY);
     } catch (error: unknown) {

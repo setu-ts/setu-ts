@@ -21,9 +21,9 @@ both, and on Workers the route's `onOpen` and `onClose` ran before the platform 
 Workers the check sees the headers the Worker receives: only requests from the edge are checked, a
 Worker-to-Worker socket over a service binding or Durable Object stub opens as before, and in local
 `wrangler dev` or behind a gateway Worker that rebuilds the handshake the original headers never
-arrive. Production edge behaviour is not verified here (no Cloudflare account). A client that sends
-a real handshake, as every browser does, sees no change; a hand-written test or script that sends
-`Upgrade: websocket` without a valid key and version now gets the refusal.
+arrive. How the Cloudflare edge itself presents a client's handshake has not been verified. A client
+that sends a real handshake, as every browser does, sees no change; a hand-written test or script
+that sends `Upgrade: websocket` without a valid key and version now gets the refusal.
 
 ### A missing R2 object is `StorageObjectNotFoundError` (`@setu-ts/cloudflare-plugin`)
 
