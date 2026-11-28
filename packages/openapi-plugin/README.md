@@ -388,13 +388,18 @@ For example, a file field accepting PNG and JPEG produces this request body:
 ```
 
 A route that uploads through `createUploadMiddleware` from `@setu-ts/storage-plugin` is documented
-as `multipart/form-data` only, whether or not it declares a body schema: the generator reads the
-upload brand the middleware carries and documents the brand's field as a binary file — an array of
-`{ type: 'string', contentMediaType: 'application/octet-stream' }` unless `maxFiles` is exactly 1,
-and not required (the middleware accepts zero files) unless the declared body lists it as required.
-A declared body's properties are merged in, and a `mimeTypes` allow-list becomes the field's
-`encoding` `contentType`. A validation body brand without `forms: true` no longer forces
-`application/json` when an upload brand is present.
+as `multipart/form-data` only, whether or not it declares a body schema. The generator reads the
+upload brand each upload middleware carries, and every one adds its field as a binary file:
+`{ type: 'string', format: 'binary', contentMediaType: 'application/octet-stream' }`, or an array of
+it unless `maxFiles` is exactly 1. The field is not required (the middleware accepts zero files)
+unless the declared body lists it as required, and a `mimeTypes` allow-list becomes the field's
+`encoding` `contentType`. The declared body's properties are merged into one flat object, never
+`allOf`, so a body schema shared by several upload routes still generates a client; a component that
+inlining leaves unreferenced is not emitted. A body that is not a plain object (a union or a
+nullable object; an intersection of objects is merged with no warning) is documented by its file
+fields alone, with one `onWarning` naming the route. A validation body brand without `forms: true`
+keeps the document multipart and warns once, naming the route: that validator answers a multipart
+request `415` until `forms: true` is added.
 
 A route whose multipart body has a file field **and** a `formJson()` field cannot yet be generated
 into a typed client: `setu client` refuses the document. The SDK half is M143k's.

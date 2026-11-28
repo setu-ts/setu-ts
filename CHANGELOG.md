@@ -51,13 +51,19 @@ All notable changes to this project are documented here. The format follows
   `required` is unchanged. The parameter carries the extension for a generated client to read; no
   first-party client reads it yet — the SDK half is M143k's.
 - **`@setu-ts/openapi-plugin` (M143l, §3.2).** A route that uploads through `createUploadMiddleware`
-  is documented as `multipart/form-data` only: the generator reads the upload brand the middleware
-  carries (`uploadMetadataOf` from `@setu-ts/common`) and documents the brand's field as a binary
-  file — an array unless `maxFiles` is exactly 1, not required (the middleware accepts zero files)
+  is documented as `multipart/form-data` only: the generator reads the upload brand each upload
+  middleware carries (`uploadMetadataOf` from `@setu-ts/common`), and every one adds its field as a
+  binary file, `{ type: 'string', format: 'binary', contentMediaType: 'application/octet-stream' }`
+  (an array of it unless `maxFiles` is exactly 1), not required (the middleware accepts zero files)
   unless the declared body lists it as required, with `encoding: { [field]: { contentType } }` when
-  the brand lists MIME types. A declared body's properties are merged in (a shared body, hoisted to
-  a `$ref`, is combined through `allOf`); a validation body brand without `forms: true` no longer
-  forces JSON when an upload brand is present.
+  the brand lists MIME types; the body's own `formFile()` and `formJson()` encodings are kept. The
+  declared body is merged into ONE flat object, never `allOf`, so the SDK codegen accepts it even
+  when the body schema is shared; a component left unreferenced by that inlining is not emitted. A
+  body that is not a plain object (a union or a nullable object; an intersection of objects is
+  merged with no warning) is documented by its file fields alone, with one `onWarning` naming the
+  route. A validation body brand without `forms: true` no longer forces JSON; the document stays
+  multipart and one `onWarning` names the route, since that validator answers a multipart request
+  `415` until `forms: true` is added.
 - **`@setu-ts/validation-plugin` (M143l).** `formJson(schema)` from `@setu-ts/validation-plugin/zod`
   parses and documents a JSON part of a form body: a string part is parsed with `JSON.parse` and
   validated with `schema`, a non-string part (the same route's `application/json` arm) is validated
@@ -80,15 +86,18 @@ All notable changes to this project are documented here. The format follows
   `strategies` route is refused with `401`. V13-64.
 - **`@setu-ts/auth-plugin` (M143l).** `ResourceServerOptions.resourceHosts` is a predicate over the
   request's `RequestOrigin`: when set, a request whose origin differs from `resource`'s and for
-  which it returns `true` is served the metadata document naming `resource` and a challenge whose
-  `resource_metadata` points at the request's host (path unchanged), and a token whose `aud` is that
-  substituted resource is accepted on that host's requests only — a token for one tenant host is
-  refused on every other host. The predicate's throw is treated as `false` and warned once; a
-  substituted URL that fails the `resource` URL check (https, or http on a localhost name) falls
-  back to the fixed value, warned once per origin (the warned set evicts like the cache); the
-  predicate runs before the per-origin cache on every bearer, challenge and metadata request for a
-  non-base host, so a host the application stops accepting is refused on its next request, and the
-  bounded LRU (1,000 entries) holds only the built document, never the predicate's answer. V13-2.
+  which it returns `true` is served a metadata document naming the substituted resource (`resource`
+  with its origin replaced by the request's) and a challenge whose `resource_metadata` points at the
+  request's host (path unchanged), and a token whose `aud` is that substituted resource is accepted
+  on that host's requests only — a token for one tenant host is refused on every other host. The
+  predicate's throw, or a result other than `true` (a Promise from an async lookup, any
+  non-boolean), is treated as `false` and warned once; a substituted URL that fails the `resource`
+  URL check (https, or http on a localhost name) falls back to the fixed value, warned once per
+  origin (the warned set evicts like the cache); the predicate runs before the per-origin cache on
+  every challenge and metadata request for a non-base host, and on every bearer request to one when
+  `issuers` is configured, so a host the application stops accepting is refused on its next request,
+  and the bounded LRU (1,000 entries) holds only the built document, never the predicate's answer.
+  V13-2.
 - **`@setu-ts/react-router-plugin` (M143l).** `PagePolicy.intent` names the action intents a page
   policy guards: when set, the policy runs only on action requests whose body names one of the
   listed intents (read from a urlencoded body through the memoized `formData()`, a multipart body

@@ -86,12 +86,13 @@ field. A route that parses the string by hand keeps working.
   `resource`'s and for which the predicate returns `true` is served the metadata document and a
   challenge whose `resource_metadata` points at the request's host (path unchanged), and a token
   whose `aud` is that substituted resource is accepted on that host's requests only. The predicate
-  receives the request's `RequestOrigin`; a throw is treated as `false` and warned once, and a
-  substituted URL that fails the `resource` URL check falls back to the fixed value, warned once per
-  origin (the warned set evicts like the cache). The predicate runs before the per-origin cache on
-  every bearer, challenge and metadata request for a non-base host, so a host the application stops
-  accepting is refused on its next request; the bounded LRU (1,000 entries) holds only the built
-  document, never the predicate's answer.
+  receives the request's `RequestOrigin`; a throw, or a result other than `true` (a Promise from an
+  async lookup, any non-boolean), is treated as `false` and warned once, and a substituted URL that
+  fails the `resource` URL check falls back to the fixed value, warned once per origin (the warned
+  set evicts like the cache). The predicate runs before the per-origin cache on every challenge and
+  metadata request for a non-base host, and on every bearer request to one when `issuers` is
+  configured, so a host the application stops accepting is refused on its next request; the bounded
+  LRU (1,000 entries) holds only the built document, never the predicate's answer.
 - **A client sees `503` where it saw `403` during a grant-store outage.** When a scoped grant source
   times out, fails, or exceeds its grant limit, the scoped and policy guards answer `503`
   `Service Unavailable` (`Authorization grants could not be resolved.`) instead of `403`; access is

@@ -49,9 +49,10 @@ type AuthServiceWithSource = IAuthService & {
  * authenticated — under `AUTHENTICATED_STRATEGY_STATE_KEY` — so `requireAuth({
  * strategies })` can refuse a principal whose strategy is not listed. The
  * recorded strategy applies only while `ctx.request.user` is that same
- * principal object: application middleware that replaces the principal must
- * also clear or replace the record, or the route refuses the swapped principal
- * with `401` (the strategy is unknown for it).
+ * principal object. The key is internal, so a principal application
+ * middleware replaces after this middleware is refused with `401` on a
+ * `requireAuth({ strategies })` route (the strategy is unknown for it) and
+ * accepted on every other route.
  *
  * @throws {AuthenticationUnavailableError} When the API-key validator fails
  *

@@ -1,7 +1,7 @@
 # @setu-ts/auth-plugin — request authentication
 
 **Add it:** `setu add auth`; register `AuthPlugin({ jwt: {}, rbac: { roles: {} } })`. Provides
-`CAPABILITIES.AUTH`, `CAPABILITIES.JWT` and `CAPABILITIES.AUTHORIZATION`.
+`CAPABILITIES.AUTH`, `CAPABILITIES.JWT` (`jwt`), `CAPABILITIES.AUTHORIZATION` (`rbac`).
 
 ## Protect orders
 
@@ -40,7 +40,7 @@ if (principal === null) {
 ## Behaviour and options
 
 - Passive auth runs at 300; add guards. Missing principal: 401; denied permission: 403; no
-  RBAC: 501. A scoped guard answers 503 when a grant source cannot resolve (rejects, throws, exceeds
+  RBAC: 501. A scoped guard answers 503 when a grant source fails (rejects, throws, exceeds
   `sourceTimeoutMs` or `maxGrantsPerPrincipal`), not 403 — and `requirePolicy('scoped-rbac', …)`
   answers 503 only when its target carries `context`.
 - API-key `validate`: return null for invalid keys; throws become `AuthenticationUnavailableError`
@@ -52,7 +52,6 @@ if (principal === null) {
   tokens fail RBAC guards. `tenantClaim` binds tokens to tenants.
 - `requireAuth({ credentials: 'header' })` restricts credential kind; `signInPage` redirects browser
   navigations with `returnTo`. APIs keep 401.
-- `requireScopes` is ALL-of; `definePolicy`/`requirePolicy` cover policies; `scopedRbac` scopes
-  roles.
+- `requireScopes` is ALL-of; `definePolicy`/`requirePolicy` for policies; `scopedRbac` scopes.
 - `createQuota({ message })` sets the shared 429 detail; refused if empty/non-string.
   `quota.usage(key)` reads budgets.

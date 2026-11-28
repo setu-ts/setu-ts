@@ -711,16 +711,18 @@ behind, and the swapped principal is refused with `401` — the strategy is unkn
 
 **Per-host resource (0.14.0).** `resourceServer.resourceHosts` is a predicate over the request's
 `RequestOrigin` (`{ protocol, host, origin }`). When set, a request whose origin differs from
-`resource`'s and for which the predicate returns `true` is served the metadata document naming
-`resource` and a challenge whose `resource_metadata` points at the request's host (path unchanged,
-so the route registration is unchanged), and a token whose `aud` is that substituted resource is
-accepted on that host's requests only — a token for one tenant host is refused on every other host.
-The predicate is called before the per-origin cache on every bearer request, challenge and metadata
-request for a non-base host, so a host the application stops accepting is refused on its next
-request; the bounded LRU (1,000 entries) holds only the built document, never the predicate's
-answer. A throw is treated as `false` and warned once; a substituted URL that fails the `resource`
-URL check (https, or http on a localhost name) falls back to the fixed value, warned once per
-origin, the warned set evicting like the cache. Omit the predicate to keep the fixed value for every
+`resource`'s and for which the predicate returns `true` is served a metadata document naming the
+substituted resource (`resource` with its origin replaced by the request's) and a challenge whose
+`resource_metadata` points at the request's host (path unchanged, so the route registration is
+unchanged), and a token whose `aud` is that substituted resource is accepted on that host's requests
+only — a token for one tenant host is refused on every other host. The predicate is called before
+the per-origin cache on every challenge and metadata request for a non-base host, and on every
+bearer request to one when `issuers` is configured, so a host the application stops accepting is
+refused on its next request; the bounded LRU (1,000 entries) holds only the built document, never
+the predicate's answer. A throw, or a result other than `true` (a Promise from an async lookup, any
+non-boolean), is treated as `false` and warned once; a substituted URL that fails the `resource` URL
+check (https, or http on a localhost name) falls back to the fixed value, warned once per origin,
+the warned set evicting like the cache. Omit the predicate to keep the fixed value for every
 request.
 
 ### Requiring OAuth scopes
@@ -798,9 +800,10 @@ recorded nothing — a replaced `IAuthService`, or application middleware that s
 both `'cookie'` and `'header'` refuse. A strategy you pass in `strategies` counts only if it
 declares `credential: 'header'` or `'cookie'`; one that declares neither satisfies only `'any'`.
 Middleware that swaps the principal must also set `CREDENTIAL_SOURCE_STATE_KEY`, or the route uses
-`'any'`; it must also clear or replace the recorded strategy (or the route refuses the swapped
-principal with `401`, because the recorded strategy applies only to the principal it recorded).
-`delegation` is checked after the credential.
+`'any'`. The recorded strategy applies only to the principal the plugin recorded, and its key is
+internal, so a principal swapped after `authMiddleware()` is refused with `401` on a
+`requireAuth({ strategies })` route and accepted on every other route. `delegation` is checked after
+the credential.
 
 ### Binding tokens to the tenant
 
