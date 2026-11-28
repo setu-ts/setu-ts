@@ -106,10 +106,11 @@ All notable changes to this project are documented here. The format follows
   policy guards: when set, the policy runs only on action requests whose body names one of the
   listed intents (read from a urlencoded body through the memoized `formData()`, a multipart body
   through the runtime's own `FormData` parser over `bytes()`, a JSON object body through `json()`,
-  within the runtime's body bound), fail-safe on a missing, garbled or unreadable field, and `on`
-  must be `'action'` or unset; an `on: 'all'` policy with an `intent` list, or an empty `intent`
-  list, refuses registration. An action request with no `intent` field at all runs the policy and
-  logs one `warn` per policy route id, naming that policy. V13-192.
+  within the runtime's body bound), fail-safe on a `Content-Type` that lists several media types
+  (the runtime takes the last one), on a missing, garbled or unreadable field, and `on` must be
+  `'action'` or unset; an `on: 'all'` policy with an `intent` list, or an empty `intent` list,
+  refuses registration. An action request with no `intent` field at all runs the policy and logs one
+  `warn` per policy route id, naming that policy. V13-192.
 - **`@setu-ts/full-stack-starter` (M143l).** `FullStackStarterOptions.localization` registers
   `LocalizationPlugin(options.localization)` (a gated arm), and with it set the starter also
   registers the request-bound `REQUEST_LOCALIZER`

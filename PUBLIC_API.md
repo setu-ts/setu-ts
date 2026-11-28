@@ -6133,11 +6133,12 @@ app.router.get('/api/health', (ctx) => {
   read from a `application/x-www-form-urlencoded` body through the memoized `formData()`, a
   `multipart/form-data` body through the runtime's own `FormData` parser over `bytes()`, or an
   `application/json` object body through the memoized `json()`, the top-level `intent` property,
-  within the runtime's body bound — fail-safe on a missing, garbled or unreadable field (a guard is
-  never skipped by omitting or garbling the field; it is skipped only when a read body names a
-  different intent), and `on` must be `'action'` or unset. An `on: 'all'` policy with an `intent`
-  list, or an empty `intent` list, refuses registration. An action request with no `intent` field at
-  all runs the policy and logs one `warn` per policy route id, naming that policy.
+  within the runtime's body bound — fail-safe on a missing, garbled or unreadable field, and on a
+  `Content-Type` that lists several media types (a guard is never skipped by omitting or garbling
+  the field; it is skipped only when a read body names a different intent), and `on` must be
+  `'action'` or unset. An `on: 'all'` policy with an `intent` list, or an empty `intent` list,
+  refuses registration. An action request with no `intent` field at all runs the policy and logs one
+  `warn` per policy route id, naming that policy.
 - `type PageRouteSource` (since 0.13.0) —
   `{ readonly build: () => unknown | Promise<unknown>; matchRoutes(routes, location, basename?) }`.
   `build` returns the server build React Router serves (awaited at registration to validate route

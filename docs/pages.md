@@ -61,17 +61,20 @@ and `actionData?.error`. `app/routes/_app/products._index.tsx` in the template i
 
 A page policy can name the action intents it guards (0.14.0). `PagePolicy.intent` takes one intent
 or a list of them; when set, the policy runs only on action requests whose body names one of those
-intents, and `on` must be `'action'` or unset. The intent is read from the same body the action
-reads: an `application/x-www-form-urlencoded` or `multipart/form-data` field named `intent`, or the
-top-level `intent` property of an `application/json` object, within the runtime's body bound.
+intents, and `on` must be `'action'` or unset. The intent is read the way the action reads its body:
+an `application/x-www-form-urlencoded` field named `intent` through the memoized `formData()`, a
+`multipart/form-data` field through the runtime's own `FormData` parser, or the top-level `intent`
+property of an `application/json` object, within the runtime's body bound. A `Content-Type` that
+lists several media types (a comma outside a quoted parameter) counts as unreadable, because the
+runtime takes the last type of a list and the policy cannot tell which arm the action reads.
 
 The match is fail-safe. The policy runs when the field equals one of the listed values, and also in
-three cases: when the body has no single string `intent` field, when it is not a form or JSON
-object, or when it fails to parse. A guard is never skipped by omitting or garbling the field; it is
-skipped only when a read body names a different intent. An action request that carries no `intent`
-field at all still runs the policy, and the plugin logs one `warn` per policy route id, naming that
-policy, which catches a forgotten `name="intent"` in development. A route with no intent policy
-reads no body.
+four cases: when the body has no single string `intent` field, when it is not a form or JSON object,
+when it fails to parse, or when its `Content-Type` lists several media types. A guard is never
+skipped by omitting or garbling the field; it is skipped only when a read body names a different
+intent. An action request that carries no `intent` field at all still runs the policy, and the
+plugin logs one `warn` per policy route id, naming that policy, which catches a forgotten
+`name="intent"` in development. A route with no intent policy reads no body.
 
 ```ts
 import { rateLimitMiddleware } from '@setu-ts/auth-plugin';
