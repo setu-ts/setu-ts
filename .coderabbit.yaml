@@ -6,12 +6,12 @@
 # Automatic review stays off: no merge request review is requested on GitLab, and a hosted review
 # of the private project would need a paid plan.
 reviews:
-  # Suppress the bot's "review skipped" status comment, which would otherwise appear on every PR now
-  # that automatic review is off.
+  # Suppress the bot's "review skipped" status comment, which would otherwise appear on every merge
+  # request while automatic review is off.
   review_status: false
   auto_review:
     # Off, with no positive `labels` entry and no `description_keyword`: either of those would opt
-    # a PR back in while `enabled` is false.
+    # a merge request back in while `enabled` is false.
     enabled: false
     # Irrelevant while `enabled` is false; kept explicit so re-enabling does not silently turn on
     # re-review of every push.

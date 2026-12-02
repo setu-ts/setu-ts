@@ -399,8 +399,9 @@ Every package must include:
 - Prefer `createTestApp({ app: createApp() })` over a hand-assembled `plugins` list wherever the
   behaviour under test depends on how the application is composed — the composition root is the one
   place the plugin list lives, and a second list drifts from it silently.
-- Published-artifact Node/Bun compatibility is verified by the separate compat suite in CI and the
-  Node build boot; it supplements the source-based package suites.
+- Published-artifact Node/Bun compatibility is verified by the separate compat suite (in the merge
+  gate for changes under `compat/`) and the Node build boot; it supplements the source-based package
+  suites.
 
 ### 6.5 Test Naming
 

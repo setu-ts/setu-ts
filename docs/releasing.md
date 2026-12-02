@@ -291,8 +291,9 @@ merged yet, and fails on the tag (#452). JSR's slow-type dry run is replaced by 
 
 ### 3. Merge, tag, and let CI publish
 
-Open the release PR into `main`, request the normal review, and merge with a merge commit. Tag the
-merged commit, after confirming its SHA and running release verification there:
+Open the release merge request into `main` (its CodeRabbit CLI review done before the push), and
+merge with a merge commit. Tag the merged commit, after confirming its SHA and running release
+verification there:
 
 ```fish
 git tag v0.9.0 <reviewed-main-merge-sha>

@@ -948,6 +948,22 @@ For the edit loop, `pnpm test:coverage <members…>` measures those members and 
 target. Each member owns its source coverage, so a targeted failure is authoritative. A milestone
 hands back the complete Node, Deno-lane, and root coverage reports.
 
+**Running suites — the rules every session forgets.**
+
+- **Never run the CLI member unsharded.** `pnpm test:coverage packages/cli` (or a `pnpm test` that
+  includes `cli`) runs it in one process: 40+ minutes, with timeouts and wrong-directory failures
+  under load that read as regressions. Run it as `pnpm run ci:local --shard cli` (three shards plus
+  the merged coverage). For the other members, `pnpm test:coverage <members…>` is fine.
+- **Fix rounds run only the shards they touch** (`--shard cli`, `--shard packages`,
+  `--shard tooling`, …), not the whole `ci:local`; a single test file runs as
+  `SETU_TEST_MEMBER=<member> pnpm exec vitest run <file>`.
+- **One suite at a time, machine-wide.** The CLI e2e suites bind real ports, so two suites at once
+  (two worktrees included) fail in each other's named tests. On a machine that has
+  `setu-suite-queue`, start every run through it (`setu-suite-queue timeout <s> <command>`); it
+  queues runs from every session in order.
+- **Run once, keep the log.** Redirect a run's output to a file and read the file; do not re-run a
+  passed suite to see its output again.
+
 **A milestone that changes what `packages/cli` GENERATES ALSO boots a scaffolded project — the gates
 above type-check generated output and stop there.** M63 repaired four defects that every one of the
 four gates, both publish gates, and the per-file coverage bar passed over, and three of them are
@@ -1288,26 +1304,28 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   - **When the change touches what they check:** `pnpm run check:deploy` (and
     `check:deploy --cluster --workspace`) for deployment output, Dockerfiles, Compose, Kubernetes or
     the CLI templates that write them; `pnpm run test:deno-lane` (or `--include deno-lane`) for
-    runtime or package code; the website build (`website.yml`'s steps) for changes under `docs/`,
-    `website/`, `assets/`, `package.json` or the lockfile.
+    runtime or package code; the website build (`website.yml`'s steps) for changes under the paths
+    `website.yml` watches (`docs/`, `website/`, `assets/`, `scripts/generate-api-docs.ts`,
+    `package.json`, the lockfile); the published-package compat suite (`compat.yml`) for changes
+    under `compat/`.
   - **A merge into `main`:** `git ls-tree -r --name-only HEAD -- plans ROADMAP.md` prints nothing.
 
   A plain `ci:local` is NOT the old GitHub workflow: it runs the static, CLI, messaging, packages
   and tooling shards and the merged CLI coverage, but not GitHub CI's `boundary-compatibility`,
   `node-build`, `deno-lane`, `browser`, `deploy`, `audit` or `main-branch-tree` jobs, the
-  `check:versions` step, or the website build, which is why the gate names each of them. (GitHub's
-  `deno-view-plugin-resolution` job installed the published view plugin from npm, so it checked a
-  release, not the branch, and has no place in the gate.) Hosted CI on a self-hosted runner replaces
-  this list later.
+  `publish-dry-run` job (the publish gates), the website build, or `compat.yml`'s published-package
+  suite, which is why the gate names each of them. (GitHub's `deno-view-plugin-resolution` job
+  installed the published view plugin from npm, so it checked a release, not the branch, and has no
+  place in the gate.) Hosted CI on a self-hosted runner replaces this list later.
 
 - **Record the merge request number in the same merge request.** The CLAUDE.md "Current status"
   entry and the CHANGELOG entry need the number, which does not exist until the merge request does,
   so the order is: commit the status entry as "complete (MR pending)" → push with
   `-o merge_request.create` → edit the entry to the real `!N` → commit and push again. That second
   push is the one exception to one-push-per-round, and the merged history never carries "MR
-  pending". That last commit changes only the status line, the ROADMAP row and the CHANGELOG
-  reference, so the merge gate's evidence stays on the head before it, plus `pnpm run fmt:check` and
-  `pnpm run check:docs` on the final head (a rewrapped paragraph can fail them); the description
-  names both heads. Same for the plan archiving — all of it ships in the milestone's own merge
-  request (see "Before reporting a task done"). A non-milestone entry in `CHANGELOG.md` names its
-  merge request as `!N`; `release:verify` reads GitLab merge commits and checks for it.
+  pending". That last commit changes only the status line and the CHANGELOG reference, so the merge
+  gate's evidence stays on the head before it, plus `pnpm run fmt:check` and `pnpm run check:docs`
+  on the final head (a rewrapped paragraph can fail them); the description names both heads. Same
+  for the plan archiving — all of it ships in the milestone's own merge request (see "Before
+  reporting a task done"). A non-milestone entry in `CHANGELOG.md` names its merge request as `!N`;
+  `release:verify` reads GitLab merge commits and checks for it.
