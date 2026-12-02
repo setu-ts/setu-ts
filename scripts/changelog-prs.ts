@@ -97,8 +97,11 @@ const MERGE_SUBJECT = /^Merge pull request #(\d+) from [^/\s]+\/(\S+)/;
 /** Matches a GitLab merge-commit subject: `Merge branch 'feat/x' into 'develop'`. */
 const GITLAB_MERGE_SUBJECT = /^Merge branch '([^']+)' into '[^']+'$/;
 
-/** The merge request reference GitLab writes into a merge commit's body. */
-const GITLAB_MERGE_REQUEST = /^See merge request \S+!(\d+)$/m;
+/**
+ * The merge request reference GitLab writes into a merge commit's body. GitLab writes its own line
+ * last, after the description when the description is included, so the LAST match is the one.
+ */
+const GITLAB_MERGE_REQUEST = /^See merge request \S+!(\d+)$/gm;
 
 /**
  * A milestone feature branch: `feat/m103-…`, `feat/m101d-…`, `feat/M70h-…`, and a lettered milestone
@@ -149,8 +152,8 @@ export function parseMergeCommit(subject: string, body: string): MergedPullReque
   const github = parseMergeSubject(subject);
   if (github !== null) return github;
   const branch = GITLAB_MERGE_SUBJECT.exec(subject);
-  const request = GITLAB_MERGE_REQUEST.exec(body);
-  if (branch === null || request === null) return null;
+  const request = [...body.matchAll(GITLAB_MERGE_REQUEST)].at(-1);
+  if (branch === null || request === undefined) return null;
   return { number: Number(request[1]), branch: branch[1], host: 'gitlab' };
 }
 

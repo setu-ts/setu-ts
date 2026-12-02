@@ -15,7 +15,7 @@ appears in any published package's dependency graph (see AI_GUIDELINES §12.2).
 (AI_GUIDELINES §15.3). `develop` is the integration branch every merge request targets except
 release and hotfix merge requests; `main` holds only the last release and changes only through a
 release or hotfix merge request (see "Branches" under Key conventions). Since 2026-12-02 the
-repository lives on GitLab (`origin` = `gitlab.com/dkpaul91/setu-ts`); GitHub (`github` remote) is
+repository lives on GitLab (`origin` = `gitlab.com/dkpaul911/setu-ts`); GitHub (`github` remote) is
 read-only history — see "Where the repository lives" under Key conventions. A milestone gets exactly
 ONE feature branch — `feat/[milestone]-[description]` (e.g. `feat/m4-logger-plugin`) — and ALL work
 for that milestone lives on it: the initial implementation AND every follow-up fix, review change,
@@ -1191,11 +1191,11 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   `TEMPLATE.md` and the plans being built. The archive lives on `develop` only: the release branch
   removes all of `plans/`, archive included, before it merges into `main` (next bullet).
 - **No plan file and no `ROADMAP.md` ever reach `main`.** Both are working documents of `develop`.
-  The release branch removes them as its last commit, a CI job fails any pull request into `main`
-  whose tree still holds them, and the back-merge restores them on `develop`. `docs/releasing.md`
-  ("Keep plans and the roadmap off `main`") has the commands. So no file outside `plans/` and
-  `ROADMAP.md` may link into either — not even to the `develop` copy on GitHub, which `check:docs`
-  resolves locally. Name them in text.
+  The release branch removes them as its last commit, a release merge request into `main` must show
+  `git ls-tree -r --name-only HEAD -- plans ROADMAP.md` printing nothing on its head, and the
+  back-merge restores them on `develop`. `docs/releasing.md` ("Keep plans and the roadmap off
+  `main`") has the commands. So no file outside `plans/` and `ROADMAP.md` may link into either — not
+  even to the `develop` copy on GitHub, which `check:docs` resolves locally. Name them in text.
 
 ## Key conventions
 
@@ -1212,7 +1212,7 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
 - Heavy deps (Prisma, Redis clients, …) are never hard dependencies: injected via options or lazy
   bare-package imports (AI_GUIDELINES §12.2).
 - **Where the repository lives.** From 2026-12-02 development happens on GitLab: `origin` is
-  `git@gitlab.com:dkpaul91/setu-ts.git`, merge requests replace pull requests, and they are
+  `git@gitlab.com:dkpaul911/setu-ts.git`, merge requests replace pull requests, and they are
   referenced as `!N` (GitLab's notation; `#N` on GitLab means an issue). The GitHub repository,
   `setu-ts/setu-ts`, is kept as the `github` remote for history only: GitHub flagged the `setu-ts`
   organisation on 2026-11-29, which hid it and cancelled its CI. Everything up to PR #622 keeps its
@@ -1261,7 +1261,7 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   (`merge_request.target=main` for a release or hotfix), then set the description with GitLab's CLI,
   which is logged in on this machine:
   `glab mr update <N> -R dkpaul911/setu-ts --description "$(cat <file>)"`. Every push stays batched:
-  one push per review round (CLAUDE.local.md, and setu-review RULES.md §0).
+  one push per review round.
 - **CodeRabbit reviews before the push, through its CLI — never on the merge request.** On GitLab
   the project gets no CodeRabbit merge-request review (`.coderabbit.yaml` keeps
   `auto_review.enabled: false`, and no review is requested). Instead, once the branch's own review
@@ -1269,12 +1269,13 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   (`bun ~/Projects/setu-review/skills/code-review/scripts/cr_cli.ts run --base origin/develop`), and
   every finding is answered in the ledger — fixed with its commit, refuted or declined with the
   evidence, or deferred with the owning milestone — instead of in a thread. Verify before agreeing:
-  several findings have been right about the defect and wrong about the mechanism. Run it again on
-  each new head until the wrapper prints "clean": nothing new, nothing open, nothing marked fixed
-  raised again. The CLI gives no merge-risk rating; that clean run is the stop condition. Applies to
-  `feat/…`, `fix/…`, `hotfix/…`, `release/…` and `chore/…` branches; `docs/…` branches and a `main`
-  → `develop` back-merge are excluded, as before. setu-review RULES.md §4a is canonical; the CLI
-  allows 3 reviews an hour and 100–300 files a review (split a large diff with `--dir`).
+  several findings have been right about the defect and wrong about the mechanism. A finding against
+  a plan the merge request deletes is declined, and any implementation half of it is fixed. Run it
+  again on each new head until the wrapper prints "clean": nothing new, nothing open, nothing marked
+  fixed raised again. The CLI gives no merge-risk rating; that clean run is the stop condition.
+  Applies to `feat/…`, `fix/…`, `hotfix/…`, `release/…` and `chore/…` branches; `docs/…` branches
+  and a `main` → `develop` back-merge are excluded, as before. AI_GUIDELINES §16.7 is canonical; the
+  CLI allows 3 reviews an hour and 100–300 files a review (split a large diff with `--dir`).
 - **The merge gate, until GitLab CI exists.** A merge request merges only with this evidence in its
   description: a full `pnpm run ci:local` and both publish gates (`release:publish --dry-run`,
   `release:verify <version>`) passing on the exact head commit, the clean CodeRabbit CLI run with
@@ -1286,6 +1287,8 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   so the order is: commit the status entry as "complete (MR pending)" → push with
   `-o merge_request.create` → edit the entry to the real `!N` → commit and push again. That second
   push is the one exception to one-push-per-round, and the merged history never carries "MR
-  pending". Same for the ROADMAP row and the plan archiving — all of it ships in the milestone's own
-  merge request (see "Before reporting a task done"). A non-milestone entry in `CHANGELOG.md` names
-  its merge request as `!N`; `release:verify` reads GitLab merge commits and checks for it.
+  pending". That last commit changes only the status line and the CHANGELOG reference, so the merge
+  gate's evidence stays on the head before it; the description names both heads. Same for the
+  ROADMAP row and the plan archiving — all of it ships in the milestone's own merge request (see
+  "Before reporting a task done"). A non-milestone entry in `CHANGELOG.md` names its merge request
+  as `!N`; `release:verify` reads GitLab merge commits and checks for it.

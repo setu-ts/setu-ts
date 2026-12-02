@@ -76,6 +76,15 @@ describe('parseMergeCommit', () => {
     ).toEqual({ number: 7, branch: 'fix/411-sdk-retries', host: 'gitlab' });
   });
 
+  it("takes GitLab's own last line when the description quotes another merge request", () => {
+    expect(
+      parseMergeCommit(
+        "Merge branch 'fix/411-sdk-retries' into 'develop'",
+        'Follows up\n\nSee merge request dkpaul911/setu-ts!3\n\nSee merge request dkpaul911/setu-ts!9\n',
+      ),
+    ).toEqual({ number: 9, branch: 'fix/411-sdk-retries', host: 'gitlab' });
+  });
+
   it('still reads a GitHub merge subject, with no host', () => {
     expect(
       parseMergeCommit('Merge pull request #405 from setu-ts/feat/m103-localization-plugin', ''),

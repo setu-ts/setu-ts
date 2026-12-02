@@ -984,13 +984,13 @@ Closes #123
 
 ### 15.3 No Direct Commits to Main or Develop
 
-- All changes go through merge requests on GitLab (`origin` = `gitlab.com/dkpaul91/setu-ts` since
+- All changes go through merge requests on GitLab (`origin` = `gitlab.com/dkpaul911/setu-ts` since
   2026-12-02; the GitHub repository is read-only history, and "PR" in this document means a merge
   request). Merge requests target `develop`, the integration branch, except release and hotfix merge
   requests, which target `main`. Open one with the push itself:
   `git push -o merge_request.create -o merge_request.target=develop origin <branch>`
   (`merge_request.target=main` for a release or hotfix), and set its description with
-  `glab mr update <N> --description …`. Reference a merge request as `!N`.
+  `glab mr update <N> -R dkpaul911/setu-ts --description …`. Reference a merge request as `!N`.
 - `main` holds only the last release: it changes only through a release or hotfix PR, merged with a
   merge commit, and every merge into it is followed by a back-merge PR from `main` into `develop`.
 - `plans/` and `ROADMAP.md` never reach `main`. A release branch removes them in its last commit,
@@ -1062,10 +1062,10 @@ to Prettier and ESLint. Never put one in `/tmp` or beside the repository. Remove
 **Applies to every AI agent working this repository — Claude Code, ChatGPT/Codex, Roo Code, and any
 future one.** On GitLab, CodeRabbit's findings arrive from its CLI before the push, not as merge
 request comments, and each is answered in the branch's ledger (§16.7): fixed with its commit,
-refuted or declined with the evidence, deferred with the owning milestone. Rules 2–4 below apply to
-those answers unchanged. Rule 1 applies to any review comment a person or bot leaves on a merge
-request line: answer it in its own thread in the GitLab web view. The GitHub history (up to PR #622)
-used inline review comments for both.
+refuted or declined with the evidence, deferred with the owning milestone. Rules 2–4 and 6 below
+apply to those answers unchanged. Rule 1 applies to any review comment a person or bot leaves on a
+merge request line: answer it in its own thread in the GitLab web view. The GitHub history (up to PR
+#622) used inline review comments for both.
 
 1. **Reply to each comment individually, in its own thread**, not in one summary comment on the PR.
    A finding is anchored to a line; its resolution belongs on that line, where the next reader —
