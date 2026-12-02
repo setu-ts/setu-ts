@@ -1290,9 +1290,11 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   a plan the merge request archives is declined, and any implementation half of it is fixed. Run it
   again on each new head until the wrapper prints "clean": nothing new, nothing open, nothing marked
   fixed raised again. The CLI gives no merge-risk rating; that clean run is the stop condition.
-  Applies to `feat/…`, `fix/…`, `hotfix/…`, `release/…` and `chore/…` branches; `docs/…` branches
-  and a `main` → `develop` back-merge are excluded, as before. AI_GUIDELINES §16.7 is canonical; the
-  CLI allows 3 reviews an hour and 100–300 files a review (split a large diff with `--dir`).
+  Applies to `feat/…`, `fix/…`, `hotfix/…`, `release/…` and `chore/…` branches; a `docs/…` branch
+  gets NO CodeRabbit review — the docs-claims pass is its review, and it is required (maintainer,
+  2026-12-03); a `main` → `develop` back-merge is excluded too (already-reviewed commits).
+  AI_GUIDELINES §16.7 is canonical; the CLI allows 3 reviews an hour and 100–300 files a review
+  (split a large diff with `--dir`).
 - **The merge gate, until GitLab CI exists.** A merge request merges only with this evidence in its
   description, all on the exact head commit (maintainer decision 2026-12-03):
   - **Always:** a full `pnpm run ci:local --include compat --include node-build` (GitHub's
@@ -1300,7 +1302,9 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
     gates (`release:publish --dry-run`, `release:verify <version>`, `pnpm run check:versions`);
     `pnpm run audit:ci`; `pnpm run check:browser`; the clean CodeRabbit CLI run with its ledger
     table (`cr_cli.ts summary`); the code-review and docs-claims passes; and the security audit
-    record where the plan requires one.
+    record where the plan requires one. A `docs/…` branch is the exception: its gate is the
+    docs-claims pass on its head plus `fmt:check` and `check:docs`, with no CodeRabbit run and no
+    code review.
   - **When the change touches what they check:** `pnpm run check:deploy` (and
     `check:deploy --cluster --workspace`) for deployment output, Dockerfiles, Compose, Kubernetes or
     the CLI templates that write them; `pnpm run test:deno-lane` (or `--include deno-lane`) for

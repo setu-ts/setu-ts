@@ -1142,9 +1142,10 @@ bun ~/Projects/setu-review/skills/code-review/scripts/cr_cli.ts summary   # into
 2. **Stop condition.** Repeat until the wrapper prints "clean": the last run raised nothing new,
    nothing is still open, and nothing marked fixed was raised again. The CLI gives no merge-risk
    rating, so this replaces "re-request while Merge Risk is above Minimal".
-3. **Scope.** `feat/…`, `fix/…`, `hotfix/…`, `release/…` and `chore/…` branches. `docs/…` branches
-   and a `main` → `develop` back-merge are excluded (the review is for code; a back-merge carries
-   already-reviewed commits).
+3. **Scope.** `feat/…`, `fix/…`, `hotfix/…`, `release/…` and `chore/…` branches. A `docs/…` branch
+   gets no CodeRabbit review: the docs-claims pass is its review, and it is required on every docs
+   branch and every fix range of one (maintainer decision 2026-12-03). A `main` → `develop`
+   back-merge is excluded too (it carries already-reviewed commits).
 4. **Limits.** 3 CLI reviews an hour and 100–300 files a review; split a large diff with `--dir` per
    area.
 5. **The record.** The merge request description carries `cr_cli.ts summary`'s table, so every
