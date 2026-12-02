@@ -39,6 +39,19 @@ import { projectFiles, resolveHost } from '../../src/templates/project-files.ts'
 import { getTemplate } from '../../src/templates/registry.ts';
 import { npmInstall, npmRun, startOverlay } from '../fixtures/node-project.ts';
 
+/**
+ * High advisories accepted through wrangler or miniflare, by GHSA id. Each is
+ * accepted only while no version the scaffold can pin fixes it; the audit test
+ * fails once npm stops reporting it, so the entry is removed with its cause.
+ */
+const ACCEPTED_ADVISORIES: ReadonlyMap<string, string> = new Map([
+  // ws, recorded 2026-11-27, fixed in 8.23.0. Every miniflare 4 and the miniflare
+  // 5 beta the latest wrangler uses pin ws at exactly 8.21.0, so no scaffold pin
+  // clears it. ws runs inside `wrangler dev` on the
+  // developer's machine, never in the deployed Worker.
+  ['GHSA-37g9-w4hg-h9qr', 'ws through miniflare; no miniflare release pins ws >= 8.23.0 yet'],
+]);
+
 /** Whether `npm` can be spawned on this machine. */
 async function npmAvailable(): Promise<boolean> {
   try {
@@ -115,6 +128,11 @@ describe('a Workers scaffold resolves its npm dependencies', () => {
   // advisories in every new Workers project. Resolved to a lockfile only (no
   // download, no scripts) and audited, keeping the advisories that run through
   // wrangler or miniflare, so an unrelated package's new advisory cannot fail it.
+  //
+  // Accepted advisories are listed by GHSA id with the reason; nothing else is
+  // ignored. Each entry must still be reported: once an upstream release fixes
+  // it, the test fails until the entry is removed, so an exception cannot
+  // outlive its cause.
   it(
     'installs no High or Critical advisory through wrangler or miniflare',
     { skip: !hasNpm && !onCi },
@@ -140,7 +158,13 @@ describe('a Workers scaffold resolves its npm dependencies', () => {
           message?: string;
           vulnerabilities?: Record<
             string,
-            { readonly severity: string; readonly effects: readonly string[] }
+            {
+              readonly severity: string;
+              readonly effects: readonly string[];
+              readonly via: readonly (
+                string | { readonly url?: string; readonly severity?: string }
+              )[];
+            }
           >;
         };
         // An unreachable audit endpoint exits 0 with `{ message, error }` and no
@@ -150,12 +174,30 @@ describe('a Workers scaffold resolves its npm dependencies', () => {
           report.message ?? 'npm audit returned no report',
         ).toBeDefined();
         const through = new Set(['wrangler', 'miniflare']);
-        const found = Object.entries(report.vulnerabilities ?? {})
-          .filter(([, entry]) => entry.severity === 'high' || entry.severity === 'critical')
-          .filter(([name, entry]) => through.has(name) || entry.effects.some((e) => through.has(e)))
-          .map(([name, entry]) => `${name} (${entry.severity})`);
+        const serious = (severity: string | undefined): boolean =>
+          severity === 'high' || severity === 'critical';
+        const ghsa = (url: string | undefined): string | undefined =>
+          /GHSA(?:-[0-9a-z]{4}){3}/i.exec(url ?? '')?.[0];
+        const reached = Object.entries(report.vulnerabilities ?? {}).filter(
+          ([name, entry]) => through.has(name) || entry.effects.some((e) => through.has(e)),
+        );
+        // Every serious advisory a package reaching wrangler or miniflare carries,
+        // by its own GHSA id; a `via` string only names the package it inherits from.
+        const advisories = reached.flatMap(([name, entry]) =>
+          entry.via
+            .filter((via) => typeof via !== 'string' && serious(via.severity))
+            .map((via) => ({ name, id: ghsa(typeof via === 'string' ? undefined : via.url) })),
+        );
+        const found = advisories
+          .filter((advisory) => advisory.id === undefined || !ACCEPTED_ADVISORIES.has(advisory.id))
+          .map((advisory) => `${advisory.name} (${advisory.id ?? 'no GHSA id'})`);
+        const stale = [...ACCEPTED_ADVISORIES.keys()].filter(
+          (id) => !advisories.some((advisory) => advisory.id === id),
+        );
 
         expect(found).toEqual([]);
+        // An accepted advisory npm no longer reports was fixed upstream: remove it.
+        expect(stale, 'remove these from ACCEPTED_ADVISORIES').toEqual([]);
       } finally {
         await nodeFs.rm(dir, { recursive: true });
       }
