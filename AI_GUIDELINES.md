@@ -1127,7 +1127,7 @@ Reviewers must verify:
 **Applies to every AI agent working this repository — Claude Code, ChatGPT/Codex, Roo Code, and any
 future one.** On GitLab, CodeRabbit never reviews a merge request: `.coderabbit.yaml` keeps
 `auto_review.enabled: false`, and no review is requested on the merge request. CodeRabbit reviews
-the branch locally, before its one push, through its CLI, run from the workspace root:
+the branch locally, before each push, through its CLI, run from the workspace root:
 
 ```bash
 coderabbit review --agent --committed --base-commit "$(git merge-base HEAD origin/develop)"
@@ -1152,8 +1152,10 @@ bun ~/Projects/setu-review/skills/code-review/scripts/cr_cli.ts summary   # into
    gets no CodeRabbit review: the docs-claims pass is its review, and it is required on every docs
    branch and every fix range of one (maintainer decision 2026-12-03). A `main` → `develop`
    back-merge is excluded too (it carries already-reviewed commits).
-4. **Limits.** 3 CLI reviews an hour and 100–300 files a review; split a large diff with `--dir` per
-   area.
+4. **Limits.** 3 CLI reviews an hour and 100–300 files a review. Split a large diff with `--dir` per
+   area (`--dir` takes the changes under one folder). Files at the repository root are reached by no
+   `--dir` area, and `--dir .` is the whole diff again, so when the root files and the areas cannot
+   all be covered within the limit, split the change into smaller branches.
 5. **The record.** The merge request description carries the findings table (`cr_cli.ts summary`, or
    the same table written by hand without the wrapper: each finding, its severity, where, and its
    outcome), so every finding and its outcome is visible on GitLab; on the maintainer's machine the
@@ -1161,7 +1163,9 @@ bun ~/Projects/setu-review/skills/code-review/scripts/cr_cli.ts summary   # into
 
 **Why the CLI.** GitHub flagged the `setu-ts` organisation on 2026-11-29 after 48 workflow runs in
 one day, caused by pushing each small fix after a review. Reviewing before the push means one push
-per branch, and CodeRabbit's review of a private GitLab project would need a paid plan.
+per review round, and CodeRabbit's review of a private GitLab project would need a paid plan.
+Feedback on a merge request, from a person or a later review, starts a new round: fix it as local
+commits, review the new head (our passes, then the CLI until clean), and push once.
 
 ## 17. Violation Handling
 
