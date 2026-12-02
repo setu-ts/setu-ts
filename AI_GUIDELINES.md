@@ -1137,8 +1137,8 @@ bun ~/Projects/setu-review/skills/code-review/scripts/cr_cli.ts summary   # into
 ```
 
 1. **Order.** The branch's own code-review and docs-claims passes (and the security audit, where the
-   plan requires one) run first; then the CLI on the same committed head; then the fixes, as local
-   commits; then the CLI again on the new head.
+   plan requires one, or the diff crosses a trust boundary) run first; then the CLI on the same
+   committed head; then the fixes, as local commits; then the CLI again on the new head.
 2. **Stop condition.** Repeat until the wrapper prints "clean": the last run raised nothing new,
    nothing is still open, and nothing marked fixed was raised again. The CLI gives no merge-risk
    rating, so this replaces "re-request while Merge Risk is above Minimal".

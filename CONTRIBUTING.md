@@ -48,9 +48,9 @@ untriaged, untrusted changes from consuming project resources or being merged as
 validated.
 
 After accepting a contribution, a maintainer reproduces the change in a trusted repository branch,
-where the full validation suite and an optional CodeRabbit review can run. Fork PRs are proposals;
-the validated repository-branch PR is the one that can merge. Please do not ask maintainers to run
-those services before the change has been accepted for review.
+where the full validation suite (`ci:local`) and the CodeRabbit CLI review run. Fork PRs are
+proposals; the validated repository-branch PR is the one that can merge. Please do not ask
+maintainers to run those services before the change has been accepted for review.
 
 For work performed in a repository branch, install Node 24 and pnpm 12.11.2, then run
 `pnpm install --frozen-lockfile`. Deno is on `PATH` only where a Deno runtime is the subject:
