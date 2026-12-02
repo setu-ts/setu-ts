@@ -923,7 +923,7 @@ here.
 - **Move to GitLab, phase 1** (`CLAUDE.md` + `AI_GUIDELINES.md` + `scripts/changelog-prs.ts` — merge
   requests on GitLab, the CodeRabbit CLI review before the push, the `ci:local` merge gate, and
   `release:verify` reading GitLab merge commits and `!N`; `chore/` approved by the maintainer
-  2026-12-02) — complete (MR pending).
+  2026-12-02) — complete (MR !1).
 - **Next milestone** — Milestone 143, the `v0.13.0` smoke closeout: 248 rows in eighteen letters
   (M143a–M143r) cut into eight lanes that can be built in parallel sessions, all shipping in
   `0.14.0`; the first wave (M143a, b, c, i, o, p, q and r) is complete.
