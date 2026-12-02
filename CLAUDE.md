@@ -1216,9 +1216,10 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   referenced as `!N` (GitLab's notation; `#N` on GitLab means an issue). The GitHub repository,
   `setu-ts/setu-ts`, is kept as the `github` remote for history only: GitHub flagged the `setu-ts`
   organisation on 2026-11-29, which hid it and cancelled its CI. Everything up to PR #622 keeps its
-  `#N` references. Releases, npm trusted publishing and the website build still point at GitHub
-  until they are moved (phase 4 of the move); `docs/releasing.md` describes them as they are.
-  Elsewhere in this file and AI_GUIDELINES.md, "PR" means a merge request.
+  `#N` references. Releases, npm trusted publishing, the website build, `CONTRIBUTING.md` and the PR
+  template still point at GitHub until they are moved (phase 4 of the move); `docs/releasing.md`
+  describes them as they are. Elsewhere in this file and AI_GUIDELINES.md, "PR" means a merge
+  request.
 - **Two long-lived branches; merge requests target `develop` except release and hotfix merge
   requests, which target `main`.** `develop` is where milestones, fixes and docs integrate. `main`
   means "the last release": it moves only when a release merge request merges. Both are protected on
@@ -1270,7 +1271,7 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   every finding is answered in the ledger — fixed with its commit, refuted or declined with the
   evidence, or deferred with the owning milestone — instead of in a thread. Verify before agreeing:
   several findings have been right about the defect and wrong about the mechanism. A finding against
-  a plan the merge request deletes is declined, and any implementation half of it is fixed. Run it
+  a plan the merge request archives is declined, and any implementation half of it is fixed. Run it
   again on each new head until the wrapper prints "clean": nothing new, nothing open, nothing marked
   fixed raised again. The CLI gives no merge-risk rating; that clean run is the stop condition.
   Applies to `feat/…`, `fix/…`, `hotfix/…`, `release/…` and `chore/…` branches; `docs/…` branches
@@ -1278,28 +1279,35 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   CLI allows 3 reviews an hour and 100–300 files a review (split a large diff with `--dir`).
 - **The merge gate, until GitLab CI exists.** A merge request merges only with this evidence in its
   description, all on the exact head commit (maintainer decision 2026-12-03):
-  - **Always:** a full `pnpm run ci:local`; both publish gates (`release:publish --dry-run`,
-    `release:verify <version>`); `pnpm run audit:ci`; `pnpm run check:browser`; the clean CodeRabbit
-    CLI run with its ledger table (`cr_cli.ts summary`); the code-review and docs-claims passes; and
-    the security audit record where the plan requires one.
+  - **Always:** a full `pnpm run ci:local --include compat --include node-build` (GitHub's
+    `boundary-compatibility` and `node-build` jobs, which a plain `ci:local` skips); the publish
+    gates (`release:publish --dry-run`, `release:verify <version>`, `pnpm run check:versions`);
+    `pnpm run audit:ci`; `pnpm run check:browser`; the clean CodeRabbit CLI run with its ledger
+    table (`cr_cli.ts summary`); the code-review and docs-claims passes; and the security audit
+    record where the plan requires one.
   - **When the change touches what they check:** `pnpm run check:deploy` (and
     `check:deploy --cluster --workspace`) for deployment output, Dockerfiles, Compose, Kubernetes or
-    the CLI templates that write them; `pnpm run test:deno-lane` for runtime or package code.
+    the CLI templates that write them; `pnpm run test:deno-lane` (or `--include deno-lane`) for
+    runtime or package code; the website build (`website.yml`'s steps) for changes under `docs/`,
+    `website/`, `assets/`, `package.json` or the lockfile.
   - **A merge into `main`:** `git ls-tree -r --name-only HEAD -- plans ROADMAP.md` prints nothing.
 
-  `ci:local` alone is NOT the old GitHub workflow: it runs the static, CLI, messaging, packages and
-  tooling shards, but not GitHub CI's `browser`, `deploy`, `audit` or `main-branch-tree` jobs, which
-  is why the gate names them. (GitHub's `deno-view-plugin-resolution` job installed the published
-  view plugin from npm, so it checked a release, not the branch, and has no place in the gate.)
-  Hosted CI on a self-hosted runner replaces this list later.
+  A plain `ci:local` is NOT the old GitHub workflow: it runs the static, CLI, messaging, packages
+  and tooling shards and the merged CLI coverage, but not GitHub CI's `boundary-compatibility`,
+  `node-build`, `deno-lane`, `browser`, `deploy`, `audit` or `main-branch-tree` jobs, the
+  `check:versions` step, or the website build, which is why the gate names each of them. (GitHub's
+  `deno-view-plugin-resolution` job installed the published view plugin from npm, so it checked a
+  release, not the branch, and has no place in the gate.) Hosted CI on a self-hosted runner replaces
+  this list later.
 
 - **Record the merge request number in the same merge request.** The CLAUDE.md "Current status"
   entry and the CHANGELOG entry need the number, which does not exist until the merge request does,
   so the order is: commit the status entry as "complete (MR pending)" → push with
   `-o merge_request.create` → edit the entry to the real `!N` → commit and push again. That second
   push is the one exception to one-push-per-round, and the merged history never carries "MR
-  pending". That last commit changes only the status line and the CHANGELOG reference, so the merge
-  gate's evidence stays on the head before it; the description names both heads. Same for the
-  ROADMAP row and the plan archiving — all of it ships in the milestone's own merge request (see
-  "Before reporting a task done"). A non-milestone entry in `CHANGELOG.md` names its merge request
-  as `!N`; `release:verify` reads GitLab merge commits and checks for it.
+  pending". That last commit changes only the status line, the ROADMAP row and the CHANGELOG
+  reference, so the merge gate's evidence stays on the head before it, plus `pnpm run fmt:check` and
+  `pnpm run check:docs` on the final head (a rewrapped paragraph can fail them); the description
+  names both heads. Same for the plan archiving — all of it ships in the milestone's own merge
+  request (see "Before reporting a task done"). A non-milestone entry in `CHANGELOG.md` names its
+  merge request as `!N`; `release:verify` reads GitLab merge commits and checks for it.

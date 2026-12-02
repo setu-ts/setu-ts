@@ -997,7 +997,8 @@ Closes #123
   the merge gate refuses a merge request into `main` whose tree holds either, and the back-merge
   restores them on `develop` (`docs/releasing.md`, "Keep plans and the roadmap off `main`").
 - No direct commits to `develop`, `main` or `master`.
-- All PRs require review and CI to pass.
+- All merge requests require review and the merge gate (CLAUDE.md, "The merge gate, until GitLab CI
+  exists") to pass.
 
 ### 15.4 Every New Task Starts in a New Worktree
 

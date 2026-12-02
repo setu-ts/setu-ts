@@ -238,9 +238,11 @@ git rm -r -q plans ROADMAP.md
 git commit -m "chore(release): keep plans and the roadmap off main"
 ```
 
-The CI job **Main branch tree** fails any pull request into `main`, release or hotfix, whose tree
-still holds either path. Nothing outside them may link into them — `check:docs` resolves even a
-GitHub URL to this repository locally — so name them in text.
+Since the move to GitLab (2026-12-02), the merge gate refuses any merge request into `main`, release
+or hotfix, whose tree still holds either path (`git ls-tree -r --name-only HEAD -- plans ROADMAP.md`
+must print nothing); on GitHub the CI job **Main branch tree** did this. Nothing outside them may
+link into them — `check:docs` resolves even a GitHub URL to this repository locally — so name them
+in text.
 
 **The back-merge restores them.** Merging `main` into `develop` would carry the removal back, so
 take `develop`'s copies before committing the merge. The restore needs a commit `main` cannot hold,

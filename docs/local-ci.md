@@ -1,4 +1,4 @@
-# Optional local CI accelerator
+# Local CI runner
 
 This runner needs Linux and Docker. Since the move to GitLab (2026-12-02), and until GitLab CI
 exists, a full `pnpm run ci:local` on a merge request's head is part of the merge gate that
