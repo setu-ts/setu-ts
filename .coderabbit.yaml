@@ -1,5 +1,5 @@
 # CodeRabbit never reviews a merge request. Since the move to GitLab (2026-12-02) it reviews each
-# branch before its one push, through its CLI, which reads this file for its settings; findings are
+# branch before each push, through its CLI, which reads this file for its settings; findings are
 # answered in the branch's ledger (AI_GUIDELINES §16.7). `docs/…` branches get no CodeRabbit
 # review: the docs-claims pass is their review.
 #

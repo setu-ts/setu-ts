@@ -1298,7 +1298,8 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   `release/…` and `chore/…` branches; a `docs/…` branch gets NO CodeRabbit review — the docs-claims
   pass is its review, and it is required (maintainer, 2026-12-03); a `main` → `develop` back-merge
   is excluded too (already-reviewed commits). AI_GUIDELINES §16.7 is canonical; the CLI allows 3
-  reviews an hour and 100–300 files a review (split a large diff with `--dir`).
+  reviews an hour and 100–300 files a review (split a large diff with `--dir`; files at the
+  repository root need §16.7 item 4).
 - **The merge gate, until GitLab CI exists.** A merge request merges only with this evidence in its
   description, all on the exact head commit (maintainer decision 2026-12-03):
   - **Always:** a full `pnpm run ci:local --include compat --include node-build` (GitHub's
