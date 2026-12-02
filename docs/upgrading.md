@@ -12,6 +12,14 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Upgrade `ws` to 8.23.0 or later (`@setu-ts/runtime`, `@setu-ts/websocket-plugin`)
+
+The optional `ws` peer, the Node WebSocket server, now requires `^8.23.0`: `ws` 8.18 to 8.22 have
+GHSA-37g9-w4hg-h9qr (memory exhaustion through unbounded automatic pong replies). An application
+that installed `ws` itself and is on an older release gets a peer warning. Run
+`npm install ws@^8.23.0` (or the same with pnpm, Bun or Deno's `npm:ws@^8.23.0`); nothing else
+changes.
+
 ### Malformed WebSocket handshakes are refused on Deno and Workers (`@setu-ts/runtime`)
 
 Deno and Workers now refuse a handshake that Node's `ws` refuses, before the connection opens. A

@@ -41,10 +41,10 @@ import { npmInstall, npmRun, startOverlay } from '../fixtures/node-project.ts';
 
 /**
  * High advisories accepted through wrangler or miniflare, by GHSA id. Each is
- * accepted only while no version the scaffold can pin fixes it; the audit test
- * fails once npm stops reporting it, so the entry is removed with its cause.
- * That check audits the scaffold's own wrangler pin: when the pin moves, check
- * again whether the newer wrangler's miniflare still needs the entry.
+ * accepted only while no version the scaffold can pin fixes it. The audit test
+ * fails once npm stops reporting it for the scaffold's PINNED wrangler, so a fix
+ * shipped only in a newer wrangler leaves it green: when wrangler releases,
+ * check whether its miniflare still needs the entry, and move the pin.
  */
 const ACCEPTED_ADVISORIES: ReadonlyMap<string, string> = new Map([
   // ws, recorded 2026-11-27, fixed in 8.23.0. Every miniflare 4 release pins ws
@@ -132,9 +132,9 @@ describe('a Workers scaffold resolves its npm dependencies', () => {
   // wrangler or miniflare, so an unrelated package's new advisory cannot fail it.
   //
   // Accepted advisories are listed by GHSA id with the reason; nothing else is
-  // ignored. Each entry must still be reported: once an upstream release fixes
-  // it, the test fails until the entry is removed, so an exception cannot
-  // outlive its cause.
+  // ignored. Each entry must still be reported for the pinned wrangler: once
+  // a release at that pin fixes it, the test fails until the entry is removed
+  // (a fix only in a newer wrangler needs the pin moved; see ACCEPTED_ADVISORIES).
   it(
     'installs no High or Critical advisory through wrangler or miniflare',
     { skip: !hasNpm && !onCi },
