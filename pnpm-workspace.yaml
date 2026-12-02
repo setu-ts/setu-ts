@@ -67,8 +67,11 @@ ignoreWorkspaceCycles: true
 # GHSA-4w7w-5xrc-9h26, GHSA-xjj6-f33q-929c and GHSA-qrxm-fqhp-jwvm (M135 audit F4).
 # @prisma/config 7.10.1 (under the prisma CLI database-plugin generates its MySQL test client
 # with) pins effect 3.20.0; 3.22.1 fixes GHSA-7589-6fvf-x4pw.
+# cross-spawn 7.0.x (through eslint, foreground-child and prisma's dev server) has GHSA-ghv9-86vm-4v8m;
+# 7.1.0 fixes it within the same major, which every one of those parents requests.
 overrides:
   '@azure/msal-node': ^7.1.0
+  'cross-spawn@^7': ^7.1.0
   '@prisma/config>effect': ^3.22.1
   '@qdrant/js-client-rest>undici': 7.30.1
 
@@ -93,6 +96,12 @@ allowBuilds:
 # reached only through dev tooling (vitest, vite, tinyglobby, fdir); no published package
 # depends on it at runtime (`pnpm why picomatch -r --prod` is empty). Remove this entry and
 # let the scan pick up the fix once picomatch publishes one.
+# GHSA-37g9-w4hg-h9qr (ws, fixed in 8.23.0): every miniflare release pins ws between 8.18.0 and
+# 8.21.0, and wrangler pins miniflare, so no override here reaches it without forcing a ws minor
+# miniflare does not accept. ws runs inside `wrangler dev` only (apps/full-stack and
+# apps/realtime-clients' dev servers), never in a published package. The scaffold's own audit test
+# (packages/cli workers-install-e2e) fails once npm stops reporting it; remove this entry then.
 auditConfig:
   ignoreGhsas:
     - GHSA-fc5q-39xc-vjpf
+    - GHSA-37g9-w4hg-h9qr
