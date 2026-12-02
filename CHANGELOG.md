@@ -912,6 +912,11 @@ All notable changes to this project are documented here. The format follows
   later adapter call refuses. A session the application switches itself with `SET SESSION` after the
   check, connections the pool opened before `connect()`, and mysql-proxy (no connection held) are
   not covered. mysql2 fixes the escaping in sidorares/node-mysql2#4684, not yet in a stable release.
+- **`@setu-ts/runtime`, `@setu-ts/cli` (!2).** The optional `ws` peer of `@setu-ts/runtime` (the
+  Node WebSocket server, which websocket-plugin uses on Node) and the range `setu add` writes for it
+  now start at `^8.23.0`, up from `^8.18.0`: every `ws` 8.x below 8.23.0 has GHSA-37g9-w4hg-h9qr,
+  memory exhaustion through unbounded automatic pong replies. Raise `ws` in the application's
+  `package.json` to `^8.23.0`; `docs/upgrading.md` says what each package manager does meanwhile.
 
 ## [0.13.0] — 2026-11-17
 
