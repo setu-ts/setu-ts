@@ -43,6 +43,8 @@ import { npmInstall, npmRun, startOverlay } from '../fixtures/node-project.ts';
  * High advisories accepted through wrangler or miniflare, by GHSA id. Each is
  * accepted only while no version the scaffold can pin fixes it; the audit test
  * fails once npm stops reporting it, so the entry is removed with its cause.
+ * That check audits the scaffold's own wrangler pin: when the pin moves, check
+ * again whether the newer wrangler's miniflare still needs the entry.
  */
 const ACCEPTED_ADVISORIES: ReadonlyMap<string, string> = new Map([
   // ws, recorded 2026-11-27, fixed in 8.23.0. Every miniflare 4 release pins ws
