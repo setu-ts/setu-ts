@@ -291,13 +291,19 @@ merged yet, and fails on the tag (#452). JSR's slow-type dry run is replaced by 
 
 ### 3. Merge, tag, and let CI publish
 
+> **Blocked since the move to GitLab (2026-12-02).** The publish workflow (`release.yml`) and npm's
+> trusted publisher are bound to the GitHub repository `setu-ts/setu-ts`, whose organisation GitHub
+> flagged on 2026-11-29, and `origin` is now GitLab: a tag pushed to `origin` starts nothing. Until
+> publishing moves to GitLab (phase 4 of the move), do not cut a release. The tag push below names
+> the `github` remote for when that repository works again.
+
 Open the release merge request into `main` (its CodeRabbit CLI review done before the push), and
 merge with a merge commit. Tag the merged commit, after confirming its SHA and running release
 verification there:
 
 ```fish
 git tag v0.9.0 <reviewed-main-merge-sha>
-git push origin v0.9.0
+git push github v0.9.0
 ```
 
 `release.yml` has four jobs. `gates` has `contents: read` and runs as nine parallel shards, split
