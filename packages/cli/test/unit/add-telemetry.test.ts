@@ -49,7 +49,7 @@ it.each([
 
 it('moves an optional peer out of devDependencies when it records the runtime pin', () => {
   const source = JSON.stringify({
-    peerDependencies: { ws: '^8.18.0' },
+    peerDependencies: { ws: '^8.23.0' },
     peerDependenciesMeta: { ws: { optional: true } },
     devDependencies: { ws: '^8.17.0', vitest: '^4.0.0' },
   });

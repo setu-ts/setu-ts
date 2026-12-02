@@ -63,7 +63,8 @@ export const CLIENT_RANGES: Readonly<Record<string, string>> = {
   'swagger-ui-dist': SWAGGER_UI_DIST_VERSION,
   // The Node WebSocket server is an optional peer of `@setu-ts/runtime`; a
   // package manager never installs it for the consumer (M113h §3.8).
-  ws: '^8.18.0',
+  // 8.23.0 fixes GHSA-37g9-w4hg-h9qr (memory exhaustion via unbounded automatic pong replies).
+  ws: '^8.23.0',
   zod: '^4.6.6',
 };
 

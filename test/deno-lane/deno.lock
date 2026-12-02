@@ -54,7 +54,7 @@
     "npm:react-router@8": "8.4.0_react@19.3.0",
     "npm:redis@6": "6.2.1_@opentelemetry+api@1.9.1",
     "npm:tsx@^4.23.0": "4.23.15",
-    "npm:ws@^8.18.0": "8.22.0",
+    "npm:ws@^8.23.0": "8.23.0",
     "npm:xml-crypto@6": "6.3.3",
     "npm:zod@^4.6.6": "4.6.6"
   },
@@ -3434,8 +3434,8 @@
     "wrappy@1.0.2": {
       "integrity": "sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ=="
     },
-    "ws@8.22.0": {
-      "integrity": "sha512-Ydggc987+RO0AnWtZ/7Wq9FtNvcrL1b/RO0ud9mWjUPgDrsAAwQSF51sm2hm1XofbU/4jkpGEsLFsZZxU+1DOg=="
+    "ws@8.23.0": {
+      "integrity": "sha512-wCkmX8QMOrKjgO8HW2WyDbTSGeqkocxgDzS9iR79rEAexty6/2qzilx3Ag8Tqf9ykop3irLKle0MtVn5qjVnoQ=="
     },
     "xml-crypto@6.3.3": {
       "integrity": "sha512-qJnp4Dv5tH8CPzXKitFcLiCxPcy3SnPVQ9eY4qKKsHahf7/Ri7zDwjWaBACarMkT0T6FP+LWzdibO+19b136rg==",
@@ -3827,7 +3827,7 @@
           "npm:@hono/node-server@2",
           "npm:esbuild@0.28",
           "npm:vitest@5.0.3",
-          "npm:ws@^8.18.0"
+          "npm:ws@^8.23.0"
         ]
       },
       "jsr:@setu-ts/scheduler-plugin@0.13.0": {
@@ -3927,7 +3927,7 @@
       "jsr:@setu-ts/websocket-plugin@0.13.0": {
         "dependencies": [
           "npm:vitest@5.0.3",
-          "npm:ws@^8.18.0"
+          "npm:ws@^8.23.0"
         ]
       },
       "jsr:@setu-ts/worker-pool-plugin@0.13.0": {

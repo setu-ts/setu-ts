@@ -12,6 +12,17 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Upgrade `ws` to 8.23.0 or later (`@setu-ts/runtime`, `@setu-ts/cli`)
+
+`@setu-ts/runtime`'s optional `ws` peer, the Node WebSocket server (websocket-plugin uses it on
+Node), now requires `^8.23.0`: every `ws` 8.x below 8.23.0 has GHSA-37g9-w4hg-h9qr (memory
+exhaustion through unbounded automatic pong replies). Raise `ws` in your `package.json` to `^8.23.0`
+and reinstall; nothing else changes. Until you do, package managers differ: npm upgrades a `^8.x`
+range to 8.23 on its own but refuses to install (ERESOLVE) when `ws` is pinned to an older exact
+version; pnpm warns and keeps the old version; Bun keeps the old version without a warning. A
+project `setu add websocket` wrote earlier keeps its `^8.18.0` range, so this edit is the fix there
+too.
+
 ### Malformed WebSocket handshakes are refused on Deno and Workers (`@setu-ts/runtime`)
 
 Deno and Workers now refuse a handshake that Node's `ws` refuses, before the connection opens. A
