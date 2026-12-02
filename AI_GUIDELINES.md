@@ -1127,8 +1127,14 @@ Reviewers must verify:
 **Applies to every AI agent working this repository — Claude Code, ChatGPT/Codex, Roo Code, and any
 future one.** On GitLab, CodeRabbit never reviews a merge request: `.coderabbit.yaml` keeps
 `auto_review.enabled: false`, and no review is requested on the merge request. CodeRabbit reviews
-the branch locally, before its one push, through its CLI and the ledger wrapper in the private
-review system:
+the branch locally, before its one push, through its CLI, run from the workspace root:
+
+```bash
+coderabbit review --agent --committed --base-commit "$(git merge-base HEAD origin/develop)"
+```
+
+On the maintainer's machine the private review system wraps that command and keeps a ledger of the
+findings and their answers:
 
 ```bash
 bun ~/Projects/setu-review/skills/code-review/scripts/cr_cli.ts run --base origin/develop
@@ -1139,18 +1145,19 @@ bun ~/Projects/setu-review/skills/code-review/scripts/cr_cli.ts summary   # into
 1. **Order.** The branch's own code-review and docs-claims passes (and the security audit, where the
    plan requires one, or the diff crosses a trust boundary) run first; then the CLI on the same
    committed head; then the fixes, as local commits; then the CLI again on the new head.
-2. **Stop condition.** Repeat until the wrapper prints "clean": the last run raised nothing new,
-   nothing is still open, and nothing marked fixed was raised again. The CLI gives no merge-risk
-   rating, so this replaces "re-request while Merge Risk is above Minimal".
+2. **Stop condition.** Repeat until the run is clean (the wrapper prints "clean"): the last run
+   raised nothing new, nothing is still open, and nothing marked fixed was raised again. The CLI
+   gives no merge-risk rating, so this replaces "re-request while Merge Risk is above Minimal".
 3. **Scope.** `feat/…`, `fix/…`, `hotfix/…`, `release/…` and `chore/…` branches. A `docs/…` branch
    gets no CodeRabbit review: the docs-claims pass is its review, and it is required on every docs
    branch and every fix range of one (maintainer decision 2026-12-03). A `main` → `develop`
    back-merge is excluded too (it carries already-reviewed commits).
 4. **Limits.** 3 CLI reviews an hour and 100–300 files a review; split a large diff with `--dir` per
    area.
-5. **The record.** The merge request description carries `cr_cli.ts summary`'s table, so every
-   finding and its outcome is visible on GitLab, and the review system scores the branch from the
-   ledger after it merges.
+5. **The record.** The merge request description carries the findings table (`cr_cli.ts summary`, or
+   the same table written by hand without the wrapper: each finding, its severity, where, and its
+   outcome), so every finding and its outcome is visible on GitLab; on the maintainer's machine the
+   review system also scores the branch from the ledger after it merges.
 
 **Why the CLI.** GitHub flagged the `setu-ts` organisation on 2026-11-29 after 48 workflow runs in
 one day, caused by pushing each small fix after a review. Reviewing before the push means one push

@@ -1291,34 +1291,36 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   declined with the evidence, or deferred with the owning milestone — instead of in a thread. Verify
   before agreeing: several findings have been right about the defect and wrong about the mechanism.
   A finding against a plan the merge request archives is declined, and any implementation half of it
-  is fixed. Run it again on each new head until the wrapper prints "clean": nothing new, nothing
-  open, nothing marked fixed raised again. The CLI gives no merge-risk rating; that clean run is the
-  stop condition. Applies to `feat/…`, `fix/…`, `hotfix/…`, `release/…` and `chore/…` branches; a
-  `docs/…` branch gets NO CodeRabbit review — the docs-claims pass is its review, and it is required
-  (maintainer, 2026-12-03); a `main` → `develop` back-merge is excluded too (already-reviewed
-  commits). AI_GUIDELINES §16.7 is canonical; the CLI allows 3 reviews an hour and 100–300 files a
-  review (split a large diff with `--dir`).
+  is fixed. Run it again on each new head until it is clean: the last run raised nothing new,
+  nothing is still open, and nothing marked fixed was raised again (the wrapper prints "clean";
+  without it, compare the run with the findings already answered). The CLI gives no merge-risk
+  rating; that clean run is the stop condition. Applies to `feat/…`, `fix/…`, `hotfix/…`,
+  `release/…` and `chore/…` branches; a `docs/…` branch gets NO CodeRabbit review — the docs-claims
+  pass is its review, and it is required (maintainer, 2026-12-03); a `main` → `develop` back-merge
+  is excluded too (already-reviewed commits). AI_GUIDELINES §16.7 is canonical; the CLI allows 3
+  reviews an hour and 100–300 files a review (split a large diff with `--dir`).
 - **The merge gate, until GitLab CI exists.** A merge request merges only with this evidence in its
   description, all on the exact head commit (maintainer decision 2026-12-03):
   - **Always:** a full `pnpm run ci:local --include compat --include node-build` (GitHub's
     `boundary-compatibility` and `node-build` jobs, which a plain `ci:local` skips); the publish
     gates (`release:publish --dry-run`, `release:verify <version>`, `pnpm run check:versions`);
-    `pnpm run audit:ci`; `pnpm run check:browser`; the clean CodeRabbit CLI run with its ledger
-    table (`cr_cli.ts summary`); the code-review and docs-claims passes; and the security audit
-    record where the plan requires one or the diff crosses a trust boundary (see "Verification"). A
-    `docs/…` branch drops only two items, the CodeRabbit CLI run and the code review, both replaced
-    by the docs-claims pass on its head; a `main` → `develop` back-merge drops the CodeRabbit CLI
-    run (its commits were reviewed). Every other item still applies to both, including the tests
-    that read documentation (they run in `ci:local`) and the website build for the paths
-    `website.yml` watches.
+    `pnpm run audit:ci`; `pnpm run check:browser`; the clean CodeRabbit CLI run with its findings
+    table (`cr_cli.ts summary`, or the same table written by hand without the wrapper); the
+    code-review and docs-claims passes; and the security audit record where the plan requires one or
+    the diff crosses a trust boundary (see "Verification"). A `docs/…` branch drops only two items,
+    the CodeRabbit CLI run and the code review, both replaced by the docs-claims pass on its head; a
+    `main` → `develop` back-merge drops the CodeRabbit CLI run (its commits were reviewed). Every
+    other item still applies to both, including the tests that read documentation (they run in
+    `ci:local`) and the website build for the paths `website.yml` watches.
   - **When the change touches what they check:** `pnpm run check:deploy` (and
     `check:deploy --cluster --workspace`) for deployment output, Dockerfiles, Compose, Kubernetes or
     the CLI templates that write them; `pnpm run test:deno-lane` (or `--include deno-lane`) for
     runtime or package code; the website build (`website.yml`'s steps) for changes under the paths
     `website.yml` watches (`docs/`, `website/`, `assets/`, `scripts/generate-api-docs.ts`,
     `package.json`, the lockfile); the published-package compat suite for changes under `compat/` or
-    to `compat.yml` (`cd compat && npm install && npm run test:node && npm run test:bun`; it
-    installs the published `@setu-ts` packages).
+    to `compat.yml` (`cd compat && npm install && npm run test:node`, then
+    `bun install && bun run test:bun`, as `compat.yml` runs them; it installs the published
+    `@setu-ts` packages).
   - **A merge into `main`:** `git ls-tree -r --name-only HEAD -- plans ROADMAP.md` prints nothing.
 
   A plain `ci:local` is NOT the old GitHub workflow: it runs the static, CLI, messaging, packages
