@@ -1277,11 +1277,22 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   and a `main` → `develop` back-merge are excluded, as before. AI_GUIDELINES §16.7 is canonical; the
   CLI allows 3 reviews an hour and 100–300 files a review (split a large diff with `--dir`).
 - **The merge gate, until GitLab CI exists.** A merge request merges only with this evidence in its
-  description: a full `pnpm run ci:local` and both publish gates (`release:publish --dry-run`,
-  `release:verify <version>`) passing on the exact head commit, the clean CodeRabbit CLI run with
-  its ledger table (`cr_cli.ts summary`), the code-review and docs-claims passes, and the security
-  audit record where the plan requires one. `ci:local` runs the same jobs as the old GitHub
-  workflow, so this is the same bar run locally; hosted CI on a self-hosted runner is added later.
+  description, all on the exact head commit (maintainer decision 2026-12-03):
+  - **Always:** a full `pnpm run ci:local`; both publish gates (`release:publish --dry-run`,
+    `release:verify <version>`); `pnpm run audit:ci`; `pnpm run check:browser`; the clean CodeRabbit
+    CLI run with its ledger table (`cr_cli.ts summary`); the code-review and docs-claims passes; and
+    the security audit record where the plan requires one.
+  - **When the change touches what they check:** `pnpm run check:deploy` (and
+    `check:deploy --cluster --workspace`) for deployment output, Dockerfiles, Compose, Kubernetes or
+    the CLI templates that write them; `pnpm run test:deno-lane` for runtime or package code.
+  - **A merge into `main`:** `git ls-tree -r --name-only HEAD -- plans ROADMAP.md` prints nothing.
+
+  `ci:local` alone is NOT the old GitHub workflow: it runs the static, CLI, messaging, packages and
+  tooling shards, but not GitHub CI's `browser`, `deploy`, `audit` or `main-branch-tree` jobs, which
+  is why the gate names them. (GitHub's `deno-view-plugin-resolution` job installed the published
+  view plugin from npm, so it checked a release, not the branch, and has no place in the gate.)
+  Hosted CI on a self-hosted runner replaces this list later.
+
 - **Record the merge request number in the same merge request.** The CLAUDE.md "Current status"
   entry and the CHANGELOG entry need the number, which does not exist until the merge request does,
   so the order is: commit the status entry as "complete (MR pending)" → push with
