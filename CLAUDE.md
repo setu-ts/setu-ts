@@ -1258,9 +1258,10 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   branch is outward-facing and their call to time. Open the merge request with the push itself, so
   no other tool is needed:
   `git push -o merge_request.create -o merge_request.target=develop -o merge_request.title="<title>" origin <branch>`
-  (`merge_request.target=main` for a release or hotfix), then set the description in the GitLab web
-  view. Every push stays batched: one push per review round (CLAUDE.local.md, and setu-review
-  RULES.md §0).
+  (`merge_request.target=main` for a release or hotfix), then set the description with GitLab's CLI,
+  which is logged in on this machine:
+  `glab mr update <N> -R dkpaul911/setu-ts --description "$(cat <file>)"`. Every push stays batched:
+  one push per review round (CLAUDE.local.md, and setu-review RULES.md §0).
 - **CodeRabbit reviews before the push, through its CLI — never on the merge request.** On GitLab
   the project gets no CodeRabbit merge-request review (`.coderabbit.yaml` keeps
   `auto_review.enabled: false`, and no review is requested). Instead, once the branch's own review

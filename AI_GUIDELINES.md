@@ -989,7 +989,8 @@ Closes #123
   request). Merge requests target `develop`, the integration branch, except release and hotfix merge
   requests, which target `main`. Open one with the push itself:
   `git push -o merge_request.create -o merge_request.target=develop origin <branch>`
-  (`merge_request.target=main` for a release or hotfix). Reference a merge request as `!N`.
+  (`merge_request.target=main` for a release or hotfix), and set its description with
+  `glab mr update <N> --description …`. Reference a merge request as `!N`.
 - `main` holds only the last release: it changes only through a release or hotfix PR, merged with a
   merge commit, and every merge into it is followed by a back-merge PR from `main` into `develop`.
 - `plans/` and `ROADMAP.md` never reach `main`. A release branch removes them in its last commit,
