@@ -45,9 +45,9 @@ import { npmInstall, npmRun, startOverlay } from '../fixtures/node-project.ts';
  * fails once npm stops reporting it, so the entry is removed with its cause.
  */
 const ACCEPTED_ADVISORIES: ReadonlyMap<string, string> = new Map([
-  // ws, recorded 2026-11-27, fixed in 8.23.0. Every miniflare 4 and the miniflare
-  // 5 beta the latest wrangler uses pin ws at exactly 8.21.0, so no scaffold pin
-  // clears it. ws runs inside `wrangler dev` on the
+  // ws, recorded 2026-11-27, fixed in 8.23.0. Every miniflare 4 release pins ws
+  // between 8.18.0 and 8.21.0, and so does the miniflare 5 beta the latest wrangler
+  // uses, so no scaffold pin clears it. ws runs inside `wrangler dev` on the
   // developer's machine, never in the deployed Worker.
   ['GHSA-37g9-w4hg-h9qr', 'ws through miniflare; no miniflare release pins ws >= 8.23.0 yet'],
 ]);
@@ -178,9 +178,21 @@ describe('a Workers scaffold resolves its npm dependencies', () => {
           severity === 'high' || severity === 'critical';
         const ghsa = (url: string | undefined): string | undefined =>
           /GHSA(?:-[0-9a-z]{4}){3}/i.exec(url ?? '')?.[0];
-        const reached = Object.entries(report.vulnerabilities ?? {}).filter(
-          ([name, entry]) => through.has(name) || entry.effects.some((e) => through.has(e)),
-        );
+        // npm lists only DIRECT dependents in `effects`, so a package two or more
+        // steps below wrangler or miniflare is reached by walking `effects` until
+        // no new package joins: wrangler -> miniflare -> ws -> ….
+        const entries = Object.entries(report.vulnerabilities ?? {});
+        const reaching = new Set(through);
+        for (let grew = true; grew;) {
+          grew = false;
+          for (const [name, entry] of entries) {
+            if (!reaching.has(name) && entry.effects.some((e) => reaching.has(e))) {
+              reaching.add(name);
+              grew = true;
+            }
+          }
+        }
+        const reached = entries.filter(([name]) => reaching.has(name));
         // Every serious advisory a package reaching wrangler or miniflare carries,
         // by its own GHSA id; a `via` string only names the package it inherits from.
         const advisories = reached.flatMap(([name, entry]) =>
