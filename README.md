@@ -398,7 +398,7 @@ setu-ts/
 ├── docker/                # Docker and OpenTelemetry Collector configurations
 ├── k8s/                   # Helm chart and the manifests it renders (M39)
 ├── plans/                 # One plan per milestone, archived on completion
-├── apps/                  # Example applications — 15 runnable apps (M37, M37b, M37c, M55)
+├── apps/                  # Runnable example applications, one concept each (docs/examples.md)
 ├── ARCHITECTURE.md        # Technical architecture guide
 ├── PUBLIC_API.md          # Public API contract
 ├── AI_GUIDELINES.md       # Engineering guidelines
