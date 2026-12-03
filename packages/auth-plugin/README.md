@@ -357,6 +357,19 @@ The decorator form is `@ScopedRoles`/`@ScopedPermissions` in `@setu-ts/decorator
 guide:
 [Scoped Roles](https://github.com/setu-ts/setu-ts/blob/main/docs/authorization.md#scoped-roles).
 
+**A grant source that cannot answer is an outage, not a refusal (0.14.0).** When a scoped grant
+source times out, fails, or exceeds its grant limit, the scoped guards (`requireScopedRole`,
+`requireScopedPermission`) answer `503` `Service Unavailable`
+(`Authorization grants could not be resolved.`) instead of `403`: a client sees `503` where it saw
+`403` during a grant-store outage. `requirePolicy('scoped-rbac', …)` answers `503` only when its
+target includes `context` (the request context the evaluator marks); a target that omits `context`
+still answers `403` on an outage, because the evaluator has no request state to mark. Access is
+never granted on any of them, and the reason is still reported at `error`. Application-code failures
+(`resolver-*`, `custom-roles-*`, `evaluation-failed`) keep answering `403` — they are application
+code, not a backend. An application's own `can()` call still returns `false` (its documented
+boolean); a caller that needs the distinction reads the decision explanation. The way out for an app
+that wants `403` on a source outage is to catch in its grant source and return `[]`.
+
 ## Guards
 
 Guards are free `MiddlewareFunction` factories (imported from the plugin, not methods on
@@ -680,6 +693,38 @@ when a credential was sent in the header and scheme the bearer strategies read
 application-set header is left alone, an unrelated status (including the sign-in redirect) is
 untouched, and nothing from the request is echoed into the header.
 
+**The challenge is written only where a bearer applies (0.14.0).** A `401` to a request that carried
+the configured API-key header and no bearer credential gets no `WWW-Authenticate` header — the
+challenge names a credential the route does not take, and RFC 9110 §11.6.1 asks for one applicable
+to the resource. `requireAuth({ strategies: ['api-key'] })` makes a route accept only API keys and
+send no Bearer challenge: `RequireAuthOptions.strategies` is the names of the strategies whose
+principal the route accepts (built-in names `jwt`, `issuers`, `api-key`, `session`, `auth-session`,
+or a caller-supplied strategy's `name`); unset means any, as today, an empty list is refused when
+the guard is built, and a principal authenticated by a strategy that is not listed is treated as
+unauthenticated (`401` `authentication-required`, beside the `credentials` check). A strategy name
+with a typo refuses every request on that route with `401`, which is loud. The recorded strategy
+applies only while `ctx.request.user` is the principal the plugin recorded: application middleware
+that replaces the principal (an impersonation middleware, a test double) leaves the stale name
+behind, and the swapped principal is refused with `401` — the strategy is unknown for it. A custom
+`IAuthService` that lacks `authenticateWithSource` records no strategy, so every request on a
+`strategies` route is refused with `401`.
+
+**Per-host resource (0.14.0).** `resourceServer.resourceHosts` is a predicate over the request's
+`RequestOrigin` (`{ protocol, host, origin }`). When set, a request whose origin differs from
+`resource`'s and for which the predicate returns `true` is served a metadata document naming the
+substituted resource (`resource` with its origin replaced by the request's) and a challenge whose
+`resource_metadata` points at the request's host (path unchanged, so the route registration is
+unchanged), and a token whose `aud` is that substituted resource is accepted on that host's requests
+only — a token for one tenant host is refused on every other host. The predicate is called before
+the per-origin cache on every challenge and metadata request for a non-base host, and on every
+bearer request to one when `issuers` is configured, so a host the application stops accepting is
+refused on its next request; the bounded LRU (1,000 entries) holds only the built document, never
+the predicate's answer. A throw, or a result other than `true` (a Promise from an async lookup, any
+non-boolean), is treated as `false` and warned once; a substituted URL that fails the `resource` URL
+check (https, or http on a localhost name) falls back to the fixed value, warned once per origin,
+the warned set evicting like the cache. Omit the predicate to keep the fixed value for every
+request.
+
 ### Requiring OAuth scopes
 
 `requireScopes` enforces OAuth 2.0 scopes from the token's `scope` (space-delimited) or `scp`
@@ -755,7 +800,11 @@ recorded nothing — a replaced `IAuthService`, or application middleware that s
 both `'cookie'` and `'header'` refuse. A strategy you pass in `strategies` counts only if it
 declares `credential: 'header'` or `'cookie'`; one that declares neither satisfies only `'any'`.
 Middleware that swaps the principal must also set `CREDENTIAL_SOURCE_STATE_KEY`, or the route uses
-`'any'`. `delegation` is checked after the credential.
+`'any'`. The recorded strategy applies only to the principal the plugin recorded, and its key is
+internal, so a principal swapped after `authMiddleware()` is refused with `401` on a
+`requireAuth({ strategies })` route; on any other route the strategy check does not refuse it, and a
+route's `credentials` and `delegation` options, where set, still apply to it. `delegation` is
+checked after the credential.
 
 ### Binding tokens to the tenant
 
@@ -2084,8 +2133,8 @@ MIT
 | `requireScopes`                     | function  |
 | `respondQuotaExceeded`              | function  |
 | `safeReturnTo`                      | function  |
-| `AuthorizationDeniedError`          | class     |
 | `AuthenticationUnavailableError`    | class     |
+| `AuthorizationDeniedError`          | class     |
 | `AuthPluginConfigurationError`      | class     |
 | `GrantResolutionError`              | class     |
 | `MalformedPasswordHashError`        | class     |

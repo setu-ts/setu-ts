@@ -992,6 +992,12 @@ Closes #123
   `git push -o merge_request.create -o merge_request.target=develop origin <branch>`
   (`merge_request.target=main` for a release or hotfix), and set its description with
   `glab mr update <N> -R dkpaul911/setu-ts --description …`. Reference a merge request as `!N`.
+- A merge request into `develop` is squash-merged (CLAUDE.md, "Two long-lived branches", has the
+  exact `glab mr merge` command, whose `--message` must keep GitLab's `See merge request` line): it
+  lands as one squash commit, titled with the merge request title in conventional-commit form, plus
+  the merge commit. A release or hotfix merge request into `main`, and every back-merge from `main`
+  into `develop`, merges with a merge commit and is never squashed, because those carry the history
+  `develop` and `main` share (maintainer decision 2026-12-03).
 - `main` holds only the last release: it changes only through a release or hotfix PR, merged with a
   merge commit, and every merge into it is followed by a back-merge PR from `main` into `develop`.
 - `plans/` and `ROADMAP.md` never reach `main`. A release branch removes them in its last commit,

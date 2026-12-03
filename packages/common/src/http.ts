@@ -1417,6 +1417,21 @@ export interface RouteResponseHeader {
 }
 
 /**
+ * One documented media type of a response, an entry of
+ * {@linkcode RouteResponseDocumentation.content}. An entry with no `schema` is the
+ * OpenAPI 3.1 form for raw bytes (e.g. `application/pdf`).
+ * @example
+ * ```typescript
+ * const file: RouteMediaTypeDocumentation = {}; // raw bytes, no schema
+ * ```
+ * @since 0.14.0
+ */
+export interface RouteMediaTypeDocumentation {
+  /** The media type's body schema. */
+  readonly schema?: unknown;
+}
+
+/**
  * A documented response, the value a route may put under a status in
  * {@linkcode RouteSchema.response} instead of a bare schema.
  * @example
@@ -1425,6 +1440,7 @@ export interface RouteResponseHeader {
  *   schema: Item,
  *   description: 'Created',
  *   headers: { Location: { description: 'The new item URL', required: true } },
+ *   content: { 'application/pdf': {} },
  * };
  * app.router.post('/items', { schema: { response: { 201: created } }, handler });
  * ```
@@ -1437,6 +1453,8 @@ export interface RouteResponseDocumentation {
   readonly description?: string;
   /** Response headers keyed by header name. */
   readonly headers?: Readonly<Record<string, RouteResponseHeader>>;
+  /** The response's media types, keyed by media type. */
+  readonly content?: Readonly<Record<string, RouteMediaTypeDocumentation>>;
 }
 
 /** Route tool marker shared by functional and decorated routes.

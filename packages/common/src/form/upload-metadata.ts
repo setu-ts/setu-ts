@@ -2,7 +2,8 @@
  * The upload brand: what an upload-taking middleware accepts, recorded on the
  * middleware function so a documentation generator can describe the route's
  * `multipart/form-data` body without importing the plugin that produced it.
- * `@setu-ts/openapi-plugin` does not read it yet.
+ * `@setu-ts/openapi-plugin` reads it to document an upload route as multipart
+ * (M143l §3.2).
  *
  * Like the validation brand it is a description, not a mechanism: removing it
  * changes no runtime behaviour.

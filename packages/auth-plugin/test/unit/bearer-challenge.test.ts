@@ -283,4 +283,116 @@ describe('bearer-challenge middleware', () => {
     ).rejects.toThrow('boom');
     expect(plain.headers.has('www-authenticate')).toBe(false);
   });
+
+  // M143l §3.5 rule 1: a 401 to a request that presented the API-key header and
+  // no bearer credential gets no challenge — a Bearer challenge names a scheme
+  // the request did not use.
+  describe('rule 1 — the request own credential', () => {
+    it('writes no challenge when the API-key header is present and no bearer credential was sent', async () => {
+      const { ctx, headers } = createContext({ extraHeaders: { 'x-api-key': 'k' } });
+      await run(ctx, 401, { apiKeyHeader: 'x-api-key' });
+      expect(headers.has('www-authenticate')).toBe(false);
+    });
+
+    it('writes no challenge on a thrown 401 either', async () => {
+      const { ctx, headers } = createContext({ extraHeaders: { 'x-api-key': 'k' } });
+      const error = withHttpStatusHint(
+        new Error('denied'),
+        authorizationFailureInit('authentication-required'),
+      );
+      const next = (): Promise<void> => {
+        throw error;
+      };
+      await expect(bearerChallenge({ apiKeyHeader: 'x-api-key' })(ctx, next)).rejects.toBe(error);
+      expect(headers.has('www-authenticate')).toBe(false);
+    });
+
+    it('still challenges when the API-key header is absent', async () => {
+      const { ctx, headers } = createContext({});
+      await run(ctx, 401, { apiKeyHeader: 'x-api-key' });
+      expect(headers.get('www-authenticate')).toBe('Bearer');
+    });
+
+    it('still challenges when a bearer credential was presented beside the API-key header', async () => {
+      const { ctx, headers } = createContext({
+        authorization: 'Bearer a-token',
+        extraHeaders: { 'x-api-key': 'k' },
+      });
+      await run(ctx, 401, { apiKeyHeader: 'x-api-key' });
+      expect(headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
+    });
+
+    it('the default X-API-Key header suppresses the challenge too', async () => {
+      const { ctx, headers } = createContext({ extraHeaders: { 'x-api-key': 'k' } });
+      await run(ctx, 401, { apiKeyHeader: 'X-API-Key' });
+      expect(headers.has('www-authenticate')).toBe(false);
+    });
+  });
+
+  // M143l §3.5 rule 2: a route whose accepted strategies name neither `jwt` nor
+  // `issuers` gets no Bearer challenge on a 401.
+  describe('rule 2 — the route accepted strategies', () => {
+    const routeStrategies = (list: readonly string[]): Map<string, unknown> =>
+      new Map<string, unknown>([['auth-plugin:route-strategies', list]]);
+
+    it('writes no challenge when the route names only api-key', async () => {
+      const { ctx, headers } = createContext({ state: routeStrategies(['api-key']) });
+      await run(ctx, 401);
+      expect(headers.has('www-authenticate')).toBe(false);
+    });
+
+    it('writes no challenge on a thrown 401 either', async () => {
+      const { ctx, headers } = createContext({ state: routeStrategies(['api-key']) });
+      const error = withHttpStatusHint(
+        new Error('denied'),
+        authorizationFailureInit('authentication-required'),
+      );
+      const next = (): Promise<void> => {
+        throw error;
+      };
+      await expect(bearerChallenge()(ctx, next)).rejects.toBe(error);
+      expect(headers.has('www-authenticate')).toBe(false);
+    });
+
+    it('writes the challenge when the route also names jwt', async () => {
+      const { ctx, headers } = createContext({ state: routeStrategies(['api-key', 'jwt']) });
+      await run(ctx, 401);
+      expect(headers.get('www-authenticate')).toBe('Bearer');
+    });
+
+    it('writes the challenge when the route names issuers', async () => {
+      const { ctx, headers } = createContext({
+        state: routeStrategies(['issuers']),
+        authorization: 'Bearer a-token',
+      });
+      await run(ctx, 401);
+      expect(headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
+    });
+
+    it('writes the challenge as today when the list is unset', async () => {
+      const { ctx, headers } = createContext({});
+      await run(ctx, 401);
+      expect(headers.get('www-authenticate')).toBe('Bearer');
+    });
+
+    it('a bearer route stays byte-identical: a malformed list value challenges as today', async () => {
+      const { ctx, headers } = createContext({
+        state: new Map<string, unknown>([['auth-plugin:route-strategies', 'not-a-list']]),
+      });
+      await run(ctx, 401);
+      expect(headers.get('www-authenticate')).toBe('Bearer');
+    });
+
+    it('a 403 with required scopes is unchanged by the route list', async () => {
+      const state = new Map<string, unknown>([
+        ['auth-plugin:route-strategies', ['api-key']],
+        [REQUIRED_SCOPES_STATE_KEY, ['tools:read']],
+      ]);
+      const { ctx, headers } = createContext({ state });
+      await run(ctx, 403);
+      expect(headers.get('www-authenticate')).toBe(
+        'Bearer error="insufficient_scope", scope="tools:read"',
+      );
+    });
+  });
 });

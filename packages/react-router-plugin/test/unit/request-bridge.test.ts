@@ -537,3 +537,98 @@ describe('request-bridge multi-value headers', () => {
     expect(values!.some((v) => v.includes('val1') || v === 'val1')).toBe(true);
   });
 });
+
+/**
+ * Stream cancel hand-off (M143l §3.15): the bridge hands the handler's response
+ * stream to the kernel unchanged, so cancelling it settles as that stream's own
+ * cancel does, and loaders receive `ctx.signal`, so aborting the request aborts
+ * them. This checks only the bridge: the handler here returns a plain stream
+ * with no `cancel` callback, so no React renderer runs and React's own cancel
+ * behaviour is not exercised.
+ */
+describe('request-bridge stream cancel (M143l §3.15)', () => {
+  it('hands the handler stream to the kernel, whose cancel settles, and passes ctx.signal to the loader', async () => {
+    const controller = new AbortController();
+    let capturedStream: ReadableStream<Uint8Array> | undefined;
+    const handlerResult = { __handlerResult: true } as HandlerResult;
+
+    const ctx = {
+      id: 'r1',
+      request: {
+        method: 'GET' as const,
+        url: 'http://localhost/',
+        path: '/',
+        headers: new Headers(),
+        json: (): Promise<Record<string, unknown>> => Promise.resolve({}),
+        text: (): Promise<string> => Promise.resolve(''),
+        bytes: (): Promise<Uint8Array> => Promise.resolve(new Uint8Array()),
+      },
+      response: {
+        status(_c: number) {
+          return this;
+        },
+        header(_n: string, _v: string) {
+          return this;
+        },
+        appendHeader(_n: string, _v: string) {
+          return this;
+        },
+        send(_b?: Uint8Array | undefined) {
+          return handlerResult;
+        },
+        stream(s: ReadableStream) {
+          capturedStream = s;
+          return handlerResult;
+        },
+        json(_b: unknown) {
+          return handlerResult;
+        },
+        text(_b: string) {
+          return handlerResult;
+        },
+        redirect(_u: string) {
+          return handlerResult;
+        },
+        snapshot() {
+          return { streaming: false, body: null };
+        },
+      } as never,
+      services: {} as never,
+      params: {},
+      query: {},
+      state: new Map(),
+      startTime: 0,
+      signal: controller.signal,
+    } as never;
+
+    let loaderSignal: AbortSignal | undefined;
+    const handler: SsrRequestHandler = (_req) => {
+      loaderSignal = _req.signal as AbortSignal | undefined;
+      // A stream that never ends on its own and has no `cancel` callback: its
+      // cancel settles through the default algorithm.
+      return Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull: () => {
+              // never enqueues and never closes
+            },
+          }),
+        ),
+      );
+    };
+
+    await bridgeRequestToRR(ctx, handler, createFakeLoadContextFactory());
+
+    expect(capturedStream).toBeDefined();
+
+    // The handed-off stream's cancel settles (here through the default
+    // algorithm, since the handler's stream defines no cancel).
+    await capturedStream!.cancel();
+
+    // The loader's signal is ctx.signal through the bridge (request-bridge.ts:53):
+    // aborting the request aborts the loader.
+    controller.abort();
+    expect(loaderSignal).toBeDefined();
+    expect(loaderSignal!.aborted).toBe(true);
+  });
+});

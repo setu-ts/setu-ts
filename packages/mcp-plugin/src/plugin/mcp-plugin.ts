@@ -12,6 +12,7 @@ import { innerRequest } from '../call/inner-request.ts';
 import { csrfExempt } from '../serve/csrf-exempt.ts';
 import { originAllowed } from '../serve/origin.ts';
 import { accessGate } from '../serve/visibility.ts';
+import { mcpDocumentSchema } from './document.ts';
 import { CALL_CONTEXT, createServerFactory } from '../sdk/server-factory.ts';
 import { VERSION } from '../version.ts';
 
@@ -59,39 +60,51 @@ export function McpPlugin(options: McpPluginOptions): IPlugin {
       });
       const methodNotAllowed = (request: IRequestContext) =>
         request.response.status(405).header('Allow', 'POST').send();
-      ctx.router.get(resolved.path, methodNotAllowed);
-      ctx.router.delete(resolved.path, methodNotAllowed);
-      ctx.router.post(resolved.path, async (request) => {
-        if (!originAllowed(request.request.headers.get('origin'), resolved.allowedOrigins)) {
-          respondWithError(request, { status: 403, title: 'Forbidden' });
-          return completedResponse(request);
-        }
-        const text = await request.request.text();
-        let parsedBody: unknown;
-        let parsed = false;
-        try {
-          parsedBody = JSON.parse(text);
-          parsed = true;
-        } catch {
-          /* The SDK owns JSON-RPC parse errors. */
-        }
-        if (parsed && accessGate(parsedBody, tools, request)) return completedResponse(request);
-        const raw = new Request(request.request.url, {
-          method: 'POST',
-          headers: request.request.headers,
-          signal: request.signal,
-          ...(parsed ? {} : { body: text }),
-        });
-        CALL_CONTEXT.set(raw, { outer: request });
-        try {
-          const response = await handler.fetch(raw, parsed ? { parsedBody } : {});
-          request.response.status(response.status);
-          for (const [name, value] of response.headers) request.response.header(name, value);
-          if (response.body === null) return request.response.send();
-          return request.response.stream(response.body);
-        } finally {
-          CALL_CONTEXT.delete(raw);
-        }
+      // MCP 2026-07-28: a server that supports only that revision SHOULD answer
+      // GET and DELETE with 405, so they are not operations a client can call
+      // and are left out of the document (M143l §3.14).
+      ctx.router.get(resolved.path, {
+        handler: methodNotAllowed,
+        schema: { excludeFromDocument: true },
+      });
+      ctx.router.delete(resolved.path, {
+        handler: methodNotAllowed,
+        schema: { excludeFromDocument: true },
+      });
+      ctx.router.post(resolved.path, {
+        handler: async (request) => {
+          if (!originAllowed(request.request.headers.get('origin'), resolved.allowedOrigins)) {
+            respondWithError(request, { status: 403, title: 'Forbidden' });
+            return completedResponse(request);
+          }
+          const text = await request.request.text();
+          let parsedBody: unknown;
+          let parsed = false;
+          try {
+            parsedBody = JSON.parse(text);
+            parsed = true;
+          } catch {
+            /* The SDK owns JSON-RPC parse errors. */
+          }
+          if (parsed && accessGate(parsedBody, tools, request)) return completedResponse(request);
+          const raw = new Request(request.request.url, {
+            method: 'POST',
+            headers: request.request.headers,
+            signal: request.signal,
+            ...(parsed ? {} : { body: text }),
+          });
+          CALL_CONTEXT.set(raw, { outer: request });
+          try {
+            const response = await handler.fetch(raw, parsed ? { parsedBody } : {});
+            request.response.status(response.status);
+            for (const [name, value] of response.headers) request.response.header(name, value);
+            if (response.body === null) return request.response.send();
+            return request.response.stream(response.body);
+          } finally {
+            CALL_CONTEXT.delete(raw);
+          }
+        },
+        schema: mcpDocumentSchema(),
       });
     },
   };

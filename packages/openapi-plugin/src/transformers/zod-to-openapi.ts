@@ -9,6 +9,9 @@
  * @module
  */
 
+import { jsonSchemaOf } from '@setu-ts/common';
+import { OpenApiDocumentOptionsError } from '../errors.ts';
+
 /**
  * OpenAPI 3.1 schema object.
  *
@@ -198,25 +201,52 @@ function isCloneOf(clone: unknown, original: unknown): boolean {
 }
 
 /**
- * Walks a JSON-Schema tree collecting every `$ref` string, without copying.
+ * Walks a JSON-Schema tree visiting every `$ref` in a schema position, without
+ * copying — the same positions {@linkcode mapRefs} rewrites. Instance data
+ * (`default`, `const`, `enum`, `examples`, a vendor extension) is not walked: a
+ * `$ref` key inside it is a field name, not a pointer, so it neither counts as
+ * a use of a definition nor keeps one reachable.
+ *
+ * @param node - The node to walk
+ * @param path - The keyword path from the walk's root to `node`
+ * @param visit - Called once per `$ref` value found, with the path of the node carrying it
+ */
+function walkSchemaRefs(
+  node: unknown,
+  path: readonly (string | number)[],
+  visit: (ref: string, path: readonly (string | number)[]) => void,
+): void {
+  if (Array.isArray(node)) {
+    node.forEach((item, index) => walkSchemaRefs(item, [...path, index], visit));
+    return;
+  }
+  if (node === null || typeof node !== 'object') return;
+  for (const [key, value] of Object.entries(node)) {
+    if (key === '$ref') {
+      if (typeof value === 'string') visit(value, path);
+    } else if (SUBSCHEMA_KEYWORDS.has(key) || SUBSCHEMA_LIST_KEYWORDS.has(key)) {
+      walkSchemaRefs(value, [...path, key], visit);
+    } else if (SUBSCHEMA_MAP_KEYWORDS.has(key) && isSchemaMap(value)) {
+      for (const [name, schema] of Object.entries(value)) {
+        walkSchemaRefs(schema, [...path, key, name], visit);
+      }
+    }
+  }
+}
+
+/**
+ * Collects every `$ref` string in a schema position, without copying.
  *
  * @param node - The node to walk
  * @param visit - Called once per `$ref` value found
  */
 function collectRefs(node: unknown, visit: (ref: string) => void): void {
-  if (Array.isArray(node)) {
-    for (const item of node) collectRefs(item, visit);
-    return;
-  }
-  if (node === null || typeof node !== 'object') return;
-  for (const [key, value] of Object.entries(node)) {
-    if (key === '$ref' && typeof value === 'string') visit(value);
-    else collectRefs(value, visit);
-  }
+  walkSchemaRefs(node, [], (ref) => visit(ref));
 }
 
 /**
- * Copies a JSON-Schema tree, mapping every `$ref` through `map`.
+ * Copies a JSON-Schema tree, mapping every `$ref` in a schema position through
+ * `map`; instance values are copied without rewriting.
  *
  * @param node - The node to copy
  * @param map - Applied to each `$ref` value
@@ -229,9 +259,254 @@ function mapRefs(node: unknown, map: (ref: string) => string): unknown {
   if (node === null || typeof node !== 'object') return node;
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(node)) {
-    out[key] = key === '$ref' && typeof value === 'string' ? map(value) : mapRefs(value, map);
+    if (key === '$ref' && typeof value === 'string') {
+      setOwn(out, key, map(value));
+    } else if (SUBSCHEMA_KEYWORDS.has(key) || SUBSCHEMA_LIST_KEYWORDS.has(key)) {
+      setOwn(out, key, mapRefs(value, map));
+    } else if (SUBSCHEMA_MAP_KEYWORDS.has(key) && isSchemaMap(value)) {
+      setOwn(
+        out,
+        key,
+        Object.fromEntries(
+          Object.entries(value).map(([name, schema]) => [name, mapRefs(schema, map)]),
+        ),
+      );
+    } else {
+      // Instance data (`default`, `const`, `enum`, `examples`, a vendor
+      // extension) is copied as it is: a `$ref` key inside it is a field name.
+      setOwn(out, key, copyValue(value));
+    }
   }
   return out;
+}
+
+/**
+ * A deep copy of a JSON value, with no reference rewriting.
+ *
+ * @param value - The value to copy
+ * @returns The copy
+ */
+function copyValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(copyValue);
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, copyValue(item)]));
+}
+
+/**
+ * Whether a definition's content is an object or array schema (M143l §3.4).
+ * A nullable object or array is still one: a `z.object().nullable()` def is
+ * `{ anyOf: [{ type: 'object', … }, { type: 'null' }] }`, so the check looks
+ * through a single `anyOf`/`oneOf`/`allOf` combinator. A primitive, a nullable
+ * primitive and an enum are NOT, so they inline whatever their reference count
+ * is.
+ *
+ * @param node - The definition's content
+ * @returns `true` when the content is an object or array schema
+ */
+function isObjectOrArraySchema(node: unknown): boolean {
+  if (node === null || typeof node !== 'object') return false;
+  const record = node as Record<string, unknown>;
+  const type = record['type'];
+  if (type === 'object' || type === 'array') return true;
+  for (const combinator of ['anyOf', 'oneOf', 'allOf'] as const) {
+    const branches = record[combinator];
+    if (Array.isArray(branches) && branches.some((branch) => isObjectOrArraySchema(branch))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether a definition's content is a binary FILE schema (the `formFile`
+ * splice's `{ type: 'string', format: 'binary', contentMediaType: … }`). A
+ * reused file shares one binary component, so it is never inlined by the
+ * primitive arm even though its content is not an object or array.
+ *
+ * @param node - The definition's content
+ * @returns `true` when the content is a binary file schema
+ */
+function isBinaryFileSchema(node: unknown): boolean {
+  if (node === null || typeof node !== 'object') return false;
+  const record = node as Record<string, unknown>;
+  return record['type'] === 'string' && record['format'] === 'binary';
+}
+
+/**
+ * Counts how many `#/$defs/<name>` pointers a tree carries.
+ *
+ * @param node - The tree to walk
+ * @param name - The definition key to count
+ * @returns The number of pointers to that definition
+ */
+function countDefRefs(node: unknown, name: string): number {
+  const prefix = `${DEFS_REF_PREFIX}${name}`;
+  let count = 0;
+  collectRefs(node, (ref) => {
+    if (ref === prefix) count += 1;
+  });
+  return count;
+}
+
+/**
+ * Inlines the named definitions into a set of trees, to a fixpoint.
+ *
+ * A `$ref` to an inlined definition is replaced with a deep copy of the
+ * definition's content; any SIBLING keys already on the ref node (e.g.
+ * `description`) are kept and WIN over the copied keys. Inlining one definition
+ * can move references to OTHER inlined definitions into a tree, so the walk is
+ * applied until no reference to an inlined definition remains. Only
+ * non-recursive definitions are ever inlined, so the walk terminates.
+ *
+ * The trees to splice into are the document root AND every definition's
+ * content: a KEPT definition (e.g. a `.meta({ id })` named def) can itself
+ * reference an inlined anonymous def, so its content must be spliced too —
+ * otherwise the kept def would dangle a pointer at a def that is dropped.
+ *
+ * @param roots - The trees to inline into (mutated)
+ * @param defs - The definitions, keyed by name
+ * @param inline - The definition names to inline
+ */
+function inlineAnonymousDefs(
+  roots: unknown[],
+  defs: Record<string, Record<string, unknown>>,
+  inline: ReadonlySet<string>,
+): void {
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const node of roots) {
+      if (inlineOnePass(node, defs, inline)) changed = true;
+    }
+  }
+}
+
+/**
+ * One inlining pass over a tree: replaces every `$ref` to an inlined
+ * definition with a deep copy of its content (annotation siblings win;
+ * colliding assertion siblings are conjoined), then recurses into
+ * the freshly-spliced content so nested inlined references are expanded too.
+ *
+ * @param node - The node to walk (mutated)
+ * @param defs - The definitions, keyed by name
+ * @param inline - The definition names to inline
+ * @returns `true` when a reference was replaced
+ */
+function inlineOnePass(
+  node: unknown,
+  defs: Record<string, Record<string, unknown>>,
+  inline: ReadonlySet<string>,
+): boolean {
+  if (node === null || typeof node !== 'object' || Array.isArray(node)) return false;
+  const record = node as Record<string, unknown>;
+  const ref = record.$ref;
+  if (typeof ref === 'string' && ref.startsWith(DEFS_REF_PREFIX)) {
+    const key = ref.slice(DEFS_REF_PREFIX.length);
+    const def = defs[key];
+    if (def !== undefined && inline.has(key)) {
+      // A deep copy (rather than a shared reference) keeps every spliced site
+      // independent and never mutates the definition it was copied from.
+      const copy = mapRefs(def, (value) => value) as Record<string, unknown>;
+      const siblings = Object.entries(record).filter(([key2]) => key2 !== '$ref');
+      // An annotation sibling (a `description`, a `default`) replaces the
+      // copied one, as before. An ASSERTION sibling beside `$ref` is applied
+      // IN ADDITION to the referenced schema (JSON Schema 2020-12 §8.2.3.1),
+      // so when one names a keyword the definition also carries, both are
+      // kept: the definition under `allOf` and the siblings beside it.
+      const conflicting = siblings.some(
+        ([key2]) => !ANNOTATION_KEYWORDS.has(key2) && Object.hasOwn(copy, key2),
+      );
+      for (const key2 of Object.keys(record)) delete record[key2];
+      if (conflicting) {
+        for (const [key2, value] of siblings) record[key2] = value;
+        // A sibling `allOf` is conjoined too, not replaced: the definition
+        // joins the sibling's own branches.
+        const siblingAllOf = Array.isArray(record.allOf) ? (record.allOf as unknown[]) : [];
+        record.allOf = [copy, ...siblingAllOf];
+      } else {
+        for (const [key2, value] of Object.entries(copy)) record[key2] = value;
+        for (const [key2, value] of siblings) record[key2] = value;
+      }
+      // Recurse into the freshly-spliced content to expand nested inlined refs.
+      inlineInSubschemas(record, defs, inline);
+      return true;
+    }
+  }
+  return inlineInSubschemas(record, defs, inline);
+}
+
+/**
+ * Applies {@linkcode inlineOnePass} to every subschema of a node, and to
+ * nothing else: `default`, `const`, `enum`, `examples` and vendor extensions
+ * hold instance VALUES, so an object there that happens to carry a `$ref` key
+ * is application data and is never spliced.
+ *
+ * @param record - The schema node whose subschemas are walked
+ * @param defs - The definitions, keyed by name
+ * @param inline - The definition names to inline
+ * @returns `true` when a reference was replaced
+ */
+function inlineInSubschemas(
+  record: Record<string, unknown>,
+  defs: Record<string, Record<string, unknown>>,
+  inline: ReadonlySet<string>,
+): boolean {
+  let changed = false;
+  const visit = (value: unknown): void => {
+    if (inlineOnePass(value, defs, inline)) changed = true;
+  };
+  for (const [keyword, value] of Object.entries(record)) {
+    if (SUBSCHEMA_KEYWORDS.has(keyword)) {
+      if (Array.isArray(value)) value.forEach(visit);
+      else visit(value);
+    } else if (SUBSCHEMA_LIST_KEYWORDS.has(keyword) && Array.isArray(value)) {
+      value.forEach(visit);
+    } else if (SUBSCHEMA_MAP_KEYWORDS.has(keyword) && isSchemaMap(value)) {
+      Object.values(value).forEach(visit);
+    }
+  }
+  return changed;
+}
+
+/**
+ * Refuses a branded JSON Schema that carries its own `$defs` or `definitions`.
+ *
+ * A branded schema is placed into the OpenAPI document verbatim, where a
+ * `#/$defs/...` pointer resolves against the DOCUMENT root, which has no
+ * `$defs`: the reference would dangle and strict validators and client
+ * generators reject the document. Shared parts belong in
+ * `components/schemas`, registered through `addSchema`, and referenced as
+ * `#/components/schemas/<name>`. Only schema positions are searched, so a
+ * `default` or `examples` value with a `$defs` key is not refused.
+ *
+ * @param schema - The branded schema
+ * @throws {OpenApiDocumentOptionsError} reason `json-schema-defs`
+ */
+function refuseLocalDefinitions(schema: object): void {
+  const visit = (node: unknown): void => {
+    if (node === null || typeof node !== 'object' || Array.isArray(node)) return;
+    const record = node as Record<string, unknown>;
+    for (const keyword of ['$defs', 'definitions'] as const) {
+      if (Object.hasOwn(record, keyword)) {
+        throw new OpenApiDocumentOptionsError(
+          'json-schema-defs',
+          `A JSON Schema branded with withJsonSchema carries '${keyword}', whose '#/${keyword}/...' ` +
+            `pointers would dangle in an OpenAPI document. Register each shared part with ` +
+            `addSchema (or the OPENAPI_SCHEMA contribution) and reference it as ` +
+            `'#/components/schemas/<name>'.`,
+        );
+      }
+    }
+    for (const [keyword, value] of Object.entries(record)) {
+      if (SUBSCHEMA_KEYWORDS.has(keyword) || SUBSCHEMA_LIST_KEYWORDS.has(keyword)) {
+        if (Array.isArray(value)) value.forEach(visit);
+        else visit(value);
+      } else if (SUBSCHEMA_MAP_KEYWORDS.has(keyword) && isSchemaMap(value)) {
+        Object.values(value).forEach(visit);
+      }
+    }
+  };
+  visit(schema);
 }
 
 /**
@@ -391,6 +666,42 @@ function expandTypeUnions(node: unknown): void {
 export type SchemaIo = 'input' | 'output';
 
 /**
+ * Recursively copies `value`, deep-freezing every object and array level, so
+ * a consumer mutating the copy cannot mutate the branded source.
+ *
+ * @param value - The value to copy and freeze
+ * @returns The deep-frozen copy
+ * @since 0.14.0
+ */
+function deepFreezeCopy<T>(value: T): T {
+  if (typeof value !== 'object' || value === null) return value;
+  if (Array.isArray(value)) {
+    return Object.freeze(value.map((entry) => deepFreezeCopy(entry))) as unknown as T;
+  }
+  const copy: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) setOwn(copy, key, deepFreezeCopy(entry));
+  return Object.freeze(copy) as T;
+}
+
+/**
+ * Sets `key` as an own enumerable data property. A plain assignment would send
+ * a `__proto__` key (JSON-parsed instance data can carry one) to the inherited
+ * setter and drop it from the copy.
+ *
+ * @param target - The object being built
+ * @param key - The property name
+ * @param value - The property value
+ */
+function setOwn(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+}
+
+/**
  * Converts a Zod schema to an OpenAPI 3.1 schema object.
  *
  * Zod >=4.6.6 <5 is supported, detected by its public `toJSONSchema`
@@ -474,6 +785,8 @@ export class ZodToOpenApi {
    * @param io - Which side this site describes; see {@linkcode SchemaIo}.
    *   Defaults to `'output'`, so an existing single-argument call is unchanged
    * @returns The OpenAPI schema object representation
+   * @throws {OpenApiDocumentOptionsError} reason `json-schema-defs` when a
+   *   schema branded with `withJsonSchema` carries `$defs` or `definitions`
    */
   transform(schema: unknown, io: SchemaIo = 'output'): OpenApiSchemaObject {
     // Consulted BEFORE recognition, so a hook sees every node the
@@ -481,6 +794,15 @@ export class ZodToOpenApi {
     // transformer would degrade it to `{}`.
     const replacement = this.#onSchema?.(schema, []);
     if (replacement !== undefined) return replacement;
+
+    // A branded JSON Schema passes through verbatim — a deep-frozen copy —
+    // before the Zod check: the brand is the only signal, so an object that
+    // also carries a `toJSONSchema` still passes through via the brand.
+    const branded = jsonSchemaOf(schema);
+    if (branded !== undefined) {
+      refuseLocalDefinitions(branded);
+      return deepFreezeCopy(branded);
+    }
 
     // Recognize schemas by the public conversion method.
     const candidate = schema as Partial<Zod4SchemaLike> | undefined | null;
@@ -666,6 +988,75 @@ export class ZodToOpenApi {
     };
     for (const key of Object.keys(defs)) resolveAlias(key);
 
+    // M143l §3.4: an anonymous definition (a `__schemaN` artifact of a
+    // `.meta()`/`.describe()` clone) is inlined — rather than hoisted as a
+    // component — when it is referenced exactly once in the whole document, and
+    // NEVER when it references itself, directly or through another definition
+    // (a recursive shape must keep its component). Named definitions
+    // (`.meta({ id })`, registry ids) and multi-use/recursive anonymous
+    // definitions stay and are hoisted as today. Aliased defs (a hook splice
+    // turned them into a bare `$ref`) are left to the alias machinery.
+    const anonymousKeys = Object.keys(defs).filter((key) => /^__schema\d+$/.test(key));
+    // Whether a definition references itself, directly or through another
+    // definition: a cycle back to itself would inline a schema that points at
+    // the component it is replacing, so such a definition is NEVER inlined.
+    const isRecursive = (key: string): boolean => {
+      const visited = new Set<string>();
+      const stack = [key];
+      while (stack.length > 0) {
+        const current = stack.pop();
+        if (current === undefined || visited.has(current)) continue;
+        visited.add(current);
+        let self = false;
+        collectRefs(defs[current], (ref) => {
+          if (!ref.startsWith(DEFS_REF_PREFIX)) return;
+          const target = ref.slice(DEFS_REF_PREFIX.length);
+          if (target === key) self = true;
+          else if (defs[target] !== undefined && !visited.has(target)) stack.push(target);
+        });
+        if (self) return true;
+      }
+      return false;
+    };
+    // The document-wide reference count of a definition: the root PLUS every
+    // definition's content. Inlining a definition does not change this count —
+    // a spliced copy carries the same references the `$ref` replaced — so the
+    // count is a constant and needs no fixed point. A definition referenced
+    // exactly once is inlined; one referenced twice or more (a genuinely
+    // reused shape, whatever its type) is hoisted as a component.
+    const allDefs = Object.keys(defs);
+    const totalRefs = (key: string): number =>
+      countDefRefs(root, key) +
+      allDefs.reduce(
+        (sum, other) => (other !== key ? sum + countDefRefs(defs[other], key) : sum),
+        0,
+      );
+    const inlineKeys = new Set<string>();
+    for (const key of anonymousKeys) {
+      if (aliases.has(key) || isRecursive(key)) continue;
+      // Inline a single-use definition, and — whatever its count — an
+      // anonymous definition whose content is NOT an object or array schema
+      // (M143l §3.4, the primitive arm): a primitive, a nullable primitive or
+      // an enum is small enough that a `$ref` to it is never smaller than the
+      // schema it replaces, and hoisting it would only add a component a
+      // reader looks at for MODELS. A binary FILE definition is a model, not a
+      // primitive: a reused file still shares one binary component.
+      const content = defs[key];
+      if (
+        totalRefs(key) === 1 ||
+        (!isObjectOrArraySchema(content) && !isBinaryFileSchema(content))
+      ) {
+        inlineKeys.add(key);
+      }
+    }
+    if (inlineKeys.size > 0) {
+      // Splice into the root AND every definition's content: a KEPT definition
+      // (e.g. a `.meta({ id })` named def) can itself reference an inlined
+      // anonymous def, so its content must be spliced too, or it would dangle
+      // a pointer at a def the reachability pass then drops.
+      inlineAnonymousDefs([root, ...allDefs.map((key) => defs[key])], defs, inlineKeys);
+    }
+
     // Reachability: only defs the main tree (transitively) points at survive;
     // everything else would be an orphaned component.
     const reachable = new Set<string>();
@@ -686,17 +1077,14 @@ export class ZodToOpenApi {
     // (a nested cyclic subschema becomes a self-referencing $def), so a name
     // must never depend on the content being finished.
     const paths = new Map<string, readonly (string | number)[]>();
+    // Only `$ref`s in schema positions name a def's first use; a pointer
+    // spelled inside an example is instance data.
     const findPaths = (node: unknown, path: readonly (string | number)[]): void => {
-      if (Array.isArray(node)) {
-        node.forEach((child, index) => findPaths(child, [...path, index]));
-      } else if (node !== null && typeof node === 'object') {
-        for (const [key, value] of Object.entries(node)) {
-          if (key === '$ref' && typeof value === 'string' && value.startsWith(DEFS_REF_PREFIX)) {
-            const target = value.slice(DEFS_REF_PREFIX.length);
-            if (!paths.has(target)) paths.set(target, path);
-          } else findPaths(value, [...path, key]);
-        }
-      }
+      walkSchemaRefs(node, path, (ref, at) => {
+        if (!ref.startsWith(DEFS_REF_PREFIX)) return;
+        const target = ref.slice(DEFS_REF_PREFIX.length);
+        if (!paths.has(target)) paths.set(target, at);
+      });
     };
     findPaths(root, []);
     for (const key of reachable) findPaths(defs[key], paths.get(key) ?? []);
@@ -751,6 +1139,8 @@ export class ZodToOpenApi {
  *
  * @param schema - The Zod schema to convert
  * @returns The OpenAPI schema object
+ * @throws {OpenApiDocumentOptionsError} reason `json-schema-defs` when a branded
+ *   schema carries `$defs` or `definitions`
  * @since 0.1.0
  */
 export function zodToOpenApi(schema: unknown): OpenApiSchemaObject {

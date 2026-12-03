@@ -4,12 +4,17 @@ import { CAPABILITIES } from '@setu-ts/common';
 import type {
   IContainer,
   IJob,
+  ILogger,
+  IMessageBroker,
   IQueue,
   IScheduler,
+  ISubscription,
   IWebSocketConnection,
   IWebSocketService,
+  MessageHandler,
   ProcessOptions,
   ScheduleOptions,
+  SubscribeOptions,
   WebSocketHandlers,
 } from '@setu-ts/common';
 
@@ -23,6 +28,7 @@ import {
   OnMessage,
   OnOpen,
   Processor,
+  Subscribe,
   UseIngressBehaviors,
   UsePipelineBehaviors,
 } from '../../src/decorators/ingress.ts';
@@ -123,6 +129,45 @@ function websocketConnection(): IWebSocketConnection {
     sendJson() {},
     close() {},
   };
+}
+
+interface RecordedSubscribe {
+  readonly topic: string;
+  readonly options: SubscribeOptions | undefined;
+}
+
+function brokerDouble(
+  recorded: RecordedSubscribe[],
+  confirm: (topic: string, options: SubscribeOptions | undefined) => ISubscription,
+): IMessageBroker {
+  return {
+    connect: () => Promise.resolve(),
+    disconnect: () => Promise.resolve(),
+    publish: () => Promise.resolve(),
+    subscribe<T>(topic: string, _handler: MessageHandler<T>, options?: SubscribeOptions) {
+      recorded.push({ topic, options });
+      return Promise.resolve(confirm(topic, options));
+    },
+    request: () => Promise.reject(new Error('unused')),
+    respond: () => Promise.reject(new Error('unused')),
+  };
+}
+
+function recordingLogger(): { logger: ILogger; warns: { message: string; meta: unknown }[] } {
+  const warns: { message: string; meta: unknown }[] = [];
+  const logger: ILogger = {
+    level: 'debug',
+    fatal: () => {},
+    error: () => {},
+    warn: (message, meta) => {
+      warns.push({ message, meta });
+    },
+    info: () => {},
+    debug: () => {},
+    trace: () => {},
+    child: () => logger,
+  };
+  return { logger, warns };
 }
 
 describe('non-HTTP ingress registration', () => {
@@ -466,5 +511,75 @@ describe('non-HTTP ingress registration', () => {
     await DecoratorPlugin({ ingress: [Jobs] }).register(ctx);
     const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
     await expect(hook?.fn()).rejects.toThrow(/Jobs uses @UseGuards with non-HTTP ingress/);
+  });
+
+  it('warns once when a fanOut subscription is not confirmed by the broker', async () => {
+    const recorded: RecordedSubscribe[] = [];
+    const { logger, warns } = recordingLogger();
+    const { ctx, lifecycleHooks } = createFakeContext({ logger });
+    ctx.services.register(
+      CAPABILITIES.MESSAGING,
+      brokerDouble(recorded, (topic, options) =>
+        options?.fanOut === true && topic === 'orders'
+          ? { fanOut: true, unsubscribe: () => Promise.resolve() }
+          : { unsubscribe: () => Promise.resolve() },
+      ),
+    );
+    class Orders {
+      @Subscribe('orders', { fanOut: true })
+      onOrder(): void {}
+
+      @Subscribe('invoices', { fanOut: true })
+      onInvoice(): void {}
+
+      @Subscribe('audit')
+      onAudit(): void {}
+    }
+
+    await DecoratorPlugin({ ingress: [Orders] }).register(ctx);
+    const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
+    await hook?.fn();
+
+    expect(recorded.map((entry) => entry.topic)).toEqual(['orders', 'invoices', 'audit']);
+    expect(warns).toHaveLength(1);
+    expect(warns[0].message).toBe('@Subscribe fanOut subscription was not confirmed by the broker');
+    expect(warns[0].meta).toEqual({
+      topic: 'invoices',
+      handler: 'Orders.onInvoice',
+    });
+  });
+
+  it('completes registration when the fan-out warning throws', async () => {
+    // A logger whose `warn` throws must not abort the `onInit` hook: the
+    // subscription is already established, and diagnostics cannot change
+    // subscription startup (the declarative path wraps its warn the same way).
+    const throwingLogger: ILogger = {
+      level: 'debug',
+      fatal: () => {},
+      error: () => {},
+      warn: () => {
+        throw new Error('logger is broken');
+      },
+      info: () => {},
+      debug: () => {},
+      trace: () => {},
+      child: () => throwingLogger,
+    };
+    const recorded: RecordedSubscribe[] = [];
+    const { ctx, lifecycleHooks } = createFakeContext({ logger: throwingLogger });
+    ctx.services.register(
+      CAPABILITIES.MESSAGING,
+      brokerDouble(recorded, () => ({ unsubscribe: () => Promise.resolve() })),
+    );
+    class Orders {
+      @Subscribe('orders', { fanOut: true })
+      onOrder(): void {}
+    }
+
+    await DecoratorPlugin({ ingress: [Orders] }).register(ctx);
+    const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
+    await hook?.fn();
+
+    expect(recorded.map((entry) => entry.topic)).toEqual(['orders']);
   });
 });

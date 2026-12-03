@@ -10,6 +10,10 @@
  *
  * @module
  */
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -23,6 +27,7 @@ import {
   runGit,
   splitSections,
 } from '../../scripts/changelog-prs.ts';
+import { run } from '../../scripts/lib/run.ts';
 
 const pr = (
   number: number,
@@ -389,6 +394,85 @@ describe('mergedPullRequests (git seam)', () => {
   it('fails loudly when no tag is reachable, naming the shallow-checkout remedy', async () => {
     const git = (): Promise<string> => Promise.reject(new Error('fatal: No names found'));
     await expect(mergedPullRequests(git)).rejects.toThrow('fetch-depth: 0');
+  });
+});
+
+describe('a squash merge into develop (real git)', () => {
+  it('counts the merge request once, by its `!N`, and neither counts nor refuses the squash commit', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'changelog-squash-'));
+    // Hermetic: no inherited GIT_* variable (a hook sets GIT_DIR and GIT_INDEX_FILE, which
+    // override -C), no global or system config, and no hooks.
+    const env: NodeJS.ProcessEnv = Object.fromEntries(
+      Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')),
+    );
+    env['GIT_CONFIG_NOSYSTEM'] = '1';
+    env['GIT_CONFIG_GLOBAL'] = '/dev/null';
+    const git = async (args: readonly string[]): Promise<string> => {
+      const output = await run(
+        'git',
+        [
+          '-C',
+          dir,
+          '-c',
+          'user.name=Fixture',
+          '-c',
+          'user.email=fixture@example.invalid',
+          '-c',
+          'commit.gpgsign=false',
+          '-c',
+          'tag.gpgsign=false',
+          '-c',
+          'core.hooksPath=/dev/null',
+          ...args,
+        ],
+        { env },
+      );
+      if (output.code !== 0) throw new Error(`git ${args.join(' ')}: ${output.stderr}`);
+      return output.stdout;
+    };
+    try {
+      await git(['init', '-q', '-b', 'develop']);
+      await writeFile(join(dir, 'README.md'), 'x\n');
+      await git(['add', '.']);
+      await git(['commit', '-q', '-m', 'chore: start']);
+      await git(['tag', 'v0.13.0']);
+      // GitLab's squash: one single-parent commit titled with the merge request title, holding
+      // every change, then a merge commit whose parents are develop and that squash commit.
+      await git(['checkout', '-q', '-b', 'squash']);
+      await mkdir(join(dir, 'packages/sdk/src'), { recursive: true });
+      await writeFile(join(dir, 'packages/sdk/src/client.ts'), 'export {};\n');
+      await git(['add', '.']);
+      await git(['commit', '-q', '-m', 'fix(sdk): retry once']);
+      await git(['checkout', '-q', 'develop']);
+      await git([
+        'merge',
+        '-q',
+        '--no-ff',
+        'squash',
+        '-m',
+        "Merge branch 'fix/411-sdk-retries' into 'develop'",
+        '-m',
+        'fix(sdk): retry once\n\nSee merge request dkpaul911/setu-ts!3',
+      ]);
+
+      const { previousTag, merged } = await mergedPullRequests(git);
+      expect(previousTag).toBe('v0.13.0');
+      expect(merged).toEqual([
+        {
+          number: 3,
+          branch: 'fix/411-sdk-retries',
+          host: 'gitlab',
+          changedPaths: ['packages/sdk/src/client.ts'],
+        },
+      ]);
+      const named = checkChangelogPrs(CHANGELOG.replace('(#412)', '(!3)'), '0.14.0', merged);
+      expect(named.findings).toEqual([]);
+      expect(named.represented).toBe(1);
+      const unnamed = checkChangelogPrs(CHANGELOG, '0.14.0', merged);
+      expect(unnamed.findings.map((f) => f.expectedToken)).toEqual(['!3']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

@@ -4,7 +4,13 @@
  * @module
  */
 
-import type { IAuthService, IAuthStrategy, IPrincipal, IRequest } from '@setu-ts/common';
+import type {
+  IAuthService,
+  IAuthStrategy,
+  IPrincipal,
+  IRequest,
+  IRequestContext,
+} from '@setu-ts/common';
 
 /**
  * Authentication service implementing IAuthService.
@@ -14,10 +20,16 @@ import type { IAuthService, IAuthStrategy, IPrincipal, IRequest } from '@setu-ts
 export class AuthService implements IAuthService {
   private readonly strategies: readonly IAuthStrategy[];
   private readonly localStrategy: LocalStrategy;
+  private readonly recordExtraAudience: ((ctx: IRequestContext) => void) | undefined;
 
-  constructor(strategies: readonly IAuthStrategy[], localStrategy: LocalStrategy) {
+  constructor(
+    strategies: readonly IAuthStrategy[],
+    localStrategy: LocalStrategy,
+    recordExtraAudience?: (ctx: IRequestContext) => void,
+  ) {
     this.strategies = strategies;
     this.localStrategy = localStrategy;
+    this.recordExtraAudience = recordExtraAudience;
   }
 
   /**
@@ -35,17 +47,38 @@ export class AuthService implements IAuthService {
    * must declare it to satisfy a `requireAuth` credential restriction. Internal to the
    * plugin: `authMiddleware` records a declared source under
    * `CREDENTIAL_SOURCE_STATE_KEY` so form CSRF can exempt only header-credential
-   * authentication; a replaced `IAuthService` without this method simply records no
-   * source and every request stays verified.
+   * authentication, and the matching strategy's `name` together with the principal it
+   * authenticated under `AUTHENTICATED_STRATEGY_STATE_KEY` so `requireAuth({ strategies })`
+   * can refuse a principal from a strategy the route does not accept. A replaced
+   * `IAuthService` without this method simply records no source and every request stays
+   * verified.
+   * When the plugin installs a per-host resource surface, the accepted extra
+   * audience is recorded before the strategies run (the issuer strategy reads
+   * it from the request), so every entry point that reaches this method — the
+   * global middleware, a route-level `authMiddleware()`, and an excluded path —
+   * records it. The recorder is skipped when no context is passed, which is the
+   * case for a replaced `IAuthService` and for direct `authenticate` callers.
    * @throws {AuthenticationUnavailableError} When an API-key validator throws
    */
   async authenticateWithSource(
     request: IRequest,
-  ): Promise<{ principal: IPrincipal; credential: 'header' | 'cookie' | undefined } | null> {
+    ctx?: IRequestContext,
+  ): Promise<{
+    principal: IPrincipal;
+    credential: 'header' | 'cookie' | undefined;
+    name: string;
+  } | null> {
+    // Record the accepted extra audience before the strategies run: the issuer
+    // strategy reads it from the request during verification. The recorder is
+    // only installed when a per-host resource surface exists and an issuer
+    // strategy consumes it, so a non-issuer service never runs the predicate.
+    if (ctx !== undefined && this.recordExtraAudience !== undefined) {
+      this.recordExtraAudience(ctx);
+    }
     for (const strategy of this.strategies) {
       const principal = await strategy.authenticate(request);
       if (principal !== null) {
-        return { principal, credential: strategy.credential };
+        return { principal, credential: strategy.credential, name: strategy.name };
       }
     }
     return null;

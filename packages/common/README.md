@@ -47,6 +47,36 @@ Without `requiredBy`, the message says `the package that loads it` generically.
 | Shared types        | `HttpMethod`, `RuntimePlatform`, `LogLevel`, `LifecyclePhase`, `HealthStatus`, `MetricType`, `PLUGIN_PRIORITY`                                                                                                                                                                                                  |
 | Utility types       | `Result<T, E>` (`ok`, `err`, `isOk`, `isErr`, `unwrap`), `Option<T>` (`some`, `none`, `isSome`, `isNone`, `fromNullable`), `PathPattern` (`createPathMatcher`)                                                                                                                                                  |
 
+## Brands for form parts, JSON Schemas and conditional requests (since 0.14.0)
+
+`FORM_JSON_METADATA` (`Symbol.for('setu.form-json.metadata')`), `FormJsonMetadata`
+(`readonly schema?: unknown`), `withFormJsonMetadata(schema, metadata)` and
+`formJsonMetadataOf(value)` brand a schema with the inner schema of a JSON part of a form without a
+Zod dependency. `@setu-ts/validation-plugin`'s `formJson` brands with it, and
+`@setu-ts/openapi-plugin` reads it to splice the inner schema into the document and to add the
+per-part `encoding` to the multipart arm. Branding preserves identity and is non-enumerable; the
+reader rejects foreign brands and a present `schema` key that is not an object or `null`.
+
+`JSON_SCHEMA_BRAND` (`Symbol.for('setu.json-schema')`), `withJsonSchema(schema)` and
+`jsonSchemaOf(value)` mark a plain JSON Schema object that `@setu-ts/openapi-plugin`'s
+`ZodToOpenApi.transform` passes through verbatim (a deep-frozen copy) before its Zod check; nothing
+duck-types `toJSONSchema`. A branded schema that carries `$defs` or `definitions` (anywhere in its
+schema positions) is refused at document build with `OpenApiDocumentOptionsError`, reason
+`json-schema-defs`: its `#/$defs/...` pointers would dangle in an OpenAPI document; register shared
+parts with `addSchema` and reference them as `#/components/schemas/<name>`. The brand's value IS the
+schema object, so the reader hands it back verbatim; a foreign value — including a brand whose value
+is not the branded object — reads as absent rather than being trusted.
+
+`computeETag(stat)`, `shouldReturn304(options)` and `formatHttpDate(date)` (with the
+`ConditionalOptions` type) are the shared conditional-request helpers moved from
+`@setu-ts/static-plugin`, unchanged in behaviour but one: a strong `"size-mtimeMs"` ETag, weak when
+`mtime` is absent (RFC 9110 §13.1.5), If-None-Match before If-Modified-Since (RFC 9110 §13.1.3),
+weak comparison, whole-second precision, and the one change, If-Modified-Since honoured only as an
+HTTP-date (RFC 9110 §5.6.7: IMF-fixdate, or the obsolete RFC 850 and asctime forms) and ignored
+otherwise, an ISO 8601 date included (RFC 9110 §13.1.3); and `Date.toUTCString()` as the HTTP-date
+(RFC 7231). `@setu-ts/static-plugin` and `@setu-ts/react-router-plugin` read them, so the two
+first-party file servers cannot disagree again.
+
 ## DNS and unprocessed responses (since 0.14.0)
 
 `DnsResolverOptions` configures the optional `IRuntimeServices.createDnsResolver` with readonly
@@ -293,6 +323,7 @@ package fits the plugin architecture.
 | `checkWritePrecondition`              | function  |
 | `compileRealtimeDiagnosticsAlias`     | function  |
 | `composeBehaviorChain`                | function  |
+| `computeETag`                         | function  |
 | `contentTypeFor`                      | function  |
 | `contextToTraceparent`                | function  |
 | `createBreakerWindow`                 | function  |
@@ -318,8 +349,10 @@ package fits the plugin architecture.
 | `extractContextFromHeaders`           | function  |
 | `fallbackErrorHint`                   | function  |
 | `fallbackErrorStatus`                 | function  |
+| `formatHttpDate`                      | function  |
 | `formEncodingOf`                      | function  |
 | `formFileMetadataOf`                  | function  |
+| `formJsonMetadataOf`                  | function  |
 | `fromNodeRedis`                       | function  |
 | `fromNullable`                        | function  |
 | `fullJitterDelay`                     | function  |
@@ -342,6 +375,7 @@ package fits the plugin architecture.
 | `isWorkerReadySignal`                 | function  |
 | `isWorkerTaskReply`                   | function  |
 | `isWorkerTaskRequest`                 | function  |
+| `jsonSchemaOf`                        | function  |
 | `keysetPredicate`                     | function  |
 | `maskUrlUserinfo`                     | function  |
 | `mcpToolMetadataOf`                   | function  |
@@ -384,6 +418,7 @@ package fits the plugin architecture.
 | `serializeError`                      | function  |
 | `serviceToken`                        | function  |
 | `setUpgradeIntent`                    | function  |
+| `shouldReturn304`                     | function  |
 | `some`                                | function  |
 | `sortFingerprint`                     | function  |
 | `splitWorkerEnv`                      | function  |
@@ -398,8 +433,10 @@ package fits the plugin architecture.
 | `watchConnection`                     | function  |
 | `withDeadline`                        | function  |
 | `withFormFileMetadata`                | function  |
+| `withFormJsonMetadata`                | function  |
 | `withHttpStatusHint`                  | function  |
 | `withIdempotencyMetadata`             | function  |
+| `withJsonSchema`                      | function  |
 | `withMcpToolMetadata`                 | function  |
 | `withRateLimitMetadata`               | function  |
 | `withResponseMetadata`                | function  |
@@ -449,10 +486,12 @@ package fits the plugin architecture.
 | `ERROR_RESPONDER_STATE_KEY`           | const     |
 | `ERROR_TYPE_BASE`                     | const     |
 | `FORM_FILE_METADATA`                  | const     |
+| `FORM_JSON_METADATA`                  | const     |
 | `HTTP_STATUS_HINT`                    | const     |
 | `IDEMPOTENCY_METADATA`                | const     |
 | `IDEMPOTENCY_RECORD_KIND`             | const     |
 | `INBOX_RECORD_KIND`                   | const     |
+| `JSON_SCHEMA_BRAND`                   | const     |
 | `MAX_PUBLISH_HEADER_NAME_BYTES`       | const     |
 | `MAX_PUBLISH_HEADER_VALUE_BYTES`      | const     |
 | `MAX_PUBLISH_HEADERS`                 | const     |
@@ -537,6 +576,7 @@ package fits the plugin architecture.
 | `FormBody`                            | interface |
 | `FormFile`                            | interface |
 | `FormFileMetadata`                    | interface |
+| `FormJsonMetadata`                    | interface |
 | `GraphqlConnectionInfo`               | interface |
 | `GraphqlExecutionOutcome`             | interface |
 | `GraphqlExecutionResult`              | interface |
@@ -761,6 +801,7 @@ package fits the plugin architecture.
 | `RouteIdempotencyMetadata`            | interface |
 | `RouteInfo`                           | interface |
 | `RouteMcpToolMetadata`                | interface |
+| `RouteMediaTypeDocumentation`         | interface |
 | `RouteMiddlewareGroups`               | interface |
 | `RouteRateLimitMetadata`              | interface |
 | `RouteResponseDocumentation`          | interface |
@@ -850,6 +891,7 @@ package fits the plugin architecture.
 | `CircuitState`                        | type      |
 | `CliCommandHandler`                   | type      |
 | `Component`                           | type      |
+| `ConditionalOptions`                  | type      |
 | `ConfigProvenanceOrigin`              | type      |
 | `ConfigSchemaEffect`                  | type      |
 | `ConnectionErrorLogger`               | type      |

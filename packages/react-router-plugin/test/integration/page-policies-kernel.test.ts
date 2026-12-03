@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { tempDir } from '../../../../test/node-helpers.ts';
 import { createApplication } from '@setu-ts/kernel';
+import type { IKernelApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import type { MiddlewareFunction } from '@setu-ts/common';
 import { ReactRouterPlugin } from '../../src/index.ts';
@@ -375,6 +376,362 @@ describe('page policies through kernel dispatch', () => {
         expect(probe.actions).toEqual(['routes/login']);
       } finally {
         await app.stop();
+      }
+    },
+  );
+
+  it.skipIf(rr === undefined)(
+    'counts a limiter policy only for its intent, fail safe on a missing intent, and the action still reads the form',
+    async () => {
+      let policyCalls = 0;
+      let actionIntent: string | null = null;
+      let actionName: string | null = null;
+      const probe: PageProbe = {
+        middleware: [],
+        actions: [],
+        errors: [],
+        emptyDocument: true,
+        onAction: async (request) => {
+          const form = await request.formData();
+          const intent = form.get('intent');
+          const name = form.get('name');
+          actionIntent = typeof intent === 'string' ? intent : null;
+          actionName = typeof name === 'string' ? name : null;
+          return { received: true };
+        },
+      };
+      const app = createApplication({
+        plugins: [
+          RuntimePlugin(),
+          ReactRouterPlugin({
+            serverBuild: pagePolicyBuild('/', probe),
+            pagePolicies: {
+              'routes/login': {
+                middleware: [
+                  (_ctx, next) => {
+                    policyCalls++;
+                    return next();
+                  },
+                ],
+                intent: 'invite',
+              },
+            },
+          }),
+        ],
+      });
+      await app.start();
+      try {
+        const invite = await app.inject({
+          method: 'POST',
+          url: '/login',
+          body: new URLSearchParams({ intent: 'invite', name: 'invited' }),
+        });
+        expect(invite.statusCode).toBe(200);
+        expect(policyCalls).toBe(1);
+        expect(actionIntent).toBe('invite');
+        expect(actionName).toBe('invited');
+
+        const rename = await app.inject({
+          method: 'POST',
+          url: '/login',
+          body: new URLSearchParams({ intent: 'rename', name: 'renamed' }),
+        });
+        expect(rename.statusCode).toBe(200);
+        expect(policyCalls).toBe(1);
+        expect(actionIntent).toBe('rename');
+        expect(actionName).toBe('renamed');
+
+        const missing = await app.inject({
+          method: 'POST',
+          url: '/login',
+          body: new URLSearchParams({ name: 'no-intent' }),
+        });
+        expect(missing.statusCode).toBe(200);
+        expect(policyCalls).toBe(2);
+        expect(actionIntent).toBe(null);
+        expect(actionName).toBe('no-intent');
+      } finally {
+        await app.stop();
+      }
+    },
+  );
+
+  /**
+   * Builds a raw multipart body from `[disposition, value]` parts. The parts
+   * below are crafted so the kernel's multipart parser and the runtime's
+   * disagree on `intent` (review round 1, D18): the action reads `delete`
+   * while the old reader read `view`, so a policy on `intent: 'delete'` was
+   * skipped while the action ran the guarded intent.
+   */
+  const BOUNDARY = '----m143lboundary123';
+  function multipartBody(parts: readonly (readonly [string, string])[]): {
+    body: string;
+    contentType: string;
+  } {
+    const segments = parts.map(
+      ([disposition, value]) => `--${BOUNDARY}\r\n${disposition}\r\n\r\n${value}`,
+    );
+    return {
+      body: `${segments.join('\r\n')}\r\n--${BOUNDARY}--\r\n`,
+      contentType: `multipart/form-data; boundary=${BOUNDARY}`,
+    };
+  }
+
+  async function multipartApp(): Promise<{
+    app: IKernelApplication;
+    policyCalls: () => number;
+    actionIntent: () => string | null;
+  }> {
+    let policyCalls = 0;
+    let actionIntent: string | null = null;
+    const probe: PageProbe = {
+      middleware: [],
+      actions: [],
+      errors: [],
+      emptyDocument: true,
+      onAction: async (request) => {
+        const form = await request.formData();
+        const intent = form.get('intent');
+        actionIntent = typeof intent === 'string' ? intent : null;
+        return { received: true };
+      },
+    };
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        ReactRouterPlugin({
+          serverBuild: pagePolicyBuild('/', probe),
+          pagePolicies: {
+            'routes/login': {
+              middleware: [
+                (_ctx, next) => {
+                  policyCalls++;
+                  return next();
+                },
+              ],
+              intent: 'delete',
+            },
+          },
+        }),
+      ],
+    });
+    await app.start();
+    return {
+      app,
+      policyCalls: () => policyCalls,
+      actionIntent: () => actionIntent,
+    };
+  }
+
+  async function injectMultipart(
+    app: IKernelApplication,
+    parts: readonly (readonly [string, string])[],
+  ): Promise<number> {
+    const { body, contentType } = multipartBody(parts);
+    const response = await app.inject({
+      method: 'POST',
+      url: '/login',
+      headers: { 'content-type': contentType },
+      body,
+    });
+    return response.statusCode;
+  }
+
+  /** Posts a raw body under a raw `Content-Type` and returns the status. */
+  async function injectRaw(
+    app: IKernelApplication,
+    contentType: string,
+    body: string,
+  ): Promise<number> {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/login',
+      headers: { 'content-type': contentType },
+      body,
+    });
+    return response.statusCode;
+  }
+
+  // D25: a `Content-Type` that lists several media types. The policy took the
+  // first type while the runtime's own parser (the action's) takes the last,
+  // so a body crafted for both arms read `view` in the policy and `delete` in
+  // the action (security audit F1).
+  it.skipIf(rr === undefined)(
+    'runs the delete policy on a urlencoded-then-multipart Content-Type list (D25)',
+    async () => {
+      const fixture = await multipartApp();
+      try {
+        const status = await injectRaw(
+          fixture.app,
+          'application/x-www-form-urlencoded;a=b, multipart/form-data; boundary=X',
+          'intent=view&x=\r\n--X\r\nContent-Disposition: form-data; name="intent"\r\n\r\ndelete\r\n--X--\r\n',
+        );
+        expect(status).toBe(200);
+        expect(fixture.actionIntent()).toBe('delete');
+        expect(fixture.policyCalls()).toBe(1);
+      } finally {
+        await fixture.app.stop();
+      }
+    },
+  );
+
+  it.skipIf(rr === undefined)(
+    'runs the delete policy on a JSON-then-urlencoded Content-Type list (D25)',
+    async () => {
+      const fixture = await multipartApp();
+      try {
+        const status = await injectRaw(
+          fixture.app,
+          'application/json;a=b, application/x-www-form-urlencoded',
+          '{"intent":"view","x":"&intent=delete&"}',
+        );
+        expect(status).toBe(200);
+        expect(fixture.actionIntent()).toBe('delete');
+        expect(fixture.policyCalls()).toBe(1);
+      } finally {
+        await fixture.app.stop();
+      }
+    },
+  );
+
+  it.skipIf(rr === undefined)(
+    'runs the delete policy on a urlencoded body that starts with a UTF-8 BOM (review)',
+    async () => {
+      const fixture = await multipartApp();
+      try {
+        // EF BB BF then `intent=view`: the runtime keeps the BOM in the first
+        // field name, so the action sees no `intent`; the policy reads the
+        // same way, finds no intent field, and runs (the fail-safe).
+        const status = await injectRaw(
+          fixture.app,
+          'application/x-www-form-urlencoded',
+          '\uFEFFintent=view',
+        );
+        expect(status).toBe(200);
+        expect(fixture.actionIntent()).toBeNull();
+        expect(fixture.policyCalls()).toBe(1);
+      } finally {
+        await fixture.app.stop();
+      }
+    },
+  );
+
+  it.skipIf(rr === undefined)(
+    'reads a single-type urlencoded intent normally: view skips, delete runs (D25 control)',
+    async () => {
+      const fixture = await multipartApp();
+      try {
+        expect(
+          await injectRaw(fixture.app, 'application/x-www-form-urlencoded', 'intent=view'),
+        ).toBe(200);
+        expect(fixture.actionIntent()).toBe('view');
+        expect(fixture.policyCalls()).toBe(0);
+        expect(
+          await injectRaw(fixture.app, 'application/x-www-form-urlencoded', 'intent=delete'),
+        ).toBe(200);
+        expect(fixture.policyCalls()).toBe(1);
+      } finally {
+        await fixture.app.stop();
+      }
+    },
+  );
+
+  it.skipIf(rr === undefined)(
+    'reads a multipart body whose quoted boundary holds a comma (D25 control)',
+    async () => {
+      const fixture = await multipartApp();
+      try {
+        const body =
+          '--a,b\r\nContent-Disposition: form-data; name="intent"\r\n\r\nview\r\n--a,b--\r\n';
+        expect(await injectRaw(fixture.app, 'multipart/form-data; boundary="a,b"', body)).toBe(200);
+        expect(fixture.actionIntent()).toBe('view');
+        // The comma sits inside a quoted parameter, so the header names one
+        // type: the intent is read and the delete policy is skipped.
+        expect(fixture.policyCalls()).toBe(0);
+      } finally {
+        await fixture.app.stop();
+      }
+    },
+  );
+
+  it.skipIf(rr === undefined)(
+    'runs the delete policy on a multipart body whose duplicate name= the kernel reader drops (D18)',
+    async () => {
+      const fixture = await multipartApp();
+      try {
+        const status = await injectMultipart(fixture.app, [
+          ['Content-Disposition: form-data; name="x"; name="intent"', 'delete'],
+          ['Content-Disposition: form-data; name="intent"', 'view'],
+        ]);
+        expect(status).toBe(200);
+        // The action sees `delete` (the runtime parser keeps both `intent`
+        // parts), so the policy on `intent: 'delete'` runs.
+        expect(fixture.actionIntent()).toBe('delete');
+        expect(fixture.policyCalls()).toBe(1);
+      } finally {
+        await fixture.app.stop();
+      }
+    },
+  );
+
+  it.skipIf(rr === undefined)(
+    'runs the delete policy on a multipart body whose name*= part the kernel reader drops (D18)',
+    async () => {
+      const fixture = await multipartApp();
+      try {
+        const status = await injectMultipart(fixture.app, [
+          ["Content-Disposition: form-data; name*=UTF-8''intent", 'delete'],
+          ['Content-Disposition: form-data; name="intent"', 'view'],
+        ]);
+        expect(status).toBe(200);
+        expect(fixture.actionIntent()).toBe('delete');
+        expect(fixture.policyCalls()).toBe(1);
+      } finally {
+        await fixture.app.stop();
+      }
+    },
+  );
+
+  it.skipIf(rr === undefined)(
+    'skips the delete policy on a well-formed intent=view multipart body (negative control)',
+    async () => {
+      const fixture = await multipartApp();
+      try {
+        const status = await injectMultipart(fixture.app, [
+          ['Content-Disposition: form-data; name="intent"', 'view'],
+        ]);
+        expect(status).toBe(200);
+        expect(fixture.actionIntent()).toBe('view');
+        expect(fixture.policyCalls()).toBe(0);
+      } finally {
+        await fixture.app.stop();
+      }
+    },
+  );
+
+  it.skipIf(rr === undefined)(
+    'runs the delete policy on a multipart body the runtime parser rejects (the catch branch)',
+    async () => {
+      // A broken boundary: the runtime's own parser throws (Node raises a
+      // TypeError), so the intent reading is unreadable and the policy runs —
+      // the fail-safe, not a skip. The action echoes the intent the runtime
+      // parser produced; for a body it cannot parse the response is a 500, so
+      // the policy run is what is asserted.
+      const fixture = await multipartApp();
+      try {
+        const response = await fixture.app.inject({
+          method: 'POST',
+          url: '/login',
+          headers: { 'content-type': `multipart/form-data; boundary=${BOUNDARY}` },
+          body: `--${BOUNDARY}\r\nContent-Disposition: form-data; name="intent"\r\n\r\ndelete`,
+        });
+        expect(fixture.policyCalls()).toBe(1);
+        // The policy ran before the action, so the action's own parse failure
+        // decides the response status: the runtime's `formData()` throws on the
+        // broken boundary, the action rejects, and the kernel answers 500.
+        expect(response.statusCode).toBe(500);
+      } finally {
+        await fixture.app.stop();
       }
     },
   );

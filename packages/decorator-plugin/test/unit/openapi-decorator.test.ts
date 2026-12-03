@@ -169,4 +169,35 @@ describe('OpenAPI decorators', () => {
     const resp = metadataStore.getRoutesFor(C)[0].openapi?.responses?.['201'];
     expect(resp).toEqual({ headers });
   });
+
+  it('@ApiResponse stores content (M143l X3)', () => {
+    const content = { 'application/pdf': {} };
+    @Controller('/x')
+    class C {
+      @Get('/')
+      @ApiResponse({ status: 200, content })
+      list() {
+        return [];
+      }
+    }
+    const resp = metadataStore.getRoutesFor(C)[0].openapi?.responses?.['200'];
+    expect(resp).toEqual({ content });
+  });
+
+  it('@ApiResponse omits the content key when absent (M143l X3)', () => {
+    @Controller('/x')
+    class C {
+      @Get('/')
+      @ApiResponse({ status: 200, description: 'ok' })
+      list() {
+        return [];
+      }
+    }
+    const resp = metadataStore.getRoutesFor(C)[0].openapi?.responses?.['200'] as Record<
+      string,
+      unknown
+    >;
+    expect(resp.description).toBe('ok');
+    expect('content' in resp).toBe(false);
+  });
 });

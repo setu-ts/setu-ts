@@ -146,6 +146,39 @@ unknown key by default and `forbidNonWhitelisted` (or the schema's own `.strict(
 an over-limit body answers `413` when `RuntimePlugin({ maxBodyBytes })` is set — previously such a
 body answered `400` on a validated route.
 
+### JSON fields
+
+`formJson(schema)` from `@setu-ts/validation-plugin/zod` parses and documents a JSON part of a form
+body. A string part (a multipart or urlencoded part) is parsed with `JSON.parse` and the result
+validated with `schema`; a non-string part (the same route's `application/json` arm, which
+`forms: true` also accepts) is validated with `schema` directly. A parse failure is a single
+`custom` issue on that field, `Expected a JSON value`, reported through the route's configured 400
+error format. The handler receives the parsed object.
+
+```typescript
+import { z } from 'zod';
+import { validateBody } from '@setu-ts/validation-plugin';
+import { formJson } from '@setu-ts/validation-plugin/zod';
+
+const body = validateBody(
+  z.object({
+    meta: formJson(z.object({ id: z.string() })),
+  }),
+  { forms: true },
+);
+
+app.router.post('/items', {
+  middleware: [body],
+  handler: (ctx) => ctx.response.json(body.value(ctx).meta.id),
+});
+```
+
+The schema is branded with `withFormJsonMetadata` from `@setu-ts/common`; `@setu-ts/openapi-plugin`
+reads the brand to document the part as the inner schema (not the wrapper's string input) and to add
+`encoding: { [field]: { contentType: 'application/json' } }` to the multipart and urlencoded arms
+(OpenAPI 3.1.1: `encoding` applies to both), so the wire and the document agree. A non-Zod argument
+throws `TypeError` when `formJson` is called. A route that parses the string by hand keeps working.
+
 ## Options
 
 | Option                 | Type                                               | Default     | Description                                                     |
@@ -221,6 +254,7 @@ identity and behaviour are unchanged, and removing it would change nothing this 
 | Export            | Kind      |
 | ----------------- | --------- |
 | `formFile`        | function  |
+| `formJson`        | function  |
 | `FormFileOptions` | interface |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it

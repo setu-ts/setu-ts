@@ -655,3 +655,78 @@ describe('OpenApiService', () => {
     expect(spec).toHaveProperty('components.securitySchemes');
   });
 });
+
+describe('OpenApiService — addSchema from inside a build (review: stale cache)', () => {
+  // A route whose `Authorization` header parameter is dropped with a warning
+  // during the build, and whose response is the schema the callback registers.
+  const shared = z.object({ id: z.string() });
+  const routedApp = {
+    router: {
+      listRoutes: () => [
+        {
+          method: 'GET' as const,
+          path: '/w',
+          definition: {
+            handler: () => {
+              throw new Error('not used');
+            },
+            schema: {
+              headers: z.object({ authorization: z.string() }),
+              response: { 200: shared },
+            },
+          },
+        },
+      ],
+    },
+  } as unknown as IApplication;
+
+  const responseSchema = (doc: Readonly<Record<string, unknown>>): unknown => {
+    const paths = doc.paths as Record<string, Record<string, Record<string, unknown>>>;
+    const responses = paths['/w']!.get!.responses as Record<
+      string,
+      Record<string, Record<string, Record<string, unknown>>>
+    >;
+    return responses['200']!.content!['application/json']!.schema;
+  };
+
+  /** A service whose warning callback registers `Shared` once, mid-build. */
+  function serviceRegisteringOnWarning(): OpenApiService {
+    let registered = false;
+    const service: OpenApiService = new OpenApiService({
+      app: routedApp,
+      documents: { v1: { prefixes: ['/w'] } },
+      onWarning: () => {
+        if (registered) return;
+        registered = true;
+        service.addSchema('Shared', shared);
+      },
+    });
+    return service;
+  }
+
+  it('getSpec does not cache a build that addSchema invalidated while it ran', () => {
+    const service = serviceRegisteringOnWarning();
+    // The first build was seeded before `Shared` existed, so it inlines.
+    expect(responseSchema(service.getSpec())).not.toHaveProperty('$ref');
+    // The next call rebuilds with `Shared` rather than serving the stale build.
+    expect(responseSchema(service.getSpec())).toEqual({ $ref: '#/components/schemas/Shared' });
+  });
+
+  it('getDocument does not cache a build that addSchema invalidated while it ran', () => {
+    const service = serviceRegisteringOnWarning();
+    expect(responseSchema(service.getDocument('v1'))).not.toHaveProperty('$ref');
+    expect(responseSchema(service.getDocument('v1'))).toEqual({
+      $ref: '#/components/schemas/Shared',
+    });
+  });
+
+  it('caches a build that no addSchema interrupted', () => {
+    const service = new OpenApiService({
+      app: routedApp,
+      documents: { v1: { prefixes: ['/w'] } },
+      onWarning: () => undefined,
+    });
+    expect(service.getSpec()).toBe(service.getSpec());
+    expect(service.getDocument('v1')).toBe(service.getDocument('v1'));
+  });
+});

@@ -57,6 +57,7 @@ describe('static-assets — real files', () => {
   function buildMockCtx(
     path: string,
     mockResp: ReturnType<typeof buildMockResponse>,
+    requestHeaders?: Headers,
   ): Parameters<RouteHandler>[0] {
     const controller = new AbortController();
     return {
@@ -65,7 +66,7 @@ describe('static-assets — real files', () => {
         method: 'GET' as const,
         url: `http://localhost${path}`,
         path,
-        headers: new Headers(),
+        headers: requestHeaders ?? new Headers(),
         json: () => ({}),
         text: () => '',
         bytes: () => new Uint8Array(),
@@ -122,6 +123,13 @@ describe('static-assets — real files', () => {
     return {
       readFile: (p: string) => nodeFs.readFile(p),
       realPath: (p: string) => nodeFs.realpath(p),
+      stat: (p: string) =>
+        nodeFs.stat(p).then((st) => ({
+          isFile: st.isFile(),
+          isDirectory: st.isDirectory(),
+          size: st.size,
+          mtime: new Date(st.mtimeMs),
+        })),
     } as unknown as IFileSystem;
   }
 
@@ -261,5 +269,40 @@ describe('static-assets — real files', () => {
     // and the secret is never read/sent.
     expect(mockResp.status).toBe(404);
     expect(mockResp.sentBody).toBeNull();
+  });
+
+  it('answers a real 304 to a conditional request and 200 with body otherwise', async () => {
+    const fs = makeRealFs();
+    const handler = createStaticAssetHandler({
+      fs,
+      assetsDir,
+      assetUrlPrefix: '/assets/',
+    });
+
+    // First request: 200 with the real file's validators.
+    const first = buildMockResponse();
+    await handler(buildMockCtx('/assets/app.js', first));
+    expect(first.status).toBe(200);
+    const etag = first.headers.get('ETag');
+    expect(etag).toBeDefined();
+    expect(etag!.startsWith('"')).toBe(true); // strong: the real fs reports mtime
+    expect(first.headers.get('Last-Modified')).toBeDefined();
+
+    // Conditional request with the file's own ETag: a real 304, no body.
+    const conditional = buildMockResponse();
+    const headers = new Headers();
+    headers.set('If-None-Match', etag!);
+    await handler(buildMockCtx('/assets/app.js', conditional, headers));
+    expect(conditional.status).toBe(304);
+    expect(conditional.sentBody).toBeNull();
+    expect(conditional.headers.get('ETag')).toBe(etag);
+
+    // A non-matching validator: 200 with the body.
+    const stale = buildMockResponse();
+    const staleHeaders = new Headers();
+    staleHeaders.set('If-None-Match', '"0-0"');
+    await handler(buildMockCtx('/assets/app.js', stale, staleHeaders));
+    expect(stale.status).toBe(200);
+    expect(stale.sentBody).not.toBeNull();
   });
 });

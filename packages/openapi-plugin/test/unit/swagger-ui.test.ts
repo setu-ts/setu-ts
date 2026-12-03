@@ -194,6 +194,23 @@ describe('swaggerUiHtml', () => {
     expect(html).toContain('<title>Price: $&amp;</title>');
   });
 
+  it('keeps marker text in the title literal and fills every marker once', () => {
+    const html = swaggerUiHtml({
+      specUrl: '/openapi.json',
+      title: '__SPEC_URLS__ __CSS_ASSET__ __INTERCEPTOR__',
+      assets: 'cdn',
+    });
+    // The title holds the literal text, not the spec option or asset attributes.
+    expect(html).toContain('<title>__SPEC_URLS__ __CSS_ASSET__ __INTERCEPTOR__</title>');
+    // The script carries the spec option, and no marker survives outside the title.
+    expect(html).toContain('url: "/openapi.json",');
+    expect(html).toContain('href="https://unpkg.com/swagger-ui-dist@5.33.3/swagger-ui.css"');
+    const outsideTitle = html.replace(/<title>.*?<\/title>/, '');
+    expect(outsideTitle).not.toMatch(
+      /__(?:SPEC_URLS|CSS_ASSET|BUNDLE_ASSET|PRESET_ASSET|INTERCEPTOR)__/,
+    );
+  });
+
   it('should render $-patterns in specUrl verbatim', () => {
     const html = swaggerUiHtml({
       specUrl: '/api/v1/$1/$2/spec.json',
@@ -259,5 +276,165 @@ describe('swaggerUiHtml CSRF interceptor', () => {
   it('embeds no interceptor without a token route', () => {
     expect(swaggerUiHtml({ specUrl: '/openapi.json' })).not.toContain('requestInterceptor');
     expect(swaggerUiHtml('/openapi.json')).not.toContain('requestInterceptor');
+  });
+});
+
+describe('swaggerUiHtml multi-document options (§3.6)', () => {
+  it('emits the urls array when provided', () => {
+    const html = swaggerUiHtml({
+      specUrl: '/openapi.json',
+      urls: [
+        { name: 'default', url: '/openapi.json' },
+        { name: 'v1', url: '/openapi/v1.json' },
+      ],
+    });
+    // The array is JSON-escaped exactly like specUrl is today.
+    expect(html).toContain(
+      'urls: [{"name":"default","url":"/openapi.json"},{"name":"v1","url":"/openapi/v1.json"}]',
+    );
+    // The single-spec `url:` line is NOT present when urls is provided.
+    expect(html).not.toContain('url: ');
+  });
+
+  it('sets urls.primaryName when primaryName is provided', () => {
+    const html = swaggerUiHtml({
+      specUrl: '/openapi.json',
+      urls: [
+        { name: 'default', url: '/openapi.json' },
+        { name: 'v1', url: '/openapi/v1.json' },
+      ],
+      primaryName: 'v1',
+    });
+    // Swagger UI reads `primaryName` as a property of the `urls` array; the
+    // page sets it through the flat `urls.primaryName` config key, which the
+    // config merge re-attaches onto the array.
+    expect(html).toContain('"urls.primaryName": "v1"');
+    expect(html).toContain('urls: [');
+  });
+
+  it('does not set urls.primaryName when primaryName is absent', () => {
+    const html = swaggerUiHtml({
+      specUrl: '/openapi.json',
+      urls: [{ name: 'default', url: '/openapi.json' }],
+    });
+    expect(html).not.toContain('urls.primaryName');
+  });
+
+  it('emits persistAuthorization: true when set', () => {
+    const html = swaggerUiHtml({
+      specUrl: '/openapi.json',
+      urls: [{ name: 'default', url: '/openapi.json' }],
+      persistAuthorization: true,
+    });
+    expect(html).toContain('persistAuthorization: true');
+  });
+
+  it('does not emit persistAuthorization when unset', () => {
+    const html = swaggerUiHtml({
+      specUrl: '/openapi.json',
+      urls: [{ name: 'default', url: '/openapi.json' }],
+    });
+    expect(html).not.toContain('persistAuthorization');
+  });
+
+  it('escapes a </script> in a urls name so it cannot close the script element', () => {
+    const html = swaggerUiHtml({
+      specUrl: '/openapi.json',
+      urls: [{ name: 'a</script>', url: '/openapi.json' }],
+    });
+    expect(html).not.toContain('a</script>');
+    expect(html).toContain('\\u003c/script>');
+  });
+
+  it('escapes a </script> in the primaryName so it cannot close the script element', () => {
+    const html = swaggerUiHtml({
+      specUrl: '/openapi.json',
+      urls: [{ name: 'default', url: '/openapi.json' }],
+      primaryName: 'a</script>',
+    });
+    expect(html).not.toContain('a</script>');
+    expect(html).toContain('\\u003c/script>');
+  });
+
+  it('keeps the page byte-identical to today when urls is absent', () => {
+    const baseline = swaggerUiHtml({ specUrl: '/openapi.json' });
+    // An app with no `documents` passes no multi-doc options; the legacy
+    // string form and that call both produce the single-spec page.
+    expect(swaggerUiHtml('/openapi.json')).toBe(baseline);
+    // The single-spec line is unchanged, and no multi-doc option leaks in.
+    expect(baseline).toContain('url: "/openapi.json"');
+    expect(baseline).not.toContain('urls:');
+    expect(baseline).not.toContain('persistAuthorization');
+  });
+});
+
+describe('swaggerUiHtml emitted script parses (§3.6, review round 1)', () => {
+  /** The inline config script is the only `<script>` tag without attributes. */
+  function inlineConfigScript(html: string): string {
+    const match = html.match(/<script>\s*([\s\S]*?)\s*<\/script>/);
+    if (match === null) throw new Error('inline config script not found');
+    return match[1];
+  }
+
+  /** Compiles the script body as a function; throws on a syntax error. */
+  function parseScript(body: string): void {
+    // `new Function` is forbidden in src/ but allowed in tests to parse the page.
+    // eslint-disable-next-line no-restricted-syntax -- the test parses the emitted page script.
+    new Function(body);
+  }
+
+  it('parses for a single document without an interceptor', () => {
+    parseScript(inlineConfigScript(swaggerUiHtml({ specUrl: '/openapi.json' })));
+  });
+
+  it('parses for a single document with an interceptor', () => {
+    parseScript(
+      inlineConfigScript(
+        swaggerUiHtml({ specUrl: '/openapi.json', csrfTokenUrl: '/docs/csrf-token' }),
+      ),
+    );
+  });
+
+  it('parses for urls without an interceptor', () => {
+    parseScript(
+      inlineConfigScript(
+        swaggerUiHtml({
+          specUrl: '/openapi.json',
+          urls: [
+            { name: 'default', url: '/openapi.json' },
+            { name: 'v1', url: '/openapi/v1.json' },
+          ],
+        }),
+      ),
+    );
+  });
+
+  it('parses for urls with an interceptor', () => {
+    parseScript(
+      inlineConfigScript(
+        swaggerUiHtml({
+          specUrl: '/openapi.json',
+          csrfTokenUrl: '/docs/csrf-token',
+          urls: [
+            { name: 'default', url: '/openapi.json' },
+            { name: 'v1', url: '/openapi/v1.json' },
+          ],
+          primaryName: 'v1',
+          persistAuthorization: true,
+        }),
+      ),
+    );
+  });
+
+  it('carries persistAuthorization to the page with a single document', () => {
+    const html = swaggerUiHtml({ specUrl: '/openapi.json', persistAuthorization: true });
+    expect(html).toContain('persistAuthorization: true');
+    parseScript(inlineConfigScript(html));
+  });
+
+  it('carries primaryName to the page with a single document', () => {
+    const html = swaggerUiHtml({ specUrl: '/openapi.json', primaryName: 'default' });
+    expect(html).toContain('"urls.primaryName": "default"');
+    parseScript(inlineConfigScript(html));
   });
 });

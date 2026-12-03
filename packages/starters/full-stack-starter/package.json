@@ -46,6 +46,7 @@
     "@setu-ts/exceptions": "workspace:^",
     "@setu-ts/feature-flags-plugin": "workspace:^",
     "@setu-ts/kernel": "workspace:^",
+    "@setu-ts/localization-plugin": "workspace:^",
     "@setu-ts/mail-plugin": "workspace:^",
     "@setu-ts/microservice-starter": "workspace:^",
     "@setu-ts/multi-tenancy-plugin": "workspace:^",

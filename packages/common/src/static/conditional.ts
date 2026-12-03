@@ -1,0 +1,167 @@
+/**
+ * Conditional request handling (ETag, If-None-Match, If-Modified-Since).
+ *
+ * @module
+ */
+
+import type { StatResult } from '../runtime.ts';
+
+/**
+ * Options for conditional request handling.
+ *
+ * @since 0.14.0
+ */
+export type ConditionalOptions = {
+  /** Whether to generate ETags (default: true) */
+  etag?: boolean | undefined;
+  /** The stat result for the file */
+  stat: StatResult;
+  /** The If-None-Match header value */
+  ifNoneMatch?: string | undefined;
+  /** The If-Modified-Since header value */
+  ifModifiedSince?: string | undefined;
+};
+
+/**
+ * Computes the ETag for a file based on its stat result.
+ *
+ * **Strong when the runtime reports `mtime`**, weak otherwise. The distinction
+ * is load-bearing rather than cosmetic: `If-Range` MUST be ignored when the
+ * validator is weak (RFC 9110 §13.1.5), so a weak ETag makes every resumed
+ * download restart from byte zero — the feature Range support exists to
+ * provide. `size` + `mtime` is exactly what nginx and Apache emit as a STRONG
+ * validator for static files, on the reasoning that writing different bytes to
+ * a file moves its mtime; our `mtime` is millisecond-precision, so the
+ * validator is finer-grained than either.
+ *
+ * With no `mtime` the validator degrades to size alone, which genuinely cannot
+ * prove byte-equality, so it stays weak and `If-Range` is correctly refused.
+ *
+ * @param stat - The file stat result
+ * @returns The ETag string — strong (`"…"`) with an mtime, weak (`W/"…"`) without
+ * @since 0.14.0
+ */
+export function computeETag(stat: StatResult): string {
+  if (stat.mtime) {
+    const mtimeMs = stat.mtime.getTime();
+    return `"${stat.size}-${mtimeMs}"`;
+  }
+  return `W/"${stat.size}"`;
+}
+
+/**
+ * Checks if a conditional request should result in a 304 Not Modified.
+ *
+ * If-None-Match takes precedence over If-Modified-Since per RFC 9110 §13.1.3.
+ * If-Modified-Since is evaluated independently when ETag generation is disabled
+ * and only when If-None-Match is absent.
+ *
+ * @param options - Conditional request options
+ * @returns True if the response should be 304
+ * @since 0.14.0
+ */
+export function shouldReturn304(options: ConditionalOptions): boolean {
+  const { etag = true, stat, ifNoneMatch, ifModifiedSince } = options;
+
+  // If-None-Match takes precedence over If-Modified-Since (RFC 9110 §13.1.3)
+  if (etag && ifNoneMatch) {
+    const computedEtag = computeETag(stat);
+    // Handle wildcard and multiple values with weak comparison
+    if (ifNoneMatch === '*') {
+      return true;
+    }
+    const ifNoneMatchValues = ifNoneMatch.split(',').map((v) => v.trim());
+    // Weak comparison: strip weak validator indicator if present
+    const normalizeForComparison = (tag: string): string =>
+      tag.startsWith('W/"') ? `"${tag.slice(3, -1)}"` : tag;
+    const normalizedComputed = normalizeForComparison(computedEtag);
+    return ifNoneMatchValues.some((v) => normalizeForComparison(v) === normalizedComputed);
+  }
+
+  // Reached only when If-None-Match is absent or ETags are disabled, so this
+  // one block covers both cases — an earlier `!etag`-guarded copy was
+  // byte-identical to this one and unreachable in any state this does not
+  // already handle.
+  if (ifModifiedSince && stat.mtime) {
+    // RFC 9110 §13.1.3: a value that is not a valid HTTP-date is ignored.
+    const sinceMs = parseHttpDate(ifModifiedSince);
+    if (sinceMs === undefined) return false;
+    // Compare at whole-second precision (RFC 9110 §5.6.7 has no fractions)
+    const mtimeSeconds = Math.floor(stat.mtime.getTime() / 1000);
+    return mtimeSeconds <= Math.floor(sinceMs / 1000);
+  }
+
+  return false;
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** IMF-fixdate: `Sun, 06 Nov 1994 08:49:37 GMT`. */
+const IMF_FIXDATE =
+  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) ([A-Z][a-z]{2}) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
+/** Obsolete RFC 850 date: `Sunday, 06-Nov-94 08:49:37 GMT`. */
+const RFC850_DATE =
+  /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-([A-Z][a-z]{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
+/** Obsolete asctime date: `Sun Nov  6 08:49:37 1994`. */
+const ASCTIME_DATE =
+  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) ([A-Z][a-z]{2}) ([ \d]\d) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/;
+
+/**
+ * Parses an HTTP-date (RFC 9110 §5.6.7) into epoch milliseconds: the preferred
+ * IMF-fixdate and the two obsolete forms a recipient must also accept. Anything
+ * else, an ISO 8601 string included, and any out-of-range field, is `undefined`.
+ * A two-digit RFC 850 year below 70 is read as 20yy, otherwise as 19yy: a fixed
+ * cutoff, not RFC 9110's rolling fifty-year rule, which would need the wall clock
+ * this package does not read; the form is obsolete, and clients send IMF-fixdate.
+ *
+ * @param value - The header value
+ * @returns Epoch milliseconds, or `undefined` when it is not an HTTP-date
+ */
+function parseHttpDate(value: string): number | undefined {
+  let day: string, month: string, year: number, hh: string, mm: string, ss: string;
+  const imf = IMF_FIXDATE.exec(value);
+  const rfc850 = imf === null ? RFC850_DATE.exec(value) : null;
+  const asctime = imf === null && rfc850 === null ? ASCTIME_DATE.exec(value) : null;
+  if (imf !== null) {
+    [, day, month, , hh, mm, ss] = imf;
+    year = Number(imf[3]);
+  } else if (rfc850 !== null) {
+    [, day, month, , hh, mm, ss] = rfc850;
+    const yy = Number(rfc850[3]);
+    year = yy < 70 ? 2000 + yy : 1900 + yy;
+  } else if (asctime !== null) {
+    [, month, day, hh, mm, ss] = asctime;
+    year = Number(asctime[6]);
+  } else {
+    return undefined;
+  }
+  const monthIndex = MONTHS.indexOf(month);
+  const d = Number(day.trim());
+  const ms = Date.UTC(year, monthIndex, d, Number(hh), Number(mm), Number(ss));
+  const parsed = new Date(ms);
+  // Refuse a field Date.UTC would roll over (Feb 30, hour 24, second 60), a year below 100 (which
+  // Date.UTC maps to 19yy) and an unknown month.
+  if (
+    monthIndex < 0 ||
+    parsed.getUTCFullYear() !== year ||
+    parsed.getUTCDate() !== d ||
+    parsed.getUTCMonth() !== monthIndex ||
+    parsed.getUTCHours() !== Number(hh) ||
+    parsed.getUTCMinutes() !== Number(mm) ||
+    parsed.getUTCSeconds() !== Number(ss)
+  ) {
+    return undefined;
+  }
+  return ms;
+}
+
+/**
+ * Formats a Date as an HTTP-date string (RFC 7231).
+ *
+ * @param date - The date to format
+ * @returns The HTTP-date string
+ * @since 0.14.0
+ */
+export function formatHttpDate(date: Date): string {
+  return date.toUTCString();
+}

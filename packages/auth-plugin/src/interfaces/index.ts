@@ -15,6 +15,7 @@ import type {
   PolicyDefinition,
   RbacConfig,
   RegistryFactory,
+  RequestOrigin,
   ScopedGrant,
   ScopeRef,
   SessionView,
@@ -329,6 +330,26 @@ export interface ResourceServerOptions {
    * as the document's `resource` and used to derive the metadata path.
    */
   readonly resource: string;
+  /**
+   * Per-host resource (M143l §3.7): when set, a request whose origin differs
+   * from `resource`'s and for which the predicate returns `true` is served the
+   * metadata document naming the substituted resource (`resource` with its origin replaced
+   * by the request's) and a challenge whose `resource_metadata` points at the request's host (path unchanged), and a token whose
+   * `aud` is that substituted resource is accepted on that host's requests only. The
+   * predicate receives the request's `RequestOrigin` (`{ protocol, host,
+   * origin }`); it runs before the per-origin cache on every challenge and metadata request
+   * for a non-base host, and on every bearer request to one when `issuers` is configured, so a host the
+   * application stops accepting is refused on its next request. The bounded
+   * LRU (1,000 entries) holds only the built document, never the predicate's
+   * answer. A throw, or a result other than `true` (a Promise from an async lookup, any
+   * non-boolean), is treated as `false` and warned once, and a
+   * substituted URL that fails the `resource` URL check (https, or http on a
+   * localhost name) falls back to the fixed value, warned once per origin —
+   * the warned set evicts like the cache. Omit to keep the fixed value for
+   * every request.
+   * @since 0.14.0
+   */
+  readonly resourceHosts?: (origin: RequestOrigin) => boolean;
   /**
    * Authorization-server issuer identifiers. Defaults to the distinct `issuer`
    * values of `issuers`; omitted from the document when empty.
@@ -753,6 +774,25 @@ export interface RequireAuthOptions {
    * refuses one whose principal has none. Both refusals are `403`.
    */
   readonly delegation?: 'allow' | 'forbid' | 'require';
+  /**
+   * The names of the strategies whose principal the route accepts (M143l §3.5):
+   * the built-in names `jwt`, `issuers`, `api-key`, `session`, `auth-session`,
+   * or a caller-supplied strategy's `name`. Unset means any, as today. An
+   * empty list is refused when `requireAuth()` is built. A principal
+   * authenticated by a strategy that is not listed is treated as
+   * unauthenticated — refused `401` `authentication-required` beside the
+   * `credentials` check — and the list is recorded on the refusal so the
+   * `bearer-challenge` middleware withholds a Bearer challenge when it names
+   * neither `jwt` nor `issuers`. The recorded strategy applies only while
+   * `ctx.request.user` is the principal the plugin recorded: application
+   * middleware that replaces the principal leaves the stale name behind, and
+   * the swapped principal is refused with `401`; a custom `IAuthService` that
+   * lacks `authenticateWithSource` records no strategy, so every request on a
+   * `strategies` route is refused with `401`.
+   *
+   * @since 0.14.0
+   */
+  readonly strategies?: readonly string[];
 }
 
 /**

@@ -920,6 +920,11 @@ here.
   `https://setu-ts.dev/errors`, FK/NOT NULL/value/lock-timeout classification, `TimeoutError` as
   504, transaction-work and commit verdicts, audit inside the caller's transaction, pg-pool releases
   as progress, strongly consistent DynamoDB pre-reads; 15 V13/V12 rows) — complete (PR #621).
+- **Milestone 143l** (`openapi-plugin`, `auth-plugin`, `react-router-plugin` and 4 more — pages,
+  sign-in options and the OpenAPI document: multipart upload documents, `formJson`, named documents
+  by prefix, Bearer challenges and `requireAuth({ strategies })`, per-host `resourceHosts` audience
+  checked before its cache, grant outages as 503, `PagePolicy.intent` read with the runtime's parser
+  and failing safe on list `Content-Type`s, the MCP route document; D1–D26) — complete (MR !3).
 - **Move to GitLab, phase 1** (`CLAUDE.md` + `AI_GUIDELINES.md` + `scripts/changelog-prs.ts` — merge
   requests on GitLab, the CodeRabbit CLI review before the push, the `ci:local` merge gate, and
   `release:verify` reading GitLab merge commits and `!N`; `chore/` approved by the maintainer
@@ -1241,13 +1246,28 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   requests, which target `main`.** `develop` is where milestones, fixes and docs integrate. `main`
   means "the last release": it moves only when a release merge request merges. Both are protected on
   GitLab (Settings → Repository → Protected branches: no direct push, merge through merge requests
-  only), and the project merges with a MERGE COMMIT (Settings → Merge requests → Merge method),
-  never squash or fast-forward, because either rewrites the history `develop` and `main` must share.
-  The release flow is `docs/releasing.md`'s: cut `release/vX.Y.Z` from `develop`, merge it into
-  `main` with a merge commit, tag that merge commit, then a back-merge `main` → `develop`, also as a
-  merge commit, so the release's version-bump commits reach `develop`. A defect in a PUBLISHED
-  release that cannot wait for the next one goes on `hotfix/[issue]-[description]` cut from `main`,
-  merges into `main`, ships as a patch release, and back-merges the same way.
+  only), and the project's merge method stays MERGE COMMIT (Settings → Merge requests → Merge
+  method), never fast-forward. A merge request into `develop` (feature, fix, docs, chore) merges
+  with "Squash commits" on (Settings → Merge requests → Squash commits when merging is "Allow" or
+  "Encourage": "Do not allow" blocks the squash, and "Require" would squash release and back-merge
+  merge requests too), so it lands as one squash commit plus the merge commit. Merge it in GitLab's
+  web UI, which writes the project's merge commit template, or with
+  `glab mr merge <N> -R dkpaul911/setu-ts --squash --auto-merge=false --sha <full sha> --squash-message <title> --message <message>`,
+  where `<message>` is GitLab's default: `Merge branch '<branch>' into 'develop'`, a blank line, the
+  title, a blank line, and `See merge request dkpaul911/setu-ts!<N>`. Without `--message`, glab
+  writes only the title and drops the `See merge request` line `release:verify` counts merge
+  requests by; without `--auto-merge=false`, while a pipeline is running, it sets auto-merge and
+  waits for that pipeline instead of merging now. The branch keeps its full history in review, and
+  GitLab keeps it afterwards under `refs/merge-requests/<N>/head`. A release merge request into
+  `main`, a hotfix, and every back-merge `main` → `develop` merge with a merge commit and are NEVER
+  squashed, because squashing them rewrites the history `develop` and `main` must share. The squash
+  commit message is the merge request title in conventional-commit form, at most 100 words, with no
+  attribution lines (maintainer decision 2026-12-03). The release flow is `docs/releasing.md`'s: cut
+  `release/vX.Y.Z` from `develop`, merge it into `main` with a merge commit, tag that merge commit,
+  then a back-merge `main` → `develop`, also as a merge commit, so the release's version-bump
+  commits reach `develop`. A defect in a PUBLISHED release that cannot wait for the next one goes on
+  `hotfix/[issue]-[description]` cut from `main`, merges into `main`, ships as a patch release, and
+  back-merges the same way.
 - **Every new task starts in a new worktree** —
   `git worktree add -b <branch> .claude/worktrees/<name> origin/develop` (`origin/main` for a
   hotfix), then work only inside it. The main checkout stays on `develop` and is never edited; a
