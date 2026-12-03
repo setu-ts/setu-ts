@@ -171,21 +171,48 @@ async function storedRows(app: IKernelApplication): Promise<Record<string, unkno
     .findAll({ orderBy: { position: 'asc' } });
 }
 
-/** A short, fast relay budget so a hung call is abandoned quickly. */
-const FAST_BUDGET: OutboxRelayOptions = {
+/**
+ * The crash test's relay budget. `storeTimeoutMs` is how long the dying
+ * process waits on its hung status write, but it also bounds EVERY store call
+ * of both processes, so it must stay above a real store's latency on a loaded
+ * machine: one call over the bound ends a sweep with `store-failure` and
+ * nothing published. A sweep starts a row only while at least
+ * `publishTimeoutMs + 2 * storeTimeoutMs` of `sweepDeadlineMs` remains, so the
+ * deadline leaves the restarted sweep room for all three rows. The crashed
+ * claim must still be live when the fresh process's first sweep reaches it.
+ * Its lease starts before the row-2 `claim`, so it must outlast that claim,
+ * the publish, the hung write, the `storedRows` read and that sweep's
+ * `failedKeys` and `scanPending`. `claimLeaseMs` allows the publish and each of
+ * those five store calls one full bound (3 000 + 5 × 2 000), well above the
+ * options' floor of `publishTimeoutMs + 2 * storeTimeoutMs + maxClockSkewMs`.
+ * Only the relay's calls (the publish and four store calls) are held to those
+ * bounds: the `storedRows` read and the wait for the two deliveries are not,
+ * so the lease is a margin, not a guarantee. When that sweep returns after
+ * the claim expired, its count assertion names the overrun, so an overrun
+ * reads as one rather than as a bare wrong count.
+ */
+const CRASH_BUDGET: OutboxRelayOptions = {
   schedule: false,
   publishTimeoutMs: 3_000,
-  storeTimeoutMs: 500,
-  sweepDeadlineMs: 5_000,
-  claimLeaseMs: 4_000,
+  storeTimeoutMs: 2_000,
+  sweepDeadlineMs: 30_000,
+  claimLeaseMs: 13_000,
   maxClockSkewMs: 0,
 };
+
+/**
+ * Each test's timeout in this suite, above the 30 s default: the crash test
+ * waits out the 13 s lease and runs the dying and restarted sweeps, whose
+ * store calls and publishes are bounded but may each approach their bound.
+ */
+const SUITE_TEST_TIMEOUT_MS = 90_000;
 
 for (const transport of transports) {
   describe(
     `outbox relay over real PostgreSQL → ${transport.name}`,
     {
       skip: transport.ignore,
+      timeout: SUITE_TEST_TIMEOUT_MS,
     },
     () => {
       it('a business row and its event commit through one unit of work and the scheduled relay delivers it', async () => {
@@ -258,7 +285,7 @@ for (const transport of transports) {
         // The first process's store: its SECOND markSent never returns — the
         // process dies between a successful publish and the status write.
         const dying = processFor(pg, transport, {
-          relay: FAST_BUDGET,
+          relay: CRASH_BUDGET,
           store: (services) => {
             const store = new FaultStore(createDatabaseOutboxStore()(services));
             store.faults.markSent = () => {
@@ -268,7 +295,7 @@ for (const transport of transports) {
             return store;
           },
         });
-        const fresh = processFor(pg, transport, { relay: FAST_BUDGET });
+        const fresh = processFor(pg, transport, { relay: CRASH_BUDGET });
         const definition = definitionFor(`${transport.name.replaceAll(' ', '-').toLowerCase()}-c`);
         const delivered: Delivered[] = [];
         await dying.start();
@@ -296,16 +323,23 @@ for (const transport of transports) {
           ]);
 
           const freshOutbox = fresh.services.get<IOutbox>(CAPABILITIES.OUTBOX);
-          expect((await freshOutbox.sweep()).published).toBe(0);
           const runtime = fresh.services.get<import('@setu-ts/common').IRuntimeServices>(
             CAPABILITIES.RUNTIME,
           );
-          await waitFor(
-            () => runtime.now() >= Number(afterCrash[1]!.leaseUntil),
-            'the crashed relay claim expiry',
-          );
+          const crashedLeaseUntil = Number(afterCrash[1]!.leaseUntil);
+          const firstSweep = await freshOutbox.sweep();
+          const overrunMs = runtime.now() - crashedLeaseUntil;
+          // A live claim blocks the key: the lap completes with nothing published
+          // (a store failure would also publish nothing, so `endedBy` is asserted).
+          expect(
+            firstSweep,
+            overrunMs >= 0
+              ? `the crashed claim had expired ${overrunMs} ms before the first sweep returned`
+              : 'the first sweep under a live claim',
+          ).toMatchObject({ published: 0, endedBy: 'complete' });
+          await waitFor(() => runtime.now() >= crashedLeaseUntil, 'the crashed relay claim expiry');
           const restarted = await freshOutbox.sweep();
-          expect(restarted.published).toBe(3);
+          expect(restarted).toMatchObject({ published: 3, endedBy: 'complete' });
           await waitFor(() => delivered.length === 5, 'the republished row and the rest');
 
           expect(delivered.map((d) => d.n)).toEqual([1, 2, 2, 3, 4]);
