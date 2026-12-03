@@ -5,9 +5,10 @@
  * @since 0.1.0
  */
 
-import { resolveRequestService } from '@setu-ts/common';
-import type { IRequestContext, RouterLoadContext } from '../interfaces/index.ts';
-import { servicesContext, userContext } from './context-keys.ts';
+import { CSP_NONCE_STATE_KEY, cspNonceOf, resolveRequestService } from '@setu-ts/common';
+import type { CspNonceSlot } from '@setu-ts/common';
+import type { IRequestContext, RouterContextKey, RouterLoadContext } from '../interfaces/index.ts';
+import { cspNonceContext, servicesContext, userContext } from './context-keys.ts';
 import { serviceResolverContext } from './get-service.ts';
 import type {
   CapabilityToken,
@@ -51,4 +52,41 @@ export function applyDefaultLoadContext(ctx: IRequestContext, context: RouterLoa
   if (ctx.request.user != null) {
     context.set(userContext, ctx.request.user);
   }
+
+  // The nonce is stored here without being read: only a `get` of
+  // `cspNonceContext` (the server entry rendering a page, or a route that
+  // embeds it) goes through `cspNonceOf`, which marks the response
+  // `private, no-store`. A resource route or `.data` request that never asks
+  // for it keeps its own `Cache-Control`. A first read after React Router
+  // has handed back its response (a deferred loader, a lazily read body
+  // stream) comes too late to mark it, so it gets `null` instead.
+  const slot = ctx.state.get(CSP_NONCE_STATE_KEY) as CspNonceSlot | undefined;
+  if (slot !== undefined) {
+    context.set(cspNonceContext, slot.value);
+    const get = context.get.bind(context);
+    context.get = <T>(key: RouterContextKey<T>): T => {
+      if (key === (cspNonceContext as RouterContextKey<unknown>)) {
+        // A response that already read the nonce is marked; only a first read
+        // after the headers are fixed is refused the nonce.
+        if (sealed.has(ctx) && !slot.read) return null as T;
+        cspNonceOf(ctx);
+      }
+      return get(key);
+    };
+  }
+}
+
+/** Requests whose response React Router has already handed back. */
+const sealed = new WeakSet<IRequestContext>();
+
+/**
+ * Ends the window in which `cspNonceContext` gives out the nonce: called once
+ * React Router has returned its response, whose headers are then fixed, so a
+ * later read could no longer mark it `private, no-store`.
+ *
+ * @param ctx - The kernel request context
+ * @internal Not exported from the package barrel.
+ */
+export function sealCspNonce(ctx: IRequestContext): void {
+  sealed.add(ctx);
 }

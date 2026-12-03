@@ -1,9 +1,10 @@
 import { renderToReadableStream } from 'react-dom/server';
 import { type EntryContext, isRouteErrorResponse, ServerRouter } from 'react-router';
 import { CAPABILITIES, describeError, type ILogger, maskUrlUserinfo } from '@setu-ts/common';
-import { getService } from '@setu-ts/react-router-plugin';
+import { cspNonceContext, getService } from '@setu-ts/react-router-plugin';
 
 import type { AppLoadContext } from '~/lib/load-context.ts';
+import { NonceContext } from '~/lib/nonce.ts';
 import { requestIdContext } from '~/server/context-keys.server.ts';
 
 /**
@@ -19,18 +20,29 @@ import { requestIdContext } from '~/server/context-keys.server.ts';
  * means the document is NOT delivered incrementally. To stream shell-first,
  * drop the await for browser requests and keep it for crawlers, which need the
  * finished markup.
+ *
+ * The Content-Security-Policy nonce comes from the security headers in
+ * setu.config.ts. React Router puts it on <Scripts>, <Links> and
+ * <ScrollRestoration>; NonceContext hands it to the inline theme script.
  */
 export default async function handleRequest(
   request: Request,
   responseStatusCode: number,
   responseHeaders: Headers,
   routerContext: EntryContext,
+  loadContext: AppLoadContext,
 ): Promise<Response> {
   let didError = false;
+  const nonce = loadContext.get(cspNonceContext) ?? undefined;
+  // Spread, not `nonce={nonce}`: without a CSP nonce the prop is left out.
+  const nonceProps = nonce === undefined ? {} : { nonce };
 
   const stream = await renderToReadableStream(
-    <ServerRouter context={routerContext} url={request.url} />,
+    <NonceContext value={nonce}>
+      <ServerRouter context={routerContext} url={request.url} {...nonceProps} />
+    </NonceContext>,
     {
+      ...nonceProps,
       signal: request.signal,
       onError() {
         didError = true;

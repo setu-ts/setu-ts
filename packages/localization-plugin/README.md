@@ -222,7 +222,7 @@ export const localizerContext = contextKeyFor<ILocalizer | null>('app.localizer'
 
 // setu.config.ts
 export const ssr = ReactRouterPlugin({
-  serverBuildPath: './build/server/index.js',
+  serverBuildPath: new URL('./build/server/index.js', import.meta.url).href,
   populateLoadContext: (ctx, context) => context.set(localizerContext, localizerFor(ctx)),
 });
 

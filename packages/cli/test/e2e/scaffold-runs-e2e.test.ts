@@ -1376,6 +1376,22 @@ try {
         // shaped failure on some configurations.
         expect(result.bodies['/health']).toContain('"status":"up"');
 
+        if (template === 'full-stack') {
+          // The generated nonce CSP is enforced (start runs in production) and
+          // every inline script, style and stylesheet link carries the nonce of
+          // its own response's header — on the SSR page and on Swagger UI.
+          for (const path of ['/', '/docs']) {
+            const csp = result.headers?.[path]?.get('content-security-policy') ?? '';
+            const nonce = /'nonce-([A-Za-z0-9+/=]+)'/.exec(csp)?.[1];
+            expect(nonce, `${path}: ${csp}`).toBeDefined();
+            const tags = (result.bodies[path] ?? '').match(
+              path === '/' ? /<script\b[^>]*>/g : /<(script|style|link)\b[^>]*>/g,
+            );
+            expect(tags?.length ?? 0, path).toBeGreaterThan(0);
+            for (const tag of tags ?? []) expect(tag, path).toContain(`nonce="${nonce}"`);
+          }
+        }
+
         if (template === 'rest') {
           expect(result.statuses['/greetings'], result.output).toBe(200);
           expect(result.statuses['/greetings/Setu'], result.output).toBe(200);

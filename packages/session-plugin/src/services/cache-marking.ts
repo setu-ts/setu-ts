@@ -24,13 +24,17 @@ import {
   CAPABILITIES,
   COOKIE_DEPENDENT_RESPONSE_STATE_KEY,
   PER_VISITOR_RESPONSE_STATE_KEY,
+  PRIVATE_NO_STORE,
 } from '@setu-ts/common';
 
 import type { SessionCommitOutcome, SessionCommitPolicy } from './session-service.ts';
 import type { Session } from './session.ts';
 
-/** The directive the plugin writes on a per-visitor response. */
-export const PRIVATE_DIRECTIVE = 'private, no-store';
+/**
+ * The directive the plugin writes on a per-visitor response: `common`'s
+ * `PRIVATE_NO_STORE`, the one value every per-visitor mark sends.
+ */
+export const PRIVATE_DIRECTIVE: string = PRIVATE_NO_STORE;
 
 /** The most method-and-route pairs the public-directive warning remembers. */
 export const WARNED_ROUTE_LIMIT = 1_000;

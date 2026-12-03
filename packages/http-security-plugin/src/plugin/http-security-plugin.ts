@@ -66,6 +66,9 @@ export interface HttpSecurityPluginOptions {
  *
  * @param options - Plugin configuration options
  * @returns A configured IPlugin instance
+ * @throws {RangeError} Unless `headers.enabled` is `false`: when `headers.contentSecurityPolicy`
+ *   sets `nonce` without `scriptSrc`, or `styleNonce` without `nonce` or `styleSrc`, or a header
+ *   option contains a control character other than TAB or a character above U+00FF
  *
  * @example
  * ```typescript
@@ -76,15 +79,18 @@ export interface HttpSecurityPluginOptions {
  * ```
  */
 export function HttpSecurityPlugin(options: HttpSecurityPluginOptions = {}): IPlugin {
+  // Security headers: ON by default (even when `headers` is omitted). Built
+  // here, not in register(), so a misconfigured CSP (a nonce without
+  // scriptSrc) fails when the plugin is constructed.
+  const headersOptions: SecurityHeadersOptions = options.headers ?? {};
+  const securityHeaders = securityHeadersMiddleware(headersOptions);
   return {
     name: 'http-security-plugin',
     version: VERSION,
     priority: PLUGIN_PRIORITY.NORMAL,
 
     register(ctx: IPluginContext): void {
-      // Security headers: ON by default (even when `headers` is omitted)
-      const headersOptions: SecurityHeadersOptions = options.headers ?? {};
-      ctx.middleware.add(securityHeadersMiddleware(headersOptions), {
+      ctx.middleware.add(securityHeaders, {
         priority: MIDDLEWARE_PRIORITY.SECURITY_HEADERS,
         name: 'SecurityHeadersMiddleware',
       });

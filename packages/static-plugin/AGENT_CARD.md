@@ -37,8 +37,11 @@ export const frontend = StaticPlugin({
 - `fallback` is used only for a missing path whose Accept header includes `text/html`.
 - The `cacheControl` callback receives the full request path, including `urlPrefix`.
 - `etag`, `ranges` and `compressed` default to `true`; compression negotiates `.br`/`.gz` sidecars.
-- `maxBufferBytes` defaults to 1048576 bytes; larger files stream when the filesystem supports it.
-  Without a filesystem, no routes are mounted and the health indicator reports up with
+- `maxBufferBytes` defaults to 1048576 bytes; larger files stream when the filesystem supports it. A
+  non-finite or negative value throws a RangeError at start where a filesystem exists.
+- A sidecar whose real path leaves `root` is ignored and the original served; such an index or
+  fallback answers 404. Without `fs.realPath` only the lexical `..` check applies.
+- Without a filesystem, no routes are mounted and the health indicator reports up with
   `data.fs: false`.
 
 ## Other options

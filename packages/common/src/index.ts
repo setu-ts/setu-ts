@@ -12,6 +12,8 @@
 // Static file serving utilities
 export { contentTypeFor } from './static/content-types.ts';
 export { assertRealPathContained, isLexicallyContained } from './static/path-containment.ts';
+export { sendStaticFile } from './static/serve-file.ts';
+export type { SendStaticFileOptions } from './static/serve-file.ts';
 
 // Error responder seam (M70f) — the request-scoped formatter carrier
 export {
@@ -164,6 +166,7 @@ export {
   REQUEST_ORIGIN_STATE_KEY,
   CREDENTIAL_SOURCE_STATE_KEY,
   CSRF_EXEMPT_STATE_KEY,
+  CSP_NONCE_STATE_KEY,
   SESSION_STATE_KEY,
   SESSION_TENANT_BINDING_STATE_KEY,
 } from './state-keys.ts';
@@ -488,6 +491,8 @@ export type {
   RecurringOptions,
 } from './services/queue.ts';
 export type { ISecretManager } from './services/secrets.ts';
+export { assertFieldKeyIds, createFieldKeyring } from './services/field-keys.ts';
+export type { FieldKeyMaterial, IFieldKeyring } from './services/field-keys.ts';
 export type { AuditEntry, IAuditLogger } from './services/audit.ts';
 export type {
   BackoffStrategy,
@@ -798,7 +803,13 @@ export type {
 // Session contracts
 export { SESSION_TENANT_BINDING_KEY, tenantBindingMismatch } from './services/session.ts';
 export { CSRF_TOKEN_ACCESS_STATE_KEY } from './services/csrf-token-access.ts';
-export { PER_VISITOR_RESPONSE_STATE_KEY } from './services/per-visitor-response.ts';
+export {
+  markPerVisitorResponse,
+  PER_VISITOR_RESPONSE_STATE_KEY,
+  PRIVATE_NO_STORE,
+} from './services/per-visitor-response.ts';
+export { cspNonceOf } from './csp-nonce.ts';
+export type { CspNonceSlot } from './csp-nonce.ts';
 export { COOKIE_DEPENDENT_RESPONSE_STATE_KEY } from './services/cookie-dependent-response.ts';
 export type { ICsrfTokenAccess } from './services/csrf-token-access.ts';
 export type {

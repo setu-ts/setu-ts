@@ -46,6 +46,7 @@ import type { IRealtimeBackplane } from './services/realtime.ts';
 import type { IResilienceService } from './services/resilience.ts';
 import type { IScheduler } from './services/scheduler.ts';
 import type { ISecretManager } from './services/secrets.ts';
+import type { IFieldKeyring } from './services/field-keys.ts';
 import type { IServiceDiscovery } from './services/service-discovery.ts';
 import type { ISessionService } from './services/session.ts';
 import type { ISseService } from './services/sse.ts';
@@ -114,6 +115,8 @@ export interface CapabilityServices {
   telemetry: ITelemetryService;
   /** Contract for `secrets`. @since 0.13.0 */
   secrets: ISecretManager;
+  /** Contract for `field-keyring`. @since 0.14.0 */
+  'field-keyring': IFieldKeyring;
   /** Contract for `audit`. @since 0.13.0 */
   audit: IAuditLogger;
   /** Contract for `resilience`. @since 0.13.0 */

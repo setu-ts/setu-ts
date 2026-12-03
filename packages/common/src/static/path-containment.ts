@@ -58,8 +58,8 @@ export function isLexicallyContained(relativePath: string): boolean {
  * @param fs - The filesystem to use for path resolution
  * @param root - The root directory (must be an absolute path)
  * @param target - The target path to check (must be an absolute path)
- * @returns True if the target is contained within the root
- * @throws {Error} If the target is not contained within the root or cannot be resolved
+ * @returns True if the target is contained within the root; false when it is
+ *   outside it or either path cannot be resolved (it never throws)
  * @since 0.1.0
  */
 export async function assertRealPathContained(

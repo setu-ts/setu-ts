@@ -98,16 +98,20 @@ describe('add view planner', () => {
       expect(after.get('src/views/layout.tsx')).toContain("data-shell='frame'");
       expect(after.get('src/views/layout.tsx')!.includes('/assets/app.css')).toBe(!workers);
       expect(after.get('src/views/home.tsx')).toContain('bg-primary');
+      // Both inline scripts carry the request's CSP nonce, passed down by the page.
+      expect(after.get('src/views/layout.tsx')!.match(/<script nonce=\{nonce\}>/g)).toHaveLength(2);
+      expect(after.get('src/views/home.tsx')).toContain("<Layout title='Welcome' nonce={nonce}>");
       expect(after.get('src/controllers/views.controller.ts')).toBe(
         [
           "import type { IRouterApi, IServiceRegistry } from '@setu-ts/common';",
+          "import { cspNonceOf } from '@setu-ts/common';",
           "import { renderView } from '@setu-ts/view-plugin';",
           "import { Home } from '../views/home.tsx';",
           '',
           '/** Registers the example server-rendered page: a function controller. */',
           'export function registerViewsRoutes(router: IRouterApi, services?: IServiceRegistry): void {',
           '  void services;',
-          "  router.get('/ui', (ctx) => renderView(ctx, Home, {}));",
+          "  router.get('/ui', (ctx) => renderView(ctx, Home, { nonce: cspNonceOf(ctx) }));",
           '}',
           '',
         ].join('\n'),

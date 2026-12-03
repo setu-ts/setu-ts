@@ -237,6 +237,39 @@ cloud-provider outages; 4xx handling is unchanged (404 reads return null).
 | `options.http`                                       | `vault`                            | Injected `fetch`-shaped function (defaults to global `fetch`).                                                                  |
 | `options.requestTimeoutMs`                           | `vault`, `aws-kms`, `gcp`, `azure` | Bound on one backend call in ms; `0` disables. Default `5000`. An outage rejects with `SecretProviderUnavailableError` (`503`). |
 | `options.disableChallengeResourceVerification`       | `azure`                            | Turn off the SDK's challenge-domain check; emulator or test vault only. Default `false`.                                        |
+| `fieldKeys`                                          | all                                | Field-encryption keys held as secrets; also provides `CAPABILITIES.FIELD_KEYRING` (see below). Since 0.14.0.                    |
+
+## Field-encryption keys
+
+`fieldKeys` names the secrets that hold the keys `@setu-ts/database-plugin`'s field encryption uses.
+The plugin then also provides `CAPABILITIES.FIELD_KEYRING`, and `DatabasePlugin({ encryption })`
+resolves it when it is given no keyring of its own:
+
+```typescript
+import { SecretsPlugin } from '@setu-ts/secrets-plugin';
+
+export const secrets = SecretsPlugin({
+  fieldKeys: {
+    current: 'v2',
+    keys: { v1: 'FIELD_KEY_V1', v2: 'FIELD_KEY_V2' },
+    blindIndex: 'FIELD_BLIND_INDEX_KEY',
+  },
+});
+```
+
+- Each key id matches `^[A-Za-z0-9_-]{1,32}$` and is stored in every value it encrypts, so it never
+  changes. The ids are checked when the plugin is constructed (`RangeError`).
+- The secrets are read through this plugin on first use, and each must be at least 32 bytes; a
+  failed read is retried on the next call. A read is bounded by `options.requestTimeoutMs` on the
+  remote providers; with `0` a backend that never answers holds every encrypted call until it does.
+  Keys are derived with `createFieldKeyring` from `@setu-ts/common` (HKDF-SHA-256) and are not
+  extractable.
+- **Rotation:** add a new id, point `current` at it, and keep the old id while any value still
+  carries it. A value moves to the current key whenever its field is written; a bulk rewrite is the
+  application's.
+- **The blind-index secret has no rotation path:** every blind-index column is an HMAC under it, so
+  changing it makes each equality lookup miss until every row is rewritten. Choose it once and back
+  it up with the other keys; a lost key is lost data.
 
 ## API
 
@@ -300,6 +333,7 @@ through the provider's own client facade, which bypasses the plugin's write path
 | `IAzureSecretsClient`             | interface |
 | `IGcpSecretsClient`               | interface |
 | `ISecretManager`                  | interface |
+| `SecretsFieldKeysOptions`         | interface |
 | `SecretsPluginOptions`            | interface |
 | `SecretsProviderOptions`          | interface |
 | `SecretsServiceOptions`           | interface |

@@ -38,6 +38,9 @@ export const secrets = SecretsPlugin({
 - `rotate` writes through the provider and refreshes the cache. The environment provider refuses
   writes with `ReadOnlySecretProviderError` carrying a 501 hint.
 - Plugin registration logs provider metadata, never secret values.
+- `fieldKeys: { current, keys: { id: secretName }, blindIndex? }` also provides
+  `CAPABILITIES.FIELD_KEYRING` for database field encryption; secrets are read on first use and must
+  be at least 32 bytes. The blind-index secret cannot be rotated.
 
 ## Other options
 

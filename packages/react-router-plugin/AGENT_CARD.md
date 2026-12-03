@@ -6,7 +6,7 @@ Router 8 server build and installs its runtime.
 
 ## Mount a built frontend
 
-Put this plugin in the config's plugins array:
+Add this to the config's plugins array:
 
 ```ts
 import { ReactRouterPlugin } from '@setu-ts/react-router-plugin';
@@ -14,7 +14,6 @@ import { ReactRouterPlugin } from '@setu-ts/react-router-plugin';
 export const frontend = ReactRouterPlugin({
   serverBuildPath: new URL('./build/server/index.js', import.meta.url).href,
   assetsDir: './build/client/assets',
-  basename: '/',
   mode: 'production',
 });
 ```
@@ -38,24 +37,24 @@ export async function loader({ context }: { context: RouterLoadContext }) {
 ```
 
 `getService` resolves through `resolveRequestService` (`@setu-ts/common`): a module registered with
-`requestService` is built once per request and shared with kernel routes in that request.
+`requestService` is built once per request and shared with that request's kernel routes.
 
 ## Behaviour the types do not show
 
-- The build and runtime load lazily during startup; `serverBuildPath` must be absolute or a file
-  URL.
-- Omitting `assetsDir` mounts no asset route. The default `assetUrlPrefix` is `/assets/`.
-- `publicFiles` defaults to true: client-build root files use revalidation caching.
+- The build and runtime load lazily at startup; `serverBuildPath` must be absolute or a file URL.
+- Without `assetsDir` no asset route is mounted; `assetUrlPrefix` defaults to `/assets/`.
+- `publicFiles` defaults to true: root files revalidate (`{ cacheControl }` overrides) and answer
+  HEAD requests.
 - `basename` must match the frontend config; specific kernel routes beat the SSR catch-all.
-- Every SSR request sets `servicesContext`, `userContext` and `serviceResolverContext`; anonymous
-  users resolve to null. `getService` throws `ServiceResolverUnavailableError` outside a request.
-- Route-middleware refusals on document requests render through React Router's error boundary.
+- Every SSR request sets `servicesContext`, `userContext` and `serviceResolverContext`; anonymous is
+  null. `getService` throws `ServiceResolverUnavailableError` outside a request.
+- Route-middleware refusals on document requests render through the error boundary.
+- Reading `cspNonceContext` marks the page private; if no one read it by the response, null.
 
 ## Other options
 
-- `pagePolicies` runs Setu middleware (`on: 'action'` for a sign-in throttle) for a React Router
-  route id such as `routes/_auth/login`, on `.data` requests too.
-- `serverBuild` takes the module namespace instead of a path, for bundled Workers applications.
-- `populateLoadContext` adds values; use `contextKeyFor` for keys shared with the frontend build.
-- `loadRequestHandler` injects a runtime for a development server; `publicFiles: false` serves only
-  assets.
+- `pagePolicies` runs Setu middleware (`on: 'action'`) for a route id such as `routes/_auth/login`,
+  on `.data` requests too.
+- `serverBuild` takes the module namespace instead of a path (bundled Workers).
+- `populateLoadContext` adds values; `contextKeyFor` makes keys shared with the frontend build.
+- `loadRequestHandler` injects a dev-server runtime; `publicFiles: false` serves only assets.

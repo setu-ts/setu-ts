@@ -4476,7 +4476,7 @@ documented in PUBLIC_API.md).
 ```typescript
 app.register(
   ReactRouterPlugin({
-    serverBuildPath: './build/server/index.js', // RR production server build
+    serverBuildPath: new URL('./build/server/index.js', import.meta.url).href, // RR production server build
     assetsDir: './build/client', // hashed client assets + static files
     basename: '/', // mount point
     // `servicesContext` and `userContext` are set automatically; this hook adds
@@ -18106,6 +18106,82 @@ not a pass threshold.
 
 ---
 
+## Milestone 146: Cached Public Files, a Nonce-Based CSP, and Field-Level Encryption
+
+**Package(s):** `packages/common`, `packages/static-plugin`, `packages/react-router-plugin`,
+`packages/http-security-plugin`, `packages/openapi-plugin`, `packages/graphql-plugin`,
+`packages/cli`, `packages/database-plugin`, `packages/secrets-plugin`. Ships in `0.14.0`, on one
+branch at the maintainer's direction (2026-12-03).
+
+**Source:** an assessment of an identity-document verification application on the full-stack
+template. The application runs OCR and ONNX models from about 52 MB of self-hosted WASM and model
+files, captures from the camera and may use no CDN. It runs, but three gaps surfaced, each checked
+against the source.
+
+**The problem.**
+
+- **Public files cannot be cached or ranged.** React Router's public-file handler sends
+  `must-revalidate` with no `ETag` or `Last-Modified`, so no request can revalidate. It honours no
+  `Range`, serves no precompressed sidecar, and reads each file whole, so every visit re-downloads
+  the models and a 15 MB file passes through memory per request. `static-plugin` already does all of
+  this, but it cannot share `GET /*` with React Router, and one plugin may not import another.
+- **No strict CSP is possible with server rendering.** The CSP builder has no per-request nonce and
+  lacks `worker-src`, `frame-ancestors`, `base-uri`, `form-action` and `upgrade-insecure-requests`.
+  It also has no cross-origin isolation headers. React Router's inline hydration scripts and the
+  template's theme script therefore need `'unsafe-inline'`, on exactly the kind of page where an
+  auditor expects a strict policy.
+- **No field-level encryption.** Nothing encrypts document numbers, names or dates of birth stored
+  through a repository. Comparable frameworks ship this as a model-level feature.
+
+**What ships.**
+
+1. **One static-file serving function in `common`.** `static-plugin` and both React Router file
+   handlers serve through it, with ETag and `Last-Modified`, 304, single ranges, `.br`/`.gz`
+   sidecars, and streaming above 1 MiB. Public files take a configurable `Cache-Control`.
+2. **A per-request CSP nonce.**
+   - `http-security-plugin` gets the nonce, report-only mode, the missing directives, and
+     COOP/COEP/CORP options (`Cross-Origin-Opener-Policy: same-origin-allow-popups` by default).
+   - `common` gets `cspNonceOf(ctx)`. Reading the nonce marks the response per-visitor and
+     `Cache-Control: private, no-store`, so no cache stores a nonce. `react-router-plugin` gets
+     `cspNonceContext`.
+   - The generated full-stack project enforces a nonce-based CSP everywhere except the Vite
+     development server, where it reports, passing the nonce from `entry.server.tsx` to
+     `ServerRouter` and the theme script.
+   - So do the `setu add view` layout, Swagger UI and GraphiQL. GraphiQL's unpkg files are pinned
+     with integrity hashes, which also repairs the page.
+3. **Field-level encryption.**
+   - `IFieldKeyring` and `createFieldKeyring` in `common`, under a new `field-keyring` capability.
+     `SecretsPlugin({ fieldKeys })` builds the keyring from named secrets.
+   - `DatabasePlugin({ encryption })` encrypts named fields with AES-256-GCM below the repository,
+     on every backend. Each value carries its key id, so a rotated key still decrypts old values.
+   - For a tenant-scoped entity, the tenant id is bound into the ciphertext and the blind index.
+   - Optional blind-index columns answer equality lookups. A filter or sort the layer cannot answer
+     is refused by name, never matched against ciphertext.
+
+**Not in scope.** Writing precompressed sidecars in the generated build; KMS envelope encryption;
+bulk re-encryption after rotation; data-retention purging (application-owned); scheduler time zones
+(M145).
+
+**Gate:** the existing `static-plugin` handler tests pass after the move, with the moved helper
+assertions unchanged in `common`; a symlinked sidecar is not served; 304, 206, sidecar, `HEAD` and
+streaming tests on both React Router handlers; header tests driving both security-header entry
+points under the same options; a scaffolded full-stack project booted by the scaffold e2e gate and
+checked in a browser in production mode with no CSP violation, including a page that instantiates
+WebAssembly and starts a worker under the documented recipe; field encryption read back through the
+public surface with the stored row shown as ciphertext, on the memory adapter and on real Postgres;
+every changed file at the 90% per-file bar; a committed-tree security audit by a fresh agent.
+
+**Deliverables:**
+
+- [x] `sendStaticFile` in `common`; `static-plugin` and `react-router-plugin` served through it
+- [x] CSP nonce, directives, report-only and cross-origin headers; `cspNonceOf`; `cspNonceContext`
+- [x] Nonce in the full-stack template, `setu add view`, Swagger UI and GraphiQL
+- [x] `IFieldKeyring`, `createFieldKeyring`, `field-keyring`; `SecretsPlugin({ fieldKeys })`
+- [x] `DatabasePlugin({ encryption })` with blind indexes and refusals
+- [x] **PUBLIC_API.md**, **CHANGELOG.md** and READMEs for every changed package; agent cards for
+      `http-security-plugin` and `secrets-plugin` (the other cards are at their size budget)
+- [x] **ROADMAP.md** — this section and the Progress Tracking row `146`
+
 ## Milestone 145: Scheduler Ergonomics — Time Zones, Cron Presets and `@Delay`
 
 **Package(s):** `packages/scheduler-plugin`, `packages/common`, `packages/decorator-plugin`; a
@@ -18481,4 +18557,8 @@ re-run) and smoke under `check:apps`.
 | 143q      | ✅     | Data lane: database — databases off PostgreSQL (security-audited)                                                                                                                                                                                                                         |
 | 143r      | ✅     | Integrations lane: storage + secrets + mail + notification + feature-flags + localization — provider arms and their options; all 16 rows (V13-131's worker-pool half reads M143i's `WorkerRunOptions.signal`)                                                                             |
 | 144       | ⬜     | cli + website + docs — agent guidance: a repair section per `setu check` finding, `--json`, corrections in the brief, `llms.txt`                                                                                                                                                          |
-| 145       | ✅     | scheduler-plugin + common + decorator-plugin — scheduler ergonomics: per-job IANA time zones with a stated daylight-saving rule, `CRON_PRESETS`, `@Delay`, README led by decorators and `jobs`; the `data-retention` example                                                              |
+| 146       | ✅     | common + static-plugin + react-router-plugin + http-security-plugin + openapi + graphql + cli + database + secrets — cached public files, a nonce-based CSP, field-level encryption                                                                                                       |
+
+| 145 | ✅ | scheduler-plugin + common + decorator-plugin — scheduler ergonomics: per-job IANA time
+zones with a stated daylight-saving rule, `CRON_PRESETS`, `@Delay`, README led by decorators and
+`jobs`; the `data-retention` example |

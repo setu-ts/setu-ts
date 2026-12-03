@@ -9,7 +9,8 @@ security**.
 ## Features
 
 - **Security Headers** — ON by default with a secure baseline (X-Content-Type-Options,
-  X-Frame-Options, Referrer-Policy, Strict-Transport-Security). Optional CSP and Permissions-Policy.
+  X-Frame-Options, Referrer-Policy, Strict-Transport-Security, Cross-Origin-Opener-Policy). Optional
+  CSP and Permissions-Policy.
 - **CORS** — Full origin matching (string, allowlist, boolean, function), preflight short-circuit
   (204), credentials support, and Vary header management.
 - **CSRF** — Stateless Origin/Referer validation for unsafe HTTP methods. The request's own origin
@@ -118,7 +119,8 @@ handler (0) builds from a throw after priority 10.
 
 ## Defaults
 
-- **Security headers:** ON by default (even when `headers` option is omitted)
+- **Security headers:** ON by default (even when `headers` option is omitted), including
+  `Cross-Origin-Opener-Policy: same-origin-allow-popups` since 0.14.0
 - **CORS / CSRF / Request-size / IP-security:** Opt-in (register only when the option block is
   present)
 - Each opt-in concern defaults to `enabled: true` (so `{}` enables it, `{ enabled: false }`
@@ -311,15 +313,112 @@ from a configured base URL.
 
 ### SecurityHeadersOptions
 
-| Option                     | Type                                      | Default                               | Description                    |
-| -------------------------- | ----------------------------------------- | ------------------------------------- | ------------------------------ |
-| `enabled?`                 | `boolean`                                 | `true`                                | Toggle all security headers    |
-| `contentSecurityPolicy?`   | `ContentSecurityPolicyOptions \| false`   | — (none)                              | CSP configuration (no default) |
-| `strictTransportSecurity?` | `StrictTransportSecurityOptions \| false` | `max-age=31536000; includeSubDomains` | HSTS configuration             |
-| `xFrameOptions?`           | `string \| false`                         | `DENY`                                | X-Frame-Options value          |
-| `xContentTypeOptions?`     | `string \| false`                         | `nosniff`                             | X-Content-Type-Options value   |
-| `referrerPolicy?`          | `string \| false`                         | `no-referrer`                         | Referrer-Policy value          |
-| `permissionsPolicy?`       | `string \| false`                         | — (none)                              | Permissions-Policy value       |
+| Option                       | Type                                      | Default                               | Description                        |
+| ---------------------------- | ----------------------------------------- | ------------------------------------- | ---------------------------------- |
+| `enabled?`                   | `boolean`                                 | `true`                                | Toggle all security headers        |
+| `contentSecurityPolicy?`     | `ContentSecurityPolicyOptions \| false`   | — (none)                              | CSP configuration (no default)     |
+| `strictTransportSecurity?`   | `StrictTransportSecurityOptions \| false` | `max-age=31536000; includeSubDomains` | HSTS configuration                 |
+| `xFrameOptions?`             | `string \| false`                         | `DENY`                                | X-Frame-Options value              |
+| `xContentTypeOptions?`       | `string \| false`                         | `nosniff`                             | X-Content-Type-Options value       |
+| `referrerPolicy?`            | `string \| false`                         | `no-referrer`                         | Referrer-Policy value              |
+| `permissionsPolicy?`         | `string \| false`                         | — (none)                              | Permissions-Policy value           |
+| `crossOriginOpenerPolicy?`   | `string \| false`                         | `same-origin-allow-popups`            | Cross-Origin-Opener-Policy value   |
+| `crossOriginEmbedderPolicy?` | `string \| false`                         | — (none)                              | Cross-Origin-Embedder-Policy value |
+| `crossOriginResourcePolicy?` | `string \| false`                         | — (none)                              | Cross-Origin-Resource-Policy value |
+
+`Cross-Origin-Opener-Policy: same-origin-allow-popups` cuts a cross-origin opener's handle on the
+window. A popup the application opens keeps `window.opener` while it shows pages without a
+conflicting policy, but a popup that leaves for another origin and returns to this application (a
+sign-in or payment callback that reports back through `window.opener`) loses it, because the
+returning page sends this header too. Set `Cross-Origin-Opener-Policy: unsafe-none` on that callback
+route's own response (`ctx.response.header(...)` replaces the default for that response), or pass
+`crossOriginOpenerPolicy: false`. `same-origin` with `crossOriginEmbedderPolicy: 'require-corp'`
+makes the page `crossOriginIsolated`, which threaded WebAssembly needs. Cross-Origin-Resource-Policy
+has no default because `same-origin` stops every other origin embedding the application's images and
+fonts.
+
+### ContentSecurityPolicyOptions
+
+Each `*Src` option, `frameAncestors`, `baseUri` and `formAction` is a source list written as its
+directive. Directives appear in this order: `default-src`, `script-src`, `style-src`, `img-src`,
+`connect-src`, `font-src`, `object-src`, `media-src`, `frame-src`, `worker-src`, `manifest-src`,
+`frame-ancestors`, `base-uri`, `form-action`, `upgrade-insecure-requests`, `report-uri`.
+
+| Option                     | Description                                                                                       |
+| -------------------------- | ------------------------------------------------------------------------------------------------- |
+| `nonce?`                   | A fresh 16-byte nonce per request, appended to `script-src` as `'nonce-…'`. Requires `scriptSrc`. |
+| `styleNonce?`              | Also append it to `style-src`. Requires `nonce` and `styleSrc`.                                   |
+| `reportOnly?`              | Send `Content-Security-Policy-Report-Only`: violations are reported, nothing is blocked.          |
+| `upgradeInsecureRequests?` | Emit `upgrade-insecure-requests`. Browsers ignore it in a report-only policy.                     |
+| `reportUri?`               | Where violation reports are sent.                                                                 |
+
+The plugin and the middleware throw `RangeError` when they are built if a requirement above is not
+met, or if any header option holds a control character other than TAB, or a character above U+00FF,
+which every response would otherwise fail on. With `enabled: false` the security headers are not
+built, so nothing is checked.
+
+## Content Security Policy with a nonce
+
+A nonce lets a page run the inline scripts the server rendered, and nothing an attacker injects:
+
+```typescript
+import { HttpSecurityPlugin } from '@setu-ts/http-security-plugin';
+
+export const security = HttpSecurityPlugin({
+  headers: {
+    contentSecurityPolicy: {
+      nonce: true,
+      defaultSrc: "'self'",
+      scriptSrc: "'self' 'strict-dynamic'",
+      styleSrc: "'self' 'unsafe-inline'",
+      objectSrc: "'none'",
+      baseUri: "'self'",
+      frameAncestors: "'none'",
+    },
+  },
+});
+```
+
+Any component reads the request's nonce with `cspNonceOf(ctx)` from `@setu-ts/common` and writes it
+as `nonce="…"` on its inline `<script>`. React Router reads it as `cspNonceContext`, and Swagger UI
+and GraphiQL put it on their tags themselves. Reading it marks the response
+`Cache-Control: private, no-store`, and the middleware keeps that after the handler, even over a
+route's own `public` value: a cached page would hand every later visitor the same nonce. A response
+that never reads the nonce stays cacheable; a cache then replays its CSP header, nonce included,
+with a body written before that nonce was drawn (a revalidation may give the old body a newer
+header, whose nonce is newer still), so content injected into the body cannot carry it, and new
+content is a new response with a fresh nonce.
+
+`styleNonce` stays off here: a nonce in `style-src` makes browsers ignore `'unsafe-inline'`, which
+blocks the `style` attributes React components write.
+
+### WebAssembly and workers
+
+Under that policy a page cannot compile WebAssembly: that needs `'wasm-unsafe-eval'` in
+`script-src`. Workers fall back to `script-src`; Chromium starts a worker that a nonced script
+creates under `'strict-dynamic'` (measured by the browser gate), but `workerSrc` names the allowed
+sources for every browser. A page that runs models in the browser (ONNX Runtime Web, Tesseract.js)
+adds both, and cross-origin isolation for threaded WebAssembly:
+
+```typescript
+import { HttpSecurityPlugin } from '@setu-ts/http-security-plugin';
+
+export const security = HttpSecurityPlugin({
+  headers: {
+    contentSecurityPolicy: {
+      nonce: true,
+      defaultSrc: "'self'",
+      scriptSrc: "'self' 'strict-dynamic' 'wasm-unsafe-eval'",
+      workerSrc: "'self' blob:",
+      connectSrc: "'self'",
+      objectSrc: "'none'",
+      baseUri: "'self'",
+    },
+    crossOriginOpenerPolicy: 'same-origin',
+    crossOriginEmbedderPolicy: 'require-corp',
+  },
+});
+```
 
 ## Security Considerations
 

@@ -1,3 +1,4 @@
+import { conditionalWritesExclusive } from '../../src/encryption/key-columns.ts';
 import { PrimaryKeyChangeError } from '@setu-ts/common';
 import { describe, expect, it } from 'vitest';
 import type { WritePrecondition } from '@setu-ts/common';
@@ -298,6 +299,28 @@ const STALE_IN_TRANSACTION: Readonly<Record<string, abstract new (...args: never
   cosmos: CosmosTransactionScopeError,
   bigtable: BigtableTransactionScopeError,
 };
+
+/**
+ * Which transaction-scoped sources say a conditional write must be the row's
+ * only write in the unit of work, so field encryption updates there with a
+ * plain write. Written out: an adapter moving between the two fails here.
+ */
+const EXCLUSIVE_CONDITIONAL_IN_TRANSACTION: readonly string[] = ['cosmos', 'bigtable'];
+
+describe('exclusive conditional writes inside a transaction', () => {
+  it("are reported exactly by the sources where a conditional write must be the row's only write", async () => {
+    const transactionSources = await applyingTransactionSources();
+    try {
+      for (const [name, { source }] of Object.entries(transactionSources)) {
+        expect(conditionalWritesExclusive(source), name).toBe(
+          EXCLUSIVE_CONDITIONAL_IN_TRANSACTION.includes(name),
+        );
+      }
+    } finally {
+      for (const { done } of Object.values(transactionSources)) await done();
+    }
+  });
+});
 
 describe('updateVersioned inside a transaction (M128)', () => {
   it('the two sets cover every adapter exactly once', () => {

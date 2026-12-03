@@ -12,6 +12,8 @@
  *
  * @module
  */
+
+import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
 import { assertPrimaryKeyUnchanged, InvalidCursorError } from '@setu-ts/common';
 
 import type {
@@ -571,6 +573,7 @@ export class MemoryAdapter implements IDatabaseAdapter {
     };
 
     return {
+      [KEY_COLUMNS]: this.getStore(entity).primaryKey,
       findAll: (query) => {
         let results = effectiveRecords();
         // Checked against the rows this transaction can see, so a column
@@ -694,8 +697,9 @@ export class MemoryAdapter implements IDatabaseAdapter {
    * @param primaryKey - Primary key field(s), defaults to `['id']`
    */
   createDataSource(entity: string, primaryKey: string | readonly string[] = 'id'): DataSource {
-    this.getStore(entity, primaryKey); // Ensure the store (and its key) exists.
+    const store = this.getStore(entity, primaryKey); // Ensure the store (and its key) exists.
     return {
+      [KEY_COLUMNS]: store.primaryKey,
       findAll: (query) => this.queryEntities(entity, query),
       findById: (id) => this.findEntityById(entity, id),
       create: (data) => this.insertEntity(entity, data),

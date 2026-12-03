@@ -33,7 +33,8 @@ import type {
   IDatabaseService,
   MongoAdapterOptions,
 } from '../interfaces/index.ts';
-import { DatabaseService } from '../services/database-service.ts';
+import { applyFieldEncryption, DatabaseService } from '../services/database-service.ts';
+import { compileEncryptionPlans, FieldCipher } from '../encryption/field-encryption.ts';
 import { MemoryAdapter } from '../adapters/memory/memory-adapter.ts';
 import { PrismaAdapter } from '../adapters/prisma/prisma-adapter.ts';
 import { readDrizzleDatabase } from '../query/drizzle-database.ts';
@@ -116,6 +117,14 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
   const adapterType = options?.type ?? DEFAULT_ADAPTER;
   const connectionName = options?.name ?? 'default';
   const adapterOptions = buildAdapterOptions(options?.options);
+  // Validated now, so a malformed field map fails construction, not a request.
+  const encryptionOptions = options?.encryption;
+  const encryptionPlans =
+    encryptionOptions === undefined ? undefined : compileEncryptionPlans(encryptionOptions);
+  // Without its own keyring, encryption depends on the capability: start fails
+  // by name when nothing provides it, and the provider registers first.
+  const needsKeyringCapability =
+    encryptionOptions !== undefined && encryptionOptions.keyring === undefined;
 
   // Determine the registration token using dot-notation (colon forbidden by createCapabilityToken).
   const token =
@@ -131,11 +140,26 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
     name: pluginName,
     version: VERSION,
     optionalDependencies: ['logger'],
+    ...(needsKeyringCapability ? { dependencies: [CAPABILITIES.FIELD_KEYRING] } : {}),
     provides: [token],
     priority: PLUGIN_PRIORITY.NORMAL,
 
     async register(ctx: IPluginContext): Promise<void> {
       const logger = resolveLogger(ctx);
+      const encryption =
+        encryptionOptions === undefined || encryptionPlans === undefined
+          ? undefined
+          : {
+              plans: encryptionPlans,
+              cipher: new FieldCipher(
+                encryptionOptions.keyring ?? ctx.services.get(CAPABILITIES.FIELD_KEYRING),
+                {
+                  subtle: ctx.runtime.subtle,
+                  randomBytes: (length: number) => ctx.runtime.randomBytes(length),
+                },
+                encryptionOptions.plaintextReads ?? 'refuse',
+              ),
+            };
       // The Bigtable SDK reads both variables itself; the lazy arm needs to
       // know of them to keep its emulator defaults from overriding them.
       const runtimeOptions =
@@ -191,6 +215,7 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
         (fn, ms) => ctx.runtime.setTimeout(fn, ms),
         (handle) => ctx.runtime.clearTimeout(handle as TimerHandle),
       );
+      if (encryption !== undefined) applyFieldEncryption(service, encryption);
 
       // Register the database service.
       ctx.services.register<IDatabaseService>(token, service);

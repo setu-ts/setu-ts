@@ -74,8 +74,38 @@ is not the branded object — reads as absent rather than being trusted.
 weak comparison, whole-second precision, and the one change, If-Modified-Since honoured only as an
 HTTP-date (RFC 9110 §5.6.7: IMF-fixdate, or the obsolete RFC 850 and asctime forms) and ignored
 otherwise, an ISO 8601 date included (RFC 9110 §13.1.3); and `Date.toUTCString()` as the HTTP-date
-(RFC 7231). `@setu-ts/static-plugin` and `@setu-ts/react-router-plugin` read them, so the two
-first-party file servers cannot disagree again.
+(RFC 7231). `computeETag` itself yields a weak tag without an `mtime`; `@setu-ts/static-plugin` and
+`@setu-ts/react-router-plugin` read the helpers through `sendStaticFile`, which sends no validator
+then, so the two first-party file servers cannot disagree again.
+
+## Static files, CSP nonces and field keys (since 0.14.0)
+
+Three helpers two or more plugins share, so none imports another:
+
+- `sendStaticFile(ctx, { fs, path, stat, requestPath, … })` answers one resolved file with
+  `ETag`/`Last-Modified` and 304, a single `Range` on `GET`, a `.br`/`.gz` sidecar chosen from
+  `Accept-Encoding` (when a `contains` check is given, only a sidecar it allows; without one, every
+  sidecar), `Vary: Accept-Encoding`, and a stream above `maxBufferBytes` (1 MiB) when
+  `fs.readStream` exists. `static-plugin` and `react-router-plugin` both serve through it.
+- `cspNonceOf(ctx)` returns the Content-Security-Policy nonce `http-security-plugin` published for
+  the request (`CSP_NONCE_STATE_KEY`, a `CspNonceSlot`), or `undefined`. Reading it calls
+  `markPerVisitorResponse(ctx)`: the response is sent `Cache-Control: private, no-store`
+  (`PRIVATE_NO_STORE`) and no in-app cache stores it.
+- `createFieldKeyring(subtle, { current, keys, blindIndex? })` derives non-extractable AES-256-GCM
+  keys per key id, and an HMAC-SHA-256 blind-index key, from secret strings of at least 32 bytes
+  (HKDF-SHA-256). It returns the `IFieldKeyring` that `database-plugin`'s field encryption reads:
+  pass it as `encryption.keyring`, or provide it from a plugin that lists
+  `CAPABILITIES.FIELD_KEYRING` in its `provides` (`SecretsPlugin({ fieldKeys })` does).
+  `assertFieldKeyIds` applies its key-id checks alone.
+
+```typescript
+import { cspNonceOf, type IRequestContext } from '@setu-ts/common';
+
+export function inlineScript(ctx: IRequestContext, code: string): string {
+  const nonce = cspNonceOf(ctx);
+  return `<script${nonce === undefined ? '' : ` nonce="${nonce}"`}>${code}</script>`;
+}
+```
 
 ## DNS and unprocessed responses (since 0.14.0)
 
@@ -328,6 +358,7 @@ package fits the plugin architecture.
 
 | Export                                | Kind      |
 | ------------------------------------- | --------- |
+| `assertFieldKeyIds`                   | function  |
 | `assertPrimaryKeyUnchanged`           | function  |
 | `assertRealPathContained`             | function  |
 | `attachConnectionErrorReporter`       | function  |
@@ -347,12 +378,14 @@ package fits the plugin architecture.
 | `createCachedProbe`                   | function  |
 | `createCapabilityToken`               | function  |
 | `createConnectionErrorReporter`       | function  |
+| `createFieldKeyring`                  | function  |
 | `createMaskRedactor`                  | function  |
 | `createPathMatcher`                   | function  |
 | `createRealtimeHandlerErrorReporter`  | function  |
 | `createRealtimeObservationCollector`  | function  |
 | `createRedactionService`              | function  |
 | `createToken`                         | function  |
+| `cspNonceOf`                          | function  |
 | `deadlineRangeError`                  | function  |
 | `decodeCursor`                        | function  |
 | `decodeFrameData`                     | function  |
@@ -394,6 +427,7 @@ package fits the plugin architecture.
 | `isWorkerTaskRequest`                 | function  |
 | `jsonSchemaOf`                        | function  |
 | `keysetPredicate`                     | function  |
+| `markPerVisitorResponse`              | function  |
 | `maskUrlUserinfo`                     | function  |
 | `mcpToolMetadataOf`                   | function  |
 | `mintNextCursor`                      | function  |
@@ -431,6 +465,7 @@ package fits the plugin architecture.
 | `scopeFromTenant`                     | function  |
 | `sealRequestIdentity`                 | function  |
 | `securityMetadataOf`                  | function  |
+| `sendStaticFile`                      | function  |
 | `serializeCookie`                     | function  |
 | `serializeError`                      | function  |
 | `serviceToken`                        | function  |
@@ -494,6 +529,7 @@ package fits the plugin architecture.
 | `COOKIE_DEPENDENT_RESPONSE_STATE_KEY` | const     |
 | `CREDENTIAL_SOURCE_STATE_KEY`         | const     |
 | `CRON_PRESETS`                        | const     |
+| `CSP_NONCE_STATE_KEY`                 | const     |
 | `CSRF_EXEMPT_STATE_KEY`               | const     |
 | `CSRF_TOKEN_ACCESS_STATE_KEY`         | const     |
 | `DATA_CLASSIFICATIONS`                | const     |
@@ -520,6 +556,7 @@ package fits the plugin architecture.
 | `OUTBOX_RECORD_KIND`                  | const     |
 | `PER_VISITOR_RESPONSE_STATE_KEY`      | const     |
 | `PLUGIN_PRIORITY`                     | const     |
+| `PRIVATE_NO_STORE`                    | const     |
 | `RATE_LIMIT_METADATA`                 | const     |
 | `REALTIME_FRAME_EXCEPT_IDS_LIMIT`     | const     |
 | `REQUEST_ORIGIN_STATE_KEY`            | const     |
@@ -572,6 +609,7 @@ package fits the plugin architecture.
 | `CqrsQuery`                           | interface |
 | `CqrsRequest`                         | interface |
 | `CronScheduleOptions`                 | interface |
+| `CspNonceSlot`                        | interface |
 | `CursorPayload`                       | interface |
 | `DeadlineOptions`                     | interface |
 | `DiagnosticsBatch`                    | interface |
@@ -590,6 +628,7 @@ package fits the plugin architecture.
 | `EventDiagnosticsResponse`            | interface |
 | `EventDiagnosticsSnapshot`            | interface |
 | `FactoryProvider`                     | interface |
+| `FieldKeyMaterial`                    | interface |
 | `FieldRedaction`                      | interface |
 | `FlagContext`                         | interface |
 | `FormBody`                            | interface |
@@ -651,6 +690,7 @@ package fits the plugin architecture.
 | `IEventBus`                           | interface |
 | `IEventDiagnosticsSource`             | interface |
 | `IFeatureFlags`                       | interface |
+| `IFieldKeyring`                       | interface |
 | `IFileSystem`                         | interface |
 | `IGauge`                              | interface |
 | `IGrantSource`                        | interface |
@@ -841,6 +881,7 @@ package fits the plugin architecture.
 | `ScopedRbacTarget`                    | interface |
 | `ScopedRoleDefinition`                | interface |
 | `ScopeRef`                            | interface |
+| `SendStaticFileOptions`               | interface |
 | `SerializedError`                     | interface |
 | `ServiceInstance`                     | interface |
 | `SignedUrlOptions`                    | interface |

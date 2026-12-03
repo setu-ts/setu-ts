@@ -33,8 +33,9 @@ export function registerImportRoutes(router: IRouterApi): void {
 
 ## Behaviour the types do not show
 
-- Security headers are enabled by default: nosniff, frame denial, no-referrer and one year of strict
-  transport security including subdomains. Content security policy is absent by default.
+- Security headers are enabled by default: nosniff, frame denial, no-referrer, a year of strict
+  transport security, and opener policy `same-origin-allow-popups`. No CSP by default.
+- CSP `nonce: true` adds a fresh nonce to `script-src`; read it with `cspNonceOf(ctx)`.
 - Cross-origin handling is opt-in. With `credentials: true`, an unrestricted origin matcher admits
   every browser origin; use an explicit list.
 - When `allowedHeaders` is omitted, preflight echoes the requested headers.

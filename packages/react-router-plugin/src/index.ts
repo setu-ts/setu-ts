@@ -12,7 +12,7 @@
  *
  * const app = createApplication();
  * app.register(ReactRouterPlugin({
- *   serverBuildPath: './build/server/index.js',
+ *   serverBuildPath: new URL('./build/server/index.js', import.meta.url).href,
  *   assetsDir: './build/client/assets',
  * }));
  * await app.start({ port: 3000 });
@@ -30,7 +30,12 @@ export {
   loadRequestHandler,
 } from './handler/server-build.ts';
 export { bridgeRequestToRR } from './handler/request-bridge.ts';
-export { contextKeyFor, servicesContext, userContext } from './handler/context-keys.ts';
+export {
+  contextKeyFor,
+  cspNonceContext,
+  servicesContext,
+  userContext,
+} from './handler/context-keys.ts';
 export {
   getService,
   serviceResolverContext,
@@ -52,6 +57,7 @@ export type {
   PageRouteSource,
   PopulateLoadContext,
   ReactRouterPluginOptions,
+  ReactRouterPublicFilesOptions,
   RouterContextKey,
   RouterLoadContext,
   SsrRequestHandler,

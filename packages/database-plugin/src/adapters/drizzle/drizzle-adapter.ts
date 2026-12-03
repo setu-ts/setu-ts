@@ -7,6 +7,8 @@
  *
  * @module
  */
+
+import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
 import { assertPrimaryKeyUnchanged, InvalidCursorError } from '@setu-ts/common';
 import type { SQL } from 'drizzle-orm';
 
@@ -910,6 +912,7 @@ function createDrizzleDataSourceInner(
   };
 
   return {
+    [KEY_COLUMNS]: keyColumns,
     [FIELD_FOR_COLUMN]: (name: string) => fieldForColumn(drizzleTable, name),
     async findById(id) {
       const values = keyValues(id, keyColumns, `findById on '${entity}'`);

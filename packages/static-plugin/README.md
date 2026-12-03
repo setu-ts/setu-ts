@@ -42,17 +42,17 @@ await app.start({ port: 3000 });
 
 ## Options
 
-| Option           | Type                                        | Default        | Description                                                                                                         |
-| ---------------- | ------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `root`           | `string`                                    | (required)     | The filesystem directory to serve files from                                                                        |
-| `urlPrefix`      | `string`                                    | `'/'`          | URL prefix for static routes                                                                                        |
-| `index`          | `string`                                    | `'index.html'` | Index file to serve for directories. Set to `''` to disable                                                         |
-| `fallback`       | `string`                                    | `undefined`    | Fallback file for SPA routing (served when Accept includes text/html)                                               |
-| `cacheControl`   | `string \| (requestPath: string) => string` | auto           | Cache-Control header. A callback receives the full **leading-slash request path including `urlPrefix`** — see below |
-| `etag`           | `boolean`                                   | `true`         | Enable ETag generation                                                                                              |
-| `ranges`         | `boolean`                                   | `true`         | Enable Range request handling                                                                                       |
-| `compressed`     | `boolean`                                   | `true`         | Enable precompressed sidecar negotiation                                                                            |
-| `maxBufferBytes` | `number`                                    | `1048576`      | Maximum file size to read fully into memory (1MB)                                                                   |
+| Option           | Type                                        | Default        | Description                                                                                                                               |
+| ---------------- | ------------------------------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `root`           | `string`                                    | (required)     | The filesystem directory to serve files from                                                                                              |
+| `urlPrefix`      | `string`                                    | `'/'`          | URL prefix for static routes                                                                                                              |
+| `index`          | `string`                                    | `'index.html'` | Index file to serve for directories. Set to `''` to disable                                                                               |
+| `fallback`       | `string`                                    | `undefined`    | Fallback file for SPA routing (served when Accept includes text/html)                                                                     |
+| `cacheControl`   | `string \| (requestPath: string) => string` | auto           | Cache-Control header. A callback receives the full **leading-slash request path including `urlPrefix`** — see below                       |
+| `etag`           | `boolean`                                   | `true`         | Enable ETag generation                                                                                                                    |
+| `ranges`         | `boolean`                                   | `true`         | Enable Range request handling                                                                                                             |
+| `compressed`     | `boolean`                                   | `true`         | Enable precompressed sidecar negotiation                                                                                                  |
+| `maxBufferBytes` | `number`                                    | `1048576`      | Maximum file size to read fully into memory (1MB); a non-finite or negative value throws `RangeError` at start where a file system exists |
 
 ### A root `urlPrefix` claims the bare wildcard
 
@@ -116,7 +116,8 @@ StaticPlugin({
 ```
 
 When a requested path doesn't exist and the request's `Accept` header includes `text/html`, the
-plugin serves the fallback file instead of returning 404.
+plugin serves the fallback file instead of returning 404. A fallback, or a directory's index, whose
+real path leaves `root` (a symlink pointing outside) is treated as missing and answers 404.
 
 ## Precompressed Sidecars
 
@@ -129,6 +130,14 @@ for:
 The selected `.br` sidecar is sent with `Content-Encoding: br`; the selected `.gz` sidecar is sent
 with `Content-Encoding: gzip`. Every variant sends `Vary: Accept-Encoding`. Conditional requests are
 evaluated after negotiation, against the selected representation's ETag.
+
+A sidecar is a second path the request never named, so it must stay inside `root` like the file it
+stands in for: a symlinked `app.js.br` whose real path leaves the root is ignored and the original
+is served (since 0.14.0). The check reads real paths through `fs.realPath`; on a file system without
+it, containment is the lexical `..` check only. `compressed: false` turns negotiation off for every
+file the plugin serves, a directory's index and the fallback included. The serving itself is
+`sendStaticFile` from `@setu-ts/common`, which React Router's asset and public-file handlers use
+too.
 
 ## Health Indicator
 

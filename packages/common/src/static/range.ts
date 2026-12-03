@@ -7,7 +7,7 @@
 /**
  * Options for range request handling.
  *
- * @since 0.1.0
+ * @since 0.14.0
  */
 export type RangeOptions = {
   /** The file size */
@@ -23,7 +23,7 @@ export type RangeOptions = {
 /**
  * Parsed range specification.
  *
- * @since 0.1.0
+ * @since 0.14.0
  */
 export type ParsedRange = {
   /** Start byte (inclusive) */
@@ -41,7 +41,7 @@ export type ParsedRange = {
  * @param rangeHeader - The Range header value
  * @param size - The total file size
  * @returns The parsed range, or null if invalid or multi-range
- * @since 0.1.0
+ * @since 0.14.0
  */
 export function parseRange(rangeHeader: string, size: number): ParsedRange | null {
   // Multi-range headers contain a comma and are ignored per RFC 9110 §7.1.6
@@ -104,7 +104,7 @@ export function parseRange(rangeHeader: string, size: number): ParsedRange | nul
  * @param rangeHeader - The raw Range header value
  * @param size - The file size
  * @returns True if the range is unsatisfiable, false otherwise
- * @since 0.1.0
+ * @since 0.14.0
  */
 export function isRangeUnsatisfiable(rangeHeader: string, size: number): boolean {
   // Multi-range headers contain a comma and are ignored (serve 200).
@@ -123,30 +123,19 @@ export function isRangeUnsatisfiable(rangeHeader: string, size: number): boolean
 }
 
 /**
- * Normalizes an ETag for comparison by stripping the weak indicator.
- *
- * @param etag - The ETag string
- * @returns The normalized ETag
- * @since 0.1.0
- */
-function normalizeEtagForComparison(etag: string): string {
-  return etag.startsWith('W/') ? etag.slice(2) : etag;
-}
-
-/**
  * Checks if a range request should be honored.
  *
- * If-Range semantics per RFC 7233 §3.2:
- * - If absent, honor the range.
- * - If present and matches the current ETag, honor the range.
- * - If present and does not match, serve the full file (200).
- * - Weak validators in If-Range are NOT honored (RFC 7233): only strong
- *   tags or date-form values authorize partial content.
- * - If no ETag is present, If-Range is ignored and the range is honored.
+ * `If-Range` per RFC 9110 §13.1.5:
+ * - Absent: honour the range.
+ * - An entity tag: honour the range only when it is strong and exactly
+ *   equals the current ETag, which must be strong too. A weak tag never does.
+ * - An HTTP-date: never honoured. A `Last-Modified` date is a strong
+ *   validator only when the file cannot have changed twice within that
+ *   second, which a file server cannot know, so the full file is sent.
  *
  * @param options - Range options
  * @returns True if the range should be honored
- * @since 0.1.0
+ * @since 0.14.0
  */
 export function shouldHonourRange(options: RangeOptions): boolean {
   const { rangeHeader, ifRange, etag } = options;
@@ -154,25 +143,13 @@ export function shouldHonourRange(options: RangeOptions): boolean {
   if (!rangeHeader) {
     return false;
   }
-
-  // If-Range: if present, must match the current validator
-  if (ifRange) {
-    // If no ETag is present, If-Range is ignored per RFC 7233
-    // "A recipient MUST ignore an If-Range header field received in a request
-    // for a resource that does not have validators"
-    if (!etag) {
-      return true;
-    }
-    // If-Range with a weak tag must NOT authorize partial content (RFC 7233)
-    if (ifRange.startsWith('W/')) {
-      return false;
-    }
-    // If-Range is a strong tag — compare with weak comparison
-    // (a strong If-Range matches both strong and weak ETags)
-    return normalizeEtagForComparison(ifRange) === normalizeEtagForComparison(etag);
+  if (!ifRange) {
+    return true;
   }
-
-  return true;
+  const condition = ifRange.trim();
+  return (
+    condition.startsWith('"') && etag !== undefined && !etag.startsWith('W/') && condition === etag
+  );
 }
 
 /**
@@ -181,7 +158,7 @@ export function shouldHonourRange(options: RangeOptions): boolean {
  * @param range - The parsed range
  * @param size - The total file size
  * @returns The Content-Range header value
- * @since 0.1.0
+ * @since 0.14.0
  */
 export function formatContentRange(range: ParsedRange, size: number): string {
   return `bytes ${range.start}-${range.end}/${size}`;

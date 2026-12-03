@@ -6,8 +6,7 @@
 ## Create and read an entity
 
 ```ts
-import { CAPABILITIES } from '@setu-ts/common';
-import type { IRouterApi } from '@setu-ts/common';
+import { CAPABILITIES, type IRouterApi } from '@setu-ts/common';
 import type { IDatabaseService } from '@setu-ts/database-plugin';
 
 type User = { id: string; email: string; active: boolean };
@@ -17,7 +16,7 @@ export function registerUserRoutes(router: IRouterApi): void {
       const db = ctx.services.get<IDatabaseService>(CAPABILITIES.DATABASE);
       const users = db.getRepository<User>('User');
       const user = await users.create({
-        id: (await ctx.request.json<User>()).id, email: 'ada@example.com', active: true,
+        id: (await ctx.request.json<User>()).id, email: 'a@x.io', active: true,
       });
       return ctx.response.status(201).json(user);
     },
@@ -32,7 +31,7 @@ export function registerUserRoutes(router: IRouterApi): void {
 }
 ```
 
-## Update within one transaction
+## Update in a transaction
 
 ```ts
 import { CAPABILITIES } from '@setu-ts/common';
@@ -47,7 +46,7 @@ await db.transaction(async (uow) => {
 
 ## Behaviour the types do not show
 
-- The default memory adapter loses data on exit.
+- The memory adapter loses data on exit.
 - `findById` and `findOne` return `null` when absent.
 - Only unit-of-work repositories join its transaction; a throw rolls back.
 - Unsupported isolation levels reject.
@@ -58,8 +57,9 @@ await db.transaction(async (uow) => {
 
 ## Other options
 
-- `type` also takes `'prisma'`, `'drizzle'`, `'mongodb'`, `'dynamodb'`, `'cosmos'`, `'bigtable'` or
+- `type` also: `'prisma'`, `'drizzle'`, `'mongodb'`, `'dynamodb'`, `'cosmos'`, `'bigtable'`,
   `'custom'`.
-- `name` names a database token; `readiness` checks migrations.
+- `name` names a token; `readiness` checks migrations.
 - `createDatabaseTenantRegistry()` feeds multi-tenancy `tenants`.
 - `findAll` filters and orders; `findPage` pages by cursor where supported.
+- `encryption` encrypts fields; only `blindIndex` equality queries them.

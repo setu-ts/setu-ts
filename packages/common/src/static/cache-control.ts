@@ -21,7 +21,7 @@
  * deterministic policy on any directory holding files that are not
  * content-hashed.
  *
- * @since 0.1.0
+ * @since 0.14.0
  */
 export const IMMUTABLE_PATTERN: RegExp =
   /[.-](?![0-9]{4}-[0-9]{2}-[0-9]{2}\.)(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/i;
@@ -29,21 +29,21 @@ export const IMMUTABLE_PATTERN: RegExp =
 /**
  * Default immutable cache control for hashed assets.
  *
- * @since 0.1.0
+ * @since 0.14.0
  */
 export const DEFAULT_IMMUTABLE = 'public, max-age=31536000, immutable';
 
 /**
  * Default mutable cache control for non-hashed assets.
  *
- * @since 0.1.0
+ * @since 0.14.0
  */
 export const DEFAULT_MUTABLE = 'public, max-age=0, must-revalidate';
 
 /**
  * Options for cache control resolution.
  *
- * @since 0.1.0
+ * @since 0.14.0
  */
 export type CacheControlOptions = {
   /**
@@ -71,7 +71,7 @@ export type CacheControlOptions = {
  *   `urlPrefix`, beginning with '/' — see {@linkcode CacheControlOptions}
  * @param options - Cache control options
  * @returns The Cache-Control header value
- * @since 0.1.0
+ * @since 0.14.0
  */
 export function resolveCacheControl(requestPath: string, options: CacheControlOptions): string {
   const { cacheControl } = options;

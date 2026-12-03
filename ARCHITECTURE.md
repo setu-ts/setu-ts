@@ -1727,7 +1727,7 @@ application registers `MessagingPlugin` **or** the Cloudflare `messaging` arm, n
 | **Dependencies**     | `common`, `kernel`, `runtime`                                                                                                           |
 | **Public API**       | `StaticPlugin()`; `IStaticFiles`                                                                                                        |
 | **Extension Points** | Custom `IFileSystem` implementation; custom content-type map                                                                            |
-| **Rules**            | `IRuntimeServices.fs?` is the seam; strong ETag when `mtime` present, weak when size-only                                              |
+| **Rules**            | `IRuntimeServices.fs?` is the seam; strong ETag when `mtime` present, no validator without one                                       |
 
 #### @setu-ts/view-plugin
 

@@ -103,8 +103,28 @@ export async function createApp(
           excludePaths: ['/live', '/ready', '/health', '/metrics'],
         },
         // Preserve Origin on native form posts; send no cross-origin referrer.
+        // A nonce-based CSP, enforced everywhere except the Vite development
+        // server (dev.ts passes mode 'development'), which injects inline styles
+        // and an HMR websocket: read the reports in the browser console before
+        // deploying. WebAssembly and workers need more;
+        // @setu-ts/http-security-plugin's README names the additions.
         httpSecurity: {
-          headers: { referrerPolicy: 'same-origin' },
+          headers: {
+            referrerPolicy: 'same-origin',
+            contentSecurityPolicy: {
+              nonce: true,
+              defaultSrc: "'self'",
+              scriptSrc: "'self' 'strict-dynamic'",
+              styleSrc: "'self' 'unsafe-inline'",
+              imgSrc: "'self' data:",
+              connectSrc: "'self'",
+              objectSrc: "'none'",
+              baseUri: "'self'",
+              frameAncestors: "'none'",
+              formAction: "'self'",
+              reportOnly: ssr !== undefined && 'mode' in ssr && ssr.mode === 'development',
+            },
+          },
           ...(trustedProxies.length > 0
             ? { ipSecurity: { trustProxy: true, trustedProxies, trustForwardedHost } }
             : {}),

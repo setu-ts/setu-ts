@@ -375,12 +375,17 @@ describe('react-router-plugin', () => {
     // Drive the registered HEAD definition: the public-file stage must answer
     // the file's headers and stop before the render.
     const headHandler: RouteHandler = head!.handler;
-    const respState: { status: number; headers: Map<string, string>; sentBody: Uint8Array | null } =
-      {
-        status: 200,
-        headers: new Map<string, string>(),
-        sentBody: null,
-      };
+    const respState: {
+      status: number;
+      headers: Map<string, string>;
+      sentBody: Uint8Array | null;
+      rendered: boolean;
+    } = {
+      status: 200,
+      headers: new Map<string, string>(),
+      sentBody: null,
+      rendered: false,
+    };
     const headCtx = {
       id: 'r1',
       request: {
@@ -419,6 +424,8 @@ describe('react-router-plugin', () => {
           return handlerResult;
         },
         stream() {
+          // The SSR render's body is a stream; a file HEAD sends none.
+          respState.rendered = true;
           return handlerResult;
         },
         snapshot() {
@@ -441,8 +448,9 @@ describe('react-router-plugin', () => {
     expect(respState.headers.get('ETag')).toBeDefined();
     expect(respState.headers.get('Last-Modified')).toBeDefined();
     // The public-file stage stops before the render: the SSR page is never
-    // produced for a file hit.
-    expect(respState.sentBody).not.toBeNull();
+    // produced for a file hit, and a HEAD reads no body from the file.
+    expect(respState.rendered).toBe(false);
+    expect(respState.sentBody).toBeNull();
   });
 
   it('basename /app/ produces /app/* without doubled slash', async () => {

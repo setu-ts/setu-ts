@@ -199,6 +199,38 @@ export interface SecretsProviderOptions {
 }
 
 /**
+ * Where the field-encryption key secrets live, for `SecretsPlugin({ fieldKeys })`.
+ *
+ * @example
+ * ```typescript
+ * SecretsPlugin({
+ *   fieldKeys: {
+ *     current: 'v2',
+ *     keys: { v1: 'FIELD_KEY_V1', v2: 'FIELD_KEY_V2' },
+ *     blindIndex: 'FIELD_BLIND_INDEX_KEY',
+ *   },
+ * });
+ * ```
+ * @since 0.14.0
+ */
+export interface SecretsFieldKeysOptions {
+  /** The key id new values are encrypted under; must name an entry of `keys`. */
+  readonly current: string;
+  /**
+   * Key id (`^[A-Za-z0-9_-]{1,32}$`, stored in every value) → the name of the
+   * secret holding it, at least 32 bytes. Rotation adds an id and moves
+   * `current`; old ids keep decrypting.
+   */
+  readonly keys: Readonly<Record<string, string>>;
+  /**
+   * The name of the secret blind indexes are keyed by. It has no rotation
+   * path: changing it makes every blind-index lookup miss until each row is
+   * rewritten.
+   */
+  readonly blindIndex?: string;
+}
+
+/**
  * Options for the {@linkcode SecretsPlugin} factory.
  *
  * @example
@@ -214,6 +246,14 @@ export interface SecretsPluginOptions {
   provider?: SecretsProviderType;
   /** Provider-specific options. */
   options?: SecretsProviderOptions;
+  /**
+   * Field-encryption keys held as secrets. When set, the plugin also
+   * provides `CAPABILITIES.FIELD_KEYRING`, which `DatabasePlugin({ encryption })`
+   * resolves. Key ids are checked at construction; the secrets are read on
+   * first use.
+   * @since 0.14.0
+   */
+  fieldKeys?: SecretsFieldKeysOptions;
 }
 
 /**

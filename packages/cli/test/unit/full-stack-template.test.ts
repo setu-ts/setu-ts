@@ -417,6 +417,52 @@ describe('full-stack template | what the plugins own is NOT reimplemented', () =
     );
   });
 
+  it('passes the CSP nonce from the load context to ServerRouter, the stream and the theme script', () => {
+    const entry = contentsOf('app/entry.server.tsx');
+    expect(entry).toContain(
+      "import { cspNonceContext, getService } from '@setu-ts/react-router-plugin';",
+    );
+    expect(entry).toContain('  loadContext: AppLoadContext,');
+    expect(entry).toContain('const nonce = loadContext.get(cspNonceContext) ?? undefined;');
+    expect(entry).toContain('<NonceContext value={nonce}>');
+    expect(entry).toContain(
+      '<ServerRouter context={routerContext} url={request.url} {...nonceProps} />',
+    );
+    expect(entry).toContain('const nonceProps = nonce === undefined ? {} : { nonce };');
+    expect(entry).toMatch(/\{\s*\.\.\.nonceProps,\s*signal: request\.signal,/);
+    expect(contentsOf('app/lib/nonce.ts')).toContain(
+      'export const NonceContext = createContext<string | undefined>(undefined);',
+    );
+    expect(contentsOf('app/root.tsx')).toContain('const nonce = useContext(NonceContext);');
+  });
+
+  it.each([
+    ['node', "styleSrc: \"'self' 'unsafe-inline'\","],
+    ['cloudflare-workers', "styleSrc: \"'self' 'unsafe-inline' https://unpkg.com\","],
+  ] as const)(
+    'generates the nonce CSP, report-only outside production (%s)',
+    (runtime, styleSrc) => {
+      const config = projectFiles('shop', runtime, resolveHost(FULL_STACK_TEMPLATE, runtime)).find(
+        (file) => file.path === 'setu.config.ts',
+      )!.contents;
+      expect(config).toContain('nonce: true,');
+      expect(config).toContain(`scriptSrc: "'self' 'strict-dynamic'",`);
+      expect(config).toContain(styleSrc);
+      expect(config).toContain(`objectSrc: "'none'",`);
+      expect(config).toContain(`frameAncestors: "'none'",`);
+      expect(config).toContain(`formAction: "'self'",`);
+      expect(config).toContain(
+        "reportOnly: ssr !== undefined && 'mode' in ssr && ssr.mode === 'development',",
+      );
+      // The README names what `form-action 'self'` blocks on a provider sign-out, and the way out.
+      const readme = projectFiles('shop', runtime, resolveHost(FULL_STACK_TEMPLATE, runtime))
+        .find((file) => file.path === 'README.md')!
+        .contents.replace(/\s+/g, ' ');
+      expect(readme).toContain("its sign-out redirects to the provider's end-session endpoint");
+      expect(readme).toContain("When `postLogoutRedirectUri` is not this app's own");
+    },
+  );
+
   it('logs SSR failures once, skipping 404s and aborted requests (X91-7)', () => {
     const entry = contentsOf('app/entry.server.tsx');
     expect(entry).toContain('export function handleError(');
@@ -869,7 +915,9 @@ describe('full-stack styling foundation (M123)', () => {
   it('emits the fixed shell, reset effect and early theme script', () => {
     const root = contentsOf('app/root.tsx');
     expect(root).toContain("<html lang='en' suppressHydrationWarning>");
-    expect(root).toMatch(/<head>\s*<script dangerouslySetInnerHTML=\{\{ __html: THEME_SCRIPT \}\}/);
+    expect(root).toMatch(
+      /<head>\s*<script\s+nonce=\{nonce\}\s+suppressHydrationWarning\s+dangerouslySetInnerHTML=\{\{ __html: THEME_SCRIPT \}\}/,
+    );
     const layout = contentsOf('app/components/layouts/AppLayout.tsx');
     for (const hook of ['frame', 'header', 'sidebar', 'content'])
       expect(layout).toContain(`data-shell='${hook}'`);

@@ -346,6 +346,115 @@ export async function editArticle(
 entity names from your code, never from request input: on the memory and MongoDB adapters every new
 name is kept for the service's lifetime.
 
+## Field-level encryption
+
+`encryption` stores named fields as ciphertext on every adapter and reads them back decrypted. It
+sits below the repository, so repositories, units of work, `updateVersioned`, conditional writes and
+the tenant data-store bridge all go through it unchanged. `logQueries` records the entity, the
+operation and its duration, never a value, so it logs nothing encryption would hide:
+
+```typescript
+import { createFieldKeyring } from '@setu-ts/common';
+import { DatabasePlugin } from '@setu-ts/database-plugin';
+
+declare const runtimeSubtle: SubtleCrypto;
+declare const key: string;
+declare const blindIndexKey: string;
+
+export const database = DatabasePlugin({
+  type: 'memory',
+  encryption: {
+    keyring: createFieldKeyring(runtimeSubtle, {
+      current: 'v1',
+      keys: { v1: key },
+      blindIndex: blindIndexKey,
+    }),
+    entities: {
+      identityDocuments: {
+        tenantColumn: 'tenantId',
+        fields: {
+          documentNumber: {
+            blindIndex: { column: 'documentNumberIndex', normalize: (v) => String(v).toUpperCase() },
+          },
+          fullName: true,
+          dateOfBirth: true,
+        },
+      },
+    },
+  },
+});
+```
+
+Leave out `keyring` and the plugin takes it from `CAPABILITIES.FIELD_KEYRING`, which
+`SecretsPlugin({ fieldKeys })` provides; start fails by name when nothing does.
+
+**What is stored.** `sfe1:<keyId>:<iv>:<ciphertext>`, AES-256-GCM with a random 12-byte IV over the
+value's JSON. A read returns `JSON.parse` of it, so a `Date` reads back as its ISO string. `null`
+and `undefined` are stored as they are, so whether a field is set is visible. Each encrypted field's
+column, and each blind-index column, must be a text type; a Drizzle `date` or `integer` column
+refuses ciphertext.
+
+**What a value is bound to.** The entity, the field, the key id and, with `tenantColumn`, the
+tenant. A value copied into another field, entity or tenant fails to decrypt
+(`FieldDecryptionError`, reason `tampered`). It is not bound to its row, because an auto-generated
+id is unknown when the row is created: a value copied between two rows of the same field and tenant
+still decrypts. A write that changes the tenant column of an encrypted row is refused, even with
+every field written again; to move a row, delete it and create it again under the new tenant.
+
+**Finding rows.** A field with `blindIndex` answers equality: a `where` entry, a filter `eq` or
+`in`, and a write precondition become an equality on its column, an HMAC of the normalized value.
+Rows with equal values share an index value, which is what the index reveals. The default
+`normalize` accepts a string, a finite number, a boolean or a valid `Date`, refuses anything else
+with `FieldEncryptionConfigError`, and indexes a value by its text, so `1` and `'1'`, `true` and
+`'true'`, and a `Date` and its ISO string find each other; give the field its own `normalize` to
+keep them apart. On a tenant-scoped entity the lookup needs an equality on `tenantColumn` in the
+same query, as the tenant bridge always adds. The column is filled on every write that names its
+field and never returned in a row. A blind-indexed value must be well-formed Unicode text: a string
+holding a lone surrogate is refused with `FieldEncryptionConfigError` on a write and on a lookup,
+because it would index the same as its U+FFFD form.
+
+**What is refused** with `EncryptedFieldQueryError`, instead of silently matching nothing:
+
+- a range, `contains`, or a path into an encrypted field;
+- equality on a field without a blind index;
+- sorting on an encrypted field or a blind-index column;
+- writing, selecting or querying a blind-index column directly;
+- an `EntityKey` that names an encrypted field;
+- a blind-index lookup on a tenant-scoped entity without its tenant, or a create there that writes a
+  non-null encrypted field without it;
+- a tenant id that is neither a string nor a number, or is not well-formed Unicode text;
+- a write whose data has a dotted key into an encrypted field or a blind-index column (write the
+  whole field);
+- an `update` or `updateWhere` that changes the tenant column of an existing row;
+- an `updateWhere` whose condition names one tenant and whose data names another;
+- an `update` whose row changed tenant, or was removed, between the tenant read and the write; read
+  it again and retry. The write is conditional on the tenant it read, except with Prisma without
+  foreign-key relation mode, which cannot make it conditional, and inside a Cosmos or Bigtable unit
+  of work, where a conditional write must be the row's only write; those get the plain write.
+
+An encrypted key column is refused with `FieldEncryptionConfigError` when the entity's first
+repository is built: every built-in adapter reports its key columns. Cosmos counts its partition-key
+fields among them only when the mapping declares `partitionKey`; one it reads from the container is
+not known when the repository is built, so declare it to have an encrypted partition-key field
+refused. A `'custom'` adapter whose data source does not report them (the D1 adapter included)
+declares `keyFields`, and without them the entity is refused there too.
+
+**Keys and rotation.** Add a key id and point `current` at it; old values keep decrypting under
+their own id, and a value moves to the current key whenever its field is written. Rewriting every
+row is the application's job (read each row through the repository and update it). With 96-bit
+random IVs, NIST SP 800-38D bounds one key to about 2^32 encryptions, so rotate well before that.
+The blind-index key has no rotation path: changing it makes every equality lookup miss until each
+row is rewritten.
+
+**Existing plaintext.** `plaintextReads: 'allow'` returns a stored value without the `sfe1:` prefix
+as it is, so a table can be migrated by reading and rewriting each row. It is for that migration
+only: while it is on, anyone who can write to the database can plant a plaintext value that reads
+back as genuine. Remove it once the rows are rewritten.
+
+**What is not encrypted.** `db.query()`, the typed Drizzle query seam, a Prisma or Drizzle client
+used directly, and the outbox, inbox, idempotency and agent-run stores, unless their entities are
+listed.
+
 ## Tenant data-store bridge
 
 `createDatabaseTenantDataStore` is the one shipped `ITenantDataStore` over `IDatabaseService`. Pass
@@ -836,12 +945,13 @@ bindings or use `wrangler d1 migrations`.
 
 ## Options
 
-| Option      | Type                                                                                                 | Default     | Description                                                                                                   |
-| ----------- | ---------------------------------------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------- |
-| `type`      | `'memory' \| 'prisma' \| 'drizzle' \| 'mongodb' \| 'dynamodb' \| 'cosmos' \| 'bigtable' \| 'custom'` | `'memory'`  | Backend adapter.                                                                                              |
-| `name`      | `string`                                                                                             | `'default'` | Named connection for multi-database use.                                                                      |
-| `options`   | per-arm (see `type`)                                                                                 | —           | Adapter-specific configuration.                                                                               |
-| `readiness` | `DatabaseReadinessOptions`                                                                           | —           | Opt-in expected migration names and ledger entity; see [Migrations and readiness](#migrations-and-readiness). |
+| Option       | Type                                                                                                 | Default     | Description                                                                                                   |
+| ------------ | ---------------------------------------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------- |
+| `type`       | `'memory' \| 'prisma' \| 'drizzle' \| 'mongodb' \| 'dynamodb' \| 'cosmos' \| 'bigtable' \| 'custom'` | `'memory'`  | Backend adapter.                                                                                              |
+| `name`       | `string`                                                                                             | `'default'` | Named connection for multi-database use.                                                                      |
+| `options`    | per-arm (see `type`)                                                                                 | —           | Adapter-specific configuration.                                                                               |
+| `readiness`  | `DatabaseReadinessOptions`                                                                           | —           | Opt-in expected migration names and ledger entity; see [Migrations and readiness](#migrations-and-readiness). |
+| `encryption` | `DatabaseEncryptionOptions`                                                                          | —           | Field-level encryption for named fields; see [Field-level encryption](#field-level-encryption).               |
 
 A `name` other than `'default'` registers under `database.<name>` (e.g. `database.primary`). Note
 the **dot**, not a colon — `createCapabilityToken` rejects colons.
@@ -1997,7 +2107,10 @@ imperative begin/commit.
 | `DrizzleAdapter`                          | class     |
 | `DrizzleRepository`                       | class     |
 | `DynamoAdapter`                           | class     |
+| `EncryptedFieldQueryError`                | class     |
 | `EntityNotFoundError`                     | class     |
+| `FieldDecryptionError`                    | class     |
+| `FieldEncryptionConfigError`              | class     |
 | `ForeignKeyViolationError`                | class     |
 | `InboxStoreUnavailableError`              | class     |
 | `MemoryAdapter`                           | class     |
@@ -2058,6 +2171,7 @@ imperative begin/commit.
 | `DatabaseAdapterOptions`                  | interface |
 | `DatabaseAgentRunStoreOptions`            | interface |
 | `DatabaseConnectionOptions`               | interface |
+| `DatabaseEncryptionOptions`               | interface |
 | `DatabaseGrantSourceOptions`              | interface |
 | `DatabaseIdempotencyStoreOptions`         | interface |
 | `DatabaseInboxStoreOptions`               | interface |
@@ -2099,6 +2213,8 @@ imperative begin/commit.
 | `DynamoTransactWriteItemsCommandInput`    | interface |
 | `DynamoUpdateItemCommandInput`            | interface |
 | `DynamoUpdateItemCommandOutput`           | interface |
+| `EncryptedEntityOptions`                  | interface |
+| `EncryptedFieldOptions`                   | interface |
 | `FindOptions`                             | interface |
 | `GrantFields`                             | interface |
 | `IAdapterTransaction`                     | interface |
@@ -2165,7 +2281,9 @@ imperative begin/commit.
 | `DynamoDateEncoding`                      | type      |
 | `DynamoScanCommandInput`                  | type      |
 | `DynamoTransactWriteItemsCommandOutput`   | type      |
+| `EncryptedFieldOperation`                 | type      |
 | `EntityKey`                               | type      |
+| `FieldDecryptionFailure`                  | type      |
 | `FilterComparison`                        | type      |
 | `FilterExpression`                        | type      |
 | `FilterOperator`                          | type      |

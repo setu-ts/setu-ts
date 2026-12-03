@@ -474,9 +474,12 @@ copied shadcn components, needs `/** @jsxImportSource react */`. Keep React and 
 TypeScript projects: their global JSX type sets conflict in one project. The CLI does not scaffold
 that configuration.
 
-The early theme script and the view toggle are static inline scripts. An application adding a CSP
-must allow them by hash or nonce; no CSP is configured by default. Storage values are compared
-against literals, never inserted into markup. With JavaScript disabled the page renders light.
+The early theme script and the view toggle are inline scripts that carry the request's CSP nonce:
+the generated controller passes `cspNonceOf(ctx)` to the page, and the layout writes it on both
+`<script>` tags. With a nonce-based `contentSecurityPolicy` in `HttpSecurityPlugin` they run, and
+the page is sent `Cache-Control: private, no-store`; without a CSP nonce the attribute is left out.
+`setu add view` does not configure a CSP. Storage values are compared against literals, never
+inserted into markup. With JavaScript disabled the page renders light.
 
 On Cloudflare Workers, `setu add view` adds `hono`, JSX options, the example view files and their
 controller, and prints the `ViewPlugin()` registration. It does not add Tailwind, a stylesheet link,

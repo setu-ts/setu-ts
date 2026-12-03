@@ -280,6 +280,18 @@ under another client's hash. Hashing uses `IRuntimeServices.subtle`, so `apq` re
 - APQ verifies a submitted hash against the submitted document before persisting it
 - Introspection is enabled by default (disable in production if needed)
 - GraphiQL is enabled by default (disable in production with `graphiql: false`)
+- Under a Content Security Policy with a nonce, the GraphiQL page writes the request's nonce on
+  every `<script>`, `<style>` and stylesheet `<link>`. The nonce alone admits its scripts, with or
+  without `'strict-dynamic'`. Do not add `https://unpkg.com` to `scriptSrc`: the policy covers every
+  response, and unpkg serves any npm package, so an injected `<script src>` from it would then run
+  on every page. The stylesheet also loads from unpkg, so it needs `styleNonce: true` or
+  `https://unpkg.com` in `styleSrc`. Its fonts and images are `data:` URLs, so `fontSrc` and
+  `imgSrc` must allow `data:` (`"'self' data:"`), or the browser refuses them
+- The page loads `graphiql@4.1.2` with `react` and `react-dom@18.3.1`, each with a SHA-384
+  `integrity` hash, so the browser refuses any file that differs from the published one. 4.1.2 is
+  the last stable GraphiQL release with a browser (UMD) build: no stable 5.x or 6.x release
+  publishes `graphiql.min.js`. Before 0.14.0 the page asked for the latest `graphiql`, which now
+  resolves to 6.0.1, and failed to load
 - The request body itself is bounded by `RuntimePlugin({ maxBodyBytes })`, not by this plugin — a
   document large enough to matter is refused before it is parsed, so `maxNodes` never sees it. Both
   HTTP transports report that refusal as **`413`** with `extensions.code: 'REQUEST_BODY_TOO_LARGE'`,

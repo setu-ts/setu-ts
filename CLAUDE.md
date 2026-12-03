@@ -925,6 +925,11 @@ here.
   by prefix, Bearer challenges and `requireAuth({ strategies })`, per-host `resourceHosts` audience
   checked before its cache, grant outages as 503, `PagePolicy.intent` read with the runtime's parser
   and failing safe on list `Content-Type`s, the MCP route document; D1–D26) — complete (MR !3).
+- **Milestone 146** (`common` + `static-plugin` + `react-router-plugin` + `http-security-plugin` +
+  `openapi-plugin` + `graphql-plugin` + `cli` + `database-plugin` + `secrets-plugin` — cached public
+  files through one `sendStaticFile`, a nonce-based CSP with COOP/COEP/CORP and an enforced
+  full-stack policy, GraphiQL pinned with integrity hashes, and field-level encryption with blind
+  indexes and a `field-keyring` capability) — complete (MR !9).
 - **Move to GitLab, phase 1** (`CLAUDE.md` + `AI_GUIDELINES.md` + `scripts/changelog-prs.ts` — merge
   requests on GitLab, the CodeRabbit CLI review before the push, the `ci:local` merge gate, and
   `release:verify` reading GitLab merge commits and `!N`; `chore/` approved by the maintainer

@@ -71,7 +71,11 @@ export type StaticPluginOptions = {
 
   /**
    * Maximum file size to read fully into memory (default: 1MB).
-   * Files larger than this will use streaming when available.
+   * Files larger than this will use streaming when available. A value that
+   * is not a finite, non-negative number (`NaN` from an unset variable) throws
+   * a `RangeError` when the handler is built: by `StaticFilesService` at
+   * construction, so at application start for the plugin, wherever a file
+   * system exists.
    */
   maxBufferBytes?: number;
 };

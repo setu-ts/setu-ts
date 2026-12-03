@@ -5,7 +5,7 @@ import {
   getOriginalContentType,
   isEncodingAcceptable,
   parseAcceptEncoding,
-} from '../../src/http/precompressed.ts';
+} from '../../../src/static/precompressed.ts';
 
 describe('contentEncodingFor', () => {
   it('translates filename formats to HTTP content-coding tokens', () => {
@@ -239,5 +239,19 @@ describe('getOriginalContentType', () => {
   it('should return application/octet-stream for unknown extensions', () => {
     const contentType = getOriginalContentType('/root/test.unknown');
     expect(contentType).toBe('application/octet-stream');
+  });
+});
+
+describe('review regression — explicit q=0 beats the wildcard', () => {
+  it('refuses brotli when it is explicitly rejected alongside a wildcard', () => {
+    expect(isEncodingAcceptable('br;q=0, *', 'br')).toBe(false);
+  });
+
+  it('still accepts an encoding covered only by the wildcard', () => {
+    expect(isEncodingAcceptable('br;q=0, *', 'gz')).toBe(true);
+  });
+
+  it('accepts an explicitly listed encoding', () => {
+    expect(isEncodingAcceptable('br, gzip', 'br')).toBe(true);
   });
 });

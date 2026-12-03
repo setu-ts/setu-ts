@@ -107,7 +107,7 @@ function clientBuildRoot(assetsDir: string): string | undefined {
  * import { ReactRouterPlugin } from '@setu-ts/react-router-plugin';
  *
  * app.register(ReactRouterPlugin({
- *   serverBuildPath: './build/server/index.js',
+ *   serverBuildPath: new URL('./build/server/index.js', import.meta.url).href,
  *   assetsDir: './build/client/assets',
  * }));
  * ```
@@ -164,9 +164,10 @@ export function ReactRouterPlugin(options: ReactRouterPluginOptions): IPlugin {
       // PARENT of the assets dir — outside `assetUrlPrefix`, so `/robots.txt`
       // and `/favicon.ico` would otherwise reach this SSR catch-all and answer
       // an HTML-shaped miss under a 200-shaped page. When enabled, a GET
-      // naming an existing build-root file is served with `must-revalidate`
-      // caching (those files are not content-hashed); every miss falls through
-      // to SSR unchanged.
+      // or HEAD naming an existing build-root file is served with validators
+      // and `must-revalidate` caching unless `publicFiles.cacheControl` says
+      // otherwise (those files are not content-hashed); every miss falls
+      // through to SSR unchanged.
       let getRoute = renderRoute;
       let publicFileStage: MiddlewareFunction | undefined;
       if (options.publicFiles !== false && options.assetsDir != null && runtime.fs != null) {
@@ -193,6 +194,10 @@ export function ReactRouterPlugin(options: ReactRouterPluginOptions): IPlugin {
           const servePublicFile = createPublicFileHandler({
             fs: runtime.fs,
             assetsDir: publicRoot,
+            cacheControl:
+              typeof options.publicFiles === 'object'
+                ? options.publicFiles.cacheControl
+                : undefined,
           });
           if (middlewareGroups === undefined) {
             getRoute = async (routeCtx) =>
@@ -219,7 +224,8 @@ export function ReactRouterPlugin(options: ReactRouterPluginOptions): IPlugin {
         // M143l §3.11: `HEAD` joins the public-file stage (getDefinition), not
         // the bare render — an explicit `HEAD /*` would otherwise outrank the
         // public-file stage and render the page instead of serving
-        // `/robots.txt`. The kernel strips the body (RFC 9110 §9.3.2).
+        // `/robots.txt`. The kernel strips the body (RFC 9110 §9.3.2), and answers
+        // `HEAD` for an asset from the more specific `GET` asset route.
         const definition = verb === 'GET' || verb === 'HEAD' ? getDefinition : renderDefinition;
         switch (verb) {
           case 'GET':

@@ -1,4 +1,6 @@
 /** DynamoDB implementation of the per-entity IDataSource port. @module */
+
+import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
 import { assertPrimaryKeyUnchanged, InvalidCursorError } from '@setu-ts/common';
 
 import type { EntityKey, IDataSource, NormalizedQuery, PageResult } from '@setu-ts/common';
@@ -193,6 +195,7 @@ export function createDynamoDataSource(
     throw error;
   };
   return {
+    [KEY_COLUMNS]: target.keyColumns,
     getLastAccessPath: (): string | undefined => lastAccessPath,
     async findAll(query): Promise<Record<string, unknown>[]> {
       if (query.offset !== 0) {

@@ -66,7 +66,7 @@ const options: FullStackStarterOptions = {
   featureFlags: { provider: 'memory' },
   notifications: { channels: {} },
   multiTenancy: { resolver: 'header' },
-  reactRouter: { serverBuildPath: './build/server/index.js' },
+  reactRouter: { serverBuildPath: new URL('./build/server/index.js', import.meta.url).href },
   static: { root: './build/client', urlPrefix: '/assets' },
 };
 
@@ -86,7 +86,7 @@ const app = createApplication({
   plugins: buildFullStackPlugins({
     cache: {}, // provide options object; omit to use default memory store
     events: {}, // provide options object; omit to use in-memory bus default
-    reactRouter: { serverBuildPath: './build/server/index.js' },
+    reactRouter: { serverBuildPath: new URL('./build/server/index.js', import.meta.url).href },
     // Omit featureFlags, notifications, multiTenancy if not needed
   }),
 });

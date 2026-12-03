@@ -1,5 +1,6 @@
 import {
   CAPABILITIES,
+  cspNonceOf,
   CSRF_EXEMPT_STATE_KEY,
   CSRF_TOKEN_ACCESS_STATE_KEY,
   OptionalDependencyUnavailableError,
@@ -24,7 +25,12 @@ import { OpenApiDocumentOptionsError } from '../errors.ts';
 import type { OpenApiGeneratorOptions } from '../generators/openapi-generator.ts';
 import type { IOpenApiService } from '../interfaces/openapi-service.ts';
 import { OpenApiService } from '../services/openapi-service.ts';
-import { resolveSwaggerAssets, SWAGGER_ASSETS, swaggerUiHtml } from '../ui/swagger-ui.ts';
+import {
+  nonceAttribute,
+  resolveSwaggerAssets,
+  SWAGGER_ASSETS,
+  swaggerUiPageParts,
+} from '../ui/swagger-ui.ts';
 import type { SwaggerOptions } from '../ui/swagger-ui.ts';
 import { VERSION } from '../version.ts';
 
@@ -352,7 +358,8 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
         if (swaggerOpts?.persistAuthorization !== undefined) {
           specOptions.persistAuthorization = swaggerOpts.persistAuthorization;
         }
-        const uiHtml = swaggerUiHtml({
+        // Built once; a request only joins its CSP nonce in.
+        const uiParts = swaggerUiPageParts({
           specUrl: specEndpoint,
           title: `${title ?? 'API'} - Documentation`,
           assets,
@@ -363,7 +370,9 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
 
         ctx.router.get(endpoint, (ctx) => {
           startsNoSession(ctx);
-          const result = ctx.response.status(200).text(uiHtml);
+          const result = ctx.response
+            .status(200)
+            .text(uiParts.join(nonceAttribute(cspNonceOf(ctx))));
           // Override content-type to HTML after text() sets it to text/plain
           ctx.response.header('Content-Type', 'text/html; charset=utf-8');
           return result;

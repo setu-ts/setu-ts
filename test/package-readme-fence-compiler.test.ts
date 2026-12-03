@@ -102,8 +102,8 @@ const READMES: Readonly<Record<string, number>> = {
   // M117: +1 for the node-redis example; `redis` resolves through the snippet tsconfig to the
   // devDependency `common` already carries, so the fence checks against node-redis's own types.
   // Circuit breaker follow-up: +1 for the createBreakerWindow example (imports the subpath).
-  // Scheduler time zones: +1 for the CRON_PRESETS example.
-  'packages/common/README.md': 6,
+  // Scheduler time zones: +1 for the CRON_PRESETS example; M146: +1 for the cspNonceOf example.
+  'packages/common/README.md': 7,
   // M92: +1 for the @Render example.
   // M99d: +1 for the Non-HTTP ingress example (the `ingress` option the README
   // previously documented nowhere).
@@ -124,7 +124,7 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/websocket-plugin/README.md': 11,
   'packages/realtime-backplane-plugin/README.md': 3,
   'packages/resilience-plugin/README.md': 2,
-  'packages/react-router-plugin/README.md': 7,
+  'packages/react-router-plugin/README.md': 9,
   'packages/starters/rest-starter/README.md': 8,
   'packages/starters/microservice-starter/README.md': 6,
   // M143l: +1 for the localization example (the `localization` option and `REQUEST_LOCALIZER`).
@@ -145,7 +145,7 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/feature-flags-plugin/README.md': 2,
   // M98d: +1 for the opt-in health-observations example.
   'packages/health-plugin/README.md': 3,
-  'packages/http-security-plugin/README.md': 2,
+  'packages/http-security-plugin/README.md': 4,
   // M109a: the new package's README is born gated — the usage example and the
   // derived-key forwarding example.
   'packages/idempotency-plugin/README.md': 3,
@@ -175,11 +175,11 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/cli/README.md': 4,
   'packages/cloudflare-plugin/README.md': 11,
   'packages/cqrs-plugin/README.md': 2,
-  'packages/database-plugin/README.md': 20,
+  'packages/database-plugin/README.md': 21,
   'packages/notification-plugin/README.md': 3,
   // M143l: +1 for the `documents` + `swagger` (urls/primaryName/persistAuthorization) example.
   'packages/openapi-plugin/README.md': 8,
-  'packages/secrets-plugin/README.md': 6,
+  'packages/secrets-plugin/README.md': 7,
   'packages/service-discovery-plugin/README.md': 6,
 };
 

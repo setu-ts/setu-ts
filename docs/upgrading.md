@@ -122,10 +122,10 @@ field. A route that parses the string by hand keeps working.
   `on: 'all'` policy with an `intent` list, or an empty `intent` list, refuses registration). An app
   with a hand-written intent check in its middleware keeps it.
 - **React Router public files answer conditional requests:** a file whose stat carries an `mtime`
-  (and held across the read) now carries `ETag` and `Last-Modified` and answers `304` with those
-  validators and no body when the request's `If-None-Match` or `If-Modified-Since` matches, so
-  revalidations get `304`; a file with no `mtime` gets neither validator and never `304`. The shared
-  helpers `computeETag`, `shouldReturn304` and `formatHttpDate` moved to `@setu-ts/common`
+  now carries `ETag` and `Last-Modified` and answers `304` with those validators and no body when
+  the request's `If-None-Match` or `If-Modified-Since` matches, so revalidations get `304`; a file
+  with no `mtime` gets neither validator, and only `If-None-Match: *` is answered `304` for it. The
+  shared helpers `computeETag`, `shouldReturn304` and `formatHttpDate` moved to `@setu-ts/common`
   (`common/src/static/conditional.ts`), and `@setu-ts/static-plugin` now uses them too. Both file
   servers honour `If-Modified-Since` only as an HTTP-date (RFC 9110 §5.6.7: IMF-fixdate, or the
   obsolete RFC 850 and asctime forms) and ignore any other value, an ISO 8601 date included, which
@@ -167,6 +167,107 @@ and `500` (an internal server error). A JSON-RPC batch is a legacy-era form: one
 messages, none of them a 2026-07-28 request, is passed to the SDK. The schemas are plain JSON Schema
 objects branded with `withJsonSchema` from `@setu-ts/common`, which `ZodToOpenApi.transform` passes
 through verbatim (a deep-frozen copy) before its Zod check.
+
+### Security headers send Cross-Origin-Opener-Policy (`@setu-ts/http-security-plugin`)
+
+`HttpSecurityPlugin()` and `securityHeadersMiddleware()` now send
+`Cross-Origin-Opener-Policy: same-origin-allow-popups` by default. A page opened by another origin
+no longer keeps a handle on it. A popup your application opens keeps `window.opener` while it shows
+pages without a conflicting policy, but a popup sign-in or checkout that leaves for another origin
+and returns to a callback page of yours loses it there: set
+`Cross-Origin-Opener-Policy: unsafe-none` on that callback route's response
+(`ctx.response.header('Cross-Origin-Opener-Policy', 'unsafe-none')`). A page that is opened by a
+cross-origin site and must talk back to it through `window.opener` turns the header off:
+`crossOriginOpenerPolicy: false` (inside `headers` for `HttpSecurityPlugin()`, at the top level for
+`securityHeadersMiddleware()`).
+
+### A nonce-based CSP for full-stack projects (`@setu-ts/cli`, `@setu-ts/react-router-plugin`)
+
+A new full-stack project sends a nonce-based Content Security Policy. An existing project adopts it
+in four edits:
+
+1. In `setu.config.ts`, add
+   `contentSecurityPolicy: { nonce: true, scriptSrc: "'self' 'strict-dynamic'", … }` to
+   `httpSecurity.headers`, with `reportOnly` only under the Vite development server
+   (`reportOnly: ssr !== undefined && 'mode' in ssr && ssr.mode === 'development'`). The
+   `setu.config.ts` of a project generated with `setu new --template full-stack` holds the full
+   policy to copy. In browsers that apply `form-action` to redirects (Chromium does), its
+   `formAction: "'self'"` blocks the redirect to an OIDC provider's end-session endpoint: a project
+   using `rpInitiatedLogout` adds that origin (and the `postLogoutRedirectUri` origin, when it is
+   not its own and the provider redirects straight back) to `formAction`.
+2. Add `app/lib/nonce.ts` exporting
+   `export const NonceContext = createContext<string | undefined>(undefined);` (`createContext` from
+   `react`).
+3. In `app/entry.server.tsx`, take the fifth `loadContext` argument and read
+   `const nonce = loadContext.get(cspNonceContext) ?? undefined;` (`cspNonceContext` from
+   `@setu-ts/react-router-plugin`). Build `const nonceProps = nonce === undefined ? {} : { nonce };`
+   and spread it on `<ServerRouter {...nonceProps} />` and into the `renderToReadableStream`
+   options: `nonce={nonce}` does not type-check under `exactOptionalPropertyTypes`, which generated
+   projects turn on. Wrap the `<ServerRouter>` in `<NonceContext value={nonce}>`, importing
+   `NonceContext` from `~/lib/nonce.ts`.
+4. In `app/root.tsx`, import `NonceContext` the same way, read `useContext(NonceContext)` and put it
+   on the inline theme script as `nonce={nonce}`, with `suppressHydrationWarning` on the `<script>`.
+
+Until all four are in, keep `reportOnly: true`: the browser console then names what the policy would
+block.
+
+### A CSP nonce on `setu add view` pages (`@setu-ts/cli`)
+
+A new `setu add view` puts the request's CSP nonce on the layout's two inline scripts (the theme
+script and the toggle). Running it again does not rewrite an existing view, so a project that ran it
+before 0.14.0 and turns on a nonce-based CSP makes three edits; until then both scripts are blocked:
+the page stays light whatever the visitor's system or stored theme, and the toggle does nothing.
+(With `reportOnly: true` nothing is blocked; keep it until the edits are in.) Once they are in, the
+page is sent `Cache-Control: private, no-store`, as any response that reads the nonce is:
+
+1. In the views controller, pass the nonce to the page:
+   `renderView(ctx, Home, { nonce: cspNonceOf(ctx) })` (`cspNonceOf` from `@setu-ts/common`).
+2. In `src/views/home.tsx`, take `{ nonce }: { nonce?: string | undefined }` and pass it on:
+   `<Layout title='Welcome' nonce={nonce}>`.
+3. In `src/views/layout.tsx`, take `nonce?: string | undefined` in the props and put `nonce={nonce}`
+   on both `<script>` elements.
+
+### Static files stay inside `root` (`@setu-ts/static-plugin`)
+
+A `.br`/`.gz` sidecar, an index file and the `fallback` file are served only when their real path is
+inside `root`. A symlink that points outside now answers as missing: a sidecar is skipped and the
+original served, an index or fallback answers 404. To keep serving such a file, copy it into `root`
+or point `root` at a directory that contains the link's target; there is no option to turn the check
+off. The check reads real paths through the file system's `realPath`; a custom file system without
+it gets the lexical `..` check only.
+
+`maxBufferBytes` must be a finite, non-negative number. A value read from an unset variable
+(`Number(process.env.X)` is `NaN`) now throws a `RangeError` when the plugin starts on a runtime
+with a file system, where it used to buffer every file whole: give the variable a value or leave the
+option out (1 MiB).
+
+A file whose stat has no `mtime` now gets no `ETag`, and only `If-None-Match: *` is answered `304`
+for it (it used to get a weak `W/"size"` tag). The Node and Bun adapters always report `mtime`, and
+Deno does where the platform has one; a custom `IFileSystem` gets validators back by returning
+`mtime` from `stat`.
+
+`If-Range` now follows RFC 9110 §13.1.5: a resumed download (`Range` with `If-Range`) gets a 206
+only when `If-Range` is a strong tag equal to the current `ETag`. A date is never trusted: a file
+rewritten within the same second, or a `.br`/`.gz` file written beside its source, keeps it.
+Anything else gets the whole file. A client that resends the strong `ETag` it was given resumes as
+before. A deployment with `etag: false` used to resume any `If-Range` request; it now sends the
+whole file, so keep `etag` on where downloads must resume. A `HEAD` request with a `Range` now gets
+the full file's headers (`200`) rather than a `206` (or a `416` for a range it cannot satisfy), as
+RFC 9110 §14.2 defines Range for `GET` only.
+
+`compressed: false` now also stops `.br`/`.gz` negotiation for a directory's index and the
+`fallback`, which used to serve their sidecars anyway. Nothing to change unless you relied on that;
+to serve them compressed, leave `compressed` on.
+
+### Security header options are checked at startup (`@setu-ts/http-security-plugin`)
+
+`HttpSecurityPlugin()` and `securityHeadersMiddleware()` now throw a `RangeError` when they are
+constructed if a header option holds a control character other than TAB (a line break, NUL, DEL or
+another C0 control) or a character above U+00FF, unless the headers are turned off with
+`enabled: false`. Such a value used to pass and then fail every response with a 500. Remove the
+character, and write every non-ASCII host in its punycode form (`bücher.example` is
+`xn--bcher-kva.example`): a character above U+00FF is refused, and one between U+0080 and U+00FF is
+accepted, but write it in punycode too.
 
 ### Upgrade `ws` to 8.23.0 or later (`@setu-ts/runtime`, `@setu-ts/cli`)
 
@@ -1685,7 +1786,9 @@ note. A `build` or `start:dev` script the command creates or prefixes runs CSS o
 already called `css` is left as it was, so check its order. Run the separate CSS watcher while
 editing. Workers receives only the dependency/JSX/example-view pieces; use Wrangler static assets
 for CSS. See [styling server-rendered views](./mvc.md#styling-server-rendered-views). If adding a
-CSP, allow the static inline theme scripts by hash or nonce.
+CSP, allow the static inline theme scripts by hash or nonce. (Since 0.14.0 the generated layout puts
+the request's CSP nonce on both scripts; see
+[styling server-rendered views](./mvc.md#styling-server-rendered-views).)
 
 <!-- version:history -->
 

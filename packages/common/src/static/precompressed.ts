@@ -4,20 +4,20 @@
  * @module
  */
 
-import type { IFileSystem, StatResult } from '@setu-ts/common';
-import { contentTypeFor } from '@setu-ts/common';
+import type { IFileSystem, StatResult } from '../runtime.ts';
+import { contentTypeFor } from './content-types.ts';
 
 /**
  * Supported compression formats in preference order.
  *
- * @since 0.1.0
+ * @since 0.14.0
  */
 export const COMPRESSION_FORMATS = ['br', 'gz'] as const;
 
 /**
  * Content encodings for each compression format.
  *
- * @since 0.1.0
+ * @since 0.14.0
  */
 export const CONTENT_ENCODINGS: Record<string, string> = {
   br: 'br',
@@ -29,7 +29,7 @@ export const CONTENT_ENCODINGS: Record<string, string> = {
  *
  * @param format - The sidecar filename format
  * @returns The HTTP Content-Encoding token
- * @since 0.5.0
+ * @since 0.14.0
  */
 export function contentEncodingFor(format: string): string {
   return CONTENT_ENCODINGS[format] ?? format;
@@ -38,7 +38,7 @@ export function contentEncodingFor(format: string): string {
 /**
  * Options for precompressed sidecar negotiation.
  *
- * @since 0.1.0
+ * @since 0.14.0
  */
 export type PrecompressedOptions = {
   /** The filesystem to use */
@@ -62,7 +62,7 @@ export type PrecompressedOptions = {
  *
  * @param acceptEncoding - The Accept-Encoding header value
  * @returns Array of { encoding, quality } sorted by quality descending
- * @since 0.1.0
+ * @since 0.14.0
  */
 export function parseAcceptEncoding(
   acceptEncoding: string,
@@ -92,7 +92,7 @@ export function parseAcceptEncoding(
  * @param acceptEncoding - The Accept-Encoding header value
  * @param format - The compression format to check ('br' or 'gz')
  * @returns True if the format is acceptable
- * @since 0.1.0
+ * @since 0.14.0
  */
 export function isEncodingAcceptable(acceptEncoding: string, format: string): boolean {
   const encoding = contentEncodingFor(format);
@@ -117,7 +117,7 @@ export function isEncodingAcceptable(acceptEncoding: string, format: string): bo
  *
  * @param options - Precompressed options
  * @returns The sidecar path and format, or null if none found
- * @since 0.1.0
+ * @since 0.14.0
  */
 export async function findPrecompressedSidecar(
   options: PrecompressedOptions,
@@ -151,7 +151,7 @@ export async function findPrecompressedSidecar(
  *
  * @param originalPath - The original file path
  * @returns The content type
- * @since 0.1.0
+ * @since 0.14.0
  */
 export function getOriginalContentType(originalPath: string): string {
   return contentTypeFor(originalPath);
