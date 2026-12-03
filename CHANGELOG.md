@@ -8,6 +8,149 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **`@setu-ts/common` (M143l Core follow-up, X1, !3).** `RouteResponseDocumentation` gains an
+  optional `content` map naming the response's media types, and the new
+  `RouteMediaTypeDocumentation` type (an entry with no `schema` is the OpenAPI 3.1 form for raw
+  bytes, e.g. `application/pdf`). V13-56.
+- **`@setu-ts/openapi-plugin` (M143l, X1, !3).** `OpenApiResponseMediaTypeObject`
+  (`{ schema?: OpenApiSchemaObject }`) is the type of each entry in a response's `content` map: an
+  entry with no `schema` documents raw bytes. It is the response-side sibling of
+  `OpenApiMediaTypeObject`, whose `schema` is required.
+- **`@setu-ts/common` (M143l, !3).** `FORM_JSON_METADATA`, `FormJsonMetadata`,
+  `withFormJsonMetadata` and `formJsonMetadataOf` brand a schema with the inner schema of a JSON
+  part of a form — `@setu-ts/validation-plugin`'s `formJson` brands with it, and
+  `@setu-ts/openapi-plugin` reads it to splice the inner schema into the document and to add the
+  per-part `encoding` to the multipart arm. `JSON_SCHEMA_BRAND`, `withJsonSchema` and `jsonSchemaOf`
+  mark a plain JSON Schema object that `ZodToOpenApi.transform` passes through verbatim (a
+  deep-frozen copy) before its Zod check; one that carries `$defs` or `definitions` is refused at
+  document build (reason `json-schema-defs`), since its `#/$defs/...` pointers would dangle; the
+  brand's value is the schema object, and a foreign value reads as absent. `computeETag`,
+  `shouldReturn304`, `formatHttpDate` and `ConditionalOptions` move from `@setu-ts/static-plugin` to
+  `@setu-ts/common` (`common/src/static/conditional.ts`), unchanged in behaviour but one — a strong
+  `"size-mtimeMs"` ETag, weak when `mtime` is absent (RFC 9110 §13.1.5), If-None-Match before
+  If-Modified-Since (RFC 9110 §13.1.3), weak comparison, whole-second precision; the one change is
+  If-Modified-Since honoured only as an HTTP-date (RFC 9110 §5.6.7: IMF-fixdate, or the obsolete RFC
+  850 and asctime forms) and ignored otherwise, an ISO 8601 date included (RFC 9110 §13.1.3), where
+  it used to compare whatever `Date` could parse — and `@setu-ts/static-plugin` now uses them, so
+  both first-party file servers compute validators the same way (React Router public files send them
+  only from a stat that held across the read). V13-59, V13-114.
+- **`@setu-ts/openapi-plugin` (M143l, !3).** `OpenApiPluginOptions.documents` publishes part of the
+  API as its own document, listed in the same Swagger UI: a record of `OpenApiDocumentDefinition`
+  (`prefixes` matched at a segment boundary — a string prefix matches a registered pattern that
+  equals it or has it as a leading segment, `'/api/v1'` matches `/api/v1` and `/api/v1/x`, not
+  `/api/v10`; a `RegExp` prefix matches with `test()`; a string prefix ending with `/` or containing
+  `*` is refused at construction, so the springdoc `'/api/v1/**'` habit fails loudly — plus
+  `endpoint` (default `/openapi/<name>.json`), `title`, `version`, `description`, `servers`,
+  `securitySchemes`, `security` and `deriveSecurity` (or `deriveSecurity: false` to turn derivation
+  off for the document), unset fields inheriting the plugin's). A document whose effective
+  `security` or `deriveSecurity` names a scheme its effective `securitySchemes` does not declare is
+  refused at construction (`OpenApiDocumentOptionsError`, reason `document-security`). A name must
+  match `^[a-z][a-z0-9-]*$` and not be `default`. Each document is served at its own endpoint,
+  excluded from every document, and built at start-up with the whole document;
+  `OpenApiService.getDocument(name)` returns one (unknown name → `OpenApiDocumentOptionsError`); it
+  is a method on the class, not on the `IOpenApiService` interface a capability lookup returns. The
+  Swagger UI lists the whole document first (primary) and each named one through `urls`;
+  `SwaggerOptions` gains `primary` (refused at construction when it names no registered document and
+  is not `'default'`) and `persistAuthorization` (default `false`, passed through to the page's
+  config, keeping the Authorize credentials in the browser's `localStorage`); `SwaggerUiOptions`
+  gains `urls`, `primaryName` and `persistAuthorization`. `urls` and `primaryName` are JSON-escaped;
+  `specUrl` is HTML-escaped; `persistAuthorization` is a boolean.
+  `OpenApiGeneratorOptions.onWarning` receives the generator's warnings — at most once per distinct
+  message per generator instance — and `OpenApiPlugin` sets it to the registered logger's `warn`
+  when none is given and a logger is registered; unset, a standalone generator's warnings are
+  discarded. V13-62.
+- **`@setu-ts/openapi-plugin` (M143l, §3.13, !3).** The derived `Idempotency-Key` header parameter
+  (a route carrying `idempotent()`) now carries the vendor extension `x-setu-idempotency-key: true`;
+  `required` is unchanged. The parameter carries the extension for a generated client to read; no
+  first-party client reads it yet — the SDK half is M143k's.
+- **`@setu-ts/openapi-plugin` (M143l, §3.2, !3).** A route that uploads through
+  `createUploadMiddleware` is documented as `multipart/form-data` only: the generator reads the
+  upload brand each upload middleware carries (`uploadMetadataOf` from `@setu-ts/common`), and every
+  one adds its field as a binary file,
+  `{ type: 'string', format: 'binary', contentMediaType: 'application/octet-stream' }` (an array of
+  it unless `maxFiles` is exactly 1), not required (the middleware accepts zero files) unless the
+  declared body lists it as required, with `encoding: { [field]: { contentType } }` when the brand
+  lists MIME types; the body's own `formFile()` and `formJson()` encodings are kept. The declared
+  body is merged into ONE flat object, never `allOf`, so the SDK codegen accepts it even when the
+  body schema is shared; a component left unreferenced by that inlining is not emitted. A body that
+  is not a plain object (a union or a nullable object; an intersection of objects is merged with no
+  warning) is documented by its file fields alone, with one `onWarning` naming the route. A
+  validation body brand without `forms: true` no longer forces JSON; the document stays multipart
+  and one `onWarning` names the route, since that validator answers a multipart request `415` until
+  `forms: true` is added.
+- **`@setu-ts/validation-plugin` (M143l, !3).** `formJson(schema)` from
+  `@setu-ts/validation-plugin/zod` parses and documents a JSON part of a form body: a string part is
+  parsed with `JSON.parse` and validated with `schema`, a non-string part (the same route's
+  `application/json` arm) is validated with `schema` directly, and a parse failure is a single
+  `custom` issue on the field, `Expected a JSON value`; the handler receives the parsed object. The
+  part is documented as the inner object (not the wrapper's string input) and carries
+  `encoding: { [field]: { contentType: 'application/json' } }` on the multipart and urlencoded arms
+  (OpenAPI 3.1.1: `encoding` applies to both), or on the multipart arm only when the body has a file
+  field. V13-59.
+- **`@setu-ts/auth-plugin` (M143l, !3).** `RequireAuthOptions.strategies` names the strategies whose
+  principal a route accepts (built-in names `jwt`, `issuers`, `api-key`, `session`, `auth-session`,
+  or a caller-supplied strategy's `name`); unset means any, as today, and an empty list is refused
+  when `requireAuth()` is built. A principal authenticated by a strategy that is not listed is
+  treated as unauthenticated — `401` `authentication-required`, beside the `credentials` check — and
+  the list is recorded on the refusal so the `bearer-challenge` middleware withholds a Bearer
+  challenge when it names neither `jwt` nor `issuers`. The recorded strategy applies only while
+  `ctx.request.user` is the principal the plugin recorded: application middleware that replaces the
+  principal leaves the stale name behind, and the swapped principal is refused with `401`; a custom
+  `IAuthService` that lacks `authenticateWithSource` records no strategy, so every request on a
+  `strategies` route is refused with `401`. V13-64.
+- **`@setu-ts/auth-plugin` (M143l, !3).** `ResourceServerOptions.resourceHosts` is a predicate over
+  the request's `RequestOrigin`: when set, a request whose origin differs from `resource`'s and for
+  which it returns `true` is served a metadata document naming the substituted resource (`resource`
+  with its origin replaced by the request's) and a challenge whose `resource_metadata` points at the
+  request's host (path unchanged), and a token whose `aud` is that substituted resource is accepted
+  on that host's requests only — a token for one tenant host is refused on every other host. The
+  predicate's throw, or a result other than `true` (a Promise from an async lookup, any
+  non-boolean), is treated as `false` and warned once; a substituted URL that fails the `resource`
+  URL check (https, or http on a localhost name) falls back to the fixed value, warned once per
+  origin (the warned set evicts like the cache); the predicate runs before the per-origin cache on
+  every challenge and metadata request for a non-base host, and on every bearer request to one when
+  `issuers` is configured, so a host the application stops accepting is refused on its next request,
+  and the bounded LRU (1,000 entries) holds only the built document, never the predicate's answer.
+  V13-2.
+- **`@setu-ts/react-router-plugin` (M143l, !3).** `PagePolicy.intent` names the action intents a
+  page policy guards: when set, the policy runs only on action requests whose body names one of the
+  listed intents (read from a urlencoded or multipart body through the runtime's own `FormData`
+  parser over `bytes()`, a JSON object body through `json()`, within the runtime's body bound),
+  fail-safe on a `Content-Type` that lists several media types (the runtime takes the last one), on
+  a missing, garbled or unreadable field, and `on` must be `'action'` or unset; an `on: 'all'`
+  policy with an `intent` list, or an empty `intent` list, refuses registration. An action request
+  with no `intent` field at all runs the policy and logs one `warn` per policy route id, naming that
+  policy. V13-192.
+- **`@setu-ts/full-stack-starter` (M143l, !3).** `FullStackStarterOptions.localization` registers
+  `LocalizationPlugin(options.localization)` (a gated arm), and with it set the starter also
+  registers the request-bound `REQUEST_LOCALIZER`
+  (`requestServiceToken<ILocalizer>('starter.request-localizer')`, factory `localizerFor(ctx)`), so
+  a loader reads the request's localizer with `getService(context, REQUEST_LOCALIZER)` and kernel
+  code with `resolveRequestService(ctx, REQUEST_LOCALIZER)`. An app that registers the plugin after
+  the starter keeps working; it must not also pass the option — a duplicate plugin name throws at
+  startup. V12-131.
+- **`@setu-ts/decorator-plugin` (M143l, !3).** `@ApiResponse({ content })` names the response media
+  types: `ApiResponseConfig.content` (`Readonly<Record<string, RouteMediaTypeDocumentation>>`) is
+  emitted as the OpenAPI response's `content` object (for example `application/pdf` for a download
+  route), so `@ApiResponse({ status: 200, content: { 'application/pdf': {} } })` reaches
+  `schema.response[200].content`.
+- **`@setu-ts/decorator-plugin` (M143l, §3.18, !3).** `@Subscribe(topic, { fanOut: true })` warns
+  when the broker does not confirm fan-out: the subscription `broker.subscribe` returns is read, and
+  when its `fanOut` is not `true` the registration logs one `warn` naming the topic and the
+  `<Class>.<method>` handler. Additive — a log line where there was silence — and it matches the
+  declarative `subscribeDefinition` rule and wording.
+- **`@setu-ts/mcp-plugin` (M143l, !3).** The MCP endpoint's `POST` is documented with a JSON-RPC 2.0
+  request body (`jsonrpc: '2.0'`, `method`, optional `id` (a string or an integer), optional
+  `params` object, or a batch of 1 to 100 of them) and responses `200` with `content`
+  `application/json` and `text/event-stream`, `202` (a notification), `400` (a JSON-RPC error,
+  including an empty batch, a batch over 100 messages, or a batch carrying a 2026-07-28 request),
+  `401` (not authenticated), `403` (origin not allowed, or the caller lacks the privileges the tool
+  requires), `406` (the `Accept` header lacks either content type), `413` (the body exceeds the size
+  limit), `415` (the `Content-Type` is not `application/json`) and `500` (an internal server error).
+  A JSON-RPC batch is a legacy-era form: one of 1 to 100 messages, none of them a 2026-07-28
+  request, is passed to the SDK. The package has no Zod, so the schemas are plain JSON Schema
+  objects branded with `withJsonSchema` from `@setu-ts/common`, which `ZodToOpenApi.transform`
+  passes through verbatim (a deep-frozen copy) before its Zod check. V13-65.
 - **`@setu-ts/common`, `@setu-ts/kernel`, `@setu-ts/runtime`, `@setu-ts/cloudflare-plugin` (M143o,
   #619; V13-200).** Optional `IRuntimeServices.waitUntil` keeps an invocation alive after its
   response; Workers sets it from `waitUntil` passed to `RuntimePlugin` (also
@@ -193,6 +336,46 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **`@setu-ts/openapi-plugin` (M143l, !3).** An operation's security requirement (a route's own
+  `schema.security`, or one derived from its middleware) naming a scheme the document's
+  `securitySchemes` do not declare is refused when the document is built (at start-up), for the
+  whole document and each named document alike, with `OpenApiDocumentOptionsError` reason
+  `document-security` naming the document, method, path and scheme; such a document was invalid
+  OpenAPI. The way out is to declare the scheme or name a declared one.
+- **`@setu-ts/openapi-plugin` (M143l; V13-61, V13-63, V13-65, !3).** Documents lose components named
+  `<Root><Property>` that were single-use: an anonymous definition referenced exactly once (or one
+  whose content is a primitive, a nullable primitive or an enum) is now inlined, and its content
+  moves inline; a generated client that imported such a type name loses it, and the way out is
+  `.meta({ id })` on that child. A hand-declared `Authorization`, `Accept` or `Content-Type` header
+  parameter is dropped from the operation's parameters with one warning per route through
+  `onWarning` (OpenAPI 3.1 says such a parameter "SHALL be ignored", and Swagger UI draws it but
+  never sends it); the way out is a security scheme. `GET` and `DELETE` on the MCP path are left out
+  of the document (`excludeFromDocument`), and the MCP `POST` is documented with its JSON-RPC body
+  and responses (see `@setu-ts/mcp-plugin` above).
+- **`@setu-ts/auth-plugin` (M143l; V13-64, V13-240, !3).** A `401` to a request that carried the
+  API-key header (and no bearer credential) no longer gets a `WWW-Authenticate: Bearer` challenge;
+  `requireAuth({ strategies: ['api-key'] })` makes a route accept only API keys and send no Bearer
+  challenge. When a scoped grant source times out, fails, or exceeds its grant limit, the scoped and
+  policy guards answer `503` `Service Unavailable` (`Authorization grants could not be resolved.`)
+  instead of `403` — a client sees `503` where it saw `403` during a grant-store outage; access is
+  never granted on any of them, and the reason is still reported at `error`.
+  `requirePolicy('scoped-rbac', …)` answers `503` only when its target carries `context` (the
+  request context the evaluator marks); a target that omits `context` answers `403`.
+  Application-code failures (`resolver-*`, `custom-roles-*`, `evaluation-failed`) keep answering
+  `403`; the way out for an app that wants `403` on a source outage is to catch in its grant source
+  and return `[]`.
+- **`@setu-ts/react-router-plugin` (M143l; V13-114, V13-113, !3).** React Router public files now
+  `stat` the file after containment and again after the read; when both stats agree on size and
+  `mtime` and their size equals the byte count read, they set `ETag` and `Last-Modified` and answer
+  `304` with those validators and no body when the request's `If-None-Match` or `If-Modified-Since`
+  matches — revalidations get `304`; a file that changed during the read, a failed stat or a missing
+  `mtime` is sent with no validators and never a `304`; The validators are built from `size` and
+  `mtime`, not the content: they assume a content change moves `mtime`, so a same-size rewrite that
+  restores the old `mtime` keeps the old `ETag`; hashed assets keep `immutable` and gain the same
+  validators. `HEAD /robots.txt` answers the file's headers (no body) instead of rendering the page.
+  The conditional helpers `computeETag`, `shouldReturn304` and `formatHttpDate` move to
+  `@setu-ts/common`, and `@setu-ts/static-plugin` switches to the shared helpers — its behaviour is
+  unchanged except that both servers now ignore an `If-Modified-Since` that is not an HTTP-date.
 - **`@setu-ts/cloudflare-plugin` (M143o, #619, breaking behaviour).** A Workers queue consumer now
   needs a dead-letter target: `queue.process()` throws `CloudflareUnsupportedError` unless the queue
   arm sets `deadLetterQueue` to a producer binding name or to `false`, because the platform deletes

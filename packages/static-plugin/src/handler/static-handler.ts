@@ -5,9 +5,14 @@
  */
 
 import type { IFileSystem, RouteHandler, StatResult } from '@setu-ts/common';
-import { contentTypeFor, isLexicallyContained } from '@setu-ts/common';
+import {
+  computeETag,
+  contentTypeFor,
+  formatHttpDate,
+  isLexicallyContained,
+  shouldReturn304,
+} from '@setu-ts/common';
 import { resolveCacheControl } from '../http/cache-control.ts';
-import { computeETag, shouldReturn304 } from '../http/conditional.ts';
 import {
   formatContentRange,
   isRangeUnsatisfiable,
@@ -318,17 +323,6 @@ async function serveFile(
     maxBufferBytes,
     contentType: selected.contentEncoding ? getOriginalContentType(fullPath) : undefined,
   });
-}
-
-/**
- * Formats a Date as an HTTP-date string (RFC 7231).
- *
- * @param date - The date to format
- * @returns The HTTP-date string
- * @since 0.1.0
- */
-export function formatHttpDate(date: Date): string {
-  return date.toUTCString();
 }
 
 /**

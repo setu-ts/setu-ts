@@ -162,6 +162,24 @@ a generic tool error. JSON without an output schema and text responses become te
 and unsupported media types are errors, and 5xx/thrown errors never reveal their body or message.
 Only caller-visible 4xx Problem Details/default errors carry titles, details and field lines.
 
+## The OpenAPI document
+
+The route documents what it serves (0.14.0). `POST /mcp` is documented with a JSON-RPC 2.0 request
+body — `jsonrpc: '2.0'`, `method`, an optional `id` (a string or an integer) and an optional
+`params` object, or a batch of 1 to 100 of them — and the responses `200` (content
+`application/json` and `text/event-stream`), `202` (a notification, which carries no response body),
+`400` (a JSON-RPC error: a parse error, an invalid message, an already-initialized session, an empty
+batch, a batch over 100 messages, or a batch carrying a 2026-07-28 request), `401` (the request is
+not authenticated), `403` (the request origin is not allowed, or the caller lacks the privileges the
+tool requires), `406` (the `Accept` header lacks either `application/json` or `text/event-stream`),
+`413` (the body exceeds the size limit), `415` (the `Content-Type` is not `application/json`) and
+`500` (an internal server error). A JSON-RPC batch is a legacy-era form: one of 1 to 100 messages,
+none of them a 2026-07-28 request (one whose `params._meta` carries
+`io.modelcontextprotocol/protocolVersion`), is passed to the SDK. `GET` and `DELETE` on the MCP path
+answer `405` with `Allow: POST` and are left out of the document: per the 2026-07-28 revision, a
+server that supports only that revision SHOULD answer them with `405`, so they are not operations a
+client can call.
+
 ## Identity, visibility and retries
 
 Credentials and tenant headers are forwarded to the inner request, and authentication and tenancy

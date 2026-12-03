@@ -6,8 +6,10 @@ import type {
 } from '@setu-ts/common';
 import {
   idempotencyMetadataOf,
+  jsonSchemaOf,
   responseMetadataOf,
   securityMetadataOf,
+  uploadMetadataOf,
   validationMetadataOf,
 } from '@setu-ts/common';
 
@@ -20,13 +22,14 @@ import {
   isRouteExcluded,
 } from './declared-operation-ids.ts';
 import { buildDocumentMetadata, validateDocumentMetadata } from './document-metadata.ts';
-import { fileMetadataOf, formFileFieldsOf } from './form-fields.ts';
+import { fileMetadataOf, formFileFieldsOf, formJsonFieldsOf } from './form-fields.ts';
 import {
   collectErrorFacts,
   deriveErrorStatuses,
   documentsBearerChallenge,
   PROBLEM_DETAILS_SCHEMA,
 } from './error-responses.ts';
+import { OpenApiDocumentOptionsError } from '../errors.ts';
 
 /**
  * External documentation for an API or a document tag.
@@ -54,6 +57,34 @@ export interface OpenApiTag {
 
 /** Prefix of a component reference in the generated document. */
 const COMPONENT_REF_PREFIX = '#/components/schemas/';
+
+/**
+ * Header names a route's `headers` schema may not document as parameters
+ * (M143l §3.16). Per OpenAPI 3.1 such a parameter "SHALL be ignored" by
+ * tooling, and Swagger UI draws it but never sends it — so a hand-declared
+ * one is dropped from the operation's parameters with a warning, and the way
+ * out is a security scheme. Compared by lower-cased name.
+ */
+const RESERVED_HEADER_NAMES: ReadonlySet<string> = new Set([
+  'authorization',
+  'accept',
+  'content-type',
+]);
+
+/**
+ * The keywords of a declared upload body that the merged multipart body sets
+ * itself (`type`, `properties`, `required`, `additionalProperties`) or that a
+ * plain object never carries (`$ref`, `allOf`). Every other keyword of the
+ * declared body is copied onto the merged body unchanged.
+ */
+const UPLOAD_BODY_OWN_KEYWORDS: ReadonlySet<string> = new Set([
+  'type',
+  'properties',
+  'required',
+  'additionalProperties',
+  '$ref',
+  'allOf',
+]);
 
 /**
  * Schema emitted for a path parameter the route's `params` schema does not
@@ -142,6 +173,22 @@ function toPascalCase(hint: string): string {
   const joined = parts.map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join('');
   const prefixed = joined.replace(/^[0-9]+/, (digits) => `N${digits}`);
   return prefixed || 'Schema';
+}
+
+/**
+ * The binary file field both the `formFile()` path and the upload branch
+ * document: a string in binary form, so the SDK codegen types it `Blob`.
+ *
+ * @param description - An optional description copied onto the field
+ * @returns The binary field schema
+ */
+function binaryField(description: unknown): OpenApiSchemaObject {
+  return {
+    type: 'string',
+    format: 'binary',
+    contentMediaType: 'application/octet-stream',
+    ...(typeof description === 'string' ? { description } : {}),
+  };
 }
 
 /**
@@ -278,6 +325,14 @@ export interface OpenApiParameter {
   readonly schema: OpenApiSchemaObject;
   /** Parameter description. */
   readonly description?: string;
+  /**
+   * Marks the derived idempotency-key header for the generated client, which
+   * is what supplies the key the server requires (M143l §3.13). The document
+   * keeps saying the server needs the header; the extension tells one tool
+   * something the specification cannot.
+   * @since 0.14.0
+   */
+  readonly 'x-setu-idempotency-key'?: boolean;
 }
 
 /**
@@ -311,6 +366,18 @@ export interface OpenApiMediaTypeObject {
 }
 
 /**
+ * A response media type object. Unlike the request-side
+ * {@linkcode OpenApiMediaTypeObject}, the `schema` is optional: an entry with
+ * no `schema` is the OpenAPI 3.1 form for raw bytes (e.g. `application/pdf`).
+ *
+ * @since 0.14.0
+ */
+export interface OpenApiResponseMediaTypeObject {
+  /** The media type's body schema; absent for raw bytes. @since 0.14.0 */
+  readonly schema?: OpenApiSchemaObject;
+}
+
+/**
  * OpenAPI response definition.
  *
  * @since 0.1.0
@@ -324,20 +391,14 @@ export interface OpenApiResponse {
    * @since 0.13.0
    */
   readonly headers?: Readonly<Record<string, OpenApiHeader>>;
-  /** Response content. */
-  readonly content?: {
-    readonly 'application/json'?: {
-      readonly schema: OpenApiSchemaObject;
-    };
-    /**
-     * The RFC 9457 Problem Details body of a generated error response, present
-     * when {@linkcode OpenApiGeneratorOptions.errorSchema} is `'rfc9457'`.
-     * @since 0.13.0
-     */
-    readonly 'application/problem+json'?: {
-      readonly schema: OpenApiSchemaObject;
-    };
-  };
+  /**
+   * Response content, keyed by media type. A declared response names its own
+   * media types (M143l §3.1); a bare-schema response is documented under
+   * `application/json`, and a generated error response under
+   * `application/problem+json` when
+   * {@linkcode OpenApiGeneratorOptions.errorSchema} is `'rfc9457'`.
+   */
+  readonly content?: Readonly<Record<string, OpenApiResponseMediaTypeObject>>;
 }
 
 /**
@@ -542,6 +603,19 @@ export interface OpenApiGeneratorOptions {
    * @since 0.13.0
    */
   readonly errorSchema?: 'rfc9457';
+  /**
+   * Receives the generator's warnings — a reserved header name dropped from a
+   * route's parameters (M143l §3.16), an empty named document, and any other
+   * diagnostic the generator cannot surface in the document itself.
+   *
+   * Each distinct message fires at most ONCE per generator instance, so the
+   * count and emit passes (which both see the same route) do not double it.
+   * Unset, warnings are discarded: a standalone {@linkcode OpenApiGenerator}
+   * user opts in by setting this. {@linkcode OpenApiPlugin} sets it to the
+   * registered `CAPABILITIES.LOGGER` service's `warn` when one is registered.
+   * @since 0.14.0
+   */
+  readonly onWarning?: (message: string) => void;
 }
 
 /**
@@ -587,6 +661,9 @@ export class OpenApiGenerator {
    * exactly why it went unnoticed.
    */
   readonly #registered = new Set<unknown>();
+
+  /** The component names `addSchema` registered; always emitted (D24). */
+  readonly #registeredNames = new Set<string>();
   /**
    * Transformer WITH definition channels but WITHOUT the dedup hook, used at
    * the parameter sites (`params` / `query` / `headers`). The plain
@@ -702,6 +779,12 @@ export class OpenApiGenerator {
   #currentOperationId = '';
   /** Reserved before a hoisted root descends into its children. */
   #pendingHoistName: string | undefined;
+  /**
+   * Distinct warning messages already delivered through
+   * {@linkcode #warn}, so the count and emit passes (which both see the same
+   * route) deliver each one once per generator instance.
+   */
+  readonly #warnedMessages = new Set<string>();
 
   /**
    * Creates a new OpenAPI generator.
@@ -738,6 +821,7 @@ export class OpenApiGenerator {
         ? { deriveErrorResponses: options.deriveErrorResponses }
         : {}),
       ...(options.errorSchema !== undefined ? { errorSchema: options.errorSchema } : {}),
+      ...(options.onWarning !== undefined ? { onWarning: options.onWarning } : {}),
     } as OpenApiGeneratorOptions & {
       title: string;
       version: string;
@@ -790,10 +874,72 @@ export class OpenApiGenerator {
   }
 
   /**
+   * Delivers a warning through {@linkcode OpenApiGeneratorOptions.onWarning},
+   * at most once per distinct message per generator instance.
+   *
+   * The count and emit passes both see the same route, so without this a
+   * per-route warning would fire twice per document. An unset `onWarning`
+   * discards the message rather than throwing.
+   *
+   * @param message - The warning text
+   */
+  #warn(message: string): void {
+    if (this.#warnedMessages.has(message)) return;
+    this.#warnedMessages.add(message);
+    this.#options.onWarning?.(message);
+  }
+
+  /**
+   * The `components.schemas` entries a document emits (D24): every component
+   * a `$ref` reaches from `paths` — directly or through another emitted
+   * component — plus every schema registered through `addSchema`, which the
+   * application named. A component only the upload branch's flat inlining
+   * stopped referencing is left out, so a generated client carries no type
+   * nothing uses. The stored components are not changed.
+   *
+   * @param paths - The document's paths object
+   * @returns The emitted components, in registration order
+   */
+  #referencedComponents(paths: unknown): Map<string, OpenApiSchemaObject> {
+    const keep = new Set<string>(this.#registeredNames);
+    const pending: unknown[] = [paths];
+    for (const name of keep) pending.push(this.#componentSchemas.get(name));
+    while (pending.length > 0) {
+      const node = pending.pop();
+      if (Array.isArray(node)) {
+        pending.push(...node);
+      } else if (node !== null && typeof node === 'object') {
+        for (const [key, value] of Object.entries(node)) {
+          if (
+            key === '$ref' &&
+            typeof value === 'string' &&
+            value.startsWith(COMPONENT_REF_PREFIX)
+          ) {
+            const name = value.slice(COMPONENT_REF_PREFIX.length);
+            if (!keep.has(name)) {
+              keep.add(name);
+              pending.push(this.#componentSchemas.get(name));
+            }
+          } else {
+            pending.push(value);
+          }
+        }
+      }
+    }
+    const emitted = new Map<string, OpenApiSchemaObject>();
+    for (const [name, schema] of this.#componentSchemas) {
+      if (keep.has(name)) emitted.set(name, schema);
+    }
+    return emitted;
+  }
+
+  /**
    * Registers a named schema for deduplication.
    *
    * @param name - Schema name
    * @param schema - The schema to register
+   * @throws {OpenApiDocumentOptionsError} reason `json-schema-defs` when the
+   *   schema is branded with `withJsonSchema` and carries `$defs` or `definitions`
    */
   addSchema(name: string, schema: unknown): void {
     this.#registered.add(schema);
@@ -808,6 +954,7 @@ export class OpenApiGenerator {
     this.#hoisting.delete(schema);
     this.#schemaMap.set(schema, { output: name });
     this.#componentSchemas.set(name, transformed);
+    this.#registeredNames.add(name);
   }
 
   /**
@@ -816,6 +963,8 @@ export class OpenApiGenerator {
    * @param routes - Array of route information
    * @returns The complete OpenAPI 3.1 document
    * @throws {OperationIdError} If an included declared id is blank or duplicated
+   * @throws {OpenApiDocumentOptionsError} reason `json-schema-defs` when a route
+   *   schema branded with `withJsonSchema` carries `$defs` or `definitions`
    */
   generate(routes: readonly RouteInfo[]): OpenApiDocument {
     // Pre-registered schemas from `addSchema` must persist, so `#resolveSchema`
@@ -911,8 +1060,9 @@ export class OpenApiGenerator {
 
       // Build components section
       const components: Record<string, unknown> = {};
-      if (this.#componentSchemas.size > 0) {
-        components.schemas = Object.fromEntries(this.#componentSchemas);
+      const emitted = this.#referencedComponents(paths);
+      if (emitted.size > 0) {
+        components.schemas = Object.fromEntries(emitted);
       }
       if (this.#options.securitySchemes && Object.keys(this.#options.securitySchemes).length > 0) {
         components.securitySchemes = this.#options.securitySchemes;
@@ -982,26 +1132,174 @@ export class OpenApiGenerator {
 
     // Build request body from body schema
     let requestBody: OpenApiRequestBody | undefined;
-    if (schema?.body) {
-      const resolved = this.#resolveSchema(schema.body, `${operationId}Body`, 'input');
+    const resolved =
+      schema?.body === undefined
+        ? undefined
+        : this.#resolveSchema(schema.body, `${operationId}Body`, 'input');
+    // Every upload brand on the route (M143l §3.2) documents the route as
+    // multipart only: the middleware knows the field it accepts, so the
+    // document derives it the way springdoc derives it from the upload
+    // parameter. A validation body brand without `forms: true` does not change
+    // the document — the upload branch wins — but the generator warns once
+    // through `onWarning`, naming the route and saying its body validator does
+    // not accept form bodies (`forms: true`); until it does, that validator
+    // answers a multipart request `415`.
+    const uploads = (route.definition.middleware ?? [])
+      .map(uploadMetadataOf)
+      .filter((brand) => brand !== undefined);
+    if (uploads.length > 0) {
+      const fileFields = uploads.map((upload) => {
+        const binary: OpenApiSchemaObject = binaryField(undefined);
+        // `maxFiles` exactly 1 means one file; unset (or more) means an array
+        // (the middleware accepts any count when it is unset).
+        const field: OpenApiSchemaObject =
+          upload.maxFiles === 1 ? binary : { type: 'array', items: binary };
+        return { upload, field };
+      });
+      // The file field is not required (the middleware accepts zero files)
+      // unless the declared body itself lists the field as required. The body
+      // is written as ONE flat object, never `allOf`: the SDK codegen refuses
+      // `allOf` in a multipart body, and two upload routes sharing a body
+      // schema must stay accepted. A body that is not a plain object (a union
+      // or a nullable object; an intersection of objects arrives flattened)
+      // cannot be merged flat — the file fields are documented alone and the
+      // generator warns once, naming the route and saying its body fields are
+      // not in the document. The warning is raised in the emit pass only: in
+      // the counting pass a body already seen resolves to a placeholder, which
+      // would read as "not a plain object" and stick through `#warn`'s dedupe.
+      const inline = resolved === undefined ? undefined : this.#unwrapComponentRef(resolved);
+      const plain =
+        inline !== undefined &&
+        (inline.type === 'object' || inline.properties !== undefined) &&
+        inline.$ref === undefined &&
+        inline.allOf === undefined;
+      const properties: Record<string, OpenApiSchemaObject> = {};
+      const required: string[] = [];
+      if (plain && inline !== undefined) {
+        for (const [key, value] of Object.entries(inline.properties ?? {})) {
+          properties[key] = value;
+        }
+        if (Array.isArray(inline.required)) {
+          for (const key of inline.required) {
+            if (typeof key === 'string') required.push(key);
+          }
+        }
+      } else if (inline !== undefined && this.#pass === 'emit') {
+        this.#warn(
+          `${route.method} ${route.path}: the declared body is not a plain object, so its fields are not in the document — the upload field(s) are.`,
+        );
+      }
+      const fileNames = new Set<string>();
+      for (const { upload, field } of fileFields) {
+        properties[upload.fieldname] = field;
+        fileNames.add(upload.fieldname);
+      }
+      // The declared body's own closure is kept: a body that refuses unknown
+      // fields (`additionalProperties: false`) still refuses them with the
+      // upload fields added, since those are declared properties too.
+      const closure =
+        plain && inline !== undefined && inline.additionalProperties !== undefined
+          ? { additionalProperties: inline.additionalProperties }
+          : {};
+      // Every other keyword of the declared body is kept too — `propertyNames`
+      // (a `z.record` key pattern), `dependentRequired`, `minProperties`,
+      // `description`, `title`… — so the upload body refuses what the declared
+      // body refuses. The body stays one flat object, which the multipart
+      // client generator reads.
+      const keywords: Record<string, unknown> = {};
+      if (plain && inline !== undefined) {
+        for (const [key, value] of Object.entries(inline)) {
+          if (!UPLOAD_BODY_OWN_KEYWORDS.has(key)) keywords[key] = value;
+        }
+      }
+      const bodySchema: OpenApiSchemaObject = {
+        ...keywords,
+        type: 'object',
+        properties,
+        ...(required.length === 0 ? {} : { required }),
+        ...closure,
+      };
+      const encoding: Record<string, { contentType: string }> = {};
+      for (const { upload } of fileFields) {
+        if (upload.mimeTypes !== undefined) {
+          encoding[upload.fieldname] = { contentType: upload.mimeTypes.join(', ') };
+        }
+      }
+      // The encodings the body's own file fields would get, merged under the
+      // upload fields' (a file field under an upload field's name is the
+      // upload's own field, so the upload wins).
+      if (schema?.body !== undefined) {
+        const declaredFiles = formFileFieldsOf(schema.body);
+        for (const [key, metadata] of declaredFiles) {
+          if (fileNames.has(key)) continue;
+          if (metadata.mimeTypes !== undefined) {
+            encoding[key] = { contentType: metadata.mimeTypes.join(', ') };
+          }
+        }
+        const declaredJsons = formJsonFieldsOf(schema.body);
+        for (const key of declaredJsons.keys()) {
+          if (fileNames.has(key)) continue;
+          encoding[key] = { contentType: 'application/json' };
+        }
+      }
+      // D19: a validation body brand without `forms: true` no longer changes
+      // the document, but the route answers a multipart request with `415`
+      // until the application adds `forms: true`.
+      const brands = (route.definition.middleware ?? [])
+        .map(validationMetadataOf)
+        .filter((brand) => brand?.target === 'body');
+      if (brands.some((brand) => brand?.forms !== true)) {
+        this.#warn(
+          `route ${route.method} ${route.path} takes an upload but its body validator does not accept form bodies (\`forms: true\`)`,
+        );
+      }
+      requestBody = {
+        required: true,
+        content: {
+          'multipart/form-data': {
+            schema: bodySchema,
+            ...(Object.keys(encoding).length === 0 ? {} : { encoding }),
+          },
+        },
+      };
+    } else if (schema?.body !== undefined && resolved !== undefined) {
       const brands = (route.definition.middleware ?? [])
         .map(validationMetadataOf)
         .filter((brand) => brand?.target === 'body');
       const forms = brands.length > 0 && brands.every((brand) => brand?.forms === true);
       const files = formFileFieldsOf(schema.body);
+      const jsons = formJsonFieldsOf(schema.body);
       const media = { schema: resolved };
       if (!forms) {
         requestBody = { required: true, content: { 'application/json': media } };
       } else if (files.size === 0) {
+        // No file field: the body is accepted as JSON, urlencoded and multipart
+        // (a formJson part validates the object directly on the JSON arm and a
+        // string part on the urlencoded arm). A JSON part is documented as the
+        // object it parses to, so the multipart and urlencoded arms name its
+        // content type (OpenAPI 3.1.1: `encoding` applies to both); the JSON
+        // arm shares `media` and carries no encoding.
+        const encoding = Object.fromEntries(
+          [...jsons.keys()].map((key) => [key, { contentType: 'application/json' }]),
+        );
         requestBody = {
           required: true,
           content: {
             'application/json': media,
-            'application/x-www-form-urlencoded': media,
-            'multipart/form-data': media,
+            'application/x-www-form-urlencoded': {
+              ...media,
+              ...(Object.keys(encoding).length === 0 ? {} : { encoding }),
+            },
+            'multipart/form-data': {
+              ...media,
+              ...(Object.keys(encoding).length === 0 ? {} : { encoding }),
+            },
           },
         };
       } else {
+        // A file field makes the body multipart-only. A JSON part is documented
+        // as the object it parses to, so the multipart arm names its content
+        // type; the JSON arm is not present and carries no encoding.
         const encoding = Object.fromEntries(
           [...files].flatMap(([key, metadata]) =>
             metadata.mimeTypes === undefined
@@ -1009,6 +1307,7 @@ export class OpenApiGenerator {
               : [[key, { contentType: metadata.mimeTypes.join(', ') }]],
           ),
         );
+        for (const key of jsons.keys()) encoding[key] = { contentType: 'application/json' };
         requestBody = {
           required: true,
           content: {
@@ -1026,7 +1325,7 @@ export class OpenApiGenerator {
     // the route also declares that target's schema — so the document says so
     // unless the route declares its own 400. Redocly flags an operation with
     // no 4XX and is right.
-    const responses = this.#buildResponses(schema?.response, operationId);
+    const responses = this.#buildResponses(route, schema?.response, operationId);
     // Statuses the generator adds, as opposed to ones the route declared; only
     // these carry the `errorSchema` body (M137b §3.7).
     const generated = new Set<string>();
@@ -1368,23 +1667,39 @@ export class OpenApiGenerator {
       }
     }
 
-    // Header parameters, from the route's `headers` schema. Emitted verbatim:
-    // per OpenAPI 3.1, tooling ignores definitions named `Accept`,
-    // `Content-Type`, and `Authorization`, so filtering them here would only
-    // hide what the route actually declared.
+    // Header parameters, from the route's `headers` schema. A property named
+    // `Authorization`, `Accept` or `Content-Type` (case-insensitive) is LEFT
+    // OUT: per OpenAPI 3.1 such a parameter "SHALL be ignored" by tooling, and
+    // Swagger UI draws it but never sends it, so emitting it would document a
+    // parameter no client can use — the way out is a security scheme. Each
+    // route warns once, naming the route and the dropped names (M143l §3.16).
     if (schema?.headers) {
       const headerObj = this.#unwrapComponentRef(
         this.#transformParameterSchema(schema.headers, `${operationId}Headers`),
       );
       const headerProps = headerObj.properties ?? {};
       const headerRequired = headerObj.required ?? [];
+      const dropped: string[] = [];
       for (const [name, propSchema] of Object.entries(headerProps)) {
+        if (RESERVED_HEADER_NAMES.has(name.toLowerCase())) {
+          dropped.push(name);
+          continue;
+        }
         parameters.push({
           name,
           in: 'header',
           required: headerRequired.includes(name),
           schema: propSchema,
         });
+      }
+      if (dropped.length > 0) {
+        this.#warn(
+          `${route.method} ${route.path}: dropped header parameter(s) ${dropped.join(
+            ', ',
+          )} — OpenAPI 3.1 requires tooling to ignore a parameter named ` +
+            `Authorization, Accept or Content-Type; document the credential ` +
+            `through a security scheme instead.`,
+        );
       }
     }
 
@@ -1429,6 +1744,9 @@ export class OpenApiGenerator {
         required,
         description: 'A unique key per operation; send the same key when retrying it.',
         schema: { type: 'string', minLength: 1, maxLength: 255, pattern: '^[!#-~]+$' },
+        // The vendor extension the generated client reads to supply the key
+        // the server requires (M143l §3.13); `required` is unchanged.
+        'x-setu-idempotency-key': true,
       });
     }
     return [...derived.values()];
@@ -1448,10 +1766,18 @@ export class OpenApiGenerator {
   /**
    * Builds responses from response schema.
    *
+   * A declared response may name its own media types through `content`
+   * (M143l §3.1); a bare schema is documented under `application/json`.
+   * `schema` and `content` together are refused, naming the route and status.
+   *
+   * @param route - The route being documented (named in the refusal)
    * @param responseSchema - Response schema map
+   * @param operationId - The operation's id (name hint for resolved schemas)
    * @returns Responses object
+   * @throws {OpenApiDocumentOptionsError} If a response carries both a schema and content
    */
   #buildResponses(
+    route: RouteInfo,
     responseSchema: Readonly<Record<number, unknown>> | undefined,
     operationId: string,
   ): Record<string, OpenApiResponse> {
@@ -1460,18 +1786,28 @@ export class OpenApiGenerator {
     if (responseSchema) {
       for (const [status, value] of Object.entries(responseSchema)) {
         const statusCode = parseInt(status, 10);
-        const { schema, description, headers } = this.#normalizeResponse(value, statusCode);
+        const { schema, description, headers, content } = this.#normalizeResponse(
+          value,
+          statusCode,
+        );
+        if (schema !== undefined && content !== undefined) {
+          throw new OpenApiDocumentOptionsError(
+            'response-schema-and-content',
+            `${route.method} ${route.path} status ${statusCode}: a response may carry a ` +
+              `schema OR content, not both — two answers to one question would ` +
+              `silently lose one.`,
+          );
+        }
         const builtHeaders =
           headers === undefined
             ? undefined
             : this.#buildHeaders(headers, `${operationId}Response${statusCode}`);
 
-        responses[String(statusCode)] = {
-          description,
-          ...(builtHeaders !== undefined ? { headers: builtHeaders } : {}),
-          ...(schema !== undefined
-            ? {
-                content: {
+        const contentOut =
+          content !== undefined
+            ? this.#buildResponseContent(content, `${operationId}Response${statusCode}`)
+            : schema !== undefined
+              ? {
                   'application/json': {
                     schema: this.#resolveSchema(
                       schema,
@@ -1479,9 +1815,13 @@ export class OpenApiGenerator {
                       'output',
                     ),
                   },
-                },
-              }
-            : {}),
+                }
+              : undefined;
+
+        responses[String(statusCode)] = {
+          description,
+          ...(builtHeaders !== undefined ? { headers: builtHeaders } : {}),
+          ...(contentOut !== undefined ? { content: contentOut } : {}),
         };
       }
     } else {
@@ -1492,6 +1832,35 @@ export class OpenApiGenerator {
     }
 
     return responses;
+  }
+
+  /**
+   * Builds a declared response's `content` map, keyed by media type.
+   *
+   * An entry with a `schema` resolves it like a body schema; an entry without
+   * one is written as an empty media type object — the OpenAPI 3.1 form for
+   * raw bytes (M143l §3.1).
+   *
+   * @param content - Declared media types keyed by media type
+   * @param hint - Name hint prefix for resolved media type schemas
+   * @returns The media type objects
+   */
+  #buildResponseContent(
+    content: Readonly<Record<string, unknown>>,
+    hint: string,
+  ): Record<string, OpenApiResponseMediaTypeObject> {
+    const built: Record<string, OpenApiResponseMediaTypeObject> = {};
+    for (const [mediaType, entry] of Object.entries(content)) {
+      const raw =
+        typeof entry === 'object' && entry !== null ? (entry as { schema?: unknown }) : {};
+      built[mediaType] =
+        raw.schema === undefined
+          ? {}
+          : {
+              schema: this.#resolveSchema(raw.schema, hint, 'output'),
+            };
+    }
+    return built;
   }
 
   /**
@@ -1506,12 +1875,18 @@ export class OpenApiGenerator {
    *
    * @param value - The raw response schema value from `RouteSchema.response`
    * @param statusCode - The HTTP status code (for the default description)
-   * @returns The inner schema (if any) and the resolved description
+   * @returns The inner schema (if any), the resolved description, the declared
+   *   headers (if any) and the declared media types (if any)
    */
   #normalizeResponse(
     value: unknown,
     statusCode: number,
-  ): { schema: unknown; description: string; headers?: Readonly<Record<string, unknown>> } {
+  ): {
+    schema: unknown;
+    description: string;
+    headers?: Readonly<Record<string, unknown>>;
+    content?: Readonly<Record<string, unknown>>;
+  } {
     const fallback = this.#getStatusDescription(statusCode);
 
     if (value === null || typeof value !== 'object') {
@@ -1521,24 +1896,45 @@ export class OpenApiGenerator {
 
     // Recognize supported schemas first; other bare objects still reach the
     // transformer's unrecognized-schema diagnostic without inspecting internals.
+    // An object with a `content` key is documentation (M143l §3.1), not a
+    // schema, so it is unwrapped like a `{ schema, description }` wrapper. A
+    // branded JSON Schema is a schema even when it carries a `description`
+    // keyword (a common JSON Schema keyword), so the brand wins over the
+    // wrapper read — otherwise the body would be lost.
     if (
       typeof (value as { toJSONSchema?: unknown }).toJSONSchema === 'function' ||
+      jsonSchemaOf(value) !== undefined ||
       (!Object.hasOwn(value, 'schema') &&
         !Object.hasOwn(value, 'description') &&
-        !Object.hasOwn(value, 'headers'))
+        !Object.hasOwn(value, 'headers') &&
+        !Object.hasOwn(value, 'content'))
     ) {
       return { schema: value, description: fallback };
     }
 
-    // `{ schema?, description?, headers? }` wrapper (`RouteResponseDocumentation`,
-    // `@ApiResponse`).
-    const wrapper = value as { schema?: unknown; description?: unknown; headers?: unknown };
+    // `{ schema?, description?, headers?, content? }` wrapper
+    // (`RouteResponseDocumentation`, `@ApiResponse`).
+    const wrapper = value as {
+      schema?: unknown;
+      description?: unknown;
+      headers?: unknown;
+      content?: unknown;
+    };
     const description = typeof wrapper.description === 'string' ? wrapper.description : fallback;
     const headers =
       typeof wrapper.headers === 'object' && wrapper.headers !== null
         ? (wrapper.headers as Readonly<Record<string, unknown>>)
         : undefined;
-    return { schema: wrapper.schema, description, ...(headers !== undefined ? { headers } : {}) };
+    const content =
+      typeof wrapper.content === 'object' && wrapper.content !== null
+        ? (wrapper.content as Readonly<Record<string, unknown>>)
+        : undefined;
+    return {
+      schema: wrapper.schema,
+      description,
+      ...(headers !== undefined ? { headers } : {}),
+      ...(content !== undefined ? { content } : {}),
+    };
   }
 
   /**
@@ -1728,14 +2124,17 @@ export class OpenApiGenerator {
     if (this.#hoisting.has(schema)) return undefined;
 
     if (fileMetadataOf(schema) !== undefined) {
-      const description = (schema as { description?: unknown }).description;
-      return {
-        type: 'string',
-        format: 'binary',
-        contentMediaType: 'application/octet-stream',
-        ...(typeof description === 'string' ? { description } : {}),
-      };
+      return binaryField((schema as { description?: unknown }).description);
     }
+
+    // A `formJson` node is a `z.preprocess` over the inner schema, so its
+    // `toJSONSchema` natively produces the INNER schema (not a wrapper string):
+    // a single-use inner inlines and a reused inner becomes a `$defs` pointer
+    // that `#adaptDocument` hoists to a component. No splice is needed — and a
+    // splice would re-enter the transformer and double-count the inner, hoisting
+    // a single-use inner (the deviation the old union-based `formJson` had).
+    // A `.describe()`/`.meta()` clone of the node documents the inner plus its
+    // annotation through the same native conversion.
 
     if (this.#pass === 'count') {
       const bucket = this.#bucket(schema);

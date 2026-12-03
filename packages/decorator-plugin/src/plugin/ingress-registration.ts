@@ -346,7 +346,14 @@ export async function registerIngresses(
             entry.handler,
           );
           const behaviors = ingressBehaviors(entries, target, entry.handler);
-          await broker.subscribe(
+          // Keep the subscription the broker returns: `@Subscribe(topic, { fanOut: true })`
+          // asks for fan-out, and a broker that does not confirm it (its
+          // `ISubscription.fanOut` is not `true`) is warned about once — one
+          // decorated method is one `broker.subscribe` call at registration.
+          // Support is read only from the committed `ISubscription.fanOut`
+          // marker; nothing reads the broker's type. No refusal, matching the
+          // declarative path's rule and wording.
+          const subscription = await broker.subscribe(
             entry.topic,
             async (message, metadata) => {
               await composeBehaviorChain(
@@ -362,6 +369,16 @@ export async function registerIngresses(
             },
             entry.options,
           );
+          if (entry.options?.fanOut === true && subscription.fanOut !== true) {
+            try {
+              ctx.logger?.warn('@Subscribe fanOut subscription was not confirmed by the broker', {
+                topic: entry.topic,
+                handler: `${className(target)}.${entry.handler}`,
+              });
+            } catch {
+              /* Diagnostics cannot change subscription startup. */
+            }
+          }
           break;
         }
         case 'command': {

@@ -42,9 +42,10 @@ import { IssuerKeySet } from '../issuers/key-set-cache.ts';
 import { createStateChangeReporter } from '../issuers/failure-reporter.ts';
 import { createDefaultAuthHttp } from '../issuers/auth-http.ts';
 import { IssuerStrategy } from '../strategies/issuer-strategy.ts';
+import { bearerTokenOf } from '../strategies/bearer-token.ts';
 import { compileSignIn } from '../sign-in/config.ts';
 import type { CompiledSignIn } from '../sign-in/config.ts';
-import { compileResourceServer } from '../resource-server/config.ts';
+import { compileResourceServer, createResourceHosts } from '../resource-server/config.ts';
 import type { CompiledResourceServer } from '../resource-server/config.ts';
 import { bearerChallenge } from '../resource-server/challenge.ts';
 import { registerMetadataRoute } from '../resource-server/metadata-route.ts';
@@ -209,6 +210,15 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
         // Swallowed deliberately.
       }
     };
+    // Per-host resource surface (M143l §3.7): the predicate runs before the
+    // per-origin cache on every challenge and metadata request for a non-base
+    // host, and on every bearer request to one when `issuers` is configured
+    // (D21); the cache holds only the built document in a bounded LRU. Unset `resourceHosts` keeps the fixed value for every
+    // request.
+    const resourceHosts =
+      compiledResourceServer === null
+        ? null
+        : createResourceHosts(compiledResourceServer, options.resourceServer?.resourceHosts, warn);
 
     // Build strategies list
     const strategies: IAuthStrategy[] = [];
@@ -292,6 +302,10 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
             debug(`auth-plugin: issuer '${name}' token refused (${reason})`),
           ...(options.jwt?.header !== undefined ? { header: options.jwt.header } : {}),
           ...(options.jwt?.scheme !== undefined ? { scheme: options.jwt.scheme } : {}),
+          // The per-host resource (M143l §3.7, revised): the request's accepted
+          // extra audience is recorded by the auth middleware from the
+          // proxy-aware origin, and the strategy reads it from the request.
+          ...(resourceHosts === null ? {} : { perHostAudience: true }),
         }),
       );
       // Abort key-set fetches at the START of stop(): the kernel drains
@@ -534,8 +548,31 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
       ? new LocalStrategy(options.local.verify)
       : new LocalStrategy(() => Promise.resolve(null));
 
-    // Create auth service
-    const authService = new AuthService(strategies, localStrategy);
+    // Create auth service. When a per-host resource surface exists and an
+    // issuer strategy consumes it, the service records the accepted extra
+    // audience before the strategies run, so every entry point that reaches
+    // `authMiddleware()` — the global middleware, a route-level `authMiddleware()`,
+    // and an excluded path — records it (review-2 G7). A service with no issuer
+    // strategy never runs the predicate.
+    const authService = new AuthService(
+      strategies,
+      localStrategy,
+      resourceHosts !== null && compiledIssuers.length > 0
+        ? (ctx) => {
+            // Only record when the request carries a bearer credential: the
+            // issuer strategy reads the extra audience only for a bearer-carrying
+            // request, and an anonymous or headerless request has nothing to read.
+            // The token is read by the same helper the issuer strategy uses.
+            const header = options.jwt?.header ?? 'authorization';
+            const scheme = options.jwt?.scheme ?? 'bearer';
+            const token = bearerTokenOf(ctx.request.headers.get(header), scheme);
+            if (token === undefined) {
+              return;
+            }
+            resourceHosts.recordExtraAudienceFor(ctx);
+          }
+        : undefined,
+    );
 
     // Register services
     if (jwtService !== null) {
@@ -543,8 +580,8 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
     }
     ctx.services.register(CAPABILITIES.AUTH, authService);
 
-    if (compiledResourceServer !== null) {
-      registerMetadataRoute(ctx.router, compiledResourceServer);
+    if (compiledResourceServer !== null && resourceHosts !== null) {
+      registerMetadataRoute(ctx.router, compiledResourceServer, resourceHosts);
     }
 
     // One challenge writer for every 401/scope-403 producer (M132 §3.3),
@@ -562,9 +599,22 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
           // custom `jwt.header`/`jwt.scheme` still reports `invalid_token`.
           ...(options.jwt?.header !== undefined ? { header: options.jwt.header } : {}),
           ...(options.jwt?.scheme !== undefined ? { scheme: options.jwt.scheme } : {}),
+          // The API-key header name, so a 401 to a request that presented it
+          // with no bearer credential gets no Bearer challenge (M143l §3.5,
+          // rule 1); set only when an API-key strategy is configured.
+          ...(options.apiKey === undefined
+            ? {}
+            : { apiKeyHeader: options.apiKey.header ?? 'X-API-Key' }),
           ...(compiledResourceServer === null
             ? {}
-            : { resourceMetadata: compiledResourceServer.metadataUrl }),
+            : {
+                resourceMetadata: compiledResourceServer.metadataUrl,
+                // The per-host `resource_metadata` (M143l §3.7): names the
+                // request's host when the predicate accepts it.
+                ...(resourceHosts === null
+                  ? {}
+                  : { resourceMetadataFor: resourceHosts.metadataUrlFor }),
+              }),
         }),
         { name: 'bearer-challenge', priority: AUTH_MIDDLEWARE_PRIORITY },
       );
@@ -580,6 +630,9 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
             await next();
             return;
           }
+          // The accepted extra audience is recorded inside `authMiddleware()`
+          // itself, before the strategies run, so it is recorded on every
+          // entry point that reaches it — not only here (review-2 G7).
           await authenticate(requestContext, next);
         },
         {

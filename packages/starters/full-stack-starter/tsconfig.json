@@ -36,6 +36,9 @@
       "path": "../../kernel"
     },
     {
+      "path": "../../localization-plugin"
+    },
+    {
       "path": "../../mail-plugin"
     },
     {

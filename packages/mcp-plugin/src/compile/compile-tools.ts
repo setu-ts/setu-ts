@@ -87,7 +87,18 @@ export function compileTools(
       const input = mergeInput(route.path, brands);
       const status = responseMetadataOf(route.definition.handler)?.status ?? 200;
       const response = route.definition.schema?.response?.[status];
-      const output = isRecord(response) && 'schema' in response ? response.schema : response;
+      // A response may name its body through a `content` arm (M143l §3.1)
+      // rather than a top-level `schema`; the `application/json` arm's schema
+      // is the tool's output in that case.
+      const content =
+        isRecord(response) && isRecord(response.content) ? response.content : undefined;
+      const output =
+        isRecord(response) && 'schema' in response
+          ? response.schema
+          : content !== undefined
+            ? ((content['application/json'] as { schema?: unknown } | undefined)?.schema ??
+              response)
+            : response;
       let outputSchema: JsonSchema | undefined;
       if (
         isRecord(output) &&

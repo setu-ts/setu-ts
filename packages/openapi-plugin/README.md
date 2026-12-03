@@ -94,6 +94,16 @@ inline. Explicit ids keep names independent of operation order; anonymous nodes 
 their first use site. This changes some component/type names from 0.11.0: regenerate the document
 and client together and review the `setu client --check` diff.
 
+**Single-use and primitive anonymous definitions inline (0.14.0).** An anonymous definition
+referenced exactly once among the reachable references — or one whose content is a primitive, a
+nullable primitive or an enum, whatever its count — is inlined: the `$ref` node is replaced with the
+definition, with any sibling keys already on the ref node (a `description`) kept and winning. Every
+other anonymous definition (an object or array referenced twice or more, or a recursive one) stays
+and is hoisted as before; named definitions (`.meta({ id })`, registry ids) stay components.
+Documents therefore lose components named `<Root><Property>` that were single-use, and their content
+moves inline: a generated client that imported such a type name loses it, and the way out is
+`.meta({ id })` on that child.
+
 ## Options
 
 Swagger defaults to self-hosting. Install `swagger-ui-dist` (supported range `^5`) in the
@@ -151,7 +161,75 @@ throw `TypeError` at construction. `SwaggerUiOptions.assets` selects the same mo
 | `errorSchema`          | `'rfc9457'`                      | —                                     | Give generated error responses an RFC 9457 body.             |
 
 The remaining options come from `OpenApiGeneratorOptions` (title, version, servers,
-`securitySchemes`, and the rest of the document metadata).
+`securitySchemes`, and the rest of the document metadata). `OpenApiPluginOptions.documents` (a
+record of `OpenApiDocumentDefinition`) and `SwaggerOptions.primary` /
+`SwaggerOptions.persistAuthorization` (0.14.0) are described under
+[Several documents in one Swagger UI](#several-documents-in-one-swagger-ui-0140).
+
+### Several documents in one Swagger UI (0.14.0)
+
+`documents` publishes part of the API as its own document, listed in the same Swagger UI. A name
+must match `^[a-z][a-z0-9-]*$` and not be `default`; a string prefix must not end with `/` or
+contain `*` — in the segment-boundary scheme a trailing `/` or a glob matches nothing, so the
+springdoc `'/api/v1/**'` habit is refused at construction rather than matching nothing. Each
+document is served at its own endpoint (default `/openapi/<name>.json`), excluded from every
+document, and built at start-up with the whole document; the built documents are the cached ones the
+spec routes serve (a later `addSchema` invalidates them as today).
+`OpenApiService.getDocument(name)` returns one (unknown name → `OpenApiDocumentOptionsError`);
+`getDocument` is a method on the class, not on the `IOpenApiService` interface a capability lookup
+returns, so it is reached through the class instance.
+
+`OpenApiDocumentDefinition` is
+`{ prefixes, endpoint?, title?, version?, description?, servers?, securitySchemes?, security?, deriveSecurity? }`,
+where `deriveSecurity` is `{ scheme }` or `false`. `prefixes` are the registered route patterns (as
+`listRoutes()` reports them) the document contains: a string prefix matches a registered pattern
+that equals it or has it as a leading segment (`'/api/v1'` matches `/api/v1` and `/api/v1/x`, not
+`/api/v10`); a `RegExp` prefix matches with `test()`. Unset fields inherit the plugin's. A document
+whose effective `security` or `deriveSecurity` (its own, or inherited) names a scheme its effective
+`securitySchemes` does not declare is refused at construction (`OpenApiDocumentOptionsError`, reason
+`document-security`, naming the document, the scheme and the field it came through) — the rule the
+whole document is held to. `deriveSecurity: false` turns derivation off for one document, the way
+out when the plugin's derived scheme is not among the document's own `securitySchemes`. A document
+whose `prefixes` match no route is built empty and warned about once, through `onWarning`.
+
+The Swagger UI lists the whole document first (primary) and each named one through `urls`.
+`SwaggerOptions.primary` names the document to load first (refused at construction when it names no
+registered document and is not `'default'`); `SwaggerOptions.persistAuthorization` (default `false`,
+passed through to the page's config) keeps the Authorize credentials in the browser's `localStorage`
+across reloads. `SwaggerUiOptions` gains `urls`, `primaryName` and `persistAuthorization`. `urls`
+and `primaryName` are JSON-escaped; `specUrl` is HTML-escaped; `persistAuthorization` is a boolean.
+
+```typescript
+import { OpenApiPlugin } from '@setu-ts/openapi-plugin';
+
+app.register(
+  OpenApiPlugin({
+    title: 'My API',
+    version: '1.0.0',
+    documents: {
+      v1: { prefixes: ['/api/v1'], title: 'My API v1' },
+    },
+    swagger: { primary: 'v1', persistAuthorization: true },
+  }),
+);
+// GET /openapi/v1.json → the named document, listed in the same Swagger UI
+```
+
+`OpenApiGeneratorOptions.onWarning` (0.14.0) receives the generator's warnings — a reserved header
+name dropped from a route's parameters, an empty named document, and any other diagnostic the
+generator cannot surface in the document itself. Each distinct message fires at most once per
+generator instance. Unset, warnings are discarded: a standalone `OpenApiGenerator` user opts in by
+setting it. `OpenApiPlugin` sets it to the registered logger's `warn` when none is given and a
+logger is registered.
+
+**The `Authorization` header parameter (0.14.0).** A header parameter named `Authorization`,
+`Accept` or `Content-Type` (case-insensitive) is dropped from the operation's parameters with one
+warning per route through `onWarning`: per OpenAPI 3.1 such a parameter "SHALL be ignored" by
+tooling, and Swagger UI draws it but never sends it. The way out is a security scheme — for an API
+key, `securitySchemes: { apiKey: { type: 'apiKey', in: 'header', name: 'X-API-Key' } }` with
+`deriveSecurity: { scheme: 'apiKey' }` and `swagger: { persistAuthorization: true }` (which keeps
+the key in the browser's `localStorage`), and a named document per credential kind when an app has
+both bearer and API-key routes.
 
 ### Document metadata
 
@@ -204,7 +282,11 @@ matches `RouteInfo.owner`, so it only omits routes a plugin registered.
 
 A `security` requirement naming a scheme absent from `securitySchemes` is refused at `register()`,
 because emitting it produces a document that is invalid per the specification and nothing downstream
-can detect that.
+can detect that. The same rule holds per operation: when the whole document or a named document is
+built at start-up, an operation whose security requirement (a route's own `schema.security`, or one
+derived from its middleware) names a scheme that document does not declare fails the start with
+`OpenApiDocumentOptionsError`, reason `document-security`, naming the document, method, path and
+scheme.
 
 The plugin's own `specEndpoint` and `endpoint` are never documented as operations — a spec listing
 `/openapi.json` and `/docs` describes its own delivery mechanism, and those entries flow into every
@@ -262,11 +344,13 @@ A route carrying `idempotent()` (or `IdempotencyService.middleware()`) from
 `@setu-ts/idempotency-plugin` is documented with the header its key is read from — `Idempotency-Key`
 unless configured otherwise — as a header parameter on every method except GET, HEAD and OPTIONS,
 which the middleware passes through. It is `required` unless the route set `required: false`, and
-its schema is a string of 1–255 characters. A key read from a body field or a function has no
-header, so nothing is added, and a header the route declares in its own `headers` schema wins.
-Swagger UI therefore shows a field for the key, and a request sent from it is not refused for
-lacking one. This is not governed by `deriveRequestSchemas`: the middleware refuses the request
-either way.
+its schema is a string of 1–255 characters. The parameter carries the vendor extension
+`x-setu-idempotency-key: true`, for a generated client to read to supply the key the server
+requires. No first-party client reads it yet — the SDK half is M143k's. A key read from a body field
+or a function has no header, so nothing is added, and a header the route declares in its own
+`headers` schema wins. Swagger UI therefore shows a field for the key, and a request sent from it is
+not refused for lacking one. This is not governed by `deriveRequestSchemas`: the middleware refuses
+the request either way.
 
 ## Form bodies and file uploads
 
@@ -280,6 +364,9 @@ For a body validated by `validateBody(schema, { forms: true })` or
   an array contains those binary strings. `formFile` comes from `@setu-ts/validation-plugin/zod`.
 - Each file field that sets `mimeTypes` gets an `encoding` entry whose `contentType` joins those
   types with `", "`. Fields without that option have no encoding entry.
+- A `formJson()` part carries an `encoding` entry (`contentType: 'application/json'`) — on the
+  multipart and urlencoded arms when the body has no file field, on the multipart arm only when it
+  does (OpenAPI 3.1.1 says `encoding` applies to both) — so the wire and the document agree.
 - If any body validator on the route omits `forms: true`, only `application/json` is listed: that
   validator answers 415 to a form body. A JSON route's document is unchanged.
 
@@ -308,6 +395,23 @@ For example, a file field accepting PNG and JPEG produces this request body:
   }
 }
 ```
+
+A route that uploads through `createUploadMiddleware` from `@setu-ts/storage-plugin` is documented
+as `multipart/form-data` only, whether or not it declares a body schema. The generator reads the
+upload brand each upload middleware carries, and every one adds its field as a binary file:
+`{ type: 'string', format: 'binary', contentMediaType: 'application/octet-stream' }`, or an array of
+it unless `maxFiles` is exactly 1. The field is not required (the middleware accepts zero files)
+unless the declared body lists it as required, and a `mimeTypes` allow-list becomes the field's
+`encoding` `contentType`. The declared body's properties are merged into one flat object, never
+`allOf`, so a body schema shared by several upload routes still generates a client; a component that
+inlining leaves unreferenced is not emitted. A body that is not a plain object (a union or a
+nullable object; an intersection of objects is merged with no warning) is documented by its file
+fields alone, with one `onWarning` naming the route. A validation body brand without `forms: true`
+keeps the document multipart and warns once, naming the route: that validator answers a multipart
+request `415` until `forms: true` is added.
+
+A route whose multipart body has a file field **and** a `formJson()` field cannot yet be generated
+into a typed client: `setu client` refuses the document. The SDK half is M143k's.
 
 ## Derived error responses
 
@@ -491,35 +595,37 @@ and the `@ApiTags`/`@ApiOperation`/`@ApiResponse` decorators from
 
 ## Exports
 
-| Export                        | Kind      |
-| ----------------------------- | --------- |
-| `OpenApiPlugin`               | function  |
-| `swaggerUiHtml`               | function  |
-| `zodToOpenApi`                | function  |
-| `OpenApiDocumentOptionsError` | class     |
-| `OpenApiGenerator`            | class     |
-| `OpenApiService`              | class     |
-| `OperationIdError`            | class     |
-| `ZodToOpenApi`                | class     |
-| `IOpenApiService`             | interface |
-| `OpenApiDocument`             | interface |
-| `OpenApiEncoding`             | interface |
-| `OpenApiExternalDocs`         | interface |
-| `OpenApiGeneratorOptions`     | interface |
-| `OpenApiHeader`               | interface |
-| `OpenApiMediaTypeObject`      | interface |
-| `OpenApiOperation`            | interface |
-| `OpenApiParameter`            | interface |
-| `OpenApiPluginOptions`        | interface |
-| `OpenApiRequestBody`          | interface |
-| `OpenApiResponse`             | interface |
-| `OpenApiSchemaObject`         | interface |
-| `OpenApiServiceOptions`       | interface |
-| `OpenApiTag`                  | interface |
-| `SwaggerUiOptions`            | interface |
-| `SchemaIo`                    | type      |
-| `SchemaNodeHook`              | type      |
-| `SwaggerOptions`              | type      |
+| Export                           | Kind      |
+| -------------------------------- | --------- |
+| `OpenApiPlugin`                  | function  |
+| `swaggerUiHtml`                  | function  |
+| `zodToOpenApi`                   | function  |
+| `OpenApiDocumentOptionsError`    | class     |
+| `OpenApiGenerator`               | class     |
+| `OpenApiService`                 | class     |
+| `OperationIdError`               | class     |
+| `ZodToOpenApi`                   | class     |
+| `IOpenApiService`                | interface |
+| `OpenApiDocument`                | interface |
+| `OpenApiDocumentDefinition`      | interface |
+| `OpenApiEncoding`                | interface |
+| `OpenApiExternalDocs`            | interface |
+| `OpenApiGeneratorOptions`        | interface |
+| `OpenApiHeader`                  | interface |
+| `OpenApiMediaTypeObject`         | interface |
+| `OpenApiOperation`               | interface |
+| `OpenApiParameter`               | interface |
+| `OpenApiPluginOptions`           | interface |
+| `OpenApiRequestBody`             | interface |
+| `OpenApiResponse`                | interface |
+| `OpenApiResponseMediaTypeObject` | interface |
+| `OpenApiSchemaObject`            | interface |
+| `OpenApiServiceOptions`          | interface |
+| `OpenApiTag`                     | interface |
+| `SwaggerUiOptions`               | interface |
+| `SchemaIo`                       | type      |
+| `SchemaNodeHook`                 | type      |
+| `SwaggerOptions`                 | type      |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.

@@ -223,6 +223,39 @@ describe('DecoratorPlugin registration (integration)', () => {
     expect(schema?.response?.[201]).toMatchObject({ description: 'Created' });
   });
 
+  it('passes @ApiResponse content through to schema.response verbatim (M143l X3)', async () => {
+    const content = { 'application/pdf': {} };
+    @Controller('/files')
+    class C {
+      @Get('/download')
+      @ApiResponse({ status: 200, content })
+      download() {
+        return null;
+      }
+    }
+    const { ctx, routes } = createFakeContext();
+    await DecoratorPlugin({ controllers: [C] }).register(ctx);
+    const resp = asRouteDef(routes[0].route).schema?.response?.[200];
+    expect(resp).toEqual({ content });
+    expect((resp as { content?: unknown }).content).toBe(content);
+  });
+
+  it('omits the content key from schema.response when @ApiResponse has no content (M143l X3)', async () => {
+    @Controller('/files')
+    class C {
+      @Get('/download')
+      @ApiResponse({ status: 200, description: 'ok' })
+      download() {
+        return null;
+      }
+    }
+    const { ctx, routes } = createFakeContext();
+    await DecoratorPlugin({ controllers: [C] }).register(ctx);
+    const resp = asRouteDef(routes[0].route).schema?.response?.[200] as Record<string, unknown>;
+    expect(resp.description).toBe('ok');
+    expect('content' in resp).toBe(false);
+  });
+
   it('carries schema for operation-id-only and description-only decorators', async () => {
     @Controller('/operations')
     class Operations {

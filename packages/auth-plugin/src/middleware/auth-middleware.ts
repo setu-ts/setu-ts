@@ -14,6 +14,7 @@ import type {
 } from '@setu-ts/common';
 import { AUTH_SESSION_KEY } from '../sign-in/auth-session-service.ts';
 import { sessionStampRevocations } from '../sign-in/session-stamp.ts';
+import { AUTHENTICATED_STRATEGY_STATE_KEY } from '../guards/index.ts';
 import {
   CAPABILITIES,
   CREDENTIAL_SOURCE_STATE_KEY,
@@ -23,20 +24,37 @@ import {
 
 /**
  * The plugin's own `AuthService` exposes `authenticateWithSource`, the `IAuthService`
- * contract plus the credential source of the matching strategy. Checked structurally:
- * a replaced `IAuthService` without it keeps working through `authenticate` and
- * simply records no source, so its requests stay verified (fail closed).
+ * contract plus the credential source and the name of the matching strategy.
+ * Checked structurally: a replaced `IAuthService` without it keeps working through
+ * `authenticate` and simply records no source, so its requests stay verified
+ * (fail closed).
  */
 type AuthServiceWithSource = IAuthService & {
   authenticateWithSource: (
     request: IRequest,
-  ) => Promise<{ principal: IPrincipal; credential: 'header' | 'cookie' | undefined } | null>;
+    ctx?: IRequestContext,
+  ) => Promise<{
+    principal: IPrincipal;
+    credential: 'header' | 'cookie' | undefined;
+    name: string;
+  } | null>;
 };
 
 /**
  * Authentication middleware that runs passive strategies and populates ctx.request.user.
  * Revokes definite session-stamp mismatches before continuing; reader faults
  * leave the session unchanged. Calls next() unless the authentication backend is unavailable.
+ *
+ * The authenticating strategy's name is recorded together with the principal it
+ * authenticated — under `AUTHENTICATED_STRATEGY_STATE_KEY` — so `requireAuth({
+ * strategies })` can refuse a principal whose strategy is not listed. The
+ * recorded strategy applies only while `ctx.request.user` is that same
+ * principal object. The key is internal, so a principal application
+ * middleware replaces after this middleware is refused with `401` on a
+ * `requireAuth({ strategies })` route (the strategy is unknown for it); on
+ * any other route the strategy check does not refuse it, and a route's
+ * `credentials` and `delegation` options, where set, still apply to it.
+ *
  * @throws {AuthenticationUnavailableError} When the API-key validator fails
  *
  * @returns Middleware function
@@ -68,13 +86,17 @@ export function authMiddleware(): MiddlewareFunction {
     // write an identity (AI_GUIDELINES §5.4).
     let principal: IPrincipal | null;
     let source: 'header' | 'cookie' | undefined;
+    let strategyName: string | undefined;
     try {
       if (withSource) {
         const service = authService as AuthServiceWithSource;
-        const result = await service.authenticateWithSource(ctx.request);
+        // The context is passed so the plugin's own service can record the
+        // accepted extra audience (M143l §3.7) before the strategies run.
+        const result = await service.authenticateWithSource(ctx.request, ctx);
         if (result !== null) {
           principal = result.principal;
           source = result.credential;
+          strategyName = result.name;
         } else {
           principal = null;
         }
@@ -110,6 +132,9 @@ export function authMiddleware(): MiddlewareFunction {
       replacePrincipal(ctx.request, principal);
       if (source !== undefined) {
         ctx.state.set(CREDENTIAL_SOURCE_STATE_KEY, source);
+      }
+      if (strategyName !== undefined) {
+        ctx.state.set(AUTHENTICATED_STRATEGY_STATE_KEY, { principal, name: strategyName });
       }
     }
 

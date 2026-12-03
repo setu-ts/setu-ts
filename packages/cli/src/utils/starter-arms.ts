@@ -60,6 +60,7 @@ const FULL_STACK_ARMS: ReadonlyMap<string, string> = new Map([
   ['multi-tenancy-plugin', 'multiTenancy'],
   ['react-router-plugin', 'reactRouter'],
   ['static-plugin', 'static'],
+  ['localization-plugin', 'localization'],
 ]);
 
 /**
@@ -78,6 +79,7 @@ export const GATED_STARTER_ARMS: ReadonlyMap<string, string> = new Map([
   ['service-discovery-plugin', 'ServiceDiscoveryPlugin'],
   ['realtime-backplane-plugin', 'RealtimeBackplanePlugin'],
   ['websocket-plugin', 'WebSocketPlugin'],
+  ['localization-plugin', 'LocalizationPlugin'],
   ['sse-plugin', 'SsePlugin'],
   ['feature-flags-plugin', 'FeatureFlagsPlugin'],
   ['notification-plugin', 'NotificationPlugin'],

@@ -112,9 +112,14 @@ export class JwtVerifier {
    * reason code, never a value from the token.
    *
    * @param compact - The compact JWS (`header.payload.signature`)
+   * @param extraAudience - An additional accepted `aud` value for this call
+   *   (M143l §3.7: the request's substituted resource, when `resourceHosts`
+   *   accepts the request's origin). Accepted by exact string match in
+   *   addition to the configured `audience`. Omitted, the configured audience
+   *   alone is accepted, as before.
    * @returns The verified claims, or the refusal reason
    */
-  async verify(compact: string): Promise<VerifyOutcome> {
+  async verify(compact: string, extraAudience?: string): Promise<VerifyOutcome> {
     const segments = compact.split('.');
     if (segments.length !== 3) {
       return { ok: false, reason: 'malformed-token' };
@@ -177,21 +182,20 @@ export class JwtVerifier {
       return { ok: false, reason: 'bad-signature' };
     }
 
-    const claimFailure = this.#checkClaims(payload);
+    const claimFailure = this.#checkClaims(payload, extraAudience);
     if (claimFailure !== null) {
       return { ok: false, reason: claimFailure };
     }
     return { ok: true, claims: Object.freeze(payload) };
   }
 
-  #checkClaims(payload: Record<string, unknown>): string | null {
+  #checkClaims(payload: Record<string, unknown>, extraAudience?: string): string | null {
     const aud = payload.aud;
     const audiences: readonly unknown[] = Array.isArray(aud) ? aud : [aud];
-    if (
-      !audiences.some(
-        (audience) => typeof audience === 'string' && this.#audiences.includes(audience),
-      )
-    ) {
+    const accepted = (audience: string): boolean =>
+      this.#audiences.includes(audience) ||
+      (extraAudience !== undefined && audience === extraAudience);
+    if (!audiences.some((audience) => typeof audience === 'string' && accepted(audience))) {
       return 'audience-mismatch';
     }
     const now = this.#runtime.now() / 1000;

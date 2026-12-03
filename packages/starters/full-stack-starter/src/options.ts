@@ -15,6 +15,7 @@ import type { NotificationPluginOptions } from '@setu-ts/notification-plugin';
 import type { MultiTenancyPluginOptions } from '@setu-ts/multi-tenancy-plugin';
 import type { ReactRouterPluginOptions } from '@setu-ts/react-router-plugin';
 import type { StaticPluginOptions } from '@setu-ts/static-plugin';
+import type { LocalizationPluginOptions } from '@setu-ts/localization-plugin';
 
 /**
  * Options for {@linkcode createFullStackApp}. Extends {@linkcode MicroserviceStarterOptions}
@@ -78,4 +79,11 @@ export interface FullStackStarterOptions extends MicroserviceStarterOptions {
    * from; absent registers nothing, leaving the composition byte-identical.
    */
   static?: StaticPluginOptions;
+  /**
+   * Optional arm: {@linkcode LocalizationPlugin}. Gated — when set, the
+   * starter also registers the request-bound {@linkcode REQUEST_LOCALIZER}
+   * (read with `resolveRequestService`, or a page loader's `getService`) so
+   * a loader formats in the request's resolved locale.
+   */
+  localization?: LocalizationPluginOptions;
 }

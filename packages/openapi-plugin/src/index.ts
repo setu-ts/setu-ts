@@ -30,8 +30,12 @@ export type {
   OpenApiEncoding,
   OpenApiHeader,
   OpenApiResponse,
+  OpenApiResponseMediaTypeObject,
   OpenApiTag,
 } from './generators/openapi-generator.ts';
+
+// Named documents (M143l §3.6)
+export type { OpenApiDocumentDefinition } from './generators/documents.ts';
 
 // Transformer
 export { ZodToOpenApi, zodToOpenApi } from './transformers/zod-to-openapi.ts';

@@ -257,8 +257,11 @@ default, `deriveResponseStatus`), so a `201` route is documented under `201` rat
 `200`. `@ResponseHeader` is deliberately not derived: an OpenAPI response-header entry needs a
 schema and a description the declaration does not carry. Document a header with
 `@ApiResponse({ status, headers: { Location: { description, required } } })` instead (since 0.13.0).
-`@Roles`, `@Permissions`, `@RequirePolicy`, `@ScopedRoles` and `@ScopedPermissions` carry the
-`forbids` security brand, so the generated document lists their `401` and `403`.
+`@ApiResponse` also takes a `content` map, keyed by media type, that declares the response's own
+media types — for example `application/pdf` for a download route — in the generated document (since
+0.14.0); each value is a `RouteMediaTypeDocumentation` (a `schema`). `@Roles`, `@Permissions`,
+`@RequirePolicy`, `@ScopedRoles` and `@ScopedPermissions` carry the `forbids` security brand, so the
+generated document lists their `401` and `403`.
 
 ## What it exports
 

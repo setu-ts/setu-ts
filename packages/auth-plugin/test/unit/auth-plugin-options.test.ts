@@ -141,32 +141,41 @@ describe('AuthPlugin', () => {
     expect(() => plugin.register!(ctx)).toThrow(AuthPluginConfigurationError);
   });
 
-  it('registers global authentication middleware at priority 300 by default', async () => {
-    const plugin = AuthPlugin({ apiKey: { validate: () => Promise.resolve(null) } });
+  it('registers the challenge writer and the global authentication middleware at priority 300 by default', async () => {
+    const plugin = AuthPlugin({ jwt: { secret: 'x'.repeat(40) } });
     const { ctx, middlewareAdded } = createFakeContext();
 
     await plugin.register!(ctx);
 
-    expect(middlewareAdded).toHaveLength(1);
-    expect(middlewareAdded[0]?.options).toEqual({ name: 'auth', priority: 300 });
+    // M143l §3.5: a bearer-capable registration (jwt here) registers the
+    // challenge writer before the global authentication middleware, both at
+    // priority 300 by default.
+    expect(middlewareAdded).toHaveLength(2);
+    expect(middlewareAdded[0]?.options).toEqual({ name: 'bearer-challenge', priority: 300 });
+    expect(middlewareAdded[1]?.options).toEqual({ name: 'auth', priority: 300 });
   });
 
   it('moves or disables global authentication middleware when configured', async () => {
     const moved = AuthPlugin({
-      apiKey: { validate: () => Promise.resolve(null) },
+      jwt: { secret: 'x'.repeat(40) },
       middleware: { priority: 425 },
     });
     const movedContext = createFakeContext();
     await moved.register!(movedContext.ctx);
-    expect(movedContext.middlewareAdded[0]?.options?.priority).toBe(425);
+    expect(movedContext.middlewareAdded).toHaveLength(2);
+    expect(movedContext.middlewareAdded[0]?.options?.name).toBe('bearer-challenge');
+    expect(movedContext.middlewareAdded[1]?.options?.priority).toBe(425);
 
     const disabled = AuthPlugin({
-      apiKey: { validate: () => Promise.resolve(null) },
+      jwt: { secret: 'x'.repeat(40) },
       middleware: false,
     });
     const disabledContext = createFakeContext();
     await disabled.register!(disabledContext.ctx);
-    expect(disabledContext.middlewareAdded).toHaveLength(0);
+    // Only the challenge writer remains: it reads the request and the response,
+    // so a per-route authentication still needs it.
+    expect(disabledContext.middlewareAdded).toHaveLength(1);
+    expect(disabledContext.middlewareAdded[0]?.options?.name).toBe('bearer-challenge');
   });
 
   it('refuses non-integer middleware priorities at construction', () => {

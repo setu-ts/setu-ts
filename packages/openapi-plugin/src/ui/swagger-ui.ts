@@ -15,6 +15,19 @@ import { createCsrfRequestInterceptor } from './swagger-interceptor.ts';
 export type SwaggerOptions = {
   /** Defaults to 'self'. A custom base must serve the pinned, unmodified files. */
   readonly assets?: 'self' | 'cdn' | { readonly baseUrl: string };
+  /**
+   * The document name to load first in the spec selector. Must name a
+   * registered document (refused at construction) or be the implicit
+   * `'default'` whole document.
+   * @since 0.14.0
+   */
+  readonly primary?: string;
+  /**
+   * Persists the Swagger UI Authorize credentials in `localStorage` across
+   * reloads. Default `false`, passed through to the page.
+   * @since 0.14.0
+   */
+  readonly persistAuthorization?: boolean;
 };
 
 /** Fixed asset inventory; no request path is ever used as a filesystem path. */
@@ -100,6 +113,26 @@ export interface SwaggerUiOptions {
    * @since 0.14.0
    */
   readonly csrfTokenUrl?: string;
+  /**
+   * The specs to list in the Swagger UI spec selector, in order. When set,
+   * the page uses `urls` (and drops the single `url`); when absent the page
+   * is byte-identical to the single-spec page.
+   * @since 0.14.0
+   */
+  readonly urls?: readonly { readonly name: string; readonly url: string }[];
+  /**
+   * The name of the spec to load first. Set through the flat
+   * `urls.primaryName` config key, which Swagger UI's config merge re-attaches
+   * onto the `urls` array.
+   * @since 0.14.0
+   */
+  readonly primaryName?: string;
+  /**
+   * Persists the Authorize credentials in `localStorage` across reloads.
+   * Emitted only when `true`.
+   * @since 0.14.0
+   */
+  readonly persistAuthorization?: boolean;
 }
 
 /**
@@ -135,7 +168,7 @@ const HTML_TEMPLATE = `<!DOCTYPE html>
   <script>
     window.onload = function () {
       window.ui = SwaggerUIBundle({
-        url: "__SPEC_URL__",
+        __SPEC_URLS__
         dom_id: "#swagger-ui",
         deepLinking: true,
         presets: [
@@ -149,6 +182,9 @@ const HTML_TEMPLATE = `<!DOCTYPE html>
 </body>
 </html>
 `;
+/** The title element and every marker in {@linkcode HTML_TEMPLATE}, matched in one pass. */
+const TEMPLATE_SLOTS =
+  /<title>.*?<\/title>|__(?:SPEC_URLS|CSS_ASSET|BUNDLE_ASSET|PRESET_ASSET|INTERCEPTOR)__/g;
 
 const AMP_ENTITY = '&amp;';
 const LT_ENTITY = '&lt;';
@@ -218,16 +254,65 @@ export function swaggerUiHtml(options: SwaggerUiOptions | string): string {
   const interceptor = interceptorOption(
     typeof options === 'string' ? undefined : options.csrfTokenUrl,
   );
-  const escapedSpecUrl = htmlEscape(specUrl);
+  const specUrls = specUrlsOption(
+    specUrl,
+    typeof options === 'string' ? undefined : options.urls,
+    typeof options === 'string' ? undefined : options.primaryName,
+    typeof options === 'string' ? undefined : options.persistAuthorization,
+  );
 
-  // Use function replacement for title to avoid JS $-pattern interpretation in replacement strings
-  // (e.g., $&, $1, $2 would otherwise be treated as backreferences)
-  return HTML_TEMPLATE.replace(/<title>.*?<\/title>/, () => `<title>${escapedTitle}</title>`)
-    .replace(/__SPEC_URL__/g, () => escapedSpecUrl)
-    .replace('__CSS_ASSET__', () => attributes[0]!)
-    .replace('__BUNDLE_ASSET__', () => attributes[1]!)
-    .replace('__PRESET_ASSET__', () => attributes[2]!)
-    .replace('__INTERCEPTOR__', () => interceptor);
+  const fills: Readonly<Record<string, string>> = {
+    __SPEC_URLS__: specUrls,
+    __CSS_ASSET__: attributes[0]!,
+    __BUNDLE_ASSET__: attributes[1]!,
+    __PRESET_ASSET__: attributes[2]!,
+    __INTERCEPTOR__: interceptor,
+  };
+  // One pass over the template: an inserted value (a title reading
+  // `__SPEC_URLS__`, say) is never scanned again, so it stays literal text
+  // rather than receiving a later marker's value. A function replacement also
+  // keeps `$&`, `$1`… in a value from being read as replacement patterns.
+  return HTML_TEMPLATE.replace(TEMPLATE_SLOTS, (slot) =>
+    slot.startsWith('<title>') ? `<title>${escapedTitle}</title>` : fills[slot]!,
+  );
+}
+
+/**
+ * JSON-encodes a string with `<` escaped, so the value cannot close the
+ * script element. (`specUrl` itself is HTML-escaped, not JSON-encoded.)
+ */
+function escapeJson(value: string): string {
+  return JSON.stringify(value).replace(/</g, '\\u003c');
+}
+
+/**
+ * The spec-selection option lines for the page. Every returned line ends with
+ * a comma, so the template splices it directly before `dom_id`.
+ *
+ * The flat `"urls.primaryName": "…"` key (Swagger UI's config merge re-attaches
+ * it onto the `urls` array, which the spec selector reads as `urls.primaryName`)
+ * and `persistAuthorization: true` are emitted on both arms, so a single-document
+ * app still carries them. The `urls` array and `primaryName` are JSON-escaped
+ * with `<` escaped, so they cannot close the script element.
+ *
+ * With `urls` set: `urls: [ … ]` (the spec selector). Without: `url:
+ * "<htmlEscape(specUrl)>"` — the single-spec line, byte-identical to today when
+ * neither option is set (the template's own quotes wrap the htmlEscape value).
+ */
+function specUrlsOption(
+  specUrl: string,
+  urls: readonly { readonly name: string; readonly url: string }[] | undefined,
+  primaryName: string | undefined,
+  persistAuthorization: boolean | undefined,
+): string {
+  const primary =
+    primaryName === undefined ? '' : `\n        "urls.primaryName": ${escapeJson(primaryName)},`;
+  const persist = persistAuthorization === true ? '\n        persistAuthorization: true,' : '';
+  if (urls === undefined) {
+    return `url: "${htmlEscape(specUrl)}",${primary}${persist}`;
+  }
+  const escapedUrls = JSON.stringify(urls).replace(/</g, '\\u003c');
+  return `urls: ${escapedUrls},${primary}${persist}`;
 }
 
 /**

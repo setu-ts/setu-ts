@@ -233,6 +233,17 @@ export const frontend = ReactRouterPlugin({
   action; page views are not affected. `'all'`, the default, runs it on every request that reaches
   the route. There is no loader-only setting: a mutation document request runs the action and then
   the loaders, so a guard on loader data needs `'all'`.
+- **`intent` names the action intents the policy guards (0.14.0).** When set, the policy runs only
+  on action requests whose body names one of the listed intents — read from a
+  `application/x-www-form-urlencoded` or `multipart/form-data` body through the runtime's own
+  `FormData` parser over `bytes()` (the one the action uses), or an `application/json` object body
+  through the memoized `json()`, the top-level `intent` property, within the runtime's body bound —
+  fail-safe on a missing, garbled or unreadable field, and on a `Content-Type` that lists several
+  media types (a guard is never skipped by omitting or garbling the field; it is skipped only when a
+  read body names a different intent), and `on` must be `'action'` or unset. An action request with
+  no `intent` field at all runs the policy and logs one `warn` per policy route id, naming that
+  policy, which catches a forgotten `name="intent"` in development. A route with no intent policy
+  reads no body. An app with a hand-written intent check in its middleware keeps it.
 - **Same semantics as kernel route middleware.** Policies run after the global pipeline, in the
   kernel, with the page render as the terminal: a policy that answers without calling `next()` ends
   the request (the action never runs), and the client receives that policy's own response (the
@@ -245,12 +256,13 @@ export const frontend = ReactRouterPlugin({
   `ctx.request.formData()`; the action still receives the same body.
 - **Refused at startup:** an id naming no route in the build (the message lists known ids), an empty
   `middleware` array or a non-function entry in it, an `on` value other than `'action'` or `'all'`,
-  or a custom `loadRequestHandler` that returns no `pageRoutes`, a build without a `routes`
-  manifest, and a build with React Router's `future.unstable_routePatternMatching`, which ranks
-  routes differently from `matchRoutes`. In development, a rebuild that drops a page holding a
-  policy makes every request a policy applies to answer `500` (the server log names the missing id)
-  until the policy is removed or the page restored, rather than silently leaving the page unguarded.
-  A `requirePolicy` naming an unregistered policy is refused by `AuthPlugin` as it is on any route.
+  an `on: 'all'` policy carrying an `intent` list, or an empty `intent` list, or a custom
+  `loadRequestHandler` that returns no `pageRoutes`, a build without a `routes` manifest, and a
+  build with React Router's `future.unstable_routePatternMatching`, which ranks routes differently
+  from `matchRoutes`. In development, a rebuild that drops a page holding a policy makes every
+  request a policy applies to answer `500` (the server log names the missing id) until the policy is
+  removed or the page restored, rather than silently leaving the page unguarded. A `requirePolicy`
+  naming an unregistered policy is refused by `AuthPlugin` as it is on any route.
 - **Public files** (`/robots.txt`) are served before policies run, as before.
 - **Cost.** With no `pagePolicies`, nothing changes. With them, a request whose method no policy
   applies to (a page view, with only `on: 'action'` policies) skips matching, and one that cannot
@@ -267,13 +279,34 @@ export const frontend = ReactRouterPlugin({
 The catch-all is mounted on all seven verbs at `joinWildcard(basename)`. `flatRoutes` and file-based
 routing work transparently — they are resolved by the compiled build, not by this plugin.
 
-Responses stream through `IResponse.stream()`; GET and HEAD request bodies are omitted.
+Responses stream through `IResponse.stream()`; GET and HEAD request bodies are omitted. A client
+disconnect settles at once: React's `cancel()` is synchronous and aborts render work without
+waiting, and loaders receive the request signal through the bridge, so no wrapper is needed.
 
 ## Static assets
 
 Assets are served over `runtime.fs?.readFile` with **symlink-safe containment** via the optional
 `IFileSystem.realPath`. Where a runtime does not implement `realPath`, containment degrades to
 lexical `..` checking.
+
+**Conditional requests (0.14.0).** Public files `stat` the file after containment and again after
+the read. When both stats agree on size and `mtime` and their size equals the byte count read, the
+response carries `ETag` and `Last-Modified` and can answer `304` with `Cache-Control`, `ETag`,
+`Last-Modified` and no body when the request's `If-None-Match` or `If-Modified-Since` matches —
+revalidations get `304`. The validators come from `@setu-ts/common`'s shared conditional helpers
+(`computeETag`, `shouldReturn304`, `formatHttpDate`), which `@setu-ts/static-plugin` uses too: a
+strong `"size-mtimeMs"` ETag, If-None-Match before If-Modified-Since (RFC 9110 §13.1.3), weak
+comparison, whole-second precision, and If-Modified-Since honoured only as an HTTP-date (RFC 9110
+§5.6.7: IMF-fixdate, or the obsolete RFC 850 and asctime forms) and ignored otherwise, an ISO 8601
+date included (RFC 9110 §13.1.3). When the stats disagree (the file changed during the read), a stat
+fails or there is no `mtime`, the file is sent `200` with no `ETag`, no `Last-Modified` and never a
+`304`, so a stale copy cannot be revalidated. The validators are built from `size` and `mtime`, not
+the content: they assume a content change moves `mtime`, so a same-size rewrite that restores the
+old `mtime` keeps the old `ETag`. This is where the two file servers differ:
+`@setu-ts/static-plugin` stats once and sends a weak `W/"size"` ETag when `mtime` is absent. Hashed
+assets keep `immutable` and gain the same validators. `HEAD` on a public file (for example
+`HEAD /robots.txt`) answers the file's headers with no body instead of rendering the page: the
+catch-all registers `HEAD` with the public-file stage, and the kernel strips the body.
 
 ## Health
 

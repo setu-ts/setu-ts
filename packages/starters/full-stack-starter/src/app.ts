@@ -22,6 +22,8 @@ import { NotificationPlugin } from '@setu-ts/notification-plugin';
 import { MultiTenancyPlugin } from '@setu-ts/multi-tenancy-plugin';
 import { ReactRouterPlugin } from '@setu-ts/react-router-plugin';
 import { StaticPlugin } from '@setu-ts/static-plugin';
+import { LocalizationPlugin } from '@setu-ts/localization-plugin';
+import { RequestLocalizerPlugin } from './request-localizer-plugin.ts';
 
 /**
  * OpenApiPlugin's own default `excludeOwners`. Restated here because the
@@ -138,6 +140,9 @@ export function composeFullStackPlugins(
     ...(options.multiTenancy ? [MultiTenancyPlugin(options.multiTenancy)] : []),
     ...(options.reactRouter ? [ReactRouterPlugin(options.reactRouter)] : []),
     ...(options.static ? [StaticPlugin(options.static)] : []),
+    ...(options.localization
+      ? [LocalizationPlugin(options.localization), RequestLocalizerPlugin()]
+      : []),
   ];
 
   return plugins;

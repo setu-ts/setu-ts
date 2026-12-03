@@ -775,6 +775,8 @@ describe('OpenApiGenerator', () => {
           required: true,
           description: 'A unique key per operation; send the same key when retrying it.',
           schema: { type: 'string', minLength: 1, maxLength: 255, pattern: '^[!#-~]+$' },
+          // The vendor extension the generated client reads (M143l §3.13).
+          'x-setu-idempotency-key': true,
         },
       ]);
     });
@@ -1029,6 +1031,69 @@ describe('OpenApiGenerator', () => {
       const operation = result.paths['/todos']?.get;
       expect(operation).toBeDefined();
       expect('security' in (operation as object)).toBe(false);
+    });
+  });
+
+  describe('reserved header names are dropped with a warning (§3.16)', () => {
+    it('drops an Authorization header parameter and warns once per route', () => {
+      const warnings: string[] = [];
+      const generator = new OpenApiGenerator({
+        title: 'Test API',
+        version: '1.0.0',
+        onWarning: (message: string): void => {
+          warnings.push(message);
+        },
+      });
+
+      const result = generator.generate([
+        route('POST', '/users', {
+          headers: z.object({
+            Authorization: z.string(),
+            'x-request-id': z.string(),
+          }),
+        }),
+      ]);
+
+      const params = result.paths['/users']?.post?.parameters ?? [];
+      const names = params.map((p) => p.name);
+      // The reserved name is left out; the non-reserved one is kept.
+      expect(names).not.toContain('Authorization');
+      expect(names).toContain('x-request-id');
+      // One warning, naming the route and the dropped name.
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain('/users');
+      expect(warnings[0]).toContain('Authorization');
+    });
+
+    it('drops Accept and Content-Type (case-insensitive) and warns once', () => {
+      const warnings: string[] = [];
+      const generator = new OpenApiGenerator({
+        title: 'Test API',
+        version: '1.0.0',
+        onWarning: (message: string): void => {
+          warnings.push(message);
+        },
+      });
+
+      const result = generator.generate([
+        route('POST', '/files', {
+          headers: z.object({
+            accept: z.string(),
+            'Content-Type': z.string(),
+            'x-custom': z.string(),
+          }),
+        }),
+      ]);
+
+      const params = result.paths['/files']?.post?.parameters ?? [];
+      const names = params.map((p) => p.name);
+      expect(names).not.toContain('accept');
+      expect(names).not.toContain('Content-Type');
+      expect(names).toContain('x-custom');
+      // Both reserved names in one route collapse to a single warning.
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain('Accept');
+      expect(warnings[0]).toContain('Content-Type');
     });
   });
 });

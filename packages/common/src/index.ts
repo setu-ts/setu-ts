@@ -206,6 +206,7 @@ export type {
   RouteIdempotencyMetadata,
   RouteMcpToolMetadata,
   RouteRateLimitMetadata,
+  RouteMediaTypeDocumentation,
   RouteResponseDocumentation,
   RouteResponseHeader,
   SecurityRequirement,
@@ -249,6 +250,19 @@ export {
   formFileMetadataOf,
 } from './form/form-file-metadata.ts';
 export type { FormFileMetadata } from './form/form-file-metadata.ts';
+export {
+  FORM_JSON_METADATA,
+  withFormJsonMetadata,
+  formJsonMetadataOf,
+} from './form/form-json-metadata.ts';
+export type { FormJsonMetadata } from './form/form-json-metadata.ts';
+// JSON Schema brand (M143l) — the plain-schema pass-through marker
+// `ZodToOpenApi.transform` reads before its Zod check
+export { JSON_SCHEMA_BRAND, withJsonSchema, jsonSchemaOf } from './openapi/json-schema-brand.ts';
+// Conditional request handling (M143l) — the shared ETag / 304 helpers
+// `@setu-ts/static-plugin` and `@setu-ts/react-router-plugin` read
+export { computeETag, formatHttpDate, shouldReturn304 } from './static/conditional.ts';
+export type { ConditionalOptions } from './static/conditional.ts';
 // Upload brand (M143r) — what an upload middleware accepts, for documentation generators
 export { UPLOAD_METADATA, uploadMetadataOf, withUploadMetadata } from './form/upload-metadata.ts';
 export type { UploadMetadata } from './form/upload-metadata.ts';

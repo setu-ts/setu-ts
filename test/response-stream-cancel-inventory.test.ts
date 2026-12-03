@@ -256,21 +256,33 @@ const HAND_OFFS: readonly Row[] = [
   },
   {
     // The MCP SDK's transport response body, and a dispatched snapshot's body.
+    // The MCP SDK's cancel() starts close() without awaiting it, so it
+    // settles at once. A tool call gets the SDK request signal; the per-call
+    // timeout ends the SDK's wait for the call, not the route's own work, so a
+    // route that ignores its signal can keep running after the timeout. No
+    // wrapper is needed for the cancel itself.
     file: 'packages/mcp-plugin/src/plugin/mcp-plugin.ts',
     count: 2,
-    cancelSettles: 'unknown',
+    cancelSettles: 'always',
     kind: 'pass-through',
     evidence: /return request\.response\.stream\(response\.body\);/,
-    handOver: "M143l (Web lane): confirm the MCP SDK body's cancel() waits for tool work",
+    handOver:
+      "M143l (Web lane): the MCP SDK's cancel() starts close() without awaiting it, so it settles at once; a tool call gets the SDK request signal, and the per-call timeout ends the SDK's wait, not the route's work, so a route that ignores its signal can keep running after the timeout",
   },
   {
-    // React Router's server render stream (react-dom's renderToReadableStream).
+    // Whatever stream the request handler returns, forwarded unchanged. For a
+    // page it is React Router's server render stream (react-dom's
+    // renderToReadableStream), whose cancel() is synchronous and aborts render
+    // work without waiting; loaders receive ctx.signal through the bridge. A
+    // resource route, or a custom `loadRequestHandler`, returns its own
+    // Response, whose cancel() this site cannot vouch for.
     file: 'packages/react-router-plugin/src/handler/request-bridge.ts',
     count: 1,
     cancelSettles: 'unknown',
     kind: 'pass-through',
     evidence: /return ctx\.response\.stream\(response\.body\);/,
-    handOver: "M143l (Web lane): confirm React's render stream cancel() waits for render work",
+    handOver:
+      "M143l (Web lane): a React Router render stream settles at once (React's cancel() is synchronous, and loaders receive ctx.signal through the bridge), but any other Response body — a resource route's, or a custom loadRequestHandler's — is forwarded unchanged, so its cancel() settles only if that stream's does",
   },
   {
     file: 'packages/sse-plugin/src/connection/sse-connection.ts',

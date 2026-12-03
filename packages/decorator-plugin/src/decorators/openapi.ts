@@ -9,7 +9,7 @@
 
 import '../metadata/symbol-metadata.ts';
 
-import type { RouteResponseHeader } from '@setu-ts/common';
+import type { RouteMediaTypeDocumentation, RouteResponseHeader } from '@setu-ts/common';
 import { classDecorator, methodDecorator } from '../metadata/context-bridge.ts';
 import type { SetuClassDecorator, SetuMethodDecorator } from '../metadata/context-bridge.ts';
 
@@ -49,6 +49,13 @@ export interface ApiResponseConfig {
    * @since 0.13.0
    */
   readonly headers?: Readonly<Record<string, RouteResponseHeader>>;
+  /**
+   * The response media types, keyed by media type, emitted as the OpenAPI
+   * response's `content` object (for example `application/pdf` for a download
+   * route). Each value is a `RouteMediaTypeDocumentation` (a `schema`).
+   * @since 0.14.0
+   */
+  readonly content?: Readonly<Record<string, RouteMediaTypeDocumentation>>;
 }
 
 /**
@@ -102,7 +109,7 @@ export function ApiOperation(config: ApiOperationConfig): SetuMethodDecorator {
  * Documents a response status for a route handler. May be applied multiple
  * times to describe several responses.
  *
- * @param config - Status code, optional description, schema and headers
+ * @param config - Status code, optional description, schema, headers and content
  * @returns A method decorator
  * @since 0.1.0
  */
@@ -119,6 +126,7 @@ export function ApiResponse(config: ApiResponseConfig): SetuMethodDecorator {
         ...(config.description !== undefined ? { description: config.description } : {}),
         ...(config.schema !== undefined ? { schema: config.schema } : {}),
         ...(config.headers !== undefined ? { headers: config.headers } : {}),
+        ...(config.content !== undefined ? { content: config.content } : {}),
       };
     });
   });

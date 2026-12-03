@@ -298,8 +298,8 @@ merged yet, and fails on the tag (#452). JSR's slow-type dry run is replaced by 
 > the `github` remote for when that repository works again.
 
 Open the release merge request into `main` (its CodeRabbit CLI review done before the push), and
-merge with a merge commit. Tag the merged commit, after confirming its SHA and running release
-verification there:
+merge with a merge commit, never squashed. Tag the merged commit, after confirming its SHA and
+running release verification there:
 
 ```fish
 git tag v0.9.0 <reviewed-main-merge-sha>
@@ -324,7 +324,7 @@ never by switching back to a tag.
 
 The publisher requires npm ≥11.5.1 and adds `--provenance` on GitHub Actions. A local dry run cannot
 establish OIDC or live provenance; the first tag run supplies that proof. Back-merge `main` into
-`develop` with a merge commit after the release, preserving reviewed history.
+`develop` with a merge commit, never squashed, after the release, preserving reviewed history.
 
 ## If publishing stops partway
 
