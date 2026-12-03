@@ -1,6 +1,6 @@
 # Examples
 
-The [`apps/`](../apps/) directory holds twenty runnable applications. Each example teaches one
+The [`apps/`](../apps/) directory holds the runnable example applications. Each example teaches one
 concept, and its `smoke.ts` proves it. Follow the learning path below, then use the deep dives to
 connect each file to the behavior it implements.
 
