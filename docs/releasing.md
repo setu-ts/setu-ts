@@ -238,9 +238,11 @@ git rm -r -q plans ROADMAP.md
 git commit -m "chore(release): keep plans and the roadmap off main"
 ```
 
-The CI job **Main branch tree** fails any pull request into `main`, release or hotfix, whose tree
-still holds either path. Nothing outside them may link into them — `check:docs` resolves even a
-GitHub URL to this repository locally — so name them in text.
+Since the move to GitLab (2026-12-02), the merge gate refuses any merge request into `main`, release
+or hotfix, whose tree still holds either path (`git ls-tree -r --name-only HEAD -- plans ROADMAP.md`
+must print nothing); on GitHub the CI job **Main branch tree** did this. Nothing outside them may
+link into them — `check:docs` resolves even a GitHub URL to this repository locally — so name them
+in text.
 
 **The back-merge restores them.** Merging `main` into `develop` would carry the removal back, so
 take `develop`'s copies before committing the merge. The restore needs a commit `main` cannot hold,
@@ -289,12 +291,19 @@ merged yet, and fails on the tag (#452). JSR's slow-type dry run is replaced by 
 
 ### 3. Merge, tag, and let CI publish
 
-Open the release PR into `main`, request the normal review, and merge with a merge commit. Tag the
-merged commit, after confirming its SHA and running release verification there:
+> **Blocked since the move to GitLab (2026-12-02).** The publish workflow (`release.yml`) and npm's
+> trusted publisher are bound to the GitHub repository `setu-ts/setu-ts`, whose organisation GitHub
+> flagged on 2026-11-29, and `origin` is now GitLab: a tag pushed to `origin` starts nothing. Until
+> publishing moves to GitLab (phase 4 of the move), do not cut a release. The tag push below names
+> the `github` remote for when that repository works again.
+
+Open the release merge request into `main` (its CodeRabbit CLI review done before the push), and
+merge with a merge commit. Tag the merged commit, after confirming its SHA and running release
+verification there:
 
 ```fish
 git tag v0.9.0 <reviewed-main-merge-sha>
-git push origin v0.9.0
+git push github v0.9.0
 ```
 
 `release.yml` has four jobs. `gates` has `contents: read` and runs as nine parallel shards, split

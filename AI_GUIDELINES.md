@@ -399,8 +399,9 @@ Every package must include:
 - Prefer `createTestApp({ app: createApp() })` over a hand-assembled `plugins` list wherever the
   behaviour under test depends on how the application is composed — the composition root is the one
   place the plugin list lives, and a second list drifts from it silently.
-- Published-artifact Node/Bun compatibility is verified by the separate compat suite in CI and the
-  Node build boot; it supplements the source-based package suites.
+- Published-artifact Node/Bun compatibility is verified by the separate compat suite (in the merge
+  gate for changes under `compat/`) and the Node build boot; it supplements the source-based package
+  suites.
 
 ### 6.5 Test Naming
 
@@ -984,17 +985,21 @@ Closes #123
 
 ### 15.3 No Direct Commits to Main or Develop
 
-- All changes go through pull requests. PRs target `develop`, the integration branch, except release
-  and hotfix PRs, which target `main`. `main` is the repository's default branch, so `gh pr create`
-  without `--base` targets it — always pass `--base develop` (or `--base main` for a release or
-  hotfix PR).
+- All changes go through merge requests on GitLab (`origin` = `gitlab.com/dkpaul911/setu-ts` since
+  2026-12-02; the GitHub repository is read-only history, and "PR" in this document means a merge
+  request). Merge requests target `develop`, the integration branch, except release and hotfix merge
+  requests, which target `main`. Open one with the push itself:
+  `git push -o merge_request.create -o merge_request.target=develop origin <branch>`
+  (`merge_request.target=main` for a release or hotfix), and set its description with
+  `glab mr update <N> -R dkpaul911/setu-ts --description …`. Reference a merge request as `!N`.
 - `main` holds only the last release: it changes only through a release or hotfix PR, merged with a
   merge commit, and every merge into it is followed by a back-merge PR from `main` into `develop`.
-- `plans/` and `ROADMAP.md` never reach `main`. A release branch removes them in its last commit, CI
-  fails a PR into `main` whose tree holds either, and the back-merge restores them on `develop`
-  (`docs/releasing.md`, "Keep plans and the roadmap off `main`").
+- `plans/` and `ROADMAP.md` never reach `main`. A release branch removes them in its last commit,
+  the merge gate refuses a merge request into `main` whose tree holds either, and the back-merge
+  restores them on `develop` (`docs/releasing.md`, "Keep plans and the roadmap off `main`").
 - No direct commits to `develop`, `main` or `master`.
-- All PRs require review and CI to pass.
+- All merge requests require review and the merge gate (CLAUDE.md, "The merge gate, until GitLab CI
+  exists") to pass.
 
 ### 15.4 Every New Task Starts in a New Worktree
 
@@ -1057,8 +1062,12 @@ to Prettier and ESLint. Never put one in `/tmp` or beside the repository. Remove
 ### 16.5 Responding to Automated Review Comments
 
 **Applies to every AI agent working this repository — Claude Code, ChatGPT/Codex, Roo Code, and any
-future one.** Automated reviewers (CodeRabbit, the GitHub code-quality bot, and any successor) leave
-findings as **inline review comments on specific lines**. Answer them the same way.
+future one.** On GitLab, CodeRabbit's findings arrive from its CLI before the push, not as merge
+request comments, and each is answered in the branch's ledger (§16.7): fixed with its commit,
+refuted or declined with the evidence, deferred with the owning milestone. Rules 2–4 and 6 below
+apply to those answers unchanged. Rule 1 applies to any review comment a person or bot leaves on a
+merge request line: answer it in its own thread in the GitLab web view. The GitHub history (up to PR
+#622) used inline review comments for both.
 
 1. **Reply to each comment individually, in its own thread**, not in one summary comment on the PR.
    A finding is anchored to a line; its resolution belongs on that line, where the next reader —
@@ -1066,7 +1075,7 @@ findings as **inline review comments on specific lines**. Answer them the same w
    back onto N threads by hand, and it leaves each thread visibly unanswered.
 
    ```bash
-   # Reply inside the thread the finding opened:
+   # GitHub history only (up to PR #622); on GitLab, reply in the thread in the web view:
    gh api repos/<owner>/<repo>/pulls/<pr>/comments/<comment-id>/replies -f body='…'
    ```
 
@@ -1113,75 +1122,50 @@ Reviewers must verify:
 
 ---
 
-### 16.7 A New Pull Request Requests Its CodeRabbit Review
+### 16.7 CodeRabbit Reviews Before the Push, Through Its CLI
 
 **Applies to every AI agent working this repository — Claude Code, ChatGPT/Codex, Roo Code, and any
-future one.** CodeRabbit never reviews a pull request automatically. `.coderabbit.yaml`:
-
-```yaml
-reviews:
-  review_status: false
-  auto_review:
-    enabled: false
-    auto_incremental_review: false
-```
-
-So whoever opens a PR from a `feat/…`, `fix/…`, `hotfix/…`, `release/…` or `chore/…` branch requests
-the review **once the PR's head is final** — after creating it AND after any push that follows
-creation, such as the commit recording the PR number (CLAUDE.md "Record the PR number"):
+future one.** On GitLab, CodeRabbit never reviews a merge request: `.coderabbit.yaml` keeps
+`auto_review.enabled: false`, and no review is requested on the merge request. CodeRabbit reviews
+the branch locally, before each push, through its CLI, run from the workspace root:
 
 ```bash
-gh pr create --base develop --title '…' --body '…'   # --base main for release/hotfix PRs
-# … commit and push the PR-number edit, if the PR records one …
-gh pr comment <pr> --body '@coderabbitai review'
+coderabbit review --agent --committed --base-commit "$(git merge-base HEAD origin/develop)"
 ```
 
-**Never push while a review is starting or running.** CodeRabbit pins the head commit when the
-command arrives and aborts if the head moves, replying "⚠️ Action not completed — Head commit
-changed." — the request is then simply dropped, and nothing re-queues it. setu-ts/setu-ts#440 lost
-its first review exactly this way: the trigger was posted at 10:30:35 and the PR-number commit was
-pushed at 10:30:43. That reply's footer ("applicable only when automatic reviews are paused") is
-boilerplate on every command reply, not the reason it stopped. If a push did land during a review,
-post another `@coderabbitai review` once the head is final.
+On the maintainer's machine the private review system wraps that command and keeps a ledger of the
+findings and their answers:
 
-**`docs/…` PRs are excluded — do not request a review on one.** The review exists for code, and a
-documentation-only PR spends a review on prose the doc gates already check. A back-merge PR (`main`
-→ `develop`) is excluded too: it carries only commits already reviewed on their way into `main`.
+```bash
+bun ~/Projects/setu-review/skills/code-review/scripts/cr_cli.ts run --base origin/develop
+bun ~/Projects/setu-review/skills/code-review/scripts/cr_cli.ts set <id> fixed --commit <sha>
+bun ~/Projects/setu-review/skills/code-review/scripts/cr_cli.ts summary   # into the description
+```
 
-**Always pass `--base`.** `main` is the default branch, so a `gh pr create` without `--base` targets
-`main` — the release branch, whose merges redeploy the public website. Every PR except a release or
-hotfix PR targets `develop` (§15.3).
+1. **Order.** The branch's own code-review and docs-claims passes (and the security audit, where the
+   plan requires one, or the diff crosses a trust boundary) run first; then the CLI on the same
+   committed head; then the fixes, as local commits; then the CLI again on the new head.
+2. **Stop condition.** Repeat until the run is clean (the wrapper prints "clean"): the last run
+   raised nothing new, nothing is still open, and nothing marked fixed was raised again. The CLI
+   gives no merge-risk rating, so this replaces "re-request while Merge Risk is above Minimal".
+3. **Scope.** `feat/…`, `fix/…`, `hotfix/…`, `release/…` and `chore/…` branches. A `docs/…` branch
+   gets no CodeRabbit review: the docs-claims pass is its review, and it is required on every docs
+   branch and every fix range of one (maintainer decision 2026-12-03). A `main` → `develop`
+   back-merge is excluded too (it carries already-reviewed commits).
+4. **Limits.** 3 CLI reviews an hour and 100–300 files a review. Split a large diff with `--dir` per
+   area (`--dir` takes the changes under one folder). Files at the repository root are reached by no
+   `--dir` area, and `--dir .` is the whole diff again, so when the root files and the areas cannot
+   all be covered within the limit, split the change into smaller branches.
+5. **The record.** The merge request description carries the findings table (`cr_cli.ts summary`, or
+   the same table written by hand without the wrapper: each finding, its severity, where, and its
+   outcome), so every finding and its outcome is visible on GitLab; on the maintainer's machine the
+   review system also scores the branch from the ledger after it merges.
 
-**Why a comment rather than automatic review.** CodeRabbit's automatic review covers the default
-branch plus `base_branches`. With `main` as the default, automatic review would have to be re-scoped
-to `develop`, and it would then fire on every `docs/…` PR as well: neither `base_branches` nor
-`labels` can exclude a PR by its HEAD branch. A comment trigger is explicit and excludable. The
-`maintainer-review` label used to opt a PR in; it no longer triggers CodeRabbit, but every
-non-`docs/…` PR still carries it (`gh pr edit <pr> --add-label maintainer-review`) at the
-maintainer's direction, as the marker of a PR awaiting their review. A `docs/…` PR and a back-merge
-carry neither the comment nor the label.
-
-**The omission is silent, which is what makes this a rule rather than a preference.** The file sets
-`review_status: false`, so CodeRabbit posts no "review skipped" notice: a PR nobody asked to review
-is indistinguishable from one whose review has not landed yet, and waiting produces nothing. Check
-that the comment was posted rather than assuming it was.
-
-`auto_incremental_review: false` stays explicit, so re-enabling automatic review later does not
-silently turn on a re-review of every push. A second pass after addressing findings is another
-`@coderabbitai review` comment.
-
-To re-enable automatic review, set `enabled: true` and scope it with `base_branches` — and record
-here how `docs/…` PRs are kept out, since no setting does that by branch name. A positive `labels`
-entry or a `description_keyword` would also opt a PR in while `enabled` is false, so keep both
-unset. A repository `.coderabbit.yaml` takes precedence over the CodeRabbit dashboard, so changing
-the toggle in the web UI has no effect while this file sets the same key — the edit must be here.
-
-**External contributions.** Fork pull requests are proposals: a maintainer reproduces an accepted
-change in a repository branch, and that branch's PR is the one reviewed (CONTRIBUTING.md). Do not
-request a CodeRabbit review on a fork PR. Whether CodeRabbit honours a review command posted by a
-non-collaborator is not measured here — if that ever matters, establish it rather than assume it.
-
----
+**Why the CLI.** GitHub flagged the `setu-ts` organisation on 2026-11-29 after 48 workflow runs in
+one day, caused by pushing each small fix after a review. Reviewing before the push means one push
+per review round, and CodeRabbit's review of a private GitLab project would need a paid plan.
+Feedback on a merge request, from a person or a later review, starts a new round: fix it as local
+commits, review the new head (our passes, then the CLI until clean), and push once.
 
 ## 17. Violation Handling
 

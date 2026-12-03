@@ -25,7 +25,8 @@
  * `claude/`, `release/`) needs an entry only when the merge changed a
  * published package's `src/` tree — the rule CLAUDE.md states for a
  * `packages/*\/src` change that alters released behaviour — and is then
- * represented by its PR number, `#<n>`, which the entry must name. A PR that
+ * represented by its PR number, `#<n>`, or on GitLab by its merge request
+ * number, `!<n>`, which the entry must name. A PR that
  * touched no `src/` is exempt: a documentation, CI or plan change carries no
  * release note. The release's own PR (`release/v<version>`) is exempt too: its
  * `src/` changes are the version bump, the section it would have to name itself
@@ -56,8 +57,13 @@ import { run as runProcess } from './lib/run.ts';
 
 /** One pull request merged since the previous release tag. */
 export interface MergedPullRequest {
-  /** The PR number from the merge commit subject. */
+  /** The PR number from the merge commit subject, or the merge request iid on GitLab. */
   readonly number: number;
+  /**
+   * `gitlab` for a GitLab merge request, referenced as `!<n>`; absent for a GitHub
+   * pull request, referenced as `#<n>` (every merge before the move to GitLab).
+   */
+  readonly host?: 'gitlab';
   /** The head branch, as the merge subject names it (`feat/m103-…`). */
   readonly branch: string;
   /** Every path the merge changed, relative to the repository root. */
@@ -87,6 +93,15 @@ export interface ChangelogPrResult {
 
 /** Matches a GitHub merge-commit subject. */
 const MERGE_SUBJECT = /^Merge pull request #(\d+) from [^/\s]+\/(\S+)/;
+
+/** Matches a GitLab merge-commit subject: `Merge branch 'feat/x' into 'develop'`. */
+const GITLAB_MERGE_SUBJECT = /^Merge branch '([^']+)' into '[^']+'$/;
+
+/**
+ * The merge request reference GitLab writes into a merge commit's body. GitLab writes its own line
+ * last, after the description when the description is included, so the LAST match is the one.
+ */
+const GITLAB_MERGE_REQUEST = /^See merge request \S+!(\d+)$/gm;
 
 /**
  * A milestone feature branch: `feat/m103-…`, `feat/m101d-…`, `feat/M70h-…`, and a lettered milestone
@@ -120,6 +135,40 @@ export function parseMergeSubject(subject: string): { number: number; branch: st
   const match = MERGE_SUBJECT.exec(subject);
   if (match === null) return null;
   return { number: Number(match[1]), branch: match[2] };
+}
+
+/**
+ * Parses one merge commit into its pull request or merge request, or `null` for
+ * a merge that is neither. GitHub names the PR in the subject; GitLab names the
+ * branch in the subject and the merge request in the body
+ * (`See merge request group/project!12`), so a GitLab merge with no such line —
+ * a local `git merge` — is not a merge request.
+ *
+ * @param subject - The commit subject line
+ * @param body - The commit body after the subject
+ * @returns The number, branch and host, or `null`
+ */
+export function parseMergeCommit(subject: string, body: string): MergedPullRequestRef | null {
+  const github = parseMergeSubject(subject);
+  if (github !== null) return github;
+  const branch = GITLAB_MERGE_SUBJECT.exec(subject);
+  const request = [...body.matchAll(GITLAB_MERGE_REQUEST)].at(-1);
+  if (branch === null || request === undefined) return null;
+  return { number: Number(request[1]), branch: branch[1], host: 'gitlab' };
+}
+
+/** A merged pull request or merge request before its changed paths are read. */
+export type MergedPullRequestRef = Omit<MergedPullRequest, 'changedPaths'>;
+
+/**
+ * The reference a changelog entry uses for a merge: `!<n>` for a GitLab merge
+ * request, `#<n>` for a GitHub pull request.
+ *
+ * @param pr - The merged pull request or merge request
+ * @returns `!<n>` or `#<n>`
+ */
+export function mergeReference(pr: MergedPullRequestRef): string {
+  return `${pr.host === 'gitlab' ? '!' : '#'}${pr.number}`;
 }
 
 /** One `## [version]` section of the changelog. */
@@ -191,22 +240,22 @@ export function shippingSection(
  * @param version - The version being verified; its own release PR
  *   (`release/v<version>`) needs no entry, and neither does a back-merge from `main`
  *   or `chore/back-merge-v<version>`
- * @returns `M<id>` for a milestone branch, `#<n>` for any other branch that
- *   changed a published `src/` tree, `null` otherwise
+ * @returns `M<id>` for a milestone branch, `#<n>` (GitHub) or `!<n>` (GitLab) for any
+ *   other branch that changed a published `src/` tree, `null` otherwise
  */
 export function requiredToken(pr: MergedPullRequest, version?: string): string | null {
   if (version !== undefined && pr.branch === `release/v${version}`) return null;
   if (pr.branch === 'main' || BACK_MERGE_BRANCH.test(pr.branch)) return null;
   const milestone = MILESTONE_BRANCH.exec(pr.branch);
   if (milestone !== null) return `M${milestone[1]}`;
-  return pr.changedPaths.some((path) => PUBLISHED_SOURCE.test(path)) ? `#${pr.number}` : null;
+  return pr.changedPaths.some((path) => PUBLISHED_SOURCE.test(path)) ? mergeReference(pr) : null;
 }
 
 /** Whether `token` appears in `text` as a whole identifier. */
 function mentions(text: string, token: string): boolean {
   const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // A milestone id must not continue into a letter (`M101` vs `M101d`); a PR
-  // number must not continue into a digit (`#40` vs `#405`).
+  // number must not continue into a digit (`#40` vs `#405`, `!40` vs `!405`).
   return new RegExp(`${escaped}(?![0-9a-z])`, 'i').test(text);
 }
 
@@ -307,12 +356,13 @@ export async function mergedPullRequests(
       { cause: error },
     );
   }
-  const log = await git(['log', '--merges', '--format=%H%x1f%s', `${previousTag}..HEAD`]);
+  // One record per merge, ended by \x1e: GitLab names its merge request in the body.
+  const log = await git(['log', '--merges', '--format=%H%x1f%s%x1f%b%x1e', `${previousTag}..HEAD`]);
   const merged: MergedPullRequest[] = [];
-  for (const line of log.split('\n')) {
-    if (line.trim() === '') continue;
-    const [hash, subject] = line.split('\x1f');
-    const parsed = parseMergeSubject(subject ?? '');
+  for (const record of log.split('\x1e')) {
+    if (record.trim() === '') continue;
+    const [hash, subject, body] = record.replace(/^\n+/, '').split('\x1f');
+    const parsed = parseMergeCommit(subject ?? '', body ?? '');
     if (parsed === null) continue;
     const paths = await git(['diff', '--name-only', `${hash}^1`, hash]);
     merged.push({
@@ -331,7 +381,7 @@ export async function mergedPullRequests(
  */
 export function describeFindings(result: ChangelogPrResult): readonly string[] {
   return result.findings.map((finding) => {
-    const pr = `PR #${finding.pr.number} (${finding.pr.branch})`;
+    const pr = `${finding.pr.host === 'gitlab' ? 'MR' : 'PR'} ${mergeReference(finding.pr)} (${finding.pr.branch})`;
     if (finding.kind === 'missing') {
       return (
         `${pr} merged since the previous tag but ${result.shippingSection} names no entry ` +

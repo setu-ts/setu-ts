@@ -50,7 +50,7 @@ export function cliReportMounts(directory: string, root: string, shard: Shard): 
   // its reports directory first (EBUSY). Each shard writes coverage-node/cli/shard-<i>.
   return ['-v', `${directory}/vitest-reports:${root}/.vitest-reports`];
 }
-/** Standard validation remains available without this optional accelerator. */
+/** The standard gates, which run without the local CI runner. */
 export const NORMAL_GATES =
   'pnpm run fmt:check, pnpm run lint, pnpm run check, pnpm test:coverage, pnpm run test:tooling:coverage';
 /** Read-only host probes, separated from preflight decisions for testing. */
@@ -89,7 +89,7 @@ export function preflight(host: IHostResources, requested?: number): string | un
               : undefined;
   return reason === undefined
     ? undefined
-    : `Optional local CI accelerator refused: ${reason}. Use the always-available standard gates: ${NORMAL_GATES}. CI and those gates remain the source of truth.`;
+    : `Local CI runner refused: ${reason}. The standard gates still run without it: ${NORMAL_GATES}. A merge request needs a full ci:local run (CLAUDE.md, "The merge gate, until GitLab CI exists"), so run it on a machine that meets this.`;
 }
 
 /** Prefer Linux's reclaimable available memory, falling back to os.freemem(). */

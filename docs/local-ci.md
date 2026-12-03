@@ -1,8 +1,10 @@
-# Optional local CI accelerator
+# Local CI runner
 
-This is an optional accelerator for Linux + Docker only. CI and the standard gates remain the source
-of truth: `pnpm run fmt:check`, `pnpm run lint`, `pnpm run check`, `pnpm test:coverage` and
-`pnpm run test:tooling:coverage`. No required gate, CI job or hook invokes this runner.
+This runner needs Linux and Docker. Since the move to GitLab (2026-12-02), and until GitLab CI
+exists, a full `pnpm run ci:local` on a merge request's head is part of the merge gate that
+`CLAUDE.md` ("The merge gate, until GitLab CI exists") lists; it does not cover every job the old
+GitHub workflow ran, so the gate names the others. The standard gates remain: `pnpm run fmt:check`,
+`pnpm run lint`, `pnpm run check`, `pnpm test:coverage` and `pnpm run test:tooling:coverage`.
 
 On Linux with Docker, Node 24 and pnpm 12.11.2, install the frozen host dependencies, then run:
 

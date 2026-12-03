@@ -17,6 +17,7 @@ import {
   describeFindings,
   type MergedPullRequest,
   mergedPullRequests,
+  parseMergeCommit,
   parseMergeSubject,
   requiredToken,
   runGit,
@@ -62,6 +63,43 @@ describe('parseMergeSubject', () => {
       parseMergeSubject("Merge remote-tracking branch 'origin/develop' into feat/x"),
     ).toBeNull();
     expect(parseMergeSubject('chore: merge develop into m101d')).toBeNull();
+  });
+});
+
+describe('parseMergeCommit', () => {
+  it('reads a GitLab merge: the branch from the subject, the merge request from the body', () => {
+    expect(
+      parseMergeCommit(
+        "Merge branch 'fix/411-sdk-retries' into 'develop'",
+        'Retry once on a refused stream\n\nSee merge request dkpaul91/setu-ts!7\n',
+      ),
+    ).toEqual({ number: 7, branch: 'fix/411-sdk-retries', host: 'gitlab' });
+  });
+
+  it("takes GitLab's own last line when the description quotes another merge request", () => {
+    expect(
+      parseMergeCommit(
+        "Merge branch 'fix/411-sdk-retries' into 'develop'",
+        'Follows up\n\nSee merge request dkpaul911/setu-ts!3\n\nSee merge request dkpaul911/setu-ts!9\n',
+      ),
+    ).toEqual({ number: 9, branch: 'fix/411-sdk-retries', host: 'gitlab' });
+  });
+
+  it('still reads a GitHub merge subject, with no host', () => {
+    expect(
+      parseMergeCommit('Merge pull request #405 from setu-ts/feat/m103-localization-plugin', ''),
+    ).toEqual({ number: 405, branch: 'feat/m103-localization-plugin' });
+  });
+
+  it('ignores a local `Merge branch` with no merge request line', () => {
+    expect(parseMergeCommit("Merge branch 'develop' into 'feat/m143g-x'", '')).toBeNull();
+    expect(
+      parseMergeCommit("Merge branch 'develop' into 'feat/m143g-x'", 'See the notes in #12\n'),
+    ).toBeNull();
+  });
+
+  it('ignores a merge request line under a subject that is not a GitLab merge', () => {
+    expect(parseMergeCommit('chore: merge develop', 'See merge request a/b!3')).toBeNull();
   });
 });
 
@@ -251,6 +289,36 @@ describe('checkChangelogPrs', () => {
   });
 });
 
+describe('GitLab merge requests', () => {
+  const mr = (
+    number: number,
+    branch: string,
+    changedPaths: readonly string[] = [],
+  ): MergedPullRequest => ({
+    number,
+    branch,
+    changedPaths,
+    host: 'gitlab',
+  });
+
+  it('requires `!<n>` from a non-milestone merge request that changed published source', () => {
+    expect(requiredToken(mr(7, 'fix/411-sdk-retries', ['packages/sdk/src/client.ts']))).toBe('!7');
+    expect(requiredToken(mr(8, 'docs/readme', ['README.md']))).toBeNull();
+    expect(requiredToken(mr(9, 'feat/m143g-setu-check', ['packages/cli/src/x.ts']))).toBe('M143g');
+  });
+
+  it('credits `!<n>` but not `#<n>` or a longer `!<n…>`, and names the MR in a finding', () => {
+    const merged = [mr(7, 'fix/411-sdk-retries', ['packages/sdk/src/client.ts'])];
+    const withMr = CHANGELOG.replace('(#412)', '(!7)');
+    expect(checkChangelogPrs(withMr, '0.9.0', merged).findings).toEqual([]);
+    const wrongHost = checkChangelogPrs(CHANGELOG.replace('(#412)', '(#7)'), '0.9.0', merged);
+    expect(wrongHost.findings.map((f) => f.expectedToken)).toEqual(['!7']);
+    const longer = checkChangelogPrs(CHANGELOG.replace('(#412)', '(!71)'), '0.9.0', merged);
+    expect(longer.findings).toHaveLength(1);
+    expect(describeFindings(longer)[0]).toContain('MR !7 (fix/411-sdk-retries)');
+  });
+});
+
 describe('mergedPullRequests (git seam)', () => {
   it('lists PRs merged since the previous tag with their changed paths', async () => {
     const calls: string[][] = [];
@@ -261,16 +329,22 @@ describe('mergedPullRequests (git seam)', () => {
       if (args[0] === 'log') {
         return Promise.resolve(
           [
-            'aaa\x1fMerge pull request #405 from setu-ts/feat/m103-localization-plugin',
-            "bbb\x1fMerge remote-tracking branch 'origin/develop' into feat/m103-localization-plugin",
-            'ccc\x1fMerge pull request #399 from setu-ts/fix/398-review-findings',
+            'aaa\x1fMerge pull request #405 from setu-ts/feat/m103-localization-plugin\x1f\x1e',
+            "\nbbb\x1fMerge remote-tracking branch 'origin/develop' into feat/m103-localization-plugin\x1f\x1e",
+            '\nccc\x1fMerge pull request #399 from setu-ts/fix/398-review-findings\x1fFix it\n\x1e',
+            "\nddd\x1fMerge branch 'fix/411-sdk-retries' into 'develop'\x1fRetry\n\nSee merge request dkpaul91/setu-ts!7\n\x1e",
+            "\neee\x1fMerge branch 'develop' into 'feat/m143g-x'\x1f\x1e",
             '',
-          ].join('\n'),
+          ].join(''),
         );
       }
       if (args[0] === 'diff') {
         return Promise.resolve(
-          args[3] === 'aaa' ? 'packages/common/src/tokens.ts\nCHANGELOG.md\n' : 'CLAUDE.md\n',
+          args[3] === 'aaa'
+            ? 'packages/common/src/tokens.ts\nCHANGELOG.md\n'
+            : args[3] === 'ddd'
+              ? 'packages/sdk/src/client.ts\n'
+              : 'CLAUDE.md\n',
         );
       }
       throw new Error(`unexpected git ${args.join(' ')}`);
@@ -280,10 +354,16 @@ describe('mergedPullRequests (git seam)', () => {
     expect(merged).toEqual([
       pr(405, 'feat/m103-localization-plugin', ['packages/common/src/tokens.ts', 'CHANGELOG.md']),
       pr(399, 'fix/398-review-findings', ['CLAUDE.md']),
+      {
+        number: 7,
+        branch: 'fix/411-sdk-retries',
+        host: 'gitlab',
+        changedPaths: ['packages/sdk/src/client.ts'],
+      },
     ]);
     expect(calls[0]).toEqual(['tag', '--points-at', 'HEAD', '--list', 'v*']);
     expect(calls[1]).toEqual(['describe', '--tags', '--abbrev=0', '--match', 'v*', 'HEAD']);
-    expect(calls[2]).toEqual(['log', '--merges', '--format=%H%x1f%s', 'v0.8.0..HEAD']);
+    expect(calls[2]).toEqual(['log', '--merges', '--format=%H%x1f%s%x1f%b%x1e', 'v0.8.0..HEAD']);
     expect(calls[3]).toEqual(['diff', '--name-only', 'aaa^1', 'aaa']);
   });
 
@@ -303,7 +383,7 @@ describe('mergedPullRequests (git seam)', () => {
     const { previousTag } = await mergedPullRequests(git);
     expect(previousTag).toBe('v0.8.0');
     expect(calls[1]).toEqual(['describe', '--tags', '--abbrev=0', '--match', 'v*', 'HEAD^']);
-    expect(calls[2]).toEqual(['log', '--merges', '--format=%H%x1f%s', 'v0.8.0..HEAD']);
+    expect(calls[2]).toEqual(['log', '--merges', '--format=%H%x1f%s%x1f%b%x1e', 'v0.8.0..HEAD']);
   });
 
   it('fails loudly when no tag is reachable, naming the shallow-checkout remedy', async () => {
