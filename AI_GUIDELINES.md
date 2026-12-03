@@ -1150,10 +1150,15 @@ bun ~/Projects/setu-review/skills/code-review/scripts/cr_cli.ts summary   # into
 
 1. **Order.** The branch's own code-review and docs-claims passes (and the security audit, where the
    plan requires one, or the diff crosses a trust boundary) run first; then the CLI on the same
-   committed head; then the fixes, as local commits; then the CLI again on the new head.
+   committed head; then the fixes, as local commits; then the CLI again on the new head, unless an
+   earlier run returned no findings (item 2).
 2. **Stop condition.** Repeat until the run is clean (the wrapper prints "clean"): the last run
    raised nothing new, nothing is still open, and nothing marked fixed was raised again. The CLI
-   gives no merge-risk rating, so this replaces "re-request while Merge Risk is above Minimal".
+   gives no merge-risk rating, so this replaces "re-request while Merge Risk is above Minimal". A
+   run that returns no findings at all, on the whole diff or on one `--dir` area, ends CodeRabbit on
+   the branch (maintainer decision 2026-12-03): no later CLI run on it, for any commit or area;
+   later commits, fix rounds and merges of `develop` get the code-review and docs-claims passes
+   only, and that run is the branch's CodeRabbit record (the wrapper refuses a further `run`).
 3. **Scope.** `feat/…`, `fix/…`, `hotfix/…`, `release/…` and `chore/…` branches. A `docs/…` branch
    gets no CodeRabbit review: the docs-claims pass is its review, and it is required on every docs
    branch and every fix range of one (maintainer decision 2026-12-03). A `main` → `develop`
@@ -1161,7 +1166,9 @@ bun ~/Projects/setu-review/skills/code-review/scripts/cr_cli.ts summary   # into
 4. **Limits.** 3 CLI reviews an hour and 100–300 files a review. Split a large diff with `--dir` per
    area (`--dir` takes the changes under one folder). Files at the repository root are reached by no
    `--dir` area, and `--dir .` is the whole diff again, so when the root files and the areas cannot
-   all be covered within the limit, split the change into smaller branches.
+   all be covered within the limit, split the change into smaller branches. A clean area run ends
+   CodeRabbit on the whole branch (item 2), so the areas after it get no CLI review: a change too
+   large for one run is better split into smaller branches than into areas.
 5. **The record.** The merge request description carries the findings table (`cr_cli.ts summary`, or
    the same table written by hand without the wrapper: each finding, its severity, where, and its
    outcome), so every finding and its outcome is visible on GitLab; on the maintainer's machine the
@@ -1171,7 +1178,8 @@ bun ~/Projects/setu-review/skills/code-review/scripts/cr_cli.ts summary   # into
 one day, caused by pushing each small fix after a review. Reviewing before the push means one push
 per review round, and CodeRabbit's review of a private GitLab project would need a paid plan.
 Feedback on a merge request, from a person or a later review, starts a new round: fix it as local
-commits, review the new head (our passes, then the CLI until clean), and push once.
+commits, review the new head (our passes, then the CLI until clean, unless a run already returned no
+findings), and push once.
 
 ## 17. Violation Handling
 

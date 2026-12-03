@@ -1318,25 +1318,31 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   is fixed. Run it again on each new head until it is clean: the last run raised nothing new,
   nothing is still open, and nothing marked fixed was raised again (the wrapper prints "clean";
   without it, compare the run with the findings already answered). The CLI gives no merge-risk
-  rating; that clean run is the stop condition. Applies to `feat/…`, `fix/…`, `hotfix/…`,
-  `release/…` and `chore/…` branches; a `docs/…` branch gets NO CodeRabbit review — the docs-claims
-  pass is its review, and it is required (maintainer, 2026-12-03); a `main` → `develop` back-merge
-  is excluded too (already-reviewed commits). AI_GUIDELINES §16.7 is canonical; the CLI allows 3
-  reviews an hour and 100–300 files a review (split a large diff with `--dir`; files at the
-  repository root need §16.7 item 4).
+  rating; that clean run is the stop condition. **A run that returns no findings at all, on the
+  whole diff or on one `--dir` area, ends CodeRabbit on the branch** (maintainer, 2026-12-03): no
+  later CLI run on it, for any commit or area, so a clean area run leaves the remaining areas
+  without a CLI review, and no review is requested on its merge request; later commits, fix rounds
+  and merges of `develop` get the code-review and docs-claims passes only, and that 0-finding run is
+  the branch's CodeRabbit record (the wrapper refuses a further `run`). Applies to `feat/…`,
+  `fix/…`, `hotfix/…`, `release/…` and `chore/…` branches; a `docs/…` branch gets NO CodeRabbit
+  review — the docs-claims pass is its review, and it is required (maintainer, 2026-12-03); a `main`
+  → `develop` back-merge is excluded too (already-reviewed commits). AI_GUIDELINES §16.7 is
+  canonical; the CLI allows 3 reviews an hour and 100–300 files a review (split a large diff with
+  `--dir`; files at the repository root need §16.7 item 4).
 - **The merge gate, until GitLab CI exists.** A merge request merges only with this evidence in its
   description, all on the exact head commit (maintainer decision 2026-12-03):
   - **Always:** a full `pnpm run ci:local --include compat --include node-build` (GitHub's
     `boundary-compatibility` and `node-build` jobs, which a plain `ci:local` skips); the publish
     gates (`release:publish --dry-run`, `release:verify <version>`, `pnpm run check:versions`);
     `pnpm run audit:ci`; `pnpm run check:browser`; the clean CodeRabbit CLI run with its findings
-    table (`cr_cli.ts summary`, or the same table written by hand without the wrapper); the
-    code-review and docs-claims passes; and the security audit record where the plan requires one or
-    the diff crosses a trust boundary (see "Verification"). A `docs/…` branch drops only two items,
-    the CodeRabbit CLI run and the code review, both replaced by the docs-claims pass on its head; a
-    `main` → `develop` back-merge drops the CodeRabbit CLI run (its commits were reviewed). Every
-    other item still applies to both, including the tests that read documentation (they run in
-    `ci:local`) and the website build for the paths `website.yml` watches.
+    table (`cr_cli.ts summary`, or the same table written by hand without the wrapper) — on the
+    head, or on the earlier commit whose run returned no findings, which ends CodeRabbit on the
+    branch; the code-review and docs-claims passes; and the security audit record where the plan
+    requires one or the diff crosses a trust boundary (see "Verification"). A `docs/…` branch drops
+    only two items, the CodeRabbit CLI run and the code review, both replaced by the docs-claims
+    pass on its head; a `main` → `develop` back-merge drops the CodeRabbit CLI run (its commits were
+    reviewed). Every other item still applies to both, including the tests that read documentation
+    (they run in `ci:local`) and the website build for the paths `website.yml` watches.
   - **When the change touches what they check:** `pnpm run check:deploy` (and
     `check:deploy --cluster --workspace`) for deployment output, Dockerfiles, Compose, Kubernetes or
     the CLI templates that write them; `pnpm run test:deno-lane` (or `--include deno-lane`) for
