@@ -586,6 +586,7 @@ export type {
   TransactionalIdempotencyRecord,
 } from './services/idempotency.ts';
 export type {
+  CronScheduleOptions,
   IScheduler,
   RetryOptions,
   ScheduledJob,
@@ -593,6 +594,7 @@ export type {
   SchedulerBackoff,
   SchedulerJobHandler,
 } from './services/scheduler.ts';
+export { CRON_PRESETS } from './scheduling/cron-presets.ts';
 export type {
   ISpan,
   ITelemetryService,

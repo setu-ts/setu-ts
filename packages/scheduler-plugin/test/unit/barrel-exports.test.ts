@@ -39,7 +39,10 @@ describe('barrel exports', () => {
       client,
       lock,
     };
-    const options: SchedulerPluginOptions = { timezone: 'UTC', distributedLock: lockOptions };
+    const options: SchedulerPluginOptions = {
+      timeZone: 'Europe/Berlin',
+      distributedLock: lockOptions,
+    };
 
     expect(options.distributedLock?.storage).toBe('redis');
     expect(options.distributedLock?.ttlMs).toBe(30000);
@@ -86,4 +89,10 @@ describe('barrel exports', () => {
     expect((scheduler as Record<string, unknown>)['cronNextMs']).toBeUndefined();
     expect((scheduler as Record<string, unknown>)['computeBackoffMs']).toBeUndefined();
   });
+});
+
+it('re-exports the cron presets and the cron options type from common', () => {
+  const options: scheduler.CronScheduleOptions = { timeZone: 'Europe/Berlin' };
+  expect(options.timeZone).toBe('Europe/Berlin');
+  expect(scheduler.CRON_PRESETS.EVERY_DAY_AT_3AM).toBe('0 3 * * *');
 });

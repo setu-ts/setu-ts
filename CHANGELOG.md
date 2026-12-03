@@ -8,6 +8,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **`@setu-ts/scheduler-plugin`, `@setu-ts/common`, `@setu-ts/decorator-plugin` (M145, !5).** Cron
+  jobs read their expression in an IANA time zone: `SchedulerPlugin({ timeZone })` sets the default
+  (still `'UTC'`), and `CronScheduleOptions.timeZone` (common; the options type of
+  `IScheduler.cron()`), the `jobs` cron arm's `timeZone` and `@Cron(expr, { timeZone })` set it per
+  job. An unknown zone, an offset such as `'+01:00'` or `null` is a `RangeError` naming it (a
+  `@Cron` method rejects `start()` with it; a `jobs` entry with an `Error` whose `cause` is that
+  `RangeError`). Across a daylight-saving change a fixed-time job (minute and hour fields not
+  starting with `*`) runs once — skipped times at the jump, a repeated time on its first pass — and
+  a job whose minute or hour field starts with `*` runs at every matching instant. `CRON_PRESETS`
+  (common, re-exported by the scheduler) names common expressions, and `@Delay(delayMs, options?)`
+  registers a one-shot job through `scheduler.delay()`. The new `data-retention` example
+  (`setu new --example data-retention`) runs a purge at 03:00 Berlin time.
 - **`@setu-ts/common` (M143l Core follow-up, X1, !3).** `RouteResponseDocumentation` gains an
   optional `content` map naming the response's media types, and the new
   `RouteMediaTypeDocumentation` type (an entry with no `schema` is the OpenAPI 3.1 form for raw
@@ -336,6 +348,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **`@setu-ts/scheduler-plugin` (M145, !5, breaking).** `SchedulerPlugin`'s `timezone` option is
+  renamed `timeZone`, matching `Intl` and the per-job option. An options object that still carries
+  `timezone`, whatever its value, throws an error naming `timeZone` rather than falling back to UTC.
+  Migration: rename the key (`SchedulerPlugin({ timeZone: 'UTC' })`, or drop it, since `'UTC'` is
+  the default).
 - **`@setu-ts/openapi-plugin` (M143l, !3).** An operation's security requirement (a route's own
   `schema.security`, or one derived from its middleware) naming a scheme the document's
   `securitySchemes` do not declare is refused when the document is built (at start-up), for the

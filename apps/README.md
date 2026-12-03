@@ -37,6 +37,7 @@ does not have.
 | [`mcp-tools`](./mcp-tools)                   | MCP scopes, schemas, idempotent retries, validation, rate limits, Origin checks and archive quotas.           |
 | [`semantic-search`](./semantic-search)       | Background indexing, tenant-scoped search, re-ingest replacement and refused filters.                         |
 | [`durable-agent`](./durable-agent)           | An agent run that survives reloads and restarts, a refund approval, and a refund written once.                |
+| [`data-retention`](./data-retention)         | A nightly purge in Berlin's time zone: expired records deleted with their files, held records kept.           |
 | [`ai-chat`](./ai-chat)                       | AI SDK streams, trusted tools, quotas, usage delivery, fallback and OTLP content controls.                    |
 | [`microservices`](./microservices)           | Service A discovers and calls B, plus brokered request/reply.                                                 |
 | [`di-decorators`](./di-decorators)           | A decorated route uses `@Inject`; manual scopes distinguish lifetimes.                                        |

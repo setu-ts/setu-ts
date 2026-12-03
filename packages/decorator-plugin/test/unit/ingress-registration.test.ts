@@ -22,6 +22,7 @@ import {
   CommandHandler,
   Cron,
   Every,
+  Delay,
   Gateway,
   OnClose,
   OnEvent,
@@ -81,7 +82,15 @@ function schedulerDouble(recorded: RecordedSchedule[]): IScheduler {
       });
       return Promise.resolve();
     },
-    delay: async () => {},
+    delay(name, delayMs, handler, options): Promise<void> {
+      recorded.push({
+        name,
+        value: delayMs,
+        invoke: async (job) => await handler(job as never),
+        options,
+      });
+      return Promise.resolve();
+    },
     pause: async () => {},
     resume: async () => {},
     remove: async () => {},
@@ -390,6 +399,66 @@ describe('non-HTTP ingress registration', () => {
       attempts: 1,
     });
     expect(calls).toEqual(['cron', 'interval']);
+  });
+
+  it('registers a one-shot handler with @Delay and passes @Cron its time zone', async () => {
+    const calls: string[] = [];
+    class Jobs {
+      @Cron('0 3 * * *', { timeZone: 'Europe/Berlin' })
+      purge(): void {
+        calls.push('purge');
+      }
+
+      @Delay(5_000, { data: { source: 'delay' } })
+      warm(job: IJob<{ readonly source: string }>): void {
+        calls.push(job.data.source);
+      }
+    }
+
+    const recorded: RecordedSchedule[] = [];
+    const { ctx, lifecycleHooks } = createFakeContext();
+    ctx.services.register(CAPABILITIES.SCHEDULER, schedulerDouble(recorded));
+    await DecoratorPlugin({ ingress: [Jobs] }).register(ctx);
+    const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
+    await hook?.fn();
+
+    expect(recorded.map(({ name, value, options }) => ({ name, value, options }))).toEqual([
+      { name: 'purge', value: '0 3 * * *', options: { timeZone: 'Europe/Berlin' } },
+      { name: 'warm', value: 5_000, options: { data: { source: 'delay' } } },
+    ]);
+    await recorded[1].invoke({
+      id: 'warm-1',
+      name: 'warm',
+      data: { source: 'delay' },
+      attempts: 1,
+    });
+    expect(calls).toEqual(['delay']);
+  });
+
+  it('wraps a @Delay handler in its @UseIngressBehaviors chain, which can short-circuit it', async () => {
+    let handlerRan = false;
+    const kinds: string[] = [];
+    class Jobs {
+      @Delay(1_000)
+      @UseIngressBehaviors({
+        handle: (context) => {
+          kinds.push(`${context.kind}:${context.name}`);
+        },
+      })
+      once(): void {
+        handlerRan = true;
+      }
+    }
+
+    const recorded: RecordedSchedule[] = [];
+    const { ctx, lifecycleHooks } = createFakeContext();
+    ctx.services.register(CAPABILITIES.SCHEDULER, schedulerDouble(recorded));
+    await DecoratorPlugin({ ingress: [Jobs] }).register(ctx);
+    const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
+    await hook?.fn();
+    await recorded[0].invoke({ id: 'once-1', name: 'once', data: undefined, attempts: 1 });
+    expect(kinds).toEqual(['scheduler:once']);
+    expect(handlerRan).toBe(false);
   });
 
   it('registers gateway lifecycle methods and invokes each bound method', async () => {

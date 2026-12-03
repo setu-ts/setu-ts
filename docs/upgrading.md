@@ -179,6 +179,17 @@ version; pnpm warns and keeps the old version; Bun keeps the old version without
 project `setu add websocket` wrote earlier keeps its `^8.18.0` range, so this edit is the fix there
 too.
 
+### Rename `SchedulerPlugin`'s `timezone` option to `timeZone` (`@setu-ts/scheduler-plugin`)
+
+`SchedulerPlugin({ timezone })` is now `SchedulerPlugin({ timeZone })`, the spelling `Intl` and the
+per-job option use. An options object that still has a `timezone` key throws
+`SchedulerPlugin: the 'timezone' option was renamed to 'timeZone' in 0.14.0; pass timeZone instead`
+when the plugin is created, whatever the key's value, so a forgotten rename cannot silently run your
+jobs in UTC. Rename the key, or delete it if it was `'UTC'`, which is still the default (before
+0.14.0 every other value was refused). Other zones are accepted now: `'Europe/Berlin'` runs every
+cron job on Berlin's clock unless the job sets its own `timeZone`, and a name that is not an IANA
+zone, an offset such as `'+01:00'`, or `null` is refused.
+
 ### Malformed WebSocket handshakes are refused on Deno and Workers (`@setu-ts/runtime`)
 
 Deno and Workers now refuse a handshake that Node's `ws` refuses, before the connection opens. A

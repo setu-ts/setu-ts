@@ -101,6 +101,7 @@ import type {
 import {
   CommandHandler,
   Cron,
+  Delay,
   Every,
   Gateway,
   OnEvent,
@@ -119,6 +120,9 @@ class BackgroundWork {
 
   @Every(60_000)
   poll(): void {}
+
+  @Delay(5_000)
+  warmUp(): void {}
 
   @OnEvent('user.created')
   created(_event: IDomainEvent): void {}

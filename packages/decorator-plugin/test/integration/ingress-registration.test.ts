@@ -20,6 +20,7 @@ import { SchedulerPlugin } from '@setu-ts/scheduler-plugin';
 import {
   CommandHandler,
   Cron,
+  Delay,
   Every,
   OnEvent,
   Processor,
@@ -219,6 +220,59 @@ describe('decorated non-HTTP ingress through real plugins', () => {
     await until(() => received.includes('every'), 'the decorated interval job');
     expect(received).toContain('every');
     await app.stop();
+  });
+
+  it('runs a @Delay method once and reads a zoned @Cron in its time zone', async () => {
+    const received: string[] = [];
+    class Jobs {
+      @Delay(5)
+      once(): void {
+        received.push('once');
+      }
+
+      @Cron('0 3 * * *', { timeZone: 'Europe/Berlin' })
+      purge(): void {}
+    }
+
+    const app = createApplication({
+      plugins: [RuntimePlugin(), SchedulerPlugin(), DecoratorPlugin({ ingress: [Jobs] })],
+    });
+    await app.start();
+    try {
+      const scheduler = app.services.get<IScheduler>(CAPABILITIES.SCHEDULER);
+      const berlin = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Europe/Berlin',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+      });
+      // Read back independently of the scheduler: 03:00 on Berlin's wall clock.
+      expect(berlin.format(await scheduler.getNextRun('purge'))).toBe('03:00');
+      await until(() => received.includes('once'), 'the decorated one-shot job');
+      // A one-shot is removed once it has run.
+      await expect(scheduler.getNextRun('once')).rejects.toThrow();
+      expect(received).toEqual(['once']);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('rejects start() when a @Cron time zone is not an IANA name', async () => {
+    class Jobs {
+      @Cron('0 3 * * *', { timeZone: 'Mars/Base' })
+      purge(): void {}
+    }
+
+    const app = createApplication({
+      plugins: [RuntimePlugin(), SchedulerPlugin(), DecoratorPlugin({ ingress: [Jobs] })],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow(
+        `Job 'purge': timeZone "Mars/Base" is not an IANA time zone name`,
+      );
+    } finally {
+      await app.stop();
+    }
   });
 
   it('round-trips a real WebSocket frame through a decorated gateway', async () => {

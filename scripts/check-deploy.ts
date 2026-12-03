@@ -109,6 +109,12 @@ export const EXCLUDED_EXAMPLES: readonly ExcludedExample[] = [
       'Same build shape as rest-api; proves tenant-scoped retrieval through a mock-model smoke.',
   },
   {
+    app: 'data-retention',
+    kind: 'redundant',
+    reason:
+      'Same build shape as rest-api; proves the retention purge through a fixed-clock test and an HTTP smoke.',
+  },
+  {
     app: 'durable-agent',
     kind: 'redundant',
     reason:

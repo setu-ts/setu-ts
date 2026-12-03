@@ -19,6 +19,7 @@ import {
   withDeadline,
 } from '@setu-ts/common';
 import type {
+  CronScheduleOptions,
   HealthCheckResult,
   HealthIndicatorFn,
   ILogger,
@@ -37,7 +38,9 @@ import type {
   IDistributedLock,
   RegistryEntry,
 } from '../interfaces/index.ts';
-import { cronNextMs } from '../cron/cron-parser.ts';
+import { compileCron } from '../cron/cron-parser.ts';
+import { assertTimeZone, DEFAULT_TIME_ZONE, ZoneClock } from '../cron/time-zone.ts';
+import { cronNextInZone } from '../cron/zoned-next.ts';
 import { DEFAULT_ACQUIRE_TIMEOUT_MS } from '../lock/distributed-lock.ts';
 import { JobRegistry } from '../jobs/job-registry.ts';
 import { run } from '../jobs/job-executor.ts';
@@ -73,6 +76,13 @@ export interface SchedulerServiceOptions {
    * @default 5000
    */
   acquireTimeoutMs?: number | undefined;
+  /**
+   * The zone a cron job is read in when it sets none. Refused with a
+   * `RangeError` at construction if it is not an IANA zone name.
+   *
+   * @default 'UTC'
+   */
+  defaultTimeZone?: string | undefined;
 }
 
 /**
@@ -90,6 +100,9 @@ export class SchedulerService implements IScheduler {
   #ttlMs: number;
   #acquireTimeoutMs: number;
   #timing: ProbeTiming;
+  #defaultTimeZone: string;
+  /** One clock (and `Intl` formatter) per canonical zone name in use. */
+  #clocks = new Map<string, ZoneClock>();
   #connected = false;
   #names: Set<string> = new Set();
   /** One cancellation scope per entry's scheduled fire, replaced on resume/re-arm. */
@@ -134,6 +147,24 @@ export class SchedulerService implements IScheduler {
     this.#ttlMs = options?.ttlMs ?? 30000;
     this.#acquireTimeoutMs = acquireTimeoutMs;
     this.#timing = resolveProbeTiming(runtime);
+    const configuredZone: unknown = options?.defaultTimeZone;
+    this.#defaultTimeZone = assertTimeZone(
+      configuredZone === undefined ? DEFAULT_TIME_ZONE : configuredZone,
+      'SchedulerService defaultTimeZone',
+    );
+  }
+
+  /**
+   * The cached clock for a zone already accepted by `assertTimeZone`. Keys are
+   * canonical names, so the cache is bounded by the runtime's zone list.
+   */
+  #clockFor(timeZone: string): ZoneClock {
+    let clock = this.#clocks.get(timeZone);
+    if (clock === undefined) {
+      clock = new ZoneClock(timeZone);
+      this.#clocks.set(timeZone, clock);
+    }
+    return clock;
   }
 
   /**
@@ -261,15 +292,18 @@ export class SchedulerService implements IScheduler {
   }
 
   /**
-   * Schedule a recurring job using a 5-field cron expression (UTC).
+   * Schedule a recurring job using a 5-field cron expression, read in
+   * `options.timeZone` or the service's default zone (see `IScheduler.cron`
+   * for the daylight-saving rule).
    * Long waits use bounded chunks and never dispatch before the due time.
-   * @throws {RangeError} Rejects a non-finite or negative `retry.delay`.
+   * @throws {RangeError} Rejects a non-finite or negative `retry.delay`, or a
+   * `timeZone` that is not an IANA zone name.
    */
   async cron<T = unknown>(
     name: string,
     expression: string,
     handler: SchedulerJobHandler<T>,
-    options?: ScheduleOptions<T>,
+    options?: CronScheduleOptions<T>,
   ): Promise<void> {
     if (!this.#connected) {
       throw new Error('SchedulerService is not connected');
@@ -277,13 +311,21 @@ export class SchedulerService implements IScheduler {
 
     this.#validateRetryDelay(name, options?.retry);
 
+    const clock = this.#clockFor(
+      options?.timeZone === undefined
+        ? this.#defaultTimeZone
+        : assertTimeZone(options.timeZone, `Job '${name}': timeZone`),
+    );
+    const compiled = compileCron(expression);
     const now = this.#runtime.now();
-    const nextRunAtMs = cronNextMs(expression, now);
+    const nextRunAtMs = cronNextInZone(compiled, clock, now);
 
     const entry: CronRegistryEntry<unknown> = {
       name,
       kind: 'cron',
       expression,
+      compiled,
+      clock,
       handler: handler as SchedulerJobHandler<unknown>,
       paused: false,
       nextRunAtMs,
@@ -492,7 +534,7 @@ export class SchedulerService implements IScheduler {
     // arm is needed (or reachable).
     switch (entry.kind) {
       case 'cron':
-        nextRunAtMs = cronNextMs(entry.expression, now);
+        nextRunAtMs = cronNextInZone(entry.compiled, entry.clock, now);
         break;
       case 'every':
         nextRunAtMs = this.#gridAlignedNextRun(now, entry.intervalMs);
@@ -958,7 +1000,7 @@ export class SchedulerService implements IScheduler {
     }
 
     if (entry.kind === 'cron') {
-      entry.nextRunAtMs = cronNextMs(entry.expression, this.#runtime.now());
+      entry.nextRunAtMs = cronNextInZone(entry.compiled, entry.clock, this.#runtime.now());
       this.#armTimer(entry);
     } else {
       entry.nextRunAtMs = this.#gridAlignedNextRun(this.#runtime.now(), entry.intervalMs);

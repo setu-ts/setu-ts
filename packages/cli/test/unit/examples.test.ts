@@ -96,6 +96,21 @@ describe('example scaffolding', () => {
       [...examplePaths('durable-agent')].sort(),
     );
   });
+  it('downloads the data-retention example with the scheduler and decorator ranges', async () => {
+    const h = harness();
+    expect(await h.run(['new', 'demo', '--example', 'data-retention']), h.err.text()).toBe(0);
+    const prefix = '/work/demo/';
+    const manifest = JSON.parse(h.fs.read(`${prefix}package.json`));
+    expect(manifest.dependencies['@setu-ts/scheduler-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/decorator-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/audit-plugin']).toBe(`^${VERSION}`);
+    expect(h.fs.read(`${prefix}src/modules/verifications/verifications.job.ts`)).toContain(
+      "timeZone: 'Europe/Berlin'",
+    );
+    expect(h.fs.writes.map((path) => path.slice(prefix.length)).sort()).toEqual(
+      [...examplePaths('data-retention')].sort(),
+    );
+  });
   it('downloads the semantic-search example with the vector store and AI SDK ranges', async () => {
     const h = harness();
     expect(await h.run(['new', 'demo', '--example', 'semantic-search']), h.err.text()).toBe(0);

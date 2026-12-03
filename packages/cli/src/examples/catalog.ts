@@ -5,6 +5,7 @@ export const EXAMPLES = [
   'mcp-tools',
   'semantic-search',
   'durable-agent',
+  'data-retention',
   'database',
   'di-decorators',
   'cqrs',

@@ -4,6 +4,7 @@ import type { IIngressBehavior, IPipelineBehavior } from '@setu-ts/common';
 import {
   CommandHandler,
   Cron,
+  Delay,
   Every,
   Gateway,
   OnClose,
@@ -59,6 +60,35 @@ describe('non-HTTP ingress decorators', () => {
         handler: 'subscription',
         topic: 'user.created',
         options: { queue: 'workers' },
+      },
+    ]);
+  });
+
+  it('records a one-shot @Delay and a zoned @Cron', () => {
+    class Handlers {
+      @Cron('0 3 * * *', { timeZone: 'Europe/Berlin' })
+      purge(): void {}
+
+      @Delay(5_000)
+      warm(): void {}
+
+      @Delay(0, { data: { source: 'delay' } })
+      now(): void {}
+    }
+
+    expect(metadataStore.getIngress(Handlers)).toEqual([
+      {
+        kind: 'scheduler-cron',
+        handler: 'purge',
+        expression: '0 3 * * *',
+        options: { timeZone: 'Europe/Berlin' },
+      },
+      { kind: 'scheduler-delay', handler: 'warm', delayMs: 5_000 },
+      {
+        kind: 'scheduler-delay',
+        handler: 'now',
+        delayMs: 0,
+        options: { data: { source: 'delay' } },
       },
     ]);
   });

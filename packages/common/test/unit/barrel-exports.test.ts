@@ -1023,3 +1023,9 @@ it('exports the breaker window from the barrel and the subpath as the same funct
   expect(window.failures).toBe(0);
   expect(common.createBreakerWindow(count, () => 0).recordFailure()).toBe(true);
 });
+
+it('exports the cron presets and the cron options type consumed by IScheduler.cron', () => {
+  const options: common.CronScheduleOptions<number> = { timeZone: 'Europe/Berlin', data: 1 };
+  expect(options.timeZone).toBe('Europe/Berlin');
+  expect(common.CRON_PRESETS.EVERY_DAY_AT_3AM).toBe('0 3 * * *');
+});

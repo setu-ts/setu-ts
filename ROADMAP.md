@@ -18106,6 +18106,74 @@ not a pass threshold.
 
 ---
 
+## Milestone 145: Scheduler Ergonomics — Time Zones, Cron Presets and `@Delay`
+
+**Package(s):** `packages/scheduler-plugin`, `packages/common`, `packages/decorator-plugin`; a
+preset test in `packages/queue-plugin`; `apps/data-retention` and its listing in `packages/cli`.
+Ships in `0.14.0`.
+
+**Source:** an identity-verification prototype for a client in Germany (2026-12-03). Its
+data-retention purge must run at 03:00 Berlin time. `SchedulerPlugin` throws for any `timezone`
+other than `'UTC'`, so the job has to be written as `0 2 * * *` in winter and `0 1 * * *` in summer,
+and it drifts an hour at each daylight-saving change.
+
+**The problem.** The scheduler already has `@Cron`/`@Every`, the declarative `jobs` option, retry,
+distributed locking, pause/resume and ingress behaviours. Four things are missing:
+
+- **No time zone.** A cron job can only be written in UTC.
+- **No named expressions.** Every job spells out its five fields.
+- **No one-shot decorator.** `delay()` has no decorator beside `@Cron` and `@Every`.
+- **The README leads with the hardest form**, resolving the capability after `start()`.
+
+**What ships.**
+
+1. **Time zones for cron jobs.** `SchedulerPlugin({ timeZone })` sets the default (renamed from
+   `timezone`, still `'UTC'` by default; a leftover `timezone` key throws an error naming
+   `timeZone`, so it cannot fall back to UTC silently), and `CronScheduleOptions.timeZone` in
+   `common` sets it per job on `cron()`, `@Cron` and the `jobs` cron arm. A zone is any IANA name
+   the runtime's `Intl` accepts. A bad zone or an offset string is a `RangeError` naming it: the
+   `SchedulerPlugin()` call throws it for the default, a job's registration rejects with it, and a
+   `jobs` entry rejects `start()` with an `Error` naming the entry, carrying it as `cause`. On a
+   daylight-saving change, a fixed-time job (minute and hour fields not starting with `*`) runs
+   once: a skipped time runs at the jump, and a repeated time runs on its first pass. An interval
+   job follows real time. `every` and `delay` are not zoned.
+2. **`CRON_PRESETS`** in `common` (re-exported by the scheduler): every minute to every 12 hours,
+   daily at each hour, weekdays, weekends, weekly, monthly, quarterly, yearly.
+3. **`@Delay(delayMs, options?)`** in `decorator-plugin`, mapping to `scheduler.delay()`.
+4. **The scheduler README** leads with the decorators and `jobs`, then time zones and presets, then
+   direct calls.
+5. **`apps/data-retention`**, a runnable example added at the user's request (2026-12-03): purging
+   stays application code, and this is its documented pattern. A purge runs as a `@Cron` job at
+   03:00 `Europe/Berlin` on the memory database and memory storage. It pages expired records by
+   keyset cursor with a per-run cap, deletes files before the record so a re-run after a crash
+   finishes the work, skips records under legal hold, and writes one audit entry per run with counts
+   and the cutoff and no personal data. Its README is the walkthrough: locking across replicas,
+   tenants, telling other services through the outbox, and what backups still hold. It is offered by
+   `setu new --example` and runs under `check:apps`.
+
+**Not in scope.** A retention or purge plugin. Time zones for `QueuePlugin` recurring jobs (a
+separate UTC parser), seconds fields and `L`/`W`/`#` syntax, and Workers, where `SchedulerPlugin`
+refuses to register and Cron Triggers are UTC.
+
+**Gate:** named Berlin, New York, Lord Howe and Santiago cases with literal expected instants; a
+differential test against a brute-force oracle over eight zones around their transitions; the same
+results under Bun and Deno (guarded child processes); every preset parsed by the scheduler and the
+queue calculator; `@Delay` and zoned `@Cron` end to end with the real plugin; every changed file at
+the 90% per-file bar; both publish gates; the example's tests (expired, kept, held, crash then
+re-run) and smoke under `check:apps`.
+
+**Deliverables:**
+
+- [x] Zone-aware cron in `scheduler-plugin`, with `timeZone` on the plugin, `cron()` and `jobs`
+- [x] `CronScheduleOptions` and `CRON_PRESETS` in `common`
+- [x] `@Delay` and zoned `@Cron` in `decorator-plugin`
+- [x] The reordered scheduler README; agent cards, `PUBLIC_API.md`, `docs/decorators.md`,
+      `docs/migration-nestjs.md` and `CHANGELOG.md`
+- [x] `apps/data-retention`, offered by `setu new --example` and listed in `docs/examples.md`
+- [x] **ROADMAP.md** — this section and the Progress Tracking row `145`
+
+---
+
 ## Progress Tracking
 
 | Milestone | Status | Package                                                                                                                                                                                                                                                                                   |
@@ -18413,3 +18481,4 @@ not a pass threshold.
 | 143q      | ✅     | Data lane: database — databases off PostgreSQL (security-audited)                                                                                                                                                                                                                         |
 | 143r      | ✅     | Integrations lane: storage + secrets + mail + notification + feature-flags + localization — provider arms and their options; all 16 rows (V13-131's worker-pool half reads M143i's `WorkerRunOptions.signal`)                                                                             |
 | 144       | ⬜     | cli + website + docs — agent guidance: a repair section per `setu check` finding, `--json`, corrections in the brief, `llms.txt`                                                                                                                                                          |
+| 145       | ✅     | scheduler-plugin + common + decorator-plugin — scheduler ergonomics: per-job IANA time zones with a stated daylight-saving rule, `CRON_PRESETS`, `@Delay`, README led by decorators and `jobs`; the `data-retention` example                                                              |

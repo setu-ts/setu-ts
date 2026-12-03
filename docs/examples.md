@@ -20,11 +20,12 @@ npm start       # serves until stopped
 `--example` creates a standalone Node project, fetching the example from the GitHub release tag
 matching the CLI version. GitHub must be reachable when scaffolding; `--dry-run` only lists paths
 and fetches nothing. Offered examples are `minimal`, `rest-api`, `mcp-tools` (from 0.12.0),
-`semantic-search` (from 0.12.0), `durable-agent` (from 0.12.0), `database`, `di-decorators`, `cqrs`,
-`multi-tenant`, `static-site`, `worker-pool`, `graphql-demo`, `grpc`, `microservices` and
-`realtime`. The Redis-backed smoke checks can exit `77` when Redis is unavailable. For `full-stack`,
-use `--template full-stack`; the other excluded examples, including `ai-chat`, need repository
-scripts or source. See [the CLI guide](./cli.md#start-from-an-example) for the flag restrictions.
+`semantic-search` (from 0.12.0), `durable-agent` (from 0.12.0), `data-retention` (from 0.14.0),
+`database`, `di-decorators`, `cqrs`, `multi-tenant`, `static-site`, `worker-pool`, `graphql-demo`,
+`grpc`, `microservices` and `realtime`. The Redis-backed smoke checks can exit `77` when Redis is
+unavailable. For `full-stack`, use `--template full-stack`; the other excluded examples, including
+`ai-chat`, need repository scripts or source. See [the CLI guide](./cli.md#start-from-an-example)
+for the flag restrictions.
 
 An example is a teaching project, not a production starting point. Some carry fixed demonstration
 values: `rest-api` signs and verifies its tokens with the fixed `DEMO_JWT_SECRET` in
@@ -496,6 +497,43 @@ AGENT_RUNS_PG_URL=postgres://postgres:postgres@localhost:5432/postgres pnpm --di
   finished by a new application on the same PostgreSQL database.
 
 See [Durable agent runs](./durable-runs.md) for the plugin and its guarantees.
+
+### data-retention
+
+**Concept.** The [data retention example](../apps/data-retention) deletes identity verifications
+older than the retention period, with the documents they were decided on, every night at 03:00
+Berlin time. The job is a `@Cron` method with `timeZone: 'Europe/Berlin'`, so it follows Berlin's
+clock through both daylight-saving changes. It pages expired records by keyset cursor with a per-run
+cap, claims each record in a serializable transaction so a legal hold placed mid-run always wins or
+is refused, deletes the record's files before the record so a re-run after a crash finishes the
+work, and writes one audit entry per run, a run an error stopped included, with counts and the
+cutoff and no personal data. A hold change and its own audit entry commit in one serializable
+transaction, so neither exists without the other; on PostgreSQL a concurrent change that loses
+answers 409, and on the memory database changes take turns within one process. Its routes are public
+so the example runs as written; its README says what to put in front of them before real data, and
+walks through locking across replicas, tenants, telling other services through the outbox, and what
+backups still hold.
+
+```bash
+pnpm --dir apps/data-retention run smoke
+```
+
+**Read, in order:**
+
+- [`verifications.service.ts`](../apps/data-retention/src/modules/verifications/verifications.service.ts)
+  — a record lists the storage paths of its files, written files first.
+- [`verifications.retention.ts`](../apps/data-retention/src/modules/verifications/verifications.retention.ts)
+  — the `RETENTION_*` configuration section and the purge.
+- [`verifications.job.ts`](../apps/data-retention/src/modules/verifications/verifications.job.ts) —
+  the nightly job in Berlin's time zone.
+- [`setu.config.ts`](../apps/data-retention/setu.config.ts) — the memory database and storage, the
+  audit plugin's database storage, and the scheduler and decorator plugins.
+- [`verifications.test.ts`](../apps/data-retention/src/modules/verifications/verifications.test.ts)
+  — the purge and the hold path on a fixed clock, including a crash between the file and record
+  deletes and a hold that races the purge.
+- [`postgres.test.ts`](../apps/data-retention/test/postgres.test.ts) — the hold path and the purge's
+  claim on PostgreSQL, run when `OUTBOX_POSTGRES_URL` is set.
+- [`smoke.ts`](../apps/data-retention/smoke.ts) — create, hold and purge over HTTP.
 
 ### multi-tenant
 

@@ -754,7 +754,7 @@ rather than ignored.
 
 **Features:**
 
-- 5-field UTC cron parser
+- 5-field cron parser, read in an IANA time zone (`timeZone`), with `CRON_PRESETS`
 - Fixed-interval and one-shot jobs
 - Retry with backoff
 - Distributed locking

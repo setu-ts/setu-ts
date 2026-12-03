@@ -264,6 +264,54 @@ describe('SchedulerPlugin({ jobs }) registration arms', () => {
     await expect(runInitHooks(harness)).rejects.toThrow('registry exploded');
   });
 
+  it('reads a cron entry in its own timeZone', async () => {
+    const { scheduler } = await boot({
+      jobs: [
+        {
+          trigger: 'cron',
+          name: 'zoned',
+          expression: '0 3 * * *',
+          timeZone: 'Europe/Berlin',
+          handler: (): void => {},
+        },
+      ],
+    });
+    // The fake clock starts at 2023-11-14T22:13:20Z; 03:00 CET is 02:00Z.
+    expect(await scheduler.getNextRun('zoned')).toBe(Date.parse('2023-11-15T02:00:00Z'));
+  });
+
+  it("reads a cron entry without a zone in the plugin's timeZone", async () => {
+    const { scheduler } = await boot({
+      timeZone: 'America/New_York',
+      jobs: [{ trigger: 'cron', name: 'zoned', expression: '0 3 * * *', handler: (): void => {} }],
+    });
+    expect(await scheduler.getNextRun('zoned')).toBe(Date.parse('2023-11-15T08:00:00Z'));
+  });
+
+  it('names the entry when its timeZone is refused, with the RangeError as cause', async () => {
+    const harness = createHarness();
+    const plugin = SchedulerPlugin({
+      jobs: [
+        {
+          trigger: 'cron',
+          name: 'zoned',
+          expression: '0 3 * * *',
+          timeZone: 'Mars/Base',
+          handler: (): void => {},
+        },
+      ],
+    });
+    const failure = await Promise.resolve(plugin.register(harness.ctx)).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toContain(
+      "Failed to schedule SchedulerPlugin({ jobs })[0] (name 'zoned')",
+    );
+    expect((failure as Error).cause).toBeInstanceOf(RangeError);
+  });
+
   it('a cron entry without an expression is a COMPILE error (self-validating)', () => {
     const definitions: readonly SchedulerJobDefinition[] = [
       // @ts-expect-error — `expression` is REQUIRED on the cron arm: without

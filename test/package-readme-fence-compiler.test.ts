@@ -66,7 +66,8 @@ const READMES: Readonly<Record<string, number>> = {
   // M89c: the tenant-in-a-behaviour recipe (`getRepositoryFor`) is the one new
   // fence — gated so it cannot ship uncompilable.
   'packages/multi-tenancy-plugin/README.md': 7,
-  'packages/scheduler-plugin/README.md': 3,
+  // Scheduler time zones: +3 for the decorators, time-zones and presets examples.
+  'packages/scheduler-plugin/README.md': 6,
   // M90i: +1 for the trace-propagation example.
   'packages/queue-plugin/README.md': 11,
   'packages/worker-pool-plugin/README.md': 4,
@@ -101,7 +102,8 @@ const READMES: Readonly<Record<string, number>> = {
   // M117: +1 for the node-redis example; `redis` resolves through the snippet tsconfig to the
   // devDependency `common` already carries, so the fence checks against node-redis's own types.
   // Circuit breaker follow-up: +1 for the createBreakerWindow example (imports the subpath).
-  'packages/common/README.md': 5,
+  // Scheduler time zones: +1 for the CRON_PRESETS example.
+  'packages/common/README.md': 6,
   // M92: +1 for the @Render example.
   // M99d: +1 for the Non-HTTP ingress example (the `ingress` option the README
   // previously documented nowhere).
@@ -181,6 +183,18 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/service-discovery-plugin/README.md': 6,
 };
 
+/**
+ * Example READMEs whose fences are compiled too. Kept apart from `READMES`,
+ * whose keys must equal exactly the package READMEs on disk. The examples'
+ * READMEs are the website's example pages; this one carries a walkthrough
+ * whose code is otherwise checked by nothing.
+ */
+const APP_READMES: Readonly<Record<string, number>> = {
+  // Config section, job, jobs factory, Drizzle isolation bridge, lock, batch
+  // loop, tenants, outbox, test.
+  'apps/data-retention/README.md': 9,
+};
+
 /** Reads every fence the engine would compile from one README. */
 async function compilableFences(readme: string) {
   const markdown = await readFile(readme, 'utf8');
@@ -235,6 +249,12 @@ describe('package README fences compile (X8-8, X6-2/X7-1)', () => {
       counts[readme] = (await compilableFences(readme)).length;
     }
     expect(counts).toEqual(READMES);
+
+    const appCounts: Record<string, number> = {};
+    for (const readme of Object.keys(APP_READMES)) {
+      appCounts[readme] = (await compilableFences(readme)).length;
+    }
+    expect(appCounts).toEqual(APP_READMES);
   });
 
   it('carries no fence inside a blockquote, which the scanner cannot see', async () => {
@@ -244,7 +264,7 @@ describe('package README fences compile (X8-8, X6-2/X7-1)', () => {
     // `createTestApp` example was checked by nothing. Cheaper to keep code out
     // of callouts than to teach every consumer of the scanner about them.
     const offenders: string[] = [];
-    for (const readme of Object.keys(READMES)) {
+    for (const readme of [...Object.keys(READMES), ...Object.keys(APP_READMES)]) {
       const source = await readFile(readme, 'utf8');
       if (/^>\s*```/m.test(source)) offenders.push(readme);
     }
@@ -263,7 +283,7 @@ describe('package README fences compile (X8-8, X6-2/X7-1)', () => {
       const failures: string[] = [];
       const compiler = {};
 
-      for (const readme of Object.keys(READMES)) {
+      for (const readme of [...Object.keys(READMES), ...Object.keys(APP_READMES)]) {
         for (const { fence, classified } of await compilableFences(readme)) {
           const file =
             `${SCRATCH_DIR}/${readme.replaceAll('/', '_')}-${fence.index}` +

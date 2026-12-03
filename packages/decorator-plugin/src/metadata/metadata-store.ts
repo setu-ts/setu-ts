@@ -15,6 +15,7 @@
 import type {
   Component,
   Constructor,
+  CronScheduleOptions,
   IdempotentRouteOptions,
   IIngressBehavior,
   IMetadataStore,
@@ -189,12 +190,18 @@ export type IngressMetadata =
       readonly kind: 'scheduler-cron';
       readonly handler: string;
       readonly expression: string;
-      readonly options?: ScheduleOptions;
+      readonly options?: CronScheduleOptions;
     }
   | {
       readonly kind: 'scheduler-every';
       readonly handler: string;
       readonly intervalMs: number;
+      readonly options?: ScheduleOptions;
+    }
+  | {
+      readonly kind: 'scheduler-delay';
+      readonly handler: string;
+      readonly delayMs: number;
       readonly options?: ScheduleOptions;
     }
   | { readonly kind: 'event'; readonly handler: string; readonly type: string }

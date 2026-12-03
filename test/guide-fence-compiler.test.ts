@@ -162,13 +162,13 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     // M119i: repository setup adds one shell fence.
     // site/--example adds one shell fence. M135: the semantic-search section
     // adds one shell fence. The realtime-clients section adds one. M136: the
-    // durable-agent section adds one.
-    total: 28,
+    // durable-agent section adds one. The data-retention section adds one.
+    total: 29,
     ts: 1,
     compile: 1,
     external: 0,
     pseudocode: 0,
-    skipped: 27,
+    skipped: 28,
   },
   'docs/decorators.md': {
     // 28 at M76. Two blocks left the guide there: the `deno.json` "Enable
@@ -326,14 +326,15 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // grpc-workspace example: +2 skipped shell fences in docs/examples.md.
   // M140e: docs/durable-runs.md's run-budget recipe (+1 compiling).
   // M142: docs/pages.md joins (+8 compiling) and docs/ai.md gains one (+1 compiling).
+  // Scheduler time zones: +1 skipped shell fence in examples.md (data-retention).
   // M143l: docs/pages.md gains the PagePolicy intent example and the invite form
   // (+2 compiling).
-  total: 374,
+  total: 375,
   ts: 275,
   compile: 242,
   external: 33,
   pseudocode: 0,
-  skipped: 99,
+  skipped: 100,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {

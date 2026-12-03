@@ -21,7 +21,9 @@ export type {
 
 // ── Re-exported from @setu-ts/common ────────────────────────────────
 
+export { CRON_PRESETS } from '@setu-ts/common';
 export type {
+  CronScheduleOptions,
   IScheduler,
   RetryOptions,
   ScheduledJob,

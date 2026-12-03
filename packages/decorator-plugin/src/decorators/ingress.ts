@@ -10,6 +10,7 @@
 import '../metadata/symbol-metadata.ts';
 
 import type {
+  CronScheduleOptions,
   IIngressBehavior,
   IPipelineBehavior,
   ProcessOptions,
@@ -40,13 +41,25 @@ export function Processor(name: string, options?: ProcessOptions): SetuMethodDec
 }
 
 /**
- * Registers a UTC cron job. The decorated method name is its scheduler name.
+ * Registers a cron job. The decorated method name is its scheduler name.
  *
- * @param expression - Five-field UTC cron expression
- * @param options - Scheduled job payload and retry options
+ * The expression is read in `options.timeZone`, or the scheduler's default
+ * zone (`'UTC'` unless `SchedulerPlugin({ timeZone })` sets one); see
+ * `IScheduler.cron` for the daylight-saving rule. A zone the runtime does not
+ * recognise rejects `start()`.
+ *
+ * @param expression - Five-field cron expression
+ * @param options - Scheduled job payload, retry options and IANA time zone
  * @returns A standard method decorator
+ * @example
+ * ```typescript
+ * class Retention {
+ *   @Cron('0 3 * * *', { timeZone: 'Europe/Berlin' })
+ *   purge(): void {}
+ * }
+ * ```
  */
-export function Cron(expression: string, options?: ScheduleOptions): SetuMethodDecorator {
+export function Cron(expression: string, options?: CronScheduleOptions): SetuMethodDecorator {
   return methodDecorator((store, target, handler) => {
     store.addIngress(target, {
       kind: 'scheduler-cron',
@@ -70,6 +83,35 @@ export function Every(intervalMs: number, options?: ScheduleOptions): SetuMethod
       kind: 'scheduler-every',
       handler,
       intervalMs,
+      ...(options !== undefined ? { options } : {}),
+    });
+  });
+}
+
+/**
+ * Registers a one-shot job that runs once, `delayMs` after the decorator
+ * plugin registers the class (its `onInit` phase), and is then removed —
+ * `IScheduler.delay()`'s own behaviour. The decorated method name is its
+ * scheduler name. A negative or non-finite `delayMs` rejects `start()`.
+ *
+ * @param delayMs - Delay in milliseconds
+ * @param options - Scheduled job payload and retry options
+ * @returns A standard method decorator
+ * @example
+ * ```typescript
+ * class Startup {
+ *   @Delay(5_000)
+ *   warmCaches(): void {}
+ * }
+ * ```
+ * @since 0.14.0
+ */
+export function Delay(delayMs: number, options?: ScheduleOptions): SetuMethodDecorator {
+  return methodDecorator((store, target, handler) => {
+    store.addIngress(target, {
+      kind: 'scheduler-delay',
+      handler,
+      delayMs,
       ...(options !== undefined ? { options } : {}),
     });
   });
