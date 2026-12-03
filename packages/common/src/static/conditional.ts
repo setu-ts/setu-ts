@@ -25,17 +25,17 @@ export type ConditionalOptions = {
 /**
  * Computes the ETag for a file based on its stat result.
  *
- * **Strong when the runtime reports `mtime`**, weak otherwise. The distinction
- * is load-bearing rather than cosmetic: `If-Range` MUST be ignored when the
- * validator is weak (RFC 9110 §13.1.5), so a weak ETag makes every resumed
- * download restart from byte zero — the feature Range support exists to
- * provide. `size` + `mtime` is exactly what nginx and Apache emit as a STRONG
+ * **Strong when the runtime reports `mtime`**, weak otherwise. A resumed
+ * download is honoured only against a strong tag (RFC 9110 §13.1.5).
+ * `sendStaticFile` sends no ETag at all without an `mtime`, so the weak form
+ * reaches only a direct caller. `size` + `mtime` is exactly what nginx and Apache emit as a STRONG
  * validator for static files, on the reasoning that writing different bytes to
  * a file moves its mtime; our `mtime` is millisecond-precision, so the
  * validator is finer-grained than either.
  *
- * With no `mtime` the validator degrades to size alone, which genuinely cannot
- * prove byte-equality, so it stays weak and `If-Range` is correctly refused.
+ * With no `mtime` the tag degrades to size alone, which cannot prove
+ * byte-equality, so it stays weak. `sendStaticFile` sends no validator at all
+ * in that case.
  *
  * @param stat - The file stat result
  * @returns The ETag string — strong (`"…"`) with an mtime, weak (`W/"…"`) without

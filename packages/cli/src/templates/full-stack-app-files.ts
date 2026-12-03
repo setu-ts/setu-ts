@@ -46,7 +46,9 @@ const rootModule = `import {
   ScrollRestoration,
   useRouteError,
 } from 'react-router';
+import { useContext } from 'react';
 
+import { NonceContext } from '~/lib/nonce.ts';
 import { THEME_SCRIPT } from '~/lib/theme.ts';
 import './app.css';
 
@@ -54,10 +56,19 @@ import './app.css';
  * The document shell. Everything the browser needs before hydration.
  */
 export function Layout({ children }: { children: React.ReactNode }) {
+  // The request's CSP nonce, from entry.server.tsx. The theme script is the one
+  // inline script React Router does not render, so it carries the nonce itself;
+  // <Scripts> and <ScrollRestoration> take ServerRouter's. The browser hides
+  // a nonce attribute's value, so hydration has nothing to patch.
+  const nonce = useContext(NonceContext);
   return (
     <html lang='en' suppressHydrationWarning>
       <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+        <script
+          nonce={nonce}
+          suppressHydrationWarning
+          dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }}
+        />
         <meta charSet='utf-8' />
         <meta name='viewport' content='width=device-width, initial-scale=1' />
         <Meta />
@@ -106,9 +117,10 @@ export function ErrorBoundary() {
 const entryServerModule = `import { renderToReadableStream } from 'react-dom/server';
 import { type EntryContext, isRouteErrorResponse, ServerRouter } from 'react-router';
 import { CAPABILITIES, describeError, type ILogger, maskUrlUserinfo } from '@setu-ts/common';
-import { getService } from '@setu-ts/react-router-plugin';
+import { cspNonceContext, getService } from '@setu-ts/react-router-plugin';
 
 import type { AppLoadContext } from '~/lib/load-context.ts';
+import { NonceContext } from '~/lib/nonce.ts';
 import { requestIdContext } from '~/server/context-keys.server.ts';
 
 /**
@@ -124,18 +136,29 @@ import { requestIdContext } from '~/server/context-keys.server.ts';
  * means the document is NOT delivered incrementally. To stream shell-first,
  * drop the await for browser requests and keep it for crawlers, which need the
  * finished markup.
+ *
+ * The Content-Security-Policy nonce comes from the security headers in
+ * setu.config.ts. React Router puts it on <Scripts>, <Links> and
+ * <ScrollRestoration>; NonceContext hands it to the inline theme script.
  */
 export default async function handleRequest(
   request: Request,
   responseStatusCode: number,
   responseHeaders: Headers,
   routerContext: EntryContext,
+  loadContext: AppLoadContext,
 ): Promise<Response> {
   let didError = false;
+  const nonce = loadContext.get(cspNonceContext) ?? undefined;
+  // Spread, not \`nonce={nonce}\`: without a CSP nonce the prop is left out.
+  const nonceProps = nonce === undefined ? {} : { nonce };
 
   const stream = await renderToReadableStream(
-    <ServerRouter context={routerContext} url={request.url} />,
+    <NonceContext value={nonce}>
+      <ServerRouter context={routerContext} url={request.url} {...nonceProps} />
+    </NonceContext>,
     {
+      ...nonceProps,
       signal: request.signal,
       onError() {
         didError = true;
@@ -196,6 +219,16 @@ startTransition(() => {
 const appCss = `@import "tailwindcss";
 
 ${renderTokenCss()}`;
+
+const nonceModule = `import { createContext } from 'react';
+
+/**
+ * The request's Content-Security-Policy nonce, provided by entry.server.tsx and
+ * read by the inline theme script in root.tsx. Undefined in the browser, where
+ * hydration needs no nonce.
+ */
+export const NonceContext = createContext<string | undefined>(undefined);
+`;
 
 const loadContextModule = `import type { RouterContextKey } from '@setu-ts/react-router-plugin';
 
@@ -819,6 +852,7 @@ export const FULL_STACK_APP_FILES: readonly GeneratedFile[] = [
   { path: 'app/entry.client.tsx', contents: entryClientModule },
   { path: 'app/app.css', contents: appCss },
   { path: 'app/lib/load-context.ts', contents: loadContextModule },
+  { path: 'app/lib/nonce.ts', contents: nonceModule },
   { path: 'app/lib/nav-utils.ts', contents: navUtilsModule },
   { path: 'app/server/context-keys.server.ts', contents: contextKeysModule },
   { path: 'app/server/session.server.ts', contents: sessionAccessModule },
@@ -928,8 +962,40 @@ Tailwind classes with \`cn\` from shadcn's \`cn\` package, which the components 
 The app shell has a fixed header and sidebar and one scrolling content region; navigation resets
 that region. Below the medium breakpoint the sidebar becomes a horizontal navigation row. The header
 toggle cycles system, light and dark and stores the preference locally. A static script is the first
-child of the document head so the theme is applied before paint. If adding a CSP, allow the inline
-theme script by hash or nonce. With JavaScript disabled the page renders light.
+child of the document head so the theme is applied before paint; it carries the request's CSP nonce.
+With JavaScript disabled the page renders light.
+
+## Content Security Policy
+
+\`setu.config.ts\` sends a nonce-based Content Security Policy: \`script-src 'self' 'strict-dynamic'\`
+plus a fresh \`'nonce-…'\` on every request. \`app/entry.server.tsx\` passes the nonce to
+\`ServerRouter\`, which puts it on React Router's scripts, and \`NonceContext\` hands it to the
+inline theme script. Every page the server entry renders reads the nonce, so it is sent
+\`Cache-Control: private, no-store\` and no cache shares it; a resource route that never reads
+\`cspNonceContext\` keeps its own \`Cache-Control\`.
+
+The policy is enforced everywhere except the Vite development server (\`dev.ts\`), where it is
+report-only because Vite injects inline styles and an HMR websocket. Read the CSP reports in the
+browser console before you deploy: every other run, a deployed Worker included, blocks whatever they
+report.
+
+A page that compiles WebAssembly needs more: add \`'wasm-unsafe-eval'\` to \`scriptSrc\`. Set
+\`workerSrc: "'self' blob:"\` too, so the worker sources are named rather than left to how each
+browser carries \`'strict-dynamic'\` trust to a worker. Threaded WebAssembly also needs
+\`crossOriginIsolated\`: set \`crossOriginOpenerPolicy: 'same-origin'\` and
+\`crossOriginEmbedderPolicy: 'require-corp'\` in \`httpSecurity.headers\`.
+
+GraphiQL, which \`setu add graphql\` serves, loads its stylesheet from unpkg and embeds its fonts as
+\`data:\` URLs: add \`https://unpkg.com\` to \`styleSrc\` and set \`fontSrc: "'self' data:"\`, or the
+page renders unstyled. Its scripts need nothing more, because they carry the nonce; do not add unpkg
+to \`scriptSrc\`.
+
+Browsers that follow CSP Level 3, Chromium among them, apply \`formAction: "'self'"\` to the
+redirects after a form \`POST\` too. If you add an OIDC provider with \`rpInitiatedLogout\`, its
+sign-out redirects to the provider's end-session endpoint: add that origin, as in
+\`formAction: "'self' https://login.example.com"\`, or the provider's session stays open. When
+\`postLogoutRedirectUri\` is not this app's own and the provider redirects straight back to it, add
+that origin too, or the browser stops on the blocked redirect back.
 
 ## Middleware
 

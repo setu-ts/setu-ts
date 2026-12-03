@@ -107,6 +107,13 @@ describe('page policies through kernel dispatch', () => {
       expect(hit.statusCode).toBe(200);
       expect(hit.body).toBe('User-agent: *');
       expect(fixture.policyCalls()).toBe(0);
+      // HEAD runs the same public-file step as middleware: headers, no body, no policy.
+      const head = await app.inject({ method: 'HEAD', url: '/robots.txt' });
+      expect(head.statusCode).toBe(200);
+      expect(head.headers.get('content-length')).toBe('13');
+      expect(head.headers.get('etag')).toBe(hit.headers.get('etag'));
+      expect(head.body).toBeNull();
+      expect(fixture.policyCalls()).toBe(0);
       expect((await app.inject({ method: 'GET', url: '/%zz.txt' })).statusCode).toBe(400);
       expect(fixture.policyCalls()).toBe(0);
       const miss = await app.inject({ method: 'GET', url: '/missing' });

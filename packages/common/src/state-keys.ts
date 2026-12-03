@@ -30,6 +30,7 @@
  * | CSRF token access         | `session-plugin`       | `session-plugin:csrf-token-access`         |
  * | per-visitor response      | `session-plugin`       | `session-plugin:per-visitor-response`      |
  * | cookie-dependent response | `session-plugin`       | `session-plugin:cookie-dependent-response` |
+ * | CSP nonce                 | `http-security-plugin` | `http-security-plugin:csp-nonce`           |
  *
  * @module
  */
@@ -130,3 +131,12 @@ export const REQUIRED_SCOPES_STATE_KEY = 'auth-plugin:required-scopes';
  * @since 0.13.0
  */
 export const CSRF_EXEMPT_STATE_KEY = 'session-plugin:csrf-exempt';
+
+/**
+ * The per-request Content-Security-Policy nonce, published by
+ * `http-security-plugin`'s security-headers middleware as a `CspNonceSlot`
+ * and read through `cspNonceOf(ctx)` by React Router, Swagger UI, GraphiQL and
+ * server-rendered views. Absent when no nonce is configured.
+ * @since 0.14.0
+ */
+export const CSP_NONCE_STATE_KEY = 'http-security-plugin:csp-nonce';

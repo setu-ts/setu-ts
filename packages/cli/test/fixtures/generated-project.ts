@@ -464,6 +464,8 @@ export interface ProbeOutcome {
   readonly statuses: Readonly<Record<string, number>>;
   /** The body of each requested path. */
   readonly bodies: Readonly<Record<string, string>>;
+  /** The response headers of each requested path, where the probe kept them. */
+  readonly headers?: Readonly<Record<string, Headers>>;
   /** Everything the process wrote, for a failure message. */
   readonly output: string;
 }
@@ -581,12 +583,14 @@ export async function bootWithGeneratedPermissions(
 ): Promise<ProbeOutcome> {
   const statuses: Record<string, number> = {};
   const bodies: Record<string, string> = {};
+  const headers: Record<string, Headers> = {};
   const { output } = await withGeneratedServer(project, async (origin) => {
     for (const path of paths) {
       const response = await fetch(`${origin}${path}`);
       statuses[path] = response.status;
+      headers[path] = response.headers;
       bodies[path] = await response.text();
     }
   });
-  return { statuses, bodies, output };
+  return { statuses, bodies, headers, output };
 }

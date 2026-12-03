@@ -1,11 +1,11 @@
 /**
  * Static asset handlers — serve built client assets over IFileSystem.
  *
- * Delegates to shared `@setu-ts/common` utilities for content-type resolution,
- * path containment and conditional requests, so both packages read one
- * implementation.
+ * Serves through `@setu-ts/common`'s `sendStaticFile`, the same responder
+ * `static-plugin` uses, so validators, 304, ranges, precompressed sidecars and
+ * streaming have one implementation.
  *
- * Two handlers share one containment reader:
+ * Two handlers share one containment resolver:
  *
  * - {@linkcode createStaticAssetHandler} serves content-hashed build assets
  *   under `assetUrlPrefix` with `immutable` caching.
@@ -14,18 +14,6 @@
  *   with `must-revalidate` caching, because those files (`robots.txt`,
  *   `favicon.ico`) are not content-hashed and an `immutable` year would be
  *   unrecoverable from the browser's side.
- *
- * Both handlers `stat` the file after containment and again after the read,
- * and answer conditional requests (M143l §3.10): when the two stats agree, match
- * the bytes read and carry an `mtime`, they set the strong `"size-mtimeMs"`
- * `ETag` and `Last-Modified`, and answer `304` with `Cache-Control`, `ETag`,
- * `Last-Modified` and no body when the request's validators match — through
- * the shared `computeETag`, `shouldReturn304` and `formatHttpDate`. Otherwise
- * (no trusted stat: a failed stat, a file changed during the read, no `mtime`)
- * the file is sent with no validators and never a `304`. The validators come
- * from `size` and `mtime`, not the content, so they assume a content change
- * moves `mtime`: a same-size rewrite that restores the old `mtime` keeps the
- * old `ETag`.
  *
  * @module
  * @since 0.1.0
@@ -36,15 +24,10 @@ import type {
   IFileSystem,
   IRequestContext,
   RouteHandler,
+  SendStaticFileOptions,
   StatResult,
 } from '@setu-ts/common';
-import {
-  computeETag,
-  contentTypeFor,
-  formatHttpDate,
-  isLexicallyContained,
-  shouldReturn304,
-} from '@setu-ts/common';
+import { assertRealPathContained, isLexicallyContained, sendStaticFile } from '@setu-ts/common';
 
 /**
  * Immutable Cache-Control header value for built assets.
@@ -54,20 +37,26 @@ import {
 const CACHE_CONTROL_IMMUTABLE = 'public, max-age=31536000, immutable';
 
 /**
- * Cache-Control header value for client-build ROOT files. These files are NOT
+ * Default Cache-Control for client-build ROOT files. These files are NOT
  * content-hashed, so the browser must revalidate instead of trusting a cached
- * copy for a year.
+ * copy for a year; the `ETag` makes that revalidation a 304.
  *
  * @since 0.2.0
  */
 const CACHE_CONTROL_MUST_REVALIDATE = 'public, max-age=0, must-revalidate';
 
+/** A file the resolver found inside its root. */
+interface ResolvedFile {
+  readonly path: string;
+  readonly stat: StatResult;
+}
+
 /**
- * Builds a reader that resolves, reads and stats `relativePath` inside
- * `baseDir`, returning `undefined` for every refused or missing read.
+ * Builds a resolver that maps `relativePath` to a regular file inside
+ * `baseDir`, answering `undefined` for every refused or missing path.
  *
- * Both handlers route their reads through this ONE guard so a second root can
- * never grow a second, weaker traversal check:
+ * Both handlers route their lookups through this ONE guard so a second root
+ * can never grow a second, weaker traversal check:
  *
  * 1. Lexical: reject `..` segments in the caller-decoded relative path to
  *    block traversal from the attacker-controlled vector (the URL). Combined
@@ -80,32 +69,27 @@ const CACHE_CONTROL_MUST_REVALIDATE = 'public, max-age=0, must-revalidate';
  *    real path is resolved once (lazily, since `realPath` is async) instead of
  *    on every request. When `realPath` is absent (edge runtimes, minimal
  *    fakes), containment degrades to the lexical guard above.
- * 3. Read failures (missing file, permission) also return `undefined`.
+ * 3. A path that is missing or not a regular file is a miss; one that cannot
+ *    be read is a miss too, at the read (`serveOrMiss`).
  *
- * The `stat` runs AFTER the containment guard, on the same resolved path, so a
- * traversal or symlinked-outside path is never stat'ed or served. The file is
- * stat'ed again after the read: the stat is returned only when both stats agree
- * on size and `mtime`, the size matches the bytes read, and an `mtime` is
- * present. Otherwise (a stat that fails, a minimal fake fs without `stat`, a
- * file rewritten between the calls, no `mtime`) the bytes are returned with no
- * stat, and the response carries no validators at all — a validator that might
- * describe a different version of the file could turn a stale copy into a
- * `304`.
+ * A negotiated `.br`/`.gz` sidecar is checked separately by `contains`, which
+ * {@linkcode sendStaticFile} runs on the sidecar it selects.
  *
  * @param fs - The injected filesystem seam
- * @param baseDir - The directory every read must stay inside
- * @returns A reader mapping a relative path to its bytes and stat, or `undefined`
- * @since 0.2.0
+ * @param baseDir - The directory every served path must stay inside
+ * @returns The resolver and the sidecar containment check
+ * @since 0.14.0
  */
-function createContainedReader(
+function createContainedResolver(
   fs: IFileSystem,
   baseDir: string,
-): (
-  relativePath: string,
-) => Promise<{ bytes: Uint8Array; stat: StatResult | undefined } | undefined> {
+): {
+  resolve: (relativePath: string) => Promise<ResolvedFile | undefined>;
+  contains: (path: string) => Promise<boolean>;
+} {
   let baseRealPath: string | undefined;
 
-  return async (relativePath: string) => {
+  const resolve = async (relativePath: string): Promise<ResolvedFile | undefined> => {
     if (!isLexicallyContained(relativePath)) {
       return undefined;
     }
@@ -127,92 +111,28 @@ function createContainedReader(
       }
     }
 
-    // Stat, read, stat again (M143l §3.10, maintainer decision on #622): the
-    // validators come from the stat, so they are only trusted when the file
-    // did not change across the read. A stat that fails does NOT skip the
-    // read — the file may still be served, just without validators.
-    const statOf = async (): Promise<StatResult | undefined> => {
-      try {
-        return await fs.stat(fullPath);
-      } catch {
-        return undefined;
-      }
-    };
-    const before = await statOf();
-
-    let bytes: Uint8Array;
     try {
-      bytes = await fs.readFile(fullPath);
+      const stat = await fs.stat(fullPath);
+      return stat.isFile ? { path: fullPath, stat } : undefined;
     } catch {
       return undefined;
     }
-    const after = before === undefined ? undefined : await statOf();
-    const stable =
-      before !== undefined &&
-      after !== undefined &&
-      before.mtime !== undefined &&
-      after.mtime !== undefined &&
-      before.mtime.getTime() === after.mtime.getTime() &&
-      before.size === after.size &&
-      before.size === bytes.length;
-    return { bytes, stat: stable ? before : undefined };
   };
-}
 
-/**
- * Sends a served file with its validators (M143l §3.10).
- *
- * With a trusted stat (one that held across the read, with an `mtime`), sets
- * the strong `"size-mtimeMs"` `ETag` and `Last-Modified`, then answers `304`
- * with `Cache-Control`, `ETag`, `Last-Modified` and no body when the request's
- * validators match — `If-None-Match` before `If-Modified-Since`, weak
- * comparison — otherwise the `200` with the body. With no trusted stat it sends
- * the `200` with no validators and never a `304`.
- *
- * @param ctx - The request context
- * @param cacheControl - The `Cache-Control` value for this handler's class
- * @param file - The contained read: the file's bytes and its trusted stat, if any
- * @param contentType - The `Content-Type` for the `200` answer
- * @returns The sent response
- * @since 0.14.0
- */
-function sendWithValidators(
-  ctx: IRequestContext,
-  cacheControl: string,
-  file: { bytes: Uint8Array; stat: StatResult | undefined },
-  contentType: string,
-): HandlerResult {
-  // No trusted stat: no ETag, no Last-Modified, and no 304 — the body is sent.
-  if (file.stat === undefined) {
-    return ctx.response
-      .header('Content-Type', contentType)
-      .header('Cache-Control', cacheControl)
-      .send(file.bytes);
-  }
-  const etag = computeETag(file.stat);
-  const ifNoneMatch = ctx.request.headers.get('If-None-Match') ?? undefined;
-  const ifModifiedSince = ctx.request.headers.get('If-Modified-Since') ?? undefined;
-
-  const response = ctx.response.header('ETag', etag);
-  if (file.stat.mtime !== undefined) {
-    response.header('Last-Modified', formatHttpDate(file.stat.mtime));
-  }
-
-  if (shouldReturn304({ stat: file.stat, ifNoneMatch, ifModifiedSince })) {
-    return response.status(304).header('Cache-Control', cacheControl).send();
-  }
-
-  return response
-    .header('Content-Type', contentType)
-    .header('Cache-Control', cacheControl)
-    .send(file.bytes);
+  return {
+    resolve,
+    contains: (path: string): Promise<boolean> => assertRealPathContained(fs, baseDir, path),
+  };
 }
 
 /**
  * Creates a static-asset `RouteHandler` that serves files from a directory
  * using the injected `IFileSystem`.
  *
- * Returns `404` when `fs` is absent or the requested file is missing.
+ * Serves through {@linkcode sendStaticFile}: `ETag`/`Last-Modified` with 304,
+ * a single `Range`, `.br`/`.gz` sidecars and streaming above 1 MiB, under
+ * `Cache-Control: public, max-age=31536000, immutable`. Returns `404` when
+ * the requested file is missing or is a directory.
  *
  * @param options - Configuration
  * @returns A route handler function
@@ -223,8 +143,9 @@ export function createStaticAssetHandler(options: {
   assetsDir: string;
   assetUrlPrefix: string;
 }): RouteHandler {
-  const { fs, assetsDir, assetUrlPrefix } = options;
-  const read = createContainedReader(fs, assetsDir);
+  const { assetsDir, assetUrlPrefix } = options;
+  const fs = tagReadFailures(options.fs);
+  const { resolve, contains } = createContainedResolver(fs, assetsDir);
 
   return async (ctx) => {
     // Decode the URL path to get the file system path.
@@ -244,17 +165,20 @@ export function createStaticAssetHandler(options: {
       return ctx.response.status(404).send();
     }
 
-    const file = await read(relativePath);
+    const file = await resolve(relativePath);
     if (file === undefined) {
       return ctx.response.status(404).send();
     }
 
-    return sendWithValidators(
-      ctx,
-      CACHE_CONTROL_IMMUTABLE,
-      file,
-      contentTypeFor(`${assetsDir}/${relativePath}`),
-    );
+    const served = await serveOrMiss(ctx, {
+      fs,
+      path: file.path,
+      stat: file.stat,
+      requestPath: decodedPath,
+      cacheControl: CACHE_CONTROL_IMMUTABLE,
+      contains,
+    });
+    return served ?? ctx.response.status(404).send();
   };
 }
 
@@ -266,12 +190,16 @@ export function createStaticAssetHandler(options: {
  * public file.
  *
  * Returns the served {@linkcode HandlerResult} on a hit — including the
- * `400` answer for an undecodable request path — and `undefined` on a miss so
- * the caller can fall through to the next handler (the SSR catch-all).
+ * `400` answer for an undecodable request path — and `undefined` on a miss
+ * (a missing path or a directory) so the caller can fall through to the next
+ * handler (the SSR catch-all).
  *
- * Successful responses carry `Cache-Control: public, max-age=0,
+ * A hit is served through {@linkcode sendStaticFile}: `ETag`/`Last-Modified`
+ * with 304, a single `Range`, `.br`/`.gz` sidecars and streaming above 1 MiB.
+ * `Cache-Control` is `cacheControl` when given, else `public, max-age=0,
  * must-revalidate`: root files are not content-hashed, so an `immutable` year
- * would serve stale content the browser refuses to re-check.
+ * would serve stale content the browser refuses to re-check, while the
+ * validator keeps each revalidation to a 304.
  *
  * @param options - Configuration
  * @returns An attempt handler resolving to a result, or `undefined` on a miss
@@ -280,8 +208,11 @@ export function createStaticAssetHandler(options: {
 export function createPublicFileHandler(options: {
   fs: IFileSystem;
   assetsDir: string;
+  cacheControl?: string | ((requestPath: string) => string) | undefined;
 }): (ctx: IRequestContext) => Promise<HandlerResult | undefined> {
-  const read = createContainedReader(options.fs, options.assetsDir);
+  const fs = tagReadFailures(options.fs);
+  const cacheControl = options.cacheControl ?? CACHE_CONTROL_MUST_REVALIDATE;
+  const { resolve, contains } = createContainedResolver(fs, options.assetsDir);
 
   return async (ctx): Promise<HandlerResult | undefined> => {
     let decodedPath: string;
@@ -298,16 +229,133 @@ export function createPublicFileHandler(options: {
 
     // Strip the single leading slash so the remainder is root-relative;
     // `isLexicallyContained` rejects absolute paths outright.
-    const file = await read(decodedPath.slice(1));
+    const file = await resolve(decodedPath.slice(1));
     if (file === undefined) {
       return undefined;
     }
 
-    return sendWithValidators(
-      ctx,
-      CACHE_CONTROL_MUST_REVALIDATE,
-      file,
-      contentTypeFor(decodedPath),
-    );
+    return serveOrMiss(ctx, {
+      fs,
+      path: file.path,
+      stat: file.stat,
+      requestPath: decodedPath,
+      cacheControl,
+      contains,
+    });
   };
+}
+
+/**
+ * A read of a resolved file that failed; {@linkcode serveOrMiss} turns it into a miss.
+ * @internal Exported for its unit test; not part of the package barrel.
+ */
+export class FileReadFailure extends Error {
+  override readonly name = 'FileReadFailure';
+}
+
+/**
+ * Wraps the filesystem so a failed `readFile` or `readStream` is a
+ * {@linkcode FileReadFailure}, telling it apart from any other error raised
+ * while serving (a throwing `cacheControl` callback, a containment check).
+ *
+ * @param fs - The filesystem
+ * @returns The same filesystem with tagged read failures
+ * @internal Exported for its unit test; not part of the package barrel.
+ */
+export function tagReadFailures(fs: IFileSystem): IFileSystem {
+  const tag = (error: unknown): never => {
+    throw new FileReadFailure('the file could not be read', { cause: error });
+  };
+  // A plain forwarding object rather than a Proxy: a Proxy over a frozen
+  // filesystem may not return anything but the original members.
+  const { realPath, readStream } = fs;
+  return {
+    readFile: async (path) => {
+      try {
+        return await fs.readFile(path);
+      } catch (error) {
+        return tag(error);
+      }
+    },
+    // Forwarded lazily: a filesystem need not have members the handlers
+    // never call (test doubles often carry only `stat` and `readFile`).
+    writeFile: (path, data) => fs.writeFile(path, data),
+    stat: (path) => fs.stat(path),
+    readdir: (path) => fs.readdir(path),
+    mkdir: (path, options) => fs.mkdir(path, options),
+    rm: (path, options) => fs.rm(path, options),
+    ...(realPath === undefined ? {} : { realPath: (path: string) => realPath.call(fs, path) }),
+    ...(readStream === undefined
+      ? {}
+      : {
+          readStream: async (
+            path: string,
+            options?: { readonly start?: number; readonly end?: number },
+          ) => {
+            try {
+              // On Node and Bun the stream comes back before the file is open,
+              // so a failed open first shows at the first read (Deno rejects
+              // the call itself): pull that read here, so an unreadable file
+              // fails before any header is sent.
+              return await primed(await readStream.call(fs, path, options));
+            } catch (error) {
+              return tag(error);
+            }
+          },
+        }),
+  };
+}
+
+/**
+ * Reads a stream's first chunk now and returns a stream that replays it, then
+ * the rest. A read error (a file that cannot be opened) therefore rejects
+ * here; cancelling the returned stream cancels the source.
+ *
+ * @param source - The file stream
+ * @returns The same bytes, with the first read already done
+ * @internal Exported for its unit test; not part of the package barrel.
+ */
+export async function primed(
+  source: ReadableStream<Uint8Array>,
+): Promise<ReadableStream<Uint8Array>> {
+  const reader = source.getReader();
+  let first: ReadableStreamReadResult<Uint8Array> | undefined = await reader.read();
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const result = first ?? (await reader.read());
+      first = undefined;
+      if (result.done) controller.close();
+      else controller.enqueue(result.value);
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+}
+
+/**
+ * Serves a resolved file, or answers `undefined` when reading it fails.
+ *
+ * The resolver only stats the file; the read happens inside
+ * {@linkcode sendStaticFile}, before any response header is set. A file the
+ * process may stat but not read, or one removed between the stat and the read
+ * (a build folder replaced during a deploy), is a miss, as it was when the
+ * resolver read the file itself, never a 500; a stream's first chunk is read
+ * before anything is sent, so this holds above `maxBufferBytes` too. Any other
+ * error propagates.
+ *
+ * @param ctx - The request context
+ * @param options - The `sendStaticFile` options, over a {@linkcode tagReadFailures} filesystem
+ * @returns The served result, or `undefined` on a read failure
+ */
+async function serveOrMiss(
+  ctx: IRequestContext,
+  options: SendStaticFileOptions,
+): Promise<HandlerResult | undefined> {
+  try {
+    return await sendStaticFile(ctx, options);
+  } catch (error) {
+    if (error instanceof FileReadFailure) return undefined;
+    throw error;
+  }
 }

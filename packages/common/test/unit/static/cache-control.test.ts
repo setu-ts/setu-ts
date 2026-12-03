@@ -4,7 +4,7 @@ import {
   DEFAULT_MUTABLE,
   IMMUTABLE_PATTERN,
   resolveCacheControl,
-} from '../../src/http/cache-control.ts';
+} from '../../../src/static/cache-control.ts';
 
 describe('resolveCacheControl', () => {
   it('should return immutable for hashed assets', () => {

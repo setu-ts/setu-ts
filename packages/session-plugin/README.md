@@ -465,7 +465,7 @@ The session reaches loaders and actions through the SSR plugin's existing `popul
 
 ```typescript
 ReactRouterPlugin({
-  serverBuildPath: './build/server/index.js',
+  serverBuildPath: new URL('./build/server/index.js', import.meta.url).href,
   populateLoadContext: (ctx, context) => {
     context.set(sessionContext, getSession(ctx));
   },

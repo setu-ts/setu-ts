@@ -5,25 +5,7 @@
  */
 
 import type { IFileSystem, RouteHandler, StatResult } from '@setu-ts/common';
-import {
-  computeETag,
-  contentTypeFor,
-  formatHttpDate,
-  isLexicallyContained,
-  shouldReturn304,
-} from '@setu-ts/common';
-import { resolveCacheControl } from '../http/cache-control.ts';
-import {
-  formatContentRange,
-  isRangeUnsatisfiable,
-  parseRange,
-  shouldHonourRange,
-} from '../http/range.ts';
-import {
-  contentEncodingFor,
-  findPrecompressedSidecar,
-  getOriginalContentType,
-} from '../http/precompressed.ts';
+import { assertRealPathContained, isLexicallyContained, sendStaticFile } from '@setu-ts/common';
 
 /**
  * Options for creating a static handler.
@@ -73,6 +55,7 @@ export function normalizePrefix(prefix: string): string {
  *
  * @param options - Handler options
  * @returns A RouteHandler function
+ * @throws {RangeError} When `maxBufferBytes` is not a finite, non-negative number
  * @since 0.1.0
  */
 export function createStaticHandler(options: StaticHandlerOptions): RouteHandler {
@@ -88,9 +71,17 @@ export function createStaticHandler(options: StaticHandlerOptions): RouteHandler
     compressed = true,
     maxBufferBytes = 1_048_576,
   } = options;
+  if (!Number.isFinite(maxBufferBytes) || maxBufferBytes < 0) {
+    // NaN or Infinity would make every file buffer whole instead of streaming.
+    throw new RangeError('StaticPlugin maxBufferBytes must be a finite, non-negative number');
+  }
 
   // Normalize prefix once at handler creation time
   const normalizedPrefix = normalizePrefix(urlPrefix);
+
+  // A negotiated `.br`/`.gz` sidecar is a second path this handler never
+  // resolved; it must stay inside `root` like the file it stands in for.
+  const contains = (path: string): Promise<boolean> => assertRealPathContained(fs, root, path);
 
   return async (ctx) => {
     // Decode the URL path
@@ -171,13 +162,20 @@ export function createStaticHandler(options: StaticHandlerOptions): RouteHandler
           const fallbackPath = `${root}/${fallback}`;
           try {
             const fallbackStat = await fs.stat(fallbackPath);
-            if (fallbackStat.isFile) {
-              return serveFile(ctx, fs, fallbackPath, fallbackStat, {
+            // The fallback is a second path the request never named: a
+            // symlinked fallback whose real path leaves `root` is not served.
+            if (fallbackStat.isFile && (await contains(fallbackPath))) {
+              return sendStaticFile(ctx, {
+                fs,
+                path: fallbackPath,
+                stat: fallbackStat,
+                contains,
                 cacheControl,
                 requestPath: callbackPath(`/${fallback}`),
                 etag,
                 ranges,
                 maxBufferBytes,
+                compressed,
               });
             }
           } catch {
@@ -194,8 +192,13 @@ export function createStaticHandler(options: StaticHandlerOptions): RouteHandler
         const indexPath = `${fullPath}/${index}`;
         try {
           const indexStat = await fs.stat(indexPath);
-          if (indexStat.isFile) {
-            return serveFile(ctx, fs, indexPath, indexStat, {
+          // As for the fallback: a symlinked index leaving `root` is not served.
+          if (indexStat.isFile && (await contains(indexPath))) {
+            return sendStaticFile(ctx, {
+              fs,
+              path: indexPath,
+              stat: indexStat,
+              contains,
               cacheControl,
               requestPath: callbackPath(
                 rootRelative === '/' ? `/${index}` : `${rootRelative}/${index}`,
@@ -203,6 +206,7 @@ export function createStaticHandler(options: StaticHandlerOptions): RouteHandler
               etag,
               ranges,
               maxBufferBytes,
+              compressed,
             });
           }
         } catch {
@@ -213,7 +217,11 @@ export function createStaticHandler(options: StaticHandlerOptions): RouteHandler
     }
 
     // Serve the file
-    return serveFile(ctx, fs, fullPath, stat, {
+    return sendStaticFile(ctx, {
+      fs,
+      path: fullPath,
+      stat: stat,
+      contains,
       cacheControl,
       requestPath: callbackPath(rootRelative),
       etag,
@@ -222,273 +230,4 @@ export function createStaticHandler(options: StaticHandlerOptions): RouteHandler
       compressed,
     });
   };
-}
-
-/**
- * Serves a file with all HTTP features (ETag, Range, compression).
- *
- * @param ctx - The request context
- * @param fs - The filesystem
- * @param fullPath - The full filesystem path
- * @param stat - The file stat result
- * @param options - Serving options
- * @returns The response
- * @since 0.1.0
- */
-async function serveFile(
-  ctx: Parameters<RouteHandler>[0],
-  fs: IFileSystem,
-  fullPath: string,
-  stat: StatResult,
-  options: {
-    cacheControl?: string | ((requestPath: string) => string) | undefined;
-    /**
-     * The FULL request path of the ORIGINAL resource, leading '/' and INCLUDING
-     * `urlPrefix` — drives Cache-Control. `callbackPath` has already prepended
-     * the prefix, and this is never the `.br`/`.gz` sidecar's path, so a hashed
-     * asset keeps its policy whichever encoding is negotiated.
-     */
-    requestPath: string;
-    etag?: boolean | undefined;
-    ranges?: boolean | undefined;
-    compressed?: boolean | undefined;
-    maxBufferBytes?: number | undefined;
-  },
-): Promise<ReturnType<RouteHandler>> {
-  const {
-    cacheControl,
-    requestPath,
-    etag = true,
-    ranges = true,
-    compressed = true,
-    maxBufferBytes = 1_048_576,
-  } = options;
-
-  let selected = {
-    path: fullPath,
-    stat,
-    contentEncoding: undefined as string | undefined,
-  };
-
-  // Select the representation before evaluating conditionals. RFC 9110 requires
-  // validators to be compared with the selected representation, not its source.
-  if (compressed) {
-    const acceptEncoding = ctx.request.headers.get('Accept-Encoding') ?? undefined;
-    const sidecar = await findPrecompressedSidecar({
-      fs,
-      originalPath: fullPath,
-      originalStat: stat,
-      acceptEncoding,
-    });
-
-    if (sidecar) {
-      // `findPrecompressedSidecar` already stat'ed it; re-statting would cost a
-      // second filesystem round trip per compressed request.
-      selected = {
-        path: sidecar.path,
-        stat: sidecar.stat,
-        contentEncoding: contentEncodingFor(sidecar.format),
-      };
-    }
-  }
-
-  if (etag) {
-    const ifNoneMatch = ctx.request.headers.get('If-None-Match') ?? undefined;
-    const ifModifiedSince = ctx.request.headers.get('If-Modified-Since') ?? undefined;
-
-    if (shouldReturn304({ etag: true, stat: selected.stat, ifNoneMatch, ifModifiedSince })) {
-      const response = ctx.response
-        .status(304)
-        .header('Cache-Control', resolveCacheControl(requestPath, { cacheControl }))
-        .appendHeader('Vary', 'Accept-Encoding');
-      const etagValue = computeETag(selected.stat);
-      response.header('ETag', etagValue);
-      if (selected.stat.mtime) {
-        response.header('Last-Modified', formatHttpDate(selected.stat.mtime));
-      }
-      if (selected.contentEncoding) {
-        response.header('Content-Encoding', selected.contentEncoding);
-      }
-      return response.send();
-    }
-  }
-
-  return serveCompressedFile(ctx, fs, selected.path, selected.stat, selected.contentEncoding, {
-    cacheControl,
-    // The ORIGINAL path, so a hashed asset keeps `immutable` when a sidecar is
-    // negotiated. The sidecar path never matches the content-hash pattern.
-    requestPath,
-    etag,
-    ranges,
-    maxBufferBytes,
-    contentType: selected.contentEncoding ? getOriginalContentType(fullPath) : undefined,
-  });
-}
-
-/**
- * Serves a file (possibly compressed) with Range support.
- *
- * @param ctx - The request context
- * @param fs - The filesystem
- * @param fullPath - The full filesystem path
- * @param stat - The file stat result
- * @param contentEncoding - The Content-Encoding header value
- * @param options - Serving options
- * @returns The response
- * @since 0.1.0
- */
-async function serveCompressedFile(
-  ctx: Parameters<RouteHandler>[0],
-  fs: IFileSystem,
-  fullPath: string,
-  stat: StatResult,
-  contentEncoding: string | undefined,
-  options: {
-    cacheControl?: string | ((requestPath: string) => string) | undefined;
-    /**
-     * The FULL request path of the ORIGINAL resource, leading '/' and INCLUDING
-     * `urlPrefix` — drives Cache-Control. `callbackPath` has already prepended
-     * the prefix, and this is never the `.br`/`.gz` sidecar's path, so a hashed
-     * asset keeps its policy whichever encoding is negotiated.
-     */
-    requestPath: string;
-    etag?: boolean | undefined;
-    ranges?: boolean | undefined;
-    maxBufferBytes?: number | undefined;
-    contentType?: string | undefined;
-  },
-): Promise<ReturnType<RouteHandler>> {
-  const {
-    cacheControl,
-    requestPath,
-    etag = true,
-    ranges = true,
-    maxBufferBytes = 1_048_576,
-    contentType,
-  } = options;
-
-  const fileContentType = contentType ?? contentTypeFor(fullPath);
-  const cacheControlValue = resolveCacheControl(requestPath, { cacheControl });
-  const etagValue = etag ? computeETag(stat) : undefined;
-
-  // Check Range request
-  if (ranges) {
-    const rangeHeader = ctx.request.headers.get('Range') ?? undefined;
-    const ifRange = ctx.request.headers.get('If-Range') ?? undefined;
-
-    if (
-      rangeHeader &&
-      shouldHonourRange({ size: stat.size, rangeHeader, ifRange, etag: etagValue })
-    ) {
-      const parsedRange = parseRange(rangeHeader, stat.size);
-      if (parsedRange) {
-        const rangeLength = parsedRange.end - parsedRange.start + 1;
-        const isHead = ctx.request.method === 'HEAD';
-
-        // Read the range. A HEAD response carries no body, so nothing is opened
-        // for it — opening a stream and then discarding it would hold the file
-        // descriptor open until GC, leaking one per HEAD request.
-        let body: Uint8Array | ReadableStream<Uint8Array> | undefined;
-        if (!isHead) {
-          if (fs.readStream && stat.size > maxBufferBytes) {
-            body = await fs.readStream(fullPath, {
-              start: parsedRange.start,
-              end: parsedRange.end,
-            });
-          } else {
-            const fileBytes = await fs.readFile(fullPath);
-            body = fileBytes.slice(parsedRange.start, parsedRange.end + 1);
-          }
-        }
-
-        const response = ctx.response
-          .status(206)
-          .header('Content-Type', fileContentType)
-          .header('Content-Range', formatContentRange(parsedRange, stat.size))
-          .header('Content-Length', rangeLength.toString())
-          .header('Accept-Ranges', 'bytes')
-          .header('Cache-Control', cacheControlValue)
-          .appendHeader('Vary', 'Accept-Encoding');
-
-        if (etagValue) {
-          response.header('ETag', etagValue);
-        }
-        if (stat.mtime) {
-          response.header('Last-Modified', formatHttpDate(stat.mtime));
-        }
-        if (contentEncoding) {
-          response.header('Content-Encoding', contentEncoding);
-        }
-
-        if (isHead || body === undefined) {
-          return response.send();
-        }
-
-        if (body instanceof ReadableStream) {
-          return response.stream(body);
-        }
-        return response.send(body);
-      }
-
-      // Range header present but unparseable (e.g. multi-range with comma)
-      // or unsatisfiable (e.g. start >= size): serve full file per RFC 9110.
-      if (parsedRange === null) {
-        if (isRangeUnsatisfiable(rangeHeader!, stat.size)) {
-          const response = ctx.response
-            .status(416)
-            .header('Content-Range', `bytes */${stat.size}`)
-            .header('Cache-Control', cacheControlValue)
-            .appendHeader('Vary', 'Accept-Encoding');
-          if (etagValue) {
-            response.header('ETag', etagValue);
-          }
-          if (stat.mtime) {
-            response.header('Last-Modified', formatHttpDate(stat.mtime));
-          }
-          return response.send();
-        }
-        // Continue to full-file response below.
-      }
-    }
-  }
-
-  // Full file response. As on the range path above, a HEAD carries no body, so
-  // nothing is opened for it — otherwise every HEAD on a file larger than
-  // `maxBufferBytes` would leak the descriptor the stream holds.
-  const isHead = ctx.request.method === 'HEAD';
-  let body: Uint8Array | ReadableStream<Uint8Array> | undefined;
-  if (!isHead) {
-    if (fs.readStream && stat.size > maxBufferBytes) {
-      body = await fs.readStream(fullPath);
-    } else {
-      body = await fs.readFile(fullPath);
-    }
-  }
-
-  const response = ctx.response
-    .status(200)
-    .header('Content-Type', fileContentType)
-    .header('Content-Length', stat.size.toString())
-    .header('Accept-Ranges', 'bytes')
-    .header('Cache-Control', cacheControlValue)
-    .appendHeader('Vary', 'Accept-Encoding');
-
-  if (etagValue) {
-    response.header('ETag', etagValue);
-  }
-  if (stat.mtime) {
-    response.header('Last-Modified', formatHttpDate(stat.mtime));
-  }
-  if (contentEncoding) {
-    response.header('Content-Encoding', contentEncoding);
-  }
-
-  if (isHead || body === undefined) {
-    return response.send();
-  }
-
-  if (body instanceof ReadableStream) {
-    return response.stream(body);
-  }
-  return response.send(body);
 }

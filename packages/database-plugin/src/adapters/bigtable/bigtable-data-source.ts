@@ -15,6 +15,8 @@
  *
  * @module
  */
+
+import { CONDITIONAL_WRITES_EXCLUSIVE, KEY_COLUMNS } from '../../encryption/key-columns.ts';
 import { assertPrimaryKeyUnchanged, InvalidCursorError } from '@setu-ts/common';
 
 import type {
@@ -278,6 +280,9 @@ export function createBigtableDataSource(
   };
 
   return {
+    [KEY_COLUMNS]: target.keyFields,
+    // In a unit of work a conditional write must be the row's only write.
+    ...(options.buffer === undefined ? {} : { [CONDITIONAL_WRITES_EXCLUSIVE]: true }),
     async findAll(query: NormalizedQuery): Promise<Record<string, unknown>[]> {
       const plan = planBigtableScan(target, query);
       if (plan.empty) return [];

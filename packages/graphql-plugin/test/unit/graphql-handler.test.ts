@@ -436,6 +436,7 @@ describe('createGraphqlHandler', () => {
       } as unknown as Request,
       response: mock,
       query: {},
+      state: new Map<string, unknown>(),
       params: {},
       get: () => undefined,
     } as unknown as IRequestContext;

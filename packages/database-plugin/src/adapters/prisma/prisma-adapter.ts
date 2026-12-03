@@ -9,6 +9,8 @@
  *
  * @module
  */
+
+import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
 import { assertPrimaryKeyUnchanged, InvalidCursorError } from '@setu-ts/common';
 
 import type {
@@ -1081,6 +1083,7 @@ function createPrismaDataSourceInner(
   };
 
   return {
+    [KEY_COLUMNS]: keyColumns,
     async findById(id) {
       if (typeof id === 'object' && compoundKeyField === undefined) {
         throw new UnsupportedQueryFeatureError(

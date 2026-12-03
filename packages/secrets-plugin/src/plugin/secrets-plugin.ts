@@ -29,6 +29,7 @@ import type {
   SecretsProviderType,
 } from '../interfaces/index.ts';
 import { SecretsService } from '../services/secrets-service.ts';
+import { createSecretsFieldKeyring, validateFieldKeysOption } from '../services/field-keyring.ts';
 import { EnvProvider } from '../providers/env-provider.ts';
 import { AwsKmsProvider } from '../providers/aws-kms.ts';
 import { GcpSecretManagerProvider } from '../providers/gcp-secret-manager.ts';
@@ -151,12 +152,17 @@ export function SecretsPlugin(options?: SecretsPluginOptions): IPlugin {
     throw new TypeError('options.configFallback must be a boolean.');
   }
   const useConfigFallback = providerType === 'env' && configFallbackOption !== false;
+  const fieldKeys = options?.fieldKeys;
+  if (fieldKeys !== undefined) validateFieldKeysOption(fieldKeys);
 
   return {
     name: PLUGIN_NAME,
     version: VERSION,
     optionalDependencies: [CAPABILITIES.LOGGER, CAPABILITIES.CONFIG],
-    provides: [CAPABILITIES.SECRETS],
+    provides:
+      fieldKeys === undefined
+        ? [CAPABILITIES.SECRETS]
+        : [CAPABILITIES.SECRETS, CAPABILITIES.FIELD_KEYRING],
     priority: PLUGIN_PRIORITY.NORMAL,
 
     async register(ctx: IPluginContext): Promise<void> {
@@ -175,6 +181,12 @@ export function SecretsPlugin(options?: SecretsPluginOptions): IPlugin {
 
       const service = new SecretsService(provider, buildServiceOptions(providerOptions, ctx));
       ctx.services.register<ISecretManager>(CAPABILITIES.SECRETS, service);
+      if (fieldKeys !== undefined) {
+        ctx.services.register(
+          CAPABILITIES.FIELD_KEYRING,
+          createSecretsFieldKeyring(service, ctx.runtime.subtle, fieldKeys),
+        );
+      }
 
       const logger = resolveLogger(ctx);
       // Log metadata only — never a secret value (AI_GUIDELINES §13.3).

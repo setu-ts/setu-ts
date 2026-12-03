@@ -11,6 +11,8 @@
  *
  * @module
  */
+
+import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
 import { assertPrimaryKeyUnchanged, InvalidCursorError } from '@setu-ts/common';
 
 import type {
@@ -199,6 +201,7 @@ export function createMongoDataSource(
   };
 
   return {
+    [KEY_COLUMNS]: target.primaryKey,
     findAll: async (query: NormalizedQuery): Promise<Record<string, unknown>[]> => {
       const { filter: translatedFilter, options: findOptions } = translateQuery(
         mapQueryToDriver(query, target),

@@ -137,17 +137,18 @@ page that only read the session is marked `Vary: Cookie`, so it is stored for vi
 cookies only. The session plugin also sets `PER_VISITOR_RESPONSE_STATE_KEY` on a request that writes
 its session (an application key set, deleted or cleared, a `regenerate()` or a `destroy()`), reads a
 CSRF token, or reads a restored session holding application data, and `cacheMiddleware` never stores
-such a response, even when the handler marks it `public`. One case stays the application's: a
-response personalised without the session API (through `ctx.request.user` or a bearer token, say)
-that the handler marks `public` keeps that directive with no `Vary: Cookie`, so it can be stored and
-replayed (`RequestCacheMarking.finish()` keeps an application directive, as it must for public
-assets). A page that read the session depends on the visitor's cookies even when its handler
-replaces the plugin's `Vary: Cookie` and sets `public`: the session plugin sets
-`COOKIE_DEPENDENT_RESPONSE_STATE_KEY` at the first read, and `cacheMiddleware` stores such a
-response only for a request carrying no cookie and no `Authorization`, with `Cookie` added to the
-stored `Vary`, whichever side of the session middleware it runs on. Never mark a personalised
-response `public`. Register `cacheMiddleware` outside the session middleware (a priority below 260)
-where you can, so a cached anonymous page is replayed before any session work.
+such a response, even when the handler marks it `public`. Reading a CSP nonce (`cspNonceOf` from
+`@setu-ts/common`, under `@setu-ts/http-security-plugin`'s `nonce` option) sets the same key. One
+case stays the application's: a response personalised without the session API (through
+`ctx.request.user` or a bearer token, say) that the handler marks `public` keeps that directive with
+no `Vary: Cookie`, so it can be stored and replayed (`RequestCacheMarking.finish()` keeps an
+application directive, as it must for public assets). A page that read the session depends on the
+visitor's cookies even when its handler replaces the plugin's `Vary: Cookie` and sets `public`: the
+session plugin sets `COOKIE_DEPENDENT_RESPONSE_STATE_KEY` at the first read, and `cacheMiddleware`
+stores such a response only for a request carrying no cookie and no `Authorization`, with `Cookie`
+added to the stored `Vary`, whichever side of the session middleware it runs on. Never mark a
+personalised response `public`. Register `cacheMiddleware` outside the session middleware (a
+priority below 260) where you can, so a cached anonymous page is replayed before any session work.
 
 ## Exports
 

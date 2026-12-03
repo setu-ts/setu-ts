@@ -1002,6 +1002,13 @@ app.router.get('/account', (ctx) =>
 );
 ```
 
+- **A `form-action` CSP directive must name the provider.** CSP Level 3 applies `form-action` to the
+  redirect that follows the form's `POST`, and Chromium enforces it, so under `form-action 'self'`
+  the redirect to the provider's end-session endpoint is blocked: the local session ends, but the
+  provider's does not. Add the end-session endpoint's origin to `formAction` (for example
+  `formAction: "'self' https://login.example.com"`), and the origin of `postLogoutRedirectUri` too
+  when it is not this application's own and the provider redirects straight back: that redirect is
+  checked as well.
 - **What sign-out revokes depends on the session strategy.** With `SessionPlugin({ store })` the
   stored entry is deleted, so a cookie copied before sign-out stops authenticating at once. With the
   default encrypted-cookie strategy nothing server-side exists to delete, and a copied cookie keeps

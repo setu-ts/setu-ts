@@ -15,6 +15,41 @@
 import type { DatabaseAdapterOptions, IDatabaseService, IRepository } from '../interfaces/index.ts';
 import type { IUnitOfWork } from '../interfaces/index.ts';
 import { BaseRepository, type DataSource } from '../repositories/base-repository.ts';
+import { encryptingDataSource } from '../encryption/encrypting-data-source.ts';
+import type { EntityEncryptionPlan, FieldCipher } from '../encryption/field-encryption.ts';
+
+/**
+ * The field-level encryption a {@linkcode DatabaseService} applies: the
+ * validated plan per entity and the cipher over the configured keyring.
+ *
+ * @internal
+ */
+export interface DatabaseServiceEncryption {
+  /** The plan per encrypted entity. */
+  readonly plans: ReadonlyMap<string, EntityEncryptionPlan>;
+  /** The cipher over the keyring. */
+  readonly cipher: FieldCipher;
+}
+
+/** Each service's field encryption, set once by the plugin. */
+const FIELD_ENCRYPTION = new WeakMap<DatabaseService, DatabaseServiceEncryption>();
+
+/**
+ * Gives a service field-level encryption, from `DatabasePlugin`'s `encryption`
+ * option. `wrapDataSource` then applies it innermost, so every repository and
+ * unit of work sees plaintext. Not
+ * exported from the package barrel: the plugin is the one caller.
+ *
+ * @param service - The service
+ * @param encryption - The validated plans and the cipher
+ * @internal
+ */
+export function applyFieldEncryption(
+  service: DatabaseService,
+  encryption: DatabaseServiceEncryption,
+): void {
+  FIELD_ENCRYPTION.set(service, encryption);
+}
 import { UnitOfWork } from '../unitOfWork/unit-of-work.ts';
 import type { DatabaseAdapterType } from '../interfaces/index.ts';
 import type {
@@ -534,7 +569,13 @@ export class DatabaseService implements IDatabaseService {
    * @param ds - Underlying data source
    * @returns Wrapped data source
    */
-  private wrapDataSource(entity: string, ds: DataSource): DataSource {
+  private wrapDataSource(entity: string, raw: DataSource): DataSource {
+    const encryption = FIELD_ENCRYPTION.get(this);
+    const plan = encryption?.plans.get(entity);
+    const ds =
+      plan === undefined || encryption === undefined
+        ? raw
+        : encryptingDataSource(plan, raw, encryption.cipher);
     const enabled = this._options?.logQueries === true && this._logger !== undefined;
     const logger = this._logger;
     const now = this._now;
@@ -585,7 +626,7 @@ export class DatabaseService implements IDatabaseService {
               try {
                 const result = await findPageImpl(query);
                 if (enabled && logger !== undefined) {
-                  const accessPath = accessPathOf(ds);
+                  const accessPath = accessPathOf(raw);
                   logger.debug(`[${entity}] findPage`, {
                     operation: 'findPage',
                     durationMs: now() - start,
@@ -641,7 +682,7 @@ export class DatabaseService implements IDatabaseService {
         try {
           const result = await ds.findAll(query);
           if (enabled && logger !== undefined) {
-            const accessPath = accessPathOf(ds);
+            const accessPath = accessPathOf(raw);
             logger.debug(`[${entity}] findAll`, {
               operation: 'findAll',
               durationMs: now() - start,
@@ -721,7 +762,7 @@ export class DatabaseService implements IDatabaseService {
         try {
           const result = await ds.count(where, filter);
           if (enabled && logger !== undefined) {
-            const accessPath = accessPathOf(ds);
+            const accessPath = accessPathOf(raw);
             logger.debug(`[${entity}] count`, {
               operation: 'count',
               durationMs: now() - start,

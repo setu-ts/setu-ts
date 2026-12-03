@@ -8,7 +8,11 @@ import type { IFileSystem, RouteHandler } from '@setu-ts/common';
 import {
   createPublicFileHandler,
   createStaticAssetHandler,
+  FileReadFailure,
+  primed,
+  tagReadFailures,
 } from '../../src/assets/static-assets.ts';
+import { statFromRead } from '../fixtures/stat-from-read.ts';
 
 describe('static-assets', () => {
   function buildMockResponse(): {
@@ -90,10 +94,10 @@ describe('static-assets', () => {
     } as never;
   }
 
-  it('stats the file before reading it, both after containment', async () => {
-    // The reader stats, reads, then stats again (M143l §3.10): the validators
-    // come from the stat, and are trusted only when the file did not change
-    // across the read. A failed stat does NOT skip the read.
+  it('stats the file once, after containment, before reading it', async () => {
+    // The validators come from that one stat. A file rewritten in place while
+    // it is served is a deployment concern (replace build folders atomically),
+    // not something a second stat could catch for a streamed file.
     const order: string[] = [];
     const fs = {
       stat: (_p: string) => {
@@ -118,19 +122,19 @@ describe('static-assets', () => {
     const mockResp = buildMockResponse();
     const ctx = buildMockCtx('/assets/app.js', mockResp);
     await handler(ctx);
-    expect(order).toEqual(['stat', 'readFile', 'stat']);
+    expect(order).toEqual(['stat', 'readFile']);
   });
 
   it('returns 200 with correct Content-Type for .js file', async () => {
     const fileMap: Record<string, Uint8Array> = {};
     fileMap['/assets/app.js'] = new TextEncoder().encode('console.log(1)');
-    const fs = {
+    const fs = statFromRead({
       readFile: (p: string) =>
         fileMap[p] ??
         (() => {
           throw new Error('ENOENT');
         })(),
-    } as unknown as IFileSystem;
+    } as unknown as IFileSystem);
     const handler = createStaticAssetHandler({
       fs,
       assetsDir: '/assets',
@@ -150,13 +154,13 @@ describe('static-assets', () => {
   it('sets Cache-Control immutable on successful CSS asset response', async () => {
     const fileMap: Record<string, Uint8Array> = {};
     fileMap['/assets/style.css'] = new TextEncoder().encode('body {}');
-    const fs = {
+    const fs = statFromRead({
       readFile: (p: string) =>
         fileMap[p] ??
         (() => {
           throw new Error('ENOENT');
         })(),
-    } as unknown as IFileSystem;
+    } as unknown as IFileSystem);
     const handler = createStaticAssetHandler({
       fs,
       assetsDir: '/assets',
@@ -185,13 +189,13 @@ describe('static-assets', () => {
       const fileMap: Record<string, Uint8Array> = {};
       const filePath = urlPath.replace('http://localhost', '');
       fileMap[filePath] = new TextEncoder().encode('test');
-      const fs = {
+      const fs = statFromRead({
         readFile: (p: string) =>
           fileMap[p] ??
           (() => {
             throw new Error('ENOENT');
           })(),
-      } as unknown as IFileSystem;
+      } as unknown as IFileSystem);
 
       const handler = createStaticAssetHandler({
         fs,
@@ -208,11 +212,11 @@ describe('static-assets', () => {
   });
 
   it('returns 404 when file is missing (readFile rejects)', async () => {
-    const fs = {
+    const fs = statFromRead({
       readFile: () => {
         throw new Error('ENOENT');
       },
-    } as unknown as IFileSystem;
+    } as unknown as IFileSystem);
     const handler = createStaticAssetHandler({
       fs,
       assetsDir: '/assets',
@@ -226,8 +230,220 @@ describe('static-assets', () => {
     expect(mockResp.status).toBe(404);
   });
 
+  it('treats a file it can stat but not read as a miss: 404 for an asset, fall-through for a public file', async () => {
+    // A permission error, or a file removed between the stat and the read.
+    const fs = {
+      stat: () => Promise.resolve({ isFile: true, isDirectory: false, size: 5 }),
+      readFile: () => Promise.reject(new Error('EACCES')),
+    } as unknown as IFileSystem;
+    const asset = createStaticAssetHandler({
+      fs,
+      assetsDir: '/assets',
+      assetUrlPrefix: '/assets/',
+    });
+    const assetResp = buildMockResponse();
+    await asset(buildMockCtx('/assets/locked.js', assetResp));
+    expect(assetResp.status).toBe(404);
+
+    const publicFile = createPublicFileHandler({ fs, assetsDir: '/client' });
+    const publicResp = buildMockResponse();
+    expect(await publicFile(buildMockCtx('/locked.txt', publicResp))).toBeUndefined();
+  });
+
+  it('lets an error that is not a read failure propagate, such as a throwing cacheControl', async () => {
+    const fs = {
+      stat: () => Promise.resolve({ isFile: true, isDirectory: false, size: 2 }),
+      readFile: () => Promise.resolve(new Uint8Array(2)),
+    } as unknown as IFileSystem;
+    const publicFile = createPublicFileHandler({
+      fs,
+      assetsDir: '/client',
+      cacheControl: () => {
+        throw new Error('policy bug');
+      },
+    });
+    await expect(publicFile(buildMockCtx('/a.txt', buildMockResponse()))).rejects.toThrow(
+      'policy bug',
+    );
+  });
+
+  it('treats a stream that fails to open as a miss, for a file above 1 MiB', async () => {
+    const fs = {
+      stat: () => Promise.resolve({ isFile: true, isDirectory: false, size: 2 * 1024 * 1024 }),
+      readFile: () => Promise.reject(new Error('readFile must not be called')),
+      readStream: () => Promise.reject(new Error('ENOENT')),
+    } as unknown as IFileSystem;
+    const asset = createStaticAssetHandler({
+      fs,
+      assetsDir: '/assets',
+      assetUrlPrefix: '/assets/',
+    });
+    const assetResp = buildMockResponse();
+    await asset(buildMockCtx('/assets/model.onnx', assetResp));
+    expect(assetResp.status).toBe(404);
+    const publicFile = createPublicFileHandler({ fs, assetsDir: '/client' });
+    expect(await publicFile(buildMockCtx('/model.onnx', buildMockResponse()))).toBeUndefined();
+  });
+
+  it('forwards every filesystem member, tagging only read failures', async () => {
+    const calls: string[] = [];
+    class Fs {
+      readonly #log = calls;
+      readFile(): Promise<Uint8Array> {
+        return Promise.reject(new Error('EIO'));
+      }
+      readStream(): Promise<ReadableStream<Uint8Array>> {
+        return Promise.reject(new Error('EIO'));
+      }
+      realPath(path: string): Promise<string> {
+        this.#log.push(`realPath ${path}`);
+        return Promise.resolve(path);
+      }
+      writeFile(path: string): Promise<void> {
+        this.#log.push(`writeFile ${path}`);
+        return Promise.resolve();
+      }
+      stat(path: string): Promise<{ isFile: boolean; isDirectory: boolean; size: number }> {
+        this.#log.push(`stat ${path}`);
+        return Promise.reject(new Error('ENOENT'));
+      }
+      readdir(path: string): Promise<readonly string[]> {
+        this.#log.push(`readdir ${path}`);
+        return Promise.resolve([]);
+      }
+      mkdir(path: string): Promise<void> {
+        this.#log.push(`mkdir ${path}`);
+        return Promise.resolve();
+      }
+      rm(path: string): Promise<void> {
+        this.#log.push(`rm ${path}`);
+        return Promise.resolve();
+      }
+    }
+    const fs = tagReadFailures(new Fs() as unknown as IFileSystem);
+    await expect(fs.readFile('/a')).rejects.toBeInstanceOf(FileReadFailure);
+    await expect(fs.readStream!('/a')).rejects.toBeInstanceOf(FileReadFailure);
+    // A non-read failure passes through untouched.
+    await expect(fs.stat('/s')).rejects.toThrow('ENOENT');
+    await fs.realPath!('/r');
+    await fs.writeFile('/w', new Uint8Array());
+    await fs.readdir('/d');
+    await fs.mkdir('/m');
+    await fs.rm('/x');
+    expect(calls).toEqual([
+      'stat /s',
+      'realPath /r',
+      'writeFile /w',
+      'readdir /d',
+      'mkdir /m',
+      'rm /x',
+    ]);
+    expect(
+      tagReadFailures({ stat: () => Promise.reject(new Error('x')) } as unknown as IFileSystem)
+        .realPath,
+    ).toBeUndefined();
+  });
+
+  it('treats a stream whose first read fails as a miss, before any header', async () => {
+    // On Node and Bun the stream shows a failed open at its first read.
+    const fs = {
+      stat: () => Promise.resolve({ isFile: true, isDirectory: false, size: 2 * 1024 * 1024 }),
+      readFile: () => Promise.reject(new Error('readFile must not be called')),
+      readStream: () =>
+        Promise.resolve(
+          new ReadableStream<Uint8Array>({
+            pull: () => Promise.reject(new Error('EACCES')),
+          }),
+        ),
+    } as unknown as IFileSystem;
+    const asset = createStaticAssetHandler({
+      fs,
+      assetsDir: '/assets',
+      assetUrlPrefix: '/assets/',
+    });
+    const assetResp = buildMockResponse();
+    await asset(buildMockCtx('/assets/model.onnx', assetResp));
+    expect(assetResp.status).toBe(404);
+    expect(assetResp.headers.has('ETag')).toBe(false);
+    const publicFile = createPublicFileHandler({ fs, assetsDir: '/client' });
+    expect(await publicFile(buildMockCtx('/model.onnx', buildMockResponse()))).toBeUndefined();
+  });
+
+  it('replays every chunk after the first read, and forwards cancel to the source', async () => {
+    const chunks = [new Uint8Array([1]), new Uint8Array([2, 3])];
+    let index = 0;
+    const whole = await primed(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          const chunk = chunks[index++];
+          if (chunk === undefined) controller.close();
+          else controller.enqueue(chunk);
+        },
+      }),
+    );
+    const seen: number[] = [];
+    for await (const chunk of whole as unknown as AsyncIterable<Uint8Array>) seen.push(...chunk);
+    expect(seen).toEqual([1, 2, 3]);
+
+    const empty = await primed(new ReadableStream<Uint8Array>({ start: (c) => c.close() }));
+    expect((await empty.getReader().read()).done).toBe(true);
+
+    let cancelled: unknown;
+    const source = new ReadableStream<Uint8Array>({
+      pull: (controller) => controller.enqueue(new Uint8Array([9])),
+      cancel: (reason) => {
+        cancelled = reason;
+      },
+    });
+    await (await primed(source)).cancel('client left');
+    expect(cancelled).toBe('client left');
+  });
+
+  it('serves from a frozen filesystem', async () => {
+    const fs = Object.freeze({
+      stat: () => Promise.resolve({ isFile: true, isDirectory: false, size: 2 }),
+      readFile: () => Promise.resolve(new Uint8Array([104, 105])),
+      realPath: (path: string) => Promise.resolve(path),
+    }) as unknown as IFileSystem;
+    const asset = createStaticAssetHandler({
+      fs,
+      assetsDir: '/assets',
+      assetUrlPrefix: '/assets/',
+    });
+    const resp = buildMockResponse();
+    await asset(buildMockCtx('/assets/a.js', resp));
+    expect(resp.status).toBe(200);
+    expect(Array.from(resp.sentBody ?? [])).toEqual([104, 105]);
+  });
+
+  it('streams a file above 1 MiB instead of reading it whole, on both handlers', async () => {
+    const calls: string[] = [];
+    const fs = {
+      stat: () => Promise.resolve({ isFile: true, isDirectory: false, size: 2 * 1024 * 1024 }),
+      readFile: () => {
+        calls.push('readFile');
+        return Promise.resolve(new Uint8Array(2 * 1024 * 1024));
+      },
+      readStream: () => {
+        calls.push('readStream');
+        return Promise.resolve(new ReadableStream<Uint8Array>({ start: (c) => c.close() }));
+      },
+    } as unknown as IFileSystem;
+    const asset = createStaticAssetHandler({
+      fs,
+      assetsDir: '/assets',
+      assetUrlPrefix: '/assets/',
+    });
+    await asset(buildMockCtx('/assets/model.onnx', buildMockResponse()));
+    const publicFile = createPublicFileHandler({ fs, assetsDir: '/client' });
+    expect(await publicFile(buildMockCtx('/model.onnx', buildMockResponse()))).toBeDefined();
+    expect(calls).toEqual(['readStream', 'readStream']);
+  });
+
   it('is a valid function (structural check)', () => {
-    const fs = { readFile: () => Promise.resolve(new Uint8Array()) } as unknown as IFileSystem;
+    const fs = statFromRead({
+      readFile: () => Promise.resolve(new Uint8Array()),
+    } as unknown as IFileSystem);
     const handler = createStaticAssetHandler({
       fs,
       assetsDir: '/a',
@@ -237,9 +453,9 @@ describe('static-assets', () => {
   });
 
   it('returns 400 on malformed decoded path', async () => {
-    const fs = {
+    const fs = statFromRead({
       readFile: () => Promise.resolve(new TextEncoder().encode('ok')),
-    } as unknown as IFileSystem;
+    } as unknown as IFileSystem);
     const handler = createStaticAssetHandler({
       fs,
       assetsDir: '/assets',
@@ -255,9 +471,9 @@ describe('static-assets', () => {
   });
 
   it('returns 404 for empty relative path after stripping prefix', async () => {
-    const fs = {
+    const fs = statFromRead({
       readFile: () => Promise.resolve(new TextEncoder().encode('ok')),
-    } as unknown as IFileSystem;
+    } as unknown as IFileSystem);
     const handler = createStaticAssetHandler({
       fs,
       assetsDir: '/assets',
@@ -272,9 +488,9 @@ describe('static-assets', () => {
   });
 
   it('returns 404 for path containing .. traversal (string check)', async () => {
-    const fs = {
+    const fs = statFromRead({
       readFile: () => Promise.resolve(new TextEncoder().encode('ok')),
-    } as unknown as IFileSystem;
+    } as unknown as IFileSystem);
     const handler = createStaticAssetHandler({
       fs,
       assetsDir: '/assets',
@@ -289,9 +505,9 @@ describe('static-assets', () => {
   });
 
   it('returns 404 for path with multiple .. traversal (string containment check)', async () => {
-    const fs = {
+    const fs = statFromRead({
       readFile: () => Promise.resolve(new TextEncoder().encode('ok')),
-    } as unknown as IFileSystem;
+    } as unknown as IFileSystem);
     const handler = createStaticAssetHandler({
       fs,
       assetsDir: '/assets',
@@ -310,13 +526,13 @@ describe('static-assets', () => {
   it('serves known file when fs returns content', async () => {
     const fileMap: Record<string, Uint8Array> = {};
     fileMap['/assets/test.html'] = new TextEncoder().encode('<html></html>');
-    const fs = {
+    const fs = statFromRead({
       readFile: (p: string) =>
         fileMap[p] ??
         (() => {
           throw new Error('ENOENT');
         })(),
-    } as unknown as IFileSystem;
+    } as unknown as IFileSystem);
     const handler = createStaticAssetHandler({
       fs,
       assetsDir: '/assets',
@@ -331,7 +547,7 @@ describe('static-assets', () => {
     expect(mockResp.headers.get('Content-Type')).toBe('text/html');
   });
 
-  describe('validators and 304 (M143l §3.10)', () => {
+  describe('validators and 304', () => {
     function buildStatFs(
       bytes: Uint8Array,
       stat: { size: number; mtime?: Date },
@@ -377,56 +593,15 @@ describe('static-assets', () => {
       expect(mockResp.headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable');
       expect(mockResp.headers.get('ETag')).toBe('"14-1793491200000"');
       expect(mockResp.headers.get('Last-Modified')).toBe(mtime.toUTCString());
-      expect(statCalls).toEqual(['/assets/app-abc123.js', '/assets/app-abc123.js']);
+      expect(statCalls).toEqual(['/assets/app-abc123.js']);
     });
 
-    it('a failed stat serves the file 200 with no validators', async () => {
-      // The fake fs's `stat` throws (a minimal fs without `stat`): the file
-      // is still served, with no ETag and no Last-Modified, since there is no
-      // stat to build a validator from.
-      const bytes = new TextEncoder().encode('console.log(1)');
+    it('a failed stat is a miss: 404 for an asset, a fall-through for a public file', async () => {
+      // The stat decides the length and whether to stream, so without one the
+      // file is not served; the same as a file that cannot be read.
       const fs = {
         stat: () => Promise.reject(new Error('stat failed')),
-        readFile: () => Promise.resolve(bytes),
-      } as unknown as IFileSystem;
-      const handler = createStaticAssetHandler({
-        fs,
-        assetsDir: '/assets',
-        assetUrlPrefix: '/assets/',
-      });
-      const mockResp = buildMockResponse();
-      const ctx = buildMockCtx('/assets/app-abc123.js', mockResp);
-
-      await handler(ctx);
-
-      expect(mockResp.status).toBe(200);
-      expect(mockResp.headers.get('ETag')).toBeUndefined();
-      expect(mockResp.headers.get('Last-Modified')).toBeUndefined();
-
-      // A different file served the same way also carries no validator.
-      const longer = new TextEncoder().encode('console.log(1) — a longer file');
-      const fs2 = {
-        stat: () => Promise.reject(new Error('stat failed')),
-        readFile: () => Promise.resolve(longer),
-      } as unknown as IFileSystem;
-      const handler2 = createStaticAssetHandler({
-        fs: fs2,
-        assetsDir: '/assets',
-        assetUrlPrefix: '/assets/',
-      });
-      const mockResp2 = buildMockResponse();
-      await handler2(buildMockCtx('/assets/app-abc123.js', mockResp2));
-
-      expect(mockResp2.status).toBe(200);
-      expect(mockResp2.headers.get('ETag')).toBeUndefined();
-    });
-
-    it('a stat whose size disagrees with the bytes read sends no validators (file rewritten in between)', async () => {
-      const bytes = new TextEncoder().encode('console.log(2) // rewritten');
-      const fs = {
-        stat: () =>
-          Promise.resolve({ isFile: true, isDirectory: false, size: 14, mtime: new Date(0) }),
-        readFile: () => Promise.resolve(bytes),
+        readFile: () => Promise.resolve(new TextEncoder().encode('console.log(1)')),
       } as unknown as IFileSystem;
       const handler = createStaticAssetHandler({
         fs,
@@ -435,76 +610,11 @@ describe('static-assets', () => {
       });
       const mockResp = buildMockResponse();
       await handler(buildMockCtx('/assets/app-abc123.js', mockResp));
-      expect(mockResp.status).toBe(200);
+      expect(mockResp.status).toBe(404);
       expect(mockResp.headers.get('ETag')).toBeUndefined();
-      expect(mockResp.headers.get('Last-Modified')).toBeUndefined();
+      const publicFile = createPublicFileHandler({ fs, assetsDir: '/client' });
+      expect(await publicFile(buildMockCtx('/robots.txt', buildMockResponse()))).toBeUndefined();
     });
-
-    it('a same-size rewrite during the read (a new mtime on the second stat) sends no validators and no 304', async () => {
-      const bytes = new TextEncoder().encode('console.log(1)');
-      let calls = 0;
-      const fs = {
-        stat: () => {
-          calls += 1;
-          return Promise.resolve({
-            isFile: true,
-            isDirectory: false,
-            size: bytes.length,
-            mtime: new Date(calls === 1 ? 1_000 : 2_000),
-          });
-        },
-        readFile: () => Promise.resolve(bytes),
-      } as unknown as IFileSystem;
-      const handler = createStaticAssetHandler({
-        fs,
-        assetsDir: '/assets',
-        assetUrlPrefix: '/assets/',
-      });
-      const mockResp = buildMockResponse();
-      // The validator the FIRST stat would have produced: still a 200.
-      const ctx = buildMockCtx(
-        '/assets/app-abc123.js',
-        mockResp,
-        new Headers({ 'If-None-Match': `"${bytes.length}-1000"` }),
-      );
-      await handler(ctx);
-      expect(mockResp.status).toBe(200);
-      expect(mockResp.headers.get('ETag')).toBeUndefined();
-      expect(mockResp.headers.get('Last-Modified')).toBeUndefined();
-    });
-
-    it.each([
-      ['the second stat fails', (call: number) => (call === 1 ? 'ok' : 'throw')],
-      ['the size changes while the mtime stays', (call: number) => (call === 1 ? 'ok' : 'grown')],
-    ] as const)('sends no validators when %s', async (_label, second) => {
-      const bytes = new TextEncoder().encode('console.log(1)');
-      let calls = 0;
-      const fs = {
-        stat: () => {
-          calls += 1;
-          const mode = second(calls);
-          if (mode === 'throw') return Promise.reject(new Error('gone'));
-          return Promise.resolve({
-            isFile: true,
-            isDirectory: false,
-            size: mode === 'grown' ? bytes.length + 1 : bytes.length,
-            mtime: new Date(1_000),
-          });
-        },
-        readFile: () => Promise.resolve(bytes),
-      } as unknown as IFileSystem;
-      const handler = createStaticAssetHandler({
-        fs,
-        assetsDir: '/assets',
-        assetUrlPrefix: '/assets/',
-      });
-      const mockResp = buildMockResponse();
-      await handler(buildMockCtx('/assets/app-abc123.js', mockResp));
-      expect(mockResp.status).toBe(200);
-      expect(mockResp.headers.get('ETag')).toBeUndefined();
-      expect(mockResp.headers.get('Last-Modified')).toBeUndefined();
-    });
-
     it('a hashed asset without mtime sends no validators', async () => {
       const { fs } = buildStatFs(new TextEncoder().encode('console.log(1)'), { size: 14 });
       const handler = createStaticAssetHandler({

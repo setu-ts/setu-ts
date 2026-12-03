@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { createCsrfRequestInterceptor } from '../../src/ui/swagger-interceptor.ts';
-import { swaggerUiHtml } from '../../src/ui/swagger-ui.ts';
+import { nonceAttribute, swaggerUiHtml } from '../../src/ui/swagger-ui.ts';
 
 describe('swaggerUiHtml', () => {
   it('should generate HTML with spec URL', () => {
@@ -276,6 +276,21 @@ describe('swaggerUiHtml CSRF interceptor', () => {
   it('embeds no interceptor without a token route', () => {
     expect(swaggerUiHtml({ specUrl: '/openapi.json' })).not.toContain('requestInterceptor');
     expect(swaggerUiHtml('/openapi.json')).not.toContain('requestInterceptor');
+  });
+
+  it.each(['cdn', 'self'] as const)(
+    'writes an escaped nonce on every script, style and stylesheet link (%s assets)',
+    (assets) => {
+      const html = swaggerUiHtml({ specUrl: '/openapi.json', assets, nonce: 'a"b' });
+      const tags = html.match(/<(script|style|link)\b[^>]*>/g) ?? [];
+      expect(tags).toHaveLength(5);
+      for (const tag of tags) expect(tag).toContain(' nonce="a&quot;b"');
+    },
+  );
+
+  it('writes no nonce attribute without a nonce', () => {
+    expect(swaggerUiHtml({ specUrl: '/openapi.json' })).not.toContain('nonce');
+    expect(nonceAttribute(undefined)).toBe('');
   });
 });
 

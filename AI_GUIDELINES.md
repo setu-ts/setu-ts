@@ -119,6 +119,10 @@ Is Built for Coding Agents"). When working on the framework:
 - The `@setu-ts/common` package contains only types, interfaces, constants (e.g., `CAPABILITIES`),
   and pure zero-dependency type utilities (e.g., `ok()`, `some()`) — no runtime behavior beyond
   those, and zero dependencies.
+- The one exception is a dependency-free helper that two or more plugins need and none may import
+  from another (`contentTypeFor`, `sendStaticFile`, `cspNonceOf`, `createFieldKeyring`): it lives in
+  `common`, so every consumer reads one implementation. It still uses no runtime-specific API; a
+  runtime facility arrives as a parameter (`createFieldKeyring(subtle, …)`).
 
 ### 2.2 Dependency Direction
 

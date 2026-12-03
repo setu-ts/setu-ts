@@ -12,6 +12,7 @@ import type {
   TransactionOptions,
   WritePrecondition,
 } from '@setu-ts/common';
+import type { IFieldKeyring } from '@setu-ts/common';
 import type { DrizzleDatabaseIdentity } from '../query/drizzle-database.ts';
 import type { CountOptions, FindOptions, Page, PageOptions } from '../query/find-options.ts';
 import type { SqlJsonDialect } from '../query/json-path.ts';
@@ -350,6 +351,110 @@ export interface DatabaseConnectionOptions {
    * @since 0.1.0
    */
   readonly options?: DatabaseAdapterOptions;
+
+  /**
+   * Field-level encryption for this connection: named fields of named
+   * entities are stored as AES-256-GCM ciphertext and read back decrypted,
+   * on every adapter, through repositories and units of work alike.
+   * `query()`, the typed Drizzle seam and a driver client used directly are
+   * not covered.
+   *
+   * @since 0.14.0
+   */
+  readonly encryption?: DatabaseEncryptionOptions;
+}
+
+/**
+ * Field-level encryption for one connection.
+ *
+ * @example
+ * ```typescript
+ * DatabasePlugin({
+ *   type: 'drizzle',
+ *   options: { drizzleInstance: db, drizzleTables: tables },
+ *   encryption: {
+ *     entities: {
+ *       identityDocuments: {
+ *         tenantColumn: 'tenantId',
+ *         fields: {
+ *           documentNumber: { blindIndex: { column: 'documentNumberIndex' } },
+ *           fullName: true,
+ *           dateOfBirth: true,
+ *         },
+ *       },
+ *     },
+ *   },
+ * });
+ * ```
+ * @since 0.14.0
+ */
+export interface DatabaseEncryptionOptions {
+  /** The encrypted fields, by entity name (the name passed to `getRepository`). */
+  readonly entities: Readonly<Record<string, EncryptedEntityOptions>>;
+  /**
+   * The keys. Absent, the plugin depends on the `field-keyring` capability,
+   * which `SecretsPlugin({ fieldKeys })` provides, and start fails by name
+   * without it.
+   */
+  readonly keyring?: IFieldKeyring;
+  /**
+   * `'refuse'` (default): a stored value without the `sfe1:` prefix throws
+   * `FieldDecryptionError`. `'allow'` returns it as it is — for migrating
+   * existing plaintext rows only, and to be removed once they are rewritten:
+   * while it is on, anyone who can write to the database can substitute a
+   * plaintext value that reads back as genuine.
+   */
+  readonly plaintextReads?: 'refuse' | 'allow';
+}
+
+/**
+ * The encrypted fields of one entity.
+ *
+ * @since 0.14.0
+ */
+export interface EncryptedEntityOptions {
+  /**
+   * Field name → `true`, or a blind index for equality lookups. Each column
+   * must be a text type: the stored value is `sfe1:…` text, and a value
+   * reads back as `JSON.parse` of its JSON (a `Date` as its ISO string).
+   */
+  readonly fields: Readonly<Record<string, true | EncryptedFieldOptions>>;
+  /**
+   * The tenant column of a tenant-scoped entity. Its value is bound into each
+   * ciphertext and blind index, so a value copied into another tenant's row
+   * fails to decrypt and equal values in two tenants index differently.
+   * A write that changes a row's tenant is refused; to move a row, delete it
+   * and create it again under the new tenant.
+   */
+  readonly tenantColumn?: string;
+  /**
+   * The entity's key columns, needed only on a `'custom'` adapter whose data
+   * source does not report them; every built-in adapter does.
+   */
+  readonly keyFields?: readonly string[];
+}
+
+/**
+ * A blind index for an encrypted field: an HMAC column that answers equality
+ * (`where`, a filter `eq` or `in`, a write precondition) without decrypting.
+ * Rows with equal values share a blind-index value; the index leaks that much.
+ *
+ * @since 0.14.0
+ */
+export interface EncryptedFieldOptions {
+  /** The blind-index column and how a value is canonicalized for it. */
+  readonly blindIndex: {
+    /** The text column that holds the index; never returned in a row. */
+    readonly column: string;
+    /**
+     * Canonicalizes a value before indexing (`(v) => String(v).toUpperCase()`
+     * for a case-insensitive document number). The default accepts a string,
+     * a finite number, a boolean or a `Date` (as its ISO string) and refuses
+     * anything else; it indexes a value by its text, so `1` matches `'1'`. A result holding a lone surrogate is refused with
+     * `FieldEncryptionConfigError`.
+     */
+    readonly normalize?: (value: unknown) => string;
+  };
 }
 
 /** Expected migration set for a connection's readiness check. @since 0.10.0 */

@@ -116,6 +116,7 @@ function createMockContext(opts: CtxOpts = {}) {
       }),
     } as unknown as IRequest,
     query: q,
+    state: new Map<string, unknown>(),
     response: {} as IResponse,
     services: {
       register: () => {},

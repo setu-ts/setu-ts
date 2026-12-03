@@ -133,6 +133,13 @@ export interface SwaggerUiOptions {
    * @since 0.14.0
    */
   readonly persistAuthorization?: boolean;
+  /**
+   * A Content-Security-Policy nonce written as `nonce="…"` on every `<script>`,
+   * `<style>` and stylesheet `<link>` the page emits. The plugin's `/docs`
+   * route passes the request's `cspNonceOf(ctx)`.
+   * @since 0.14.0
+   */
+  readonly nonce?: string;
 }
 
 /**
@@ -146,11 +153,11 @@ const HTML_TEMPLATE = `<!DOCTYPE html>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>API Documentation</title>
-  <link
+  <link__NONCE__
     rel="stylesheet"
     __CSS_ASSET__
   />
-  <style>
+  <style__NONCE__>
     body {
       margin: 0;
       padding: 0;
@@ -163,9 +170,9 @@ const HTML_TEMPLATE = `<!DOCTYPE html>
 </head>
 <body>
   <div id="swagger-ui"></div>
-  <script __BUNDLE_ASSET__></script>
-  <script __PRESET_ASSET__></script>
-  <script>
+  <script__NONCE__ __BUNDLE_ASSET__></script>
+  <script__NONCE__ __PRESET_ASSET__></script>
+  <script__NONCE__>
     window.onload = function () {
       window.ui = SwaggerUIBundle({
         __SPEC_URLS__
@@ -220,7 +227,8 @@ function htmlEscape(str: string): string {
 }
 
 /**
- * Generates the Swagger UI HTML page.
+ * Generates the Swagger UI HTML page. With `nonce`, every `<script>`,
+ * `<style>` and stylesheet `<link>` carries it.
  *
  * @param options - Options for the UI
  * @returns The complete HTML document
@@ -228,6 +236,33 @@ function htmlEscape(str: string): string {
  * @since 0.1.0
  */
 export function swaggerUiHtml(options: SwaggerUiOptions | string): string {
+  return swaggerUiPageParts(options).join(
+    nonceAttribute(typeof options === 'string' ? undefined : options.nonce),
+  );
+}
+
+/**
+ * The ` nonce="…"` attribute joined between the page's parts, escaped, or
+ * `''` without a nonce.
+ *
+ * @param nonce - The request's CSP nonce
+ * @returns The attribute text
+ * @internal
+ */
+export function nonceAttribute(nonce: string | undefined): string {
+  return nonce === undefined ? '' : ` nonce="${htmlEscape(nonce)}"`;
+}
+
+/**
+ * The page split at each nonce attribute site, so a route can build it once
+ * and join the request's ` nonce="…"` (or nothing) per request.
+ *
+ * @param options - Options for the UI; any `nonce` is ignored
+ * @returns The literal segments between the nonce sites
+ * @throws {TypeError} If the asset mode or custom base URL is invalid
+ * @internal
+ */
+export function swaggerUiPageParts(options: SwaggerUiOptions | string): readonly string[] {
   const assets = resolveSwaggerAssets(
     typeof options === 'string'
       ? true
@@ -268,12 +303,15 @@ export function swaggerUiHtml(options: SwaggerUiOptions | string): string {
     __PRESET_ASSET__: attributes[2]!,
     __INTERCEPTOR__: interceptor,
   };
-  // One pass over the template: an inserted value (a title reading
-  // `__SPEC_URLS__`, say) is never scanned again, so it stays literal text
-  // rather than receiving a later marker's value. A function replacement also
-  // keeps `$&`, `$1`… in a value from being read as replacement patterns.
-  return HTML_TEMPLATE.replace(TEMPLATE_SLOTS, (slot) =>
-    slot.startsWith('<title>') ? `<title>${escapedTitle}</title>` : fills[slot]!,
+  // The template is split at its nonce sites first, then each part filled in
+  // one pass: an inserted value (a title reading `__SPEC_URLS__` or
+  // `__NONCE__`, say) is never scanned again, so it stays literal text rather
+  // than receiving a later marker's value or a nonce. A function replacement
+  // also keeps `$&`, `$1`… in a value from being read as replacement patterns.
+  return HTML_TEMPLATE.split('__NONCE__').map((part) =>
+    part.replace(TEMPLATE_SLOTS, (slot) =>
+      slot.startsWith('<title>') ? `<title>${escapedTitle}</title>` : fills[slot]!,
+    ),
   );
 }
 

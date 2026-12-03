@@ -1,3 +1,4 @@
+import { CONDITIONAL_WRITES_EXCLUSIVE, KEY_COLUMNS } from '../../encryption/key-columns.ts';
 import { SerializationConflictError } from '../../errors.ts';
 /**
  * Data-source factory and transaction handle for the Cosmos adapter.
@@ -460,6 +461,13 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
   };
 
   return {
+    // A declared partition-key field is part of a document's address too:
+    // encrypted, every update naming it would change the partition key.
+    [KEY_COLUMNS]: [
+      ...new Set([target.primaryKey, ...(target.partitionKeyPaths ?? []).map((path) => path[0]!)]),
+    ],
+    // In a unit of work a conditional write must be the row's only write.
+    ...(buffer === undefined ? {} : { [CONDITIONAL_WRITES_EXCLUSIVE]: true }),
     findAll: (query: NormalizedQuery): Promise<Record<string, unknown>[]> => runQuery(query),
 
     findById: async (id: EntityKey): Promise<Record<string, unknown> | null> => {

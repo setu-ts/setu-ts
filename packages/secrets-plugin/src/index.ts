@@ -61,7 +61,7 @@ export type { HashiCorpVaultProviderOptions } from './providers/vault.ts';
 // ── Public types ────────────────────────────────────────────────────────────
 
 /** Options for the SecretsPlugin factory. */
-export type { SecretsPluginOptions } from './interfaces/index.ts';
+export type { SecretsFieldKeysOptions, SecretsPluginOptions } from './interfaces/index.ts';
 
 /** Supported provider backend types. */
 export type { SecretsProviderType } from './interfaces/index.ts';

@@ -4,7 +4,7 @@ import {
   isRangeUnsatisfiable,
   parseRange,
   shouldHonourRange,
-} from '../../src/http/range.ts';
+} from '../../../src/static/range.ts';
 
 describe('parseRange', () => {
   it('should parse bytes=0-99', () => {
@@ -107,13 +107,16 @@ describe('shouldHonourRange', () => {
     expect(result).toBe(true);
   });
 
-  it('should return true when etag is absent', () => {
+  it('should ignore the Range when If-Range is sent but there is no validator', () => {
+    // RFC 9110 §13.1.5: nothing can match, so the condition is false.
     const result = shouldHonourRange({
       size: 1000,
       rangeHeader: 'bytes=0-99',
-      ifRange: 'W/"different"',
+      ifRange: '"anything"',
     });
-    expect(result).toBe(true);
+    expect(result).toBe(false);
+    // Without If-Range the Range is still honoured.
+    expect(shouldHonourRange({ size: 1000, rangeHeader: 'bytes=0-99' })).toBe(true);
   });
 
   it('should reject weak If-Range tags (RFC 7233)', () => {
@@ -127,14 +130,20 @@ describe('shouldHonourRange', () => {
     expect(result).toBe(false);
   });
 
-  it('should accept strong If-Range tags against weak ETag', () => {
+  it('should refuse a strong If-Range tag against a weak ETag (strong comparison)', () => {
     const result = shouldHonourRange({
       size: 1000,
       rangeHeader: 'bytes=0-99',
       ifRange: '"100"',
       etag: 'W/"100"',
     });
-    expect(result).toBe(true);
+    expect(result).toBe(false);
+  });
+
+  it('should never honour an If-Range date', () => {
+    const base = { size: 1000, rangeHeader: 'bytes=0-99', etag: '"100"' };
+    expect(shouldHonourRange({ ...base, ifRange: 'Thu, 01 Jan 2026 00:00:00 GMT' })).toBe(false);
+    expect(shouldHonourRange({ ...base, ifRange: '2026-01-01T00:00:00.000Z' })).toBe(false);
   });
 });
 
@@ -191,5 +200,17 @@ describe('isRangeUnsatisfiable', () => {
   it('should return true for suffix range of zero', () => {
     const result = isRangeUnsatisfiable('bytes=-0', 1000);
     expect(result).toBe(true);
+  });
+});
+
+describe('review regression — suffix range on an empty representation', () => {
+  it('is unsatisfiable rather than producing a negative end offset', () => {
+    // Without the fix this is `{ start: 0, end: -1 }`, which renders as
+    // `Content-Range: bytes 0--1/0`.
+    expect(parseRange('bytes=-500', 0)).toBe(null);
+  });
+
+  it('still resolves a suffix range against a non-empty file', () => {
+    expect(parseRange('bytes=-2', 10)).toEqual({ start: 8, end: 9 });
   });
 });

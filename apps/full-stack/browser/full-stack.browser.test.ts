@@ -1,6 +1,6 @@
 /** Real Chromium checks for the example and an unmodified fresh full-stack scaffold. */
 import { afterAll, beforeAll, describe, it, expect } from 'vitest';
-import { mkdir, mkdtemp, rm, rename } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, rename, writeFile } from 'node:fs/promises';
 import { run } from '../../../scripts/lib/run.ts';
 import { browserTempDir } from './harness.ts';
 import {
@@ -22,6 +22,13 @@ import {
 } from '../../../packages/cli/test/fixtures/node-project.ts';
 
 let overlay: RegistryOverlay;
+
+/** `(module (func (export "add") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add))`. */
+const ADD_WASM = new Uint8Array([
+  0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01,
+  0x7f, 0x03, 0x02, 0x01, 0x00, 0x07, 0x07, 0x01, 0x03, 0x61, 0x64, 0x64, 0x00, 0x00, 0x0a, 0x09,
+  0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b,
+]);
 
 let browser: Browser;
 let scratch: string;
@@ -54,6 +61,11 @@ beforeAll(async () => {
   expect(installed.code, installed.output).toBe(0);
   await command(scaffold, ['run', 'build']);
   await command(`${REPO_ROOT}/apps/full-stack`, ['run', 'build']);
+  // A WASM file at the client-build root, where Vite copies public/: React
+  // Router's public-file handler serves it.
+  for (const project of [scaffold, `${REPO_ROOT}/apps/full-stack`]) {
+    await writeFile(`${project}/build/client/csp-check.wasm`, ADD_WASM);
+  }
   // The workspace scratch directory above also holds Chromium's singleton socket.
   // Use the bundled Chromium executable checked by harness.ts, not a system browser.
   browser = await chromium.launch({
@@ -65,6 +77,7 @@ beforeAll(async () => {
 }, 900_000);
 
 afterAll(async () => {
+  await rm(`${REPO_ROOT}/apps/full-stack/build/client/csp-check.wasm`, { force: true });
   await browser?.close();
   await overlay?.close();
   if (scratch !== undefined) await rm(scratch, { recursive: true });
@@ -217,6 +230,64 @@ for (const target of ['example', 'scaffold'] as const) {
         // the form rather than counting at once (a CI flake on PR #465).
         await page.locator('form').first().waitFor();
         expect(await page.locator('form').count()).toBe(1);
+      });
+    });
+    it('enforces the nonce CSP in production with no violation across SSR and hydration', async () => {
+      await drive(project(), async (page, origin) => {
+        const violations: string[] = [];
+        page.on('console', (message) => {
+          if (/Content.Security.Policy/i.test(message.text())) violations.push(message.text());
+        });
+        page.on('pageerror', (error) => violations.push(String(error)));
+        const response = await page.goto(`${origin}/login`, { waitUntil: 'networkidle' });
+        const headers = response!.headers();
+        expect(headers['content-security-policy-report-only']).toBeUndefined();
+        const csp = headers['content-security-policy'] ?? '';
+        expect(csp).toMatch(/script-src 'self' 'strict-dynamic' 'nonce-[A-Za-z0-9+/=]+'/);
+        const nonce = /'nonce-([A-Za-z0-9+/=]+)'/.exec(csp)![1]!;
+        const html = await response!.text();
+        const scripts = [...html.matchAll(/<script\b[^>]*>/g)].map((match) => match[0]);
+        expect(scripts.length).toBeGreaterThan(1);
+        for (const tag of scripts) expect(tag, tag).toContain(`nonce="${nonce}"`);
+        expect(headers['cache-control']).toBe('private, no-store');
+        expect(headers['cross-origin-opener-policy']).toBe('same-origin-allow-popups');
+        // Hydration and a client transition run under the enforced policy.
+        await signIn(page, origin);
+        await page.goto(`${origin}/`, { waitUntil: 'networkidle' });
+        expect(violations).toEqual([]);
+        // The template policy has no 'wasm-unsafe-eval': WebAssembly compilation is refused.
+        const compiled = await page.evaluate(
+          async (bytes) => {
+            try {
+              await WebAssembly.instantiate(new Uint8Array(bytes));
+              return 'compiled';
+            } catch (error) {
+              return String(error);
+            }
+          },
+          [...ADD_WASM],
+        );
+        expect(compiled).not.toBe('compiled');
+      });
+    });
+    it('serves a public WASM file with validators, a 304 revalidation and a range', async () => {
+      await drive(project(), async (page, origin) => {
+        const first = await page.request.get(`${origin}/csp-check.wasm`);
+        expect(first.status()).toBe(200);
+        expect(first.headers()['content-type']).toBe('application/wasm');
+        expect(first.headers()['cache-control']).toBe('public, max-age=0, must-revalidate');
+        const etag = first.headers()['etag']!;
+        expect(etag).toMatch(/^"41-\d+"$/);
+        const again = await page.request.get(`${origin}/csp-check.wasm`, {
+          headers: { 'if-none-match': etag },
+        });
+        expect(again.status()).toBe(304);
+        const range = await page.request.get(`${origin}/csp-check.wasm`, {
+          headers: { range: 'bytes=0-3' },
+        });
+        expect(range.status()).toBe(206);
+        expect(range.headers()['content-range']).toBe('bytes 0-3/41');
+        expect([...(await range.body())]).toEqual([0x00, 0x61, 0x73, 0x6d]);
       });
     });
     it('serves all referenced assets with the correct content type', async () => {

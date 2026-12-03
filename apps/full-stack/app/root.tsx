@@ -7,7 +7,9 @@ import {
   ScrollRestoration,
   useRouteError,
 } from 'react-router';
+import { useContext } from 'react';
 
+import { NonceContext } from '~/lib/nonce.ts';
 import { THEME_SCRIPT } from '~/lib/theme.ts';
 import './app.css';
 
@@ -15,10 +17,19 @@ import './app.css';
  * The document shell. Everything the browser needs before hydration.
  */
 export function Layout({ children }: { children: React.ReactNode }) {
+  // The request's CSP nonce, from entry.server.tsx. The theme script is the one
+  // inline script React Router does not render, so it carries the nonce itself;
+  // <Scripts> and <ScrollRestoration> take ServerRouter's. The browser hides
+  // a nonce attribute's value, so hydration has nothing to patch.
+  const nonce = useContext(NonceContext);
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+        <script
+          nonce={nonce}
+          suppressHydrationWarning
+          dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }}
+        />
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <Meta />

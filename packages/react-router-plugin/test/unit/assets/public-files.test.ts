@@ -10,7 +10,7 @@
  * @module
  */
 import { describe, expect, it } from 'vitest';
-import type { IFileSystem, RouteHandler } from '@setu-ts/common';
+import type { IFileSystem, RouteHandler, StatResult } from '@setu-ts/common';
 import { createPublicFileHandler } from '../../../src/assets/static-assets.ts';
 import { ReactRouterPlugin } from '../../../src/plugin/react-router-plugin.ts';
 import { createFakeLoadContextFactory } from '../../fixtures/fake-handler.ts';
@@ -115,6 +115,10 @@ function makeMapFs(
   const fs = {
     readFile: (p: string): Promise<Uint8Array> =>
       p in fileMap ? Promise.resolve(fileMap[p]) : Promise.reject(new Error('ENOENT')),
+    stat: (p: string): Promise<StatResult> =>
+      p in fileMap
+        ? Promise.resolve({ isFile: true, isDirectory: false, size: fileMap[p].length })
+        : Promise.reject(new Error('ENOENT')),
   };
   if (realPathMap !== undefined) {
     return {

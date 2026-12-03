@@ -157,6 +157,8 @@ export const CAPABILITIES = {
   TELEMETRY: 'telemetry' as StandardCapabilityToken<'telemetry'>,
   /** Secret management. */
   SECRETS: 'secrets' as StandardCapabilityToken<'secrets'>,
+  /** Field-level encryption keys (`IFieldKeyring`). @since 0.14.0 */
+  FIELD_KEYRING: 'field-keyring' as StandardCapabilityToken<'field-keyring'>,
   /** Audit trail logging. */
   AUDIT: 'audit' as StandardCapabilityToken<'audit'>,
   /** Resilience patterns (circuit breaker, retry, timeout, bulkhead). */

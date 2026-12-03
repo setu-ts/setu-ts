@@ -277,10 +277,13 @@ export function planViewSetup(input: IViewSetupInput): IViewSetupPlan {
 
 const HOME = `import { Layout } from './layout.tsx';
 
-/** A server-rendered page: class recipes need no React or client component runtime. */
-export function Home() {
+/**
+ * A server-rendered page: class recipes need no React or client component runtime.
+ * \`nonce\` is the request's CSP nonce, which the layout puts on its inline scripts.
+ */
+export function Home({ nonce }: { nonce?: string | undefined }) {
   return (
-    <Layout title='Welcome'>
+    <Layout title='Welcome' nonce={nonce}>
       <section class='flex flex-col gap-6 rounded-xl border bg-card py-6 text-card-foreground shadow-sm'>
         <div class='px-6'>
           <h1 class='text-2xl font-semibold'>Welcome</h1>
@@ -309,13 +312,14 @@ export const VIEWS_CONTROLLER = 'views.controller.ts';
 function renderViewsController(dir: string): string {
   const up = '../'.repeat(dir.split('/').length - 1);
   return `import type { IRouterApi, IServiceRegistry } from '@setu-ts/common';
+import { cspNonceOf } from '@setu-ts/common';
 import { renderView } from '@setu-ts/view-plugin';
 import { Home } from '${up}views/home.tsx';
 
 /** Registers the example server-rendered page: a function controller. */
 export function registerViewsRoutes(router: IRouterApi, services?: IServiceRegistry): void {
   void services;
-  router.get('/ui', (ctx) => renderView(ctx, Home, {}));
+  router.get('/ui', (ctx) => renderView(ctx, Home, { nonce: cspNonceOf(ctx) }));
 }
 `;
 }
@@ -347,14 +351,26 @@ const TOGGLE_SCRIPT =
   apply();
 })();`)};
 
-/** A fixed shell; only the content scrolls. Inline scripts need a CSP hash or nonce. */
-export function Layout({ title, children }: { title: string; children: Child }) {
+/**
+ * A fixed shell; only the content scrolls. \`nonce\` is the request's CSP nonce
+ * (\`cspNonceOf(ctx)\`), which both inline scripts carry, so a nonce-based
+ * Content Security Policy allows them.
+ */
+export function Layout({
+  title,
+  nonce,
+  children,
+}: {
+  title: string;
+  nonce?: string | undefined;
+  children: Child;
+}) {
   return (
     <>
       {raw('<!DOCTYPE html>')}
       <html lang='en'>
         <head>
-          <script>{raw(THEME_SCRIPT)}</script>
+          <script nonce={nonce}>{raw(THEME_SCRIPT)}</script>
           <meta charSet='utf-8' />
           <meta name='viewport' content='width=device-width, initial-scale=1' />
           <title>{title}</title>
@@ -398,7 +414,7 @@ export function Layout({ title, children }: { title: string; children: Child }) 
               </main>
             </div>
           </div>
-          <script>{raw(TOGGLE_SCRIPT)}</script>
+          <script nonce={nonce}>{raw(TOGGLE_SCRIPT)}</script>
         </body>
       </html>
     </>

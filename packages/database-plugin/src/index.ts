@@ -27,6 +27,9 @@ export type {
   DatabaseAdapterType,
   DatabaseConnectionOptions,
   DatabaseReadinessOptions,
+  DatabaseEncryptionOptions,
+  EncryptedEntityOptions,
+  EncryptedFieldOptions,
   IMigrationLedger,
   MigrationLedgerOptions,
   DatabasePluginOptions,
@@ -158,6 +161,12 @@ export type {
   TransactionOptions,
 } from '@setu-ts/common';
 export { decodeCursor, encodeCursor, keysetPredicate } from '@setu-ts/common';
+export {
+  EncryptedFieldQueryError,
+  FieldDecryptionError,
+  FieldEncryptionConfigError,
+} from './encryption/errors.ts';
+export type { EncryptedFieldOperation, FieldDecryptionFailure } from './encryption/errors.ts';
 
 // Services
 export { DatabaseService } from './services/database-service.ts';

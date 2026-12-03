@@ -13,7 +13,7 @@ import type {
   RouterLoadContext,
   SsrRequestHandler,
 } from '../interfaces/index.ts';
-import { applyDefaultLoadContext } from './load-context.ts';
+import { applyDefaultLoadContext, sealCspNonce } from './load-context.ts';
 
 /**
  * Bridges a kernel `IRequestContext` into a web `Request`, invokes the RR
@@ -58,6 +58,8 @@ export async function bridgeRequestToRR(
 
   // Invoke RR handler.
   const rrResponse = await handler(webRequest, loadContext);
+  // The response's headers are now fixed: a later nonce read gets null.
+  sealCspNonce(ctx);
 
   // Map web Response back onto ctx.response.
   return writeRRResponseToContext(ctx, rrResponse);

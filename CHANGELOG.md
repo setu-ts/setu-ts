@@ -44,8 +44,8 @@ All notable changes to this project are documented here. The format follows
   If-Modified-Since honoured only as an HTTP-date (RFC 9110 §5.6.7: IMF-fixdate, or the obsolete RFC
   850 and asctime forms) and ignored otherwise, an ISO 8601 date included (RFC 9110 §13.1.3), where
   it used to compare whatever `Date` could parse — and `@setu-ts/static-plugin` now uses them, so
-  both first-party file servers compute validators the same way (React Router public files send them
-  only from a stat that held across the read). V13-59, V13-114.
+  both first-party file servers compute validators the same way (through M146's `sendStaticFile`,
+  which sends none without an `mtime`). V13-59, V13-114.
 - **`@setu-ts/openapi-plugin` (M143l, !3).** `OpenApiPluginOptions.documents` publishes part of the
   API as its own document, listed in the same Swagger UI: a record of `OpenApiDocumentDefinition`
   (`prefixes` matched at a segment boundary — a string prefix matches a registered pattern that
@@ -163,6 +163,50 @@ All notable changes to this project are documented here. The format follows
   request, is passed to the SDK. The package has no Zod, so the schemas are plain JSON Schema
   objects branded with `withJsonSchema` from `@setu-ts/common`, which `ZodToOpenApi.transform`
   passes through verbatim (a deep-frozen copy) before its Zod check. V13-65.
+
+- **`@setu-ts/common`, `@setu-ts/static-plugin`, `@setu-ts/react-router-plugin` (M146, !9).**
+  `sendStaticFile` (with `SendStaticFileOptions`) is the one static-file responder: a precompressed
+  `.br`/`.gz` sidecar chosen from `Accept-Encoding`, `ETag`/`Last-Modified` with 304, a single
+  `Range` with 206 or 416 on `GET`, `Vary: Accept-Encoding`, and a stream above 1 MiB where the file
+  system can stream. Given a `contains` check, a negotiated sidecar must pass it, so a symlinked
+  sidecar outside the served root is ignored; without one every sidecar is accepted, and both
+  plugins pass one. `static-plugin` serves through it (its behaviour changes are under Changed).
+  React Router's hashed assets and public files now do too, so a model or WASM file revalidates with
+  a 304 instead of re-downloading. `publicFiles` takes `ReactRouterPublicFilesOptions` with
+  `cacheControl`, and a public file answers `HEAD`.
+- **`@setu-ts/http-security-plugin`, `@setu-ts/common`, `@setu-ts/react-router-plugin` (M146, !9).**
+  A per-request Content-Security-Policy nonce: `contentSecurityPolicy.nonce` appends a fresh
+  `'nonce-…'` to `script-src` (and to `style-src` with `styleNonce`), `reportOnly` sends
+  `Content-Security-Policy-Report-Only`, and the policy gains `workerSrc`, `manifestSrc`,
+  `frameAncestors`, `baseUri`, `formAction` and `upgradeInsecureRequests`.
+  `crossOriginOpenerPolicy`, `crossOriginEmbedderPolicy` and `crossOriginResourcePolicy` set the
+  isolation headers. `cspNonceOf(ctx)` (with `CSP_NONCE_STATE_KEY` and `CspNonceSlot`) reads the
+  nonce in any plugin; reading it marks the response `Cache-Control: private, no-store` through the
+  new `markPerVisitorResponse` (and `PRIVATE_NO_STORE`), and the middleware keeps that after the
+  handler, so a page carrying a nonce is never cached and replayed. React Router exposes it as
+  `cspNonceContext` and marks only a response that reads the key (a first read after React Router
+  has returned its response gets `null` unless the nonce was already read for that request); Swagger
+  UI and GraphiQL put it on every script, style and stylesheet link.
+- **`@setu-ts/cli` (M146, !9).** A new full-stack project sends a nonce-based CSP
+  (`'strict-dynamic'`), enforced everywhere except the Vite development server (`dev.ts`), where it
+  is report-only. `app/entry.server.tsx` passes the nonce to `ServerRouter` and the stream, the new
+  `app/lib/nonce.ts` hands it to the inline theme script, and the README's Content Security Policy
+  section names the WebAssembly and worker additions. `setu add view` puts the nonce on the layout's
+  inline scripts.
+- **`@setu-ts/common`, `@setu-ts/database-plugin`, `@setu-ts/secrets-plugin` (M146, !9).**
+  Field-level encryption. `DatabasePlugin({ encryption })` stores named fields as AES-256-GCM
+  ciphertext (`sfe1:<keyId>:<iv>:<ciphertext>`) below the repository, on every adapter, and reads
+  them back decrypted; a value is bound to its entity, field, key id and tenant (`tenantColumn`). A
+  `blindIndex` column answers equality (`where`, filter `eq`/`in`, write preconditions); any other
+  query on an encrypted field throws `EncryptedFieldQueryError` rather than matching nothing.
+  `FieldDecryptionError` (`FieldDecryptionFailure`) and `FieldEncryptionConfigError` name the field,
+  never the value; `EncryptedFieldOperation` names what was refused. The option types are
+  `DatabaseEncryptionOptions`, `EncryptedEntityOptions` and `EncryptedFieldOptions`. Keys come from
+  `IFieldKeyring`: `createFieldKeyring` derives them from secret strings (`FieldKeyMaterial`;
+  `assertFieldKeyIds` checks the ids alone), and `SecretsPlugin({ fieldKeys })`
+  (`SecretsFieldKeysOptions`) provides one under the new `CAPABILITIES.FIELD_KEYRING`. Rotation adds
+  a key id; old values keep decrypting.
+
 - **`@setu-ts/common`, `@setu-ts/kernel`, `@setu-ts/runtime`, `@setu-ts/cloudflare-plugin` (M143o,
   #619; V13-200).** Optional `IRuntimeServices.waitUntil` keeps an invocation alive after its
   response; Workers sets it from `waitUntil` passed to `RuntimePlugin` (also
@@ -381,18 +425,48 @@ All notable changes to this project are documented here. The format follows
   Application-code failures (`resolver-*`, `custom-roles-*`, `evaluation-failed`) keep answering
   `403`; the way out for an app that wants `403` on a source outage is to catch in its grant source
   and return `[]`.
-- **`@setu-ts/react-router-plugin` (M143l; V13-114, V13-113, !3).** React Router public files now
-  `stat` the file after containment and again after the read; when both stats agree on size and
-  `mtime` and their size equals the byte count read, they set `ETag` and `Last-Modified` and answer
+- **`@setu-ts/react-router-plugin` (M143l; V13-114, V13-113, !3).** React Router public files and
+  hashed assets answer conditional requests from the file's stat: `ETag` and `Last-Modified`, and
   `304` with those validators and no body when the request's `If-None-Match` or `If-Modified-Since`
-  matches — revalidations get `304`; a file that changed during the read, a failed stat or a missing
-  `mtime` is sent with no validators and never a `304`; The validators are built from `size` and
-  `mtime`, not the content: they assume a content change moves `mtime`, so a same-size rewrite that
-  restores the old `mtime` keeps the old `ETag`; hashed assets keep `immutable` and gain the same
-  validators. `HEAD /robots.txt` answers the file's headers (no body) instead of rendering the page.
-  The conditional helpers `computeETag`, `shouldReturn304` and `formatHttpDate` move to
-  `@setu-ts/common`, and `@setu-ts/static-plugin` switches to the shared helpers — its behaviour is
-  unchanged except that both servers now ignore an `If-Modified-Since` that is not an HTTP-date.
+  matches; a file whose stat has no `mtime` is sent with no validators, and only `If-None-Match: *`
+  is answered `304` for it; the validators come from the file's stat, not its content, so a file
+  rewritten in place while it is served can be validated by the stat taken before the rewrite;
+  replace a build folder atomically, or give files content-hashed names, rather than rewriting files
+  in place; hashed assets keep `immutable`. `HEAD /robots.txt` answers the file's headers (no body)
+  instead of rendering the page. The conditional helpers `computeETag`, `shouldReturn304` and
+  `formatHttpDate` move to `@setu-ts/common`, and `@setu-ts/static-plugin` switches to the shared
+  helpers: both servers now ignore an `If-Modified-Since` that is not an HTTP-date, and the
+  behaviour changes M146 makes to `@setu-ts/static-plugin` are listed under M146.
+
+- **`@setu-ts/http-security-plugin` (M146, !9).** Security headers now send
+  `Cross-Origin-Opener-Policy: same-origin-allow-popups` by default: a cross-origin page that opened
+  this one loses its handle on it. A popup that leaves for another origin and returns to a callback
+  page of the application (a popup sign-in or checkout) loses `window.opener` there; that route sets
+  `unsafe-none` on its own response. Pass `crossOriginOpenerPolicy: false` to omit it, or
+  `'same-origin'` (with `crossOriginEmbedderPolicy: 'require-corp'`) for cross-origin isolation.
+- **`@setu-ts/static-plugin` (M146, !9).** The serving helpers moved to `@setu-ts/common`
+  (`sendStaticFile`). A negotiated sidecar, an index file and the `fallback` file must now stay
+  inside `root`: a symlinked one whose real path leaves it is not served (the original file is sent
+  in place of such a sidecar; an index or fallback answers 404). `compressed: false` now also turns
+  sidecars off for the index and the fallback, which used to negotiate them anyway. `maxBufferBytes`
+  must be a finite, non-negative number; `NaN` (for example `Number(undefined)` from an unset
+  variable) now fails at start with a `RangeError` wherever a file system exists (Workers builds no
+  handler and never reads it). A file whose stat has no `mtime` now gets no `ETag` and is answered
+  `304` only for `If-None-Match: *`; it used to get a weak size-only tag, which could validate a
+  different file of the same size. `If-Range` follows RFC 9110 §13.1.5: a Range is honoured only
+  when `If-Range` is a strong tag equal to the current `ETag`. A date never is, since a file
+  rewritten within the same second (or a `.br`/`.gz` file written beside its source) keeps the date;
+  any other `If-Range`, including any `If-Range` under `etag: false`, now gets the full file where
+  it used to get a 206. A `HEAD` with a `Range` now gets the full file's headers (200) rather than a
+  206 (or a `416` for a range it cannot satisfy) (RFC 9110 §14.2), and `If-None-Match: *` on an
+  existing file is answered 304 whether or not it has an `mtime`, while `etag` is on. Keep `etag` on
+  where downloads must resume.
+- **`@setu-ts/http-security-plugin` (M146, !9).** A header option value holding a control character
+  other than TAB (CR, LF, NUL, DEL or another C0 control), or a character above U+00FF, now throws a
+  `RangeError` when the middleware or plugin is constructed (unless `enabled: false`), instead of
+  failing every response with a 500. Write every non-ASCII host in its punycode form; a character
+  from U+0080 to U+00FF is accepted, but write such a host in punycode too.
+
 - **`@setu-ts/cloudflare-plugin` (M143o, #619, breaking behaviour).** A Workers queue consumer now
   needs a dead-letter target: `queue.process()` throws `CloudflareUnsupportedError` unless the queue
   arm sets `deadLetterQueue` to a producer binding name or to `false`, because the platform deletes
@@ -817,6 +891,12 @@ All notable changes to this project are documented here. The format follows
   adapter.
 
 ### Fixed
+
+- **`@setu-ts/graphql-plugin` (M146, !9).** The GraphiQL page loads again. It asked unpkg for the
+  latest `graphiql`, which is now 6.0.1, a release with no browser build, so the page stopped with
+  `GraphiQL is not defined`. It now loads `graphiql@4.1.2`, the last stable release with a browser
+  build, and `react`/`react-dom@18.3.1`, each with a SHA-384 `integrity` hash, so a nonce on the
+  page no longer extends trust to whatever unpkg serves.
 
 - **`@setu-ts/websocket-plugin`, `@setu-ts/cloudflare-plugin`, `@setu-ts/runtime` (M143o, #619).** A
   WebSocket room on Workers works for any number of members, on one Worker and across Workers

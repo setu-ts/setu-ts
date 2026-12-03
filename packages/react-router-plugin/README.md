@@ -37,7 +37,7 @@ const app = createApplication({
   plugins: [
     RuntimePlugin(),
     ReactRouterPlugin({
-      serverBuildPath: './build/server/index.js',
+      serverBuildPath: new URL('./build/server/index.js', import.meta.url).href,
       assetsDir: './build/client/assets',
     }),
   ],
@@ -49,15 +49,15 @@ await app.start({ port: 3000 });
 
 <!-- version:history -->
 
-| Option               | Type       | Default      | Description                                                                                                                                                                                                                                                               |
-| -------------------- | ---------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `serverBuildPath`    | `string`   | —            | Path to the compiled `ServerBuild`. Exactly one of `serverBuildPath`/`serverBuild` is supplied (a union `type` since 0.10.0). Correct for the socket targets; on Cloudflare Workers supply `serverBuild` — a bundled Worker cannot resolve `new URL(…, import.meta.url)`. |
-| `serverBuild`        | `unknown`  | —            | The namespace of the compiled `ServerBuild`, supplied as a module (0.10.0) — the form a bundled Cloudflare Worker uses; the generated full-stack entry imports `../build/server/index.js` and passes it.                                                                  |
-| `basename`           | `string`   | `'/'`        | Mount point for the SSR catch-all.                                                                                                                                                                                                                                        |
-| `assetsDir`          | `string`   | —            | Directory served as static assets. Omitted → no asset route is registered at all.                                                                                                                                                                                         |
-| `assetUrlPrefix`     | `string`   | `'/assets/'` | URL prefix the asset route claims. Read only when `assetsDir` is set.                                                                                                                                                                                                     |
-| `publicFiles`        | `boolean`  | `true`       | Also serve files from the client build ROOT (Vite copies `public/` there — `robots.txt`, `favicon.ico`) with `must-revalidate`, not `immutable`: those files are not content-hashed. `false` restores prefix-only behaviour.                                              |
-| `loadRequestHandler` | `function` | lazy import  | Injectable seam; defaults to importing `react-router` plus the build.                                                                                                                                                                                                     |
+| Option               | Type                                       | Default      | Description                                                                                                                                                                                                                                                                                                                                                       |
+| -------------------- | ------------------------------------------ | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `serverBuildPath`    | `string`                                   | —            | Path to the compiled `ServerBuild`. Exactly one of `serverBuildPath`/`serverBuild` is supplied (a union `type` since 0.10.0). Correct for the socket targets; on Cloudflare Workers supply `serverBuild` — a bundled Worker cannot resolve `new URL(…, import.meta.url)`.                                                                                         |
+| `serverBuild`        | `unknown`                                  | —            | The namespace of the compiled `ServerBuild`, supplied as a module (0.10.0) — the form a bundled Cloudflare Worker uses; the generated full-stack entry imports `../build/server/index.js` and passes it.                                                                                                                                                          |
+| `basename`           | `string`                                   | `'/'`        | Mount point for the SSR catch-all.                                                                                                                                                                                                                                                                                                                                |
+| `assetsDir`          | `string`                                   | —            | Directory served as static assets. Omitted → no asset route is registered at all.                                                                                                                                                                                                                                                                                 |
+| `assetUrlPrefix`     | `string`                                   | `'/assets/'` | URL prefix the asset route claims. Read only when `assetsDir` is set.                                                                                                                                                                                                                                                                                             |
+| `publicFiles`        | `boolean \| ReactRouterPublicFilesOptions` | `true`       | Also serve files from the client build ROOT (Vite copies `public/` there — `robots.txt`, `favicon.ico`, model and WASM files) with validators, ranges and sidecars (see Static assets). `{ cacheControl }` sets their `Cache-Control` (default `public, max-age=0, must-revalidate`: those files are not content-hashed). `false` restores prefix-only behaviour. |
+| `loadRequestHandler` | `function`                                 | lazy import  | Injectable seam; defaults to importing `react-router` plus the build.                                                                                                                                                                                                                                                                                             |
 
 On Cloudflare Workers leave `assetsDir` unset — there is no `runtime.fs`, so the asset handler has
 nothing to read, and omitting it registers no route rather than throwing. The server build arrives
@@ -285,28 +285,85 @@ waiting, and loaders receive the request signal through the bridge, so no wrappe
 
 ## Static assets
 
-Assets are served over `runtime.fs?.readFile` with **symlink-safe containment** via the optional
-`IFileSystem.realPath`. Where a runtime does not implement `realPath`, containment degrades to
+Hashed assets under `assetUrlPrefix` and public files at the client-build root are served through
+`sendStaticFile` from `@setu-ts/common`, the responder `static-plugin` uses:
+
+- `ETag` and `Last-Modified`, and a 304 to a matching `If-None-Match` or `If-Modified-Since`, so a
+  revisit does not download a large model or WASM file again;
+- a single `Range` (206, or 416 when unsatisfiable) on `GET`;
+- a `.br` or `.gz` file beside the original, chosen from `Accept-Encoding`, with
+  `Vary: Accept-Encoding`;
+- a stream instead of a buffer above 1 MiB, and no body for `HEAD`.
+
+Hashed assets are `public, max-age=31536000, immutable`. Public files are
+`public, max-age=0, must-revalidate` unless `publicFiles.cacheControl` says otherwise. A long
+`max-age` suits public files whose names change with their content:
+
+```typescript
+import { ReactRouterPlugin } from '@setu-ts/react-router-plugin';
+
+export const pages = ReactRouterPlugin({
+  serverBuildPath: new URL('./build/server/index.js', import.meta.url).href,
+  assetsDir: './build/client/assets',
+  publicFiles: {
+    cacheControl: (path) =>
+      path.startsWith('/models/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+  },
+});
+```
+
+Writing the `.br`/`.gz` files is the build's job; a Vite compression plugin or a short script over
+`node:zlib` after `react-router build` produces them.
+
+Reads use **symlink-safe containment** via the optional `IFileSystem.realPath`, for the file and for
+a negotiated sidecar alike. Where a runtime does not implement `realPath`, containment degrades to
 lexical `..` checking.
 
-**Conditional requests (0.14.0).** Public files `stat` the file after containment and again after
-the read. When both stats agree on size and `mtime` and their size equals the byte count read, the
-response carries `ETag` and `Last-Modified` and can answer `304` with `Cache-Control`, `ETag`,
-`Last-Modified` and no body when the request's `If-None-Match` or `If-Modified-Since` matches —
-revalidations get `304`. The validators come from `@setu-ts/common`'s shared conditional helpers
-(`computeETag`, `shouldReturn304`, `formatHttpDate`), which `@setu-ts/static-plugin` uses too: a
-strong `"size-mtimeMs"` ETag, If-None-Match before If-Modified-Since (RFC 9110 §13.1.3), weak
-comparison, whole-second precision, and If-Modified-Since honoured only as an HTTP-date (RFC 9110
-§5.6.7: IMF-fixdate, or the obsolete RFC 850 and asctime forms) and ignored otherwise, an ISO 8601
-date included (RFC 9110 §13.1.3). When the stats disagree (the file changed during the read), a stat
-fails or there is no `mtime`, the file is sent `200` with no `ETag`, no `Last-Modified` and never a
-`304`, so a stale copy cannot be revalidated. The validators are built from `size` and `mtime`, not
-the content: they assume a content change moves `mtime`, so a same-size rewrite that restores the
-old `mtime` keeps the old `ETag`. This is where the two file servers differ:
-`@setu-ts/static-plugin` stats once and sends a weak `W/"size"` ETag when `mtime` is absent. Hashed
-assets keep `immutable` and gain the same validators. `HEAD` on a public file (for example
+**Conditional requests (0.14.0).** Hashed assets and public files are served through
+`sendStaticFile`: the file is stat'ed once, after containment. With an `mtime`, the response carries
+a strong `"size-mtimeMs"` `ETag` and `Last-Modified` and answers `304` (`Cache-Control`, `ETag`,
+`Last-Modified`, no body) when the request's `If-None-Match` or `If-Modified-Since` matches:
+If-None-Match first (RFC 9110 §13.1.3), weak comparison, and If-Modified-Since at whole-second
+precision, honoured only as an HTTP-date (RFC 9110 §5.6.7) and ignored otherwise, an ISO 8601 date
+included. Without an `mtime` no validator is sent, and only `If-None-Match: *` is answered `304`.
+The helpers are `@setu-ts/common`'s `computeETag`, `shouldReturn304` and `formatHttpDate`, so
+`@setu-ts/static-plugin` answers the same way. The validators come from the stat, not the content:
+replace a build folder atomically, or give files content-hashed names, rather than rewriting a file
+in place while it is served. Hashed assets keep `immutable`. `HEAD` on a public file (for example
 `HEAD /robots.txt`) answers the file's headers with no body instead of rendering the page: the
 catch-all registers `HEAD` with the public-file stage, and the kernel strips the body.
+
+## Content Security Policy nonce
+
+When `@setu-ts/http-security-plugin` sends a CSP with `nonce: true`, the load context carries the
+request's nonce under `cspNonceContext` (`null` without one). `handleRequest` in `entry.server.tsx`
+receives the load context as its fifth argument; turn it into props:
+
+```typescript
+import { cspNonceContext, type RouterContextKey } from '@setu-ts/react-router-plugin';
+
+/** The nonce props for `<ServerRouter>` and `renderToReadableStream`, empty without a CSP nonce. */
+export function nonceProps(loadContext: { get<T>(key: RouterContextKey<T>): T }): {
+  nonce?: string;
+} {
+  const nonce = loadContext.get(cspNonceContext);
+  return nonce === null ? {} : { nonce };
+}
+```
+
+Spread them on `<ServerRouter context={routerContext} url={request.url} {...props} />` and into
+`renderToReadableStream(element, { ...props, signal: request.signal })`; `ServerRouter` hands the
+nonce to `<Scripts>`, `<Links>` and `<ScrollRestoration>`. A spread rather than `nonce={nonce}`
+keeps the prop out when there is no nonce, which `exactOptionalPropertyTypes` requires.
+
+An inline script of your own (a theme script in `root.tsx`) needs the nonce too; the full-stack
+template passes it through a React context. Reading `cspNonceContext` marks the response
+`Cache-Control: private, no-store`, so a page carrying the nonce is never shared: with a nonce CSP,
+every page the server entry renders is private, whatever its route's `headers` export says. A
+resource route or `.data` request that never reads the key keeps its own `Cache-Control`. A first
+read of the key after React Router has returned its response gets `null` unless the nonce was
+already read for that request, because its headers are fixed by then; the generated entry reads it
+while rendering.
 
 ## Health
 
@@ -322,7 +379,9 @@ section. A route's `headers` export that sets `Cache-Control` replaces that valu
 a second one, and the session plugin keeps an explicit shared-cacheable directive set by the route,
 except on a response that sets the session cookie; one set by a middleware outside the session
 middleware before it runs is replaced by `private, no-store` for a signed-in visitor. Every other
-header from the route is appended.
+header from the route is appended. Under a nonce CSP, a page whose server entry reads
+`cspNonceContext` (the generated entry does, for every page) is `private, no-store` whatever its
+route's `headers` export says (see Content Security Policy nonce above).
 
 ## HTML forms and Referrer-Policy
 
@@ -362,6 +421,7 @@ application's choice.
 | `ServiceResolverUnavailableError` | class     |
 | `SsrService`                      | class     |
 | `CAPABILITIES`                    | const     |
+| `cspNonceContext`                 | const     |
 | `serviceResolverContext`          | const     |
 | `servicesContext`                 | const     |
 | `userContext`                     | const     |
@@ -369,6 +429,7 @@ application's choice.
 | `IFileSystem`                     | interface |
 | `IRequestContext`                 | interface |
 | `ISsrService`                     | interface |
+| `ReactRouterPublicFilesOptions`   | interface |
 | `RouterContextKey`                | interface |
 | `RouterLoadContext`               | interface |
 | `ServiceResolver`                 | interface |
