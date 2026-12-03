@@ -1237,11 +1237,11 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   `git@gitlab.com:dkpaul911/setu-ts.git`, merge requests replace pull requests, and they are
   referenced as `!N` (GitLab's notation; `#N` on GitLab means an issue). The GitHub repository,
   `setu-ts/setu-ts`, is kept as the `github` remote for history only: GitHub flagged the `setu-ts`
-  organisation on 2026-11-29, which hid it and cancelled its CI. Everything up to PR #622 keeps its
-  `#N` references. Releases, npm trusted publishing, the website build, `CONTRIBUTING.md` and the PR
-  template still point at GitHub until they are moved (phase 4 of the move); `docs/releasing.md`
-  describes them as they are. Elsewhere in this file and AI_GUIDELINES.md, "PR" means a merge
-  request.
+  organisation on 2026-11-29, which hid it and cancelled its CI. Everything merged up to PR #621
+  keeps its `#N` references; Milestone 143l, reviewed as GitHub PR #622, merged as `!3`. Releases,
+  npm trusted publishing, the website build, `CONTRIBUTING.md` and the PR template still point at
+  GitHub until they are moved (phase 4 of the move); `docs/releasing.md` describes them as they are.
+  Elsewhere in this file and AI_GUIDELINES.md, "PR" means a merge request.
 - **Two long-lived branches; merge requests target `develop` except release and hotfix merge
   requests, which target `main`.** `develop` is where milestones, fixes and docs integrate. `main`
   means "the last release": it moves only when a release merge request merges. Both are protected on
