@@ -967,6 +967,8 @@ services.
 | `@nestjs/cqrs` `@CommandHandler` / `@QueryHandler` | `@CommandHandler(TYPE)` / `@QueryHandler(TYPE)` on ingress classes           |
 | `@nestjs/bull` `@Processor`                        | `@Processor('job-name')` on an ingress class                                 |
 | `@nestjs/schedule` `@Cron` / `@Interval`           | `@Cron('0 0 * * *')` / `@Every(60_000)` on an ingress class                  |
+| `@nestjs/schedule` `@Timeout`                      | `@Delay(5_000)` on an ingress class                                          |
+| `@Cron(expr, { timeZone })` / `CronExpression`     | `@Cron(expr, { timeZone: 'Europe/Berlin' })` / `CRON_PRESETS`                |
 
 ```bash
 setu new my-service --template microservice --style class-based

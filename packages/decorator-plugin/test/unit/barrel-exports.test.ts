@@ -47,6 +47,7 @@ const EXPECTED_VALUES = [
   'metadataStore',
   'Controller',
   'Version',
+  'Delay',
   'Delete',
   'Get',
   'Head',

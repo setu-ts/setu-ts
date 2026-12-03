@@ -191,6 +191,23 @@ omitted. Classifier strings are capped at 512 Unicode code points, aggregate err
 eight direct members, and the complete serialized tree is bounded to 64 nodes. An aggregate that is
 truncated reports `omittedErrorCount`.
 
+## Cron presets (since 0.14.0)
+
+`CRON_PRESETS` names common 5-field expressions, for the scheduler plugin (`@Cron`, its `jobs`
+option, `IScheduler.cron()`) and for queue recurring jobs. `CronScheduleOptions` is the options type
+of `IScheduler.cron()`: `ScheduleOptions` plus the IANA `timeZone` the expression is read in.
+
+```typescript
+import { CRON_PRESETS, type CronScheduleOptions } from '@setu-ts/common';
+
+const expression: string = CRON_PRESETS.EVERY_DAY_AT_3AM; // '0 3 * * *'
+const options: CronScheduleOptions = { timeZone: 'Europe/Berlin' };
+```
+
+The scheduler plugin's README lists the presets, by name or range, and how daily and sub-daily jobs
+behave on a daylight-saving change. Queue recurring jobs accept the presets too, but read them in
+UTC.
+
 ## Circuit-breaker window
 
 `createBreakerWindow(policy, now)` is the circuit-breaker trip rule, written once; the SDK client's
@@ -476,6 +493,7 @@ package fits the plugin architecture.
 | `CLIENT_IP_STATE_KEY`                 | const     |
 | `COOKIE_DEPENDENT_RESPONSE_STATE_KEY` | const     |
 | `CREDENTIAL_SOURCE_STATE_KEY`         | const     |
+| `CRON_PRESETS`                        | const     |
 | `CSRF_EXEMPT_STATE_KEY`               | const     |
 | `CSRF_TOKEN_ACCESS_STATE_KEY`         | const     |
 | `DATA_CLASSIFICATIONS`                | const     |
@@ -553,6 +571,7 @@ package fits the plugin architecture.
 | `CqrsCommand`                         | interface |
 | `CqrsQuery`                           | interface |
 | `CqrsRequest`                         | interface |
+| `CronScheduleOptions`                 | interface |
 | `CursorPayload`                       | interface |
 | `DeadlineOptions`                     | interface |
 | `DiagnosticsBatch`                    | interface |

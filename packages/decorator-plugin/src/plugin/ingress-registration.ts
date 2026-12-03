@@ -127,6 +127,7 @@ function ingressBehaviors(
       'queue',
       'scheduler-cron',
       'scheduler-every',
+      'scheduler-delay',
       'messaging',
       'websocket-open',
       'websocket-message',
@@ -313,6 +314,29 @@ export async function registerIngresses(
           await scheduler.every(
             entry.handler,
             entry.intervalMs,
+            async (job) => {
+              await composeBehaviorChain(
+                { kind: 'scheduler', name: entry.handler, payload: job, attempt: job.attempts },
+                behaviors,
+                async () => await method(job),
+              );
+            },
+            entry.options,
+          );
+          break;
+        }
+        case 'scheduler-delay': {
+          const scheduler = requireCapability<IScheduler>(
+            ctx,
+            CAPABILITIES.SCHEDULER,
+            'SchedulerPlugin',
+            target,
+            entry.handler,
+          );
+          const behaviors = ingressBehaviors(entries, target, entry.handler);
+          await scheduler.delay(
+            entry.handler,
+            entry.delayMs,
             async (job) => {
               await composeBehaviorChain(
                 { kind: 'scheduler', name: entry.handler, payload: job, attempt: job.attempts },

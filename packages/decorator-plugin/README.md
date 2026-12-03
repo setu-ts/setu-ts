@@ -98,12 +98,20 @@ controller contributed by a `@Module` or by `autoDiscover` counts as registered 
 `@Module` has no ingress list, so a module controller with ingress decorators still needs `ingress`.
 
 ```typescript
-import { DecoratorPlugin, Processor } from '@setu-ts/decorator-plugin';
+import { Cron, DecoratorPlugin, Delay, Processor } from '@setu-ts/decorator-plugin';
 import type { IJob } from '@setu-ts/common';
 
 class BackgroundWork {
   @Processor('email')
   process(_job: IJob): void {}
+
+  // 03:00 Berlin time; see the scheduler plugin's Time zones section.
+  @Cron('0 3 * * *', { timeZone: 'Europe/Berlin' })
+  purge(): void {}
+
+  // Once, five seconds after startup.
+  @Delay(5_000)
+  warmCaches(): void {}
 }
 
 app.register(DecoratorPlugin({ ingress: [BackgroundWork] }));
@@ -111,6 +119,14 @@ app.register(DecoratorPlugin({ ingress: [BackgroundWork] }));
 
 Register the provider plugins a class uses (`QueuePlugin`, `SchedulerPlugin`, `EventsPlugin`,
 `MessagingPlugin`, `WebSocketPlugin`, or `CqrsPlugin`) alongside the decorator plugin.
+
+`@Gateway(path, options)` accepts WebSocket route options, including handshake guards, protocols and
+heartbeat participation. Use `@Gateway('/ws', { guards: [guard] })` to authorize an upgrade. HTTP
+`@Roles`, `@Permissions`, `@RequirePolicy`, `@ScopedRoles`, `@ScopedPermissions` and method-level
+`@Public` declarations on gateways fail registration; use handshake guards instead. `@UseGuards`
+remains invalid on non-HTTP ingress. On a class that also serves HTTP routes, only the WebSocket
+handler methods are checked, and class-level authorization, which applies to those routes, is
+accepted only when `@Gateway(path, { guards })` declares the handshake's own guards.
 
 ## Validation is enforced
 
@@ -274,7 +290,7 @@ generated document lists their `401` and `403`.
   constructs — a gRPC client from `grpcClientProvider()`, say. Entries register before classes, so a
   class `@Inject`s one by its (string) token. With `DiPlugin` the entry is a container provider;
   without it the factory runs once against the service registry, with string tokens only
-- **Non-HTTP ingress** — `@Processor`, `@Cron`, `@Every`, `@OnEvent`, `@Subscribe`,
+- **Non-HTTP ingress** — `@Processor`, `@Cron`, `@Every`, `@Delay`, `@OnEvent`, `@Subscribe`,
   `@CommandHandler`, `@QueryHandler`, `@Gateway` (+ `@OnOpen`/`@OnMessage`/`@OnClose`)
 - **Injection** — `@Injectable`, `@Inject`, `@Optional`
 - **Security** — `@Roles`, `@Permissions` (enforced — see below), `@Public` (unrestricted OpenAPI
@@ -471,6 +487,7 @@ checked through the permissions it bundles). They run after `@Roles`/`@Permissio
 | `CurrentUser`                | function  |
 | `Custom`                     | function  |
 | `DecoratorPlugin`            | function  |
+| `Delay`                      | function  |
 | `discoverControllers`        | function  |
 | `Every`                      | function  |
 | `Gateway`                    | function  |
@@ -553,14 +570,6 @@ checked through the permissions it bundles). They run after `@Roles`/`@Permissio
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.
-
-`@Gateway(path, options)` accepts WebSocket route options, including handshake guards, protocols and
-heartbeat participation. Use `@Gateway('/ws', { guards: [guard] })` to authorize an upgrade. HTTP
-`@Roles`, `@Permissions`, `@RequirePolicy`, `@ScopedRoles`, `@ScopedPermissions` and method-level
-`@Public` declarations on gateways fail registration; use handshake guards instead. `@UseGuards`
-remains invalid on non-HTTP ingress. On a class that also serves HTTP routes, only the WebSocket
-handler methods are checked, and class-level authorization, which applies to those routes, is
-accepted only when `@Gateway(path, { guards })` declares the handshake's own guards.
 
 ## Full API
 

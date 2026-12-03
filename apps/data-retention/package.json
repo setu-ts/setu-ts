@@ -1,0 +1,40 @@
+{
+  "name": "setu-ts-example-data-retention",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "tsx": "^4.20.6",
+    "zod": "^4.6.6",
+    "pino": "10.x",
+    "swagger-ui-dist": "5.33.3",
+    "@setu-ts/common": "workspace:^",
+    "@setu-ts/kernel": "workspace:^",
+    "@setu-ts/runtime": "workspace:^",
+    "@setu-ts/config-plugin": "workspace:^",
+    "@setu-ts/logger-plugin": "workspace:^",
+    "@setu-ts/validation-plugin": "workspace:^",
+    "@setu-ts/http-security-plugin": "workspace:^",
+    "@setu-ts/health-plugin": "workspace:^",
+    "@setu-ts/metrics-plugin": "workspace:^",
+    "@setu-ts/openapi-plugin": "workspace:^",
+    "@setu-ts/exceptions": "workspace:^",
+    "@setu-ts/database-plugin": "workspace:^",
+    "@setu-ts/storage-plugin": "workspace:^",
+    "@setu-ts/audit-plugin": "workspace:^",
+    "@setu-ts/scheduler-plugin": "workspace:^",
+    "@setu-ts/decorator-plugin": "workspace:^"
+  },
+  "devDependencies": {
+    "@setu-ts/testing": "workspace:^",
+    "@types/pg": "^8.23.1",
+    "drizzle-orm": "0.45.2",
+    "pg": "^8.0.0"
+  },
+  "scripts": {
+    "start": "tsx main.ts",
+    "smoke": "tsx smoke.ts",
+    "test": "tsx --test --test-force-exit 'src/**/*.test.ts' 'test/**/*.test.ts'",
+    "check": "tsc -p tsconfig.json --noEmit"
+  }
+}

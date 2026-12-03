@@ -29,6 +29,7 @@ export type { HttpMethodDecorator } from './decorators/http.ts';
 export {
   CommandHandler,
   Cron,
+  Delay,
   Every,
   Gateway,
   OnClose,

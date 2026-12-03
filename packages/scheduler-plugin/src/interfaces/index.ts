@@ -7,6 +7,8 @@
  * @module
  */
 
+import type { CompiledCron } from '../cron/cron-parser.ts';
+import type { ZoneClock } from '../cron/time-zone.ts';
 import type {
   ConnectionErrorReporter,
   IIngressBehavior,
@@ -57,11 +59,16 @@ export interface IDistributedLock {
  */
 export interface SchedulerPluginOptions {
   /**
-   * Timezone for cron evaluation. Only `'UTC'` is supported in this release.
+   * The IANA time zone every cron job is read in unless it sets its own
+   * `timeZone` (`CronScheduleOptions`, or the `jobs` cron arm). Refused with a
+   * `RangeError` when `SchedulerPlugin(...)` is called if the runtime's `Intl`
+   * does not recognise it, or if it is an offset such as `'+01:00'`. The
+   * option was called `timezone` before 0.14.0; passing that key now throws.
    *
    * @default 'UTC'
+   * @since 0.14.0
    */
-  timezone?: string;
+  readonly timeZone?: string;
 
   /**
    * Distributed lock configuration.
@@ -197,12 +204,17 @@ export interface SchedulerDiagnosticsOptions {
  */
 export type SchedulerJobDefinition =
   | {
-      /** Discriminator: this job fires on a 5-field cron expression (UTC). */
+      /** Discriminator: this job fires on a 5-field cron expression. */
       readonly trigger: 'cron';
       /** Unique job name (the `cron()` name argument). */
       readonly name: string;
-      /** 5-field cron expression (UTC). Required on the `cron` arm. */
+      /** 5-field cron expression. Required on the `cron` arm. */
       readonly expression: string;
+      /**
+       * IANA time zone the expression is read in; defaults to the plugin's
+       * `timeZone`. @since 0.14.0
+       */
+      readonly timeZone?: string;
       /** Invoked on each fire, exactly as the imperative `cron()` accepts. */
       readonly handler: SchedulerJobHandler;
       /** Optional payload handed to the handler. */
@@ -350,8 +362,12 @@ interface RegistryEntryBase<T = unknown> {
 export interface CronRegistryEntry<T = unknown> extends RegistryEntryBase<T> {
   /** Discriminator: this entry is scheduled via a cron expression. */
   kind: 'cron';
-  /** 5-field cron expression (UTC). Always present for `cron` entries. */
+  /** 5-field cron expression, as written. Always present for `cron` entries. */
   expression: string;
+  /** The expression compiled once at registration. */
+  compiled: CompiledCron;
+  /** The clock of the zone the expression is read in. */
+  clock: ZoneClock;
 }
 
 /**

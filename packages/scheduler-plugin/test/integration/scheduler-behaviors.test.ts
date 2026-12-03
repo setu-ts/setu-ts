@@ -362,4 +362,16 @@ describe('SchedulerPlugin behaviour chain (M86 §3.4/§3.10)', () => {
     expect(envelopes.map((e) => e.name).sort()).toEqual(['cron-job', 'delay-job']);
     expect(envelopes.every((e) => e.kind === 'scheduler')).toBe(true);
   });
+
+  it('passes a cron job time zone through the behaviour-chain service', async () => {
+    const { scheduler } = await createHarness({
+      timeZone: 'America/New_York',
+      behaviors: [envelopeRecorder([])],
+    });
+    await scheduler.cron('zoned', '0 3 * * *', () => {}, { timeZone: 'Europe/Berlin' });
+    await scheduler.cron('default-zone', '0 3 * * *', () => {});
+    // The fake clock starts at 2023-11-14T22:13:20Z.
+    expect(await scheduler.getNextRun('zoned')).toBe(Date.parse('2023-11-15T02:00:00Z'));
+    expect(await scheduler.getNextRun('default-zone')).toBe(Date.parse('2023-11-15T08:00:00Z'));
+  });
 });

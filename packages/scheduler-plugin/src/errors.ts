@@ -46,3 +46,24 @@ export class SchedulerUnavailableError extends Error {
     this.platform = platform;
   }
 }
+
+/**
+ * Thrown by `SchedulerPlugin(...)` when its options still carry the `timezone`
+ * key, renamed to `timeZone` in 0.14.0. Refusing it — whatever its value —
+ * keeps a JavaScript or config-built caller from silently falling back to UTC.
+ * Internal: not exported from the package barrel.
+ */
+export class SchedulerOptionRenamedError extends Error {
+  /**
+   * @param from - The old option name
+   * @param to - The name that replaced it
+   * @param version - The release that renamed it
+   */
+  constructor(from: string, to: string, version: string) {
+    super(
+      `SchedulerPlugin: the '${from}' option was renamed to '${to}' in ${version}; ` +
+        `pass ${to} instead`,
+    );
+    this.name = 'SchedulerOptionRenamedError';
+  }
+}

@@ -70,29 +70,68 @@ export interface ScheduleOptions<T = unknown> {
 }
 
 /**
+ * Options passed when scheduling a cron job: {@linkcode ScheduleOptions}
+ * plus the time zone the expression is read in.
+ *
+ * Only cron jobs take a zone. A fixed interval (`every`) and a one-shot
+ * delay (`delay`) measure elapsed time, which no zone changes, so their
+ * options type has no `timeZone` field.
+ *
+ * @typeParam T - The shape of the job payload
+ * @example
+ * ```typescript
+ * import type { CronScheduleOptions } from '@setu-ts/common';
+ *
+ * const options: CronScheduleOptions = { timeZone: 'Europe/Berlin' };
+ * ```
+ * @since 0.14.0
+ */
+export interface CronScheduleOptions<T = unknown> extends ScheduleOptions<T> {
+  /**
+   * IANA time zone the expression is read in, such as `'Europe/Berlin'`.
+   * Defaults to the scheduler's own default zone (`'UTC'` unless configured).
+   * A name the runtime's `Intl` does not recognise, or an offset such as
+   * `'+01:00'`, is refused when the job is registered.
+   */
+  readonly timeZone?: string;
+}
+
+/**
  * In-process job scheduler.
  *
- * Supports cron expressions (5-field, UTC), fixed-interval recurring
- * jobs, and one-shot delayed jobs. Execution is process-local and
+ * Supports 5-field cron expressions read in an IANA time zone, fixed-interval
+ * recurring jobs, and one-shot delayed jobs. Execution is process-local and
  * time-driven (no durable persistence).
  *
  * @since 0.1.0
  */
 export interface IScheduler {
   /**
-   * Schedule a recurring job using a 5-field cron expression (UTC).
+   * Schedule a recurring job using a 5-field cron expression, read on the
+   * wall clock of `options.timeZone` (or the scheduler's default zone).
+   *
+   * On a daylight-saving change, a fixed-time job — one whose minute and
+   * hour fields do not start with `*` — still fires for the times the
+   * clock skips, at the instant of the jump, and fires once there however
+   * many of its times that one jump skips (`0,30 2 * * *` in Berlin runs
+   * once at 03:00 on the spring day); a time that occurs twice fires on its
+   * first pass. A job whose minute or
+   * hour field starts with `*` fires at every instant whose local reading
+   * matches: nothing inside a skipped interval, and in both passes of a
+   * repeated one.
    *
    * @param name - Unique job name
    * @param expression - 5-field cron expression
    * @param handler - Callback to invoke on each fire
-   * @param options - Optional payload and retry config
+   * @param options - Optional payload, retry config and time zone
    * @throws {Error} If a job with `name` is already scheduled
+   * @throws {RangeError} If `options.timeZone` is not an IANA time zone name
    */
   cron<T = unknown>(
     name: string,
     expression: string,
     handler: SchedulerJobHandler<T>,
-    options?: ScheduleOptions<T>,
+    options?: CronScheduleOptions<T>,
   ): Promise<void>;
 
   /**

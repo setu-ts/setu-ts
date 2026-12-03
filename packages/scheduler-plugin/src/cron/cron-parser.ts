@@ -1,9 +1,12 @@
 /**
  * Zero-dependency cron parser for the scheduler plugin.
  *
- * Computes the next fire time for a standard 5-field cron expression
- * using UTC-only time handling. Plugins cannot import each other, so
- * this is an independent copy of the queue-plugin's cron calculator.
+ * Compiles a standard 5-field expression once and finds the next minute
+ * whose fields match, on a "naive" timestamp: a local wall-clock time written
+ * as if it were UTC, so the field scan is plain `getUTC*` arithmetic. Which
+ * instant a naive time is in a given zone is `zoned-next.ts`'s job. Plugins
+ * cannot import each other, so this is an independent copy of the
+ * queue-plugin's cron calculator.
  *
  * @module
  */
@@ -96,70 +99,80 @@ function parseField(field: string, min: number, max: number): Set<number> {
 }
 
 /**
- * Validates a 5-field cron expression.
+ * How a job behaves across a daylight-saving change (see `IScheduler.cron`).
  *
- * @param cron - The cron expression (minute hour day month dayOfWeek)
- * @returns true if valid
+ * A `fixed-time` job — neither its minute nor its hour field starts with `*`
+ * — fires once per matching local time. An `interval` job fires at every
+ * instant whose local reading matches.
  */
-function isValidCron(cron: string): boolean {
-  const parts = cron.trim().split(/\s+/);
+export type CronJobClass = 'fixed-time' | 'interval';
+
+/** A parsed 5-field expression, built once at registration. */
+export interface CompiledCron {
+  /** The expression as written. */
+  readonly expression: string;
+  /** Matching minutes (0-59). */
+  readonly minutes: ReadonlySet<number>;
+  /** Matching hours (0-23). */
+  readonly hours: ReadonlySet<number>;
+  /** Matching days of the month (1-31). */
+  readonly daysOfMonth: ReadonlySet<number>;
+  /** Matching months (1-12). */
+  readonly months: ReadonlySet<number>;
+  /** Matching days of the week (0-6, 0 = Sunday). */
+  readonly daysOfWeek: ReadonlySet<number>;
+  /** Whether the day-of-month field is restricted (not `*`). */
+  readonly domSpecified: boolean;
+  /** Whether the day-of-week field is restricted (not `*`). */
+  readonly dowSpecified: boolean;
+  /** The daylight-saving class. */
+  readonly jobClass: CronJobClass;
+}
+
+/**
+ * Parses and validates a 5-field cron expression.
+ *
+ * @param expression - The cron expression (minute hour day month dayOfWeek)
+ * @returns The compiled expression
+ * @throws {Error} If the expression is invalid
+ */
+export function compileCron(expression: string): CompiledCron {
+  const parts = expression.trim().split(/\s+/);
   if (parts.length !== 5) {
-    return false;
+    throw new Error(`Invalid cron expression: ${expression}`);
   }
   try {
-    parseField(parts[0], 0, 59); // minute
-    parseField(parts[1], 0, 23); // hour
-    parseField(parts[2], 1, 31); // day of month
-    parseField(parts[3], 1, 12); // month
-    parseField(parts[4], 0, 6); // day of week
-    return true;
+    return {
+      expression,
+      minutes: parseField(parts[0], 0, 59),
+      hours: parseField(parts[1], 0, 23),
+      daysOfMonth: parseField(parts[2], 1, 31),
+      months: parseField(parts[3], 1, 12),
+      daysOfWeek: parseField(parts[4], 0, 6),
+      domSpecified: parts[2] !== '*',
+      dowSpecified: parts[4] !== '*',
+      jobClass: parts[0].startsWith('*') || parts[1].startsWith('*') ? 'interval' : 'fixed-time',
+    };
   } catch {
-    return false;
+    throw new Error(`Invalid cron expression: ${expression}`);
   }
 }
 
 /**
- * Computes the next fire time for a cron expression.
+ * Finds the first minute at or after `startMs` whose fields match, treating
+ * the timestamp as a naive wall-clock time (UTC arithmetic).
  *
- * Supports standard 5-field cron: minute hour day-of-month month day-of-week.
- * Supports asterisk, lists, ranges, and step values.
+ * Day-of-month and day-of-week combine by union when both are restricted
+ * (standard cron behaviour).
  *
- * Day-of-month and day-of-week use OR semantics (standard cron behavior):
- * if both are specified, the job fires when either matches.
- *
- * All times are UTC.
- *
- * @param cron - The cron expression
- * @param fromMs - The timestamp to compute from (ms since epoch)
- * @returns The next fire time in ms since epoch
- * @throws {Error} If the cron expression is invalid
- *
- * @example
- * ```typescript
- * cronNextMs('* * * * *', now);       // Next minute
- * cronNextMs('0 9 * * 1-5', now);     // 9 AM on weekdays
- * cronNextMs('5 * * * *', now);       // Every hour at :05
- * ```
- * @since 0.1.0
+ * @param compiled - The compiled expression
+ * @param startMs - The first naive minute to consider
+ * @returns The matching naive minute, in ms
+ * @throws {Error} If nothing matches within about four years
  */
-export function cronNextMs(cron: string, fromMs: number): number {
-  if (!isValidCron(cron)) {
-    throw new Error(`Invalid cron expression: ${cron}`);
-  }
-
-  const parts = cron.trim().split(/\s+/);
-  const minutes = parseField(parts[0], 0, 59);
-  const hours = parseField(parts[1], 0, 23);
-  const daysOfMonth = parseField(parts[2], 1, 31);
-  const months = parseField(parts[3], 1, 12);
-  const daysOfWeek = parseField(parts[4], 0, 6);
-
-  // Check if both DOM and DOW are specified (not just *)
-  const domSpecified = parts[2] !== '*';
-  const dowSpecified = parts[4] !== '*';
-
-  // Start from the next minute
-  const date = new Date(fromMs + 60000);
+export function nextMatchAtOrAfter(compiled: CompiledCron, startMs: number): number {
+  const { minutes, hours, daysOfMonth, months, daysOfWeek, domSpecified, dowSpecified } = compiled;
+  const date = new Date(startMs);
 
   // Search for up to 4 years (to handle leap years)
   const maxIterations = 366 * 24 * 60;
@@ -275,5 +288,5 @@ export function cronNextMs(cron: string, fromMs: number): number {
     return date.getTime();
   }
 
-  throw new Error(`Cron expression did not resolve within 4 years: ${cron}`);
+  throw new Error(`Cron expression did not resolve within 4 years: ${compiled.expression}`);
 }
