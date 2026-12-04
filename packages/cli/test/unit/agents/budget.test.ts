@@ -75,6 +75,7 @@ describe('agent brief byte budgets', () => {
             {
               runtime,
               version: 1,
+              name: 'ws',
               basePort: 3000,
               broker: 'memory',
               members: [

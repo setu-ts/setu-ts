@@ -56,7 +56,7 @@ import {
   withEnvFile,
 } from '../templates/project-files.ts';
 import { readEnvFilePath } from '../templates/env-file.ts';
-import { DEFAULT_BASE_PORT, readPortFlag } from '../workspace/manifest.ts';
+import { DEFAULT_BASE_PORT, readPortFlag, workspaceProjectSlug } from '../workspace/manifest.ts';
 import {
   BROKERS,
   brokerSpec,
@@ -398,12 +398,14 @@ function dependsOnRefusal(): string {
  * @param host - The resolved host, after its env-file adjustment
  * @param selection - The selected transports, each undefined when its flag is absent
  * @param profile - How the target runtime reads the environment
+ * @param name - The project directory name, which the Compose file's `name:` slugs
  * @returns The overlaid host
  */
 function applyBrokerOverlay(
   host: ResolvedHost,
   selection: { readonly broker?: BrokerSpec; readonly queue?: BrokerSpec },
   profile: ReturnType<typeof workspaceProfile>,
+  name: string,
 ): ResolvedHost {
   let next = host;
   const specs: BrokerSpec[] = [];
@@ -436,7 +438,10 @@ function applyBrokerOverlay(
       },
     };
   }
-  return { ...next, files: [...next.files, ...brokerComposeFiles(specs)] };
+  return {
+    ...next,
+    files: [...next.files, ...brokerComposeFiles(specs, workspaceProjectSlug(name))],
+  };
 }
 
 /**
@@ -581,6 +586,7 @@ async function planProject(
       ...(queue.spec === undefined ? {} : { queue: queue.spec }),
     },
     workspaceProfile(runtime),
+    name,
   );
 
   const notice = choice.notice;

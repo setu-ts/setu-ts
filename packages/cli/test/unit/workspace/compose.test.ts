@@ -4,8 +4,13 @@ import {
   DOCKERFILE,
   DOCKERIGNORE,
   renderDockerfile,
+  renderDockerignore,
   workspaceContainerFiles,
 } from '../../../src/workspace/compose.ts';
+import {
+  TELEMETRY_PRELOAD_CONTENTS,
+  TELEMETRY_PRELOAD_PATH,
+} from '../../../src/templates/telemetry-preload.ts';
 import {
   MEMBERS_DIR,
   WORKSPACE_VERSION,
@@ -19,14 +24,17 @@ import { type BrokerName, brokerSpec } from '../../../src/workspace/transport.ts
  *
  * @param members - Name/port pairs
  * @param transport - The workspace's transport
+ * @param name - The workspace's recorded project name
  * @returns The manifest
  */
 function manifestOf(
   members: readonly { name: string; port: number }[],
   transport: BrokerName = 'memory',
+  name = 'shop',
 ): WorkspaceManifest {
   return {
     version: WORKSPACE_VERSION,
+    name,
     runtime: 'deno',
     basePort: 3000,
     broker: transport,
@@ -247,6 +255,42 @@ describe('workspaceContainerFiles', () => {
     for (const file of files) expect(file.managed).toBe(true);
   });
 
+  // V13-121: a Node member always has the preload its Dockerfile copies. The
+  // file is createOnly, so an existing one is left byte for byte.
+  it('emits a createOnly preload for every Node member', () => {
+    const manifest: WorkspaceManifest = {
+      ...manifestOf([
+        { name: 'orders', port: 3000 },
+        { name: 'billing', port: 3001 },
+      ]),
+      runtime: 'node',
+    };
+    const files = workspaceContainerFiles(manifest, brokerSpec('memory'), workspaceProfile('node'));
+    const preload = files.find((file) => file.path === `apps/orders/${TELEMETRY_PRELOAD_PATH}`);
+    expect(preload).toBeDefined();
+    expect(preload?.createOnly).toBe(true);
+    expect(preload?.managed).toBeUndefined();
+    expect(preload?.contents).toBe(TELEMETRY_PRELOAD_CONTENTS);
+    expect(
+      files.find((file) => file.path === `apps/billing/${TELEMETRY_PRELOAD_PATH}`),
+    ).toBeDefined();
+  });
+
+  it('emits no preload for a Bun or Deno member', () => {
+    for (const runtime of ['bun', 'deno'] as const) {
+      const manifest: WorkspaceManifest = {
+        ...manifestOf([{ name: 'orders', port: 3000 }]),
+        runtime,
+      };
+      const files = workspaceContainerFiles(
+        manifest,
+        brokerSpec('memory'),
+        workspaceProfile(runtime),
+      );
+      expect(files.some((file) => file.path.endsWith(TELEMETRY_PRELOAD_PATH))).toBe(false);
+    }
+  });
+
   describe('the Dockerfile', () => {
     const dockerfile = () =>
       contentsOf(
@@ -428,6 +472,96 @@ describe('workspaceContainerFiles', () => {
     });
   });
 
+  describe('deploy settings', () => {
+    /** Renders the Compose file for one member and returns its service block. */
+    const serviceFor = (member: {
+      name: string;
+      port: number;
+      healthProbes?: boolean;
+      deploy?: {
+        replicas?: number;
+        resources?: { cpuRequest?: string; memoryRequest?: string; memoryLimit?: string };
+        readiness?: { path?: string; initialDelaySeconds?: number; periodSeconds?: number };
+        liveness?: { path?: string; initialDelaySeconds?: number; periodSeconds?: number };
+        healthcheck?: { interval?: string; retries?: number; startPeriod?: string };
+      };
+    }) => {
+      const manifest: WorkspaceManifest = {
+        ...manifestOf([]),
+        members: [member],
+      };
+      const compose = contentsOf(
+        workspaceContainerFiles(manifest, brokerSpec('memory')),
+        COMPOSE_FILE,
+      );
+      const block = compose.slice(
+        compose.indexOf(`  ${member.name}:`),
+        compose.indexOf('\n  #') === -1 ? compose.length : compose.indexOf('\n  #'),
+      );
+      return block;
+    };
+
+    it('renders the shipped literals for a member with no deploy block', () => {
+      const block = serviceFor({ name: 'orders', port: 3000, healthProbes: true });
+      expect(block).toContain(
+        "test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:3000/ready']",
+      );
+      expect(block).toContain(
+        'interval: 5s\n      timeout: 3s\n      retries: 10\n      start_period: 30s',
+      );
+    });
+
+    it('renders exactly the same files when a member has an unknown deploy key', () => {
+      const member = {
+        name: 'orders',
+        port: 3000,
+        healthProbes: true,
+        deploy: { replicas: 2, healthcheck: { interval: '10s' } },
+      };
+      const withUnknown = { ...member, deploy: { ...member.deploy, replias: 3 } };
+      const known: WorkspaceManifest = { ...manifestOf([]), members: [member] };
+      const unknown: WorkspaceManifest = { ...manifestOf([]), members: [withUnknown] };
+      expect(workspaceContainerFiles(unknown, brokerSpec('memory'))).toEqual(
+        workspaceContainerFiles(known, brokerSpec('memory')),
+      );
+    });
+
+    it('renders each healthcheck field: interval, retries, start period and URL path', () => {
+      const block = serviceFor({
+        name: 'orders',
+        port: 3000,
+        healthProbes: true,
+        deploy: {
+          healthcheck: { interval: '10s', retries: 20, startPeriod: '45s' },
+          readiness: { path: '/ready-check' },
+        },
+      });
+      expect(block).toContain(
+        "test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:3000/ready-check']",
+      );
+      expect(block).toContain('interval: 10s\n');
+      expect(block).toContain('timeout: 3s\n');
+      expect(block).toContain('retries: 20\n');
+      expect(block).toContain('start_period: 45s');
+    });
+
+    it('keeps the default path and values for the fields a member leaves out', () => {
+      const block = serviceFor({
+        name: 'orders',
+        port: 3000,
+        healthProbes: true,
+        deploy: { healthcheck: { interval: '10s' } },
+      });
+      expect(block).toContain(
+        "test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:3000/ready']",
+      );
+      expect(block).toContain('interval: 10s\n');
+      expect(block).toContain('timeout: 3s\n');
+      expect(block).toContain('retries: 10\n');
+      expect(block).toContain('start_period: 30s');
+    });
+  });
+
   describe('the Compose file', () => {
     it('publishes each member on the port the manifest allocated it', () => {
       const compose = contentsOf(
@@ -497,7 +631,7 @@ describe('workspaceContainerFiles', () => {
         ),
         COMPOSE_FILE,
       );
-      expect(compose).toContain('    image: portal:dev\n    build:');
+      expect(compose).toContain('    image: shop-portal:dev\n    build:');
       expect(compose).toContain(
         '    env_file:\n      - path: ../apps/portal/.env\n        required: false\n    environment:',
       );
@@ -512,9 +646,9 @@ describe('workspaceContainerFiles', () => {
           ),
           COMPOSE_FILE,
         );
-        // The member's own `image: orders:dev` (M122) is the only image named.
+        // The member's own `image: shop-orders:dev` (M122, now project-prefixed) is the only image named.
         expect([...compose.matchAll(/^\s*image: (.+)$/gm)].map((m) => m[1])).toEqual([
-          'orders:dev',
+          'shop-orders:dev',
         ]);
         expect(compose).not.toContain('depends_on:');
       }
@@ -566,8 +700,32 @@ describe('workspaceContainerFiles', () => {
       const compose = contentsOf(files, COMPOSE_FILE);
       // Two containers, not one: the emulator keeps its state in SQL.
       expect(compose).toContain('  servicebus:');
-      expect(compose).toContain('  sqledge:');
+      expect(compose).toContain('  sqlserver:');
+      expect(compose).not.toContain('sqledge');
       expect(compose).toContain('/ServiceBus_Emulator/ConfigFiles/Config.json:ro');
+    });
+
+    // §3.16: the emulator values reach the member inside the stack through the
+    // Compose-only map — the data connection AND the administration string for
+    // Service Bus, the emulator host for Pub/Sub.
+    it('sets every emulator value on the Compose member', () => {
+      const bus = contentsOf(
+        workspaceContainerFiles(
+          manifestOf([{ name: 'orders', port: 3000 }], 'service-bus'),
+          brokerSpec('service-bus'),
+        ),
+        COMPOSE_FILE,
+      );
+      expect(bus).toContain("SERVICE_BUS_CONNECTION_STRING: 'Endpoint=sb://servicebus;");
+      expect(bus).toContain("SERVICE_BUS_ADMIN_CONNECTION_STRING: 'Endpoint=sb://servicebus:5300;");
+      const pubsub = contentsOf(
+        workspaceContainerFiles(
+          manifestOf([{ name: 'orders', port: 3000 }], 'pubsub'),
+          brokerSpec('pubsub'),
+        ),
+        COMPOSE_FILE,
+      );
+      expect(pubsub).toContain("PUBSUB_EMULATOR_HOST: 'pubsub:8085'");
     });
 
     it('renders no environment key for a member with nothing to set (M120b §3.6)', () => {
@@ -598,6 +756,39 @@ describe('workspaceContainerFiles', () => {
       );
       expect(compose).toContain('services:');
       expect(compose).not.toContain('build:');
+    });
+
+    it('renders the recorded project name, overridable from the environment', () => {
+      const compose = contentsOf(
+        workspaceContainerFiles(
+          manifestOf([{ name: 'orders', port: 3000 }], 'memory', 'my-app'),
+          brokerSpec('memory'),
+        ),
+        COMPOSE_FILE,
+      );
+      expect(compose).toContain('name: ${COMPOSE_PROJECT_NAME:-my-app}');
+      expect(compose).not.toContain('setu-workspace');
+    });
+
+    it('tags every member image <project>-<member>:dev, Compose’s own default', () => {
+      const compose = contentsOf(
+        workspaceContainerFiles(
+          manifestOf(
+            [
+              { name: 'orders', port: 3000 },
+              { name: 'billing', port: 3001 },
+            ],
+            'memory',
+            'my-app',
+          ),
+          brokerSpec('memory'),
+        ),
+        COMPOSE_FILE,
+      );
+      expect(compose).toContain('image: my-app-orders:dev');
+      expect(compose).toContain('image: my-app-billing:dev');
+      // The unprefixed tag is what two sibling workspaces on one host collided on.
+      expect(compose).not.toMatch(/image: (orders|billing):dev/);
     });
   });
 
@@ -635,6 +826,28 @@ describe('workspaceContainerFiles', () => {
       expect(contents).toContain(
         'CMD ["node", "--import", "./instrumentation.mjs", "--enable-source-maps", "dist/main.js"]',
       );
+    });
+
+    // V13-121: the Node Dockerfile keeps its unconditional `COPY --from=build`
+    // of the preload — the file is required by the CMD, so the copy must not
+    // become conditional. Bun and Deno never copy it (nor get the file).
+    it('copies the preload unconditionally in the Node Dockerfile, and nowhere else', () => {
+      const dockerfileFor = (runtime: 'node' | 'bun' | 'deno') =>
+        contentsOf(
+          workspaceContainerFiles(
+            { ...manifestOf([{ name: 'orders', port: 3000 }]), runtime },
+            brokerSpec('memory'),
+            workspaceProfile(runtime),
+          ),
+          DOCKERFILE,
+        );
+      const node = dockerfileFor('node');
+      expect(
+        node.match(/COPY --from=build \/srv\/apps\/\$\{MEMBER\}\/instrumentation\.mjs/g),
+      ).toHaveLength(1);
+      expect(node).toContain(`COPY --from=build /srv/apps/\${MEMBER}/instrumentation.mjs ./`);
+      for (const runtime of ['bun', 'deno'] as const)
+        expect(dockerfileFor(runtime)).not.toContain('instrumentation.mjs');
     });
 
     it('builds a Bun member into the pinned Bun image', () => {
@@ -728,5 +941,34 @@ describe('the npmrc build secret (M120b)', () => {
     expect(compose.match(/\n {6}secrets:\n {8}- npmrc\n/g)).toHaveLength(2);
     expect(compose).toContain('\nsecrets:\n  npmrc:\n    environment: NPMRC\n');
     expect(compose).not.toMatch(/^\s+file:/m);
+  });
+});
+
+describe('renderDockerignore', () => {
+  it('describes the build context as the workspace ROOT for a workspace', () => {
+    const text = renderDockerignore('workspace', ['apps/orders/local.env']);
+    expect(text).toContain(
+      '# Generated by `setu`. The build context is the workspace ROOT, so this is',
+    );
+    expect(text).not.toContain("this project's directory");
+    expect(text).toContain('apps/orders/local.env');
+  });
+
+  it("describes the build context as this project's directory for a standalone project", () => {
+    const text = renderDockerignore('standalone', ['local.env']);
+    expect(text).toContain(
+      "# Generated by `setu`. The build context is this project's directory, so this is",
+    );
+    expect(text).not.toContain('the workspace ROOT');
+    expect(text).toContain('local.env');
+  });
+
+  it('keeps every ignore pattern identical for both kinds of project', () => {
+    const workspace = renderDockerignore('workspace');
+    const standalone = renderDockerignore('standalone');
+    // Only the first comment line differs: the same things never reach the daemon.
+    expect(workspace.split('\n').slice(1).join('\n')).toBe(
+      standalone.split('\n').slice(1).join('\n'),
+    );
   });
 });

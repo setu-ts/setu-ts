@@ -432,9 +432,17 @@ describe('setu agents', () => {
         }),
         '/real/package.json': '{}',
       });
+      // The member is a link: its logical path resolves to /real, as realpath does.
+      const linked = {
+        ...fs,
+        realPath: (path: string) =>
+          path === '/logical/apps/a' || path.startsWith('/logical/apps/a/')
+            ? Promise.resolve(`/real${path.slice('/logical/apps/a'.length)}`)
+            : (fs.realPath?.(path) ?? Promise.resolve(path)),
+      };
       const err = createRecorder();
       const code = await runCli(['agents', ...(mode === 'write' ? [] : [`--${mode}`])], {
-        fs,
+        fs: linked,
         cwd: '/real',
         logicalCwd: '/logical/apps/a',
         now: () => 0,

@@ -105,8 +105,8 @@ describe('setu add backend guidance', () => {
     for (const [provider, variables, line] of [
       [
         'smtp',
-        { SMTP_HOST: 'localhost', SMTP_PORT: '1025' },
-        "options: { host: process.env.SMTP_HOST || 'localhost', port: Number(process.env.SMTP_PORT || '1025') }",
+        { SMTP_HOST: '127.0.0.1', SMTP_PORT: '1025' },
+        "options: { host: process.env.SMTP_HOST || '127.0.0.1', port: Number(process.env.SMTP_PORT || '1025') }",
       ],
       [
         'sendgrid',
@@ -331,6 +331,42 @@ describe('setu add backend guidance', () => {
     expect(await p.run(['add', 'vector-store', '--adapter', 'qdrant']), p.err.text()).toBe(0);
     expect(p.out.text()).toContain('docker/compose.yaml exists and has no qdrant service');
     expect(p.read('docker/compose.yaml')).not.toContain('qdrant:');
+  });
+
+  it('writes a created Compose file under the project name', async () => {
+    const p = await project();
+    expect(await p.run(['add', 'messaging', '--broker', 'redis']), p.err.text()).toBe(0);
+    const compose = p.read('docker/compose.yaml');
+    expect(compose).toContain('name: shop');
+    expect(compose.indexOf('name: shop')).toBeLessThan(compose.indexOf('services:'));
+  });
+
+  it('leaves a developer-owned Compose file byte for byte, and prints the name: line it lacks', async () => {
+    const p = await project();
+    const owned = [
+      '# mine, keep it',
+      'services:',
+      '  postgres:',
+      '    image: postgres:16',
+      '',
+    ].join('\n');
+    await p.fs.writeFile('/work/shop/docker/compose.yaml', new TextEncoder().encode(owned));
+    expect(await p.run(['add', 'messaging', '--broker', 'redis']), p.err.text()).toBe(0);
+    expect(p.read('docker/compose.yaml')).toBe(owned);
+    // The file lacks both, so it is shown both: the one name: line to add, and the
+    // service block. Neither is written into the file.
+    expect(p.out.text()).toContain('name: shop');
+    expect(p.out.text()).toContain('image: redis:7');
+    expect(p.read('docker/compose.yaml')).not.toContain('name:');
+  });
+
+  it('prints no name: line when the file already names its project', async () => {
+    const p = await project();
+    const owned = 'name: mine\nservices:\n  redis:\n    image: redis:7\n';
+    await p.fs.writeFile('/work/shop/docker/compose.yaml', new TextEncoder().encode(owned));
+    expect(await p.run(['add', 'messaging', '--broker', 'redis']), p.err.text()).toBe(0);
+    expect(p.read('docker/compose.yaml')).toBe(owned);
+    expect(p.out.text()).not.toContain('no top-level name: line');
   });
 
   it('gives smtp mail a local Mailpit, its port and the offline test override', async () => {

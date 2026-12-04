@@ -16,7 +16,7 @@ import {
   resolveDir,
   writeFiles,
 } from '../utils/file-writer.ts';
-import { workspaceContainerFiles } from '../workspace/compose.ts';
+import { dryRunLine, logPreloadCreated, workspaceContainerFiles } from '../workspace/compose.ts';
 import {
   DISCOVERY_MODULE,
   DISCOVERY_SPECIFIER,
@@ -132,7 +132,7 @@ async function reallocate(
 }
 
 /** Plans every managed file whose content contains a workspace port. */
-function managedFiles(manifest: WorkspaceManifest): readonly GeneratedFile[] {
+export function managedFiles(manifest: WorkspaceManifest): readonly GeneratedFile[] {
   const profile = workspaceProfile(manifest.runtime);
   const transport = brokerSpec(manifest.broker, manifest.redisClient);
   return [
@@ -151,8 +151,9 @@ function managedFiles(manifest: WorkspaceManifest): readonly GeneratedFile[] {
     ...manifest.members.map((member) => ({
       path: joinPath('apps', member.name, DISCOVERY_MODULE),
       contents: renderDiscoveryModule(member, manifest.members, profile),
+      managed: true,
     })),
-    { path: WORKSPACE_MANIFEST, contents: renderWorkspaceManifest(manifest) },
+    { path: WORKSPACE_MANIFEST, contents: renderWorkspaceManifest(manifest), managed: true },
     ...workspaceContainerFiles(manifest, transport, profile),
     ...workspaceK8sFiles(manifest, transport),
   ];
@@ -293,6 +294,8 @@ async function runTransportOperation(
  * @param change - The validated change
  * @param options - `dryRun` prints the plan; `force` passes orphan refusals;
  * `reconcile` plans even when the manifest already records the change
+ * @param warn - Prints the manifest's warnings; `setu add` passes its own, so a run that adds
+ * several packages warns once
  * @returns `0` on success or a no-op, `1` on a refusal, `2` for an unknown member
  */
 export async function applyTransportChange(
@@ -300,6 +303,9 @@ export async function applyTransportChange(
   dir: string,
   change: TransportChange,
   options: { readonly dryRun: boolean; readonly force: boolean; readonly reconcile: boolean },
+  warn: (warnings: readonly string[]) => void = (warnings) => {
+    for (const warning of warnings) deps.error(`warning: ${warning}`);
+  },
 ): Promise<number> {
   const manifest = await readWorkspaceManifest(deps.fs, dir);
   if (!manifest.ok) {
@@ -310,6 +316,7 @@ export async function applyTransportChange(
     if (detail !== undefined) deps.error(detail);
     return EXIT_ERROR;
   }
+  warn(manifest.warnings);
   if (change.kind === 'rpc' && !manifest.manifest.members.some((m) => m.name === change.member)) {
     deps.error(
       `No workspace member "${escapeName(change.member)}". Members: ${
@@ -346,7 +353,7 @@ export async function applyTransportChange(
   for (const warning of plan.warnings) deps.error(`warning: ${warning}`);
   const files = plan.files.map((file) => ({ ...file, path: joinPath(dir, file.path) }));
   if (options.dryRun) {
-    for (const file of files) deps.log(`would write ${escapeName(file.path)}`);
+    for (const file of files) deps.log(await dryRunLine(deps.fs, file, 'would write'));
     for (const note of plan.notes) deps.log(note);
     return EXIT_OK;
   }
@@ -357,6 +364,7 @@ export async function applyTransportChange(
       deps.interrupt === undefined ? { root: dir } : { root: dir, signal: deps.interrupt },
     );
     for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
+    logPreloadCreated(deps.log, outcomes, dir);
   } catch (cause) {
     const interrupted = interruptionMessage(cause);
     if (interrupted !== undefined) {
@@ -399,6 +407,7 @@ export async function runWorkspaceCommand(
       error: deps.error,
       now: deps.now ?? (() => 0),
       ...(deps.runCommand === undefined ? {} : { runCommand: deps.runCommand }),
+      ...(deps.interrupt === undefined ? {} : { interrupt: deps.interrupt }),
     };
     const rest = { ...args, positionals: args.positionals.slice(1) };
     return operation === 'build'
@@ -431,6 +440,7 @@ export async function runWorkspaceCommand(
     if (detail !== undefined) deps.error(detail);
     return EXIT_ERROR;
   }
+  for (const warning of read.warnings) deps.error(`warning: ${warning}`);
   const reconciliation = await reconcileMembers(deps.fs, dir, read.manifest);
   if (!reconciliation.ok) {
     deps.error(describeReconcileFailure(reconciliation));
@@ -517,7 +527,7 @@ export async function runWorkspaceCommand(
     );
   }
   if (args.flags['dry-run'] === true) {
-    for (const file of files) deps.log(`would update ${escapeName(file.path)}`);
+    for (const file of files) deps.log(await dryRunLine(deps.fs, file, 'would update'));
     return EXIT_OK;
   }
   try {
@@ -527,6 +537,7 @@ export async function runWorkspaceCommand(
       deps.interrupt === undefined ? { root: dir } : { root: dir, signal: deps.interrupt },
     );
     for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
+    logPreloadCreated(deps.log, outcomes, dir);
   } catch (cause) {
     const interrupted = interruptionMessage(cause);
     if (interrupted !== undefined) {

@@ -33,7 +33,8 @@ export function calledOutsideImports(config: string, symbol: string): boolean | 
  */
 export function strictlyCalledOutsideImports(config: string, symbol: string): boolean | undefined {
   const code = withoutImports(maskSourceCode(config));
-  return code === undefined ? undefined : new RegExp(`\\b${symbol}\\s*\\(`).test(code);
+  const escaped = symbol.replaceAll('$', () => '\\$').replaceAll('.', () => '\\.');
+  return code === undefined ? undefined : new RegExp(`(?<![\\w$])${escaped}\\s*\\(`).test(code);
 }
 
 /** The strict-lexer value-reference test, for a note an automatic edit prints. */

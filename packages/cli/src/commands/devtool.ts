@@ -23,7 +23,15 @@
 import { FRAMEWORK_RANGE, frameworkSpecifier } from '../templates/framework-specifier.ts';
 import type { IFileSystem } from '@setu-ts/common';
 import { isMissingPath } from '../utils/filesystem-errors.ts';
-import { DOCKERFILE, DOCKERIGNORE, workspaceContainerFiles } from '../workspace/compose.ts';
+import {
+  DOCKERFILE,
+  DOCKERIGNORE,
+  dryRunLine,
+  isPreloadPath,
+  logPreloadCreated,
+  workspaceContainerFiles,
+} from '../workspace/compose.ts';
+import type { WriteOutcome } from '../utils/file-writer.ts';
 import { brokerSpec } from '../workspace/transport.ts';
 import { detectTargetRuntime } from '../utils/runtime-detector.ts';
 import { escapeName } from '../utils/names.ts';
@@ -82,6 +90,7 @@ import { assumePortAvailable, type PortProbe } from '../workspace/port-probe.ts'
 import { LEGACY_DENO_RUN_ALL, workspaceProfile } from '../workspace/runtime-profile.ts';
 
 import { cliInvocation, cliCheckCommand } from '../templates/project-files.ts';
+import { refuseSymlinkedMember } from '../utils/symlinked-member.ts';
 
 /** The import-map key the development entry resolves the plugin through. */
 const DEVTOOL_DEPENDENCY = '@setu-ts/diagnostics-plugin';
@@ -100,6 +109,11 @@ export interface DevtoolCommandDependencies {
   readonly fs: IFileSystem;
   /** The working directory a relative `--dir` resolves against (absolute). */
   readonly cwd: string;
+  /**
+   * The shell's logical working directory, when it exported a trustworthy one:
+   * walked only to refuse a member reached through a link, never to authorize a write.
+   */
+  readonly logicalCwd?: string;
   /** Writes a line of normal output. */
   readonly log: (message: string) => void;
   /** Writes a line of error output. */
@@ -116,6 +130,8 @@ interface PlannedWrite {
   readonly contents: string;
   /** True when the file does not exist yet — the dry-run wording differs. */
   readonly creating: boolean;
+  /** Written only when it does not exist — an existing file is left byte for byte. */
+  readonly createOnly?: boolean;
 }
 
 /** Reads the target manifest and dotenv declaration and plans its conservative merge. */
@@ -428,11 +444,23 @@ export async function runDevtoolCommand(
     return EXIT_USAGE;
   }
 
+  // A member reached through a link refuses before anything is read or planned:
+  // enabling writes the member's entry, tasks and policy, and a link would put
+  // them wherever it points.
+  const refusal = await refuseSymlinkedMember(
+    deps.fs,
+    deps.logicalCwd,
+    stringFlag(args.flags, 'dir'),
+    deps.cwd,
+    'setu devtool enable <member>',
+  );
+  if (refusal !== undefined) return reportInapplicable(deps, refusal);
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
   const memberName = args.positionals[1];
 
   const read = await readWorkspaceManifest(deps.fs, dir);
   if (read.ok) {
+    for (const warning of read.warnings) deps.error(`warning: ${warning}`);
     return enableInWorkspace(read.manifest, dir, memberName, requestedPort.port, args, deps);
   }
   // An UNREADABLE manifest is not "no workspace": guessing standalone could
@@ -505,6 +533,16 @@ async function enableInWorkspace(
     return EXIT_ERROR;
   }
   const memberRoot = joinPath(MEMBERS_DIR, member.name);
+  // From the workspace root the member is named, not walked to: its entry under
+  // the root must not be a link either, for the same reason.
+  const memberRefusal = await refuseSymlinkedMember(
+    deps.fs,
+    undefined,
+    joinPath(dir, memberRoot),
+    dir,
+    `setu devtool enable ${escapeName(member.name)}`,
+  );
+  if (memberRefusal !== undefined) return reportInapplicable(deps, memberRefusal);
 
   const configPath = joinPath(dir, memberRoot, CONFIG_MODULE);
   let configSource: string;
@@ -709,7 +747,10 @@ async function enableInWorkspace(
     brokerSpec(manifest.broker, manifest.redisClient),
     workspaceProfile(manifest.runtime),
   )) {
-    if (file.path !== DOCKERFILE && file.path !== DOCKERIGNORE) continue;
+    // The Dockerfile and the ignore file are the devtool's own; the preload is
+    // the member's, and it is kept create-only so the filter is widened to it.
+    if (file.path !== DOCKERFILE && file.path !== DOCKERIGNORE && !isPreloadPath(file.path))
+      continue;
     planned.push({
       ...file,
       path: joinPath(dir, file.path),
@@ -735,14 +776,20 @@ async function enableInWorkspace(
     const write = planned[index]!;
     try {
       const existing = new TextDecoder().decode(await deps.fs.readFile(write.path));
-      if (existing === write.contents) planned.splice(index, 1);
+      if (existing === write.contents) {
+        // A byte-identical file is a no-op, create-only or not.
+        planned.splice(index, 1);
+      }
     } catch {
-      planned[index] = { ...write, creating: true };
+      // A missing file is created; a create-only file that is already there is
+      // never marked creating.
+      if (write.createOnly !== true) planned[index] = { ...write, creating: true };
     }
   }
   if (args.flags['dry-run'] === true) {
     for (const write of planned) {
-      deps.log(`${write.creating ? 'would create' : 'would update'} ${escapeName(write.path)}`);
+      const verb = write.createOnly === true || write.creating ? 'would create' : 'would update';
+      deps.log(await dryRunLine(deps.fs, write, verb));
     }
     return EXIT_OK;
   }
@@ -752,8 +799,9 @@ async function enableInWorkspace(
     return EXIT_OK;
   }
 
+  let outcomes: readonly WriteOutcome[];
   try {
-    await writeFiles(
+    outcomes = await writeFiles(
       deps.fs,
       planned as readonly GeneratedFile[],
       deps.interrupt === undefined ? { root: dir } : { root: dir, signal: deps.interrupt },
@@ -772,9 +820,10 @@ async function enableInWorkspace(
     return EXIT_ERROR;
   }
 
-  for (const write of planned) {
-    deps.log(`${write.creating ? 'created' : 'updated'} ${escapeName(write.path)}`);
+  for (const outcome of outcomes) {
+    deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
   }
+  logPreloadCreated(deps.log, outcomes, dir);
   deps.log('');
   deps.log(
     `Enabled the devtool for ${escapeName(member.name)}: the connector listens on` +

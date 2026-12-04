@@ -166,6 +166,11 @@ dotenv pair when its path is a single segment; and rewrites `main.ts` to bind th
 allocated it. A multi-segment `envFilePath` is left in place and the step to move it by hand is
 printed.
 
+Before either a dry run or a real run changes anything, `adopt` refuses a move/write overlap: a
+planned write that would overwrite a file the conversion is about to move. It exits 1, writing
+nothing, names the project's source file and its destination and says
+`Move or rename the project's file, then run setu adopt again.`
+
 Rollback covers SIGINT (Ctrl+C) and caught errors only. SIGTERM, SIGKILL (`kill -9`) and power loss
 end the command without rollback. Re-running `setu adopt` converges; an interrupted `new` or
 `generate` can leave the files it wrote, which the next run lists in its overwrite refusal.
@@ -174,12 +179,12 @@ end the command without rollback. Re-running `setu adopt` converges; an interrup
 
 A workspace records its **broker** once — `setu new acme --workspace --broker redis` — because
 members can only meet on a bus they share, and each member's **RPC style** on its own —
-`setu generate app orders --rpc grpc` co-serves Connect/gRPC under `/grpc` beside HTTP. Both are
+`setu generate app orders --rpc grpc` co-serves Connect/gRPC at the root beside HTTP. Both are
 rendered into a CLI-owned `src/transport/index.ts` per member, which the member's `setu.config.ts`
 calls, so either can change later without touching the config:
 
 ```bash
-setu workspace broker nats          # every member, Compose, k8s and the README section
+setu workspace broker nats          # every member, Dockerfile, Compose, k8s and the README section
 setu workspace rpc orders http      # one member
 ```
 
@@ -242,25 +247,39 @@ rolls out; or `build-<UTC timestamp>` outside git). `--registry <prefix>` names 
   (`setu-ts.dev/secret-version`), so a changed Secret rolls the member out even when the tag and
   manifest are unchanged, and a deploy re-run after failing part-way still does. Afterwards deploy
   reads each member's pod template back from the cluster and, when it does not carry the Secret's
-  current version (a `members.yaml` from before the annotation, a hand-edited one, an earlier deploy
-  that failed part-way), sets it with `kubectl patch`, which rolls the member out.
-  `--force-conflicts` takes over keys another writer set in `<member>-env`; keys only that writer
-  owns are left in place, so remove them by hand (or delete the Secret once) when moving an existing
-  Secret to deploy. Compose follows a symbolic link at `apps/<member>/.env`, so `setu check` refuses
-  one. That is the only part of Compose it checks: a branch can also edit `docker/compose.yaml` to
-  name any host file, so review a branch's `docker/` changes before running `docker compose up` on
-  it. Values files, `.env.example` and `k8s/members.yaml` are read only as regular files of at most
-  1 MiB inside the workspace — never through a symbolic link — and a values file is refused when git
-  cannot confirm it is uncommitted (a missing `git` included; outside a repository there is nothing
-  to commit). kubectl's message for a failed Secret apply is never printed, because it can quote the
-  values.
+  current version (a `members.yaml` from before the annotation or an earlier deploy that failed
+  part-way), sets it with `kubectl patch`, which rolls the member out. After the rollout deploy
+  reads each Secret's `resourceVersion` and pod-template stamp once more, and exits 1 instead of
+  reporting success when either is not what this run applied: a Secret another deploy rotated
+  meanwhile (run the deploy again), or a template something in the cluster rewrites (an admission
+  policy changing the annotation). That read needs the `get` verb on Secrets in the namespace,
+  beside what applying them needs. Before building, dry runs included, deploy asks
+  `kubectl auth can-i get` for each member Secret and refuses, naming the Secret, when the answer is
+  no (or cannot be read), so nothing is built or applied. On Secrets, deploy uses `create` and
+  `patch` on each member Secret (`<member>-env`, through server-side apply) and then `get` on it,
+  and `get` alone on each `--pull-secret` name. Narrowing the `get` rules limits reads through the
+  Secrets API only: an identity that can apply Deployments can still reach any Secret in the
+  namespace through a pod. `--force-conflicts` takes over keys another writer set in `<member>-env`;
+  keys only that writer owns are left in place, so remove them by hand (or delete the Secret once)
+  when moving an existing Secret to deploy. Compose follows a symbolic link at `apps/<member>/.env`,
+  so `setu check` refuses one. That is the only part of Compose it checks: a branch can also edit
+  `docker/compose.yaml` to name any host file, so review a branch's `docker/` changes before running
+  `docker compose up` on it. Values files, `.env.example` and `k8s/members.yaml` are read only as
+  regular files of at most 1 MiB inside the workspace — never through a symbolic link — and a values
+  file is refused when git cannot confirm it is uncommitted (a missing `git` included; outside a
+  repository there is nothing to commit). kubectl's message for a failed Secret apply is never
+  printed, because it can quote the values.
 - **Where images go.** The context is `--context` or the current one. A `kind-<cluster>` context
   loads each image into that cluster; any other context needs `--registry`, and the images are
   pushed there.
 - **What is applied.** The namespace (`--namespace`, default the workspace directory name), the
-  Secrets, then `k8s/members.yaml` as it is on disk with `${NAMESPACE}`, `${WORKSPACE}` and each
-  member's `image:` line filled in. A missing generated image line, an unknown placeholder, or a
-  `members.yaml` written before 0.11.0 without `envFrom` is refused, with the lines to add.
+  Secrets, then `k8s/members.yaml` with `${NAMESPACE}`, `${WORKSPACE}` and each member's `image:`
+  line filled in. Before building, deploy refuses a file that differs from the manifest's render
+  after target formatting; Deno formatting-only quote changes are normalized, but a semantic edit is
+  still refused. Root `setu sync` regenerates it. A missing generated image line, an unknown
+  placeholder, or a `members.yaml` written before 0.11.0 without `envFrom` makes the file differ
+  from the manifest's render, so deploy refuses it because it does not match the manifest's render;
+  run `setu sync`.
 - **Waiting.** `kubectl rollout status` per member, `--timeout` in kubectl's form (`300s`, `5m`;
   default `120s`). A rollout that does not finish names the member and the commands to inspect it.
 
@@ -272,8 +291,8 @@ Exit codes are the CLI's own: `1` for a refusal or a failed tool, `2` for a usag
 ```bash
 setu check            # exit 1 when a seam artifact, barrel or config is not wired; writes nothing
 setu check --strict   # warnings fail too
-setu sync             # rewrite every CLI-managed barrel from its directory
-setu sync --dry-run   # print the barrels it would write
+setu sync             # rewrite managed barrels; at a workspace root also regenerate workspace files
+setu sync --dry-run   # print every managed file it would write
 ```
 
 `setu check` reads the project and never loads or starts it. It reports an artifact its barrel does
@@ -284,6 +303,13 @@ print and exit `0` unless `--strict`. Silence an accepted finding in `.setu-ts/c
 by id and path. From a workspace root it checks every member. Generated projects carry
 `@setu-ts/cli` as a development dependency and run `setu check` from their `check` script. See
 [the CLI guide](https://github.com/setu-ts/setu-ts/blob/main/docs/cli.md#wiring-check-setu-check-and-setu-sync).
+
+At a workspace root, `setu sync` also regenerates, from the manifest, every member's discovery and
+transport modules, the Dockerfile, Compose stack, `.dockerignore`, `k8s/members.yaml` and
+`k8s/README.md`. Node's `instrumentation.mjs` files are create-only. Member source and `main.dev.ts`
+stay developer-owned. Run it after editing the manifest, including a member's `deploy.readiness` or
+`deploy.liveness` probe settings; deploy refuses a `k8s/members.yaml` that no longer matches the
+manifest's render.
 
 ## Typed API client
 

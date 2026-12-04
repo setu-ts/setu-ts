@@ -30,6 +30,7 @@ it('X87-2 X87-6 allocators avoid all four recorded port kinds and exhaust their 
 function manifest(members: WorkspaceManifest['members'], basePort = 3000): WorkspaceManifest {
   return {
     version: 1,
+    name: 'ws',
     basePort,
     broker: 'memory',
     runtime: 'deno',
@@ -79,6 +80,7 @@ describe('allocatePort', () => {
     // never equal the port that very member binds.
     const pending: WorkspaceManifest = {
       version: 1,
+      name: 'ws',
       basePort: 3000,
       broker: 'memory',
       runtime: 'deno',

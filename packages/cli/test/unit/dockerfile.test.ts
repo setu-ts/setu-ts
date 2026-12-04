@@ -27,6 +27,7 @@ import { brokerSpec } from '../../src/workspace/transport.ts';
 function dockerfile(): string {
   const manifest: WorkspaceManifest = {
     version: WORKSPACE_VERSION,
+    name: 'ws',
     runtime: 'deno',
     basePort: 3000,
     broker: 'memory',

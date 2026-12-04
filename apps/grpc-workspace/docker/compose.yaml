@@ -8,13 +8,14 @@
 # discovery backend (`provider: 'consul'`, `'kubernetes'`, `'dns'`), and the
 # Kubernetes objects under k8s/.
 
-name: ${COMPOSE_PROJECT_NAME:-setu-workspace}
+name: ${COMPOSE_PROJECT_NAME:-grpc-workspace}
 
 services:
   billing:
-    # The name the Kubernetes manifest's comment builds, so `docker compose build`
-    # and a hand-built image are the same image.
-    image: billing:dev
+    # Compose's own <project>-<service> default, and the name the Kubernetes
+    # manifest's comment builds, so `docker compose build` and a hand-built
+    # image are the same image.
+    image: grpc-workspace-billing:dev
     build:
       context: ..
       dockerfile: docker/Dockerfile
@@ -54,9 +55,10 @@ services:
     stop_grace_period: 30s
 
   orders:
-    # The name the Kubernetes manifest's comment builds, so `docker compose build`
-    # and a hand-built image are the same image.
-    image: orders:dev
+    # Compose's own <project>-<service> default, and the name the Kubernetes
+    # manifest's comment builds, so `docker compose build` and a hand-built
+    # image are the same image.
+    image: grpc-workspace-orders:dev
     build:
       context: ..
       dockerfile: docker/Dockerfile

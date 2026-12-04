@@ -235,8 +235,16 @@ function normalizeAbsolute(path: string): string {
  * ancestor, with the not-yet-existing remainder appended. A missing component
  * that its parent nevertheless LISTS is a dangling link — writing through it
  * would create its target — so it is reported, never treated as absent.
+ *
+ * Exported for the shared symlinked-member refusal (`utils/symlinked-member.ts`),
+ * which checks a member's real path the same way this function does.
+ *
+ * @param fs - The filesystem to resolve through
+ * @param path - The path to resolve (absolute)
+ * @returns The path as the filesystem would resolve it
+ * @throws {PathEscapesProjectError} When the path cannot be verified
  */
-async function canonicalPath(fs: IFileSystem, path: string): Promise<string> {
+export async function canonicalPath(fs: IFileSystem, path: string): Promise<string> {
   if (fs.realPath === undefined) {
     throw new PathEscapesProjectError(
       `Cannot verify that ${escapeName(path)} stays inside the project: this filesystem ` +
@@ -650,6 +658,27 @@ function failureMessage(cause: unknown): string {
 }
 
 /**
+ * The containment check {@link writeFiles} runs on a batch before its first
+ * write, for a dry run that must refuse exactly what the real run refuses: every
+ * target except an existing create-only file (kept, link or not) must resolve
+ * inside `root`.
+ *
+ * @param fs - The filesystem to resolve through
+ * @param files - The batch the real run would write
+ * @param root - The project root every target must stay inside
+ * @throws {PathEscapesProjectError} When a target resolves outside the root or through a link
+ */
+export async function preflightWrites(
+  fs: IFileSystem,
+  files: readonly GeneratedFile[],
+  root: string,
+): Promise<void> {
+  for (const file of files) {
+    if (!(await keepCreateOnly(fs, file))) await assertInsideProject(fs, root, file.path);
+  }
+}
+
+/**
  * Writes every file in order and compensates for a caught filesystem failure.
  *
  * The caller owns the overwrite preflight. Each attempted write captures its
@@ -675,9 +704,7 @@ export async function writeFiles(
   // via rename. Agents workspace writes also check directory ownership:
   // a chain owned by the invoking user cannot be rearranged by another user.
   // Other writes still resolve parents by name.
-  for (const file of files) {
-    if (!(await keepCreateOnly(fs, file))) await assertInsideProject(fs, options.root, file.path);
-  }
+  await preflightWrites(fs, files, options.root);
   const encoder = new TextEncoder();
   const directories: string[] = [];
   const known = new Set<string>();

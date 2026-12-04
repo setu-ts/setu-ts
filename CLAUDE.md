@@ -938,6 +938,11 @@ here.
   IANA time zones for cron jobs with a stated daylight-saving rule, `timezone` renamed `timeZone`,
   `CRON_PRESETS`, `@Delay`, a README led by decorators and `jobs`, and the data-retention example) —
   complete (MR !5).
+- **Milestone 143d** (`packages/cli` — `adopt` and workspace output: adopted members that start and
+  read their transport module, the workspace name in Compose and image tags, per-member `deploy`
+  settings with a root `setu sync` and a drift refusal, gRPC at the root with an anchored CSRF
+  exemption, discovery for gRPC callers and SRV spreading over replicas, no emulator value in the
+  cluster, symlinked-member refusals, exit 130 on Ctrl-C; 16 V13/V12 rows) — complete (MR !10).
 - **Next milestone** — Milestone 143, the `v0.13.0` smoke closeout: 248 rows in eighteen letters
   (M143a–M143r) cut into eight lanes that can be built in parallel sessions, all shipping in
   `0.14.0`; the first wave (M143a, b, c, i, o, p, q and r) is complete.

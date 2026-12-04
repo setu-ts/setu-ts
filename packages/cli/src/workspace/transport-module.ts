@@ -22,7 +22,12 @@ import { starterOptionLiteral } from '../templates/broker.ts';
 import { NODE_REDIS_FACTORY, NODE_REDIS_MODULE_PATH } from '../templates/node-redis.ts';
 import { GRPC_PLUGIN, type RpcSpec } from './rpc.ts';
 import type { WorkspaceRuntimeProfile } from './runtime-profile.ts';
-import { renderConnection, type BrokerSpec } from './transport.ts';
+import {
+  optionCarryingEmulatorEntry,
+  renderConnection,
+  type ArmArgsBuilder,
+  type BrokerSpec,
+} from './transport.ts';
 
 /** Where the module lives, relative to the member root. */
 export const TRANSPORT_MODULE = 'src/transport/index.ts';
@@ -50,6 +55,8 @@ export interface TransportModuleInput {
   readonly brokerUrl?: string;
   /** The member's own RPC style. */
   readonly rpc: RpcSpec;
+  /** The member's kebab-case name, which names its proto package. */
+  readonly member: string;
   /**
    * The gRPC members this member calls (`grpcTargets`, M139b §3.12). Non-empty,
    * the module registers the plugin's client for them — with `serve: false`
@@ -113,7 +120,7 @@ export function transportModuleShape(input: TransportModuleInput): TransportModu
  * @returns The literal, and whether it reads `config`
  */
 function optionLiteral(
-  builder: ((connection: string) => string) | undefined,
+  builder: ArmArgsBuilder | undefined,
   input: TransportModuleInput,
 ): { readonly literal: string; readonly readsConfig: boolean } {
   const { broker } = input;
@@ -121,14 +128,23 @@ function optionLiteral(
     return { literal: '{}', readsConfig: false };
   }
   if (input.host === 'app-factory') {
+    // The starter's literal reads through `config`, so the option-carrying
+    // emulator entry's spread is rendered for that host by the starter renderer.
     return {
       literal: reindentLiteral(starterOptionLiteral(builder, broker, input.brokerUrl), 8, 2),
       readsConfig: true,
     };
   }
+  // The plugin-list host reads the option from the process environment through
+  // the profile: the same conditional spread, profile-shaped.
+  const adminEntry = optionCarryingEmulatorEntry(broker.connection);
+  const admin =
+    adminEntry === undefined
+      ? undefined
+      : input.profile.envConditionalSpread(adminEntry.variable, adminEntry.option);
   const connection = renderConnection(broker.connection, input.profile, input.brokerUrl);
   return {
-    literal: reindentLiteral(wrapPluginArgs(builder(connection)), 6, 2),
+    literal: reindentLiteral(wrapPluginArgs(builder(connection, admin)), 6, 2),
     readsConfig: false,
   };
 }
@@ -167,12 +183,14 @@ export function ${name}(${parameter}): ${type} {
 `;
 }
 
-/** The path every gRPC member serves under; its callers' clients use the same. */
-const GRPC_MOUNT = '/grpc';
-
 /**
  * The `GrpcPlugin(...)` call for a member, or `undefined` when it neither serves
  * nor calls gRPC (M139b §3.12).
+ *
+ * The plugin serves at the root — its default — so a serving member passes no
+ * `basePath`, and neither does a caller's client, which is what lets native
+ * clients (grpcurl, grpc-go) reach the procedures by their natural paths. The
+ * targets stay named so the generated module records what this member calls.
  *
  * @param serving - The member's own gRPC wiring, when it serves
  * @param targets - The gRPC members it calls
@@ -183,11 +201,44 @@ function grpcPluginCall(serving: boolean, targets: readonly string[]): string | 
   const clients =
     targets.length === 0
       ? ''
-      : `clients: { ${targets.map((name) => `${objectKey(name)}: { basePath: '${GRPC_MOUNT}' }`).join(', ')} }`;
-  const parts = [serving ? `basePath: '${GRPC_MOUNT}'` : 'serve: false', clients].filter(
-    (part) => part !== '',
-  );
-  return `${GRPC_PLUGIN.symbol}({ ${parts.join(', ')} })`;
+      : `clients: { ${targets.map((name) => `${objectKey(name)}: {}`).join(', ')} }`;
+  const parts = [serving ? '' : 'serve: false', clients].filter((part) => part !== '');
+  return parts.length === 0
+    ? `${GRPC_PLUGIN.symbol}()`
+    : `${GRPC_PLUGIN.symbol}({ ${parts.join(', ')} })`;
+}
+
+/**
+ * The gRPC paths form CSRF must not guard for one member (OD2 A): one
+ * `RegExp` per package the member serves, as source to sit inside the returned
+ * array.
+ *
+ * - The member's own proto package, `<member with - replaced by _>.v1` — the
+ *   shape `protoToolchainFiles` writes into the stub module (`rpc.ts`). Dots
+ *   escaped, and anchored the way Connect's `/Service/Method` path is.
+ * - The health service (`grpc.health.v1.Health`), served by the plugin itself.
+ * - The reflection service, served by the plugin itself.
+ *
+ * A package the developer adds later is not exempt, so its calls fail 403; the
+ * generated module's JSDoc says so and how to add one.
+ *
+ * @param member - The member's kebab-case name
+ * @returns The literals, one per served package
+ */
+function csrfExclusionLiterals(member: string): string[] {
+  // The proto package's dots are doubled: the module source doubles every
+  // regex escape, so the pattern survives JS string-literal parsing.
+  const packageName = member.replaceAll('-', '_') + '.v1';
+  const escaped = packageName.replaceAll('.', '\\\\.');
+  return [
+    `new RegExp('^/${escaped}\\\\.[A-Za-z_]\\\\w*/[A-Za-z_]\\\\w*$')`,
+    // Anchored at both ends, like the member's own package: one method segment and nothing
+    // after it, so `/grpc.health.v1.Health/x/y` cannot reach a catch-all page action.
+    // Reflection v1 only: the plugin serves no v1alpha, and an exempt path nothing serves
+    // would reach a page action instead (security re-audit F4).
+    `new RegExp('^/grpc\\\\.health\\\\.v1\\\\.Health/[A-Za-z_]\\\\w*$')`,
+    `new RegExp('^/grpc\\\\.reflection\\\\.v1\\\\.ServerReflection/[A-Za-z_]\\\\w*$')`,
+  ];
 }
 
 /**
@@ -211,9 +262,9 @@ function objectKey(name: string): string {
 function pluginsDoc(serving: boolean, targets: readonly string[]): string {
   const calls = targets.map((name) => `\`${name}\``).join(', ');
   if (serving && targets.length > 0) {
-    return `\`${GRPC_PLUGIN.symbol}\`, mounted under \`${GRPC_MOUNT}\`, with clients for ${calls}`;
+    return `\`${GRPC_PLUGIN.symbol}\`, serving at the root, with clients for ${calls}`;
   }
-  if (serving) return `\`${GRPC_PLUGIN.symbol}\`, mounted under \`${GRPC_MOUNT}\``;
+  if (serving) return `\`${GRPC_PLUGIN.symbol}\`, serving at the root`;
   if (targets.length > 0) {
     return `\`${GRPC_PLUGIN.symbol}\` for calling ${calls} only — this member serves no gRPC`;
   }
@@ -318,12 +369,32 @@ export function ${TRANSPORT_EXPORTS.plugins}(): readonly IPlugin[] {
     ...(shape.csrf
       ? [
           `/**
- * The paths form CSRF must not guard: ${serving ? 'the gRPC mount, whose callers are not browser forms' : 'none'}.
+ * The paths form CSRF must not guard: the gRPC paths this member serves.
+ *
+ * Only the packages this member serves are exempt — its own proto package and
+ * the plugin's health and reflection services — so every other path is
+ * verified. A proto package the developer adds later is not exempt, so its
+ * calls fail 403. \`setu sync\` rewrites this file, so add its exclusion in this
+ * member's config instead, after the spread there —
+ * \`exclude: [...csrfExclusions(), /^\\/acme\\.v1\\.[A-Za-z_]\\w*\\/[A-Za-z_]\\w*$/]\` —
+ * one of the same shape, with the package's dots escaped.
+ *
+ * These match the path's shape, not whether a procedure is registered: a POST to
+ * an exempt-shaped path no procedure serves (\`/<package>.v1.<Name>/<method>\`)
+ * reaches whatever route matches it without a CSRF token. The session cookie's
+ * default \`SameSite=Lax\` keeps another site from sending one; keep it, and keep
+ * page routes off that shape.
  *
  * @returns The exclusions
  */
 export function ${TRANSPORT_EXPORTS.csrf}(): readonly RegExp[] {
-  return [${serving ? "new RegExp('^/grpc(?:/|$)')" : ''}];
+${
+  serving
+    ? `  return [\n${csrfExclusionLiterals(input.member)
+        .map((literal) => `    ${literal},`)
+        .join('\n')}\n  ];`
+    : '  return [];'
+}
 }
 `,
         ]

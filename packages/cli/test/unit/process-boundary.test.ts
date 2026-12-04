@@ -337,6 +337,15 @@ describe('the shell logical working directory', () => {
         }),
         [`${real}/package.json`]: '{}',
       });
+      // The fake resolves every path to itself; the member is a link, so it resolves the link
+      // to its target the way realpath does on disk.
+      const linked = {
+        ...fs,
+        realPath: (path: string) =>
+          path === link || path.startsWith(`${link}/`)
+            ? Promise.resolve(real + path.slice(link.length))
+            : (fs.realPath?.(path) ?? Promise.resolve(path)),
+      };
       const errors: string[] = [];
       const host: MainProcess = {
         args: ['agents'],
@@ -347,9 +356,9 @@ describe('the shell logical working directory', () => {
         error: (message) => errors.push(message),
         portAvailable: () => Promise.resolve(true),
       };
-      expect(await runMain({ fs, now: () => 0 }, host)).toBe(1);
+      expect(await runMain({ fs: linked, now: () => 0 }, host)).toBe(1);
       expect(errors.join('\n')).toContain('is a symlinked member of the workspace at');
-      expect(fs.writes).toEqual([]);
+      expect(linked.writes).toEqual([]);
     } finally {
       if (previous === undefined) delete process.env['PWD'];
       else process.env['PWD'] = previous;

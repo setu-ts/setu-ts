@@ -31,8 +31,34 @@ function input(
     profile: workspaceProfile('deno'),
     messaging: true,
     queue: true,
+    member: 'orders',
     ...rest,
   };
+}
+
+/**
+ * Extracts the literals the rendered csrf exclusions carry, as source text,
+ * in source order. The JSDoc above the function mentions the shape as prose;
+ * this reads only the function's own body.
+ *
+ * @param module - A rendered transport module's source
+ * @returns The literals' source text
+ */
+/**
+ * The rendered exclusions as the patterns the generated module builds: each literal's
+ * string escapes are undone the way the JavaScript parser undoes them.
+ */
+function renderedExclusions(member = 'orders'): readonly RegExp[] {
+  const module = renderTransportModule(input({ host: 'app-factory', rpc: 'grpc', member }));
+  return exclusionsOf(module).map((literal) => new RegExp(literal.replaceAll('\\\\', '\\')));
+}
+
+function exclusionsOf(module: string): readonly string[] {
+  const start = module.indexOf('export function csrfExclusions');
+  if (start === -1) return [];
+  const end = module.indexOf('}', start);
+  const body = module.slice(start, end);
+  return [...body.matchAll(/new RegExp\('((?:[^'\\]|\\.)*)'/g)].map((match) => match[1]!);
 }
 
 describe('the transport module', () => {
@@ -94,6 +120,14 @@ describe('the transport module', () => {
       }
     }
   }
+
+  it('treats an empty config administration string as unset on an app-factory host', () => {
+    const module = renderTransportModule(input({ broker: 'service-bus', host: 'app-factory' }));
+    expect(module).toContain("...(config.get<string>('SERVICE_BUS_ADMIN_CONNECTION_STRING')\n");
+    expect(module).not.toContain(
+      "...(config.get<string>('SERVICE_BUS_ADMIN_CONNECTION_STRING') !==",
+    );
+  });
 
   it('returns the same options the standalone overlay passes, on a plugin-list host', () => {
     const module = renderTransportModule(input({ broker: 'redis' }));
@@ -164,15 +198,27 @@ describe('the transport module', () => {
     expect(rest).not.toContain('nodeRedisClient');
   });
 
-  it('registers and exempts the gRPC mount only for a grpc member', () => {
+  it('serves gRPC at the root — no basePath — and exempts what it serves only', () => {
     const grpc = renderTransportModule(input({ host: 'app-factory', rpc: 'grpc' }));
-    expect(grpc).toContain("  return [GrpcPlugin({ basePath: '/grpc' })];");
-    expect(grpc).toContain("  return [new RegExp('^/grpc(?:/|$)')];");
+    expect(grpc).toContain('  return [GrpcPlugin()];');
+    expect(grpc).not.toContain('basePath');
+    expect(grpc).not.toContain('mounted under');
     const http = renderTransportModule(input({ host: 'app-factory' }));
     expect(http).not.toContain('GrpcPlugin');
-    expect(http).not.toContain('new RegExp');
-    // The config's own reader refuses a backslash or a regex literal.
-    expect(grpc).not.toContain('\\');
+    expect(http).toContain('export function csrfExclusions(): readonly RegExp[] {\n  return [];');
+  });
+
+  it('sends a custom proto package exclusion to the config, which sync does not rewrite', () => {
+    const grpc = renderTransportModule(input({ host: 'app-factory', rpc: 'grpc' }));
+    expect(grpc).toContain('`setu sync` rewrites this file, so add its exclusion in this');
+    expect(grpc).not.toContain('to the array below');
+    // The example in the comment is a working exclusion: exact package, any service and method.
+    const example = /exclude: \[\.\.\.csrfExclusions\(\), \/(.+)\/\]`/.exec(grpc)?.[1];
+    expect(example).toBeDefined();
+    const pattern = new RegExp(example!);
+    expect(pattern.test('/acme.v1.Orders/Create')).toBe(true);
+    expect(pattern.test('/acmexv1.Orders/Create')).toBe(false);
+    expect(pattern.test('/acme.v1.Orders/Create/extra')).toBe(false);
   });
 });
 
@@ -181,24 +227,36 @@ describe('the transport module — gRPC callers (M139b §3.12)', () => {
     const module = renderTransportModule(input({ grpcTargets: ['billing', 'tax-rates'] }));
     expect(module).toContain("import { GrpcPlugin } from '@setu-ts/grpc-plugin';");
     expect(module).toContain(
-      "  return [GrpcPlugin({ serve: false, clients: { billing: { basePath: '/grpc' }, 'tax-rates': { basePath: '/grpc' } } })];",
+      "  return [GrpcPlugin({ serve: false, clients: { billing: {}, 'tax-rates': {} } })];",
     );
     expect(module).toContain(
       " * The plugins this member's RPC style adds: `GrpcPlugin` for calling `billing`, `tax-rates` only — this member serves no gRPC.",
     );
   });
 
-  it('adds the clients to a gRPC member that also calls, and exempts only its own mount', () => {
+  it('adds the clients to a gRPC member that also calls, serving at the root', () => {
     const module = renderTransportModule(
       input({ host: 'app-factory', rpc: 'grpc', grpcTargets: ['billing'] }),
     );
+    expect(module).toContain('  return [GrpcPlugin({ clients: { billing: {} } })];');
     expect(module).toContain(
-      "  return [GrpcPlugin({ basePath: '/grpc', clients: { billing: { basePath: '/grpc' } } })];",
+      " * The plugins this member's RPC style adds: `GrpcPlugin`, serving at the root, with clients for `billing`.",
     );
+    expect(module).not.toContain('basePath');
+  });
+
+  it('renders the CSRF exclusions for the served packages only', () => {
+    const module = renderTransportModule(
+      input({ host: 'app-factory', rpc: 'grpc', grpcTargets: ['billing'] }),
+    );
+    // One literal per served package: the member's own proto package, health
+    // and reflection, with the dots in the package escaped.
+    expect(module).toContain("new RegExp('^/orders\\\\.v1\\\\.[A-Za-z_]\\\\w*/[A-Za-z_]\\\\w*$')");
+    expect(module).toContain("new RegExp('^/grpc\\\\.health\\\\.v1\\\\.Health/[A-Za-z_]\\\\w*$')");
     expect(module).toContain(
-      " * The plugins this member's RPC style adds: `GrpcPlugin`, mounted under `/grpc`, with clients for `billing`.",
+      "new RegExp('^/grpc\\\\.reflection\\\\.v1\\\\.ServerReflection/[A-Za-z_]\\\\w*$')",
     );
-    expect(module).toContain("  return [new RegExp('^/grpc(?:/|$)')];");
+    expect(exclusionsOf(module)).toHaveLength(3);
   });
 
   it('a caller on an app-factory host exempts nothing from CSRF', () => {
@@ -208,5 +266,72 @@ describe('the transport module — gRPC callers (M139b §3.12)', () => {
 
   it('an empty target list renders as before', () => {
     expect(renderTransportModule(input({ grpcTargets: [] }))).toBe(renderTransportModule(input()));
+  });
+});
+
+describe('the gRPC CSRF exclusions — OD2 A', () => {
+  // The plan's shapes (OD2 A): the member's own proto package — `<member with
+  // - replaced by _>.v1`, dots escaped — then the plugin's health and
+  // reflection services, as patterns (the rendered literals double each
+  // backslash). The render is asserted separately, so these patterns and the
+  // generated literals cannot drift apart.
+  it('exempts the member package, health and reflection at the root', () => {
+    const exclusions = renderedExclusions();
+    expect(exclusions).toHaveLength(3);
+    expect(exclusions[0]!.test('/orders.v1.OrdersService/Create')).toBe(true);
+    expect(exclusions[0]!.test('/orders.v1.OrdersService/CreateExtra')).toBe(true);
+    expect(exclusions[1]!.test('/grpc.health.v1.Health/Check')).toBe(true);
+    expect(exclusions[2]!.test('/grpc.reflection.v1.ServerReflection/ServerReflectionInfo')).toBe(
+      true,
+    );
+    // The plugin serves reflection v1 only, so v1alpha is not exempt (security re-audit F4).
+    expect(
+      exclusions.some((exclusion) =>
+        exclusion.test('/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo'),
+      ),
+    ).toBe(false);
+  });
+
+  it('uses the underscored proto package for an underscored member name', () => {
+    const module = renderTransportModule(
+      input({ host: 'app-factory', rpc: 'grpc', member: 'tax-rates' }),
+    );
+    expect(module).toContain(
+      "new RegExp('^/tax_rates\\\\.v1\\\\.[A-Za-z_]\\\\w*/[A-Za-z_]\\\\w*$')",
+    );
+    const exclusion = new RegExp('^/tax_rates\\.v1\\.[A-Za-z_]\\w*/[A-Za-z_]\\w*$');
+    expect(exclusion.test('/tax_rates.v1.TaxRateService/Get')).toBe(true);
+    expect(exclusion.test('/tax-rates.v1.TaxRateService/Get')).toBe(false);
+  });
+
+  it('matches nothing else: ordinary routes, a later-added package, dotted page routes', () => {
+    const renders = [
+      '/health',
+      '/api/orders',
+      '/a.b/c',
+      '/orders.v2.OrdersService/Create',
+      '/orders.v1.NoMethod',
+      // Each pattern stops at one method segment, so nothing after it is exempt and a
+      // catch-all page action is not reached through an exempt prefix (security audit F1).
+      '/grpc.health.v1.Health/Check/extra',
+      '/grpc.health.v1.Health/',
+      '/grpc.reflection.v1.ServerReflection/ServerReflectionInfo/x',
+      '/orders.v1.OrdersService/Create/x',
+    ];
+    const exclusions = renderedExclusions();
+    for (const path of renders) {
+      expect(
+        exclusions.some((exclusion) => exclusion.test(path)),
+        `${path} must not be exempt`,
+      ).toBe(false);
+    }
+    const module = renderTransportModule(input({ host: 'app-factory', rpc: 'grpc' }));
+    expect(module).toContain('A proto package the developer adds later is not exempt');
+    // The comment states the accepted residual instead of claiming page routes never match.
+    expect(module).not.toContain('A page route does not take that shape in practice');
+    expect(module).toContain(
+      'a POST to\n * an exempt-shaped path no procedure serves (`/<package>.v1.<Name>/<method>`)',
+    );
+    expect(module).toContain('`SameSite=Lax`');
   });
 });

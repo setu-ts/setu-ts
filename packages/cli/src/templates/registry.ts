@@ -187,8 +187,8 @@ export interface AppFactoryRenderContext {
   readonly swaggerAssets?: 'cdn';
   /** The runtime target selected for the generated project. */
   readonly runtime: TargetRuntime;
-  /** Identifier naming the workspace member's generated endpoint map, when any. */
-  readonly serviceEndpoints?: string;
+  /** Identifier naming the workspace member's generated discovery options, when any. */
+  readonly discoveryOptions?: string;
   /** Dotenv file passed through a config-driven starter factory. */
   readonly envFilePath?: string;
   /**

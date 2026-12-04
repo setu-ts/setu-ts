@@ -92,9 +92,8 @@ const discovery = app.services.get<IServiceDiscovery>(CAPABILITIES.SERVICE_DISCO
 
 const out: Record<string, unknown> = {};
 for (const peer of ['billing', 'shipping']) {
-  // Workspace gRPC is deliberately mounted, so form CSRF can exempt only this
-  // non-browser protocol surface rather than every POST in a full-stack member.
-  const base = await discovery.resolveUrl(peer, '/grpc/grpc.health.v1.Health/Check');
+  // Workspace gRPC is served at the root, on the procedure's own path.
+  const base = await discovery.resolveUrl(peer, '/grpc.health.v1.Health/Check');
   let status = 0;
   let body = '';
   for (let attempt = 0; attempt < 40 && status === 0; attempt += 1) {

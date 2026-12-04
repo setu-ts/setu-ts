@@ -47,7 +47,7 @@ export const VECTOR_STORE_COMPOSE: Readonly<
       services: `  qdrant:
     image: qdrant/qdrant:v1.20.0
     ports:
-      - '\${QDRANT_PORT:-6333}:6333'
+      - '127.0.0.1:\${QDRANT_PORT:-6333}:6333'
 `,
       dependsOn: ['qdrant'],
       condition: 'service_started',
@@ -64,7 +64,7 @@ export const VECTOR_STORE_COMPOSE: Readonly<
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: app
     ports:
-      - '\${POSTGRES_PORT:-5432}:5432'
+      - '127.0.0.1:\${POSTGRES_PORT:-5432}:5432'
     healthcheck:
       test: ['CMD', 'pg_isready', '-U', 'postgres']
       interval: 5s

@@ -36,6 +36,7 @@ function harness(root?: string, workspace = true, runtime: TargetRuntime = 'deno
   if (workspace) {
     seed[`/acme/${WORKSPACE_MANIFEST}`] = renderWorkspaceManifest({
       version: WORKSPACE_VERSION,
+      name: 'acme',
       runtime,
       basePort: 3000,
       broker: 'memory',

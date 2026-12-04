@@ -4,6 +4,7 @@ import { build } from 'esbuild';
 import type { BuildOptions, BuildResult, Metafile } from 'esbuild';
 import type { IFileSystem } from '@setu-ts/common';
 import { stringFlag, type ParsedArgs } from '../args.ts';
+import { refuseSymlinkedMember } from '../utils/symlinked-member.ts';
 import { EXIT_ERROR, EXIT_OK, EXIT_USAGE } from '../constants.ts';
 import type { ICheckDependencies } from './check.ts';
 import { runCheckCommand } from './check.ts';
@@ -133,6 +134,19 @@ export async function runBuildCommand(args: ParsedArgs, deps: IBuildDependencies
     return EXIT_OK;
   }
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
+  // A member reached through a link refuses before anything is planned: the
+  // bundle is written into a member, so a link would put it in the wrong place.
+  const refusal = await refuseSymlinkedMember(
+    deps.fs,
+    deps.logicalCwd,
+    stringFlag(args.flags, 'dir'),
+    deps.cwd,
+    'setu build',
+  );
+  if (refusal !== undefined) {
+    deps.error(refusal);
+    return EXIT_ERROR;
+  }
   try {
     const project = await detectProject(deps.fs, dir);
     if (project.kind === 'workspace-root') {

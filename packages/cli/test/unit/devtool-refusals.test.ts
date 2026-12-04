@@ -94,6 +94,7 @@ function workspaceSeed(
   return {
     [`/ws/${WORKSPACE_MANIFEST}`]: renderWorkspaceManifest({
       version: WORKSPACE_VERSION,
+      name: 'ws',
       runtime: 'deno',
       basePort: 3000,
       broker: 'memory',
@@ -148,6 +149,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
             ? {
                 '/ws/setu.workspace.json': renderWorkspaceManifest({
                   version: 2,
+                  name: 'ws',
                   runtime: 'node',
                   broker: 'memory',
                   basePort: 3000,
@@ -174,6 +176,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
     const h = workspaceHarness({
       '/ws/setu.workspace.json': renderWorkspaceManifest({
         version: 2,
+        name: 'ws',
         runtime: 'node',
         broker: 'memory',
         basePort: 3000,
@@ -217,6 +220,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
     const h = workspaceHarness({
       [`/ws/${WORKSPACE_MANIFEST}`]: renderWorkspaceManifest({
         version: WORKSPACE_VERSION,
+        name: 'ws',
         runtime: 'bun',
         basePort: 3000,
         broker: 'memory',
@@ -902,6 +906,7 @@ describe('generate app --devtool branch coverage', () => {
     const fs = createFakeFs({
       [`/ws/${WORKSPACE_MANIFEST}`]: renderWorkspaceManifest({
         version: WORKSPACE_VERSION,
+        name: 'ws',
         runtime: 'bun',
         basePort: 3000,
         broker: 'memory',

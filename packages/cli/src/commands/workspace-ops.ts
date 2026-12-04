@@ -14,7 +14,8 @@ import type { IFileSystem } from '@setu-ts/common';
 import { parseEnv } from '@setu-ts/common';
 import type { ParsedArgs } from '../args.ts';
 import { stringFlag, stringFlags } from '../args.ts';
-import { EXIT_ERROR, EXIT_OK, EXIT_USAGE, PROGRAM_NAME } from '../constants.ts';
+import { EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, EXIT_USAGE, PROGRAM_NAME } from '../constants.ts';
+import { InterruptedError, throwIfInterrupted } from '../utils/interruption.ts';
 import {
   assertInsideProject,
   joinPath,
@@ -32,7 +33,7 @@ import {
   unreadableSlot,
 } from '../workspace/deploy-manifest.ts';
 import { defaultImageTag, imageReference, isValidImageTag } from '../workspace/image-tag.ts';
-import { K8S_DIR } from '../workspace/k8s.ts';
+import { K8S_DIR, workspaceK8sFiles } from '../workspace/k8s.ts';
 import {
   MEMBERS_DIR,
   readWorkspaceManifest,
@@ -52,6 +53,7 @@ import {
   secretValuesPath,
 } from '../workspace/secrets.ts';
 import { brokerSpec } from '../workspace/transport.ts';
+import { formatForTarget } from '../utils/prettier-format.ts';
 
 /** Dependencies of the two operations. */
 export interface WorkspaceOpsDependencies {
@@ -61,6 +63,8 @@ export interface WorkspaceOpsDependencies {
   readonly error: (message: string) => void;
   readonly now: () => number;
   readonly runCommand?: CommandRunner;
+  /** Cooperative interruption signal checked between steps and by every external command. */
+  readonly interrupt?: AbortSignal;
 }
 
 /** The generated manifest deploy applies. */
@@ -251,13 +255,84 @@ async function readWorkspaceText(
   }
 }
 
+/**
+ * The runner with the caller's interruption signal baked in, so every command the operations
+ * start is cancelled when the signal aborts (M143d §3.13). The runner passes the signal to
+ * `spawn`, which sends SIGINT on abort (`killSignal` in `createCommandRunner`).
+ *
+ * @param run - The command runner
+ * @param signal - The interruption signal, when the caller supplied one
+ * @returns The runner to use for this workspace
+ */
+function withSignal(run: CommandRunner, signal?: AbortSignal): CommandRunner {
+  if (signal === undefined) return run;
+  return (command, args, options) => run(command, args, { ...options, signal });
+}
+
+/** The one line printed when an interrupted build reports what it had done. */
+function buildingInterruption(built: readonly string[]): string {
+  if (built.length === 0) return 'Interrupted while building; nothing was applied.';
+  const list =
+    built.length === 1 ? built[0]! : `${built.slice(0, -1).join(', ')} and ${built.at(-1)!}`;
+  return `Interrupted after building ${list}; nothing was applied.`;
+}
+
+/**
+ * The line printed when the interruption arrives after the build. A deploy that
+ * resolved the CURRENT context names it, so the retry cannot land on another
+ * cluster when the current context has changed since; one given `--context`
+ * already pins it.
+ *
+ * @param pinned - The context the deploy applied to, when it was not given
+ * @returns The line, plus a note when the name cannot be pasted
+ */
+function applyingInterruption(pinned?: { readonly word: string; readonly note: string }): string {
+  if (pinned === undefined)
+    return 'Interrupted while applying; run the same `setu workspace deploy` command again, with the same options, to finish.';
+  return (
+    `Interrupted while applying to context ${pinned.word}; run the same \`setu workspace deploy\` ` +
+    `command again with \`--context=${pinned.word}\` and the same options, to finish.${pinned.note}`
+  );
+}
+
+/**
+ * A kube context as it is printed in a command the operator copies, and the line that goes
+ * with it.
+ *
+ * The word must read as the same single argument in every shell an operator may paste into:
+ * sh, bash, zsh and fish. A name of only characters all of them take literally is printed
+ * bare; `=` is not among them, since zsh expands a leading `=word` to a path. A name without a
+ * backslash or a single quote is single-quoted, which those four shells read alike. A name with
+ * either has no quoting they all agree on (fish reads `\\` and `\'` inside single quotes as
+ * escapes), so it is printed as `<context>`, with a note to put the name in by hand; the note
+ * does not repeat the name, so no pasted line can carry it. The word passes through
+ * {@linkcode escapeName}, so a control character cannot forge an output line.
+ *
+ * @param context - The kube context deploy used
+ * @returns The printed word, and a note line (empty unless the word is the placeholder)
+ */
+function printedContext(context: string): { readonly word: string; readonly note: string } {
+  if (/^[A-Za-z0-9_.:@/+-]+$/.test(context)) return { word: context, note: '' };
+  if (!/['\\]/.test(context)) return { word: escapeName(`'${context}'`), note: '' };
+  return {
+    word: '<context>',
+    // The name itself is left out: printed raw, a pasted note line could run it as a command,
+    // which is the very thing the placeholder prevents (security re-audit F7).
+    note:
+      '\nReplace <context> with the kube context you deployed to: its name holds a backslash ' +
+      'or a quote, which no quoting reads the same way in every shell, so it is not printed.',
+  };
+}
+
 /** Opens the workspace: manifest, members, lockfile, runner and tag. */
 async function openWorkspace(
   options: ICommonOptions,
   deps: WorkspaceOpsDependencies,
 ): Promise<Outcome<IWorkspace>> {
-  const run = deps.runCommand;
-  if (run === undefined) {
+  // An abort that arrived before the open must not be swallowed by the manifest read below.
+  throwIfInterrupted(deps.interrupt);
+  const raw = deps.runCommand;
+  if (raw === undefined) {
     deps.error(
       'This host cannot run docker, kind or kubectl, so the workspace cannot be built here.',
     );
@@ -272,6 +347,7 @@ async function openWorkspace(
     if (detail !== undefined) deps.error(detail);
     return { ok: false, code: EXIT_ERROR };
   }
+  for (const warning of read.warnings) deps.error(`warning: ${warning}`);
   const reconciliation = await reconcileMembers(deps.fs, options.dir, read.manifest);
   if (!reconciliation.ok) {
     deps.error(describeReconcileFailure(reconciliation));
@@ -302,6 +378,7 @@ async function openWorkspace(
     );
     return { ok: false, code: EXIT_ERROR };
   }
+  const run = withSignal(raw, deps.interrupt);
   const tag = options.tag ?? (await defaultImageTag(run, options.dir, deps.now));
   return { ok: true, value: { dir: options.dir, manifest: read.manifest, run, tag } };
 }
@@ -344,22 +421,33 @@ function dockerBuildArgs(
   ];
 }
 
-/** Builds every member's image, in manifest order, stopping at the first failure. */
+/**
+ * Builds every member's image, in manifest order, stopping at the first failure.
+ *
+ * @param built - Members whose build completed, in order; the caller reports it on interruption
+ * @returns Whether every image was built
+ */
 async function buildImages(
   workspace: IWorkspace,
   images: ReadonlyMap<string, string>,
   options: ICommonOptions,
   deps: WorkspaceOpsDependencies,
+  built: string[],
 ): Promise<boolean> {
   const dryRun = options.dryRun;
   for (const [member, image] of images) {
     const args = dockerBuildArgs(member, image, options.buildFlags);
     if (dryRun) {
       deps.log(`  would run: docker ${args.join(' ')}`);
+      throwIfInterrupted(deps.interrupt);
       continue;
     }
     deps.log(`Building ${member} → ${image}`);
     const result = await workspace.run('docker', args, { cwd: workspace.dir, stream: true });
+    // Recorded before the interrupt check: an image that finished is built, and the
+    // interruption line names it. A failed or cancelled build is not counted.
+    if (result.code === 0) built.push(member);
+    throwIfInterrupted(deps.interrupt);
     if (result.code !== 0) {
       reportFailure(deps, 'docker', `Building ${member}`, result.code);
       return false;
@@ -395,16 +483,26 @@ export async function runWorkspaceBuild(
   }
   const options = commonOptions(args, deps);
   if (options === false) return EXIT_USAGE;
-  const opened = await openWorkspace(options, deps);
-  if (!opened.ok) return opened.code;
-  const images = memberImages(opened.value, options.registry);
-  if (options.dryRun) deps.log(`Dry run: ${images.size} image(s) would be built.`);
-  if (!(await buildImages(opened.value, images, options, deps))) return EXIT_ERROR;
-  if (!options.dryRun) {
-    deps.log(`Built ${images.size} image(s):`);
-    for (const image of images.values()) deps.log(`  ${image}`);
+  const built: string[] = [];
+  try {
+    const opened = await openWorkspace(options, deps);
+    throwIfInterrupted(deps.interrupt);
+    if (!opened.ok) return opened.code;
+    const images = memberImages(opened.value, options.registry);
+    if (options.dryRun) deps.log(`Dry run: ${images.size} image(s) would be built.`);
+    if (!(await buildImages(opened.value, images, options, deps, built))) return EXIT_ERROR;
+    if (!options.dryRun) {
+      deps.log(`Built ${images.size} image(s):`);
+      for (const image of images.values()) deps.log(`  ${image}`);
+    }
+    return EXIT_OK;
+  } catch (cause) {
+    if (cause instanceof InterruptedError) {
+      deps.error(buildingInterruption(built));
+      return EXIT_INTERRUPTED;
+    }
+    throw cause;
   }
-  return EXIT_OK;
 }
 
 /** One member's Secret, ready to apply. */
@@ -474,7 +572,13 @@ async function collectSecrets(
   const secrets: IMemberSecret[] = [];
   for (const member of workspace.manifest.members) {
     const siblings = workspace.manifest.members.filter((other) => other.name !== member.name);
-    const generated = new Set(Object.keys(memberEnvironment(siblings, transport)));
+    // Emulator-class names count as provided too: they are local by definition,
+    // so the .env.example row for one must not make deploy demand a value the
+    // cluster must not have. The data connection names stay declared.
+    const generated = new Set([
+      ...Object.keys(memberEnvironment(siblings, transport)),
+      ...Object.values(transport.connection?.emulator ?? {}).map((entry) => entry.variable),
+    ]);
     const examplePath = `${MEMBERS_DIR}/${member.name}/.env.example`;
     const valuesPath = secretValuesPath(member.name);
     const exampleRead = await readWorkspaceText(deps.fs, workspace.dir, examplePath);
@@ -602,6 +706,7 @@ async function applyManifest(
     cwd: workspace.dir,
     input: apply.manifest,
   });
+  throwIfInterrupted(deps.interrupt);
   if (result.code !== 0) {
     reportFailure(
       deps,
@@ -739,295 +844,468 @@ export async function runWorkspaceDeploy(
   if (options === false) return EXIT_USAGE;
   const deploy = deployOptions(args, options.dir, deps);
   if (deploy === false) return EXIT_USAGE;
-  const opened = await openWorkspace(options, deps);
-  if (!opened.ok) return opened.code;
-  const workspace = opened.value;
+  let phase: 'building' | 'applying' = 'building';
+  let pinned: { readonly word: string; readonly note: string } | undefined;
+  const built: string[] = [];
+  try {
+    const opened = await openWorkspace(options, deps);
+    throwIfInterrupted(deps.interrupt);
+    if (!opened.ok) return opened.code;
+    const workspace = opened.value;
 
-  const membersRead = await readWorkspaceText(deps.fs, workspace.dir, MEMBERS_FILE);
-  if (!membersRead.ok) {
-    deps.error(membersRead.message);
-    return EXIT_ERROR;
-  }
-  const membersYaml = membersRead.text;
-  if (membersYaml === undefined) {
-    deps.error(
-      `${MEMBERS_FILE} is missing. ${PROGRAM_NAME} generate app writes it; restore it before deploying.`,
-    );
-    return EXIT_ERROR;
-  }
-  const target = await resolveContext(workspace, deploy.context, deps);
-  if (target === undefined) return EXIT_ERROR;
-  if (target.kindCluster === undefined && options.registry === undefined) {
-    deps.error(
-      `Context ${escapeName(target.context)} is not a kind cluster, so images must be pushed: pass --registry <prefix>.`,
-    );
-    return EXIT_USAGE;
-  }
-  const images = memberImages(workspace, options.registry);
-  if (deploy.pullSecrets.length === 0 && target.kindCluster === undefined)
-    deps.log(
-      'For an authenticated registry, pass --pull-secret <name> naming an existing registry Secret.',
-    );
-  const prepared = prepareDeployManifest(membersYaml, {
-    namespace: deploy.namespace,
-    workspace: deploy.label,
-    images,
-    pullSecrets: deploy.pullSecrets,
-  });
-  if (!prepared.ok) {
-    deps.error(prepared.message);
-    return EXIT_ERROR;
-  }
-  if (deploy.pullSecrets.length > 0) {
-    const namespace = await workspace.run(
-      'kubectl',
-      ['--context', target.context, 'get', 'namespace', deploy.namespace, '-o', 'name'],
-      { cwd: workspace.dir },
-    );
-    if (namespace.code !== 0) {
-      if (!isKubectlNotFound(namespace.stderr)) {
-        deps.error(`Cannot check namespace ${deploy.namespace}: ${kubectlFailure(namespace)}`);
-        return EXIT_ERROR;
-      }
-      deps.error(
-        `Cannot find namespace ${deploy.namespace} for the registry Secrets; create it first:\n  kubectl create namespace ${deploy.namespace}`,
-      );
-      for (const name of deploy.pullSecrets)
-        deps.error(`  kubectl create secret docker-registry ${name} -n ${deploy.namespace} …`);
+    const membersRead = await readWorkspaceText(deps.fs, workspace.dir, MEMBERS_FILE);
+    throwIfInterrupted(deps.interrupt);
+    if (!membersRead.ok) {
+      deps.error(membersRead.message);
       return EXIT_ERROR;
     }
-    for (const name of deploy.pullSecrets) {
-      const secret = await workspace.run(
+    const membersYaml = membersRead.text;
+    if (membersYaml === undefined) {
+      deps.error(
+        `${MEMBERS_FILE} is missing. ${PROGRAM_NAME} generate app writes it; restore it before deploying.`,
+      );
+      return EXIT_ERROR;
+    }
+    // Applying a hand-edited or stale members.yaml would silently ignore the sizing the manifest
+    // says the members should run — refuse instead, with the way forward.
+    const expected = await formatForTarget(
+      workspaceK8sFiles(
+        workspace.manifest,
+        brokerSpec(workspace.manifest.broker, workspace.manifest.redisClient),
+      ).filter((file) => file.path === MEMBERS_FILE),
+      workspace.manifest.runtime,
+      workspace.dir,
+      deps.error,
+    );
+    const comparable =
+      workspace.manifest.runtime === 'deno'
+        ? (
+            await formatForTarget(
+              [{ path: MEMBERS_FILE, contents: membersYaml }],
+              workspace.manifest.runtime,
+              workspace.dir,
+              (message) =>
+                deps.error(
+                  message.replace(
+                    `Left ${MEMBERS_FILE} as rendered:`,
+                    `Could not compare the on-disk ${MEMBERS_FILE} as written:`,
+                  ),
+                ),
+            )
+          )[0]?.contents
+        : membersYaml;
+    throwIfInterrupted(deps.interrupt);
+    if (expected[0]?.contents !== comparable) {
+      deps.error(`${MEMBERS_FILE} does not match ${WORKSPACE_MANIFEST}; run \`setu sync\``);
+      return EXIT_ERROR;
+    }
+    const target = await resolveContext(workspace, deploy.context, deps);
+    throwIfInterrupted(deps.interrupt);
+    if (target === undefined) return EXIT_ERROR;
+    const context = printedContext(target.context);
+    if (deploy.context === undefined) pinned = context;
+    if (target.kindCluster === undefined && options.registry === undefined) {
+      deps.error(
+        `Context ${escapeName(target.context)} is not a kind cluster, so images must be pushed: pass --registry <prefix>.`,
+      );
+      return EXIT_USAGE;
+    }
+    const images = memberImages(workspace, options.registry);
+    if (deploy.pullSecrets.length === 0 && target.kindCluster === undefined)
+      deps.log(
+        'For an authenticated registry, pass --pull-secret <name> naming an existing registry Secret.',
+      );
+    const prepared = prepareDeployManifest(membersYaml, {
+      namespace: deploy.namespace,
+      workspace: deploy.label,
+      // The RECORDed name, from the manifest: the generated image line is keyed on it,
+      // and a renamed directory must not change which line deploy looks for.
+      name: workspace.manifest.name,
+      images,
+      pullSecrets: deploy.pullSecrets,
+    });
+    if (!prepared.ok) {
+      deps.error(prepared.message);
+      return EXIT_ERROR;
+    }
+    if (deploy.pullSecrets.length > 0) {
+      const namespace = await workspace.run(
         'kubectl',
-        // The type alone, never the data: an Opaque Secret exists but cannot
-        // authenticate an image pull.
-        [
-          '--context',
-          target.context,
-          'get',
-          'secret',
-          name,
-          '-n',
-          deploy.namespace,
-          '-o',
-          'jsonpath={.type}',
-        ],
+        ['--context', target.context, 'get', 'namespace', deploy.namespace, '-o', 'name'],
         { cwd: workspace.dir },
       );
-      if (secret.code !== 0) {
-        if (!isKubectlNotFound(secret.stderr)) {
-          deps.error(`Cannot check Secret ${name}: ${kubectlFailure(secret)}`);
+      throwIfInterrupted(deps.interrupt);
+      if (namespace.code !== 0) {
+        if (!isKubectlNotFound(namespace.stderr)) {
+          deps.error(`Cannot check namespace ${deploy.namespace}: ${kubectlFailure(namespace)}`);
           return EXIT_ERROR;
         }
         deps.error(
-          `Cannot find registry Secret ${name}; create it first:\n  kubectl create secret docker-registry ${name} -n ${deploy.namespace} …`,
+          `Cannot find namespace ${deploy.namespace} for the registry Secrets; create it first:\n  kubectl --context ${context.word} create namespace ${deploy.namespace}`,
         );
+        for (const name of deploy.pullSecrets)
+          deps.error(
+            `  kubectl --context ${context.word} create secret docker-registry ${name} -n ${deploy.namespace} …`,
+          );
+        if (context.note !== '') deps.error(context.note.slice(1));
         return EXIT_ERROR;
       }
-      const type = secret.stdout.trim();
-      if (!PULL_SECRET_TYPES.has(type)) {
-        deps.error(
-          `Registry Secret ${name} has type ${escapeName(type === '' ? '(none)' : type)}; an image pull needs kubernetes.io/dockerconfigjson or kubernetes.io/dockercfg:\n  kubectl create secret docker-registry ${name} -n ${deploy.namespace} …`,
+      for (const name of deploy.pullSecrets) {
+        const secret = await workspace.run(
+          'kubectl',
+          // The type alone, never the data: an Opaque Secret exists but cannot
+          // authenticate an image pull.
+          [
+            '--context',
+            target.context,
+            'get',
+            'secret',
+            name,
+            '-n',
+            deploy.namespace,
+            '-o',
+            'jsonpath={.type}',
+          ],
+          { cwd: workspace.dir },
         );
-        return EXIT_ERROR;
+        throwIfInterrupted(deps.interrupt);
+        if (secret.code !== 0) {
+          if (!isKubectlNotFound(secret.stderr)) {
+            deps.error(`Cannot check Secret ${name}: ${kubectlFailure(secret)}`);
+            return EXIT_ERROR;
+          }
+          deps.error(
+            `Cannot find registry Secret ${name}; create it first:\n  kubectl --context ${context.word} create secret docker-registry ${name} -n ${deploy.namespace} …${context.note}`,
+          );
+          return EXIT_ERROR;
+        }
+        const type = secret.stdout.trim();
+        if (!PULL_SECRET_TYPES.has(type)) {
+          deps.error(
+            `Registry Secret ${name} has type ${escapeName(type === '' ? '(none)' : type)}; an image pull needs kubernetes.io/dockerconfigjson or kubernetes.io/dockercfg. The name is taken, so create one under a new name and pass that to --pull-secret:\n  kubectl --context ${context.word} create secret docker-registry <new-name> -n ${deploy.namespace} …${context.note}`,
+          );
+          return EXIT_ERROR;
+        }
+        deps.log(`  registry Secret ${name} exists in ${deploy.namespace}`);
       }
-      deps.log(`  registry Secret ${name} exists in ${deploy.namespace}`);
     }
-  }
-  const secrets = await collectSecrets(
-    workspace,
-    deploy.namespace,
-    deploy.label,
-    membersYaml,
-    deps,
-  );
-  if (secrets === undefined) return EXIT_ERROR;
-  const slots = secrets.flatMap((secret) => unreadableSlot(prepared.text, secret.member) ?? []);
-  if (slots.length > 0) {
-    deps.error('Deploy refused; nothing was built or applied:');
-    for (const problem of slots) deps.error(`  ${problem}`);
-    return EXIT_ERROR;
-  }
-
-  const ship =
-    target.kindCluster === undefined
-      ? `push each image to ${options.registry}`
-      : `load each image into kind cluster ${target.kindCluster}`;
-  deps.log(
-    `${options.dryRun ? 'Dry run: would deploy' : 'Deploying'} ${images.size} member(s) to ${deploy.namespace} on ${target.context} (tag ${workspace.tag}; ${ship}).`,
-  );
-  if (!(await buildImages(workspace, images, options, deps))) return EXIT_ERROR;
-
-  if (options.dryRun) {
-    if (deploy.pullSecrets.length > 0)
-      deps.log(`  would use imagePullSecrets: ${deploy.pullSecrets.join(', ')}`);
-    for (const image of images.values()) {
-      deps.log(
-        target.kindCluster === undefined
-          ? `  would run: docker push ${image}`
-          : `  would run: kind load docker-image ${image} --name ${target.kindCluster}`,
-      );
-    }
-    deps.log(`  would apply: Namespace ${deploy.namespace}`);
-    for (const secret of secrets) {
-      deps.log(
-        `  would apply (server-side): Secret ${memberSecretName(secret.member)} with ${secret.names.length === 0 ? 'no keys' : secret.names.join(', ')}`,
-      );
-    }
-    deps.log(`  would apply: ${MEMBERS_FILE} with the namespace and images filled in`);
-    deps.log(
-      "  would roll out: each member whose pod template does not carry its Secret's current version",
+    const secrets = await collectSecrets(
+      workspace,
+      deploy.namespace,
+      deploy.label,
+      membersYaml,
+      deps,
     );
-    for (const member of images.keys()) {
-      deps.log(`  would wait: rollout of deployment/${member} (timeout ${deploy.timeout})`);
-    }
-    return EXIT_OK;
-  }
-
-  for (const image of images.values()) {
-    const [tool, shipArgs] =
-      target.kindCluster === undefined
-        ? (['docker', ['push', image]] as const)
-        : (['kind', ['load', 'docker-image', image, '--name', target.kindCluster]] as const);
-    const shipped = await workspace.run(tool, shipArgs, { cwd: workspace.dir, stream: true });
-    if (shipped.code !== 0) {
-      reportFailure(deps, tool, `Shipping ${image}`, shipped.code);
+    throwIfInterrupted(deps.interrupt);
+    if (secrets === undefined) return EXIT_ERROR;
+    const slots = secrets.flatMap((secret) => unreadableSlot(prepared.text, secret.member) ?? []);
+    if (slots.length > 0) {
+      deps.error('Deploy refused; nothing was built or applied:');
+      for (const problem of slots) deps.error(`  ${problem}`);
       return EXIT_ERROR;
     }
-  }
+    // After the rollout deploy reads each member Secret back, which needs `get`; server-side
+    // apply does not. Asked here, before anything is built or applied (dry runs included), so a
+    // role without it is refused up front rather than after the cluster has changed.
+    for (const secret of secrets) {
+      const name = memberSecretName(secret.member);
+      const allowed = await workspace.run(
+        'kubectl',
+        [
+          '--context',
+          target.context,
+          'auth',
+          'can-i',
+          'get',
+          `secret/${name}`,
+          '-n',
+          deploy.namespace,
+        ],
+        { cwd: workspace.dir },
+      );
+      throwIfInterrupted(deps.interrupt);
+      const answer = allowed.stdout.trim();
+      if (answer === 'yes') continue;
+      // `no`, or `no - <reason>` when RBAC says why (a binding to a missing role).
+      const denied = answer === 'no' || answer.startsWith('no - ');
+      const reason = answer.startsWith('no - ') ? ` (${escapeName(answer.slice(5))})` : '';
+      deps.error(
+        denied
+          ? `Deploy refused; nothing was built or applied: this kubectl identity cannot \`get\` Secret ${name} in ${deploy.namespace}${reason}, and deploy reads each member Secret back after the rollout. Grant \`get\` on it (beside \`create\` and \`patch\`).`
+          : `Deploy refused; nothing was built or applied: cannot check access to Secret ${name} in ${deploy.namespace}: ${kubectlFailure(allowed)}`,
+      );
+      return EXIT_ERROR;
+    }
 
-  const namespaceManifest = `apiVersion: v1\nkind: Namespace\nmetadata:\n  name: ${deploy.namespace}\n`;
-  const ctx = target.context;
-  if (
-    (await applyManifest(
+    const ship =
+      target.kindCluster === undefined
+        ? `push each image to ${options.registry}`
+        : `load each image into kind cluster ${target.kindCluster}`;
+    deps.log(
+      `${options.dryRun ? 'Dry run: would deploy' : 'Deploying'} ${images.size} member(s) to ${deploy.namespace} on ${target.context} (tag ${workspace.tag}; ${ship}).`,
+    );
+    if (!(await buildImages(workspace, images, options, deps, built))) return EXIT_ERROR;
+
+    if (options.dryRun) {
+      if (deploy.pullSecrets.length > 0)
+        deps.log(`  would use imagePullSecrets: ${deploy.pullSecrets.join(', ')}`);
+      for (const image of images.values()) {
+        deps.log(
+          target.kindCluster === undefined
+            ? `  would run: docker push ${image}`
+            : `  would run: kind load docker-image ${image} --name ${target.kindCluster}`,
+        );
+      }
+      deps.log(`  would apply: Namespace ${deploy.namespace}`);
+      for (const secret of secrets) {
+        deps.log(
+          `  would apply (server-side): Secret ${memberSecretName(secret.member)} with ${secret.names.length === 0 ? 'no keys' : secret.names.join(', ')}`,
+        );
+      }
+      deps.log(`  would apply: ${MEMBERS_FILE} with the namespace and images filled in`);
+      deps.log(
+        "  would roll out: each member whose pod template does not carry its Secret's current version",
+      );
+      for (const member of images.keys()) {
+        deps.log(`  would wait: rollout of deployment/${member} (timeout ${deploy.timeout})`);
+      }
+      return EXIT_OK;
+    }
+
+    phase = 'applying';
+
+    for (const image of images.values()) {
+      const [tool, shipArgs] =
+        target.kindCluster === undefined
+          ? (['docker', ['push', image]] as const)
+          : (['kind', ['load', 'docker-image', image, '--name', target.kindCluster]] as const);
+      const shipped = await workspace.run(tool, shipArgs, { cwd: workspace.dir, stream: true });
+      throwIfInterrupted(deps.interrupt);
+      if (shipped.code !== 0) {
+        reportFailure(deps, tool, `Shipping ${image}`, shipped.code);
+        return EXIT_ERROR;
+      }
+    }
+
+    const namespaceManifest = `apiVersion: v1\nkind: Namespace\nmetadata:\n  name: ${deploy.namespace}\n`;
+    const ctx = target.context;
+    const namespaceApplied = await applyManifest(
       workspace,
       ctx,
       { manifest: namespaceManifest, what: `Namespace ${deploy.namespace}` },
       deps,
-    )) === undefined
-  ) {
-    return EXIT_ERROR;
-  }
-  // A Secret whose contents changed reaches running pods only through a new rollout: `envFrom` is
-  // read at container start, and a rotation on a clean tree keeps both the tag and the manifest
-  // (audit F1). Each member's Secret resourceVersion — which reveals nothing about the values — is
-  // written into its pod template's `setu-ts.dev/secret-version` annotation in the manifest
-  // applied, so a changed Secret changes the template and Kubernetes rolls out (re-audit N2).
-  let manifest = prepared.text;
-  const versions = new Map<string, { readonly version: string; readonly stamped: boolean }>();
-  for (const secret of secrets) {
-    const name = memberSecretName(secret.member);
-    const after = await applyManifest(
+    );
+    throwIfInterrupted(deps.interrupt);
+    if (namespaceApplied === undefined) return EXIT_ERROR;
+
+    // A Secret whose contents changed reaches running pods only through a new rollout: `envFrom` is
+    // read at container start, and a rotation on a clean tree keeps both the tag and the manifest
+    // (audit F1). Each member's Secret resourceVersion — which reveals nothing about the values — is
+    // written into its pod template's `setu-ts.dev/secret-version` annotation in the manifest
+    // applied, so a changed Secret changes the template and Kubernetes rolls out (re-audit N2).
+    let manifest = prepared.text;
+    const versions = new Map<string, { readonly version: string; readonly stamped: boolean }>();
+    for (const secret of secrets) {
+      const name = memberSecretName(secret.member);
+      const after = await applyManifest(
+        workspace,
+        ctx,
+        {
+          manifest: secret.manifest,
+          what: `Secret ${name} (${secret.names.length} key(s))`,
+          secret: true,
+        },
+        deps,
+      );
+      throwIfInterrupted(deps.interrupt);
+      if (after === undefined) return EXIT_ERROR;
+      // Validated before it goes into YAML or a patch: an empty or quoted value would stamp nothing,
+      // or write into the pod template (audit 3, L3).
+      if (!RESOURCE_VERSION.test(after.trim())) {
+        deps.error(
+          `kubectl returned an unexpected resourceVersion for Secret ${name}; nothing more was applied.`,
+        );
+        return EXIT_ERROR;
+      }
+      const stamp = stampSecretVersion(manifest, secret.member, after.trim());
+      manifest = stamp.text;
+      versions.set(secret.member, { version: after.trim(), stamped: stamp.stamped });
+    }
+    const membersApplied = await applyManifest(
       workspace,
       ctx,
-      {
-        manifest: secret.manifest,
-        what: `Secret ${name} (${secret.names.length} key(s))`,
-        secret: true,
-      },
+      { manifest, what: MEMBERS_FILE },
       deps,
     );
-    if (after === undefined) return EXIT_ERROR;
-    // Validated before it goes into YAML or a patch: an empty or quoted value would stamp nothing,
-    // or write into the pod template (audit 3, L3).
-    if (!RESOURCE_VERSION.test(after.trim())) {
-      deps.error(
-        `kubectl returned an unexpected resourceVersion for Secret ${name}; nothing more was applied.`,
-      );
-      return EXIT_ERROR;
-    }
-    const stamp = stampSecretVersion(manifest, secret.member, after.trim());
-    manifest = stamp.text;
-    versions.set(secret.member, { version: after.trim(), stamped: stamp.stamped });
-  }
-  if ((await applyManifest(workspace, ctx, { manifest, what: MEMBERS_FILE }, deps)) === undefined) {
-    return EXIT_ERROR;
-  }
-  // Then the cluster decides, never this run's history (audit 5, A5-1): each member's applied pod
-  // template is read back, and one that does not carry its Secret's current version — a manifest
-  // with no slot, a stamp the text match misplaced, an earlier deploy that failed part-way — gets
-  // it with `kubectl patch`, which rolls the pods. Comparing against the cluster's state makes a
-  // re-run after any failure converge; a template already current is left alone.
-  for (const [member, { version, stamped }] of versions) {
-    const read = await workspace.run(
-      'kubectl',
-      [
-        '--context',
-        ctx,
-        '-n',
-        deploy.namespace,
-        'get',
-        `deployment/${member}`,
-        '-o',
-        'jsonpath={.spec.template.metadata.annotations}',
-      ],
-      { cwd: workspace.dir },
-    );
-    if (read.code !== 0) {
-      reportFailure(deps, 'kubectl', `Reading deployment/${member}`, read.code, read.stderr);
-      return EXIT_ERROR;
-    }
-    if (templateVersion(read.stdout) === version) continue;
-    const patch = JSON.stringify({
-      spec: { template: { metadata: { annotations: { [SECRET_VERSION_ANNOTATION]: version } } } },
-    });
-    const patched = await workspace.run(
-      'kubectl',
-      [
-        '--context',
-        ctx,
-        '-n',
-        deploy.namespace,
-        'patch',
-        `deployment/${member}`,
-        '--type=merge',
-        '-p',
-        patch,
-      ],
-      { cwd: workspace.dir },
-    );
-    if (patched.code !== 0) {
-      reportFailure(
-        deps,
+    throwIfInterrupted(deps.interrupt);
+    if (membersApplied === undefined) return EXIT_ERROR;
+    // Then the cluster decides, never this run's history (audit 5, A5-1): each member's applied pod
+    // template is read back, and one that does not carry its Secret's current version — a manifest
+    // with no slot, a stamp the text match misplaced, an earlier deploy that failed part-way — gets
+    // it with `kubectl patch`, which rolls the pods. Comparing against the cluster's state makes a
+    // re-run after any failure converge; a template already current is left alone.
+    for (const [member, { version, stamped }] of versions) {
+      const read = await workspace.run(
         'kubectl',
-        `Rolling ${member} out for its Secret`,
-        patched.code,
-        patched.stderr,
+        [
+          '--context',
+          ctx,
+          '-n',
+          deploy.namespace,
+          'get',
+          `deployment/${member}`,
+          '-o',
+          'jsonpath={.spec.template.metadata.annotations}',
+        ],
+        { cwd: workspace.dir },
       );
-      return EXIT_ERROR;
+      throwIfInterrupted(deps.interrupt);
+      if (read.code !== 0) {
+        reportFailure(deps, 'kubectl', `Reading deployment/${member}`, read.code, read.stderr);
+        return EXIT_ERROR;
+      }
+      if (templateVersion(read.stdout) === version) continue;
+      const patch = JSON.stringify({
+        spec: { template: { metadata: { annotations: { [SECRET_VERSION_ANNOTATION]: version } } } },
+      });
+      const patched = await workspace.run(
+        'kubectl',
+        [
+          '--context',
+          ctx,
+          '-n',
+          deploy.namespace,
+          'patch',
+          `deployment/${member}`,
+          '--type=merge',
+          '-p',
+          patch,
+        ],
+        { cwd: workspace.dir },
+      );
+      throwIfInterrupted(deps.interrupt);
+      if (patched.code !== 0) {
+        reportFailure(
+          deps,
+          'kubectl',
+          `Rolling ${member} out for its Secret`,
+          patched.code,
+          patched.stderr,
+        );
+        return EXIT_ERROR;
+      }
+      // Accurate per case (audit 5, A5-2): the file has no slot, or its slot did not take effect.
+      deps.log(
+        stamped
+          ? `  rolled out deployment/${member}: the applied pod template did not carry ${SECRET_VERSION_ANNOTATION} as k8s/members.yaml sets it (check that annotation, or an admission policy changing it)`
+          : `  rolled out deployment/${member} for its Secret: k8s/members.yaml has no ${SECRET_VERSION_ANNOTATION} slot (setu generate app regenerates the file with one)`,
+      );
     }
-    // Accurate per case (audit 5, A5-2): the file has no slot, or its slot did not take effect.
-    deps.log(
-      stamped
-        ? `  rolled out deployment/${member}: the applied pod template did not carry ${SECRET_VERSION_ANNOTATION} as k8s/members.yaml sets it (check that annotation, or an admission policy changing it)`
-        : `  rolled out deployment/${member} for its Secret: k8s/members.yaml has no ${SECRET_VERSION_ANNOTATION} slot (setu generate app regenerates the file with one)`,
-    );
-  }
 
-  for (const member of images.keys()) {
-    const rollout = await workspace.run(
-      'kubectl',
-      [
-        '--context',
-        target.context,
-        '-n',
-        deploy.namespace,
-        'rollout',
-        'status',
-        `deployment/${member}`,
-        `--timeout=${deploy.timeout}`,
-      ],
-      { cwd: workspace.dir, stream: true },
-    );
-    if (rollout.code !== 0) {
-      deps.error(
-        `${member} did not finish rolling out within ${deploy.timeout}. Inspect it with:\n` +
-          `  kubectl --context ${target.context} -n ${deploy.namespace} describe deployment/${member}\n` +
-          `  kubectl --context ${target.context} -n ${deploy.namespace} logs deployment/${member}`,
+    for (const member of images.keys()) {
+      const rollout = await workspace.run(
+        'kubectl',
+        [
+          '--context',
+          target.context,
+          '-n',
+          deploy.namespace,
+          'rollout',
+          'status',
+          `deployment/${member}`,
+          `--timeout=${deploy.timeout}`,
+        ],
+        { cwd: workspace.dir, stream: true },
       );
-      return EXIT_ERROR;
+      throwIfInterrupted(deps.interrupt);
+      if (rollout.code !== 0) {
+        deps.error(
+          `${member} did not finish rolling out within ${deploy.timeout}. Inspect it with:\n` +
+            `  kubectl --context ${context.word} -n ${deploy.namespace} describe deployment/${member}\n` +
+            `  kubectl --context ${context.word} -n ${deploy.namespace} logs deployment/${member}${context.note}`,
+        );
+        return EXIT_ERROR;
+      }
     }
+    throwIfInterrupted(deps.interrupt);
+    // Two deploys to one namespace do not coordinate: another run can rotate a member's Secret
+    // between this run's apply and its rollout, and this run's template check then saw its own
+    // version and patched nothing, so the pods keep the older values (CodeRabbit cr-53b21f86).
+    // Success therefore requires the cluster, read after the rollout, to hold exactly what this
+    // run applied: each Secret at the version it stamped, and each pod template stamped with it.
+    for (const [member, { version }] of versions) {
+      const name = memberSecretName(member);
+      const now = await workspace.run(
+        'kubectl',
+        [
+          '--context',
+          ctx,
+          '-n',
+          deploy.namespace,
+          'get',
+          `secret/${name}`,
+          '-o',
+          'jsonpath={.metadata.resourceVersion}',
+        ],
+        { cwd: workspace.dir },
+      );
+      throwIfInterrupted(deps.interrupt);
+      if (now.code !== 0) {
+        reportFailure(deps, 'kubectl', `Reading Secret ${name}`, now.code, now.stderr);
+        // The read needs the `get` verb on Secrets, which applying them did not. A refusal is the
+        // likely cause, but not the only one (NotFound, a timeout), so the hint is conditional.
+        deps.error(
+          `Everything before this read was applied. If kubectl refused it (Forbidden), the deploy identity needs the \`get\` verb on Secrets in ${deploy.namespace}: deploy reads each member Secret's resourceVersion after the rollout.`,
+        );
+        return EXIT_ERROR;
+      }
+      const template = await workspace.run(
+        'kubectl',
+        [
+          '--context',
+          ctx,
+          '-n',
+          deploy.namespace,
+          'get',
+          `deployment/${member}`,
+          '-o',
+          'jsonpath={.spec.template.metadata.annotations}',
+        ],
+        { cwd: workspace.dir },
+      );
+      throwIfInterrupted(deps.interrupt);
+      if (template.code !== 0) {
+        reportFailure(
+          deps,
+          'kubectl',
+          `Reading deployment/${member}`,
+          template.code,
+          template.stderr,
+        );
+        return EXIT_ERROR;
+      }
+      if (now.stdout.trim() !== version) {
+        deps.error(
+          `Secret ${name} changed while this deploy ran (another deploy, or an edit, rotated it), so deployment/${member}'s pods may not run the values it holds. Nothing is wrong with this run's files: run the same \`setu workspace deploy\` command again, once no other deploy to ${deploy.namespace} is running.`,
+        );
+        return EXIT_ERROR;
+      }
+      if (templateVersion(template.stdout) !== version) {
+        // The Secret is this run's, but the template does not carry its version even after
+        // this run's patch: something rewrites the annotation, and a re-run would meet it too.
+        deps.error(
+          `deployment/${member}'s pod template does not carry ${SECRET_VERSION_ANNOTATION}: ${version} after this deploy set it, so its pods may not run Secret ${name}'s current values. Something in the cluster changes that annotation (an admission policy or a mutating webhook is the usual cause); allow it on the pod template, then run the deploy again.`,
+        );
+        return EXIT_ERROR;
+      }
+    }
+    deps.log(`Deployed ${images.size} member(s) to ${deploy.namespace} with tag ${workspace.tag}.`);
+    return EXIT_OK;
+  } catch (cause) {
+    if (cause instanceof InterruptedError) {
+      deps.error(phase === 'applying' ? applyingInterruption(pinned) : buildingInterruption(built));
+      return EXIT_INTERRUPTED;
+    }
+    throw cause;
   }
-  deps.log(`Deployed ${images.size} member(s) to ${deploy.namespace} with tag ${workspace.tag}.`);
-  return EXIT_OK;
 }

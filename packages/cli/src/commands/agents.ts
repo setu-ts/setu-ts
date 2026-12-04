@@ -18,17 +18,13 @@ import {
   type GeneratedFile,
   type ICliFileSystem,
 } from '../utils/file-writer.ts';
+import { readBoundedManifest, refuseSymlinkedMember } from '../utils/symlinked-member.ts';
 import { interruptionMessage } from '../utils/interruption.ts';
 import { escapeName } from '../utils/names.ts';
 import { cliInvocation } from '../templates/project-files.ts';
 import { memberPath } from '../utils/member-path.ts';
 import { assertAgentWorkspaceOwnership } from '../utils/agent-workspace-ownership.ts';
-import {
-  readWorkspaceManifest,
-  WORKSPACE_MANIFEST,
-  MEMBERS_DIR,
-  type WorkspaceManifest,
-} from '../workspace/manifest.ts';
+import { WORKSPACE_MANIFEST, MEMBERS_DIR, type WorkspaceManifest } from '../workspace/manifest.ts';
 
 /** The same dependencies used when new invokes this writer after scaffolding. */
 export interface IAgentsDependencies {
@@ -55,52 +51,9 @@ async function agentWorkspace(
   fs: IFileSystem,
   dir: string,
 ): Promise<WorkspaceManifest | undefined> {
-  // Keep the canonical parser, but give it the bounded, regular-file-only reader.
-  const read = await readWorkspaceManifest(
-    {
-      ...fs,
-      readFile: async (path) => new TextEncoder().encode(await readExistingText(fs, path)),
-    },
-    dir,
-  );
-  return read.ok ? read.manifest : undefined;
-}
-
-/**
- * Finds a workspace manifest that lists a LOGICAL path as a member.
- *
- * The physical walk cannot see a workspace from inside a symlinked member: the
- * manifest is at the child's logical ancestor, while every filesystem call
- * resolves to the link target. This walk answers one question only — is this
- * logical target a member of a workspace? — and its answer is a refusal.
- *
- * @param fs - The filesystem to read manifests through
- * @param logicalCwd - The shell's verified logical working directory
- * @param dir - The `--dir` value, resolved against the logical directory
- * @returns The refusal message, or undefined when no manifest lists the target
- */
-async function symlinkedMemberRefusal(
-  fs: IFileSystem,
-  logicalCwd: string,
-  dir: string | undefined,
-): Promise<string | undefined> {
-  const logicalDir = resolveDir(logicalCwd, dir);
-  for (let current = logicalDir; ; current = dirName(current)) {
-    const candidate = await agentWorkspace(fs, current);
-    if (
-      candidate !== undefined &&
-      candidate.members.some(
-        (member) =>
-          memberPath(joinPath(current, MEMBERS_DIR, member.name)) === memberPath(logicalDir),
-      )
-    )
-      return (
-        `${logicalDir} is a symlinked member of the workspace at ${current}; Setu will not ` +
-        `write through links inside a workspace. Replace the link with the directory it points ` +
-        `at, then run setu agents from ${current}.`
-      );
-    if (dirName(current) === current || dirName(current) === '') return undefined;
-  }
+  // The physical walk uses the same bounded, regular-file-only reader the shared
+  // refusal does — one implementation, not two.
+  return await readBoundedManifest(fs, dir);
 }
 
 /**
@@ -190,10 +143,12 @@ export async function runAgentsCommand(
       deps.logicalCwd !== undefined &&
       deps.logicalCwd !== deps.cwd
     ) {
-      const refusal = await symlinkedMemberRefusal(
+      const refusal = await refuseSymlinkedMember(
         deps.fs,
         deps.logicalCwd,
         stringFlag(args.flags, 'dir'),
+        deps.cwd,
+        'setu agents',
       );
       if (refusal !== undefined) throw new Error(refusal);
     }

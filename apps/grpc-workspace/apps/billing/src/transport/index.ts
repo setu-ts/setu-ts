@@ -46,10 +46,10 @@ export function queueOptions(): QueuePluginOptions {
 }
 
 /**
- * The plugins this member's RPC style adds: `GrpcPlugin`, mounted under `/grpc`.
+ * The plugins this member's RPC style adds: `GrpcPlugin`, serving at the root.
  *
  * @returns The plugins to register
  */
 export function transportPlugins(): readonly IPlugin[] {
-  return [GrpcPlugin({ basePath: '/grpc' })];
+  return [GrpcPlugin()];
 }

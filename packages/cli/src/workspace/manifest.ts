@@ -48,6 +48,12 @@ const LEGACY_TRANSPORT_VERSION = 1;
 /** The port the first member of a workspace binds, unless `--port` says otherwise. */
 export const DEFAULT_BASE_PORT = 3000;
 
+/** The memory request the Kubernetes renderer uses when the member does not set one. */
+export const DEFAULT_MEMORY_REQUEST = '128Mi';
+
+/** The memory limit the Kubernetes renderer uses when the member does not set one. */
+export const DEFAULT_MEMORY_LIMIT = '512Mi';
+
 /** The lowest port a member may bind. */
 export const MIN_PORT = 1;
 
@@ -126,6 +132,57 @@ export function readPortFlag(
     };
   }
   return { ok: true, port };
+}
+
+/**
+ * The operating values one member deploys with, recorded in the member's `deploy`
+ * block. Absent fields keep the literals the renderers wrote before this block
+ * existed.
+ *
+ * Renderers adopt the whole block rather than defaulting it field by field: a
+ * member that sets only `replicas` still inherits every other default.
+ */
+export interface WorkspaceDeploySettings {
+  /** The number of pods the Deployment runs. */
+  readonly replicas?: number;
+  /** The Deployment's resource requests and limits. */
+  readonly resources?: WorkspaceResources;
+  /** The readiness probe's settings. */
+  readonly readiness?: WorkspaceProbeSettings;
+  /** The liveness probe's settings. */
+  readonly liveness?: WorkspaceProbeSettings;
+  /** The Compose healthcheck's settings. */
+  readonly healthcheck?: WorkspaceHealthcheckSettings;
+}
+
+/** A Deployment's resource values. */
+export interface WorkspaceResources {
+  /** The CPU requested per container. */
+  readonly cpuRequest?: string;
+  /** The memory requested per container. */
+  readonly memoryRequest?: string;
+  /** The memory a container may grow to. */
+  readonly memoryLimit?: string;
+}
+
+/** One probe's settings. */
+export interface WorkspaceProbeSettings {
+  /** The HTTP path the probe calls; only read where an HTTP probe renders. */
+  readonly path?: string;
+  /** Seconds to wait before the first probe. */
+  readonly initialDelaySeconds?: number;
+  /** Seconds between probes. */
+  readonly periodSeconds?: number;
+}
+
+/** The Compose healthcheck's settings. */
+export interface WorkspaceHealthcheckSettings {
+  /** How often the healthcheck runs, as a duration such as `5s`. */
+  readonly interval?: string;
+  /** How many failures the healthcheck tolerates. */
+  readonly retries?: number;
+  /** The grace period before the first check, as a duration such as `30s`. */
+  readonly startPeriod?: string;
 }
 
 /** One member of a workspace. */
@@ -209,6 +266,12 @@ export interface WorkspaceMember {
    * reach each other over HTTP — unlike two members on different brokers.
    */
   readonly rpc?: 'grpc';
+  /**
+   * The operating values this member renders, recorded in the member's `deploy`
+   * block. ABSENT means "every field keeps its default": the renderers fall back
+   * to the literals they wrote before this block existed.
+   */
+  readonly deploy?: WorkspaceDeploySettings;
 }
 
 /** Names the shell variable supplying one member's own secret. */
@@ -227,6 +290,16 @@ export function workspaceSecretVariables(members: readonly WorkspaceMember[]): r
 export interface WorkspaceManifest {
   /** Manifest shape version; see {@linkcode WORKSPACE_VERSION}. */
   readonly version: number;
+  /**
+   * The workspace's Compose project name: the root directory's basename, lower-cased to
+   * Compose's project-name grammar (see {@linkcode workspaceProjectSlug}).
+   *
+   * Recorded rather than read from the directory at each run, so renaming the directory does
+   * not change image names. A manifest written before this field existed reads as the root
+   * basename's slug — the reader derives it from the `dir` it already has — and the next
+   * command that writes the manifest records it.
+   */
+  readonly name: string;
   /** Floor for port allocation. */
   readonly basePort: number;
   /** Connector allocation range start; absent derives basePort + 1000, capped at MAX_PORT. */
@@ -325,12 +398,44 @@ export type WorkspaceManifestProblem =
       readonly variable: string;
       readonly first: string;
       readonly second: string;
+    }
+  /**
+   * Well-formed, but its recorded `name` is not one Compose and Docker accept.
+   *
+   * Refused by name, not re-slugged (that would move every image already built)
+   * and not reported as `malformed`, which would hide the one field to fix.
+   */
+  | { readonly kind: 'invalid-name'; readonly name: string }
+  /**
+   * Well-formed, but a member's `deploy` block carries a value the renderers
+   * cannot honour.
+   *
+   * Refused rather than dropped: a silently omitted setting is a setting the
+   * developer recorded and believes is applied, which is worse than a refusal
+   * that names the field. Reported as a field path (`members[1].deploy.replicas`)
+   * so the refusal can point at exactly the value to fix.
+   */
+  | {
+      readonly kind: 'invalid-deploy-setting';
+      /** The field path that carries the rejected value. */
+      readonly field: string;
+      /** The requirement the value missed, e.g. "must be an integer from 1 through 2147483647". */
+      readonly requirement: string;
     };
 
 /** The result of reading a workspace manifest. */
 export type WorkspaceManifestResult =
-  | { readonly ok: true; readonly manifest: WorkspaceManifest }
+  | {
+      readonly ok: true;
+      readonly manifest: WorkspaceManifest;
+      readonly warnings: readonly string[];
+    }
   | { readonly ok: false; readonly problem: WorkspaceManifestProblem };
+
+/** The extra rule a workspace member needs for its generated Kubernetes objects. */
+export const MEMBER_NAME_RULE: string =
+  'A workspace member also may not end in `-pods` and may be at most 58 characters, ' +
+  'so its generated `<member>-pods` Service is a unique Kubernetes DNS label.';
 
 /**
  * Whether a manifest member name is one `setu generate app` could have
@@ -344,9 +449,46 @@ export type WorkspaceManifestResult =
  * @returns `true` when the name is safe to write and render
  */
 export function isMemberName(name: string): boolean {
-  if (name === '') return false;
+  if (name === '' || name.length > 58 || name.endsWith('-pods')) return false;
   const names = deriveNames(name);
   return names.kebab === name && isIdentifierSafe(names);
+}
+
+/** The project-name grammar shared by Compose and Docker repository components. */
+const PROJECT_NAME_PATTERN = /^[a-z0-9]+(?:(?:_|__|[-]+)[a-z0-9]+)*$/;
+
+/**
+ * The Compose project name a workspace — or a standalone project — starts under: the root
+ * directory's basename, lower-cased to Compose's project-name grammar.
+ *
+ * Every character the grammar excludes is DROPPED, and a name may not begin with punctuation,
+ * so leading runs of `_` and `-` are dropped too. Separator runs Docker forbids collapse to
+ * `-`, while a single `_`, a double `__`, and a run of `-` remain valid; trailing separators
+ * are dropped. `setu-workspace` is the slug only when nothing of the grammar remains — a
+ * directory named `...` is not a project named `...`.
+ *
+ * @param baseName - The root directory's basename
+ * @returns The slug, or `setu-workspace` when nothing of the grammar remains
+ */
+export function workspaceProjectSlug(baseName: string): string {
+  const slug = baseName
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '')
+    .replace(/^[-_]+/, '')
+    .replace(/[_-]+/g, (run) => (run === '_' || run === '__' || /^-+$/.test(run) ? run : '-'))
+    .replace(/[-_]+$/, '');
+  return slug === '' ? 'setu-workspace' : slug;
+}
+
+/**
+ * The Compose project name for the directory at `dir`: its basename, slugged by
+ * {@linkcode workspaceProjectSlug}. The one place a root path becomes a project name.
+ *
+ * @param dir - The workspace or project root, absolute
+ * @returns The slug of the directory's basename
+ */
+export function workspaceProjectSlugOf(dir: string): string {
+  return workspaceProjectSlug(dir.replace(/\/+$/, '').split('/').pop() ?? '');
 }
 
 /**
@@ -384,6 +526,14 @@ export function findSecretCollision(
  * @returns The sentence, or undefined when the generic refusal says enough
  */
 export function manifestProblemDetail(problem: WorkspaceManifestProblem): string | undefined {
+  if (problem.kind === 'invalid-deploy-setting') return `${problem.field} ${problem.requirement}`;
+  if (problem.kind === 'invalid-name') {
+    return (
+      `Its name "${escapeName(problem.name)}" is not one Compose and Docker accept: lowercase ` +
+      'letters and digits, joined by "-", "_" or "__", starting and ending with a letter or ' +
+      'digit. Fix `name` in the manifest.'
+    );
+  }
   if (problem.kind === 'secret-collision') {
     return (
       `Members ${problem.first} and ${problem.second} both need the Compose variable ` +
@@ -397,7 +547,7 @@ export function manifestProblemDetail(problem: WorkspaceManifestProblem): string
   return (
     `Its member "${escapeName(problem.name)}" is not a name \`generate app\` could write: ` +
     'a member name is the lowercase kebab-case form of itself, and every name derived from it is ' +
-    `a safe identifier. Rename it${rename} in the manifest and on disk.`
+    `a safe identifier. ${MEMBER_NAME_RULE} Rename it${rename} in the manifest and on disk.`
   );
 }
 
@@ -487,6 +637,331 @@ function toMember(value: unknown): WorkspaceMember | undefined {
     ...(vitePort === undefined ? {} : { vitePort }),
     ...(rpc === 'grpc' ? { rpc } : {}),
   };
+}
+
+/** The largest accepted quantity: int64 in the base unit (bytes, or cores). */
+const MAX_QUANTITY: DecimalQuantity = { digits: '9223372036854775807', exponent: 0n };
+/**
+ * The subset of Kubernetes' quantity grammar this CLI accepts: one to 19 digits,
+ * optionally a point and one to three decimals, then an optional suffix — no exponent,
+ * no `n` or `u`, and a digit on both sides of a point. Narrower than the cluster's parser
+ * on purpose, so no corner of it (exponent overflow, older releases narrowing the
+ * exponent) needs a rule here.
+ */
+const ACCEPTED_QUANTITY = /^([0-9]{1,19}(?:\.[0-9]{1,3})?)(Ki|Mi|Gi|Ti|Pi|Ei|m|k|M|G|T|P|E)?$/;
+/** The grammar half of every quantity refusal. */
+const QUANTITY_GRAMMAR =
+  'must be a quantity such as "50m" or "128Mi": one to 19 digits, optionally a point and ' +
+  'one to three decimals, then an optional suffix (Ki to Ei, m, k, M, G, T, P, E), no exponent';
+/** The CPU refusal: CPU is scheduled in thousandths. */
+const CPU_QUANTITY_REQUIREMENT = `${QUANTITY_GRAMMAR}; zero, or a whole number of thousandths, at most 2^63-1 cores`;
+/** The memory refusal: a fractional byte is invalid (`256m` is a quarter of a byte). */
+const MEMORY_QUANTITY_REQUIREMENT = `${QUANTITY_GRAMMAR}; a whole number of bytes up to 2^63-1`;
+
+/**
+ * Whether a value is a resource quantity this CLI writes into a manifest: the accepted
+ * subset of the grammar, then, on the exact value, zero or a whole number of the field's
+ * finest unit — thousandths for CPU (`0.5m` is refused rather than left to the cluster),
+ * bytes for memory (the API server warns that a fractional byte is invalid, and `256m`
+ * is a typo for `256Mi` more often than a quarter byte) — at most int64 in the base unit
+ * (a cluster caps a binary-suffix value such as `8Ei` to 2^63-1 bytes; a larger decimal
+ * value no node can schedule, so the bound is applied to both as a conservative limit).
+ *
+ * @param value - The quantity text
+ * @param finest - The power of ten of the field's finest unit: -3 for CPU, 0 for memory
+ * @returns Whether it is accepted
+ */
+function isResourceQuantity(value: string, finest: -3n | 0n): boolean {
+  if (!ACCEPTED_QUANTITY.test(value)) return false;
+  const quantity = decimalQuantity(value)!;
+  if (quantity.digits === '0') return true;
+  // Normalized with no trailing zeros, so the exponent is the value's finest digit.
+  return quantity.exponent >= finest && compareDecimalQuantities(quantity, MAX_QUANTITY) <= 0;
+}
+/** The binary suffix factors, expressed as integer byte multipliers. */
+const BINARY_QUANTITY_FACTORS: Readonly<Record<string, bigint>> = {
+  Ki: 1024n,
+  Mi: 1024n ** 2n,
+  Gi: 1024n ** 3n,
+  Ti: 1024n ** 4n,
+  Pi: 1024n ** 5n,
+  Ei: 1024n ** 6n,
+};
+/** Decimal suffix powers of ten (`m` is the one below the base unit). */
+const DECIMAL_QUANTITY_EXPONENTS: Readonly<Record<string, bigint>> = {
+  m: -3n,
+  k: 3n,
+  M: 6n,
+  G: 9n,
+  T: 12n,
+  P: 15n,
+  E: 18n,
+};
+/** The probe path grammar: a leading slash, then printable path characters only. */
+const PROBE_PATH = /^\/[A-Za-z0-9._~/-]*$/;
+/** The duration grammar: an integer immediately followed by exactly one unit — `5s`, `30ms`, `1m`, `2h`. */
+const DURATION = /^[0-9]+(ms|s|m|h)$/;
+/** Nanoseconds per duration unit. */
+const DURATION_NANOSECONDS: Readonly<Record<string, bigint>> = {
+  ms: 1_000_000n,
+  s: 1_000_000_000n,
+  m: 60_000_000_000n,
+  h: 3_600_000_000_000n,
+};
+
+/**
+ * Whether a value is a duration Compose accepts: the grammar, and at most int64
+ * nanoseconds (`3000000h` matches the grammar but overflows Compose's duration).
+ *
+ * @param value - The duration text
+ * @returns Whether it is accepted
+ */
+function isComposeDuration(value: string): boolean {
+  const match = DURATION.exec(value);
+  if (match === null) return false;
+  const digits = value.slice(0, -match[1]!.length);
+  return BigInt(digits) * DURATION_NANOSECONDS[match[1]!]! <= 2n ** 63n - 1n;
+}
+
+/** A non-negative quantity normalized as decimal digits times a power of ten. */
+interface DecimalQuantity {
+  readonly digits: string;
+  readonly exponent: bigint;
+}
+
+/**
+ * Converts one validated Kubernetes quantity to an exact decimal representation.
+ *
+ * @param value - The quantity text
+ * @returns Its normalized digits and power of ten, or `undefined` when invalid
+ */
+function decimalQuantity(value: string): DecimalQuantity | undefined {
+  const match = ACCEPTED_QUANTITY.exec(value);
+  if (match === null) return undefined;
+  const number = match[1]!;
+  const suffix = match[2];
+  const point = number.indexOf('.');
+  const fractionLength = point < 0 ? 0 : number.length - point - 1;
+  let digits = number.replace('.', '').replace(/^0+/, '') || '0';
+  let exponent = -BigInt(fractionLength);
+  if (suffix !== undefined) {
+    const binary = BINARY_QUANTITY_FACTORS[suffix];
+    if (binary === undefined) exponent += DECIMAL_QUANTITY_EXPONENTS[suffix]!;
+    else digits = (BigInt(digits) * binary).toString();
+  }
+  if (digits === '0') return { digits, exponent: 0n };
+  const trailing = /0+$/.exec(digits)?.[0].length ?? 0;
+  if (trailing > 0) {
+    digits = digits.slice(0, -trailing);
+    exponent += BigInt(trailing);
+  }
+  return { digits, exponent };
+}
+
+/**
+ * Compares two normalized non-negative quantities without floating-point rounding.
+ *
+ * @param left - The first quantity
+ * @param right - The second quantity
+ * @returns A negative number when left is smaller, zero when equal, positive when larger
+ */
+function compareDecimalQuantities(left: DecimalQuantity, right: DecimalQuantity): number {
+  if (left.digits === '0') return right.digits === '0' ? 0 : -1;
+  if (right.digits === '0') return 1;
+  const leftOrder = left.exponent + BigInt(left.digits.length);
+  const rightOrder = right.exponent + BigInt(right.digits.length);
+  if (leftOrder !== rightOrder) return leftOrder < rightOrder ? -1 : 1;
+  const length = Math.max(left.digits.length, right.digits.length);
+  const leftDigits = left.digits.padEnd(length, '0');
+  const rightDigits = right.digits.padEnd(length, '0');
+  return leftDigits === rightDigits ? 0 : leftDigits > rightDigits ? 1 : -1;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Reads an integer the generated Kubernetes and Compose fields can represent.
+ *
+ * @param value - The raw manifest value
+ * @param minimum - The field's inclusive lower bound
+ * @returns The integer, or `undefined` when it is outside the supported range
+ */
+function readBoundedInteger(value: unknown, minimum: 0 | 1): number | undefined {
+  return typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    value >= minimum &&
+    value <= 2_147_483_647
+    ? value
+    : undefined;
+}
+
+type DeployRead =
+  | {
+      readonly ok: true;
+      readonly deploy?: WorkspaceDeploySettings;
+      readonly warnings: readonly string[];
+    }
+  | { readonly ok: false; readonly problem: WorkspaceManifestProblem };
+
+/**
+ * Reads one member's `deploy` block into the settings the renderers honour.
+ *
+ * A missing block is absent, never an error. A value outside the grammar — a number that is not
+ * a positive integer, a path with no leading slash, a duration with no unit — refuses the
+ * manifest whole, because the renderers cannot honour it and a silently omitted setting is a
+ * setting the developer recorded and believes is applied.
+ *
+ * An unknown key is neither refused nor dropped silently: it is ignored by the renderers and
+ * kept for the next manifest write, with a warning naming it once per run. A known key with an
+ * unknown value still refuses.
+ *
+ * @param value - The raw `deploy` value, or `undefined` when the member declares none
+ * @param member - The member's name, for the warning
+ * @param index - The member's position in the manifest, for the field path
+ * @returns The read, or why the manifest is unusable
+ */
+function readDeploy(value: unknown, member: string, index: number): DeployRead {
+  const base = `members[${index}].deploy`;
+  if (value === undefined) return { ok: true, warnings: [] };
+  const refuse = (field: string, requirement: string): DeployRead => ({
+    ok: false,
+    problem: { kind: 'invalid-deploy-setting', field, requirement },
+  });
+  if (!isObject(value)) return refuse(base, 'must be an object');
+  const warnings: string[] = [];
+  const unknownKey = (key: string): void => {
+    warnings.push(
+      `member "${escapeName(member)}" has unknown deploy key "${escapeName(key)}"; it is ignored and kept in setu.workspace.json until you fix or remove it`,
+    );
+  };
+  // Keep the raw keys for the next manifest write without widening the public
+  // settings type: known fields are validated and replaced below, while unknown
+  // fields remain runtime-only data that the typed renderers never read.
+  const deploy: {
+    replicas?: number;
+    resources?: WorkspaceResources;
+    readiness?: WorkspaceProbeSettings;
+    liveness?: WorkspaceProbeSettings;
+    healthcheck?: WorkspaceHealthcheckSettings;
+  } = { ...value };
+  for (const key of Object.keys(value)) {
+    const child = value[key];
+    if (key === 'replicas') {
+      const replicas = readBoundedInteger(child, 1);
+      if (replicas === undefined)
+        return refuse(`${base}.replicas`, 'must be an integer from 1 through 2147483647');
+      deploy.replicas = replicas;
+      continue;
+    }
+    if (key === 'resources') {
+      if (!isObject(child)) return refuse(`${base}.resources`, 'must be an object');
+      const parsed: {
+        cpuRequest?: string;
+        memoryRequest?: string;
+        memoryLimit?: string;
+      } = { ...child };
+      for (const childKey of Object.keys(child)) {
+        const childValue = child[childKey];
+        if (
+          childKey === 'cpuRequest' ||
+          childKey === 'memoryRequest' ||
+          childKey === 'memoryLimit'
+        ) {
+          const cpu = childKey === 'cpuRequest';
+          if (typeof childValue !== 'string' || !isResourceQuantity(childValue, cpu ? -3n : 0n))
+            return refuse(
+              `${base}.resources.${childKey}`,
+              cpu ? CPU_QUANTITY_REQUIREMENT : MEMORY_QUANTITY_REQUIREMENT,
+            );
+          parsed[childKey] = childValue;
+        } else {
+          unknownKey(`resources.${childKey}`);
+        }
+      }
+      const memoryRequest = parsed.memoryRequest ?? DEFAULT_MEMORY_REQUEST;
+      const memoryLimit = parsed.memoryLimit ?? DEFAULT_MEMORY_LIMIT;
+      // Both already passed isResourceQuantity above (or are the valid defaults), so both parse.
+      const requestQuantity = decimalQuantity(memoryRequest)!;
+      const limitQuantity = decimalQuantity(memoryLimit)!;
+      if (compareDecimalQuantities(requestQuantity, limitQuantity) > 0) {
+        // Name the field the developer wrote: a limit set alone is below the default request.
+        return parsed.memoryRequest === undefined
+          ? refuse(
+              `${base}.resources.memoryLimit`,
+              `must be at least the memory request (${DEFAULT_MEMORY_REQUEST}, the default)`,
+            )
+          : refuse(
+              `${base}.resources.memoryRequest`,
+              `must not exceed memoryLimit (${memoryLimit}${parsed.memoryLimit === undefined ? ', the default' : ''})`,
+            );
+      }
+      if (Object.keys(parsed).length > 0) deploy.resources = parsed;
+      continue;
+    }
+    if (key === 'readiness' || key === 'liveness') {
+      if (!isObject(child)) return refuse(`${base}.${key}`, 'must be an object');
+      const parsed: {
+        path?: string;
+        initialDelaySeconds?: number;
+        periodSeconds?: number;
+      } = { ...child };
+      for (const childKey of Object.keys(child)) {
+        const childValue = child[childKey];
+        const field = `${base}.${key}.${childKey}`;
+        if (childKey === 'path') {
+          if (typeof childValue !== 'string' || !PROBE_PATH.test(childValue))
+            return refuse(field, 'must be a path such as "/ready"');
+          parsed.path = childValue;
+        } else if (childKey === 'initialDelaySeconds' || childKey === 'periodSeconds') {
+          const minimum = childKey === 'periodSeconds' ? 1 : 0;
+          const seconds = readBoundedInteger(childValue, minimum);
+          if (seconds === undefined)
+            return refuse(
+              field,
+              minimum === 1
+                ? 'must be an integer from 1 through 2147483647'
+                : 'must be an integer from 0 through 2147483647',
+            );
+          parsed[childKey] = seconds;
+        } else {
+          unknownKey(`${key}.${childKey}`);
+        }
+      }
+      if (Object.keys(parsed).length > 0) deploy[key] = parsed;
+      continue;
+    }
+    if (key === 'healthcheck') {
+      if (!isObject(child)) return refuse(`${base}.healthcheck`, 'must be an object');
+      const parsed: {
+        interval?: string;
+        retries?: number;
+        startPeriod?: string;
+      } = { ...child };
+      for (const childKey of Object.keys(child)) {
+        const childValue = child[childKey];
+        const field = `${base}.healthcheck.${childKey}`;
+        if (childKey === 'interval' || childKey === 'startPeriod') {
+          if (typeof childValue !== 'string' || !isComposeDuration(childValue))
+            return refuse(field, 'must be a duration such as "5s"');
+          parsed[childKey] = childValue;
+        } else if (childKey === 'retries') {
+          const retries = readBoundedInteger(childValue, 1);
+          if (retries === undefined)
+            return refuse(field, 'must be an integer from 1 through 2147483647');
+          parsed.retries = retries;
+        } else {
+          unknownKey(`healthcheck.${childKey}`);
+        }
+      }
+      if (Object.keys(parsed).length > 0) deploy.healthcheck = parsed;
+      continue;
+    }
+    unknownKey(key);
+  }
+  const hasSettings = Object.keys(deploy).length > 0;
+  return hasSettings ? { ok: true, deploy, warnings } : { ok: true, warnings };
 }
 
 /**
@@ -613,6 +1088,18 @@ export async function readWorkspaceManifest(
     return { ok: false, problem: { kind: 'unsupported-version', version } };
   }
 
+  // A manifest made by 0.13.0 has no name. It reads as the root basename's slug — derived
+  // from the dir this reader already takes — so build, deploy and the deploy regex all see a
+  // name, and the next command that writes the manifest records it. A recorded name is
+  // refused rather than re-slugged when it is not one Compose would accept: re-naming it
+  // silently would move every image the developer's node already holds.
+  const rawName = record['name'];
+  const name = rawName === undefined ? workspaceProjectSlugOf(dir) : rawName;
+  if (typeof name !== 'string') return { ok: false, problem: { kind: 'malformed' } };
+  if (!PROJECT_NAME_PATTERN.test(name)) {
+    return { ok: false, problem: { kind: 'invalid-name', name } };
+  }
+
   const devtoolBasePort = record['devtoolBasePort'];
   if (devtoolBasePort !== undefined && typeof devtoolBasePort !== 'number') {
     return { ok: false, problem: { kind: 'malformed' } };
@@ -660,7 +1147,8 @@ export async function readWorkspaceManifest(
   if (!Array.isArray(rawMembers)) return { ok: false, problem: { kind: 'malformed' } };
 
   const members: WorkspaceMember[] = [];
-  for (const entry of rawMembers) {
+  const warnings: string[] = [];
+  for (const [index, entry] of rawMembers.entries()) {
     const rawName =
       typeof entry === 'object' && entry !== null
         ? (entry as Record<string, unknown>)['name']
@@ -679,42 +1167,69 @@ export async function readWorkspaceManifest(
     // silently omitted member is a member every sibling's map stops naming, and
     // the CLI would then reallocate its port to someone else.
     if (member === undefined) return { ok: false, problem: { kind: 'malformed' } };
+    // A deploy block the renderers cannot honour refuses the whole manifest: a
+    // silently omitted setting is a setting the developer recorded and believes
+    // is applied. Unknown keys are not refused, only warned about (see the read
+    // below).
+    const deploy = readDeploy(isObject(entry) ? entry['deploy'] : undefined, member.name, index);
+    if (!deploy.ok) return deploy;
+    warnings.push(...deploy.warnings);
+    // A probe path and the Compose healthcheck apply only to a member with
+    // `healthProbes: true` (its HTTP probes). Any other member renders TCP probes
+    // and no healthcheck, so these settings are read but would be silently dropped.
+    if (member.healthProbes !== true && deploy.deploy !== undefined) {
+      const unused = [
+        ...(deploy.deploy.readiness?.path === undefined ? [] : ['readiness.path']),
+        ...(deploy.deploy.liveness?.path === undefined ? [] : ['liveness.path']),
+        ...(deploy.deploy.healthcheck === undefined ? [] : ['healthcheck']),
+      ];
+      for (const field of unused)
+        warnings.push(
+          `member "${escapeName(member.name)}" sets deploy.${field}, which applies only to HTTP health probes; without healthProbes: true it renders TCP probes and no Compose healthcheck, so the setting is ignored`,
+        );
+    }
+    const deployMember =
+      deploy.deploy === undefined ? member : { ...member, deploy: deploy.deploy };
     // Checked on the way IN, so an unusable port can never reach a generated
     // module. Every member's port is written into its own `main.ts` binding and
     // into every sibling's discovery map, so one bad value breaks the whole
     // workspace — and `generate app` would otherwise report success while doing
     // it.
-    if (!isUsablePort(member.port)) {
+    if (!isUsablePort(deployMember.port)) {
       return {
         ok: false,
-        problem: { kind: 'invalid-port', port: member.port, field: `member "${member.name}"` },
+        problem: {
+          kind: 'invalid-port',
+          port: deployMember.port,
+          field: `member "${deployMember.name}"`,
+        },
       };
     }
     // Range-checked on the way IN for the same reason `port` is: the value is
     // written into the member's generated dev entry and read by the launcher as
     // its connect address, so one bad number produces a project that cannot
     // start its connector from a command that reported success.
-    if (member.devtoolPort !== undefined && !isUsablePort(member.devtoolPort)) {
+    if (deployMember.devtoolPort !== undefined && !isUsablePort(deployMember.devtoolPort)) {
       return {
         ok: false,
         problem: {
           kind: 'invalid-port',
-          port: member.devtoolPort,
-          field: `member "${member.name}" devtoolPort`,
+          port: deployMember.devtoolPort,
+          field: `member "${deployMember.name}" devtoolPort`,
         },
       };
     }
     for (const field of ['inspectPort', 'vitePort'] as const)
-      if (member[field] !== undefined && !isUsablePort(member[field]))
+      if (deployMember[field] !== undefined && !isUsablePort(deployMember[field]))
         return {
           ok: false,
           problem: {
             kind: 'invalid-port',
-            port: member[field]!,
-            field: `member "${member.name}" ${field}`,
+            port: deployMember[field]!,
+            field: `member "${deployMember.name}" ${field}`,
           },
         };
-    members.push(member);
+    members.push(deployMember);
   }
 
   const collision = findSecretCollision(members);
@@ -733,12 +1248,14 @@ export async function readWorkspaceManifest(
 
   return {
     ok: true,
+    warnings,
     manifest: {
       // The CURRENT version, never the parsed one: four commands re-serialize a
       // read manifest, and writing `version: 1` back with a `broker` in it would
       // send the next read down the version-1 path, where an absent `transport`
       // maps to `memory` — the silent fallback the bump exists to prevent.
       version: WORKSPACE_VERSION,
+      name,
       basePort,
       ...(devtoolBasePort === undefined ? {} : { devtoolBasePort }),
       ...(devBasePort === undefined ? {} : { devBasePort }),
@@ -758,9 +1275,13 @@ export async function readWorkspaceManifest(
  * @returns The `setu.workspace.json` contents
  */
 export function renderWorkspaceManifest(manifest: WorkspaceManifest): string {
-  const { devtoolBasePort, devBasePort, ...rest } = manifest;
+  const { devtoolBasePort, devBasePort, name, version, ...rest } = manifest;
   return `${JSON.stringify(
     {
+      version,
+      // Right after version, where the reader finds it first: every render of a read
+      // manifest re-records the name the reader derived, so a 0.13.0 file gains it.
+      name,
       ...rest,
       ...(devtoolBasePort === undefined ? {} : { devtoolBasePort }),
       ...(devBasePort === undefined ? {} : { devBasePort }),

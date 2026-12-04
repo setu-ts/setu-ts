@@ -6,7 +6,7 @@ import {
 } from '../../../../test/node-helpers.ts';
 import { fileURLToPath } from 'node:url';
 import * as nodeFs from 'node:fs/promises';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 /**
  * The gate M63 exists for: a stock scaffold is installed, formatted, linted,
@@ -2193,3 +2193,331 @@ describe('styled scaffolds (M123)', () => {
     });
   }
 });
+
+describe('an adopted member starts, lints and formats clean', () => {
+  const hasNpm = spawnSync('npm', ['--version']).status === 0;
+  const noNpm = !hasNpm && process.env['CI'] !== 'true';
+  /** Every template `setu adopt` accepts: the four templates and the template-less host. */
+  const TEMPLATES: readonly (readonly [label: string, args: readonly string[]])[] = [
+    ['rest', ['--template', 'rest']],
+    ['microservice', ['--template', 'microservice']],
+    ['full-stack', ['--template', 'full-stack']],
+    ['class-based', ['--template', 'class-based']],
+    ['template-less', []],
+  ];
+
+  for (const [label, args] of TEMPLATES) {
+    it(
+      `adopts a ${label} project and runs the member's start, health, lint and format:check`,
+      { skip: noNpm, timeout: 900_000 },
+      async () => {
+        expect(await run(['new', 'svc', '--runtime', 'node', ...args])).toBe(0);
+        const project = `${root}/svc`;
+        const port = await unusedPort();
+        // The adopted member binds the manifest port (SERVICE_PORT), not PORT.
+        expect(await run(['adopt', '--dir', project, '--port', String(port)])).toBe(0);
+        const member = `${project}/apps/svc`;
+
+        const overlay = await startOverlay();
+        try {
+          const installed = await npmInstall(project, overlay);
+          expect(installed.code, installed.output).toBe(0);
+          const built = await npmRun(member, 'build');
+          expect(built.code, built.output).toBe(0);
+
+          const pollPath = label === 'template-less' ? '/' : '/health';
+          await withAdoptedMember(
+            member,
+            port,
+            async (origin) => {
+              // The template-less host registers only the runtime plugin, so it
+              // serves no /health — its advertised path is `/`. Every other host
+              // wires HealthPlugin and answers /health with the per-check map.
+              const path = label === 'template-less' ? '/' : '/health';
+              const response = await fetch(`${origin}${path}`);
+              const body = await response.text();
+              expect(response.status, body).toBe(200);
+              if (label === 'template-less') {
+                expect(body).toContain('Hello, World!');
+              } else {
+                expect(body).toContain('"status":"up"');
+              }
+            },
+            pollPath,
+          );
+
+          const linted = await npmRun(member, 'lint');
+          expect(linted.code, linted.output).toBe(0);
+          const formatted = await npmRun(member, 'format:check');
+          expect(formatted.code, formatted.output).toBe(0);
+        } finally {
+          await overlay.close();
+        }
+      },
+    );
+  }
+});
+
+describe('an adopted member wires its config through the printed lines', () => {
+  const hasNpm = spawnSync('npm', ['--version']).status === 0;
+  const noNpm = !hasNpm && process.env['CI'] !== 'true';
+
+  it(
+    'adopts a microservice, applies the printed lines, then broker redis and add messaging wire',
+    { skip: noNpm, timeout: 900_000 },
+    async () => {
+      expect(await run(['new', 'svc', '--runtime', 'node', '--template', 'microservice'])).toBe(0);
+      const project = `${root}/svc`;
+      const port = await unusedPort();
+      const adoptOutput: string[] = [];
+      const adopted = await runCli(['adopt', '--dir', project, '--port', String(port)], {
+        fs,
+        cwd: root,
+        now: () => runtime.now(),
+        log: (line) => adoptOutput.push(line),
+        error: (line) => adoptOutput.push(line),
+      });
+      expect(adopted, adoptOutput.join('\n')).toBe(0);
+
+      // The printed lines under "Before a broker or RPC switch, add to …": two-space
+      // indent, the import first, then the per-call shapes. A dry-run or success log
+      // must carry the import and at least three of them; a member rendered without
+      // them fails the refusal, never the CLI.
+      const printed = adoptOutput
+        .filter((line) => line.startsWith('  ') && !line.startsWith('    '))
+        .map((line) => line.slice(2));
+      const importLine = printed.find((line) => line.startsWith('import '));
+      expect(importLine).toBeDefined();
+      // Every call-site edit applied below must be one adopt printed: a user
+      // follows the output, so an edit it stops printing must fail here.
+      expect(printed, adoptOutput.join('\n')).toEqual(
+        expect.arrayContaining([
+          'RuntimePlugin({ ...runtimeOptions(), <its existing options> }),',
+          'MessagingPlugin(messagingOptions()),',
+          'QueuePlugin({ processors: [...QUEUE_PROCESSORS], ...queueOptions() }),',
+          '...transportPlugins(),  // in the plugins array',
+        ]),
+      );
+
+      const member = `${project}/apps/svc`;
+      const configPath = `${member}/setu.config.ts`;
+      let config = await nodeFs.readFile(configPath, 'utf8');
+      const anchor = config.lastIndexOf('import { errorHandler }');
+      expect(anchor).toBeGreaterThan(-1);
+      config = config.slice(0, anchor) + `${importLine}\n` + config.slice(anchor);
+      config = config.replace(
+        '      RuntimePlugin({ maxBodyBytes: 1_048_576 }),',
+        '      RuntimePlugin({ ...runtimeOptions(), maxBodyBytes: 1_048_576 }),',
+      );
+      config = config.replace(
+        '      MessagingPlugin(),',
+        '      MessagingPlugin(messagingOptions()),',
+      );
+      config = config.replace(
+        '      QueuePlugin({ processors: [...QUEUE_PROCESSORS] }),',
+        '      QueuePlugin({ processors: [...QUEUE_PROCESSORS], ...queueOptions() }),',
+      );
+      config = config.replace(
+        '      ...GENERATED_PLUGINS,',
+        '      ...transportPlugins(),  // in the plugins array\n      ...GENERATED_PLUGINS,',
+      );
+      expect(config, 'the surgery must change the config, or it is not the printed edit').not.toBe(
+        await nodeFs.readFile(configPath, 'utf8'),
+      );
+      await nodeFs.writeFile(configPath, config);
+
+      expect(
+        await run(['workspace', 'broker', 'redis', '--dir', project]),
+        'workspace broker redis must exit 0 on the edited config',
+      ).toBe(0);
+
+      const addOutput: string[] = [];
+      const added = await runCli(['add', 'messaging', '--dir', member], {
+        fs,
+        cwd: root,
+        now: () => runtime.now(),
+        log: (line) => addOutput.push(line),
+        error: (line) => addOutput.push(line),
+      });
+      expect(added, addOutput.join('\n')).toBe(0);
+      expect(addOutput.join('\n')).not.toContain('W006');
+
+      const checkOutput: string[] = [];
+      const checked = await runCli(['check', '--dir', member], {
+        fs,
+        cwd: root,
+        now: () => runtime.now(),
+        log: (line) => checkOutput.push(line),
+        error: (line) => checkOutput.push(line),
+      });
+      expect(checked, checkOutput.join('\n')).toBe(0);
+      expect(checkOutput.join('\n')).not.toContain('W006');
+
+      const overlay = await startOverlay();
+      try {
+        const installed = await npmInstall(project, overlay);
+        expect(installed.code, installed.output).toBe(0);
+        const built = await npmRun(member, 'build');
+        expect(built.code, built.output).toBe(0);
+        await withAdoptedMember(member, port, async (origin) => {
+          const response = await fetch(`${origin}/health`);
+          const body = await response.text();
+          expect(response.status, body).toBe(200);
+          expect(body).toContain('"status":"up"');
+        });
+      } finally {
+        await overlay.close();
+      }
+    },
+  );
+});
+
+describe('a full-stack gRPC member answers a Connect call at the root', () => {
+  const hasNpm = spawnSync('npm', ['--version']).status === 0;
+  const noNpm = !hasNpm && process.env['CI'] !== 'true';
+
+  it(
+    'serves the health Connect route without a CSRF token while a form POST without one is still 403',
+    { skip: noNpm, timeout: 900_000 },
+    async () => {
+      const port = await unusedPort();
+      expect(
+        await run(['new', 'shop', '--workspace', '--runtime', 'node', '--port', String(port)]),
+      ).toBe(0);
+      expect(
+        await run([
+          'g',
+          'app',
+          'billing',
+          '--template',
+          'full-stack',
+          '--rpc',
+          'grpc',
+          '--logger',
+          'console',
+          '--dir',
+          `${root}/shop`,
+        ]),
+      ).toBe(0);
+      const workspace = `${root}/shop`;
+      const member = `${workspace}/apps/billing`;
+
+      const overlay = await startOverlay();
+      try {
+        const installed = await npmInstall(workspace, overlay);
+        expect(installed.code, installed.output).toBe(0);
+        const built = await npmRun(member, 'build');
+        expect(built.code, built.output).toBe(0);
+
+        await withAdoptedMember(member, port, async (origin) => {
+          const connect = await fetch(`${origin}/grpc.health.v1.Health/Check`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: '{}',
+          });
+          const connectBody = await connect.text();
+          expect(connect.status, connectBody).toBe(200);
+
+          // A form POST without a CSRF token is still verified — at `/` and at
+          // a page route shaped like the member's own proto package but not the
+          // member's. Only the health/reflection paths and the member's own
+          // proto package are excluded.
+          for (const path of ['/', '/a.b/c']) {
+            const form = await fetch(`${origin}${path}`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/x-www-form-urlencoded' },
+              body: 'x=1',
+            });
+            const body = await form.text();
+            expect(form.status, `${path} returned ${form.status}: ${body.slice(0, 200)}`).toBe(403);
+          }
+        });
+      } finally {
+        await overlay.close();
+      }
+    },
+  );
+});
+
+/**
+ * Boots a freshly adopted workspace member through its own `start` script.
+ *
+ * The adopted member binds the port it was adopted with (`SERVICE_PORT` from its
+ * discovery module — `--port` is recorded in the manifest), so the `PORT`
+ * environment variable the generated `start` script reads is not what binds.
+ * Polls the member's own port and kills the process group when `drive` resolves.
+ *
+ * @param member - The member directory (`apps/<name>`)
+ * @param port - The port the member bound
+ * @param drive - Called once the member is serving
+ * @param pollPath - The path polled for readiness — `/health` for a host that wires
+ *   `HealthPlugin`, `/` for the template-less host that serves neither (its
+ *   only advertised path)
+ * @returns The output the process wrote while serving
+ */
+async function withAdoptedMember<T>(
+  member: string,
+  port: number,
+  drive: (origin: string) => Promise<T>,
+  pollPath: string = '/health',
+): Promise<{ readonly result: T | undefined; readonly output: string }> {
+  const child = spawn('npm', ['start', '--silent'], {
+    cwd: member,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    detached: true,
+  });
+  let output = '';
+  child.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()));
+  child.stderr.on('data', (chunk: Buffer) => (output += chunk.toString()));
+  // A launch failure (npm not found) is an `error` event with no exit code: it
+  // stops the polling, and the status settles on it as well as on `close`.
+  let launchError: Error | undefined;
+  const status = new Promise<void>((resolve) => {
+    child.once('close', () => resolve());
+    child.once('error', (error) => {
+      launchError = error;
+      resolve();
+    });
+  });
+  const origin = `http://127.0.0.1:${port}`;
+  let served = false;
+  for (let attempt = 0; attempt < 600; attempt++) {
+    if (child.exitCode !== null || child.signalCode !== null || launchError !== undefined) break;
+    try {
+      const response = await fetch(`${origin}${pollPath}`, { signal: AbortSignal.timeout(1_000) });
+      await response.body?.cancel();
+      if (response.ok) {
+        served = true;
+        break;
+      }
+    } catch {
+      /* Not bound yet, or the attempt timed out. */
+    }
+    // Every unsuccessful attempt waits, a 503 while warming up included.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  let result: T | undefined;
+  let failure: unknown;
+  try {
+    if (served) result = await drive(origin);
+  } catch (error) {
+    failure = error;
+  } finally {
+    if (child.pid !== undefined) {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        // The group is already gone.
+      }
+    }
+  }
+  await status;
+  if (launchError !== undefined) {
+    throw new Error(`The member could not be started:\n${output}`, { cause: launchError });
+  }
+  if (!served) throw new Error(`The member never served a request:\n${output}`);
+  if (failure !== undefined) {
+    throw new Error(`Driving the member failed:\n${output}`, { cause: failure });
+  }
+  return { result, output };
+}

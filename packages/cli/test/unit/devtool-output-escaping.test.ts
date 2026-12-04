@@ -54,6 +54,7 @@ function expectNoForgedLine(recorder: Recorder): void {
 function workspace(member: string, extra: Partial<WorkspaceManifest['members'][number]> = {}) {
   const manifest: WorkspaceManifest = {
     version: 2,
+    name: 'ws',
     basePort: 5869,
     devtoolBasePort: 6000,
     runtime: 'deno',
@@ -450,6 +451,7 @@ function workspaceAt(dir: string) {
   return createFakeFs({
     [`${dir}/setu.workspace.json`]: renderWorkspaceManifest({
       version: 2,
+      name: 'ws',
       basePort: 5869,
       runtime: 'deno',
       broker: 'memory',

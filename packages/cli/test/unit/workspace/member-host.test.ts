@@ -8,8 +8,8 @@ import { BROKERS, brokerSpec } from '../../../src/workspace/transport.ts';
 import { TRANSPORT_MODULE, TRANSPORT_SPECIFIER } from '../../../src/workspace/transport-module.ts';
 import { rpcSpec } from '../../../src/workspace/rpc.ts';
 import {
+  DISCOVERY_OPTIONS_EXPORT,
   DISCOVERY_SPECIFIER,
-  SERVICE_ENDPOINTS_EXPORT,
 } from '../../../src/workspace/discovery-module.ts';
 
 /** The default transport, which contributes nothing — so those assertions stay about discovery. */
@@ -32,13 +32,13 @@ describe('withWorkspaceMember', () => {
   it('points the discovery wiring at the generated map', () => {
     const member = withWorkspaceMember(hostOf('microservice'), HTTP, HTTP_RPC, 'orders');
     const wiring = member.plugins.find((p) => p.pkg === 'service-discovery-plugin');
-    expect(wiring?.args).toBe(`{ provider: 'static', services: ${SERVICE_ENDPOINTS_EXPORT} }`);
+    expect(wiring?.args).toBe(`${DISCOVERY_OPTIONS_EXPORT}()`);
   });
 
   it('brings the map identifier into scope exactly once', () => {
     const member = withWorkspaceMember(hostOf('microservice'), HTTP, HTTP_RPC, 'orders');
     const imports = member.localImports.filter((entry) => entry.from === DISCOVERY_SPECIFIER);
-    expect(imports).toEqual([{ symbols: [SERVICE_ENDPOINTS_EXPORT], from: DISCOVERY_SPECIFIER }]);
+    expect(imports).toEqual([{ symbols: [DISCOVERY_OPTIONS_EXPORT], from: DISCOVERY_SPECIFIER }]);
   });
 
   it('keeps the template own local imports', () => {
@@ -93,14 +93,90 @@ describe('withWorkspaceMember', () => {
     }
   });
 
+  it('gives a member with gRPC targets the discovery wiring its caller needs', () => {
+    const member = withWorkspaceMember(
+      hostOf('rest'),
+      HTTP,
+      HTTP_RPC,
+      'orders',
+      workspaceProfile('deno'),
+      undefined,
+      ['billing'],
+    );
+    const wiring = member.plugins.find((p) => p.pkg === 'service-discovery-plugin');
+    expect(wiring?.symbol).toBe('ServiceDiscoveryPlugin');
+    expect(wiring?.args).toBe(`${DISCOVERY_OPTIONS_EXPORT}()`);
+    // Placed after the template's own wirings, the same slot the microservice
+    // puts it in, so it renders between the template's set and transportPlugins().
+    expect(member.plugins.at(-1)?.pkg).toBe('service-discovery-plugin');
+    const imports = member.localImports.filter((entry) => entry.from === DISCOVERY_SPECIFIER);
+    expect(imports).toEqual([{ symbols: [DISCOVERY_OPTIONS_EXPORT], from: DISCOVERY_SPECIFIER }]);
+  });
+
+  it('gives a class-based member with gRPC targets the same discovery wiring', () => {
+    const member = withWorkspaceMember(
+      hostOf('class-based'),
+      HTTP,
+      HTTP_RPC,
+      'orders',
+      workspaceProfile('deno'),
+      undefined,
+      ['billing'],
+    );
+    const wiring = member.plugins.find((p) => p.pkg === 'service-discovery-plugin');
+    expect(wiring?.args).toBe(`${DISCOVERY_OPTIONS_EXPORT}()`);
+    const imports = member.localImports.filter((entry) => entry.from === DISCOVERY_SPECIFIER);
+    expect(imports).toEqual([{ symbols: [DISCOVERY_OPTIONS_EXPORT], from: DISCOVERY_SPECIFIER }]);
+  });
+
+  // The discovery wiring a microservice already registers is REWRITTEN to the
+  // generated map, never appended a second time.
+  it('keeps a microservice member with gRPC targets at one discovery wiring', () => {
+    const member = withWorkspaceMember(
+      hostOf('microservice'),
+      HTTP,
+      HTTP_RPC,
+      'orders',
+      workspaceProfile('deno'),
+      undefined,
+      ['billing'],
+    );
+    const wirings = member.plugins.filter((p) => p.pkg === 'service-discovery-plugin');
+    expect(wirings).toHaveLength(1);
+    expect(wirings[0]?.args).toBe(`${DISCOVERY_OPTIONS_EXPORT}()`);
+    const imports = member.localImports.filter((entry) => entry.from === DISCOVERY_SPECIFIER);
+    expect(imports).toHaveLength(1);
+  });
+
+  // A full-stack member gets its discovery through the starter's option, never
+  // an inline wiring — the starter owns that, the plugin list is empty.
+  it('gives a full-stack member with gRPC targets the starter-owned option', () => {
+    const member = withWorkspaceMember(
+      hostOf('full-stack'),
+      HTTP,
+      HTTP_RPC,
+      'storefront',
+      workspaceProfile('deno'),
+      undefined,
+      ['billing'],
+    );
+    expect(member.plugins).toEqual([]);
+    expect(member.appFactoryContext.discoveryOptions).toBe(DISCOVERY_OPTIONS_EXPORT);
+    expect(member.appFactory?.args?.({ runtime: 'deno', ...member.appFactoryContext })).toContain(
+      `serviceDiscovery: ${DISCOVERY_OPTIONS_EXPORT}()`,
+    );
+    const imports = member.localImports.filter((entry) => entry.from === DISCOVERY_SPECIFIER);
+    expect(imports).toEqual([{ symbols: [DISCOVERY_OPTIONS_EXPORT], from: DISCOVERY_SPECIFIER }]);
+  });
+
   it('passes the generated map through the full-stack starter factory', () => {
     const member = withWorkspaceMember(hostOf('full-stack'), HTTP, HTTP_RPC, 'storefront');
 
     expect(member.plugins).toEqual([]);
-    expect(member.appFactoryContext.serviceEndpoints).toBe(SERVICE_ENDPOINTS_EXPORT);
+    expect(member.appFactoryContext.discoveryOptions).toBe(DISCOVERY_OPTIONS_EXPORT);
     expect(member.appFactoryContext.runtimeOptions).toBe('runtimeOptions()');
     expect(member.localImports).toContainEqual({
-      symbols: [SERVICE_ENDPOINTS_EXPORT],
+      symbols: [DISCOVERY_OPTIONS_EXPORT],
       from: DISCOVERY_SPECIFIER,
     });
     expect(
@@ -108,7 +184,7 @@ describe('withWorkspaceMember', () => {
         runtime: 'deno',
         ...member.appFactoryContext,
       }),
-    ).toContain(`serviceDiscovery: { provider: 'static', services: ${SERVICE_ENDPOINTS_EXPORT} }`);
+    ).toContain(`serviceDiscovery: ${DISCOVERY_OPTIONS_EXPORT}()`);
     expect(member.appFactory?.args?.({ runtime: 'deno', ...member.appFactoryContext })).toContain(
       'runtime: runtimeOptions(),',
     );
@@ -219,7 +295,7 @@ describe('withWorkspaceMember — the transport module', () => {
 
   it('registers the gRPC plugin, clients and toolchain for a grpc member only', () => {
     const grpc = memberOf('microservice', 'redis', 'grpc');
-    expect(grpc.module?.contents).toContain("return [GrpcPlugin({ basePath: '/grpc' })];");
+    expect(grpc.module?.contents).toContain('return [GrpcPlugin()];');
     expect(grpc.member.extraFrameworkPackages).toEqual(['grpc-plugin']);
     expect(grpc.member.extraDependencies).toMatchObject({ '@connectrpc/connect': '^2.2.0' });
     expect(grpc.member.files.some((file) => file.path === 'buf.gen.yaml')).toBe(true);
@@ -244,7 +320,7 @@ describe('withWorkspaceMember — the transport module', () => {
     );
     const module = member.files.find((file) => file.path === TRANSPORT_MODULE);
     expect(module?.contents).toContain(
-      "return [GrpcPlugin({ serve: false, clients: { billing: { basePath: '/grpc' } } })];",
+      'return [GrpcPlugin({ serve: false, clients: { billing: {} } })];',
     );
     expect(member.extraFrameworkPackages).toEqual(['grpc-plugin']);
     expect(member.extraDependencies).toMatchObject({

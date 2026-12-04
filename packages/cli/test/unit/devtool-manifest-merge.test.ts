@@ -34,6 +34,7 @@ function harness(rootDev: string) {
   const fs = createFakeFs({
     [`/ws/${WORKSPACE_MANIFEST}`]: renderWorkspaceManifest({
       version: WORKSPACE_VERSION,
+      name: 'ws',
       runtime: 'deno',
       basePort: 3000,
       broker: 'memory',
@@ -78,6 +79,7 @@ describe('the devtool manifest merge', () => {
               '/ws/apps/a/.setu-member': '',
               '/ws/setu.workspace.json': renderWorkspaceManifest({
                 version: 2,
+                name: 'ws',
                 runtime: 'node',
                 basePort: 3000,
                 broker: 'memory',

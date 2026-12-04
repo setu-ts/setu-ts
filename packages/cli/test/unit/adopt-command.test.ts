@@ -36,7 +36,7 @@ it('prints no dev.ts note for a full-stack project without dev.ts (CodeRabbit #5
   );
 });
 
-it('L3 adopts Workers projects without inspector or Vite assignments or edit notes', async () => {
+it('L3 refuses a Workers project, writing nothing and printing the reason', async () => {
   const h = harness({
     ...NODE_PROJECT,
     '/work/svc/wrangler.toml': 'name = "worker"',
@@ -45,13 +45,121 @@ it('L3 adopts Workers projects without inspector or Vite assignments or edit not
       scripts: { dev: 'wrangler dev' },
     }),
   });
-  expect(await h.run(['--name', 'worker']), h.err.text()).toBe(0);
-  const member = JSON.parse(h.fs.read('/work/svc/setu.workspace.json')).members[0];
-  expect(member).not.toHaveProperty('inspectPort');
-  expect(member).not.toHaveProperty('vitePort');
-  expect(h.out.text()).not.toContain('start:debug');
-  expect(h.out.text()).not.toContain('development port lines');
-  expect(h.out.text()).not.toContain('two lines in');
+  expect(await h.run(['--name', 'worker']), h.err.text()).toBe(1);
+  expect(h.err.text()).toContain('A Cloudflare Workers project cannot be a workspace member');
+  expect(h.err.text()).toContain('own deploy unit');
+  expect(h.err.text()).toContain('; keep this project standalone.');
+  // Nothing was written, moved or deleted.
+  expect(h.fs.writes).toEqual([]);
+  expect(h.fs.read('/work/svc/wrangler.toml')).toBe('name = "worker"');
+  expect(h.fs.has('/work/svc/setu.workspace.json')).toBe(false);
+});
+
+it('L3 refuses a Workers project under --dry-run the same way, promising nothing', async () => {
+  const h = harness({
+    ...NODE_PROJECT,
+    '/work/svc/wrangler.toml': 'name = "worker"',
+    '/work/svc/package.json': JSON.stringify({
+      dependencies: { '@setu-ts/react-router-plugin': '^0.11.0' },
+      scripts: { dev: 'wrangler dev' },
+    }),
+  });
+  expect(await h.run(['--name', 'worker', '--dry-run']), h.err.text()).toBe(1);
+  expect(h.err.text()).toContain('A Cloudflare Workers project cannot be a workspace member');
+  expect(h.err.text()).toContain('; keep this project standalone.');
+  expect(h.out.text()).toBe('');
+  expect(h.fs.writes).toEqual([]);
+});
+
+it('moves the member tooling files into the member and skips the ones absent', async () => {
+  const h = harness({
+    ...NODE_PROJECT,
+    '/work/svc/instrumentation.mjs': 'export {};\n',
+    '/work/svc/eslint.config.js': 'export default [];\n',
+    '/work/svc/.prettierrc.json': '{ "singleQuote": true }\n',
+    '/work/svc/.prettierignore': 'dist/\n',
+  });
+  expect(await h.run(['--name', 'web']), h.err.text()).toBe(0);
+  expect(h.fs.read('/work/svc/apps/web/instrumentation.mjs')).toBe('export {};\n');
+  expect(h.fs.read('/work/svc/apps/web/eslint.config.js')).toBe('export default [];\n');
+  expect(h.fs.read('/work/svc/apps/web/.prettierrc.json')).toBe('{ "singleQuote": true }\n');
+  expect(h.fs.read('/work/svc/apps/web/.prettierignore')).toBe('dist/\n');
+  expect(h.fs.has('/work/svc/instrumentation.mjs')).toBe(false);
+  expect(h.fs.has('/work/svc/eslint.config.js')).toBe(false);
+  expect(h.fs.has('/work/svc/.prettierrc.json')).toBe(false);
+  expect(h.fs.has('/work/svc/.prettierignore')).toBe(false);
+
+  // Nothing at the root carries them, and a project that lacks the files skips them.
+  expect(h.fs.has('/work/svc/instrumentation.mjs')).toBe(false);
+  expect(h.fs.has('/work/svc/eslint.config.js')).toBe(false);
+});
+
+it('skips the member tooling files a project does not have', async () => {
+  const h = harness(NODE_PROJECT);
+  expect(await h.run(['--name', 'web']), h.err.text()).toBe(0);
+  // The preload is always there: the Dockerfile copies it, so a project that
+  // lacks it gets it back.
+  expect(h.fs.has('/work/svc/apps/web/instrumentation.mjs')).toBe(true);
+  expect(h.fs.has('/work/svc/apps/web/eslint.config.js')).toBe(false);
+  expect(h.fs.has('/work/svc/apps/web/.prettierrc.json')).toBe(false);
+  expect(h.fs.has('/work/svc/apps/web/.prettierignore')).toBe(false);
+});
+
+// V13-121: a Node project that lacks the preload gets it, and the command says
+// so. A project that carries one keeps it byte for byte.
+it('reports the preload it writes and leaves an existing one alone', async () => {
+  const h = harness(NODE_PROJECT);
+  expect(await h.run(['--name', 'web']), h.err.text()).toBe(0);
+  expect(h.out.text()).toContain(
+    'Wrote apps/web/instrumentation.mjs: the Dockerfile starts Node with it.',
+  );
+  // Listed among the "created" lines, and on a dry run under "would create".
+  expect(h.out.text()).toContain('created /work/svc/apps/web/instrumentation.mjs');
+
+  const kept = harness({
+    ...NODE_PROJECT,
+    '/work/svc/instrumentation.mjs': '// mine\n',
+  });
+  expect(await kept.run(['--name', 'web']), kept.err.text()).toBe(0);
+  expect(kept.fs.read('/work/svc/apps/web/instrumentation.mjs')).toBe('// mine\n');
+  expect(kept.out.text()).not.toContain('the Dockerfile starts Node with it');
+});
+
+// V13-121: Bun and Deno projects never get a preload.
+it('gives a Bun or Deno project no preload', async () => {
+  const deno = harness();
+  expect(await deno.run(['--port', '4000']), deno.err.text()).toBe(0);
+  expect(deno.fs.has('/work/svc/apps/svc/instrumentation.mjs')).toBe(false);
+
+  const bun = harness({
+    ...NODE_PROJECT,
+    '/work/svc/bun.lock': '',
+    '/work/svc/package.json': JSON.stringify({
+      scripts: { start: 'bun main.ts' },
+    }),
+  });
+  expect(await bun.run(['--name', 'web']), bun.err.text()).toBe(0);
+  expect(bun.fs.has('/work/svc/apps/web/instrumentation.mjs')).toBe(false);
+});
+
+// V13-121: the dry run lists the preload under "would create", and does not
+// re-promise a move's own landing path.
+it('lists the preload in a dry run when it is absent', async () => {
+  const h = harness(NODE_PROJECT);
+  expect(await h.run(['--name', 'web', '--dry-run']), h.err.text()).toBe(0);
+  expect(h.out.text()).toContain('would create /work/svc/apps/web/instrumentation.mjs');
+});
+
+// V13-121: a root preload is moved, so the dry run promises the move and not a
+// duplicate create at the same path.
+it('does not re-promise the preload as a create when a move lands there', async () => {
+  const h = harness({
+    ...NODE_PROJECT,
+    '/work/svc/instrumentation.mjs': '// mine\n',
+  });
+  expect(await h.run(['--name', 'web', '--dry-run']), h.err.text()).toBe(0);
+  expect(h.out.text()).toContain('would move instrumentation.mjs -> apps/web/instrumentation.mjs');
+  expect(h.out.text()).not.toContain('would create /work/svc/apps/web/instrumentation.mjs');
 });
 
 it.each(['package.json', 'dev.ts'])(
@@ -1013,8 +1121,12 @@ describe('runAdoptCommand', () => {
     // The member is registered on the port it was given, and has the map its
     // future siblings will appear in.
     const manifest = JSON.parse(h.fs.read(`/work/svc/${WORKSPACE_MANIFEST}`)) as {
+      name: string;
       members: { name: string; port: number }[];
     };
+    // The recorded project name: the root directory's basename slug, so build,
+    // deploy and the deploy regex all see a name after the directory is renamed.
+    expect(manifest.name).toBe('svc');
     expect(manifest.members).toEqual([
       { name: 'svc', port: 4000, inspectPort: 6000, healthProbes: false, metricsEndpoint: false },
     ]);
@@ -1158,6 +1270,47 @@ describe('runAdoptCommand', () => {
     expect(h.fs.writes).toEqual([]);
   });
 
+  it.each([
+    ['transport module', 'src/transport/index.ts', 'apps/svc/src/transport/index.ts'],
+    ['discovery map', 'src/discovery/services.ts', 'apps/svc/src/discovery/services.ts'],
+  ])(
+    'refuses a project %s that a move would place under a planned write, in both run modes',
+    async (_kind, source, destination) => {
+      const original = '// MY OWN PROJECT FILE\n';
+      for (const dryRun of [true, false]) {
+        const h = harness({ ...PROJECT, [`/work/svc/${source}`]: original });
+        expect(await h.run(dryRun ? ['--dry-run'] : []), h.err.text()).toBe(1);
+        expect(h.err.text()).toContain(
+          `${source} (would move to ${destination}, which adopt writes): Move or rename the project's file`,
+        );
+        expect(h.fs.read(`/work/svc/${source}`)).toBe(original);
+        expect(h.fs.has(`/work/svc/${destination}`)).toBe(false);
+        expect(h.fs.writes).toEqual([]);
+        expect(h.out.text()).not.toContain('moved ');
+      }
+    },
+  );
+
+  it('adopts a project with no move/write overlap in either run mode', async () => {
+    for (const dryRun of [true, false]) {
+      const h = harness(PROJECT);
+      expect(await h.run(dryRun ? ['--dry-run'] : []), h.err.text()).toBe(0);
+      expect(h.err.text()).not.toContain('Move or rename');
+      if (dryRun) {
+        expect(h.out.text()).toContain('would move src/controllers/index.ts');
+        expect(h.out.text()).toContain('would create /work/svc/apps/svc/src/transport/index.ts');
+        expect(h.fs.writes).toEqual([]);
+      } else {
+        expect(h.fs.read('/work/svc/apps/svc/src/controllers/index.ts')).toBe(
+          PROJECT['/work/svc/src/controllers/index.ts'],
+        );
+        expect(h.fs.read('/work/svc/apps/svc/src/transport/index.ts')).toContain(
+          'export function transportPlugins()',
+        );
+      }
+    }
+  });
+
   // A ROOT file the conversion writes is not part of the planner's `creates`
   // list, so it used to escape the up-front containment check: the dry run
   // printed a clean plan and the real run refused only after moving files.
@@ -1253,6 +1406,24 @@ describe('runAdoptCommand', () => {
     expect(await h.run(['--name', '2fa'])).toBe(2);
     expect(h.err.text()).toContain('--name');
     expect(h.fs.writes).toEqual([]);
+  });
+
+  it.each(['orders-pods', 'a'.repeat(59)])(
+    'refuses a member name that would collide with or overrun its pods Service: %s',
+    async (name) => {
+      const h = harness();
+      expect(await h.run(['--name', name])).toBe(2);
+      expect(h.err.text()).toContain('-pods');
+      expect(h.err.text()).toContain('58 characters');
+      expect(h.fs.writes).toEqual([]);
+    },
+  );
+
+  it('accepts an innocent 58-character member name', async () => {
+    const h = harness();
+    const name = 'a'.repeat(58);
+    expect(await h.run(['--name', name]), h.err.text()).toBe(0);
+    expect(JSON.parse(h.fs.read('/work/svc/setu.workspace.json')).members[0].name).toBe(name);
   });
 
   // `--dir .` is the obvious way to name the current directory, and the member
@@ -1570,4 +1741,78 @@ it('reports an Error while resolving an adoption path', async () => {
   const result = await planAdoption(fs, '/work/svc', 'apps/svc');
   expect(result.ok).toBe(false);
   if (!result.ok) expect(result.message).toContain('path unavailable');
+});
+
+describe('the transport module an adopted project carries (OD1 B)', () => {
+  it('writes the transport module for a plugin-list project', async () => {
+    const h = harness(NODE_PROJECT);
+    expect(await h.run(['--name', 'web']), h.err.text()).toBe(0);
+    const module = h.fs.read('/work/svc/apps/web/src/transport/index.ts');
+    expect(module).toContain('export function runtimeOptions()');
+    expect(module).toContain('export function transportPlugins()');
+    // Broker memory and RPC http: no messaging, queue, CSRF or gRPC arms.
+    expect(module).not.toContain('export function messagingOptions()');
+    expect(module).not.toContain('export function queueOptions()');
+    expect(module).not.toContain('export function csrfExclusions()');
+    expect(module).not.toContain('GrpcPlugin');
+  });
+
+  it('writes the transport module for a full-stack project, through the starter host', async () => {
+    const h = harness({
+      ...NODE_PROJECT,
+      '/work/svc/package.json': JSON.stringify({
+        dependencies: { '@setu-ts/full-stack-starter': '^0.13.0' },
+        scripts: { start: 'tsx main.ts' },
+      }),
+    });
+    expect(await h.run(['--name', 'web']), h.err.text()).toBe(0);
+    const module = h.fs.read('/work/svc/apps/web/src/transport/index.ts');
+    expect(module).toContain('export function runtimeOptions()');
+    expect(module).toContain('export function messagingOptions(');
+    expect(module).toContain('export function queueOptions(');
+    // A starter factory always registers CSRF exclusions, even for HTTP.
+    expect(module).toContain('export function csrfExclusions()');
+  });
+
+  it('prints the missing lines once, under the broker/RPC header', async () => {
+    const h = harness(NODE_PROJECT);
+    expect(await h.run(['--name', 'web']), h.err.text()).toBe(0);
+    const output = h.out.text();
+    const header = 'Before a broker or RPC switch, add to apps/web/setu.config.ts:';
+    expect(output.split(header)).toHaveLength(2);
+    const section = output.slice(output.indexOf(header));
+    expect(section).toContain(
+      "import { runtimeOptions, transportPlugins } from './src/transport/index.ts';",
+    );
+    expect(section).toContain('RuntimePlugin({ ...runtimeOptions(), <its existing options> }),');
+    expect(section).toContain('...transportPlugins(),  // in the plugins array');
+  });
+
+  it('prints the app-factory missing lines for a full-stack project', async () => {
+    const h = harness({
+      ...NODE_PROJECT,
+      '/work/svc/package.json': JSON.stringify({
+        dependencies: { '@setu-ts/full-stack-starter': '^0.13.0' },
+        scripts: { start: 'tsx main.ts' },
+      }),
+    });
+    expect(await h.run(['--name', 'web']), h.err.text()).toBe(0);
+    const output = h.out.text();
+    const header = 'Before a broker or RPC switch, add to apps/web/setu.config.ts:';
+    expect(output.split(header)).toHaveLength(2);
+    const section = output.slice(output.indexOf(header));
+    expect(section).toContain('runtime: runtimeOptions(),');
+    expect(section).toContain('messaging: messagingOptions(config),');
+    expect(section).toContain('queue: { ...queueOptions(config) },');
+    expect(section).toContain('for (const plugin of transportPlugins()) app.register(plugin);');
+    expect(section).toContain('csrf: { exclude: [...csrfExclusions()] },');
+  });
+
+  it('does not edit the project config', async () => {
+    const h = harness(NODE_PROJECT);
+    expect(await h.run(['--name', 'web']), h.err.text()).toBe(0);
+    expect(h.fs.read('/work/svc/apps/web/setu.config.ts')).toBe(
+      NODE_PROJECT['/work/svc/setu.config.ts'],
+    );
+  });
 });

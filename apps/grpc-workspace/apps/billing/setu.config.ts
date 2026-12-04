@@ -28,7 +28,7 @@ import { CUSTOM_METRICS } from './src/metrics/index.ts';
 import { COMMAND_HANDLERS, QUERY_HANDLERS } from './src/cqrs/index.ts';
 import { EVENT_HANDLERS } from './src/events/index.ts';
 import { QUEUE_PROCESSORS } from './src/jobs/index.ts';
-import { SERVICE_ENDPOINTS } from './src/discovery/services.ts';
+import { discoveryOptions } from './src/discovery/services.ts';
 import {
   messagingOptions,
   queueOptions,
@@ -77,7 +77,7 @@ export function createApp(
       TelemetryPlugin(),
       CqrsPlugin({ commandHandlers: COMMAND_HANDLERS, queryHandlers: QUERY_HANDLERS }),
       EventsPlugin({ handlers: EVENT_HANDLERS }),
-      ServiceDiscoveryPlugin({ provider: 'static', services: SERVICE_ENDPOINTS }),
+      ServiceDiscoveryPlugin(discoveryOptions()),
       ...transportPlugins(),
       ...GENERATED_PLUGINS,
       ...(devtool?.plugins ?? []),

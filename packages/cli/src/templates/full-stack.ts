@@ -66,7 +66,7 @@ export const FULL_STACK_APP_FRAMEWORK_PACKAGES = ['react-router-plugin', 'common
  * @returns Source for the call's arguments, without the enclosing parentheses
  */
 function fullStackArgs(context: AppFactoryRenderContext): string {
-  const { runtime, serviceEndpoints, csrfExclude } = context;
+  const { runtime, discoveryOptions, csrfExclude } = context;
 
   // Indented to sit inside `const app = await …(` at two spaces, so the
   // generated file reads as hand-written source rather than as output.
@@ -76,9 +76,7 @@ function fullStackArgs(context: AppFactoryRenderContext): string {
   // usual; on Workers it is the per-request bindings object, which is the only
   // place configuration exists there.
   const discovery =
-    serviceEndpoints === undefined
-      ? ''
-      : `\n        serviceDiscovery: { provider: 'static', services: ${serviceEndpoints} },`;
+    discoveryOptions === undefined ? '' : `\n        serviceDiscovery: ${discoveryOptions}(),`;
   const config =
     runtime === 'cloudflare-workers'
       ? ''

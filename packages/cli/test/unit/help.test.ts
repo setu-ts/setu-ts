@@ -33,7 +33,15 @@ describe('help output', () => {
     expect(text).toContain('generate, g');
     expect(text).toContain('build                          Bundle a Node service for production');
     expect(text).toContain('check                          Check CLI-owned wiring');
-    expect(text).toContain('sync                           Rewrite CLI-managed barrels');
+    expect(text).toContain(
+      'sync                           Regenerate CLI-managed project and workspace files',
+    );
+  });
+
+  it('describes workspace-root regeneration in sync help', async () => {
+    const text = await helpText(['sync', '--help']);
+    expect(text).toContain('Print the project or workspace file plan, write nothing');
+    expect(text).toContain('workspace');
   });
 
   it('documents the production build flags', async () => {

@@ -17,7 +17,7 @@ import { legacyRegistrarNotice, readLegacyHttpFiles } from '../utils/legacy-layo
 import { joinPath } from '../utils/file-writer.ts';
 import { diagnoseBarrels, readBarrel } from './barrel-drift.ts';
 import { moduleActive, moduleSymbol } from './modules.ts';
-import type { ISourceStop } from '../devtool/sources.ts';
+import { sourceLine, type ISourceStop } from '../devtool/sources.ts';
 import { referenceDiagnosis } from './reference-mask.ts';
 import { unregisteredPluginFindings, wiringFinding, wiringSites } from './wiring.ts';
 import { flatArtifactFiles, projectLayout, type ProjectLayout } from '../utils/project-layout.ts';
@@ -333,7 +333,7 @@ export async function diagnoseProject(
       f.kind === 'unwired' && f.outcome === 'unclassifiable';
     const stop = {
       ...classified.stop,
-      line: config.slice(0, classified.stop.offset).split(/\r\n|\r|\n|\u2028|\u2029/).length,
+      line: sourceLine(config, classified.stop.offset),
     };
     // check gets ONE warning naming only what check requires. generate keeps its
     // per-barrel findings, each stamped with the stop: it prints only the barrels

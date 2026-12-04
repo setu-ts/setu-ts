@@ -13,7 +13,7 @@ export const FAKE_PRICE_CENTS: Readonly<Record<string, number>> = {
 
 /** An in-process stand-in for the billing member. */
 export interface FakeBilling {
-  /** The origin the fake answers on; it serves the service under `/grpc`, like billing. */
+  /** The origin the fake answers on; it serves the service at the root, like billing. */
   readonly baseUrl: string;
   /** Makes every `Quote` answer with a Connect `Unavailable` error. */
   setUnavailable(unavailable: boolean): void;
@@ -33,8 +33,7 @@ export async function startFakeBilling(port?: number): Promise<FakeBilling> {
   const sessions = new Set<Http2Session>();
   const server = createServer(
     connectNodeAdapter({
-      // The real member serves the plugin under `/grpc`; the fake does the same.
-      requestPathPrefix: '/grpc',
+      // The real member serves at the root; the fake does the same.
       routes(router) {
         router.service(BillingService, {
           quote(request: { items: { sku: string; quantity: number }[] }) {
@@ -69,7 +68,7 @@ export async function startFakeBilling(port?: number): Promise<FakeBilling> {
   const address = server.address() as AddressInfo;
 
   return {
-    // Origin only: discovery appends the `/grpc` base path itself.
+    // Origin only: the client appends the service path itself.
     baseUrl: `http://127.0.0.1:${address.port}`,
     setUnavailable(value: boolean) {
       unavailable = value;

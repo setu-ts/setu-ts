@@ -3,7 +3,7 @@ import assert from 'node:assert';
 import { createTestApp } from '@setu-ts/testing';
 import { createApp } from '../setu.config.ts';
 
-const QUOTE = '/grpc/billing.v1.BillingService/Quote';
+const QUOTE = '/billing.v1.BillingService/Quote';
 
 /** Calls `Quote` over the Connect protocol with a JSON body, as a client would. */
 async function quote(sku: string): Promise<{ statusCode: number; body: unknown }> {

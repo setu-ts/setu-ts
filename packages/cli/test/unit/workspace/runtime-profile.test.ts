@@ -1,6 +1,8 @@
 import { tempDir } from '../../../../../test/node-helpers.ts';
 import { rm, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
+import { runInNewContext } from 'node:vm';
+import { transformSync } from 'esbuild';
 import { describe, expect, it } from 'vitest';
 import { createFakeFs } from '../../fixtures/fake-fs.ts';
 import {
@@ -67,6 +69,34 @@ describe('the workspace runtime profiles', () => {
       const read = workspaceProfile(runtime).envRead('X', 'd');
       expect(read).toContain('process.env.X');
       expect(read).not.toContain('Deno.');
+    }
+  });
+
+  it('spreads an environment option only when its value is non-empty', () => {
+    for (const runtime of WORKSPACE_RUNTIMES) {
+      const spread = workspaceProfile(runtime).envConditionalSpread('ADMIN_URL', 'adminUrl');
+      const read = runtime === 'deno' ? "Deno.env.get('ADMIN_URL')" : 'process.env.ADMIN_URL';
+      expect(spread).toContain(`...(${read}\n`);
+      expect(spread).not.toContain(' !== ');
+      expect(spread).toContain('adminUrl:');
+      // Evaluated, not just matched: unset and empty omit the key, a value sets it.
+      for (const [value, expected] of [
+        [undefined, {}],
+        ['', {}],
+        ['https://admin.example', { adminUrl: 'https://admin.example' }],
+      ] as const) {
+        const env: Record<string, string | undefined> = { ADMIN_URL: value };
+        // The spread is TypeScript source (a non-null assertion): transpiled first.
+        const js = transformSync(`({ ${spread} })`, { loader: 'ts' }).code;
+        const result: unknown = runInNewContext(js, {
+          process: { env },
+          Deno: { env: { get: (name: string) => env[name] } },
+        });
+        // Entries, not JSON: a key set to `undefined` must count as present.
+        expect(Object.entries(result as object), `${runtime} ${String(value)}`).toEqual(
+          Object.entries(expected),
+        );
+      }
     }
   });
 });
@@ -208,6 +238,7 @@ describe('what an npm workspace renders', () => {
       workspaceContainerFiles(
         {
           version: WORKSPACE_VERSION,
+          name: 'ws',
           runtime: 'node',
           basePort: 3000,
           broker: 'memory',
@@ -261,6 +292,7 @@ describe('what a Bun workspace renders differently', () => {
       workspaceContainerFiles(
         {
           version: WORKSPACE_VERSION,
+          name: 'ws',
           runtime: 'bun',
           basePort: 3000,
           broker: 'memory',

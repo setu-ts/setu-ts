@@ -29,6 +29,7 @@ describe('project brief rendering', () => {
     const workspace = renderWorkspaceRoot(
       {
         version: 2,
+        name: 'ws',
         runtime: 'node',
         basePort: 3000,
         broker: 'memory',

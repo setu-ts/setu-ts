@@ -890,6 +890,206 @@ All notable changes to this project are documented here. The format follows
   `DatabasePlugin({ type: 'mongodb', … })`. No application meets this today: Prisma 7 has no MongoDB
   adapter.
 
+- **BREAKING — `@setu-ts/cli` (M143d, !10; V13-22).** Workspace gRPC members serve Connect and gRPC
+  at the root, not under `/grpc`: `GrpcPlugin` carries no `basePath`, generated callers carry none
+  either, and a full-stack member's form-CSRF exclusion exempts exactly the paths the member serves.
+  A client hand-written against `http://host:port/grpc` drops the `/grpc` prefix; generated callers
+  regenerate.
+
+- **BREAKING — `@setu-ts/cli` (M143d, !10; V13-45).** Compose project names and local image tags
+  carry the project: the workspace Compose file renders `name: ${COMPOSE_PROJECT_NAME:-<name>}` from
+  the workspace's slug in `setu.workspace.json`, local images are `<name>-<member>:dev`, and the
+  `k8s/members.yaml` placeholder, the `:dev` comments and the deploy regex follow the same name.
+  Slugging lower-cases the root basename, drops characters outside lower-case ASCII letters, digits,
+  `_` and `-`, drops leading and trailing separators, preserves a single `_`, a double `__`, and
+  hyphen runs, and collapses other separator runs to `-`; `setu-workspace` is the fallback when
+  nothing remains. A recorded name outside the combined Compose/Docker grammar is refused rather
+  than re-slugged. Standalone `setu new` / `setu add --broker` output now starts with `name: <slug>`
+  in `docker/compose.yaml`; when a developer-owned file shows no top-level `name:` line (plain or
+  quoted key), `setu add` prints
+  `shows no top-level name: line; unless it names its project another way, add this near the top`
+  and leaves the file in place. Built deploy images are unchanged. After regeneration
+  `docker compose -f docker/compose.yaml up` starts under a new project name, and the old
+  `setu-workspace` containers still hold the published ports: run
+  `docker compose -p setu-workspace down --remove-orphans` first.
+
+- **BREAKING — `@setu-ts/cli` (M143d, !10; V13-208).** `setu adopt` refuses a Workers project, the
+  way `setu new --workspace` refuses one: exit 1, writing nothing, with the reason naming each
+  Worker as its own deploy unit. What `adopt` produced on a Workers project could not run.
+
+- **BREAKING — `@setu-ts/cli` (M143d, !10; V13-16).** `k8s/members.yaml` is fully generated. Deploy
+  refuses a hand-edited or stale file — the message is
+  ``k8s/members.yaml does not match setu.workspace.json; run `setu sync` `` — and probe paths move
+  into each member's `deploy` block in `setu.workspace.json` (`readiness.path` / `liveness.path`).
+  Root `setu sync` regenerates the managed Compose, Kubernetes and Dockerfile files (it used to only
+  loop over members).
+
+- **BREAKING — `@setu-ts/cli` (M143d, !10; V13-24, the CLI half).** Member configs call
+  `ServiceDiscoveryPlugin(discoveryOptions())` in place of the static-map literal, and each member
+  gains a headless `<member>-pods` Service and a `SETU_DISCOVERY=dns` discovery arm over it, so gRPC
+  calls and discovered HTTP calls spread over replicas. A member may not end in `-pods` and may be
+  at most 58 characters, so its generated `<member>-pods` Service is a unique Kubernetes DNS label;
+  the manifest reader, `generate app` and `adopt` enforce the same rule. A config written earlier is
+  user-owned and is never rewritten: its next broker or RPC switch refuses with the one line to add.
+  Locally nothing changes.
+
+- **BREAKING — `@setu-ts/cli` (M143d, !10; V13-264, V13-181).** The Service Bus SQL sidecar switches
+  from the retired Azure SQL Edge to `mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04`, the
+  newest 2022 CU tag, pinned in place of the `2022-latest` image Microsoft's emulator page uses.
+  Before the next `docker compose -f docker/compose.yaml up`, which pulls the new image under the
+  new project name, remove the old stack, `sqledge` included, with
+  `docker compose -p setu-workspace down --remove-orphans`.
+
+- **BREAKING — `@setu-ts/cli` (M143d, !10; V13-264, both halves kept by the maintainer,
+  2026-11-27).** The `<member>-transport` ConfigMap no longer carries emulator values: Pub/Sub's
+  `PUBSUB_EMULATOR_HOST`, the Service Bus data connection string and the administration string are
+  Compose-only. Pub/Sub and Service Bus emulator workspaces render no `<member>-transport`
+  ConfigMap; brokers with real cluster defaults keep theirs. A deployed Service Bus member needs
+  `SERVICE_BUS_CONNECTION_STRING` in its Secret (and a Pub/Sub member needs `PUBSUB_PROJECT_ID`),
+  and deploy refuses a file without one, by name.
+
+- **`@setu-ts/cli` (M143d, !10; V13-144).** `setu adopt` moves the member's tooling files into the
+  member — `instrumentation.mjs`, `eslint.config.js`, `.prettierrc.json` and `.prettierignore` — the
+  shape `new --workspace` and `generate app` produce, so the root keeps none of them. Files the
+  project lacks are skipped as today.
+
+- **`@setu-ts/cli` (M143d, !10; V13-144, move/write preflight).** `setu adopt` refuses a move/write
+  overlap before either a dry run or a real run changes anything: exit 1, writing nothing, naming
+  the project's source file and its destination and saying
+  `Move or rename the project's file, then run setu adopt again.`
+
+- **`@setu-ts/cli` (M143d, !10; V13-121).** A Node member now always carries the
+  `instrumentation.mjs` its Dockerfile copies: `generate app`, `workspace ports --reallocate`,
+  `adopt`, a broker switch, `devtool enable` and root `setu sync` all write it (create-only — an
+  existing file is left byte for byte, and a command that created it says so once). The regenerated
+  Dockerfile keeps its unconditional `COPY` and `CMD` import.
+
+- **`@setu-ts/cli` (M143d, !10; V13-153).** An adopted member reads its own CLI-owned transport
+  module and is printed the lines to add to `setu.config.ts` (`missingCalls`, e.g. the import and
+  the wiring) instead of every later broker or RPC switch refusing the whole workspace. The refusal
+  no longer tells an adopted member to run `setu sync`.
+
+- **`@setu-ts/cli` (M143d, !10; V12-111).** A gRPC caller that is not generated with discovery
+  already gains `ServiceDiscoveryPlugin` wired to the generated map, the same wiring a microservice
+  member has; a hand-written config without discovery is refused with the lines to add (or, when a
+  name it needs is already imported with `type` or from another module, the import to change), and a
+  config the CLI cannot read is refused with the construct it stopped at (and its line, where the
+  call scanner has one) and no lines to add, since a suggested line could register the plugin twice.
+  Any registration satisfies the check, a provider of the member's own included, and the plugin may
+  be imported (by name or through a namespace) from a project module that re-exports it. The check
+  bundles the config in memory with esbuild and asks whether code the config reaches references
+  `ServiceDiscoveryPlugin`, imported by its name or through `npm:` or `jsr:`: a registration in a
+  project module the config spreads in, re-exports under another name or reaches through a namespace
+  import counts, and in an imported module an exported function nothing calls does not (a top-level
+  call does); every export of the config file itself counts, called or not. It reads relative
+  imports and resolves nothing else itself, so it fails closed: only builtins, `node:` and `bun:`
+  specifiers, and `@setu-ts/*` packages that cannot register the plugin (by name or through `npm:`
+  or `jsr:`), are left unread without a word. When no registration is found and any other import was
+  not read (a relative import that resolves to no file, leaves the workspace or is reached through
+  any symbolic link, even one that stays inside, a module that does not parse, a URL import, a
+  starter (`@setu-ts/rest-starter`, `microservice-starter`, `full-stack-starter`), whose plugin
+  builders register discovery, or any other package or alias, by name or through `npm:` or `jsr:`),
+  the refusal names those imports, says the registration may be there, and offers no lines, since a
+  second registration throws at startup. It says to move such a registration where the check reads
+  it — a starter's `serviceDiscovery` option becomes `ServiceDiscoveryPlugin(discoveryOptions())` in
+  the plugin list — and an `npm:` or `jsr:` import in the config file itself is refused as
+  unreadable.
+
+- **`@setu-ts/cli` (M143d, !10; V13-46).** `.dockerignore` describes its own build context: "the
+  workspace ROOT" for a workspace, "this project's directory" for a standalone project. The five
+  standalone `apps/*/.dockerignore` files regenerate.
+
+- **`@setu-ts/cli` (M143d, !10; V13-125).** The README transport notice names the missing markers —
+  `README.md has no <!-- setu:transport --> … <!-- /setu:transport --> markers around a transport section, so it was left as it is`
+  — and what to paste (the printed section, which carries both markers), instead of the generic
+  "README.md has no transport section".
+
+- **`@setu-ts/cli` (M143d, !10; V13-163).** `add`, `generate`, `sync`, `client`, `build`, `agents`
+  and `devtool enable` refuse a member reached through a symbolic link (a link inside the workspace,
+  or a resolved member directory outside it); run inside the member, they exit 1 with the refusal
+  and write nothing. From the workspace root, `check` and `sync` report each such member they visit
+  as an error and exit 1. Root `sync` still writes the other members' own files (barrels and
+  transport modules, for example), but none of the root-generated files: that batch holds every
+  member's discovery module (and, on Node, its preload), the linked member's included, so the writer
+  refuses it whole with a second error, and `--dry-run` reports the same refusal.
+
+- **`@setu-ts/cli` (M143d, !10).** Every local backing service the CLI writes into Compose (Redis,
+  RabbitMQ, NATS, Kafka, the Pub/Sub and Service Bus emulators, Mailpit, Qdrant, pgvector) publishes
+  its ports on `127.0.0.1` only, so an emulator's well-known keys are not reachable from the
+  network. Host defaults follow: Kafka advertises `127.0.0.1:9092`, the Service Bus emulator strings
+  use `sb://127.0.0.1`, and Mailpit's `SMTP_HOST` defaults to `127.0.0.1`.
+
+- **`@setu-ts/cli` (M143d, !10).** `setu workspace deploy` reports success only when, after the
+  rollout, each member Secret still has the `resourceVersion` this run applied and its Deployment's
+  pod template carries it. It exits 1 when the Secret moved (another deploy rotated it: run the
+  deploy again) or when the pod template does not carry the version this run set (something in the
+  cluster rewrites the annotation, usually an admission policy: allow it, then deploy again). That
+  read needs the `get` verb on Secrets in the namespace, beside what applying them needs. Before
+  building, dry runs included, deploy asks `kubectl auth can-i get` for each member Secret and
+  refuses, naming the Secret, when the answer is no (or cannot be read), so nothing is built or
+  applied. On Secrets, deploy uses `create` and `patch` on each member Secret (`<member>-env`,
+  through server-side apply) and then `get` on it, and `get` alone on each `--pull-secret` name.
+  Narrowing the `get` rules limits reads through the Secrets API only: an identity that can apply
+  Deployments can still reach any Secret in the namespace through a pod.
+
+- **`@setu-ts/cli` (M143d, !10; V13-164).** Ctrl-C during `workspace build` or `deploy` exits 130
+  with one line naming what had happened: `Interrupted while building; nothing was applied.` when no
+  image finished, `Interrupted after building <members>; nothing was applied.` after at least one,
+  or
+  ``Interrupted while applying; run the same `setu workspace deploy` command again, with the same options, to finish.``
+  after the build. A deploy run without `--context` names the current context it was applying to
+  (``Interrupted while applying to context <name>; … again with `--context=<name>` and the same options, to finish.``),
+  so the retry cannot land on another cluster if the current context changes. Instead of a masked
+  `failed (exit 1)`, the shared `createCommandRunner` passes `signal` and `killSignal: 'SIGINT'`, so
+  any CLI command run through it sends SIGINT on abort.
+
+- **`@setu-ts/cli` (M143d, !10; V13-179).** `workspace broker nats` scans messaging-position string
+  literals in files that import the messaging package or name `CAPABILITIES.MESSAGING` and warns
+  once per string literal whose topic NATS would refuse (outside `app.`), reading `src/` and
+  `setu.config.ts`, then goes ahead — a warning, never a refusal, and no guess at a topic built at
+  run time.
+
+- **`@setu-ts/cli` (M143d, !10; V13-180).** `generate app` writes the template-declared empty keys
+  its deploy needs — `TRUSTED_PROXIES=` and `TRUST_FORWARDED_HOST=` for the full-stack template —
+  with the variable's description as the comment above it, and never changes an existing entry.
+
+- **`@setu-ts/cli` (M143d, !10; V13-16).** Each member may carry an optional `deploy` object in
+  `setu.workspace.json` (replicas, resources, readiness/liveness path and timing, healthcheck),
+  rendered by both renderers, with absent fields keeping the current values. `replicas` is a safe
+  integer from 1 through 2147483647, as are `periodSeconds` and healthcheck `retries`, while
+  `initialDelaySeconds` is an integer from 0 through 2147483647; resources take a narrow form of
+  Kubernetes' quantity (one to 19 digits, optionally a point and one to three decimals, an optional
+  suffix, no exponent): CPU is zero or a whole number of thousandths, at most 2^63-1 cores, and
+  memory a whole number of bytes, at most 2^63-1, and a memory request may not exceed its effective
+  memory limit; a healthcheck duration is at most 2^63-1 nanoseconds. An invalid known value refuses
+  with `invalid-deploy-setting`, the exact field path and its requirement. An unknown key is ignored
+  and kept in `setu.workspace.json` until you fix or remove it, with one warning per unknown key,
+  per run, from the commands that rewrite or deploy workspace files: `setu sync`,
+  `setu generate app`, `setu workspace ports --reallocate`, `setu workspace broker`,
+  `setu workspace rpc`, `setu workspace build`, `setu workspace deploy`, `setu devtool enable`, and
+  `setu add` when it rewrites them. The manifest renderer writes `deploy` back, and root `setu sync`
+  regenerates the managed files from it.
+
+- **`@setu-ts/cli` (M143d, !10; V13-181, V13-264).** The Service Bus stack is pinned and serves
+  request-reply: the emulator image is pinned to
+  `mcr.microsoft.com/azure-messaging/servicebus-emulator:2.0.1` (the newest published version, whose
+  index digest is the one the measured pair runs); Compose publishes the administration endpoint as
+  `127.0.0.1:${SERVICE_BUS_ADMIN_PORT:-5300}:5300`; the generated config declares the
+  `messaging.replies` topic with no subscriptions, and the broker creates its reply subscriptions at
+  run time through the administration endpoint; `SERVICE_BUS_ADMIN_CONNECTION_STRING` is set locally
+  (Compose-only, `Endpoint=sb://servicebus:5300;…`; local `sb://127.0.0.1:5300;…`) and passed as
+  `adminConnectionString` only when it is set. RPC round-trips work against the emulator. Its
+  stopped administration probe throws `ECONNREFUSED` with no numeric `statusCode`, so the health
+  indicator reports `up` with `reachable: 'unknown'`, not `down`; data-plane publish evidence is
+  what drives the outage transition. No emulator value — the admin string, the data connection or
+  the Pub/Sub host — reaches the cluster.
+
+- **`@setu-ts/cli` (M143d, !10).** A Pub/Sub or Service Bus workspace member's committed
+  `.env.example` now declares its broker's data connection beside the emulator row
+  (`PUBSUB_PROJECT_ID` / `SERVICE_BUS_CONNECTION_STRING`), so `workspace deploy` refuses an operator
+  file (`k8s/secrets/<member>/.env`) missing it, by name — a deployed emulator member takes the data
+  connection from its Secret, since no emulator host reaches the cluster.
+
 ### Fixed
 
 - **`@setu-ts/graphql-plugin` (M146, !9).** The GraphiQL page loads again. It asked unpkg for the

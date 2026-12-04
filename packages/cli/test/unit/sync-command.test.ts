@@ -1,8 +1,14 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { runCli } from '../../src/cli.ts';
 import { scanSeamSpecs } from '../../src/seams/registry.ts';
 import { deriveNames } from '../../src/utils/names.ts';
 import { formatForTarget } from '../../src/utils/prettier-format.ts';
+
+// The real formatter, observed: a dry run interrupted before the root pass must skip it.
+vi.mock('../../src/utils/prettier-format.ts', async (original) => {
+  const actual = await original<typeof import('../../src/utils/prettier-format.ts')>();
+  return { ...actual, formatForTarget: vi.fn(actual.formatForTarget) };
+});
 import { createFakeFs, createRecorder } from '../fixtures/fake-fs.ts';
 import { renderModuleBarrel } from '../../src/schematics/module-barrel.ts';
 import {
@@ -176,6 +182,181 @@ it('uses member scope for workspaces and reports write refusals and interruption
   expect(await interrupted.run(['sync'], controller.signal)).toBe(130);
   expect(interrupted.fs.has('/app/src/controllers/index.ts')).toBe(false);
   expect(interrupted.err.text()).toContain('Interrupted; the files this run wrote were removed.');
+});
+
+it('regenerates the root managed files at the workspace root, once per run', async () => {
+  const manifestText = JSON.stringify({
+    version: 2,
+    runtime: 'node',
+    basePort: 3000,
+    broker: 'memory',
+    members: [{ name: 'orders', port: 3000 }],
+  });
+  const h = harness({
+    '/app/setu.workspace.json': manifestText,
+    '/app/package.json': '{}',
+    '/app/apps/orders/package.json': '{}',
+    '/app/apps/orders/src/orders.ts': 'mine',
+    '/app/apps/orders/setu.config.ts': 'registerGeneratedRoutes;',
+  });
+  expect(await h.run(['sync'])).toBe(0);
+  expect(h.fs.has('/app/docker/Dockerfile')).toBe(true);
+  expect(h.fs.has('/app/docker/compose.yaml')).toBe(true);
+  expect(h.fs.has('/app/.dockerignore')).toBe(true);
+  expect(h.fs.has('/app/k8s/members.yaml')).toBe(true);
+  expect(h.fs.has('/app/k8s/README.md')).toBe(true);
+  expect(h.fs.has('/app/apps/orders/src/discovery/services.ts')).toBe(true);
+  // The manifest is input only: left byte for byte, so an edit saved during the run is never
+  // overwritten, and no line reports it.
+  expect(h.fs.read('/app/setu.workspace.json')).toBe(manifestText);
+  expect(h.log.lines.some((line) => line.includes('setu.workspace.json'))).toBe(false);
+  // The member's own source is not owned by the root pass, so it is left alone.
+  expect(h.fs.read('/app/apps/orders/src/orders.ts')).toBe('mine');
+  expect(h.log.lines.some((line) => line.includes('k8s/members.yaml'))).toBe(true);
+
+  // A second run is an unchanged no-op: every file it reports is unchanged.
+  const firstRunLines = h.log.lines.length;
+  expect(await h.run(['sync']), h.err.text()).toBe(0);
+  const secondRun = h.log.lines.slice(firstRunLines);
+  expect(secondRun.length).toBeGreaterThan(0);
+  expect(secondRun.filter((line) => !/^(?:[^:]+: )?unchanged /.test(line))).toEqual([]);
+  expect(secondRun).toEqual(
+    expect.arrayContaining([
+      'unchanged /app/docker/Dockerfile',
+      'unchanged /app/docker/compose.yaml',
+      'unchanged /app/.dockerignore',
+      'unchanged /app/k8s/members.yaml',
+      'unchanged /app/k8s/README.md',
+      'unchanged /app/apps/orders/src/discovery/services.ts',
+      'orders: unchanged /app/apps/orders/src/transport/index.ts',
+    ]),
+  );
+
+  // An unknown deploy key warns once.
+  const warned = harness({
+    '/app/setu.workspace.json': JSON.stringify({
+      version: 2,
+      runtime: 'node',
+      basePort: 3000,
+      broker: 'memory',
+      members: [{ name: 'orders', port: 3000, deploy: { replias: 2 } }],
+    }),
+    '/app/package.json': '{}',
+    '/app/apps/orders/package.json': '{}',
+  });
+  expect(await warned.run(['sync'])).toBe(0);
+  expect(warned.err.text()).toContain(
+    'warning: member "orders" has unknown deploy key "replias"; it is ignored and kept in setu.workspace.json until you fix or remove it',
+  );
+  expect(warned.err.text()).toContain('warning:');
+  expect(warned.err.text().split('warning:').length - 1).toBe(1);
+
+  // A dry run plans the managed files and writes nothing.
+  const dry = harness({
+    '/app/setu.workspace.json': JSON.stringify({
+      version: 2,
+      runtime: 'node',
+      basePort: 3000,
+      broker: 'memory',
+      members: [{ name: 'orders', port: 3000 }],
+    }),
+    '/app/package.json': '{}',
+    '/app/apps/orders/package.json': '{}',
+  });
+  expect(await dry.run(['sync', '--dry-run'])).toBe(0);
+  expect(dry.fs.has('/app/k8s/members.yaml')).toBe(false);
+  expect(dry.log.lines.some((line) => line.includes('would create /app/k8s/members.yaml'))).toBe(
+    true,
+  );
+});
+
+it('stops before the root pass when the member pass was interrupted', async () => {
+  const h = harness({
+    '/app/setu.workspace.json': JSON.stringify({
+      version: 2,
+      runtime: 'node',
+      basePort: 3000,
+      broker: 'memory',
+      members: [{ name: 'orders', port: 3000 }],
+    }),
+    '/app/package.json': '{}',
+    '/app/apps/orders/package.json': '{}',
+    '/app/apps/orders/setu.config.ts': 'registerGeneratedRoutes;',
+  });
+  const controller = new AbortController();
+  // The signal fires during the member pass's first read, after it has started.
+  const read = h.fs.readFile;
+  h.fs.readFile = (path) => {
+    if (path.startsWith('/app/apps/orders/')) controller.abort();
+    return read(path);
+  };
+  expect(await h.run(['sync'], controller.signal)).toBe(130);
+  expect(h.fs.has('/app/docker/Dockerfile')).toBe(false);
+  expect(h.fs.has('/app/k8s/members.yaml')).toBe(false);
+  // One interruption line: a root pass after it would report a second.
+  expect(h.err.text().match(/Interrupted/g)?.length).toBe(1);
+});
+
+it('stops a dry run before the root plan when Ctrl-C arrives during the member pass', async () => {
+  const h = harness({
+    '/app/setu.workspace.json': JSON.stringify({
+      version: 2,
+      runtime: 'node',
+      basePort: 3000,
+      broker: 'memory',
+      members: [{ name: 'orders', port: 3000 }],
+    }),
+    '/app/package.json': '{}',
+    '/app/apps/orders/package.json': '{}',
+    '/app/apps/orders/setu.config.ts': 'registerGeneratedRoutes;',
+  });
+  const controller = new AbortController();
+  const read = h.fs.readFile;
+  h.fs.readFile = (path) => {
+    if (path.startsWith('/app/apps/orders/')) controller.abort();
+    return read(path);
+  };
+  vi.mocked(formatForTarget).mockClear();
+  expect(await h.run(['sync', '--dry-run'], controller.signal)).toBe(130);
+  expect(h.err.text()).toContain('Interrupted; nothing was written.');
+  // The root files were never formatted (the member pass formats its own barrels).
+  const rootFormats = vi
+    .mocked(formatForTarget)
+    .mock.calls.filter(([files]) => files.some((file) => file.path.endsWith('/docker/Dockerfile')));
+  expect(rootFormats).toEqual([]);
+  expect(h.log.text()).not.toContain('docker/Dockerfile');
+});
+
+it('writes Deno workspace YAML in the generated deno fmt form', async () => {
+  const h = harness({
+    '/app/setu.workspace.json': JSON.stringify({
+      version: 2,
+      name: 'app',
+      runtime: 'deno',
+      basePort: 3000,
+      broker: 'memory',
+      members: [{ name: 'orders', port: 3000 }],
+    }),
+    '/app/deno.json': JSON.stringify({ workspace: ['./apps/*', './libs/*'] }),
+    '/app/apps/orders/deno.json': '{}',
+    '/app/apps/orders/src/orders.ts': 'mine',
+    '/app/apps/orders/setu.config.ts': 'registerGeneratedRoutes;',
+  });
+  expect(await h.run(['sync']), h.err.text()).toBe(0);
+  const yaml = h.fs.read('/app/k8s/members.yaml');
+  const denoDefaultQuotes = yaml
+    .replace(/: '([^']*)'/g, ': "$1"')
+    .replace(/\['([^']*)'\]/g, '["$1"]');
+  expect(denoDefaultQuotes).not.toBe(yaml);
+  const formatted = await formatForTarget(
+    [{ path: 'k8s/members.yaml', contents: denoDefaultQuotes }],
+    'deno',
+    '/app',
+    () => {},
+  );
+  expect(yaml).toBe(formatted[0]!.contents);
+  expect(yaml).toContain("setu-ts.dev/secret-version: ''");
+  expect(h.fs.read('/app/apps/orders/src/orders.ts')).toBe('mine');
 });
 
 // M138 §3.7: a workspace member's transport module depends on the manifest and its

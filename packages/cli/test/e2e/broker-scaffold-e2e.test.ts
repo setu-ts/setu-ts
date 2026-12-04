@@ -32,6 +32,17 @@ const fs: IFileSystem = runtime.fs!;
 /** Whether a real broker backs the boot half: CI sets this at job level. */
 const REDIS_AVAILABLE = process.env['REDIS_URL'] !== undefined;
 
+/**
+ * Whether a Service Bus emulator pair backs the Service Bus half: the DATA
+ * connection for the traffic and the ADMINISTRATION connection (5300) through
+ * which the broker creates its reply inboxes. CI has neither, so the half
+ * skips there; locally the running emulator's ports are pointed at by the two
+ * variables.
+ */
+const SERVICE_BUS_AVAILABLE =
+  process.env['SERVICE_BUS_CONNECTION_STRING'] !== undefined &&
+  process.env['SERVICE_BUS_ADMIN_CONNECTION_STRING'] !== undefined;
+
 let root = '';
 
 beforeEach(async () => {
@@ -248,6 +259,113 @@ describe('a --broker redis --queue redis scaffold', () => {
       await useWorkspacePackages(project);
       const outcome = await bootWithGeneratedPermissions(project, ['/health']);
       expect(outcome.statuses['/health'], outcome.output).toBe(200);
+    },
+  );
+});
+
+describe('a --broker service-bus scaffold against the emulator', () => {
+  // §3.16, the guarded half: the scaffolded project's OWN rendered options —
+  // the conditional `adminConnectionString` spread included — must complete
+  // request() against the real emulator, and /health must read the broker
+  // reachable. The scaffold reads its variables from the process environment
+  // (`--env-file` never overrides what the process already carries), so
+  // pointing the two variables at the running emulator is the whole setup.
+  it(
+    'completes three request() round trips and reports the broker reachable',
+    { skip: !SERVICE_BUS_AVAILABLE, timeout: 600_000 },
+    async () => {
+      expect(
+        await run([
+          'new',
+          '--runtime',
+          'deno',
+          'svc',
+          '--template',
+          'microservice',
+          '--broker',
+          'service-bus',
+        ]),
+      ).toBe(0);
+      const project = `${root}/svc`;
+      await useWorkspacePackages(project);
+      const installed = await denoRun(project, ['install', '--node-modules-dir=none']);
+      expect(installed.code, installed.output).toBe(0);
+      const checked = await denoCheck(project, await collectSources(project));
+      expect(checked.code, checked.stderr).toBe(0);
+
+      // The probe drives the scaffold's OWN createApp() — the rendered options
+      // with the conditional spread — and declares its request channel through
+      // the administration endpoint, the same way the config declares the
+      // reply topic: the emulator creates no entities at run time.
+      const probe = `import { ServiceBusAdministrationClient } from '@azure/service-bus';
+import { createApp } from './setu.config.ts';
+import { CAPABILITIES, type IMessageBroker } from '@setu-ts/common';
+
+const adminConnectionString = Deno.env.get('SERVICE_BUS_ADMIN_CONNECTION_STRING');
+if (adminConnectionString === null) throw new Error('missing administration connection');
+const admin = new ServiceBusAdministrationClient(adminConnectionString);
+const topic = 'm143d-' + crypto.randomUUID();
+const channel = 'rr.req.' + topic;
+let createdChannel = false;
+try {
+  await admin.createTopic(channel);
+  // Recorded as soon as the topic exists: a failed subscription still deletes it.
+  createdChannel = true;
+  await admin.createSubscription(channel, 'messaging-consumers');
+  const app = await createApp();
+  // The app is stopped however the start, the responder or its teardown fails;
+  // the subscription is released first, inside.
+  try {
+    await app.start();
+    const broker = app.services.get<IMessageBroker>(CAPABILITIES.MESSAGING);
+    const subscription = await broker.respond<{ id: number }, { id: number }>(
+      topic,
+      (message) => ({ id: message.id }),
+    );
+    try {
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const reply = await broker.request<{ id: number }, { id: number }>(
+          topic,
+          { id: attempt },
+          { timeoutMs: 15000 },
+        );
+        if (reply.id !== attempt) throw new Error('request ' + attempt + ' answered with ' + reply.id);
+      }
+      console.log('M143D_REQUEST_TRIPS=3');
+    } finally {
+      await subscription.unsubscribe();
+    }
+  } finally {
+    await app.stop();
+  }
+} finally {
+  if (createdChannel) await admin.deleteTopic(channel);
+}
+`;
+      await nodeFs.writeFile(`${project}/m143d-probe.ts`, probe);
+      // --allow-sys: the Azure SDK's tracing policy calls os.release() while building its
+      // user-agent, which Deno gates behind the sys permission.
+      const probed = await denoRun(project, [
+        'run',
+        '--allow-read',
+        '--allow-env',
+        '--allow-net',
+        '--allow-sys',
+        'm143d-probe.ts',
+      ]);
+      expect(probed.code, probed.output).toBe(0);
+      expect(probed.output).toContain('M143D_REQUEST_TRIPS=3');
+
+      const outcome = await bootWithGeneratedPermissions(project, ['/health']);
+      expect(outcome.statuses['/health'], outcome.output).toBe(200);
+      // `status: 'up'` is the scaffold's /health view: HealthPlugin is registered without
+      // `details: true`, so the body carries only per-check statuses (the committed M117
+      // convention in this file). For the service-bus broker, `up` requires `isReady()` AND a
+      // reachability probe that did not resolve `false` (messaging-plugin health indicator) —
+      // and the three round trips above already proved the data plane answers.
+      expect(JSON.parse(outcome.bodies['/health']!)).toMatchObject({
+        checks: { messaging: { status: 'up' } },
+      });
     },
   );
 });

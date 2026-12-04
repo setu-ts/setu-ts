@@ -51,9 +51,9 @@ it('V13-143 new and add write each Pub/Sub row with its own value and print the 
 });
 
 it.each(['node', 'bun', 'deno'])(
-  'V13-143 generated %s workspace members write only the broker emulator env row',
+  "generated %s workspace members declare an emulator broker's data connection beside its emulator row",
   async (runtime) => {
-    for (const broker of ['pubsub', 'redis', 'memory']) {
+    for (const broker of ['pubsub', 'service-bus', 'redis', 'memory']) {
       for (const style of ['functional', 'class-based']) {
         const fs = createFakeFs();
         const log = createRecorder();
@@ -85,12 +85,25 @@ it.each(['node', 'bun', 'deno'])(
         const root = '/work/ws/apps/api';
         for (const suffix of ['', '.example']) {
           const env = fs.read(`${root}/.env${suffix}`);
-          expect(env, `${broker} ${style} ${suffix}`).not.toContain('PUBSUB_PROJECT_ID=');
-          if (broker === 'pubsub')
-            expect(env).toContain(
-              `PUBSUB_EMULATOR_HOST=${suffix === '' ? '127.0.0.1:8085' : ''}\n`,
+          const local = (value: string) => (suffix === '' ? value : '');
+          // An emulator arm's connection is Compose-only, so the member declares it: a deploy
+          // refuses an operator file without it instead of falling back to the emulator string.
+          if (broker === 'pubsub') {
+            expect(env, `${broker} ${style} ${suffix}`).toContain(
+              `PUBSUB_PROJECT_ID=${local('setu-local')}\n`,
             );
-          else expect(env).not.toContain('PUBSUB_EMULATOR_HOST=');
+            expect(env).toContain(`PUBSUB_EMULATOR_HOST=${local('127.0.0.1:8085')}\n`);
+          } else expect(env, `${broker} ${style} ${suffix}`).not.toContain('PUBSUB_');
+          if (broker === 'service-bus') {
+            expect(env).toMatch(
+              suffix === ''
+                ? /^SERVICE_BUS_CONNECTION_STRING=Endpoint=sb:\/\/127\.0\.0\.1;.*UseDevelopmentEmulator=true;$/m
+                : /^SERVICE_BUS_CONNECTION_STRING=$/m,
+            );
+            expect(env).toMatch(/^SERVICE_BUS_ADMIN_CONNECTION_STRING=/m);
+          } else expect(env).not.toContain('SERVICE_BUS_');
+          // A broker whose connection the generated environment sets declares nothing new.
+          if (broker === 'redis') expect(env).not.toContain('REDIS_URL=');
         }
         if (broker === 'pubsub') {
           expect(fs.read(`${root}/src/transport/index.ts`)).toContain("'setu-local'");

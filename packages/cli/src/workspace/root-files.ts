@@ -14,6 +14,7 @@ import type { GeneratedFile } from '../utils/file-writer.ts';
 import {
   MEMBERS_DIR,
   renderWorkspaceManifest,
+  workspaceProjectSlug,
   WORKSPACE_MANIFEST,
   WORKSPACE_VERSION,
 } from './manifest.ts';
@@ -120,16 +121,51 @@ ${wrapProse(
 ${TRANSPORT_README_MARKERS.end}`;
 }
 
-/** Replaces only the CLI-owned README transport section, preserving surrounding prose. */
+/**
+ * The result of replacing the CLI-owned README transport section: either the
+ * updated contents, or the notice naming the markers that are missing.
+ */
+export type TransportSectionResult = { readonly contents: string } | { readonly notice: string };
+
+/**
+ * Replaces only the CLI-owned README transport section, preserving surrounding prose.
+ *
+ * When the markers are missing, the notice names which ones and what to paste —
+ * "README.md has no `<!-- setu:transport -->` … `<!-- /setu:transport -->` markers
+ * around a transport section, so it was left as it is. Paste the section below
+ * where it belongs; …" — and the section, both markers included, is printed below it. A
+ * `## Transport` heading without markers gets the same text; the heading is not
+ * guessed at.
+ *
+ * @param readme - The README's current contents, when it exists
+ * @param section - The section to write in place of the marker-delimited one
+ * @returns The updated contents, or the notice to print
+ */
 export function replaceTransportSection(
   readme: string | undefined,
   section: string,
-): string | undefined {
+): TransportSectionResult {
   const start = readme?.indexOf(TRANSPORT_README_MARKERS.start) ?? -1;
-  const end = readme?.indexOf(TRANSPORT_README_MARKERS.end) ?? -1;
-  return readme !== undefined && start >= 0 && end > start
-    ? readme.slice(0, start) + section + readme.slice(end + TRANSPORT_README_MARKERS.end.length)
-    : undefined;
+  // The closing marker that counts is the first one AFTER the opening marker.
+  const end =
+    readme === undefined || start < 0
+      ? -1
+      : readme.indexOf(TRANSPORT_README_MARKERS.end, start + TRANSPORT_README_MARKERS.start.length);
+  if (readme !== undefined && start >= 0 && end > start) {
+    return {
+      contents:
+        readme.slice(0, start) + section + readme.slice(end + TRANSPORT_README_MARKERS.end.length),
+    };
+  }
+  const open = `\`${TRANSPORT_README_MARKERS.start}\``;
+  const close = `\`${TRANSPORT_README_MARKERS.end}\``;
+  // The printed section carries both markers, so the instruction never asks for a
+  // second pair around it: paste it whole, or let it replace a lone opening marker.
+  const notice =
+    start >= 0
+      ? `README.md has no ${close} marker after its ${open} line, so it was left as it is. Replace that ${open} line and the old section text after it with the section below, which carries both markers:`
+      : `README.md has no ${open} … ${close} markers around a transport section, so it was left as it is. Paste the section below where it belongs; it carries both markers, so later changes keep it current:`;
+  return { notice: `${notice}\n${section}` };
 }
 
 /**
@@ -301,6 +337,9 @@ ${wrapProse('Full-stack Bun members also run `bun run build`, and full-stack Den
       path: WORKSPACE_MANIFEST,
       contents: renderWorkspaceManifest({
         version: WORKSPACE_VERSION,
+        // Recorded, not re-derived at each run: the Compose project name and the
+        // <name>-<member>:dev image tags must survive a rename of this directory.
+        name: workspaceProjectSlug(name),
         runtime: profile.runtime,
         basePort,
         broker: broker.name,

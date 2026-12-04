@@ -3,7 +3,9 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import {
+  appliedDespiteRollout,
   BUILD_MATRIX,
+  composedEnvironment,
   buildGeneratedImage,
   buildGeneratedNodeImage,
   type DriftReport,
@@ -12,6 +14,8 @@ import {
   GENERATED_VIEW_CASE,
   GENERATED_MEMBER_ARGS,
   generatedResources,
+  hostIsPod,
+  runNamespace,
   isClean,
   missingTools,
   nativeFilePath,
@@ -19,6 +23,7 @@ import {
   pathCandidates,
   PRODUCTION_DEVTOOL_PROBE,
   renderDrift,
+  rewriteGeneratedComposeImages,
   SKIP_EXIT_CODE,
   failureTail,
 } from '../scripts/check-deploy.ts';
@@ -607,6 +612,39 @@ describe('failed step output', () => {
   });
 });
 
+describe('generated Compose image rewrite', () => {
+  it('rewrites only the recorded workspace billing and orders images', () => {
+    const yaml = [
+      'services:',
+      '  billing:',
+      '    image: compose-order-billing:dev',
+      '  orders:',
+      '    image: compose-order-orders:dev',
+      '  legacy:',
+      '    image: billing:dev',
+      '  other:',
+      '    image: another-workspace-orders:dev',
+      '',
+    ].join('\n');
+    expect(
+      rewriteGeneratedComposeImages(yaml, 'compose-order', 'setu/generated-gate:m95a-test'),
+    ).toBe(
+      [
+        'services:',
+        '  billing:',
+        '    image: setu/generated-gate:m95a-test-billing',
+        '  orders:',
+        '    image: setu/generated-gate:m95a-test-orders',
+        '  legacy:',
+        '    image: billing:dev',
+        '  other:',
+        '    image: another-workspace-orders:dev',
+        '',
+      ].join('\n'),
+    );
+  });
+});
+
 it('includes the read-only Node REST + view image case', () => {
   expect(GENERATED_VIEW_CASE).toBe('node-rest-view');
   const source = read('scripts/check-deploy.ts');
@@ -614,4 +652,81 @@ it('includes the read-only Node REST + view image case', () => {
   expect(source).toContain("['add', 'view', '--dir', root]");
   expect(source).toContain('http://127.0.0.1:3000/assets/app.css');
   expect(source).toContain("css.stdout.includes('.h-dvh')");
+});
+
+describe('the workspace deploy rows', () => {
+  it('counts a deploy as applied when it succeeded or only its rollout wait timed out', () => {
+    expect(appliedDespiteRollout({ success: true, stderr: '' })).toBe(true);
+    expect(
+      appliedDespiteRollout({
+        success: false,
+        stderr: 'api did not finish rolling out within 60s. Inspect it with:',
+      }),
+    ).toBe(true);
+    // A refusal before anything is applied is not a rollout wait.
+    expect(
+      appliedDespiteRollout({ success: false, stderr: 'api needs SERVICE_BUS_CONNECTION_STRING' }),
+    ).toBe(false);
+  });
+
+  it('composes a pod environment from its ConfigMap, its Secret and its own env', () => {
+    const deployment = {
+      spec: {
+        template: {
+          spec: {
+            containers: [
+              {
+                envFrom: [
+                  { configMapRef: { name: 'api-transport' } },
+                  { secretRef: { name: 'api-env' } },
+                ],
+                env: [{ name: 'SETU_DISCOVERY', value: 'dns' }],
+              },
+            ],
+          },
+        },
+      },
+    };
+    const environment = composedEnvironment(
+      deployment,
+      new Map([['api-transport', { REDIS_URL: 'redis://redis:6379' }]]),
+      new Map([['api-env', { SECRET: Buffer.from('s3cret').toString('base64') }]]),
+    );
+    expect([...environment.entries()]).toEqual([
+      ['REDIS_URL', 'redis://redis:6379'],
+      ['SECRET', 's3cret'],
+      ['SETU_DISCOVERY', 'dns'],
+    ]);
+  });
+
+  it('composes nothing from a ConfigMap or Secret the Deployment does not name', () => {
+    const environment = composedEnvironment(
+      { spec: { template: { spec: { containers: [{}] } } } },
+      new Map([['other', { PUBSUB_EMULATOR_HOST: 'pubsub:8085' }]]),
+      new Map(),
+    );
+    expect(environment.size).toBe(0);
+  });
+
+  it('matches an SRV target to the pod whose IP it names, and no other pod', () => {
+    expect(hostIsPod('10-244-0-7.catalog-pods.shop.svc.cluster.local', '10.244.0.7')).toBe(true);
+    expect(hostIsPod('10.244.0.7', '10.244.0.7')).toBe(true);
+    // 10.244.0.7 must not match the pod at 10.244.0.70.
+    expect(hostIsPod('10-244-0-70.catalog-pods.shop.svc.cluster.local', '10.244.0.7')).toBe(false);
+    expect(hostIsPod('catalog-pods.shop.svc.cluster.local', '10.244.0.7')).toBe(false);
+  });
+});
+
+describe('the namespaces a workspace gate run owns', () => {
+  it('suffixes the row namespace with the run, so two runs never share one', () => {
+    expect(runNamespace('setu-m122-pubsub', 'a1b2c3d4')).toBe('setu-m122-pubsub-a1b2c3d4');
+    expect(runNamespace('setu-m122-pubsub', 'a1b2c3d4')).not.toBe(
+      runNamespace('setu-m122-pubsub', '00ff00ff'),
+    );
+  });
+
+  it('refuses a name Kubernetes would refuse', () => {
+    expect(() => runNamespace('Setu', 'a1')).toThrow(RangeError);
+    expect(() => runNamespace('x'.repeat(60), 'a1b2c3d4')).toThrow(RangeError);
+  });
 });

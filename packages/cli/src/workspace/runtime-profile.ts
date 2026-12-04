@@ -81,6 +81,34 @@ export interface WorkspaceRuntimeProfile {
    * @returns The expression, as source
    */
   readonly envRead: (variable: string, fallback: string) => string;
+  /**
+   * Renders a conditional environment spread as SOURCE for a generated file.
+   *
+   * For the values a plugin option takes only when PRESENT: under
+   * `exactOptionalPropertyTypes` an unset read cannot be assigned to the
+   * optional property, so the option is spread in only when the variable is
+   * non-empty. There is deliberately no fallback in the source: the local value
+   * lives in the generated dotenv pair, and a deployed member without the
+   * variable keeps the plugin's own fallback.
+   *
+   * @param variable - The environment variable to read
+   * @param property - The option property the value is passed under
+   * @returns The spread, as source
+   */
+  readonly envConditionalSpread: (variable: string, property: string) => string;
+  /**
+   * Renders an environment READ with no fallback, as SOURCE for a generated file.
+   *
+   * The one thing a generated module cannot express portably: `Deno.env.get(x)`
+   * is a syntax error's worth of wrong on Node, and `process.env` is undeclared on
+   * Deno without types. A caller decides what an unset read means — this renders
+   * only the read, because a generated file must never invent a value the operator
+   * did not choose.
+   *
+   * @param variable - The environment variable to read
+   * @returns The expression, as source
+   */
+  readonly envGet: (variable: string) => string;
   /** What a developer runs to install the workspace's dependencies. */
   readonly install: string;
   /** What invokes this workspace's dependency-aware development runner. */
@@ -139,6 +167,73 @@ function denoEnvRead(variable: string, fallback: string): string {
  */
 function nodeEnvRead(variable: string, fallback: string): string {
   return `process.env.${variable} ||\n          ${stringLiteral(fallback)}`;
+}
+
+/**
+ * Renders a Deno conditional environment spread.
+ *
+ * The value read carries `!`: `Deno.env.get` answers `string | null`, and the
+ * guard narrows the FIRST call only — TypeScript does not remember a second
+ * call of the same function, so without the assertion the spread property is
+ * `string | null` and the optional option property rejects it (measured,
+ * M143d). The `?` and `:` lines sit two columns past the spread, which is where
+ * `deno fmt` keeps the ternary's continuations at the nesting these generated
+ * files use.
+ *
+ * @param variable - The environment variable
+ * @param property - The option property the value is passed under
+ * @returns The spread, as source
+ */
+function denoEnvConditionalSpread(variable: string, property: string): string {
+  return (
+    `...(Deno.env.get('${variable}')` +
+    `\n          ? { ${property}: Deno.env.get('${variable}')! }` +
+    '\n          : {}' +
+    ')'
+  );
+}
+
+/**
+ * Renders a Node/Bun conditional environment spread.
+ *
+ * No assertion here: `process.env` reads answer `string | undefined`, and a
+ * generated Node or Bun project checks without `exactOptionalPropertyTypes`,
+ * where the optional option property accepts the union as-is — while the
+ * generated ESLint (typescript-eslint recommended) refuses a `!` outright.
+ *
+ * @param variable - The environment variable
+ * @param property - The option property the value is passed under
+ * @returns The spread, as source
+ */
+function nodeEnvConditionalSpread(variable: string, property: string): string {
+  return (
+    `...(process.env.${variable}` +
+    `\n          ? { ${property}: process.env.${variable} }` +
+    '\n          : {}' +
+    ')'
+  );
+}
+
+/**
+ * Renders a Deno environment read with no fallback.
+ *
+ * The caller applies the fallback and its meaning; this renders only the read.
+ *
+ * @param variable - The environment variable to read
+ * @returns The expression, as source
+ */
+function denoEnvGet(variable: string): string {
+  return `Deno.env.get('${variable}')`;
+}
+
+/**
+ * Renders a Node/Bun environment read with no fallback.
+ *
+ * @param variable - The environment variable to read
+ * @returns The expression, as source
+ */
+function nodeEnvGet(variable: string): string {
+  return `process.env.${variable}`;
 }
 
 /**
@@ -205,6 +300,8 @@ const PROFILES: Readonly<Record<TargetRuntime, WorkspaceRuntimeProfile>> = {
     globKey: 'workspace',
     memberGlob: (directory) => `./${directory}/*`,
     envRead: denoEnvRead,
+    envConditionalSpread: denoEnvConditionalSpread,
+    envGet: denoEnvGet,
     install: 'deno install',
     // The scoped `--allow-env` names exactly the three devtool variables the
     // runner forwards per child (see DEVTOOL_ENV_NAMES); passing `env` to
@@ -229,6 +326,8 @@ const PROFILES: Readonly<Record<TargetRuntime, WorkspaceRuntimeProfile>> = {
     globKey: 'workspaces',
     memberGlob: (directory) => `${directory}/*`,
     envRead: nodeEnvRead,
+    envConditionalSpread: nodeEnvConditionalSpread,
+    envGet: nodeEnvGet,
     install: 'npm install',
     runAll: 'node scripts/dev.mjs',
     runScript: (script) => `npm run ${script}`,
@@ -247,6 +346,8 @@ const PROFILES: Readonly<Record<TargetRuntime, WorkspaceRuntimeProfile>> = {
     globKey: 'workspaces',
     memberGlob: (directory) => `${directory}/*`,
     envRead: nodeEnvRead,
+    envConditionalSpread: nodeEnvConditionalSpread,
+    envGet: nodeEnvGet,
     install: 'bun install',
     runAll: 'bun scripts/dev.mjs',
     runScript: (script) => `bun run ${script}`,
@@ -270,6 +371,8 @@ const PROFILES: Readonly<Record<TargetRuntime, WorkspaceRuntimeProfile>> = {
     globKey: 'workspaces',
     memberGlob: (directory) => `${directory}/*`,
     envRead: nodeEnvRead,
+    envConditionalSpread: nodeEnvConditionalSpread,
+    envGet: nodeEnvGet,
     install: 'npm install',
     runAll: 'node scripts/dev.mjs',
     runScript: (script) => `npm run ${script}`,

@@ -5,10 +5,10 @@ import { detectProject } from '../utils/project-detector.ts';
 import {
   assertInsideProject,
   joinPath,
-  PathEscapesProjectError,
   readExistingText,
   resolveDir,
 } from '../utils/file-writer.ts';
+import { refuseSymlinkedMember } from '../utils/symlinked-member.ts';
 import {
   manifestProblemDetail,
   readWorkspaceManifest,
@@ -28,6 +28,12 @@ export interface ICheckDependencies {
   readonly cwd: string;
   readonly log: (line: string) => void;
   readonly error: (line: string) => void;
+  /**
+   * The shell's logical working directory, when it is absolute and resolves to
+   * the same place as the physical `cwd`. Used ONLY to refuse a write through a
+   * symlinked workspace member; it never authorizes one.
+   */
+  readonly logicalCwd?: string;
   readonly interrupt?: AbortSignal;
 }
 
@@ -76,6 +82,7 @@ export async function forEachProject(
   dir: string,
   deps: ICheckDependencies,
   run: (dir: string, deps: ICheckDependencies) => Promise<number>,
+  command: string,
 ): Promise<number> {
   const project = await detectProject(deps.fs, dir);
   if (project.kind === 'none') {
@@ -112,18 +119,12 @@ export async function forEachProject(
       error: (line) => deps.error(`${escapeName(member.name)}: ${line}`),
     };
     const memberDir = joinPath(dir, 'apps', member.name);
-    // A member reached through a link would let `sync` write wherever the link
-    // points, and the writer would accept it: it resolves the member root it is
-    // handed. The member must resolve to its own place under the workspace.
-    try {
-      await assertInsideProject(deps.fs, dir, memberDir);
-    } catch (cause) {
-      if (!(cause instanceof PathEscapesProjectError)) throw cause;
-      memberDeps.error(
-        `${escapeName(memberDir)} is a symlinked member of the workspace at ${escapeName(dir)}; ` +
-          'Setu will not read or write through links inside a workspace. Replace the link with ' +
-          'the directory it points at, then run this again.',
-      );
+    // A member reached through a link would let this command write wherever the
+    // link points, and the writer would accept it: it resolves the member root
+    // it is handed. The member must stay inside the workspace that lists it.
+    const refusal = await refuseSymlinkedMember(deps.fs, undefined, memberDir, dir, command);
+    if (refusal !== undefined) {
+      memberDeps.error(refusal);
       code = Math.max(code, EXIT_ERROR);
       continue;
     }
@@ -169,5 +170,6 @@ export async function runCheckCommand(args: ParsedArgs, deps: ICheckDependencies
       );
       return counts.errors > 0 ? EXIT_ERROR : EXIT_OK;
     },
+    'setu check',
   );
 }
