@@ -945,7 +945,10 @@ here.
   cluster, symlinked-member refusals, exit 130 on Ctrl-C; 16 V13/V12 rows) — complete (MR !10).
 - **Next milestone** — Milestone 143, the `v0.13.0` smoke closeout: 248 rows in eighteen letters
   (M143a–M143r) cut into eight lanes that can be built in parallel sessions, all shipping in
-  `0.14.0`; the first wave (M143a, b, c, i, o, p, q and r) is complete.
+  `0.14.0`; the first wave (M143a, b, c, i, o, p, q and r) is complete. The 2026-12-04 plugin gap
+  hunt added 43 rows in four more letters, M143s–M143v, each in a lane of its own (291 rows in
+  twenty-two letters and twelve parallel lanes in all), and opened M147–M150 for the confirmed
+  feature gaps.
 
 ## Verification (run before declaring any work done)
 
