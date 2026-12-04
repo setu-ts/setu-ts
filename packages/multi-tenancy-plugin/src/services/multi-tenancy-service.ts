@@ -119,10 +119,15 @@ export class MultiTenancyService implements IMultiTenancyService {
   }
 
   /**
-   * Build a cache key that includes the tenant id and separator.
-   * Uses the separator configured at construction.
+   * Build a cache key scoped to one tenant:
+   * `<id length><separator><id><separator><key>` (`4:acme:users:list` with the
+   * default separator). The length makes the id's end unambiguous whatever the
+   * id holds, for any separator that is non-empty and does not start with a
+   * digit (the application's choice), so tenant `a:b` and tenant `a` never
+   * produce the same key, and `prefixCacheKey(id, '') + key` (the middleware's stamp) stays
+   * as safe as the full call.
    */
   prefixCacheKey(tenantId: string, key: string): string {
-    return `${tenantId}${this.separator}${key}`;
+    return `${tenantId.length}${this.separator}${tenantId}${this.separator}${key}`;
   }
 }

@@ -43,8 +43,7 @@ if (principal === null) {
   RBAC: 501. A scoped guard answers 503 when a grant source fails (rejects, throws, exceeds
   `sourceTimeoutMs` or `maxGrantsPerPrincipal`), not 403 — and `requirePolicy('scoped-rbac', …)`
   answers 503 only when its target carries `context`.
-- API-key `validate`: return null for invalid keys; throws become `AuthenticationUnavailableError`
-  (503).
+- API-key `validate`: null for a bad key; a throw answers 503.
 - API-key, JWT and issuer headers refuse Cookie; use session auth for cookies.
 - JWT_SECRET: option → secrets → config → environment. HS256 needs ≥32 bytes; missing/short keys
   throw `AuthPluginConfigurationError`; RS256 skips lookup.
@@ -53,5 +52,5 @@ if (principal === null) {
 - `requireAuth({ credentials: 'header' })` restricts credential kind; `signInPage` redirects browser
   navigations with `returnTo`. APIs keep 401.
 - `requireScopes` is ALL-of; `definePolicy`/`requirePolicy` for policies; `scopedRbac` scopes.
-- `createQuota({ message })` sets the shared 429 detail; refused if empty/non-string.
-  `quota.usage(key)` reads budgets.
+- `createQuota({ message })` sets the 429 detail; `quota.usage(key)` reads budgets.
+- `RefreshTokenService` needs `resolvePrincipal` (re-reads the user; `null` refuses).

@@ -77,10 +77,12 @@ const AUTH_MIDDLEWARE_PRIORITY = 300;
  *
  * Creates a plugin that registers:
  * - IJwtService under CAPABILITIES.JWT when `jwt` is configured
- * - IAuthService under CAPABILITIES.AUTH
+ * - IAuthService under CAPABILITIES.AUTH, always
+ * - IAuthorizationDiagnosticsSource under CAPABILITIES.AUTHORIZATION_DIAGNOSTICS, always
  * - IAuthorizationService under CAPABILITIES.AUTHORIZATION when `rbac` is configured
  * - IAuthorizationPolicyService under CAPABILITIES.AUTHORIZATION_POLICIES, always
  *   (holding the `policies` option's definitions; sealed once the app starts)
+ * - IAuthSessionService under CAPABILITIES.AUTH_SESSION when `signIn` is configured
  *
  * @param options - Plugin configuration options
  * @returns A configured IPlugin instance

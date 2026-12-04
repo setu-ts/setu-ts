@@ -121,19 +121,19 @@ listeners are preserved. The listener remains for the pool's lifetime; the app c
 describes the port and `BaseRepository`; see the backend restrictions below rather than assuming
 every backend supports every query.
 
-| Method                                                                  | Promise result / missing record / refusal                                        |
-| ----------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| `findById(id: Id)`                                                      | `Entity \| null`                                                                 |
-| `findAll(options?: FindOptions)`                                        | `Entity[]`; no matches gives `[]`                                                |
-| `findOne(options?: FindOptions)`                                        | `Entity \| null`; applies a limit of one                                         |
-| `create(data: Partial<Entity>)`                                         | Persisted `Entity`, including generated fields                                   |
-| `update(id: Id, data: Partial<Entity>)`                                 | Updated `Entity`; missing record rejects                                         |
-| `delete(id: Id)`                                                        | `boolean`; `false` when missing                                                  |
-| `updateWhere?(id: Id, where: WritePrecondition, data: Partial<Entity>)` | `Entity \| null`; `null` when missing or predicate mismatches                    |
-| `deleteWhere?(id: Id, where: WritePrecondition)`                        | `boolean`; `false` when missing or predicate mismatches                          |
-| `exists(id: Id)`                                                        | `boolean`; `false` when missing                                                  |
-| `count(options?: CountOptions)`                                         | `number`; zero when no matches                                                   |
-| `findPage(options: PageOptions)`                                        | `Page<Entity>`; `UnsupportedQueryFeatureError` if the source lacks cursor paging |
+| Method                                                                  | Promise result / missing record / refusal                                                                            |
+| ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `findById(id: Id)`                                                      | `Entity \| null`                                                                                                     |
+| `findAll(options?: FindOptions)`                                        | `Entity[]`; no matches gives `[]`                                                                                    |
+| `findOne(options?: FindOptions)`                                        | `Entity \| null`; applies a limit of one                                                                             |
+| `create(data: Partial<Entity>)`                                         | Persisted `Entity`, including generated fields                                                                       |
+| `update(id: Id, data: Partial<Entity>)`                                 | Updated `Entity`; missing record rejects                                                                             |
+| `delete(id: Id)`                                                        | `boolean`; `false` when missing                                                                                      |
+| `updateWhere?(id: Id, where: WritePrecondition, data: Partial<Entity>)` | `Entity \| null`; `null` when missing or predicate mismatches                                                        |
+| `deleteWhere?(id: Id, where: WritePrecondition)`                        | `boolean`; `false` when missing or predicate mismatches                                                              |
+| `exists(id: Id)`                                                        | `boolean`; `false` when missing                                                                                      |
+| `count(options?: CountOptions)`                                         | `number`; zero when no matches                                                                                       |
+| `findPage(options: PageOptions)`                                        | `Page<Entity>`; `UnsupportedQueryFeatureError` for a custom source without `findPage` (every shipped adapter has it) |
 
 The interface's `@since` annotations record introduction history:
 
@@ -2063,6 +2063,20 @@ because `DatabaseService.reachability()` is also read directly.
 `IUnitOfWork` groups repository work into one transaction. Prisma exposes only callback-style
 `$transaction` with a default timeout, so the adapter bridges that model rather than offering
 imperative begin/commit.
+
+`IDatabaseService.transaction(work)` is the only place a transaction is finalized: it commits when
+`work` returns and rolls back when `work` throws. The unit of work has no `commit()` or `rollback()`
+of its own.
+
+```typescript
+import type { IDatabaseService } from '@setu-ts/database-plugin';
+declare const db: IDatabaseService;
+interface User { id: string; name: string }
+
+const user = await db.transaction(async (uow) => {
+  return await uow.getRepository<User>('User').create({ name: 'Ada' });
+});
+```
 
 ## Exports
 

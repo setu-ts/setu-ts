@@ -322,8 +322,15 @@ export const messaging = MessagingPlugin({
 
 ## Cache isolation
 
-`prefixCacheKey(tenantId, key)` scopes cache keys so one tenant cannot read another's entries. The
-middleware publishes the active prefix under `TENANT_CACHE_PREFIX_STATE_KEY`, readable with
+`prefixCacheKey(tenantId, key)` scopes cache keys so one tenant cannot read another's entries. It
+returns `<tenantId.length><separator><tenantId><separator><key>`: with the default separator `':'`,
+`prefixCacheKey('acme', 'users:list')` is `'4:acme:users:list'`, and the middleware's stamp read by
+`getTenantCachePrefix(ctx)` is `'4:acme:'` (with `cache.separator: '::'` it is `'4::acme::'`). A key
+built as `getTenantCachePrefix(ctx) + key` is equally safe. The length fixes where the id ends, so a
+tenant named `a:b` and a tenant named `a` never produce the same key, for any `cache.separator` that
+is non-empty and does not start with a digit.
+
+The middleware publishes the active prefix under `TENANT_CACHE_PREFIX_STATE_KEY`, readable with
 `getTenantCachePrefix(ctx)`.
 
 ## Exports

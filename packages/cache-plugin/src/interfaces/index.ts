@@ -108,8 +108,11 @@ export interface CacheDiagnosticsOptions {
 export interface IRedisClient {
   /** Get a string value by key. Returns `null` when missing. */
   get(key: string): Promise<string | null>;
-  /** Set a key with optional TTL. */
-  set(key: string, value: string, ttlMode?: 'EX', ttlSeconds?: number): Promise<string | null>;
+  /**
+   * Set a key with an optional TTL: `EX` takes whole seconds, `PX` whole
+   * milliseconds (sent for a fractional TTL, since 0.14.0).
+   */
+  set(key: string, value: string, ttlMode?: 'EX' | 'PX', ttl?: number): Promise<string | null>;
   /** Delete one or more keys. Returns the count of removed keys. */
   del(...keys: string[]): Promise<number>;
   /** Check if a key exists. Returns `1` or `0`. */
@@ -146,7 +149,10 @@ export interface IRedisClient {
  * @since 0.1.0
  */
 export interface CacheMiddlewareOptions {
-  /** Per-route TTL override in seconds. */
+  /**
+   * Per-route TTL override in seconds. Zero or less stores nothing; a `NaN` or
+   * infinite value makes `cacheMiddleware(...)` throw `RangeError` when built.
+   */
   ttlSeconds?: number;
   /**
    * Custom cache key generator. Defaults to

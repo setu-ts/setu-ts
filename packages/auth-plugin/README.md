@@ -15,18 +15,18 @@ either unless you construct that store or configure that provider — the defaul
 [Optional npm drivers](https://setu-ts.dev/docs/plugins/#optional-npm-drivers) for what that means
 on npm versus Deno.
 
-Authentication, authorization policies and authorization diagnostics register on every boot. JWT
+Authentication, authorization diagnostics and authorization policies register on every boot. JWT
 registers only when the `jwt` option is set, RBAC authorization only when the optional `rbac`
 configuration is supplied, and the auth-session service only when `signIn` is set:
 
-| Service                | Token                                    | Interface                         | Registered           |
-| ---------------------- | ---------------------------------------- | --------------------------------- | -------------------- |
-| JWT sign/verify/decode | `CAPABILITIES.JWT`                       | `IJwtService`                     | When `jwt` is set    |
-| Authentication         | `CAPABILITIES.AUTH`                      | `IAuthService`                    | Always               |
-| Authorization (RBAC)   | `CAPABILITIES.AUTHORIZATION`             | `IAuthorizationService`           | When `rbac` is set   |
-| Authorization policies | `CAPABILITIES.AUTHORIZATION_POLICIES`    | `IAuthorizationPolicyService`     | Always               |
-| Diagnostics            | `CAPABILITIES.AUTHORIZATION_DIAGNOSTICS` | `IAuthorizationDiagnosticsSource` | Always               |
-| Auth session           | `CAPABILITIES.AUTH_SESSION`              | `IAuthSessionService`             | When `signIn` is set |
+| Service                   | Token                                    | Interface                         | Registered           |
+| ------------------------- | ---------------------------------------- | --------------------------------- | -------------------- |
+| JWT sign/verify/decode    | `CAPABILITIES.JWT`                       | `IJwtService`                     | When `jwt` is set    |
+| Authentication            | `CAPABILITIES.AUTH`                      | `IAuthService`                    | Always               |
+| Authorization diagnostics | `CAPABILITIES.AUTHORIZATION_DIAGNOSTICS` | `IAuthorizationDiagnosticsSource` | Always               |
+| Authorization (RBAC)      | `CAPABILITIES.AUTHORIZATION`             | `IAuthorizationService`           | When `rbac` is set   |
+| Authorization policies    | `CAPABILITIES.AUTHORIZATION_POLICIES`    | `IAuthorizationPolicyService`     | Always               |
+| Auth session              | `CAPABILITIES.AUTH_SESSION`              | `IAuthSessionService`             | When `signIn` is set |
 
 The authentication capability is named `CAPABILITIES.AUTH` (value `'authentication'`) — there is no
 `CAPABILITIES.AUTHENTICATION` member.
@@ -772,7 +772,8 @@ app.router.post('/billing', { middleware: [directOnly], handler });
 but malformed `act` — not an object, or an object with no usable `sub`/`client_id` — refuses the
 token itself (`401`), so an unidentifiable delegation cannot pass as a direct user.
 `RefreshTokenService` keeps a delegated principal delegated: the access token it mints, and every
-rotation, carries the actor back as the `act` claim, so exchanging a delegated token for a
+rotation, carries the actor back as the `act` claim (a rotation takes `actor` and `scopes` from the
+stored principal, whatever `resolvePrincipal` returns), so exchanging a delegated token for a
 self-issued one does not turn the agent into the user. The principal's OAuth scopes travel the same
 way, as the `scope` claim, so `requireScopes` still admits the exchanged token; a value that is not
 a scope token is dropped rather than split.
@@ -1827,12 +1828,20 @@ await app.start();
 const jwt = app.services.get<IJwtService>('jwt');
 const runtime = app.services.get<IRuntimeServices>('runtime');
 
+declare const users: {
+  findById(id: string): Promise<{ id: string; disabled: boolean; roles: string[] } | null>;
+};
+
 const refresh = new RefreshTokenService({
   jwt,
   store: new MemoryRefreshTokenStore(runtime),
   runtime,
   accessToken: { expiresIn: '15m' },
   refreshTokenExpiresIn: '30d',
+  resolvePrincipal: async (stored) => {
+    const user = await users.findById(stored.id);
+    return user === null || user.disabled ? null : { ...stored, roles: user.roles };
+  },
   accessTokenRevocationStore: accessTokenRevocations,
 });
 
@@ -1841,16 +1850,35 @@ const next = await refresh.refresh(pair.refreshToken); // new pair; old token no
 await refresh.revoke(next!.refreshToken); // logout
 ```
 
-| Option                       | Type                          | Default     | Description                                                               |
-| ---------------------------- | ----------------------------- | ----------- | ------------------------------------------------------------------------- |
-| `jwt`                        | `IJwtService`                 | -           | Signs/verifies both tokens.                                               |
-| `store`                      | `RefreshTokenStore`           | -           | Rotation/revocation backend.                                              |
-| `runtime`                    | `IRuntimeServices`            | -           | `randomBytes` (jti) + `now()` (expiry).                                   |
-| `accessToken.expiresIn`      | `string`                      | jwt default | Access-token lifetime.                                                    |
-| `accessToken.audience`       | `string`                      | -           | `aud` on both tokens; enforced on verify.                                 |
-| `accessToken.issuer`         | `string`                      | -           | `iss` on both tokens; enforced on verify.                                 |
-| `refreshTokenExpiresIn`      | `string`                      | `'7d'`      | Refresh-token lifetime (JWT `exp` AND record).                            |
-| `accessTokenRevocationStore` | `IAccessTokenRevocationStore` | -           | Shared access-token invalidation store; requires `accessToken.expiresIn`. |
+| Option                       | Type                          | Default     | Description                                                                                     |
+| ---------------------------- | ----------------------------- | ----------- | ----------------------------------------------------------------------------------------------- |
+| `jwt`                        | `IJwtService`                 | -           | Signs/verifies both tokens.                                                                     |
+| `store`                      | `RefreshTokenStore`           | -           | Rotation/revocation backend.                                                                    |
+| `runtime`                    | `IRuntimeServices`            | -           | `randomBytes` (jti) + `now()` (expiry).                                                         |
+| `accessToken.expiresIn`      | `string`                      | jwt default | Access-token lifetime.                                                                          |
+| `accessToken.audience`       | `string`                      | -           | `aud` on both tokens; enforced on verify.                                                       |
+| `accessToken.issuer`         | `string`                      | -           | `iss` on both tokens; enforced on verify.                                                       |
+| `refreshTokenExpiresIn`      | `string`                      | `'7d'`      | Refresh-token lifetime (JWT `exp` AND record).                                                  |
+| `resolvePrincipal`           | `RefreshPrincipal`            | -           | Required. Re-reads the user at each refresh; decides the roles, permissions and claims to mint. |
+| `refreshTokenFamilyMaxAge`   | `string`                      | `'30d'`     | Absolute lifetime of one sign-in's token family; fixed at `issue()`.                            |
+| `accessTokenRevocationStore` | `IAccessTokenRevocationStore` | -           | Shared access-token invalidation store; requires `accessToken.expiresIn`.                       |
+
+Every `refresh()` re-reads the user through `resolvePrincipal` with the principal the presented
+token was minted for, and mints its roles, permissions and claims — so the new access token carries
+the user's **current** roles and permissions, not the issue-time snapshot. A returned principal
+whose `id` differs from the stored one, or `null` (a disabled or deleted user, a changed session
+stamp), refuses the refresh: `refresh()` returns `null` and the whole token family is revoked,
+together with its paired access tokens when `accessTokenRevocationStore` is set. A resolver that
+throws makes `refresh()` reject with that error and revokes nothing. The family end is
+`refreshTokenFamilyMaxAge` (`'30d'`) fixed at `issue()` — rotation never extends it, and each
+successor's store record and JWT expire at the earlier of `refreshTokenExpiresIn` from now and the
+family end; a family past its end (or with less than 1 s left) refuses and is revoked, and a family
+max age under 1 s throws `TypeError` at construction. `(stored) => stored` keeps the issue-time
+snapshot behaviour. A custom store must persist `familyExpiresAt` — a record without a finite value
+refuses to refresh, so a refresh token stored before 0.14.0 is refused once and its user signs in
+again. A resolver that rebuilds the principal decides the roles, permissions and claims that are
+minted; the token's OAuth `scopes` and delegation `actor` always come from the stored principal, so
+a resolver cannot widen a scope-confined token or turn a delegated one into the user.
 
 ## Rate Limiting
 
@@ -1870,6 +1898,11 @@ remaining budget, and `t` the non-negative delta-seconds until reset. `t` and `R
 capped at 999999999999999 (the RFC 9651 sf-integer maximum). Give two stacked limiters distinct
 `policyName`s — both append to the same two lists, so a shared name makes their budgets
 indistinguishable (`RateLimit-Policy: "a";q=10;w=60, "b";q=5;w=60`).
+
+Each counter key is `p:<length of policyName>:<policyName>|w:<windowMs>|<keyGenerator(ctx)>` — for
+the default policy name and a 60 s window, `p:7:default|w:60000|anonymous`. Limiters sharing one
+`store` count separately unless they have the same `policyName` AND the same `windowMs`, in which
+case they share one budget on purpose.
 
 The factory validates its options once and throws before any request: `max` must be an integer from
 0 to 999999999999999 (`RangeError`), `windowMs` a positive integer number of milliseconds
@@ -1903,7 +1936,8 @@ The default `'default'` format is unchanged. The operational paths `/live`, `/re
 `/metrics`, `/openapi.json`, and `/docs` are exempt by default through
 `DEFAULT_RATE_LIMIT_EXCLUDED_PATHS`; an `exclude` list replaces the defaults, so spread the constant
 to extend them. `RedisRateLimitStore` prefixes its keys with `'setu:ratelimit:'` by default; set
-`keyPrefix` per application when several share Redis, or `''` to keep pre-M90a keys.
+`keyPrefix` per application when several share Redis, or `''` for no store prefix (the middleware's
+`p:<length>:<policyName>|w:<windowMs>|` namespace is still applied).
 
 `RedisRateLimitStore` is constructed by the application, so no plugin wires its connection errors.
 Pass `connectionErrorReporter` (built with `createConnectionErrorReporter` from `@setu-ts/common`

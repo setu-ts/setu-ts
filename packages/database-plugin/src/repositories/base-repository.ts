@@ -186,10 +186,9 @@ export abstract class BaseRepository<Entity, Id extends EntityKey = string> impl
    * Find a page of entities by cursor pagination.
    *
    * Refuses by name with {@linkcode UnsupportedQueryFeatureError} when the
-   * bound data source does not expose a `findPage` member — which is true for
-   * every shipped adapter until the milestone that implements cursor paging
-   * on that backend. Absence means "cannot page by cursor", never "there are
-   * no more rows".
+   * bound data source does not expose a `findPage` member — a custom data
+   * source; every shipped adapter implements it. Absence means "cannot page
+   * by cursor", never "there are no more rows".
    *
    * @param options - Find options, optionally carrying a cursor
    * @returns The page of entities plus a `nextCursor`

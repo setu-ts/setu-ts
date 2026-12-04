@@ -28,6 +28,38 @@ describe('DatabaseService.transaction — the work owns its errors (V11-5)', () 
     );
   });
 
+  // V13-288: the service is the only finalizer. A work that still calls the
+  // removed uow.commit()/uow.rollback() fails inside the work and rolls back.
+  for (const member of ['commit', 'rollback'] as const) {
+    it(`a work calling the removed uow.${member}() rolls back and commits nothing`, async () => {
+      const calls: string[] = [];
+      const begin = adapter.beginTransaction.bind(adapter);
+      adapter.beginTransaction = async (options): Promise<IAdapterTransaction> => {
+        const txn = await begin(options);
+        return {
+          createDataSource: (entity) => txn.createDataSource(entity),
+          commit: () => {
+            calls.push('commit');
+            return txn.commit();
+          },
+          rollback: () => {
+            calls.push('rollback');
+            return txn.rollback();
+          },
+        };
+      };
+      await expect(
+        service.transaction(async (uow) => {
+          await uow.getRepository<{ id: string }>('User').create({ id: 'u2' });
+          await (uow as unknown as Record<string, () => Promise<void>>)[member]!();
+          return 'ok';
+        }),
+      ).rejects.toThrow(TypeError);
+      expect(calls).toEqual(['rollback']);
+      expect(await service.getRepository<{ id: string }>('User').findById('u2')).toBeNull();
+    });
+  }
+
   it('rejects with the very error the work threw, even one carrying ECONNREFUSED', async () => {
     const refused = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8787'), {
       code: 'ECONNREFUSED',

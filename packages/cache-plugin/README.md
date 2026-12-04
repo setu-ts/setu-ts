@@ -5,6 +5,18 @@ Caching with pluggable stores. Registers an `ICacheStore` under `CAPABILITIES.CA
 Three stores ship: `MemoryStore` (LRU with per-entry TTL, zero-dependency default), `RedisStore`
 (over `ioredis`, lazily imported or injected), and `NoopStore`.
 
+**TTL and values.** The memory and Redis stores read a `ttlSeconds` of zero or less as "store
+nothing" — any existing entry under that key is removed (`NoopStore` stores nothing anyway). A
+fractional TTL is kept to the millisecond (Redis receives `PX <ms rounded up>` for a fractional TTL
+and `EX <seconds>` for a whole one). On those two stores `NaN` or an infinite TTL throws
+`RangeError`; a non-finite `defaultTtl` throws `RangeError` when `CachePlugin(...)` is called or
+`CacheService` is constructed, and a non-finite `ttlSeconds` when `cacheMiddleware(...)` is called.
+An injected Redis client's `set` receives `'EX'` or `'PX'` as its third argument. The memory store
+keeps a JSON copy of each value and returns a fresh parse on each `get`, the same round trip the
+Redis store makes: mutating an object after `set`, or mutating a `get` result, does not change the
+cache, and a `Date` reads back as its ISO string. A value with no JSON form (`undefined`, a
+function, a `BigInt`, a cycle) makes `set` throw `TypeError`.
+
 ## Installation
 
 ```typescript
@@ -89,6 +101,10 @@ aggregate every tenant using the instance.
 `cacheMiddleware(options)` transparently caches responses. Streaming responses are skipped — a live
 `ReadableStream` cannot be replayed from a cache, so those requests are marked `X-Cache: MISS` and
 pass straight through.
+
+Only `GET` and `HEAD` requests are cached. A request with any other method runs the route untouched
+— no lookup, no store, no coalescing, and no `X-Cache` header. There is no option to change this:
+the cache key cannot see a request body.
 
 Concurrent misses for the same key are coalesced within one process, for requests carrying no cookie
 and no `Authorization` (one carrying either runs its own origin): one request reaches a cacheable,

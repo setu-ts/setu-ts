@@ -928,7 +928,7 @@ export interface DrizzleAdapterOptions extends DatabaseAdapterOptions {
 
   /**
    * Per-entity overrides keyed by the entity name passed to
-   * {@linkcode IRepository.getRepository}.
+   * {@linkcode IDatabaseService.getRepository}.
    *
    * The only override exercised today is `primaryKey`, which replaces the
    * hardcoded `'id'` column the adapter reads when building `findById`/

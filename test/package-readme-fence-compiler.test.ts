@@ -175,7 +175,7 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/cli/README.md': 4,
   'packages/cloudflare-plugin/README.md': 11,
   'packages/cqrs-plugin/README.md': 2,
-  'packages/database-plugin/README.md': 21,
+  'packages/database-plugin/README.md': 22,
   'packages/notification-plugin/README.md': 3,
   // M143l: +1 for the `documents` + `swagger` (urls/primaryName/persistAuthorization) example.
   'packages/openapi-plugin/README.md': 8,

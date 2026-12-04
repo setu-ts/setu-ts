@@ -55,12 +55,15 @@ export class DatabaseAuditStorage implements IAuditStorage {
 
   /** Selects rows via `client.select`, filters, maps to frozen entries. */
   async query(criteria?: AuditQuery): Promise<StoredAuditEntry[]> {
+    // Present means filtered, exactly as `AuditQuery` says and the memory and
+    // file storages do: an empty string matches only an empty value, never
+    // every row.
     const where: Record<string, unknown> = {};
-    if (criteria?.action) where.action = criteria.action;
-    if (criteria?.resource) where.resource = criteria.resource;
-    if (criteria?.result) where.result = criteria.result;
-    if (criteria?.userId) where.user_id = criteria.userId;
-    if (criteria?.resourceId) where.resource_id = criteria.resourceId;
+    if (criteria?.action !== undefined) where.action = criteria.action;
+    if (criteria?.resource !== undefined) where.resource = criteria.resource;
+    if (criteria?.result !== undefined) where.result = criteria.result;
+    if (criteria?.userId !== undefined) where.user_id = criteria.userId;
+    if (criteria?.resourceId !== undefined) where.resource_id = criteria.resourceId;
 
     const rows = await this.client.select(
       this.table,

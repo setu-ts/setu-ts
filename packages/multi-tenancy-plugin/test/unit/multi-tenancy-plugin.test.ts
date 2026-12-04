@@ -578,7 +578,7 @@ describe('multi tenancy plugin', () => {
     const service = ctx.registeredServices.get(CAPABILITIES.MULTI_TENANCY) as MultiTenancyService;
     expect(service != null).toBeTruthy();
     // The service should use '/' as the separator
-    expect(service.prefixCacheKey('t1', 'k')).toEqual('t1/k');
+    expect(service.prefixCacheKey('t1', 'k')).toEqual('2/t1/k');
   });
 
   it('plugin — an unknown resolver discriminant throws instead of registering an empty chain', () => {

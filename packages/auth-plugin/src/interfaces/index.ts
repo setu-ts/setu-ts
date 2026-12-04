@@ -706,9 +706,11 @@ export interface SamlProvider {
 export type SignInProvider = OidcProvider | OAuth2Provider | SamlProvider;
 
 /**
- * Re-reads the stored principal on each request. Returning `null` makes that
- * request anonymous, which is how a deactivation or a revoked role takes effect
- * before the session ends.
+ * Re-reads the stored principal. As `signIn.refreshPrincipal` it runs on each
+ * request, and returning `null` makes that request anonymous, which is how a
+ * deactivation or a revoked role takes effect before the session ends. As
+ * `RefreshTokenOptions.resolvePrincipal` it runs at each token refresh, and
+ * `null` refuses the refresh and revokes the token family.
  *
  * @since 0.8.0
  */
