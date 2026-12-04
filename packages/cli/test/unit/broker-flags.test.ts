@@ -6,6 +6,7 @@ import { runNewCommand } from '../../src/commands/new.ts';
 import { BROKERS, brokerSpec, listBrokers, listQueues } from '../../src/workspace/transport.ts';
 import type { BrokerSpec } from '../../src/workspace/transport.ts';
 import {
+  missingComposeName,
   missingComposeServices,
   withBrokerArgs,
   withQueueArgs,
@@ -199,6 +200,44 @@ describe('a --broker scaffold', () => {
     );
   });
 
+  // §3.16: the rendered Service Bus options pass `adminConnectionString` only
+  // for a NON-EMPTY variable — a conditional spread, because an empty row copied
+  // from `.env.example` must keep the plugin's fallback to the data connection.
+  it.each(['deno', 'node', 'bun'] as const)(
+    'treats an empty Service Bus administration string as unset on %s',
+    async (runtime) => {
+      const h = harness();
+      expect(
+        await h.run([
+          'svc',
+          '--template',
+          'microservice',
+          '--runtime',
+          runtime,
+          '--broker',
+          'service-bus',
+        ]),
+      ).toBe(0);
+      const config = h.fs.read('/work/svc/setu.config.ts');
+      const read =
+        runtime === 'deno'
+          ? "Deno.env.get('SERVICE_BUS_ADMIN_CONNECTION_STRING')"
+          : 'process.env.SERVICE_BUS_ADMIN_CONNECTION_STRING';
+      expect(config).toContain(`...(${read}\n`);
+      expect(config).not.toContain(`...(${read} !==`);
+      expect(config).toContain(`adminConnectionString: ${read}`);
+      // No default in source: the read never falls back to a literal.
+      expect(config).not.toContain(`adminConnectionString: ${read} ||`);
+      // The dotenv pair carries the variable, with the local administration value.
+      expect(h.fs.read('/work/svc/.env')).toContain(
+        'SERVICE_BUS_ADMIN_CONNECTION_STRING=Endpoint=sb://127.0.0.1:5300;',
+      );
+      expect(h.fs.read('/work/svc/.env.example')).toContain(
+        'SERVICE_BUS_ADMIN_CONNECTION_STRING=\n',
+      );
+    },
+  );
+
   it('differs from the default microservice scaffold', async () => {
     const plain = harness();
     await plain.run(['svc', '--template', 'microservice']);
@@ -229,6 +268,17 @@ describe('a --broker scaffold', () => {
     expect(example).toContain('REDIS_URL=');
     // The committed example carries no development value.
     expect(example).not.toContain('REDIS_URL=redis://127.0.0.1:6379');
+  });
+
+  it('names the standalone stack after the project, ahead of its services', async () => {
+    const h = harness();
+    expect(await h.run(['svc', '--template', 'microservice', '--broker', 'redis'])).toBe(0);
+    const compose = h.fs.read('/work/svc/docker/compose.yaml');
+    expect(compose).toContain('name: svc');
+    // The line sits where a reader of the file finds a project name: before services.
+    expect(compose.indexOf('name: svc')).toBeGreaterThan(0);
+    expect(compose.indexOf('name: svc')).toBeLessThan(compose.indexOf('services:'));
+    expect(compose).not.toContain('setu-workspace');
   });
 
   it('emits the broker Compose service and names the command in the README', async () => {
@@ -508,5 +558,18 @@ describe('missingComposeServices (PR #519 review)', () => {
   it('has nothing to report for an arm with no backing service', () => {
     const none = BROKERS.map((name) => brokerSpec(name)).find((arm) => arm.compose === undefined)!;
     expect(missingComposeServices('services:\n', none)).toBeUndefined();
+  });
+});
+
+describe('missingComposeName', () => {
+  it.each(['name: other\n', '"name": other\n', "'name' : other\n", 'name : other\n'])(
+    'leaves a file that names its project (%j) alone',
+    (text) => {
+      expect(missingComposeName(`${text}services: {}\n`, 'shop')).toBeUndefined();
+    },
+  );
+
+  it('suggests the name line for an unnamed file, and ignores a nested name key', () => {
+    expect(missingComposeName('services:\n  web:\n    name: x\n', 'shop')).toBe('name: shop');
   });
 });

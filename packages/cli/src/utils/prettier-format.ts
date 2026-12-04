@@ -201,8 +201,10 @@ export async function formatPlannedFiles(
 
 /**
  * The files a command writes into a project of `runtime`: formatted with
- * Prettier for an npm target, unchanged for Deno. Every skipped file is
- * reported through `report`, so a malformed custom schematic is visible.
+ * Prettier for an npm target. Deno source stays rendered for `deno fmt`, while
+ * YAML goes through Prettier's YAML parser with the generated Deno settings —
+ * the two formatters produce the same YAML bytes under those settings. Every
+ * skipped file is reported through `report`, so malformed output is visible.
  *
  * @param files - The planned files
  * @param runtime - The project's runtime target
@@ -218,10 +220,26 @@ export async function formatForTarget(
   report: (message: string) => void,
   load: PrettierLoader = loadPrettier,
 ): Promise<readonly GeneratedFile[]> {
-  if (!formatsWithPrettier(runtime)) return files;
-  const plan = await formatPlannedFiles(files, projectRoot, load);
+  if (formatsWithPrettier(runtime)) {
+    const plan = await formatPlannedFiles(files, projectRoot, load);
+    for (const skip of plan.skipped) {
+      report(`Left ${skip.path} as rendered: Prettier could not parse it (${skip.reason}).`);
+    }
+    return plan.files;
+  }
+
+  const yamlFiles = files.filter((file) => {
+    const parser = parserFor(file.path);
+    return parser === 'yaml';
+  });
+  if (yamlFiles.length === 0) return files;
+  const plan = await formatPlannedFiles(yamlFiles, undefined, load);
   for (const skip of plan.skipped) {
     report(`Left ${skip.path} as rendered: Prettier could not parse it (${skip.reason}).`);
   }
-  return plan.files;
+  let next = 0;
+  return files.map((file) => {
+    const parser = parserFor(file.path);
+    return parser === 'yaml' ? plan.files[next++]! : file;
+  });
 }

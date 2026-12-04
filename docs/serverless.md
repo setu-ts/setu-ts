@@ -403,10 +403,11 @@ None of these needs a cloud account.
 
 - **Azure Functions:** `npm install -g azure-functions-core-tools@4` provides `func start`, which
   runs the real Functions host. Non-HTTP triggers need `AzureWebJobsStorage`; point it at
-  [Azurite][azurite]. The [Service Bus emulator][sb-emulator] runs Service Bus triggers locally (it
-  needs Azure SQL Edge beside it, and both require accepting Microsoft's licence terms). Fire a
-  timer on demand with `POST http://localhost:7071/admin/functions/<name>` and a body of
-  `{"input":""}`.
+  [Azurite][azurite]. The [Service Bus emulator][sb-emulator] runs Service Bus triggers locally. The
+  manual emulator recipe needs Azure SQL Edge beside it; the generated stack uses
+  `mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04` instead. Both require accepting
+  Microsoft's licence terms. Fire a timer on demand with
+  `POST http://localhost:7071/admin/functions/<name>` and a body of `{"input":""}`.
 
 ## What these recipes do not cover
 

@@ -1,21 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import { K8S_DIR, workspaceK8sFiles } from '../../../src/workspace/k8s.ts';
 import { WORKSPACE_VERSION, type WorkspaceManifest } from '../../../src/workspace/manifest.ts';
-import { type BrokerName, brokerSpec } from '../../../src/workspace/transport.ts';
+import { BROKERS, type BrokerName, brokerSpec } from '../../../src/workspace/transport.ts';
 
 /**
  * Builds a manifest holding the given members.
  *
  * @param members - Name/port pairs
  * @param transport - The workspace's transport
+ * @param name - The workspace's recorded project name
  * @returns The manifest
  */
 function manifestOf(
   members: readonly { name: string; port: number }[],
   transport: BrokerName = 'memory',
+  name = 'shop',
 ): WorkspaceManifest {
   return {
     version: WORKSPACE_VERSION,
+    name,
     runtime: 'deno',
     basePort: 3000,
     broker: transport,
@@ -96,8 +99,83 @@ describe('workspaceK8sFiles', () => {
       { name: 'billing', port: 3001 },
     ]);
     const namespaces = yaml.match(/namespace: /g) ?? [];
-    // Two objects per member, two members.
-    expect(namespaces.length).toBe(4);
+    // Three objects per member, two members.
+    expect(namespaces.length).toBe(6);
+  });
+
+  // A headless Service per member is what lets every pod become its own
+  // instance: the SRV arm spreads a call across them.
+  it('gives every member a headless <member>-pods Service on the named port', () => {
+    const yaml = objectsFor([
+      { name: 'orders', port: 3000 },
+      { name: 'billing', port: 3001 },
+    ]);
+    for (const [name, port] of [
+      ['orders', 3000],
+      ['billing', 3001],
+    ] as const) {
+      const headless = yaml.split('---\n').find((doc) => doc.includes(`name: ${name}-pods`));
+      expect(headless, name).toBeDefined();
+      expect(headless).toContain('kind: Service');
+      expect(headless).toContain('clusterIP: None');
+      expect(headless).toContain(`app.kubernetes.io/name: ${name}-pods`);
+      expect(headless).toContain(`app.kubernetes.io/name: ${name}\n`);
+      expect(headless).toContain('- name: http');
+      expect(headless).toContain(`port: ${port}`);
+      expect(headless).toContain('namespace: ${NAMESPACE}');
+    }
+  });
+
+  // The Deployment hands the member's config the two variables the SRV arm
+  // reads, after the sibling hosts — and a member with no siblings gets them too.
+  it('documents SRV pod dialing in-cluster and static hosts for Compose and local runs', () => {
+    const files = workspaceK8sFiles(
+      manifestOf([{ name: 'orders', port: 3000 }]),
+      brokerSpec('memory'),
+    );
+    const yaml = files.find((file) => file.path === `${K8S_DIR}/members.yaml`)?.contents ?? '';
+    const readme = files.find((file) => file.path === `${K8S_DIR}/README.md`)?.contents ?? '';
+    expect(yaml).toContain('orders-pods');
+    expect(readme).toContain('<member>-pods');
+    for (const text of [yaml, readme]) {
+      expect(text).toContain('SETU_DISCOVERY=dns');
+      expect(text).toContain('SRV');
+      expect(text).toContain('Compose and local runs');
+      expect(text).not.toContain('Siblings dial the ClusterIP Service above');
+      expect(text).not.toContain('**A discovery backend.**');
+    }
+  });
+
+  it('sets SETU_DISCOVERY and POD_NAMESPACE after the sibling hosts', () => {
+    const yaml = objectsFor([
+      { name: 'orders', port: 3000 },
+      { name: 'billing', port: 3001 },
+    ]);
+    for (const [name, sibling] of [
+      ['orders', 'BILLING_HOST'],
+      ['billing', 'ORDERS_HOST'],
+    ] as const) {
+      const deployment = yaml
+        .split('---\n')
+        .find((doc) => doc.includes(`kind: Deployment`) && doc.includes(`name: ${name}\n`));
+      expect(deployment, name).toBeDefined();
+      if (deployment === undefined) throw new Error(`${name}'s Deployment is missing`);
+      expect(deployment).toContain(`- name: SETU_DISCOVERY\n              value: 'dns'`);
+      expect(deployment).toContain('- name: POD_NAMESPACE');
+      expect(deployment).toContain('fieldPath: metadata.namespace');
+      const siblingHost = deployment.indexOf(sibling);
+      const discovery = deployment.indexOf('- name: SETU_DISCOVERY');
+      const namespace = deployment.indexOf('- name: POD_NAMESPACE');
+      expect(siblingHost, name).toBeGreaterThan(-1);
+      expect(discovery, name).toBeGreaterThanOrEqual(siblingHost);
+      expect(namespace, name).toBeGreaterThan(discovery);
+    }
+  });
+
+  it('sets the two discovery variables even when the member has no siblings', () => {
+    const yaml = objectsFor([{ name: 'orders', port: 3000 }]);
+    expect(yaml).toContain(`- name: SETU_DISCOVERY\n              value: 'dns'`);
+    expect(yaml).toContain('- name: POD_NAMESPACE');
   });
 
   // Only real because the generated entry installs a SIGTERM handler.
@@ -210,6 +288,53 @@ describe('workspaceK8sFiles', () => {
     expect(yaml).toContain("  Z: 'last''s'");
   });
 
+  // §3.16: the cluster has no emulator host, so no `<member>-transport`
+  // ConfigMap may carry an emulator value. On develop this fails for `pubsub`
+  // (its `PUBSUB_EMULATOR_HOST` entry) and `service-bus` (the emulator
+  // connection string's `UseDevelopmentEmulator` and `SAS_KEY_VALUE`); the
+  // Compose stack keeps setting every emulator value the local members need.
+  it.each(BROKERS)('carries no emulator value in the %s transport ConfigMap', (broker) => {
+    const yaml = objectsFor([{ name: 'orders', port: 3000 }], broker);
+    expect(yaml).not.toContain('PUBSUB_EMULATOR_HOST');
+    expect(yaml).not.toContain('UseDevelopmentEmulator');
+    expect(yaml).not.toContain('SAS_KEY_VALUE');
+  });
+
+  // The fix removes the emulator values only: a broker whose defaults are real
+  // cluster endpoints keeps its ConfigMap, exactly as before.
+  it('keeps the non-emulator defaults in the ConfigMap, exactly as before', () => {
+    const expected: Readonly<Record<string, string>> = {
+      redis: "REDIS_URL: 'redis://redis:6379'",
+      rabbitmq: "RABBITMQ_URL: 'amqp://rabbitmq:5672'",
+      nats: "NATS_URL: 'nats://nats:4222'",
+      kafka: "KAFKA_BROKERS: 'kafka:9094'",
+    };
+    for (const [broker, entry] of Object.entries(expected)) {
+      const yaml = objectsFor([{ name: 'orders', port: 3000 }], broker as BrokerName);
+      expect(yaml, broker).toContain(`data:\n  ${entry}`);
+    }
+    // The emulator arms render no ConfigMap document at all: with nothing left
+    // in the map, a reference to it would point at an object that does not exist.
+    for (const broker of ['pubsub', 'service-bus'] as const) {
+      const yaml = objectsFor([{ name: 'orders', port: 3000 }], broker);
+      expect(yaml, broker).not.toContain('kind: ConfigMap');
+      expect(yaml, broker).not.toContain('configMapRef:');
+    }
+  });
+
+  it('still lets Compose set every emulator value the local stack needs', () => {
+    const envOf = (broker: BrokerName): Record<string, string> => {
+      const backing = brokerSpec(broker).compose;
+      return { ...(backing?.memberEnv ?? {}), ...(backing?.composeOnlyEnv ?? {}) };
+    };
+    expect(envOf('pubsub')['PUBSUB_EMULATOR_HOST']).toBe('pubsub:8085');
+    const bus = envOf('service-bus');
+    expect(bus['SERVICE_BUS_CONNECTION_STRING']).toContain('sb://servicebus;');
+    expect(bus['SERVICE_BUS_CONNECTION_STRING']).toContain('UseDevelopmentEmulator=true');
+    expect(bus['SERVICE_BUS_ADMIN_CONNECTION_STRING']).toContain('sb://servicebus:5300');
+    expect(bus['SERVICE_BUS_ADMIN_CONNECTION_STRING']).toContain('UseDevelopmentEmulator=true');
+  });
+
   it('explains start order and cached hand-applied tags', () => {
     const readme = workspaceK8sFiles(
       manifestOf([{ name: 'api', port: 3000 }]),
@@ -261,18 +386,204 @@ describe('workspaceK8sFiles', () => {
     ]);
     expect(yaml.indexOf('# billing')).toBeLessThan(yaml.indexOf('# orders'));
   });
+
+  // The local tag is Compose's <project>-<service> default: the Deployment's
+  // placeholder and the hand-build comment must name the SAME image, or
+  // `docker compose build` and the comment's `docker build` tag different tags
+  // and the node's cached image is the wrong one.
+  it('tags the member image <project>-<member>:dev, in the placeholder and the hand-build comment', () => {
+    const files = workspaceK8sFiles(
+      manifestOf([{ name: 'orders', port: 3000 }], 'memory', 'my-app'),
+      brokerSpec('memory'),
+    );
+    const yaml = files.find((file) => file.path === `${K8S_DIR}/members.yaml`)?.contents ?? '';
+    expect(yaml).toContain('image: my-app-orders:dev');
+    expect(yaml).toContain(
+      'docker build -f docker/Dockerfile --build-arg MEMBER=orders -t my-app-orders:dev .',
+    );
+    expect(yaml).not.toMatch(/image: orders:dev/);
+    expect(yaml).not.toMatch(/-t orders:dev/);
+  });
 });
 
 // X2-7. Every generated Deployment used a TCP probe plus a comment telling the
 // developer to switch to `httpGet` "once" the member registers HealthPlugin — a
 // decision the generator already holds the answer to: `setu generate app` records
 // it from the template and `setu adopt` from the project's own dependencies.
+describe('deploy settings', () => {
+  /** Renders the Deployment yaml for one member. */
+  const render = (member: {
+    name: string;
+    port: number;
+    healthProbes?: boolean;
+    deploy?: {
+      replicas?: number;
+      resources?: { cpuRequest?: string; memoryRequest?: string; memoryLimit?: string };
+      readiness?: { path?: string; initialDelaySeconds?: number; periodSeconds?: number };
+      liveness?: { path?: string; initialDelaySeconds?: number; periodSeconds?: number };
+    };
+  }): string => {
+    const files = workspaceK8sFiles(
+      {
+        version: WORKSPACE_VERSION,
+        name: 'shop',
+        runtime: 'deno',
+        basePort: 3000,
+        broker: 'memory',
+        members: [member],
+      },
+      brokerSpec('memory'),
+    );
+    return files.find((file) => file.path.endsWith('members.yaml'))?.contents ?? '';
+  };
+
+  it('renders the shipped literals for a member with no deploy block', () => {
+    const yaml = render({ name: 'orders', port: 3000 });
+    // The literals plan §1 records: replicas 1, 50m / 128Mi / 512Mi, TCP probes at
+    // 2 s/5 s and 10 s/10 s.
+    expect(yaml).toContain('  replicas: 1\n');
+    expect(yaml).toContain("              cpu: '50m'\n");
+    expect(yaml).toContain("              memory: '128Mi'\n");
+    expect(yaml).toContain("              memory: '512Mi'\n");
+    expect(yaml).toContain('            initialDelaySeconds: 2\n');
+    expect(yaml).toContain('            periodSeconds: 5\n');
+    expect(yaml).toContain('            initialDelaySeconds: 10\n');
+    expect(yaml).toContain('            periodSeconds: 10\n');
+
+    // And the same literals for a member recorded with health support.
+    const health = render({ name: 'orders', port: 3000, healthProbes: true });
+    expect(health).toContain('  replicas: 1\n');
+    expect(health).toContain('              path: /ready\n');
+    expect(health).toContain('              path: /live\n');
+    expect(health).toContain('            initialDelaySeconds: 2\n');
+    expect(health).toContain('            periodSeconds: 5\n');
+    expect(health).toContain('            initialDelaySeconds: 10\n');
+    expect(health).toContain('            periodSeconds: 10\n');
+  });
+
+  it('renders exactly the same files when a member has an unknown deploy key', () => {
+    const member = {
+      name: 'orders',
+      port: 3000,
+      healthProbes: true,
+      deploy: { replicas: 2 },
+    };
+    const withUnknown = { ...member, deploy: { ...member.deploy, replias: 3 } };
+    const known: WorkspaceManifest = { ...manifestOf([]), members: [member] };
+    const unknown: WorkspaceManifest = { ...manifestOf([]), members: [withUnknown] };
+    expect(workspaceK8sFiles(unknown, brokerSpec('memory'))).toEqual(
+      workspaceK8sFiles(known, brokerSpec('memory')),
+    );
+  });
+
+  /** One probe's block of the rendered Deployment, from its key to the next sibling key. */
+  const probe = (yaml: string, name: 'readinessProbe' | 'livenessProbe'): string => {
+    const start = yaml.indexOf(`          ${name}:\n`);
+    expect(start, name).toBeGreaterThanOrEqual(0);
+    const rest = yaml.slice(start + `          ${name}:\n`.length);
+    const next = /^ {10}\S/m.exec(rest);
+    return rest.slice(0, next === null ? undefined : next.index);
+  };
+
+  it('renders each deploy field: replicas, resources, probe paths and delays', () => {
+    const yaml = render({
+      name: 'orders',
+      port: 3000,
+      healthProbes: true,
+      deploy: {
+        replicas: 2,
+        resources: { cpuRequest: '500m', memoryRequest: '256Mi', memoryLimit: '1Gi' },
+        readiness: { path: '/ready-check', initialDelaySeconds: 3, periodSeconds: 7 },
+        liveness: { path: '/live-check', initialDelaySeconds: 12, periodSeconds: 14 },
+      },
+    });
+    expect(yaml).toContain('  replicas: 2\n');
+    expect(yaml).toContain("              cpu: '500m'\n");
+    expect(yaml).toContain("              memory: '256Mi'\n");
+    expect(yaml).toContain("              memory: '1Gi'\n");
+    // Each probe's settings under its own key: swapping the blocks must fail.
+    const readiness = probe(yaml, 'readinessProbe');
+    const liveness = probe(yaml, 'livenessProbe');
+    expect(readiness).toContain('              path: /ready-check\n');
+    expect(readiness).toContain('            initialDelaySeconds: 3\n');
+    expect(readiness).toContain('            periodSeconds: 7\n');
+    expect(liveness).toContain('              path: /live-check\n');
+    expect(liveness).toContain('            initialDelaySeconds: 12\n');
+    expect(liveness).toContain('            periodSeconds: 14\n');
+  });
+
+  it('renders only the fields a member sets, keeping the defaults for the rest', () => {
+    const yaml = render({
+      name: 'orders',
+      port: 3000,
+      healthProbes: true,
+      deploy: {
+        replicas: 2,
+        readiness: { path: '/ready-check' },
+        liveness: { path: '/live-check' },
+      },
+    });
+    expect(yaml).toContain('  replicas: 2\n');
+    expect(yaml).toContain("              cpu: '50m'\n");
+    expect(yaml).toContain("              memory: '128Mi'\n");
+    expect(yaml).toContain("              memory: '512Mi'\n");
+    expect(yaml).toContain('              path: /ready-check\n');
+    expect(yaml).toContain('              path: /live-check\n');
+    expect(yaml).toContain('            initialDelaySeconds: 2\n');
+    expect(yaml).toContain('            periodSeconds: 5\n');
+    expect(yaml).toContain('            initialDelaySeconds: 10\n');
+    expect(yaml).toContain('            periodSeconds: 10\n');
+  });
+
+  it('renders a member’s replicas, resources and delays in the TCP arm too', () => {
+    // A member with no declared health support gets TCP probes; the delay and
+    // period fields are probes too, so they reach the TCP arm. There is no
+    // path on a TCP probe.
+    const yaml = render({
+      name: 'orders',
+      port: 3000,
+      healthProbes: false,
+      deploy: {
+        replicas: 3,
+        resources: { memoryLimit: '2Gi' },
+        readiness: { initialDelaySeconds: 4, periodSeconds: 6 },
+        liveness: { initialDelaySeconds: 11, periodSeconds: 13 },
+      },
+    });
+    expect(yaml).toContain('  replicas: 3\n');
+    expect(yaml).toContain("              memory: '2Gi'\n");
+    const readiness = probe(yaml, 'readinessProbe');
+    const liveness = probe(yaml, 'livenessProbe');
+    expect(readiness).toContain('tcpSocket:');
+    expect(readiness).toContain('            initialDelaySeconds: 4\n');
+    expect(readiness).toContain('            periodSeconds: 6\n');
+    expect(liveness).toContain('tcpSocket:');
+    expect(liveness).toContain('            initialDelaySeconds: 11\n');
+    expect(liveness).toContain('            periodSeconds: 13\n');
+    expect(yaml).not.toContain('path: /live');
+  });
+
+  it('keeps the httpGet paths out of a member with no health support', () => {
+    const yaml = render({
+      name: 'orders',
+      port: 3000,
+      healthProbes: false,
+      deploy: { readiness: { path: '/ready-check' } },
+    });
+    // The member serves no /ready, so the path is not carried into a TCP block —
+    // the TCP probe has nowhere to put it.
+    expect(yaml).not.toContain('path: /ready-check');
+    expect(yaml).toContain('tcpSocket:');
+  });
+});
+
 describe('probe selection', () => {
   /** Renders the deployment for one member. */
   const render = (member: { name: string; port: number; healthProbes?: boolean }): string => {
     const files = workspaceK8sFiles(
       {
         version: 1,
+        name: 'shop',
         runtime: 'deno',
         basePort: 3000,
         broker: 'memory',

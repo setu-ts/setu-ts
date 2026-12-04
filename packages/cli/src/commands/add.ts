@@ -70,6 +70,7 @@ import {
   brokerComposeFiles,
   brokerEnvVariables,
   armFlagValues,
+  missingComposeName,
   missingComposeServices,
   readArmFlag,
   redisClientRefusal,
@@ -84,6 +85,7 @@ import {
   starterLiteralEntries,
 } from './starter-options.ts';
 import { stringFlag } from '../args.ts';
+import { refuseSymlinkedMember } from '../utils/symlinked-member.ts';
 import { reportAgentsHint } from '../utils/agents-hint.ts';
 import { detectTargetRuntime, RuntimeMarkerUnreadableError } from '../utils/runtime-detector.ts';
 import { findWorkspaceMarker } from '../utils/project-detector.ts';
@@ -110,6 +112,7 @@ import {
   findSecretCollision,
   manifestProblemDetail,
   renderWorkspaceManifest,
+  workspaceProjectSlugOf,
   workspaceSecretVariables,
   WORKSPACE_MANIFEST,
   type WorkspaceManifest,
@@ -122,6 +125,7 @@ import { applyTransportChange } from './workspace.ts';
 import { TRANSPORT_EXPORTS, TRANSPORT_SPECIFIER } from '../workspace/transport-module.ts';
 import {
   brokerSpec,
+  optionCarryingEmulatorEntry,
   renderConnection,
   type RedisClient,
   type BrokerName,
@@ -176,6 +180,12 @@ export interface AddCommandDependencies extends IProjectLockDependencies {
   readonly fs: IFileSystem;
   /** The working directory a relative `--dir` resolves against (absolute). */
   readonly cwd: string;
+  /**
+   * The shell's logical working directory, when it is absolute and resolves to
+   * the same place as the physical `cwd`. Used ONLY to refuse a write through a
+   * symlinked workspace member; it never authorizes one.
+   */
+  readonly logicalCwd?: string;
   /** Writes a line of normal output. */
   readonly log: (message: string) => void;
   /** Writes a line of error output. */
@@ -1583,10 +1593,18 @@ function transportAddArgs(
   const selector = arm ?? defaultArm(bare);
   const builder = selector === undefined ? undefined : transport[selector];
   if (builder === undefined || transport.connection === undefined) return undefined;
+  // The non-starter host reads the option-carrying emulator entry from the
+  // process environment through the runtime profile, like the connection value.
+  const profile = workspaceProfile(runtime);
+  const adminEntry = optionCarryingEmulatorEntry(transport.connection);
+  const admin =
+    adminEntry === undefined
+      ? undefined
+      : profile.envConditionalSpread(adminEntry.variable, adminEntry.option);
   return {
     args: starter
       ? starterOptionLiteral(builder, transport, override)
-      : builder(renderConnection(transport.connection, workspaceProfile(runtime), override)),
+      : builder(renderConnection(transport.connection, profile, override), admin),
     clients:
       selector === 'messagingArgs'
         ? (transport.messagingClients ?? [])
@@ -1674,11 +1692,11 @@ export const BACKEND_PEERS: Readonly<
  * AWS SDK resolves `AWS_REGION` and credentials from its own default chain, and
  * an empty `AWS_REGION=` written here would only shadow that.
  */
-const MAIL_ENV: Readonly<Record<string, readonly EnvVariable[]>> = {
+export const MAIL_ENV: Readonly<Record<string, readonly EnvVariable[]>> = {
   smtp: [
     {
       name: 'SMTP_HOST',
-      develop: 'localhost',
+      develop: '127.0.0.1',
       description: 'SMTP_HOST is the server MailPlugin sends through.',
     },
     {
@@ -1703,14 +1721,14 @@ const MAIL_ENV: Readonly<Record<string, readonly EnvVariable[]>> = {
  * the app sends locally lands in Mailpit's inbox (port 8025) instead of failing,
  * so the `mail` health indicator and the generated `/health` test stay up.
  */
-const MAILPIT_BACKING: { readonly name: string; readonly compose: ComposeBacking } = {
+export const MAILPIT_BACKING: { readonly name: string; readonly compose: ComposeBacking } = {
   name: 'mailpit',
   compose: {
     services: `  mailpit:
     image: axllent/mailpit:v1.27
     ports:
-      - '\${SMTP_PORT:-1025}:1025'
-      - '\${MAILPIT_UI_PORT:-8025}:8025'
+      - '127.0.0.1:\${SMTP_PORT:-1025}:1025'
+      - '127.0.0.1:\${MAILPIT_UI_PORT:-8025}:8025'
 `,
     dependsOn: ['mailpit'],
     condition: 'service_started',
@@ -1778,8 +1796,9 @@ async function planComposeService(
     pending?.contents ?? (await readProjectText(deps, composePath, BROKER_COMPOSE_FILE));
   if (existing === null) return false;
   if (!(await planLocalServicesReadme(deps, dir, edits, BACKING_SERVICES_LEAD))) return false;
+  const projectName = workspaceProjectSlugOf(dir);
   if (existing === undefined) {
-    for (const file of brokerComposeFiles([backing])) {
+    for (const file of brokerComposeFiles([backing], projectName)) {
       const path = joinPath(dir, file.path);
       createOnlyPaths.add(path);
       edits.push({ path, contents: file.contents });
@@ -1788,15 +1807,26 @@ async function planComposeService(
     return true;
   }
   const missing = missingComposeServices(existing, backing);
-  if (missing === undefined) {
+  const nameLine = missingComposeName(existing, projectName);
+  if (missing === undefined && nameLine === undefined) {
     deps.log(`  ${sentence} Start it: ${start}`);
     return true;
   }
-  deps.log(
-    `  ${BROKER_COMPOSE_FILE} exists and has no ${backing.name} service; add this under services: and keep the rest:`,
-  );
-  for (const line of missing.split('\n')) deps.log(line);
-  deps.log(`  ${sentence} After adding that service, start it: ${start}`);
+  if (nameLine !== undefined) {
+    deps.log(
+      `  ${BROKER_COMPOSE_FILE} shows no top-level name: line; unless it names its project another way, add this near the top, and keep the rest:`,
+    );
+    deps.log(nameLine);
+  }
+  if (missing !== undefined) {
+    deps.log(
+      `  ${BROKER_COMPOSE_FILE} exists and has no ${backing.name} service; add this under services: and keep the rest:`,
+    );
+    for (const line of missing.split('\n')) deps.log(line);
+    deps.log(`  ${sentence} After adding that service, start it: ${start}`);
+    return true;
+  }
+  deps.log(`  ${sentence} Start it: ${start}`);
   return true;
 }
 
@@ -1815,7 +1845,7 @@ function backendRegistration(
   if (bare === 'mail-plugin' && arm !== 'log') {
     const options =
       arm === 'smtp'
-        ? `{ host: ${inlineEnvRead(runtime, 'SMTP_HOST', 'localhost')}, port: Number(${inlineEnvRead(runtime, 'SMTP_PORT', '1025')}) }`
+        ? `{ host: ${inlineEnvRead(runtime, 'SMTP_HOST', '127.0.0.1')}, port: Number(${inlineEnvRead(runtime, 'SMTP_PORT', '1025')}) }`
         : arm === 'sendgrid'
           ? `{ apiKey: ${inlineEnvRead(runtime, 'SENDGRID_API_KEY', '')} }`
           : '{}';
@@ -1879,16 +1909,17 @@ const BROKER_LABELS: Readonly<Record<BrokerName, string>> = {
 };
 
 /**
- * Where the app reaches a broker: its connection setting, or the emulator host
- * when the SDK has one, since the connection setting is then the project id.
+ * Where the app reaches a broker: its connection setting, or the AMBIENT
+ * emulator host when the SDK reads one, since the connection setting is then
+ * the project id. An option-carrying entry (the Service Bus administration
+ * string) is not where the app connects, so it never names the target.
  *
  * @param connection - The broker's connection settings
  * @returns The `at …` phrase naming the setting that holds the address
  */
 function connectionTarget({ variable, emulator }: TransportConnection): string {
-  return emulator === undefined
-    ? `at ${variable}`
-    : `at ${emulator.variable} (project ${variable})`;
+  const ambient = (emulator ?? []).find((entry) => entry.option === undefined);
+  return ambient === undefined ? `at ${variable}` : `at ${ambient.variable} (project ${variable})`;
 }
 
 /** One `setu add` option that selects one of several values. */
@@ -2174,6 +2205,20 @@ export async function runAddCommand(
       return EXIT_USAGE;
     }
   }
+  // A member reached through a link refuses before the write lock is taken: the lock
+  // itself is a directory written at the link's target (security audit F2). `--help`
+  // has already returned above.
+  const refusal = await refuseSymlinkedMember(
+    deps.fs,
+    deps.logicalCwd,
+    stringFlag(args.flags, 'dir'),
+    deps.cwd,
+    'setu add',
+  );
+  if (refusal !== undefined) {
+    deps.error(refusal);
+    return EXIT_ERROR;
+  }
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
   return await runWithProjectLock(deps, dir, args.flags['dry-run'] !== true, 'add', async () => {
     const selectedFlags = await askOpenChoices(args, deps, packages);
@@ -2197,6 +2242,14 @@ async function addRequests(
     deps.log(`@setu-ts/${packages[0]}:`);
     return addOne(requests[0]!, deps);
   }
+  const warned = new Set<string>();
+  const reportWorkspaceWarnings = (warnings: readonly string[]): void => {
+    for (const warning of warnings) {
+      if (warned.has(warning)) continue;
+      warned.add(warning);
+      deps.error(`warning: ${warning}`);
+    }
+  };
   for (const request of requests) {
     const code = await addOne(
       { ...request, flags: { ...request.flags, 'dry-run': true } },
@@ -2206,13 +2259,14 @@ async function addRequests(
         error: (line) => deps.error(`@setu-ts/${request.positionals[0]}: ${line}`),
       },
       false,
+      () => {},
     );
     if (code !== EXIT_OK) return code;
   }
   const added: string[] = [];
   for (const [index, request] of requests.entries()) {
     deps.log(`@setu-ts/${packages[index]}:`);
-    const code = await addOne(request, deps, false);
+    const code = await addOne(request, deps, false, reportWorkspaceWarnings);
     if (code !== EXIT_OK) {
       deps.error(
         `added ${added.join(', ') || 'none'}; stopped at ${packages[index]}; ${packages.slice(index + 1).join(', ') || 'none'} not attempted`,
@@ -2250,6 +2304,9 @@ async function addOne(
   args: ParsedArgs,
   deps: AddCommandDependencies,
   summary = true,
+  reportWorkspaceWarnings = (warnings: readonly string[]): void => {
+    for (const warning of warnings) deps.error(`warning: ${warning}`);
+  },
 ): Promise<number> {
   if (args.flags['help'] === true || args.flags['h'] === true) {
     printAddHelp(deps.log);
@@ -2552,6 +2609,7 @@ async function addOne(
         found.root,
         { kind: 'rpc', member: found.member.name, rpc: 'grpc' },
         { dryRun: args.flags['dry-run'] === true, force: false, reconcile: true },
+        reportWorkspaceWarnings,
       );
     }
   }
@@ -2853,6 +2911,7 @@ async function addOne(
     }
     const workspace = await workspaceMemberOf(deps.fs, dir);
     if (workspace !== undefined) {
+      reportWorkspaceWarnings(workspace.warnings);
       const { root, manifest, member } = workspace;
       const secrets = member.generatedSecrets ?? [];
       // A custom dotenv name the generated `.env`/`.env.*` rules miss is
@@ -2932,12 +2991,10 @@ async function addOne(
         next.brokerUrl,
         workspaceSecretVariables(next.members),
       );
-      const updated = replaceTransportSection(readme, section);
-      if (updated === undefined) {
-        deps.log(
-          `README.md has no transport section; it was left as it is. The current section is:\n${section}`,
-        );
-      } else if (updated !== readme) edits.push({ path, contents: updated });
+      const result = replaceTransportSection(readme, section);
+      if ('notice' in result) {
+        deps.log(result.notice);
+      } else if (result.contents !== readme) edits.push({ path, contents: result.contents });
     }
   }
 
@@ -3011,7 +3068,8 @@ async function addOne(
     if (existingCompose === null) return EXIT_ERROR;
     // Every file is create-only: an existing Compose file is never rewritten, so a
     // service it lacks is printed for the developer to add (PR #519 review).
-    for (const file of brokerComposeFiles([selected])) {
+    const projectName = workspaceProjectSlugOf(dir);
+    for (const file of brokerComposeFiles([selected], projectName)) {
       const path = joinPath(dir, file.path);
       if ((await findExisting(deps.fs, [{ ...file, path }])).length > 0) continue;
       createOnlyPaths.add(path);
@@ -3019,6 +3077,14 @@ async function addOne(
     }
     const missing =
       existingCompose === undefined ? undefined : missingComposeServices(existingCompose, selected);
+    const nameLine =
+      existingCompose === undefined ? undefined : missingComposeName(existingCompose, projectName);
+    if (nameLine !== undefined) {
+      deps.log(
+        `  ${BROKER_COMPOSE_FILE} shows no top-level name: line; unless it names its project another way, add this near the top, and keep the rest:`,
+      );
+      deps.log(nameLine);
+    }
     if (missing !== undefined) {
       deps.log(
         `  ${BROKER_COMPOSE_FILE} exists and has no ${selected.name} service; add this under services: and keep the rest:`,

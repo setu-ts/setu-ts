@@ -22,6 +22,7 @@ import { brokerSpec } from '../../src/workspace/transport.ts';
 it('L2 renders exactly one containers/name anchor per member including shared prefixes', () => {
   const manifest: WorkspaceManifest = {
     version: WORKSPACE_VERSION,
+    name: 'ws',
     runtime: 'node',
     basePort: 3000,
     broker: 'memory',
@@ -46,6 +47,7 @@ it('L2 renders exactly one containers/name anchor per member including shared pr
 function render(member: WorkspaceMember): string {
   const manifest: WorkspaceManifest = {
     version: WORKSPACE_VERSION,
+    name: 'ws',
     runtime: 'deno',
     basePort: 3000,
     broker: 'memory',
@@ -108,6 +110,7 @@ describe('generated Kubernetes manifests', () => {
   it('the generated README names the annotations and the member port', () => {
     const manifest: WorkspaceManifest = {
       version: WORKSPACE_VERSION,
+      name: 'ws',
       runtime: 'deno',
       basePort: 3000,
       broker: 'memory',

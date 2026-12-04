@@ -39,6 +39,7 @@ import {
 } from '../devtool/planner.ts';
 import { MINIMAL_HOST } from '../templates/minimal.ts';
 import { TELEMETRY_PEERS } from '../templates/client-dependencies.ts';
+import { TELEMETRY_PRELOAD_PATH } from '../templates/telemetry-preload.ts';
 import {
   cliInvocation,
   projectFiles,
@@ -50,7 +51,7 @@ import { resolveLoggerChoice, withLogger } from '../templates/logger.ts';
 import { isCoveredDotenvName, readEnvFilePath } from '../templates/env-file.ts';
 import { planWorkspacePeers } from '../utils/peer-dependencies.ts';
 import { listTemplates } from '../templates/registry.ts';
-import { deriveNames, escapeName, IDENTIFIER_NAME_RULE, isIdentifierSafe } from '../utils/names.ts';
+import { deriveNames, escapeName, IDENTIFIER_NAME_RULE } from '../utils/names.ts';
 import {
   findExisting,
   readExistingText,
@@ -67,7 +68,7 @@ import {
   renderDiscoveryModule,
   SERVICE_PORT_EXPORT,
 } from '../workspace/discovery-module.ts';
-import { workspaceContainerFiles } from '../workspace/compose.ts';
+import { logPreloadCreated, workspaceContainerFiles } from '../workspace/compose.ts';
 import { renderTransportSection, replaceTransportSection } from '../workspace/root-files.ts';
 import { workspaceK8sFiles } from '../workspace/k8s.ts';
 import { workspaceProfile, type WorkspaceRuntimeProfile } from '../workspace/runtime-profile.ts';
@@ -91,7 +92,9 @@ import {
   devtoolRangeStart,
   MAX_PORT,
   MEMBERS_DIR,
+  MEMBER_NAME_RULE,
   MIN_PORT,
+  isMemberName,
   readPortFlag,
   readWorkspaceManifest,
   renderWorkspaceManifest,
@@ -399,7 +402,12 @@ function planMember(
         : { inspectPort: next.members.find((member) => member.name === name)!.inspectPort! }),
     },
     secret === undefined ? undefined : { secret },
-  ).map((file) => ({ ...file, path: joinPath(memberRoot, file.path) }));
+  )
+    // The preload belongs to workspaceContainerFiles, which emits it as
+    // createOnly — a duplicate path would refuse the batch, so the copy from
+    // the project template is dropped here.
+    .filter((file) => file.path !== TELEMETRY_PRELOAD_PATH)
+    .map((file) => ({ ...file, path: joinPath(memberRoot, file.path) }));
 
   if (devtoolPort !== undefined && profile.runtime === 'node') {
     const index = files.findIndex((file) => file.path === joinPath(memberRoot, 'package.json'));
@@ -547,15 +555,18 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
   }
 
   const names = deriveNames(rawName);
-  if (!isIdentifierSafe(names)) {
+  if (!isMemberName(names.kebab)) {
     // Quoting the name back as typed, so through `escapeName`: a control
     // character here would forge a standalone line in the rendered message.
-    deps.error(`Invalid name "${escapeName(rawName)}": ${IDENTIFIER_NAME_RULE}`);
+    deps.error(
+      `Invalid name "${escapeName(rawName)}": ${IDENTIFIER_NAME_RULE} ${MEMBER_NAME_RULE}`,
+    );
     return EXIT_USAGE;
   }
 
   const read = await readWorkspaceManifest(deps.fs, deps.dir);
   if (!read.ok) return reportNoWorkspace(deps.dir, read.problem, deps.error);
+  for (const warning of read.warnings) deps.error(`warning: ${warning}`);
   const reconciliation = await reconcileMembers(deps.fs, deps.dir, read.manifest);
   if (!reconciliation.ok) {
     deps.error(describeReconcileFailure(reconciliation));
@@ -784,9 +795,15 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
     return EXIT_USAGE;
   }
   const portHost = resolveHost(choice.host ?? MINIMAL_HOST, read.manifest.runtime);
-  const generatedSecrets = (portHost.manifest?.envVariables ?? [])
+  const envVariables = portHost.manifest?.envVariables ?? [];
+  const generatedSecrets = envVariables
     .filter((variable) => variable.generated === 'secret')
     .map((variable) => variable.name);
+  // Template-declared keys whose development value is empty: written to the
+  // operator file beside the secrets, so the member deploys without a hand edit.
+  const declaredEmpty = envVariables.filter(
+    (variable) => variable.generated !== 'secret' && variable.develop === '',
+  );
   // A custom dotenv name the generated `.env`/`.env.*` rules miss is recorded,
   // so the managed root .dockerignore lists it on every regeneration.
   const envFlag = readEnvFilePath(args.flags['dotenv']);
@@ -939,13 +956,11 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
     workspaceSecretVariables(next.members),
   );
   const readme = await readExistingText(deps.fs, joinPath(deps.dir, 'README.md'));
-  const updatedReadme = replaceTransportSection(readme, section);
-  if (updatedReadme !== undefined) {
-    modules.push({ path: 'README.md', contents: updatedReadme, managed: true });
+  const result = replaceTransportSection(readme, section);
+  if ('contents' in result) {
+    modules.push({ path: 'README.md', contents: result.contents, managed: true });
   } else {
-    deps.log(
-      `README.md has no transport section; it was left as it is. The current section is:\n${section}`,
-    );
+    deps.log(result.notice);
   }
   const files = [
     ...plan.files,
@@ -969,7 +984,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
     }
   }
 
-  if (generatedSecrets.length > 0) {
+  if (generatedSecrets.length > 0 || declaredEmpty.length > 0) {
     try {
       const operator = await operatorSecretFiles(
         deps.fs,
@@ -977,6 +992,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
         name,
         generatedSecrets,
         deps.secret,
+        envVariables,
       );
       if (operator.files.length > 0) {
         files.push(...operator.files);
@@ -1015,6 +1031,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
         : { root: deps.dir, signal: deps.interrupt },
     );
     for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
+    logPreloadCreated(deps.log, outcomes, deps.dir);
   } catch (cause) {
     const interrupted = interruptionMessage(cause);
     if (interrupted !== undefined) {

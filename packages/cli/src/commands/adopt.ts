@@ -18,6 +18,7 @@ import type { ParsedArgs } from '../args.ts';
 import { stringFlag } from '../args.ts';
 import {
   APP_VERB,
+  CONFIG_MODULE,
   EXIT_ERROR,
   EXIT_INTERRUPTED,
   EXIT_OK,
@@ -26,12 +27,13 @@ import {
 } from '../constants.ts';
 import { interruptionMessage, throwIfInterrupted } from '../utils/interruption.ts';
 import { isMissingPath } from '../utils/filesystem-errors.ts';
-import { deriveNames, escapeName, IDENTIFIER_NAME_RULE, isIdentifierSafe } from '../utils/names.ts';
+import { deriveNames, escapeName, IDENTIFIER_NAME_RULE } from '../utils/names.ts';
 import {
   assertInsideProject,
   findExisting,
   readExistingText,
   type GeneratedFile,
+  type WriteOutcome,
   joinPath,
   resolveDir,
   withFileTransaction,
@@ -47,7 +49,7 @@ import {
 } from '../workspace/adopt.ts';
 import { detectPlugins } from '../utils/plugin-detector.ts';
 import { detectTargetRuntime } from '../utils/runtime-detector.ts';
-import { workspaceContainerFiles } from '../workspace/compose.ts';
+import { dryRunLine, logPreloadCreated, workspaceContainerFiles } from '../workspace/compose.ts';
 import { workspaceK8sFiles } from '../workspace/k8s.ts';
 import {
   DISCOVERY_MODULE,
@@ -60,14 +62,21 @@ import {
   allocateDevPort,
   type WorkspaceManifest,
   MEMBERS_DIR,
+  MEMBER_NAME_RULE,
+  isMemberName,
   readPortFlag,
   readWorkspaceManifest,
   renderWorkspaceManifest,
+  workspaceProjectSlugOf,
   WORKSPACE_MANIFEST,
   WORKSPACE_VERSION,
 } from '../workspace/manifest.ts';
 import { workspaceRootFiles } from '../workspace/root-files.ts';
-import { detectProjectRuntime, workspaceProfile } from '../workspace/runtime-profile.ts';
+import {
+  detectProjectRuntime,
+  isWorkspaceRuntime,
+  workspaceProfile,
+} from '../workspace/runtime-profile.ts';
 import { DEFAULT_BROKER, brokerSpec } from '../workspace/transport.ts';
 
 import { cliInvocation } from '../templates/project-files.ts';
@@ -76,6 +85,7 @@ import {
   fullStackDevEntryVariants,
 } from '../templates/full-stack-build-files.ts';
 import { planInspectorRewrite } from '../workspace/development-ports.ts';
+import { missingModuleCalls, memberTransportModule } from '../workspace/rewire.ts';
 
 /**
  * Raised inside the conversion transaction when the conversion cannot finish.
@@ -214,10 +224,10 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
       .at(-1) ??
     '';
   const names = deriveNames(rawName);
-  if (!isIdentifierSafe(names)) {
+  if (!isMemberName(names.kebab)) {
     deps.error(
       `Cannot use "${escapeName(rawName)}" as a member name: ${IDENTIFIER_NAME_RULE} ` +
-        `Pass --name <member>.`,
+        `${MEMBER_NAME_RULE} Pass --name <member>.`,
     );
     return EXIT_USAGE;
   }
@@ -257,19 +267,34 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
   // package.json is a Node or Bun one, and converting it into a Deno workspace
   // would leave a root whose members its toolchain cannot install.
   const profile = workspaceProfile(await detectProjectRuntime(deps.fs, project, memberDir));
-  let workersProject: boolean;
+  // The same refusal `new --workspace` gives: a Worker is its own deploy unit,
+  // so a workspace cannot host it. Checked here, after the runtime is detected
+  // and before anything is planned, so a refused conversion writes nothing.
+  let unhostable: boolean;
   try {
-    workersProject =
-      (await detectTargetRuntime(deps.fs, project)) === 'cloudflare-workers' ||
+    unhostable =
+      !isWorkspaceRuntime(await detectTargetRuntime(deps.fs, project)) ||
       (memberDir !== undefined &&
-        (await detectTargetRuntime(deps.fs, memberDir)) === 'cloudflare-workers');
+        !isWorkspaceRuntime(await detectTargetRuntime(deps.fs, memberDir)));
   } catch (cause) {
     deps.error(cause instanceof Error ? cause.message : String(cause));
+    return EXIT_ERROR;
+  }
+  if (unhostable) {
+    deps.error(
+      'A Cloudflare Workers project cannot be a workspace member: each Worker is its own ' +
+        'deploy unit with its own wrangler.toml, so several of them are several deployments ' +
+        'rather than members of one; keep this project standalone.',
+    );
     return EXIT_ERROR;
   }
 
   let manifest: WorkspaceManifest = {
     version: WORKSPACE_VERSION,
+    // The root this project becomes, not the --name member: the Compose project
+    // name and the <name>-<member>:dev tags must survive a later rename, so the
+    // directory's own basename is what gets recorded.
+    name: workspaceProjectSlugOf(project),
     runtime: profile.runtime,
     basePort,
     // The default, deliberately: a project being converted has whatever broker its
@@ -286,11 +311,9 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
       },
     ],
   };
-  for (const field of (workersProject
-    ? []
-    : plugins.has('react-router-plugin')
-      ? ['inspectPort', 'vitePort']
-      : ['inspectPort']) as readonly ('inspectPort' | 'vitePort')[]) {
+  for (const field of (plugins.has('react-router-plugin')
+    ? ['inspectPort', 'vitePort']
+    : ['inspectPort']) as readonly ('inspectPort' | 'vitePort')[]) {
     const port = allocateDevPort(manifest);
     if (port === undefined) {
       deps.error('No development ports remain; choose a lower --port.');
@@ -340,10 +363,34 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
     path: joinPath(memberRoot, DISCOVERY_MODULE),
     contents: renderDiscoveryModule(manifest.members[0]!, manifest.members, profile),
   });
+  // The transport module, composed the same way the workspace's own members are:
+  // rendered at plan time so a dry run prints it under "would create". The
+  // preflight below refuses a move/write overlap before either run mode acts;
+  // containment covers the path itself. The plugins this command unioned from
+  // the project are passed in, because the member does not exist on disk yet —
+  // the renderer cannot read it.
+  created.push(
+    await memberTransportModule(deps.fs, project, manifest, manifest.members[0]!, plugins),
+  );
   for (const file of workspaceContainerFiles(manifest, transport, profile)) created.push(file);
   for (const file of workspaceK8sFiles(manifest, transport)) created.push(file);
 
   const planned = created.map((file) => ({ ...file, path: joinPath(project, file.path) }));
+  const movedDestinations = new Set(plan.files.map((file) => joinPath(project, file.to)));
+  const moveWriteCollisions = planned.flatMap((file) => {
+    if (file.createOnly === true) return [];
+    const move = plan.files.find((candidate) => joinPath(project, candidate.to) === file.path);
+    return move === undefined ? [] : [{ file, from: move.from }];
+  });
+  if (moveWriteCollisions.length > 0) {
+    deps.error('Refusing to overwrite project files that will be moved to planned write paths:');
+    for (const { file, from } of moveWriteCollisions) {
+      deps.error(
+        `  ${escapeName(from)} (would move to ${escapeName(file.path.slice(project.length + 1))}, which adopt writes): Move or rename the project's file, then run setu adopt again.`,
+      );
+    }
+    return EXIT_ERROR;
+  }
 
   // The check runs against the POST-MOVE state, because the moves happen first:
   // anything this is about to relocate is no longer at the root by the time the
@@ -392,7 +439,11 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
     for (const file of plan.files) {
       deps.log(`would move ${escapeName(file.from)} -> ${escapeName(file.to)}`);
     }
-    for (const file of planned) deps.log(`would create ${escapeName(file.path)}`);
+    for (const file of planned) {
+      // A move landing on this path is the file's own line — the move line covers it.
+      if (movedDestinations.has(file.path)) continue;
+      deps.log(await dryRunLine(deps.fs, file, 'would create'));
+    }
     // Reported here too: a dry run that prints a clean plan for a conversion the
     // real run refuses is worse than no dry run.
     for (const path of collisions) deps.log(`WOULD REFUSE: ${escapeName(path)} already exists`);
@@ -427,8 +478,9 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
       deps.log(`kept ${directory}/ — it still holds files this did not move`);
     }
 
+    let outcomes: readonly WriteOutcome[];
     try {
-      await writeFiles(
+      outcomes = await writeFiles(
         deps.fs,
         await formatForTarget(planned, profile.runtime, project, deps.error),
         deps.interrupt === undefined
@@ -444,7 +496,11 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
         `Failed to write: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
       ]);
     }
-    for (const file of planned) deps.log(`created ${escapeName(file.path)}`);
+    for (const outcome of outcomes) {
+      if (outcome.outcome !== 'created') continue;
+      deps.log(`created ${escapeName(outcome.path)}`);
+    }
+    logPreloadCreated(deps.log, outcomes, project);
 
     // The entry has to bind the allocated port rather than the literal it carried as
     // a standalone project, or the member answers nothing at the address its
@@ -462,7 +518,7 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
           )}`,
         ]);
       }
-      // A Workers project has src/index.ts and no main.ts to rewrite.
+      // No main.ts to rewrite.
     }
     if (rewritten !== undefined) {
       try {
@@ -491,77 +547,75 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
       }
     }
 
-    if (!workersProject) {
-      try {
-        const memberDir = joinPath(project, memberRoot);
-        const inspector = await planInspectorRewrite(
+    try {
+      const memberDir = joinPath(project, memberRoot);
+      const inspector = await planInspectorRewrite(
+        deps.fs,
+        memberDir,
+        profile.runtime,
+        manifest.members[0]!.inspectPort!,
+        deps.log,
+      );
+      if (inspector.length > 0)
+        await writeFiles(
           deps.fs,
-          memberDir,
-          profile.runtime,
-          manifest.members[0]!.inspectPort!,
-          deps.log,
+          inspector,
+          deps.interrupt === undefined
+            ? { root: project }
+            : { root: project, signal: deps.interrupt },
         );
-        if (inspector.length > 0)
+      if (plugins.has('react-router-plugin')) {
+        const devPath = joinPath(memberDir, 'dev.ts');
+        const source = await readExistingText(deps.fs, devPath);
+        const variants = fullStackDevEntryVariants(profile.runtime);
+        const formattedStandalone = await formatForTarget(
+          variants,
+          profile.runtime,
+          memberDir,
+          deps.error,
+        );
+        if (source === undefined) {
+          // No dev.ts: nothing reads a Vite port to rewrite or to point at.
+        } else if (
+          [...variants, ...formattedStandalone].some((variant) => source === variant.contents)
+        )
           await writeFiles(
             deps.fs,
-            inspector,
+            await formatForTarget(
+              [
+                {
+                  path: devPath,
+                  contents: renderFullStackDevEntry(
+                    {
+                      symbol: SERVICE_PORT_EXPORT,
+                      from: DISCOVERY_SPECIFIER,
+                    },
+                    profile.runtime,
+                  ).contents,
+                  managed: true,
+                },
+              ],
+              profile.runtime,
+              memberDir,
+              deps.error,
+            ),
             deps.interrupt === undefined
               ? { root: project }
               : { root: project, signal: deps.interrupt },
           );
-        if (plugins.has('react-router-plugin')) {
-          const devPath = joinPath(memberDir, 'dev.ts');
-          const source = await readExistingText(deps.fs, devPath);
-          const variants = fullStackDevEntryVariants(profile.runtime);
-          const formattedStandalone = await formatForTarget(
-            variants,
-            profile.runtime,
-            memberDir,
-            deps.error,
+        else {
+          deps.log(
+            `Set the two development port lines in ${escapeName(devPath)} from the discovery module:`,
           );
-          if (source === undefined) {
-            // No dev.ts: nothing reads a Vite port to rewrite or to point at.
-          } else if (
-            [...variants, ...formattedStandalone].some((variant) => source === variant.contents)
-          )
-            await writeFiles(
-              deps.fs,
-              await formatForTarget(
-                [
-                  {
-                    path: devPath,
-                    contents: renderFullStackDevEntry(
-                      {
-                        symbol: SERVICE_PORT_EXPORT,
-                        from: DISCOVERY_SPECIFIER,
-                      },
-                      profile.runtime,
-                    ).contents,
-                    managed: true,
-                  },
-                ],
-                profile.runtime,
-                memberDir,
-                deps.error,
-              ),
-              deps.interrupt === undefined
-                ? { root: project }
-                : { root: project, signal: deps.interrupt },
-            );
-          else {
-            deps.log(
-              `Set the two development port lines in ${escapeName(devPath)} from the discovery module:`,
-            );
-            deps.log(`  import { SERVICE_PORT, VITE_PORT } from '${DISCOVERY_SPECIFIER}';`);
-            deps.log('  const port = SERVICE_PORT; const vitePort = VITE_PORT;');
-          }
+          deps.log(`  import { SERVICE_PORT, VITE_PORT } from '${DISCOVERY_SPECIFIER}';`);
+          deps.log('  const port = SERVICE_PORT; const vitePort = VITE_PORT;');
         }
-      } catch (cause) {
-        if (interruptionMessage(cause) !== undefined) throw cause;
-        throw new AdoptAbortedError([
-          `Failed to rewrite member development entries: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-        ]);
       }
+    } catch (cause) {
+      if (interruptionMessage(cause) !== undefined) throw cause;
+      throw new AdoptAbortedError([
+        `Failed to rewrite member development entries: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
+      ]);
     }
 
     // A pre-0.9 project pins the framework through JSR or its npm alias, which
@@ -623,12 +677,21 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
     // beside a conversion that was refused or rolled back would describe work
     // the developer never has to do.
     for (const note of plan.notes ?? []) deps.log(note);
-    if (rewritten === undefined && !workersProject) {
+    if (rewritten === undefined) {
       deps.log('');
       deps.log(`Its entry does not carry the start line this rewrites, so bind the allocated`);
       deps.log(`port yourself — two lines in ${joinPath(memberRoot, 'main.ts')}:`);
       deps.log(`  import { ${SERVICE_PORT_EXPORT} } from '${DISCOVERY_SPECIFIER}';`);
       deps.log(`  await app.start({ port: ${SERVICE_PORT_EXPORT} });`);
+    }
+    // The lines the config is missing to call the transport module, printed once
+    // — after a successful conversion, like the other post-success notes, and
+    // never written into the config: adopt writes no source.
+    const missing = await missingModuleCalls(deps.fs, project, manifest, manifest.members[0]!);
+    if (missing.length > 0) {
+      deps.log('');
+      deps.log(`Before a broker or RPC switch, add to ${joinPath(memberRoot, CONFIG_MODULE)}:`);
+      for (const line of missing) deps.log(`  ${line}`);
     }
     deps.log('');
     deps.log('Next:');

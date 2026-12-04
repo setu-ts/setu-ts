@@ -114,6 +114,7 @@ describe('commands refuse to follow a link inside a project', () => {
       `${ws}/setu.workspace.json`,
       renderWorkspaceManifest({
         version: 2,
+        name: 'ws',
         basePort: 8600,
         devtoolBasePort: 8700,
         runtime: 'deno',

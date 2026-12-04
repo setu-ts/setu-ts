@@ -14,6 +14,7 @@ import { diagnoseProject, type ProjectDiagnosis } from '../diagnostics/diagnose.
 import { refuseDuplicateNames, renderGenerateFindings } from '../diagnostics/render.ts';
 import type { ParsedArgs } from '../args.ts';
 import { stringFlag } from '../args.ts';
+import { refuseSymlinkedMember } from '../utils/symlinked-member.ts';
 import {
   APP_VERB,
   EXIT_ERROR,
@@ -95,6 +96,12 @@ export interface GenerateDependencies extends IProjectLockDependencies {
   readonly runCommand?: CommandRunner;
   /** The project directory to operate on (absolute). */
   readonly cwd: string;
+  /**
+   * The shell's logical working directory, when it is absolute and resolves to
+   * the same place as the physical `cwd`. Used ONLY to refuse a write through a
+   * symlinked workspace member; it never authorizes one.
+   */
+  readonly logicalCwd?: string;
   /** Wall-clock milliseconds, for timestamped output. */
   readonly now: () => number;
   /** Writes a line of normal output. */
@@ -196,6 +203,21 @@ export async function runGenerateCommand(
     kind === LIBRARY_VERB ||
     runtimeValue === undefined ||
     (typeof runtimeValue === 'string' && isTargetRuntime(runtimeValue));
+  // A member reached through a link refuses before the write lock is taken: the lock
+  // itself is a directory written at the link's target (security audit F2).
+  if (args.flags.help !== true && args.flags.h !== true) {
+    const refusal = await refuseSymlinkedMember(
+      deps.fs,
+      deps.logicalCwd,
+      stringFlag(args.flags, 'dir'),
+      deps.cwd,
+      'setu generate',
+    );
+    if (refusal !== undefined) {
+      deps.error(refusal);
+      return EXIT_ERROR;
+    }
+  }
   return await runWithProjectLock(
     deps,
     dir,

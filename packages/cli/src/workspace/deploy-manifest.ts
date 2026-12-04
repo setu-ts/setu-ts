@@ -1,11 +1,13 @@
 /**
  * Turns the generated `k8s/members.yaml` into what `setu workspace deploy` applies (M122 §3.8).
  *
- * The file ON DISK is applied, not a fresh render, because the generated `k8s/README.md` tells
- * developers to edit probe paths there. Deploy fills the two placeholders and points each member's
- * `image:` line at the image it just built — in the manifest, rather than with `kubectl set
- * image` afterwards, which would roll every Deployment out a second time. Anything it cannot do
- * with certainty is refused before an image is built.
+ * The file on disk is applied, and it is the render: `workspace deploy` compares it with
+ * the render of `setu.workspace.json` (whose `deploy` blocks carry probe paths and
+ * sizing) and refuses on a difference rather than applying stale values. Deploy
+ * fills the two placeholders and points each member's `image:` line
+ * at the image it just built — in the manifest, rather than with `kubectl set image` afterwards,
+ * which would roll every Deployment out a second time. Anything it cannot do with certainty is
+ * refused before an image is built.
  *
  * @module
  */
@@ -25,6 +27,13 @@ export interface DeployManifestInputs {
   readonly namespace: string;
   /** The workspace name, for the `part-of` labels. */
   readonly workspace: string;
+  /**
+   * The workspace's recorded project name, from the manifest. The generated `image:` line is
+   * `image: <name>-<member>:dev`, so the line deploy looks for is keyed on this name, never on
+   * the directory the workspace happens to live in — renaming the directory would otherwise
+   * change which line the regex cannot find.
+   */
+  readonly name: string;
   /** Each member's built image reference, keyed by member name, in manifest order. */
   readonly images: ReadonlyMap<string, string>;
   /** Existing registry Secret names to attach to each member's pod spec. */
@@ -76,16 +85,18 @@ export function prepareDeployManifest(
     }
   }
   for (const [member, image] of inputs.images) {
-    // The line the generator writes: `image: <member>:dev`, nothing after it.
-    // `[ \t]*`, never `\s*`: `\s` spans newlines, and a hostile file of blank lines then
-    // backtracks quadratically (M122 re-audit N3: 40k newlines took 0.8 s).
-    const line = new RegExp(`^([ \\t]*image:[ \\t]*)${literal(member)}:dev[ \\t]*$`, 'gm');
+    // The line the generator writes: `image: <name>-<member>:dev`, nothing after it, where
+    // <name> is the workspace's recorded project name. `[ \t]*`, never `\s*`: `\s` spans
+    // newlines, and a hostile file of blank lines then backtracks quadratically (M122
+    // re-audit N3: 40k newlines took 0.8 s).
+    const tag = `${inputs.name}-${member}`;
+    const line = new RegExp(`^([ \\t]*image:[ \\t]*)${literal(tag)}:dev[ \\t]*$`, 'gm');
     const matches = [...filled.matchAll(line)].length;
     if (matches !== 1) {
       return {
         ok: false,
         message:
-          `k8s/members.yaml has ${matches === 0 ? 'no' : matches} \`image: ${member}:dev\` line` +
+          `k8s/members.yaml has ${matches === 0 ? 'no' : matches} \`image: ${tag}:dev\` line` +
           `${matches === 0 ? '' : 's'}, so deploy cannot tell which image to point at. Restore ` +
           `the generated line for ${member}, or apply that member by hand.`,
       };

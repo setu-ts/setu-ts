@@ -2,6 +2,7 @@
 import { isAbsolute } from 'node:path';
 import type { ParsedArgs } from '../args.ts';
 import { stringFlag } from '../args.ts';
+import { refuseSymlinkedMember } from '../utils/symlinked-member.ts';
 import { EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, EXIT_USAGE } from '../constants.ts';
 import { readClientDocument, type IClientDocumentDependencies } from '../client/document-source.ts';
 import { CLIENT_MARKER, generateClientFile, type ClientPackageLoader } from '../client/generate.ts';
@@ -22,6 +23,12 @@ import { escapeName } from '../utils/names.ts';
 /** External effects and the installed-package loading seam. */
 export interface IClientCommandDependencies extends IClientDocumentDependencies {
   readonly importFromProject?: ClientPackageLoader;
+  /**
+   * The shell's logical working directory, when it is absolute and resolves to
+   * the same place as the physical `cwd`. Used ONLY to refuse a write through a
+   * symlinked workspace member; it never authorizes one.
+   */
+  readonly logicalCwd?: string;
 }
 
 /**
@@ -83,6 +90,19 @@ export async function runClientCommand(
     return EXIT_USAGE;
   }
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
+  // A member reached through a link refuses before anything is planned: the
+  // client writes into a member, so a link would put the write in the wrong place.
+  const refusal = await refuseSymlinkedMember(
+    deps.fs,
+    deps.logicalCwd,
+    stringFlag(args.flags, 'dir'),
+    deps.cwd,
+    'setu client',
+  );
+  if (refusal !== undefined) {
+    deps.error(refusal);
+    return EXIT_ERROR;
+  }
   const output = stringFlag(args.flags, 'output') ?? 'src/clientsdk/api.ts';
   if (isAbsolute(output) || /^[A-Za-z]:/.test(output) || !output.endsWith('.ts')) {
     deps.error('--output must be a relative .ts path inside the project.');

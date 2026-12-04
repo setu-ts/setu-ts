@@ -1,5 +1,7 @@
 import { VERSION } from '../../../src/constants.ts';
 import { describe, expect, it } from 'vitest';
+import { createFakeFs } from '../../fixtures/fake-fs.ts';
+import { runCli } from '../../../src/cli.ts';
 import { firstDuplicatePath } from '../../../src/utils/file-writer.ts';
 import {
   workspaceRootFiles,
@@ -52,16 +54,16 @@ describe('workspaceRootFiles', () => {
     }
     const section = renderTransportSection(HTTP, DENO);
     const before = `user intro\n${section}\nuser footer`;
-    expect(replaceTransportSection(before, 'replacement')).toBe(
-      'user intro\nreplacement\nuser footer',
-    );
+    expect(replaceTransportSection(before, 'replacement')).toEqual({
+      contents: 'user intro\nreplacement\nuser footer',
+    });
     for (const source of [
       undefined,
       '',
       TRANSPORT_README_MARKERS.start,
       TRANSPORT_README_MARKERS.end + TRANSPORT_README_MARKERS.start,
     ])
-      expect(replaceTransportSection(source, section)).toBeUndefined();
+      expect('notice' in replaceTransportSection(source, section)).toBe(true);
   });
   it('ignores production outputs and selects the hoisted linker only on Bun', () => {
     for (const runtime of ['deno', 'node', 'bun'] as const) {
@@ -202,11 +204,13 @@ describe('workspaceRootFiles', () => {
   it('starts the workspace manifest empty, at the supported version', () => {
     const manifest = JSON.parse(contentsOf(WORKSPACE_MANIFEST)) as {
       version: number;
+      name: string;
       basePort: number;
       members: unknown[];
     };
     expect(manifest).toEqual({
       version: WORKSPACE_VERSION,
+      name: 'acme',
       runtime: 'deno',
       basePort: 3000,
       broker: 'memory',
@@ -301,10 +305,118 @@ describe('the workspace README transport section', () => {
   // generated README is where they would look for it.
   it('carries the transport operational note when it has one', () => {
     expect(readmeFor('pubsub').replace(/\s+/g, ' ')).toContain('Topics are NOT');
-    expect(readmeFor('service-bus')).toContain('NO entities');
+    // The note now names the administration endpoint on 5300 and the failure a
+    // developer meets without the admin variable.
+    expect(readmeFor('service-bus')).toContain('administration endpoint on 5300');
+    expect(readmeFor('service-bus')).toContain('ReplyInboxUnavailableError');
     // V9-17: the subject scope every member must use, stated where a workspace
     // developer will look before publishing.
     expect(readmeFor('nats')).toContain('must start with `app.`');
     expect(readmeFor('nats')).toContain("topic: 'app.realtime'");
+  });
+});
+
+describe('the transport section notice', () => {
+  const section = renderTransportSection(HTTP, DENO);
+
+  function noticeOf(source: string | undefined): string {
+    const result = replaceTransportSection(source, section);
+    expect('notice' in result, 'the notice must be returned').toBe(true);
+    return 'notice' in result ? result.notice : '';
+  }
+
+  it('names both markers when the README has none', () => {
+    const notice = noticeOf('# My own README\n');
+    expect(notice).toContain(
+      'README.md has no `<!-- setu:transport -->` … `<!-- /setu:transport -->` markers around a transport section, so it was left as it is.',
+    );
+    expect(notice).toContain(
+      'Paste the section below where it belongs; it carries both markers, so later changes keep it current:',
+    );
+    // The section is still printed below the notice, with both markers, so the
+    // instruction never asks for a second pair around it.
+    expect(notice).toContain(section);
+    expect(section).toContain(TRANSPORT_README_MARKERS.start);
+    expect(section).toContain(TRANSPORT_README_MARKERS.end);
+    expect(notice).not.toContain('between those two lines');
+  });
+
+  it('names only the missing marker when only the start marker is present', () => {
+    const notice = noticeOf(`# Mine\n${TRANSPORT_README_MARKERS.start}\n`);
+    expect(notice).toContain(
+      'README.md has no `<!-- /setu:transport -->` marker after its `<!-- setu:transport -->` line, so it was left as it is.',
+    );
+    expect(notice).not.toContain('markers around');
+    expect(notice).toContain(
+      'Replace that `<!-- setu:transport -->` line and the old section text after it with the section below, which carries both markers:',
+    );
+    expect(notice).toContain(section);
+  });
+
+  it('treats a `## Transport` heading without markers the same as no markers at all', () => {
+    const withHeading = noticeOf('# Mine\n\n## Transport\n\nSome prose, no markers.\n');
+    const withoutHeading = noticeOf('# Mine\n');
+    expect(withHeading).toBe(withoutHeading);
+  });
+
+  it('finds the closing marker after the opening one, not a stray one above it', () => {
+    const readme = `intro\n${TRANSPORT_README_MARKERS.end}\n${TRANSPORT_README_MARKERS.start}\nold\n${TRANSPORT_README_MARKERS.end}\nfooter`;
+    const result = replaceTransportSection(readme, 'replacement');
+    expect('contents' in result ? result.contents : '').toBe(
+      `intro\n${TRANSPORT_README_MARKERS.end}\nreplacement\nfooter`,
+    );
+  });
+
+  it('replaces the section when both markers are present', () => {
+    const before = `user intro\n${section}\nuser footer`;
+    const result = replaceTransportSection(before, 'replacement');
+    expect('contents' in result).toBe(true);
+    expect('contents' in result ? result.contents : '').toBe(
+      'user intro\nreplacement\nuser footer',
+    );
+  });
+});
+
+describe('the one notice through every command that replaces the section', () => {
+  it('drives generate app, add and a broker switch on the same README and asserts the same notice', async () => {
+    const fs = createFakeFs();
+    const out: string[] = [];
+    const err: string[] = [];
+    const run = (args: readonly string[], cwd: string) =>
+      runCli(args, {
+        fs,
+        cwd,
+        now: () => 0,
+        log: (line) => out.push(line),
+        error: (line) => err.push(line),
+        secret: () => 's'.repeat(64),
+      });
+    expect(await run(['new', 'ws', '--workspace', '--runtime', 'deno'], '/w'), err.join('\n')).toBe(
+      0,
+    );
+    expect(await run(['g', 'app', 'orders', '--template', 'rest'], '/w/ws'), err.join('\n')).toBe(
+      0,
+    );
+    // A developer-owned README, with no markers, on the one path every command reads.
+    await fs.writeFile('/w/ws/README.md', new TextEncoder().encode('# Mine\n'));
+    out.length = 0;
+    expect(await run(['g', 'app', 'billing', '--template', 'rest'], '/w/ws'), err.join('\n')).toBe(
+      0,
+    );
+    const fromGenerate = out.join('\n');
+    out.length = 0;
+    expect(await run(['add', 'auth'], '/w/ws/apps/orders'), err.join('\n')).toBe(0);
+    const fromAdd = out.join('\n');
+    out.length = 0;
+    expect(await run(['workspace', 'broker', 'redis'], '/w/ws'), err.join('\n')).toBe(0);
+    const fromSwitch = out.join('\n');
+    // One capability, one implementation: all three commands print the same notice.
+    const fixed =
+      'README.md has no `<!-- setu:transport -->` … `<!-- /setu:transport -->` markers around a transport section, so it was left as it is. Paste the section below where it belongs;';
+    expect(fromGenerate).toContain(fixed);
+    expect(fromAdd).toContain(fixed);
+    expect(fromSwitch).toContain(fixed);
+    // And the file the developer owns is left byte for byte, in all three arms.
+    expect(fs.read('/w/ws/README.md')).toBe('# Mine\n');
   });
 });

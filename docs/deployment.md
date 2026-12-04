@@ -545,11 +545,11 @@ Everything above is about **this repository's** images and objects, which build 
 [`apps/`](../apps/). A workspace created with `setu new --workspace` gets its own, generated and
 regenerated for every member:
 
-| Path                  | What it is                                                                                                           |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `docker/Dockerfile`   | One parameterized image: `docker build -f docker/Dockerfile --build-arg MEMBER=orders -t orders:dev .`               |
-| `docker/compose.yaml` | Every member plus the transport's broker, each member on its allocated port                                          |
-| `k8s/members.yaml`    | A Deployment and a Service per member, plus a `<member>-transport` ConfigMap when the broker has connection defaults |
+| Path                  | What it is                                                                                                                                                                                      |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `docker/Dockerfile`   | One parameterized image: `docker build -f docker/Dockerfile --build-arg MEMBER=orders -t <name>-orders:dev .`, where `<name>` is the workspace name in `setu.workspace.json`                    |
+| `docker/compose.yaml` | Every member plus the transport's broker, each member on its allocated port                                                                                                                     |
+| `k8s/members.yaml`    | A Deployment and two Services per member: the stable `<member>` Service and the headless `<member>-pods` Service, plus a `<member>-transport` ConfigMap when the broker has connection defaults |
 
 Each member's optional `generatedSecrets` in `setu.workspace.json` records secret variable names
 such as `SESSION_SECRET` and `JWT_SECRET`. `generate app` records a template's generated secrets;
@@ -564,6 +564,45 @@ image never copies the member's secrets. The list only grows: a path stays liste
 moves to another file, because the old file may still hold a secret the CLI generated. Each path
 follows the `--dotenv` grammar: relative segments of letters, digits, `.`, `_` and `-`, not ending
 in `.example`, which is the committed example's name.
+
+`WorkspaceManifest.name` records the Compose project name. A legacy manifest without it derives the
+name from the root directory's basename, and the next write records it. Slugging lower-cases the
+basename, drops characters outside lower-case ASCII letters, digits, `_` and `-`, drops leading and
+trailing separators, preserves a single `_`, a double `__`, and hyphen runs, and collapses other
+separator runs to `-`; `setu-workspace` is the fallback when nothing remains. A recorded name
+outside the combined Compose/Docker grammar is refused rather than re-slugged.
+
+`WorkspaceMember.name` is the member's directory under `apps/` and its service name. It must already
+be its normalized kebab-case identifier and a safe path segment. A workspace member also may not end
+in `-pods` and may be at most 58 characters, so its generated `<member>-pods` Service is a unique
+Kubernetes DNS label.
+
+Each member may carry a `deploy` object in `setu.workspace.json`. An absent field keeps its default.
+
+| Field                                                            | Accepted value                                                                                                                                                                                                                                                                     | Default            |
+| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
+| `replicas`                                                       | A safe integer from 1 through 2147483647.                                                                                                                                                                                                                                          | `1`                |
+| `resources.cpuRequest`                                           | A Kubernetes quantity in a narrow form: one to 19 digits, optionally a point and one to three decimals, then an optional suffix (`Ki` to `Ei`, `m`, `k`, `M`, `G`, `T`, `P`, `E`), with no exponent; zero, or a whole number of thousandths (at least `1m`), at most 2^63-1 cores. | `50m`              |
+| `resources.memoryRequest`                                        | The same grammar; a whole number of bytes up to 2^63-1, at most the effective `resources.memoryLimit`.                                                                                                                                                                             | `128Mi`            |
+| `resources.memoryLimit`                                          | The same grammar; a whole number of bytes up to 2^63-1, at least the effective `resources.memoryRequest`.                                                                                                                                                                          | `512Mi`            |
+| `readiness.path` / `liveness.path`                               | A leading slash followed by letters, digits, `.`, `_`, `~`, `/` or `-`; read only where HTTP probes render (`healthProbes: true`); on any other member it is ignored, with a warning.                                                                                              | `/ready` / `/live` |
+| `readiness.initialDelaySeconds` / `liveness.initialDelaySeconds` | An integer from 0 through 2147483647.                                                                                                                                                                                                                                              | `2` / `10`         |
+| `readiness.periodSeconds` / `liveness.periodSeconds`             | An integer from 1 through 2147483647.                                                                                                                                                                                                                                              | `5` / `10`         |
+| `healthcheck.interval` / `healthcheck.startPeriod`               | An integer immediately followed by `ms`, `s`, `m` or `h`, at most 2^63-1 nanoseconds (`2562047h`). Compose renders a healthcheck only for a member with `healthProbes: true`; on any other member `healthcheck` is ignored, with a warning.                                        | `5s` / `30s`       |
+| `healthcheck.retries`                                            | An integer from 1 through 2147483647.                                                                                                                                                                                                                                              | `10`               |
+
+An invalid known value refuses the whole manifest with `invalid-deploy-setting`, the exact field
+path and its requirement. An unknown key, at any level, is ignored and kept in `setu.workspace.json`
+until you fix or remove it, with one warning per unknown key, per run, from the commands that
+rewrite or deploy workspace files: `setu sync`, `setu generate app`,
+`setu workspace ports --reallocate`, `setu workspace broker`, `setu workspace rpc`,
+`setu workspace build`, `setu workspace deploy`, `setu devtool enable`, and `setu add` when it
+rewrites them; the renderers do not read it, and a known key with an invalid value still refuses.
+
+The generated discovery module exports `discoveryOptions()`. It returns the static sibling map for
+Compose and local runs, and the SRV arm over each `<member>-pods` headless Service when
+`SETU_DISCOVERY=dns`; `POD_NAMESPACE` comes from the downward API. After changing the manifest, run
+root `setu sync` to regenerate the managed Compose, Kubernetes and Dockerfile files.
 
 Compose requires a separate shell value per member, overriding its development `.env`. For a member
 named `web` with both secrets, export its required keys before starting the stack:
@@ -600,9 +639,12 @@ an HTTP probe against a member that serves neither path would fail readiness for
 `prometheus.io/path` annotations. `setu generate app --template <name>` records both flags, because
 every named template registers `HealthPlugin` and `MetricsPlugin`; `setu adopt` records each from
 the installed health or metrics plugin, or from a starter package, which registers both. To switch a
-TCP member to HTTP probes, add `HealthPlugin` and `healthProbes: true` to its record. Deploy applies
-`k8s/members.yaml` as written, and only `setu generate app`, `setu adopt` and
-`setu workspace ports --reallocate` rewrite that file, so change the member's probes there as well.
+TCP member to HTTP probes, add `HealthPlugin` and `healthProbes: true` to its record. Set custom
+probe paths in the member's `deploy.readiness` / `deploy.liveness` blocks, then run root
+`setu sync`. Deploy applies `k8s/members.yaml` only when it matches the render of
+`setu.workspace.json` after target formatting. Deno formatting-only quote changes are normalized; a
+semantic edit is still refused with
+``k8s/members.yaml does not match setu.workspace.json; run `setu sync` ``.
 
 ### Build, test and deploy from the root
 
@@ -619,8 +661,10 @@ setu workspace deploy                       # build, ship, apply k8s/, wait for 
 
 `deploy` loads the images into a `kind-<cluster>` context's cluster, or pushes them to `--registry`
 for any other context. It applies the namespace (`--namespace`, default the workspace directory
-name), one Secret per member, and `k8s/members.yaml` as it is on disk with the namespace and each
-member's image filled in, then waits for `kubectl rollout status` (`--timeout`, default `120s`).
+name), one Secret per member, and `k8s/members.yaml` with the namespace and each member's image
+filled in, then waits for `kubectl rollout status` (`--timeout`, default `120s`). Before building,
+deploy refuses a `k8s/members.yaml` that differs from the manifest's render; root `setu sync`
+regenerates it.
 
 For an authenticated image registry, pass `--pull-secret <name>` once per existing registry Secret
 in that namespace. Deploy checks the namespace and Secret names before building, including under
@@ -652,11 +696,28 @@ a changed Secret changes the template and Kubernetes rolls the member out — a 
 tree keeps the tag and the manifest and would otherwise leave the old value live, and the annotation
 keeps a re-run after a partial failure from losing the rollout. After the apply, deploy reads each
 member's pod template back from the cluster and sets the annotation with `kubectl patch` wherever it
-is not current — a `members.yaml` from before the annotation, a hand-edited one, or an earlier
-deploy that failed part-way — so the cluster's state, not the run's history, decides what rolls out.
+is not current — a `members.yaml` from before the annotation or an earlier deploy that failed
+part-way — so the cluster's state, not the run's history, decides what rolls out. After the rollout
+deploy reads each Secret's `resourceVersion` and pod-template stamp once more, and exits 1 instead
+of reporting success when either is not what this run applied: a Secret another deploy rotated
+meanwhile (run the deploy again), or a template something in the cluster rewrites (an admission
+policy changing the annotation). That read needs the `get` verb on Secrets in the namespace, beside
+what applying them needs. Before building, dry runs included, deploy asks `kubectl auth can-i get`
+for each member Secret and refuses, naming the Secret, when the answer is no (or cannot be read), so
+nothing is built or applied. On Secrets, deploy uses `create` and `patch` on each member Secret
+(`<member>-env`, through server-side apply) and then `get` on it, and `get` alone on each
+`--pull-secret` name. Narrowing the `get` rules limits reads through the Secrets API only: an
+identity that can apply Deployments can still reach any Secret in the namespace through a pod.
 Deploy reads the values files, `.env.example` and `k8s/members.yaml` only as regular files inside
 the workspace, never through a symbolic link: a branch that replaced `k8s/secrets/<member>` with a
 link could otherwise load any dotenv file on the host into a pod its code runs in.
+
+A Pub/Sub or Service Bus member's committed `.env.example` also declares its broker's data
+connection beside the emulator row — `PUBSUB_PROJECT_ID` or `SERVICE_BUS_CONNECTION_STRING` — so
+deploy refuses an operator file missing that name, by name. The emulator rows themselves are
+Compose-only, so they are never required in the Secret: the cluster has no emulator host, and a
+deployed emulator member takes its data connection from the Secret, not from the generated Compose
+defaults.
 
 For production, keep the values in a secret manager —
 [Sealed Secrets](https://github.com/bitnami-labs/sealed-secrets) or
@@ -739,10 +800,13 @@ npm start
 docker build -t my-service .
 ```
 
-Workspace builds use `docker build -f docker/Dockerfile --build-arg MEMBER=orders -t orders .`.
-Shared libraries are bundled, their production dependencies stay external and are installed with the
-member. A runtime import of a devDependency fails the build. `start:dev` and `start:debug` run
-source; production start never rebuilds. Full-stack main.ts passes its compiled server module to
+A workspace member built by hand uses
+`docker build -f docker/Dockerfile --build-arg MEMBER=orders -t <name>-orders:dev .`, where `<name>`
+is the workspace name in `setu.workspace.json`: the tag Compose and `k8s/members.yaml` use.
+`setu workspace build` tags `<member>:<tag>` instead (see [the CLI guide](./cli.md) for the default
+tag). Shared libraries are bundled, their production dependencies stay external and are installed
+with the member. A runtime import of a devDependency fails the build. `start:dev` and `start:debug`
+run source; production start never rebuilds. Full-stack main.ts passes its compiled server module to
 createApp so its location survives bundling. User import.meta.url paths move with the bundle:
 resolve application data from process.cwd() or pass modules in explicitly.
 

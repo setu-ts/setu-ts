@@ -50,5 +50,5 @@ export function queueOptions(): QueuePluginOptions {
  * @returns The plugins to register
  */
 export function transportPlugins(): readonly IPlugin[] {
-  return [GrpcPlugin({ serve: false, clients: { billing: { basePath: '/grpc' } } })];
+  return [GrpcPlugin({ serve: false, clients: { billing: {} } })];
 }

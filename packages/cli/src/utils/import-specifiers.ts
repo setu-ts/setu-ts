@@ -35,6 +35,8 @@ export interface ISpecifierSpan {
   readonly typeOnly: boolean;
   /** A static declaration or an `import('…')` call. */
   readonly kind: 'static' | 'dynamic';
+  /** Whether a static declaration imports bindings or only re-exports names. */
+  readonly declarationKind?: 'import' | 'export';
   /** Static import declaration and its local bindings; absent for re-exports and dynamic loads. */
   readonly declaration?: {
     readonly start: number;
@@ -42,6 +44,10 @@ export interface ISpecifierSpan {
     readonly bindings: readonly string[];
     /** Value imports whose exported and local names are the same. */
     readonly named: readonly string[];
+    /** Every runtime value import as its exported name and local binding. */
+    readonly valuePairs: readonly (readonly [string, string])[];
+    /** The runtime namespace bindings (`import * as name`). */
+    readonly namespaces: readonly string[];
   };
 }
 
@@ -267,25 +273,42 @@ function importBindings(
   start: number,
   end: number,
   typeOnly: boolean,
-): { bindings: readonly string[]; named: readonly string[] } | undefined {
+):
+  | {
+      bindings: readonly string[];
+      named: readonly string[];
+      valuePairs: readonly (readonly [string, string])[];
+      namespaces: readonly string[];
+    }
+  | undefined {
   const bindings: string[] = [];
   const named: string[] = [];
+  const valuePairs: [string, string][] = [];
+  const namespaces: string[] = [];
   let at = start + (typeOnly ? 1 : 0);
   if (at < end && tokens[at]?.kind === 'word') {
-    bindings.push(tokens[at++]!.text);
+    const local = tokens[at++]!.text;
+    bindings.push(local);
+    if (!typeOnly) {
+      valuePairs.push(['default', local]);
+    }
     if (at < end) {
       if (tokens[at]?.text !== ',') return undefined;
       at++;
     }
   }
-  if (at === end) return { bindings, named };
+  if (at === end) return { bindings, named, valuePairs, namespaces };
   if (
     tokens[at]?.text === '*' &&
     tokens[at + 1]?.text === 'as' &&
     tokens[at + 2]?.kind === 'word'
   ) {
-    bindings.push(tokens[at + 2]!.text);
-    return at + 3 === end ? { bindings, named } : undefined;
+    const local = tokens[at + 2]!.text;
+    bindings.push(local);
+    if (!typeOnly) {
+      namespaces.push(local);
+    }
+    return at + 3 === end ? { bindings, named, valuePairs, namespaces } : undefined;
   }
   if (tokens[at++]?.text !== '{') return undefined;
   while (at < end && tokens[at]?.text !== '}') {
@@ -304,11 +327,16 @@ function importBindings(
       local = alias;
     }
     bindings.push(local.text);
-    if (!typeOnly && !entryType && local.text === exported.text) named.push(local.text);
+    if (!typeOnly && !entryType) {
+      valuePairs.push([exported.text, local.text]);
+      if (local.text === exported.text) named.push(local.text);
+    }
     if (tokens[at]?.text === ',') at++;
     else if (tokens[at]?.text !== '}') return undefined;
   }
-  return tokens[at]?.text === '}' && at + 1 === end ? { bindings, named } : undefined;
+  return tokens[at]?.text === '}' && at + 1 === end
+    ? { bindings, named, valuePairs, namespaces }
+    : undefined;
 }
 
 /** Finishes a static import, including attributes and an optional semicolon. */
@@ -460,11 +488,14 @@ export function lexImportSpecifiers(source: string): LexedImports {
         return { kind: 'unclassifiable', reason: 'unreadable import attributes' };
       spans.push({
         ...span(next, false, 'static'),
+        declarationKind: 'import',
         declaration: {
           start: token.start,
           end,
           bindings: [],
           named: [],
+          valuePairs: [],
+          namespaces: [],
         },
       });
       continue;
@@ -482,7 +513,7 @@ export function lexImportSpecifiers(source: string): LexedImports {
         if (tokens[j]?.text === 'as') j += 2;
       } else continue;
       if (tokens[j]?.text === 'from' && tokens[j + 1]?.kind === 'string')
-        spans.push(span(tokens[j + 1]!, typeOnly, 'static'));
+        spans.push({ ...span(tokens[j + 1]!, typeOnly, 'static'), declarationKind: 'export' });
       continue;
     }
     // A static import: the specifier is the first string, after `from`.
@@ -501,6 +532,7 @@ export function lexImportSpecifiers(source: string): LexedImports {
       return { kind: 'unclassifiable', reason: 'unreadable import attributes' };
     spans.push({
       ...span(literal, typeOnly, 'static'),
+      declarationKind: 'import',
       ...(clause === undefined
         ? {}
         : {
@@ -513,6 +545,40 @@ export function lexImportSpecifiers(source: string): LexedImports {
     });
   }
   return { kind: 'ok', spans, globs: globsReadable ? globs : 'unreadable' };
+}
+
+/**
+ * Reads every runtime value import of one module specifier across all of its
+ * static import declarations. Type-only declarations and inline type entries
+ * are not runtime bindings; namespace imports are returned separately.
+ *
+ * @param source - The TypeScript source to read
+ * @param specifier - The exact module specifier to select
+ * @returns The exported/local pairs and namespace bindings, or `undefined` when
+ *   the file or a matching import clause cannot be classified
+ */
+export function readValueImports(
+  source: string,
+  specifier: string,
+):
+  | {
+      readonly pairs: readonly (readonly [string, string])[];
+      readonly namespaces: readonly string[];
+    }
+  | undefined {
+  const parsed = lexImportSpecifiers(source);
+  if (parsed.kind !== 'ok') return undefined;
+  const pairs: (readonly [string, string])[] = [];
+  const namespaces: string[] = [];
+  for (const span of parsed.spans) {
+    if (span.kind !== 'static' || span.typeOnly || span.value !== specifier) continue;
+    // Re-exports have no local binding and are not imports of a value.
+    if (span.declarationKind === 'export') continue;
+    if (span.declaration === undefined) return undefined;
+    pairs.push(...span.declaration.valuePairs);
+    namespaces.push(...span.declaration.namespaces);
+  }
+  return { pairs, namespaces };
 }
 
 /** Counts each value, for an order-independent comparison. */

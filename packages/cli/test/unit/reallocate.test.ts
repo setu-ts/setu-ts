@@ -12,11 +12,13 @@ import {
 } from '../../src/workspace/manifest.ts';
 import { DISCOVERY_MODULE, DISCOVERY_SPECIFIER } from '../../src/workspace/discovery-module.ts';
 import type { TargetRuntime } from '../../src/constants.ts';
+import { TELEMETRY_PRELOAD_CONTENTS } from '../../src/templates/telemetry-preload.ts';
 
 function harness(members: readonly WorkspaceMember[], runtime: TargetRuntime = 'deno') {
   const fs = createFakeFs({
     [`/ws/${WORKSPACE_MANIFEST}`]: renderWorkspaceManifest({
       version: WORKSPACE_VERSION,
+      name: 'ws',
       runtime,
       basePort: 3000,
       broker: 'memory',
@@ -146,10 +148,28 @@ describe('ports --reallocate', () => {
     expect(manifest.members[0].devtoolPort).toBeUndefined();
   });
 
+  it('regenerates the preload for a Node member and says why', async () => {
+    const h = harness([{ name: 'web', port: 3000 }], 'node');
+    expect(await h.run()).toBe(0);
+    expect(h.fs.read('/ws/apps/web/instrumentation.mjs')).toBe(TELEMETRY_PRELOAD_CONTENTS);
+    expect(h.log.text()).toContain(
+      'Wrote apps/web/instrumentation.mjs: the Dockerfile starts Node with it.',
+    );
+  });
+
+  it('leaves an existing preload byte for byte and prints no line', async () => {
+    const h = harness([{ name: 'web', port: 3000 }], 'node');
+    await h.fs.writeFile('/ws/apps/web/instrumentation.mjs', new TextEncoder().encode('// mine\n'));
+    expect(await h.run()).toBe(0);
+    expect(h.fs.read('/ws/apps/web/instrumentation.mjs')).toBe('// mine\n');
+    expect(h.log.text()).not.toContain('the Dockerfile starts Node with it');
+  });
+
   it('skips an occupied port for the devtool address too', async () => {
     const fs = createFakeFs({
       [`/ws/${WORKSPACE_MANIFEST}`]: renderWorkspaceManifest({
         version: WORKSPACE_VERSION,
+        name: 'ws',
         runtime: 'deno',
         basePort: 3000,
         broker: 'memory',

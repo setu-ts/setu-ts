@@ -1,5 +1,6 @@
 {
   "version": 2,
+  "name": "grpc-workspace",
   "basePort": 3410,
   "broker": "memory",
   "runtime": "node",

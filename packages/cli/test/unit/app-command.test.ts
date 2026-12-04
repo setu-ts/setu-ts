@@ -22,8 +22,15 @@ it('records generated secrets only for the template that generates them', async 
   expect(readme).toContain('custom intro');
   expect(readme).toContain('custom footer');
   const operator = h.fs.read('/ws/k8s/secrets/web/.env');
-  expect(/^SESSION_SECRET=[a-f0-9]{64}\n$/.test(operator)).toBe(true);
-  const value = operator.trim().split('=')[1]!;
+  // The secret line, then the template-declared empty keys with comments above
+  // each, in template order (§3.15).
+  const secretLine = operator.split('\n').find((line) => line.startsWith('SESSION_SECRET='));
+  expect(secretLine).toMatch(/^SESSION_SECRET=[a-f0-9]{64}$/);
+  expect(operator).toMatch(/# [^\n]+\nTRUSTED_PROXIES=\n/);
+  expect(operator).toMatch(/# [^\n]+\nTRUST_FORWARDED_HOST=\n/);
+  expect(operator).toContain('TRUSTED_PROXIES=\n');
+  expect(operator).toContain('TRUST_FORWARDED_HOST=\n');
+  const value = secretLine!.split('=')[1]!;
   expect(h.out.text().includes(value) || h.err.text().includes(value)).toBe(false);
   expect(h.fs.read('/ws/apps/web/.env').includes(value)).toBe(false);
   expect(h.fs.has('/ws/k8s/secrets/api/.env')).toBe(false);
@@ -41,11 +48,25 @@ it.each([false, true])(
       await h.run(['app', 'web', '--template', 'full-stack', ...(dry ? ['--dry-run'] : [])]),
       h.err.text(),
     ).toBe(0);
-    expect(h.fs.read(path) === before).toBe(true);
-    expect(h.out.text()).not.toContain('Operator secrets for web:');
-    expect(h.fs.writes.slice(writes)).not.toContain(path);
-    expect(h.out.text().includes('operator-owned')).toBe(false);
-    if (dry) expect(h.fs.writes).toHaveLength(writes);
+    const kept = before.split('\n').filter((line) => line !== '');
+    if (dry) {
+      expect(h.fs.read(path) === before).toBe(true);
+      expect(h.fs.writes).toHaveLength(writes);
+    } else {
+      // The existing key is byte for byte; the missing declared empty keys are
+      // appended below it (§3.15).
+      const declared = (FULL_STACK_TEMPLATE.manifest?.envVariables ?? []).filter(
+        (variable) => variable.generated !== 'secret' && variable.develop === '',
+      );
+      const expected =
+        before +
+        declared.map((variable) => `# ${variable.description}\n${variable.name}=\n`).join('');
+      expect(h.fs.read(path) === expected).toBe(true);
+      for (const line of kept) expect(h.fs.read(path)).toContain(line);
+      // The existing value is never printed.
+      expect(h.out.text().includes('operator-owned')).toBe(false);
+      expect(h.out.text()).toContain('Operator secrets for web:');
+    }
   },
 );
 
@@ -109,6 +130,7 @@ import {
 import type { BrokerName } from '../../src/workspace/transport.ts';
 import type { TargetRuntime } from '../../src/constants.ts';
 import type { PortProbe } from '../../src/workspace/port-probe.ts';
+import { TELEMETRY_PRELOAD_CONTENTS } from '../../src/templates/telemetry-preload.ts';
 
 it('X87-2 X87-6 allocates distinct inspector and Vite ports for generated members', async () => {
   const h = harness([], 3000, 'memory', undefined, 'node');
@@ -203,6 +225,7 @@ function harness(
   if (members !== undefined) {
     seed[`/ws/${WORKSPACE_MANIFEST}`] = renderWorkspaceManifest({
       version: WORKSPACE_VERSION,
+      name: 'ws',
       runtime,
       basePort,
       broker: transport,
@@ -289,6 +312,24 @@ describe('runAppCommand', () => {
       expect(h.fs.writes).toEqual([]);
     });
 
+    it.each(['orders-pods', 'a'.repeat(59)])(
+      'refuses a member name that would collide with or overrun its pods Service: %s',
+      async (name) => {
+        const h = harness([]);
+        expect(await h.run(['app', name])).toBe(2);
+        expect(h.err.text()).toContain('-pods');
+        expect(h.err.text()).toContain('58 characters');
+        expect(h.fs.writes).toEqual([]);
+      },
+    );
+
+    it('accepts an innocent 58-character member name', async () => {
+      const h = harness([]);
+      const name = 'a'.repeat(58);
+      expect(await h.run(['app', name]), h.err.text()).toBe(0);
+      expect(JSON.parse(h.fs.read('/ws/setu.workspace.json')).members[0].name).toBe(name);
+    });
+
     // A member name is joined into `apps/<kebab>`, so a name carrying a path
     // separator would scaffold outside the workspace's apps/ directory. The
     // shared guard rejects it before anything is planned.
@@ -357,7 +398,7 @@ describe('runAppCommand', () => {
       expect(config).toContain('csrf: { exclude: [...csrfExclusions()] },');
       const module = h.fs.read('/ws/apps/web/src/transport/index.ts');
       expect(module).toContain("import { GrpcPlugin } from '@setu-ts/grpc-plugin';");
-      expect(module).toContain("new RegExp('^/grpc(?:/|$)')");
+      expect(module).toContain("new RegExp('^/web\\\\.v1\\\\.[A-Za-z_]\\\\w*/[A-Za-z_]\\\\w*$')");
       expect(h.fs.writes).toContain('/ws/apps/web/setu.config.ts');
     });
 
@@ -793,7 +834,7 @@ describe('runAppCommand', () => {
       expect(h.fs.read('/ws/apps/orders/setu.config.ts')).toContain('...transportPlugins(),');
       const module = h.fs.read('/ws/apps/orders/src/transport/index.ts');
       expect(module).toContain("import { GrpcPlugin } from '@setu-ts/grpc-plugin';");
-      expect(module).toContain("GrpcPlugin({ basePath: '/grpc' })");
+      expect(module).toContain('GrpcPlugin()');
       // …and declares it, or the member imports a package it does not have.
       expect(h.fs.read('/ws/apps/orders/deno.json')).toContain('@setu-ts/grpc-plugin');
     });
@@ -831,8 +872,9 @@ describe('runAppCommand', () => {
       await h.run(['app', 'orders']);
       expect(JSON.parse(h.fs.read(`/ws/${WORKSPACE_MANIFEST}`))).toEqual({
         version: WORKSPACE_VERSION,
-        // Carried through unchanged: the runtime is the workspace's, and adding a
-        // member must never rewrite it.
+        // Carried through unchanged: the name and runtime are the workspace's, and
+        // adding a member must never rewrite them.
+        name: 'ws',
         runtime: 'deno',
         basePort: 3000,
         broker: 'memory',
@@ -954,10 +996,8 @@ describe('runAppCommand', () => {
       const h = harness([]);
       expect(await h.run(['app', 'orders', '--template', 'microservice'])).toBe(0);
       const config = h.fs.read('/ws/apps/orders/setu.config.ts');
-      expect(config).toContain(`import { SERVICE_ENDPOINTS } from './${DISCOVERY_MODULE}';`);
-      expect(config).toContain(
-        `ServiceDiscoveryPlugin({ provider: 'static', services: SERVICE_ENDPOINTS })`,
-      );
+      expect(config).toContain(`import { discoveryOptions } from './${DISCOVERY_MODULE}';`);
+      expect(config).toContain(`ServiceDiscoveryPlugin(discoveryOptions())`);
       expect(config).not.toContain('services: {}');
       expect(h.fs.has('/ws/apps/orders/.env')).toBe(true);
       expect(h.fs.has('/ws/apps/orders/.env.example')).toBe(true);
@@ -966,7 +1006,7 @@ describe('runAppCommand', () => {
     it('leaves a member without that plugin unwired to the map', async () => {
       const h = harness([]);
       expect(await h.run(['app', 'web', '--template', 'rest'])).toBe(0);
-      expect(h.fs.read('/ws/apps/web/setu.config.ts')).not.toContain('SERVICE_ENDPOINTS');
+      expect(h.fs.read('/ws/apps/web/setu.config.ts')).not.toContain('discoveryOptions');
       // It still carries the module, because `main.ts` reads the port from it.
       expect(h.fs.has(`/ws/apps/web/${DISCOVERY_MODULE}`)).toBe(true);
     });
@@ -976,10 +1016,8 @@ describe('runAppCommand', () => {
       expect(await h.run(['app', 'orders', '--template', 'microservice'])).toBe(0);
       expect(await h.run(['app', 'web', '--template', 'full-stack'])).toBe(0);
       const config = h.fs.read('/ws/apps/web/setu.config.ts');
-      expect(config).toContain(`import { SERVICE_ENDPOINTS } from './${DISCOVERY_MODULE}';`);
-      expect(config).toContain(
-        "serviceDiscovery: { provider: 'static', services: SERVICE_ENDPOINTS }",
-      );
+      expect(config).toContain(`import { discoveryOptions } from './${DISCOVERY_MODULE}';`);
+      expect(config).toContain('serviceDiscovery: discoveryOptions()');
     });
 
     it('rejects the retired independent DI flag', async () => {
@@ -1081,4 +1119,52 @@ describe('runAppCommand', () => {
       expect(err.text()).toContain('disk full');
     });
   });
+
+  // V13-121: a Node member always has the preload its Dockerfile copies.
+  describe('the preload', () => {
+    it('writes the preload and says why', async () => {
+      const h = harness([], 3000, 'memory', undefined, 'node');
+      expect(await h.run(['app', 'web', '--template', 'rest']), h.err.text()).toBe(0);
+      expect(h.fs.read('/ws/apps/web/instrumentation.mjs')).toBe(TELEMETRY_PRELOAD_CONTENTS);
+      expect(h.out.text()).toContain(
+        'Wrote apps/web/instrumentation.mjs: the Dockerfile starts Node with it.',
+      );
+    });
+
+    it('leaves an existing preload byte for byte and prints no line', async () => {
+      const h = harness([], 3000, 'memory', undefined, 'node');
+      await h.fs.writeFile(
+        '/ws/apps/web/instrumentation.mjs',
+        new TextEncoder().encode('// mine\n'),
+      );
+      expect(await h.run(['app', 'web', '--template', 'rest']), h.err.text()).toBe(0);
+      expect(h.fs.read('/ws/apps/web/instrumentation.mjs')).toBe('// mine\n');
+      expect(h.out.text()).not.toContain('the Dockerfile starts Node with it');
+    });
+
+    it('gives a Bun or Deno member no preload', async () => {
+      for (const runtime of ['bun', 'deno'] as const) {
+        const h = harness([], 3000, 'memory', undefined, runtime);
+        expect(await h.run(['app', 'web', '--template', 'rest']), h.err.text()).toBe(0);
+        expect(h.fs.has('/ws/apps/web/instrumentation.mjs')).toBe(false);
+      }
+    });
+  });
+});
+
+it('warns about an unknown deploy key, once, before the member is added', async () => {
+  // Seed the manifest as raw JSON: `replias` is a typo on purpose, and the
+  // typed `WorkspaceMember` cannot carry it.
+  const h = harness([{ name: 'orders', port: 3000 }], 3000, 'memory', undefined, 'node');
+  const manifest = JSON.parse(h.fs.read('/ws/setu.workspace.json'));
+  manifest.members[0].deploy = { replias: 2 };
+  await h.fs.writeFile(
+    '/ws/setu.workspace.json',
+    new TextEncoder().encode(JSON.stringify(manifest, null, 2) + '\n'),
+  );
+  expect(await h.run(['app', 'web', '--template', 'rest']), h.err.text()).toBe(0);
+  expect(h.err.text()).toContain(
+    'warning: member "orders" has unknown deploy key "replias"; it is ignored and kept in setu.workspace.json until you fix or remove it',
+  );
+  expect(h.err.text().split('warning:').length - 1).toBe(1);
 });

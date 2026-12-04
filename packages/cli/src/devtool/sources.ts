@@ -532,6 +532,19 @@ export interface ISourceStop {
 }
 
 /**
+ * The 1-based line of `offset` in `source`, counting every JavaScript line
+ * terminator (CR, LF, CRLF, U+2028 and U+2029), so a reported stop names the
+ * line an editor shows.
+ *
+ * @param source - The source the offset belongs to
+ * @param offset - A position in it, such as {@linkcode ISourceStop.offset}
+ * @returns The line number
+ */
+export function sourceLine(source: string, offset: number): number {
+  return source.slice(0, offset).split(/\r\n|\r|\n|\u2028|\u2029/).length;
+}
+
+/**
  * The one masking state machine; `blankLiterals` selects which mask it emits.
  *
  * Returns a stop — unclassified — for anything outside the restricted language

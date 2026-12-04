@@ -23,7 +23,14 @@ function fsWith(files: Record<string, string>): IFileSystem {
 }
 
 function baseManifest(members: WorkspaceManifest['members']): WorkspaceManifest {
-  return { version: 2, basePort: 3000, broker: 'memory', runtime: 'deno', members };
+  return {
+    version: 2,
+    name: 'ws',
+    basePort: 3000,
+    broker: 'memory',
+    runtime: 'deno',
+    members,
+  };
 }
 
 describe('generatedSecrets in the workspace manifest', () => {
@@ -154,7 +161,7 @@ it('X87-2 X87-6 round-trips and validates development ports without dropping fie
       fsWith({ '/ws/setu.workspace.json': renderWorkspaceManifest(manifest) }),
       '/ws',
     ),
-  ).toEqual({ ok: true, manifest });
+  ).toEqual({ ok: true, manifest, warnings: [] });
   for (const field of ['inspectPort', 'vitePort', 'devBasePort'] as const)
     for (const value of [0, 65536, -1, 3.2, '5100', null]) {
       const source =
@@ -182,6 +189,7 @@ describe('devtoolPort in the workspace manifest', () => {
     expect(read).toEqual({
       ok: true,
       manifest: { ...manifest, members: [{ name: 'orders', port: 3000, devtoolPort: 4919 }] },
+      warnings: [],
     });
   });
 

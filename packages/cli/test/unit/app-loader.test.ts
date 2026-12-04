@@ -254,6 +254,7 @@ describe('loadApp — discovery-time platform bindings', () => {
 const workspace = (...members: string[]) =>
   renderWorkspaceManifest({
     version: 2,
+    name: 'ws',
     basePort: 3000,
     runtime: 'deno',
     broker: 'memory',

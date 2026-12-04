@@ -224,7 +224,8 @@ export async function installSearchDirs(fs: IFileSystem, dir: string): Promise<s
  *
  * @param fs - The CLI's filesystem
  * @param dir - The project root (absolute)
- * @returns The workspace root, its manifest and the member, or `undefined` outside one
+ * @returns The workspace root, its manifest, the member and the read's warnings,
+ *   or `undefined` outside one
  */
 export async function workspaceMemberOf(
   fs: IFileSystem,
@@ -234,6 +235,7 @@ export async function workspaceMemberOf(
       readonly root: string;
       readonly manifest: WorkspaceManifest;
       readonly member: WorkspaceMember;
+      readonly warnings: readonly string[];
     }
   | undefined
 > {
@@ -248,7 +250,9 @@ export async function workspaceMemberOf(
     const member = read.manifest.members.find(
       (entry) => memberPath(joinPath(root, joinPath(MEMBERS_DIR, entry.name))) === project,
     );
-    return member === undefined ? undefined : { root, manifest: read.manifest, member };
+    return member === undefined
+      ? undefined
+      : { root, manifest: read.manifest, member, warnings: read.warnings };
   }
   return undefined;
 }

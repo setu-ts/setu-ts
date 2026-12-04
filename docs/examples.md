@@ -637,8 +637,8 @@ For the same call over gRPC between two members of a CLI workspace, see
 CLI, share one `.proto` contract from a workspace library: `billing` serves
 `billing.v1.BillingService`, and `orders` finds billing through its generated discovery map and
 calls it with a Connect client. Only billing is generated with `--rpc grpc`, so only billing serves
-gRPC, under `/grpc` beside its HTTP routes; orders is an ordinary HTTP member, because calling a
-gRPC member needs only a client.
+gRPC, beside its HTTP routes; orders is an ordinary HTTP member, because calling a gRPC member needs
+only a client.
 
 The example is the scaffold plus the gRPC feature. It was generated with:
 

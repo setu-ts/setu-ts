@@ -2288,6 +2288,7 @@ docker run --rm -p 3000:3000 ${generatedVariables.map((variable) => `-e ${variab
           {
             path: '.dockerignore',
             contents: renderDockerignore(
+              'standalone',
               manifest?.envFilePath === undefined || manifest.envFilePath === '.env'
                 ? []
                 : [manifest.envFilePath],

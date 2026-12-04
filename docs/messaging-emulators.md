@@ -43,8 +43,10 @@ broker is up and again after `stop()`.
 
 ## Azure Service Bus
 
-Microsoft's emulator is config-driven and needs a SQL Edge sidecar. Entities come from a mounted
-`Config.json`; the emulator creates nothing at runtime.
+Microsoft's emulator is config-driven. The manual recipe below needs an Azure SQL Edge sidecar; the
+generated workspace stack instead uses `mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04`.
+Entities come from a mounted `Config.json`; the emulator creates nothing of its own accord. Given an
+administration connection (port 5300), the broker creates its reply subscriptions at run time.
 
 The emulator's own AMQP port is 5672, which is **also RabbitMQ's** — and CI's RabbitMQ service, or a
 local container serving `RABBITMQ_URL` for the M70c outage suites, already holds it. Publish the
@@ -60,13 +62,15 @@ docker run -d --name he-sqledge --network he-sbnet \
 # SQL Edge that is not yet accepting connections.
 until docker logs he-sqledge 2>&1 | grep -q 'Recovery is complete'; do sleep 2; done
 
-docker run -d --name he-sb --network he-sbnet -p 5673:5672 \
+# 5673 is the AMQP endpoint the suite uses; 5300 is the administration endpoint described below,
+# published for a run that sets SERVICE_BUS_ADMIN_CONNECTION_STRING.
+docker run -d --name he-sb --network he-sbnet -p 127.0.0.1:5673:5672 -p 127.0.0.1:5300:5300 \
   -v "$PWD/docs/fixtures/servicebus-emulator-config.json:/ServiceBus_Emulator/ConfigFiles/Config.json" \
   -e ACCEPT_EULA=Y -e SQL_SERVER=he-sqledge -e MSSQL_SA_PASSWORD='<strong-password>' \
   mcr.microsoft.com/azure-messaging/servicebus-emulator:latest
 until docker logs he-sb 2>&1 | grep -q 'Application started'; do sleep 2; done
 
-SERVICEBUS_CONNECTION_STRING='Endpoint=sb://localhost:5673;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;' \
+SERVICEBUS_CONNECTION_STRING='Endpoint=sb://127.0.0.1:5673;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;' \
   pnpm run test packages/messaging-plugin
 
 docker rm -f he-sb he-sqledge && docker network rm he-sbnet
@@ -84,9 +88,10 @@ e2e suite, this one restarts `he-sb` itself and leaves it running, so **it is re
 measured, two consecutive runs against a 21-minute-old container both pass with no restart between
 them. That is the difference from the e2e suite below, whose RPC step is what fails on a second run
 against a persistent emulator. This suite is deliberately **local-only** for the two reasons that do
-apply: the image is large, and the emulator has no administration endpoint, so the management probe
-can never succeed there (see the health-indicator note below) — and `test/apps-gate.test.ts` asserts
-that absence so it reads as a recorded decision rather than a gap.
+apply: the image is large, and a management probe that falls back to the data connection string
+addresses the AMQP data endpoint, which cannot answer administration calls (see the health-indicator
+note below) — and `test/apps-gate.test.ts` asserts that local-only decision so it reads as a
+recorded choice rather than a gap.
 
 **What it proves that a fake cannot:** that `createReceiver(topicName, subscriptionName)` with
 `autoCompleteMessages: false` really hands settlement to the receiver, that `completeMessage` and
@@ -99,17 +104,38 @@ receiver is attached, so each case takes its own topic — sharing one lets an e
 arrive in a later one. And competing receivers on a single subscription share messages between them,
 so each case stops its app before the next starts.
 
-**The emulator supports no management operations.**
-`ServiceBusAdministrationClient.createSubscription` fails against it with a `RestError`, so RPC
-cannot be round-tripped there — the reply inbox needs a per-instance subscription. That limitation
-is itself useful: it is the one place the inbox's failure path can be driven against a real broker,
-and the suite asserts it surfaces `ReplyInboxUnavailableError` naming the reply topic and the
-`Manage` right. **Service Bus RPC remains unverified against real Azure.**
+**The emulator serves management operations on 5300, and RPC round-trips through that endpoint.**
+`ServiceBusAdministrationClient.createSubscription` works against the emulator's administration
+endpoint on 5300 — `Endpoint=sb://127.0.0.1:5300;…;UseDevelopmentEmulator=true;` through
+`SERVICE_BUS_ADMIN_CONNECTION_STRING` — so a broker creates its reply subscriptions at run time
+through it, and a Connect or gRPC request round-trips there. The generated stack does this by
+default: Compose publishes `127.0.0.1:${SERVICE_BUS_ADMIN_PORT:-5300}:5300`, sets
+`SERVICE_BUS_ADMIN_CONNECTION_STRING=Endpoint=sb://servicebus:5300;…` and the local dotenv points
+the same variable at `sb://127.0.0.1:5300`. Without the variable the plugin omits
+`adminConnectionString`, falls back to the data connection string, cannot create the reply inbox,
+and `request()` fails with `ReplyInboxUnavailableError` — the suite asserts exactly that (the legacy
+emulator e2e case, which omits the administration endpoint, at
+`packages/messaging-plugin/test/e2e/service-bus-emulator.test.ts:237`: it expects the error to name
+the reply topic and the `Manage` right). **Service Bus RPC remains unverified against real Azure.**
 
-The same limitation reaches the **health indicator**, and it is worth knowing before you read one.
-`ServiceBusBroker`'s reachability probe is an administration call, and the emulator's administration
-endpoint has no TLS listener — the SDK throws `RestError`/`ECONNRESET` after about six seconds. So
-against the emulator the probe can never succeed, and the indicator reports
+**The administration port listens on loopback only.** Like every backing-service port the generated
+Compose file publishes, `127.0.0.1:${SERVICE_BUS_ADMIN_PORT:-5300}:5300` is reachable from this
+machine and not from the network. That matters because the emulator's key (`SAS_KEY_VALUE`) is
+public: anyone who can reach the port can create and delete the emulator's entities. A Compose file
+of your own that publishes the port without the `127.0.0.1:` prefix listens on every interface.
+
+The same endpoint reaches the **health indicator**, and it is worth knowing before you read one.
+`ServiceBusBroker`'s reachability probe is an administration call, made through the same client that
+creates the reply inboxes. With `SERVICE_BUS_ADMIN_CONNECTION_STRING` set, a successful
+`getNamespaceProperties()` answer maps to `reachable: true` and the indicator reports `up`. The
+measured stopped-emulator case is different: the call throws `RestError` with `ECONNREFUSED` and no
+numeric `statusCode`, the probe classifies that as `unknown`, and the indicator reports `up` with
+`reachable: 'unknown'`. That connection refusal is never `down`: it learned nothing about the data
+plane. The running side was not measured by this probe.
+
+Without the administration variable the probe falls back to the data connection string, so the
+administration client addresses the AMQP data endpoint, which cannot answer administration calls —
+the SDK throws `RestError`/`ECONNRESET` after about six seconds — and the indicator likewise reports
 
 ```json
 { "status": "up", "data": { "broker": "service-bus", "reachable": "unknown" } }
@@ -118,14 +144,15 @@ against the emulator the probe can never succeed, and the indicator reports
 `unknown` rather than `down`: a probe that never reached the namespace has learned nothing about it,
 so it must not drain a replica whose data plane is publishing fine. Before this was corrected (V5-2)
 the same configuration answered `down` and `/ready` returned `503` while `publish` returned `200`. A
-namespace that positively answers unhealthy — a `404` for one that has been deleted, say — is still
-reported `down`, because that is an answer rather than a silence.
+namespace that positively answers absent — a `404` or `410`, say — is still reported `down`, because
+that is an answer rather than a silence.
 
-**Against the emulator specifically, the MANAGEMENT probe cannot tell a running broker from a
-stopped one.** Measured: with the container stopped it also reports `up`/`unknown`, because there is
-no administration endpoint to answer either way. This is a property of the emulator, not of a real
-namespace, where a `Manage`-capable credential succeeds and a send/listen-only one is refused with a
-`401` that counts as reachable.
+**Against the emulator specifically, the MANAGEMENT probe does not turn a stopped broker into
+`down`.** Without `SERVICE_BUS_ADMIN_CONNECTION_STRING` it falls back to the data connection string
+and returns `up`/`unknown`. With the variable set it calls port 5300; the measured stopped case is
+`ECONNREFUSED` with no `statusCode`, so it is still `up`/`unknown`. A successful administration
+answer would be `reachable: true`, but that running-state result was not measured here. This is why
+the outage suite drives health transitions through the data-plane evidence window instead.
 
 **Since M95b the indicator does discriminate here, and that is what the outage suite asserts.** The
 broker records the outcome of every real publish — the data plane — in an evidence window
@@ -166,10 +193,11 @@ docker rm -f he-localstack
 
 ElasticMQ is one container with no credentials and no licence, so it earns its place in the
 workflow. The other two do not, for different reasons: the Pub/Sub emulator image carries the whole
-`gcloud` SDK, and the Service Bus emulator needs a EULA acceptance plus a SQL Edge sidecar and a
-mounted config file — two multi-container additions for backends whose logic is a thin translation
-over a pure, fully unit-tested adapter. Running them locally before a release is the intended
-workflow.
+`gcloud` SDK, and the manual Service Bus recipe needs EULA acceptance plus an Azure SQL Edge sidecar
+and a mounted config file. The generated workspace stack still has the emulator and SQL Server
+sidecar, but uses `mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04` rather than Azure SQL
+Edge. These are multi-container additions for backends whose logic is a thin translation over a
+pure, fully unit-tested adapter. Running them locally before a release is the intended workflow.
 
 ## A scaffolded workspace on an emulator
 

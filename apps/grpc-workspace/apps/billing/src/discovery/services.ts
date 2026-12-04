@@ -2,31 +2,33 @@
 // The CLI owns this file and rewrites it whenever a workspace member is added,
 // so edits here are lost — add them with the CLI.
 //
-// `main.ts` always consumes SERVICE_PORT. SERVICE_ENDPOINTS is
-// consumed by `setu.config.ts` only when this member's template registers
-// `ServiceDiscoveryPlugin` — the microservice and full-stack templates do; the
-// rest and class-based ones deliberately do not, because a service that is
-// REACHABLE and one that RESOLVES its siblings are different properties, and an
-// unused import is worse than an absent one. Where it is consumed:
+// `main.ts` always consumes SERVICE_PORT. `setu.config.ts` registers
+// `ServiceDiscoveryPlugin` with discoveryOptions() — the microservice and
+// full-stack templates always do, and a rest or class-based member does once it
+// calls a gRPC member:
 //
-//   import { SERVICE_ENDPOINTS } from './src/discovery/services.ts';
-//   ServiceDiscoveryPlugin({ provider: 'static', services: SERVICE_ENDPOINTS })
+//   import { discoveryOptions } from './src/discovery/services.ts';
+//   ServiceDiscoveryPlugin(discoveryOptions())
 //
-// Otherwise the map is exported for this member to use directly — the endpoints
-// are correct either way.
+// The arm is chosen by the environment, not by this file: with SETU_DISCOVERY unset
+// the static map below — the values the Compose stack and the dev runner register —
+// and with SETU_DISCOVERY=dns the SRV arm over the `<member>-pods` headless
+// Services in k8s/members.yaml, with the namespace read from the downward API
+// (POD_NAMESPACE). The template is written with the cluster domain (cluster.local)
+// into it:
+//
+//   _http._tcp.{service}-pods.<namespace>.svc.cluster.local
+//
+// To change the cluster domain, edit the template and this comment.
+//
+// SERVICE_ENDPOINTS stays exported for the Compose stack and the dev
+// runner. Each sibling's host falls back to 127.0.0.1 — right when every
+// member runs on this machine, wrong the moment they do not, so it is overridable
+// per service (`<MEMBER>_HOST`); the Compose stack sets those to the siblings'
+// service names.
 //
 //   import { SERVICE_PORT } from './src/discovery/services.ts';
 //   await app.start({ port: SERVICE_PORT });
-//
-// Each sibling's host falls back to 127.0.0.1 — right when every member runs
-// on this machine, wrong the moment they do not, so it is overridable per service
-// (`<MEMBER>_HOST`). The generated Compose stack sets those variables to the
-// siblings' service names, because inside a container loopback is the container
-// itself: a fixed 127.0.0.1 would have every service dial ITSELF on its
-// sibling's port.
-//
-// This is still only a LOCAL topology. A deployed one comes from a real discovery
-// backend (`provider: 'consul'`, `'kubernetes'`, `'dns'`), not from this file.
 
 /** The port this workspace member binds. */
 export const SERVICE_PORT = 3410;
@@ -40,3 +42,34 @@ export const SERVICE_ENDPOINTS = {
     },
   ],
 };
+
+/**
+ * The discovery options setu.config.ts registers.
+ *
+ * SETU_DISCOVERY is unset locally (Compose, the dev runner), and the returned
+ * object is the same static map as before. A deployed member's Deployment sets
+ * it to 'dns' and hands this function POD_NAMESPACE through the downward API;
+ * the SRV arm spreads a call across every pod of the `<member>-pods` Service,
+ * and the cluster domain (cluster.local) is written into the template — edit it
+ * and this comment to change the deployment's domain.
+ *
+ * @returns The options object
+ */
+export function discoveryOptions():
+  | { readonly provider: 'static'; readonly services: typeof SERVICE_ENDPOINTS }
+  | { readonly provider: 'dns'; readonly mode: 'srv'; readonly domainTemplate: string } {
+  if (process.env.SETU_DISCOVERY === 'dns') {
+    const namespace = process.env.POD_NAMESPACE ?? '';
+    if (namespace === '') {
+      throw new Error(
+        'POD_NAMESPACE is unset or empty: the SRV arm reads it from the downward API (fieldRef: metadata.namespace) to build the domain template. Set it, or run where SETU_DISCOVERY is not "dns".',
+      );
+    }
+    return {
+      provider: 'dns',
+      mode: 'srv',
+      domainTemplate: `_http._tcp.{service}-pods.${namespace}.svc.cluster.local`,
+    };
+  }
+  return { provider: 'static', services: SERVICE_ENDPOINTS };
+}

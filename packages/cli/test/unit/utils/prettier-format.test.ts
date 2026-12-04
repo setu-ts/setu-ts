@@ -214,11 +214,25 @@ describe('formatPlannedFiles', () => {
 });
 
 describe('formatForTarget', () => {
-  it('returns a Deno plan untouched without loading Prettier', async () => {
+  it('returns a Deno source plan untouched without loading Prettier', async () => {
     const fake = fakePrettier();
     const files = [{ path: 'a.ts', contents: 'a' }];
     expect(await formatForTarget(files, 'deno', undefined, () => {}, fake.load)).toBe(files);
     expect(fake.loads()).toBe(0);
+  });
+
+  it('formats Deno YAML through the YAML formatter and leaves Deno source untouched', async () => {
+    const fake = fakePrettier();
+    const source = { path: 'a.ts', contents: 'a' };
+    const yaml = { path: 'k8s/members.yaml', contents: "value: 'dns'\n" };
+    expect(await formatForTarget([source, yaml], 'deno', '/work', () => {}, fake.load)).toEqual([
+      source,
+      { ...yaml, contents: `formatted:${yaml.contents}` },
+    ]);
+    expect(fake.loads()).toBe(1);
+    expect(fake.calls).toEqual([
+      { source: yaml.contents, options: { ...PRETTIER_OPTIONS, parser: 'yaml' } },
+    ]);
   });
 
   it('formats an npm target and reports every skipped file', async () => {
@@ -273,6 +287,16 @@ describe('the real Prettier', () => {
   it('formats with the scaffold options', async () => {
     const plan = await formatPlannedFiles([{ path: 'a.ts', contents: 'const a = "x"' }]);
     expect(plan.files[0]!.contents).toBe("const a = 'x';\n");
+  });
+
+  it('normalizes Deno YAML to the generated deno fmt quote style', async () => {
+    const plan = await formatForTarget(
+      [{ path: 'k8s/members.yaml', contents: 'value: "dns"\n' }],
+      'deno',
+      undefined,
+      () => {},
+    );
+    expect(plan[0]!.contents).toBe("value: 'dns'\n");
   });
 
   // Codex review (M111d): the configuration was resolved once, for the

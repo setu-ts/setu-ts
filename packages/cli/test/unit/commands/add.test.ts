@@ -165,7 +165,9 @@ describe('M140a installed signing secrets', () => {
     await h.fs.writeFile('/app/ws/README.md', new TextEncoder().encode('developer-owned README'));
     expect(await runCli(['add', 'auth'], { ...deps, cwd: '/app/ws/apps/api' })).toBe(0);
     expect(h.read('/app/ws/README.md')).toBe('developer-owned README');
-    expect(h.out.join('\n')).toContain('README.md has no transport section');
+    expect(h.out.join('\n')).toContain(
+      'README.md has no `<!-- setu:transport -->` … `<!-- /setu:transport -->` markers around a transport section, so it was left as it is.',
+    );
   });
 
   it.each(['dry', 'existing', 'link'])(
@@ -214,6 +216,58 @@ describe('M140a installed signing secrets', () => {
       expect(h.out.join('\n').includes('test-only-placeholder')).toBe(false);
     },
   );
+
+  it('prints unknown deploy warnings once for single- and multi-package workspace dry-runs', async () => {
+    const h = harness();
+    const deps = {
+      fs: h.fs,
+      cwd: '/app',
+      now: () => 0,
+      log: (line: string) => h.out.push(line),
+      error: (line: string) => h.err.push(line),
+      secret: generateSecret,
+    };
+    expect(await runCli(['new', 'ws', '--workspace'], deps), h.err.join('\n')).toBe(0);
+    expect(
+      await runCli(['g', 'app', 'orders', '--template', 'rest'], { ...deps, cwd: '/app/ws' }),
+      h.err.join('\n'),
+    ).toBe(0);
+    const manifest = JSON.parse(h.read('/app/ws/setu.workspace.json')) as {
+      members: Array<{ deploy?: Record<string, unknown> }>;
+    };
+    manifest.members[0]!.deploy = { replias: 2 };
+    await h.fs.writeFile(
+      '/app/ws/setu.workspace.json',
+      new TextEncoder().encode(JSON.stringify(manifest)),
+    );
+    const writes = h.fs.projectWrites.length;
+    const warning =
+      'warning: member "orders" has unknown deploy key "replias"; it is ignored and kept in setu.workspace.json until you fix or remove it';
+    for (const plugins of [['session-plugin'], ['session-plugin', 'auth-plugin']]) {
+      h.out.length = 0;
+      h.err.length = 0;
+      expect(
+        await runCli(['add', ...plugins, '--dry-run'], { ...deps, cwd: '/app/ws/apps/orders' }),
+        h.err.join('\n'),
+      ).toBe(0);
+      expect(h.err.join('\n').split(warning)).toHaveLength(2);
+      expect(h.out.join('\n')).toContain('would update /app/ws/setu.workspace.json');
+      expect(h.out.join('\n')).toContain('would update /app/ws/docker/compose.yaml');
+      expect(h.fs.projectWrites).toHaveLength(writes);
+    }
+    // gRPC in a member goes through the workspace transport change, which reads the manifest
+    // itself; its warnings go through the same sink, so the run still warns once.
+    h.out.length = 0;
+    h.err.length = 0;
+    expect(
+      await runCli(['add', 'grpc-plugin', 'session-plugin', '--dry-run'], {
+        ...deps,
+        cwd: '/app/ws/apps/orders',
+      }),
+      h.err.join('\n'),
+    ).toBe(0);
+    expect(h.err.join('\n').split(warning)).toHaveLength(2);
+  });
 });
 
 describe('M139d add request and backend contracts', () => {

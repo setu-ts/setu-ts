@@ -796,7 +796,7 @@ acme/
 ├── setu.workspace.json     # members, their ports and RPC styles, the broker, the runtime
 ├── scripts/dev.mjs         # the root `dev` runner: starts every member (dev.ts on Deno)
 ├── docker/                 # a Compose stack for the members
-├── k8s/                    # members.yaml: a Deployment and a Service per member, plus a `<member>-transport` ConfigMap when the broker has connection defaults
+├── k8s/                    # members.yaml: a Deployment and two Services per member (`<member>` and `<member>-pods`), plus a `<member>-transport` ConfigMap when the broker has connection defaults
 └── apps/
     ├── orders/
     └── billing/
@@ -815,6 +815,46 @@ a workspace is the same. See [Node and Bun workspaces](../PUBLIC_API.md#node-and
 Ports come from `setu.workspace.json` and are allocated above the highest one in use, so adding a
 name that sorts earlier cannot move a running service's port.
 
+### Workspace name, member names and deploy settings
+
+`WorkspaceManifest.name` records the Compose project name. A legacy manifest without it derives the
+name from the root directory's basename, and the next write records it. Slugging lower-cases the
+basename, drops characters outside lower-case ASCII letters, digits, `_` and `-`, drops leading and
+trailing separators, preserves a single `_`, a double `__`, and hyphen runs, and collapses other
+separator runs to `-`; `setu-workspace` is the fallback when nothing remains. A recorded name
+outside the combined Compose/Docker grammar is refused rather than re-slugged.
+
+`WorkspaceMember.name` is the member's directory under `apps/` and its service name. It must already
+be its normalized kebab-case identifier and a safe path segment. A workspace member also may not end
+in `-pods` and may be at most 58 characters, so its generated `<member>-pods` Service is a unique
+Kubernetes DNS label.
+
+Each member may carry a `deploy` object in `setu.workspace.json`. An absent field keeps its default.
+
+| Field                                                            | Accepted value                                                                                                                                                                                                                                                                     | Default            |
+| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
+| `replicas`                                                       | A safe integer from 1 through 2147483647.                                                                                                                                                                                                                                          | `1`                |
+| `resources.cpuRequest`                                           | A Kubernetes quantity in a narrow form: one to 19 digits, optionally a point and one to three decimals, then an optional suffix (`Ki` to `Ei`, `m`, `k`, `M`, `G`, `T`, `P`, `E`), with no exponent; zero, or a whole number of thousandths (at least `1m`), at most 2^63-1 cores. | `50m`              |
+| `resources.memoryRequest`                                        | The same grammar; a whole number of bytes up to 2^63-1, at most the effective `resources.memoryLimit`.                                                                                                                                                                             | `128Mi`            |
+| `resources.memoryLimit`                                          | The same grammar; a whole number of bytes up to 2^63-1, at least the effective `resources.memoryRequest`.                                                                                                                                                                          | `512Mi`            |
+| `readiness.path` / `liveness.path`                               | A leading slash followed by letters, digits, `.`, `_`, `~`, `/` or `-`; read only where HTTP probes render (`healthProbes: true`); on any other member it is ignored, with a warning.                                                                                              | `/ready` / `/live` |
+| `readiness.initialDelaySeconds` / `liveness.initialDelaySeconds` | An integer from 0 through 2147483647.                                                                                                                                                                                                                                              | `2` / `10`         |
+| `readiness.periodSeconds` / `liveness.periodSeconds`             | An integer from 1 through 2147483647.                                                                                                                                                                                                                                              | `5` / `10`         |
+| `healthcheck.interval` / `healthcheck.startPeriod`               | An integer immediately followed by `ms`, `s`, `m` or `h`, at most 2^63-1 nanoseconds (`2562047h`). Compose renders a healthcheck only for a member with `healthProbes: true`; on any other member `healthcheck` is ignored, with a warning.                                        | `5s` / `30s`       |
+| `healthcheck.retries`                                            | An integer from 1 through 2147483647.                                                                                                                                                                                                                                              | `10`               |
+
+An invalid known value refuses the whole manifest with `invalid-deploy-setting`, the exact field
+path and its requirement. An unknown key, at any level, is ignored and kept in `setu.workspace.json`
+until you fix or remove it, with one warning per unknown key, per run, from the commands that
+rewrite or deploy workspace files: `setu sync`, `setu generate app`,
+`setu workspace ports --reallocate`, `setu workspace broker`, `setu workspace rpc`,
+`setu workspace build`, `setu workspace deploy`, `setu devtool enable`, and `setu add` when it
+rewrites them; the renderers do not read it, and a known key with an invalid value still refuses.
+
+The generated discovery module exports `discoveryOptions()`. It returns the static sibling map for
+Compose and local runs, and the SRV arm over each `<member>-pods` headless Service when
+`SETU_DISCOVERY=dns`; `POD_NAMESPACE` comes from the downward API.
+
 ### Broker and RPC style
 
 Two choices decide how members talk, and they are recorded in different places:
@@ -825,8 +865,8 @@ Two choices decide how members talk, and they are recorded in different places:
   `--broker-url <url>` for an endpoint other than the local default), because members can only meet
   on a bus they share. The job queue follows it wherever the queue supports that backend (`redis`,
   `rabbitmq`).
-- **The RPC style** is how a member is called: `http`, or `grpc`, which co-serves Connect/gRPC under
-  `/grpc` on the same port. It is the member's own, chosen with
+- **The RPC style** is how a member is called: `http`, or `grpc`, which co-serves Connect/gRPC at
+  the root on the same port. It is the member's own, chosen with
   `setu generate app <name> --rpc grpc`, because an HTTP member and a gRPC member still reach each
   other over HTTP through the discovery map. The
   [grpc-workspace example](./examples.md#grpc-workspace) shows an HTTP member calling a gRPC one.
@@ -844,7 +884,7 @@ calls are the same on every broker and style, so changing either regenerates the
 the config alone.
 
 ```bash
-setu workspace broker redis                     # every member, Compose, k8s, README section
+setu workspace broker redis                     # every member, Dockerfile, Compose, k8s, README section
 setu workspace broker redis --broker-url redis://cache:6379
 setu workspace broker redis --redis-client node-redis
 setu workspace rpc orders grpc                  # one member
@@ -853,14 +893,15 @@ setu workspace rpc orders http --dry-run        # print the plan, write nothing
 
 <!-- version:history -->
 
-A change rewrites the files the CLI owns — each affected member's module, the manifest, the Compose
-stack, the Kubernetes objects, and the README section between `<!-- setu:transport -->` markers —
-and merges the packages the new choice loads into each member's manifest. It never removes a package
-or a file: packages a member's transport module no longer uses, and files the old choice needed, are
-listed. The proto toolchain and the node-redis helper are written only when absent. It never writes
-`setu.config.ts`: a config that does not call the module (one written before 0.12.0, or edited by
-hand) is refused, nothing is written, and the lines to add are printed. `setu sync` writes the
-module itself, so run it first.
+A change rewrites the files the CLI owns — each affected member's module and the manifest, and for a
+broker change also the Dockerfile, `.dockerignore`, the Compose stack, the Kubernetes objects, and
+the README section between `<!-- setu:transport -->` markers — and merges the packages the new
+choice loads into each member's manifest. It never removes a package or a file: packages a member's
+transport module no longer uses, and files the old choice needed, are listed. The proto toolchain,
+the node-redis helper and, on a broker change, each Node member's telemetry preload are written only
+when absent. It never writes `setu.config.ts`: a config that does not call the module (one written
+before 0.12.0, or edited by hand) is refused, nothing is written, and the lines to add are printed.
+`setu sync` writes the module itself, so run it first.
 
 A change that would leave code depending on what it removes is refused, naming each `file:line`:
 leaving a broker while source still reads its variable (`REDIS_URL` for a cache added with
@@ -904,10 +945,11 @@ machine, so it is overridable per service through `<MEMBER>_HOST`. The generated
 those variables to the siblings' service names, because inside a container loopback is the container
 itself.
 
-`main.ts` binds `SERVICE_PORT` and `setu.config.ts` hands `SERVICE_ENDPOINTS` to
-`ServiceDiscoveryPlugin({ provider: 'static', … })`, so the port a member binds and the port its
-siblings dial are one datum rather than two that drift. The self-entry is excluded deliberately: a
-self-address invites a service to route a request back into its own process.
+`main.ts` binds `SERVICE_PORT` and `setu.config.ts` registers
+`ServiceDiscoveryPlugin(discoveryOptions())`, which returns the `SERVICE_ENDPOINTS` map unless
+`SETU_DISCOVERY=dns`, so the port a member binds and the port its siblings dial are one datum rather
+than two that drift. The self-entry is excluded deliberately: a self-address invites a service to
+route a request back into its own process.
 
 This is the **local development** topology. A deployed one comes from a real provider arm —
 `consul`, `kubernetes` or `dns` — not from this file. See
@@ -1176,8 +1218,8 @@ and a test sees it only for the routes it requests. `setu check` is the read-onl
 setu check                       # this project, or every member from a workspace root
 setu check --strict              # warnings fail too
 setu check --dir apps/orders
-setu sync                        # rewrite every CLI-managed barrel from its directory
-setu sync --dry-run              # print the barrels it would write
+setu sync                        # rewrite managed barrels; at a workspace root also regenerate workspace files
+setu sync --dry-run              # print every managed file it would write
 ```
 
 `setu check` reads the project's files and writes nothing. It does not load or start the
@@ -1243,14 +1285,21 @@ check cannot tell whether it registers them. A plain-function service missing `d
 receives `W005`: it is not re-exported from `src/services/index.ts`, which is a convenience listing
 rather than a registration.
 
-`setu sync` rewrites the managed barrels — each seam family's `index.ts`, `src/modules/index.ts`,
-and each functional module's `index.ts` — with the same renderer `setu generate` uses, so a synced
-barrel is byte-identical to the one the next `generate` would write. It writes a barrel only when it
-exists or its family has an artifact, and never touches `setu.config.ts`, a manifest or an artifact.
-It cannot fix a finding that is not a barrel (a skipped artifact, an unwired config, an inactive
-module), so afterwards it prints whatever remains and exits `1` if an error does. A barrel whose
-family holds an artifact it cannot read (`setu.E013`) is left as it is rather than rewritten without
-that artifact's import.
+Inside a project, `setu sync` rewrites the managed barrels — each seam family's `index.ts`,
+`src/modules/index.ts`, and each functional module's `index.ts` — with the same renderer
+`setu generate` uses, so a synced barrel is byte-identical to the one the next `generate` would
+write. It writes a barrel only when it exists or its family has an artifact, and never touches
+`setu.config.ts`, a manifest or an artifact. It cannot fix a finding that is not a barrel (a skipped
+artifact, an unwired config, an inactive module), so afterwards it prints whatever remains and exits
+`1` if an error does. A barrel whose family holds an artifact it cannot read (`setu.E013`) is left
+as it is rather than rewritten without that artifact's import.
+
+At a workspace root, `setu sync` also regenerates, from the manifest, every member's discovery and
+transport modules, the Dockerfile, Compose stack, `.dockerignore`, `k8s/members.yaml` and
+`k8s/README.md`. Node's `instrumentation.mjs` files are create-only. Member source and `main.dev.ts`
+stay developer-owned. Run it after editing the manifest, including a member's `deploy.readiness` or
+`deploy.liveness` probe settings; deploy refuses a `k8s/members.yaml` that no longer matches the
+manifest's render.
 
 **Run `setu check` on code you have not reviewed; do not run `setu sync` or `setu generate` on it.**
 `check` executes nothing from the project and its parsers are linear in the size of what they read,
@@ -1387,7 +1436,9 @@ setu workspace deploy --context <name> --namespace <name> --registry <prefix> \
 Without `--pull-secret`, deploy applies the namespace itself. With it, deploy first checks that the
 namespace and each Secret exist, refusing a missing one with the `kubectl` recipe, a Secret whose
 type is neither `kubernetes.io/dockerconfigjson` nor `kubernetes.io/dockercfg`, and a
-`k8s/members.yaml` that already declares `imagePullSecrets`. See
+`k8s/members.yaml` that already declares `imagePullSecrets`. Every deploy, dry runs included, also
+asks `kubectl auth can-i get` for each member Secret before building, because it reads each one back
+after the rollout, and refuses naming the Secret when the answer is no. See
 [An authenticated registry](./deployment.md#an-authenticated-registry) for the walkthrough.
 
 ## Plugin-contributed commands
@@ -1405,12 +1456,12 @@ refused rather than resolved by load order.
 
 ## Exit codes
 
-| Code  | Meaning                                                                                                                                                                                                             |
-| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`   | Success, including `--help` and `--version`.                                                                                                                                                                        |
-| `1`   | Runtime error: a gated schematic's plugin is absent, a target file exists, a write failed, the application failed to load or start, or a handler threw.                                                             |
-| `2`   | Usage error: unknown command or schematic, missing argument, unknown `--runtime`, an option the command does not recognize, or a name that cannot form an identifier (empty after normalization, or digit-leading). |
-| `130` | Interrupted or cancelled; built-in writes are rolled back, or plugin application shutdown was attempted. Incomplete recovery is reported.                                                                           |
+| Code  | Meaning                                                                                                                                                                                                                                                                                  |
+| ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`   | Success, including `--help` and `--version`.                                                                                                                                                                                                                                             |
+| `1`   | Runtime error: a gated schematic's plugin is absent, a target file exists, a write failed, the application failed to load or start, or a handler threw.                                                                                                                                  |
+| `2`   | Usage error: unknown command or schematic, missing argument, unknown `--runtime`, an option the command does not recognize, a name that cannot form an identifier (empty after normalization, or digit-leading), or a workspace member name ending `-pods` or longer than 58 characters. |
+| `130` | Interrupted or cancelled; built-in writes are rolled back, or plugin application shutdown was attempted. Incomplete recovery is reported.                                                                                                                                                |
 
 Rollback covers SIGINT (Ctrl+C) and caught errors only. SIGTERM, SIGKILL (`kill -9`) and power loss
 end the command without rollback. Re-running `setu adopt` converges; an interrupted `new` or

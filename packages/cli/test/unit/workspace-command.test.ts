@@ -22,6 +22,7 @@ describe('runWorkspaceCommand', () => {
       const fs = createFakeFs({
         [`${cwd}/${WORKSPACE_MANIFEST}`]: renderWorkspaceManifest({
           version: WORKSPACE_VERSION,
+          name: 'ws',
           runtime: 'deno',
           basePort: 3000,
           devtoolBasePort: 6000,
@@ -58,6 +59,7 @@ describe('runWorkspaceCommand', () => {
     const fs = createFakeFs({
       [`/ws/${WORKSPACE_MANIFEST}`]: renderWorkspaceManifest({
         version: WORKSPACE_VERSION,
+        name: 'ws',
         runtime: 'deno',
         basePort: 3000,
         broker: 'memory',
@@ -136,6 +138,7 @@ describe('runWorkspaceCommand', () => {
     const fs = createFakeFs({
       [`/ws/${WORKSPACE_MANIFEST}`]: renderWorkspaceManifest({
         version: WORKSPACE_VERSION,
+        name: 'ws',
         runtime: 'deno',
         basePort: 3000,
         broker: 'memory',
@@ -189,6 +192,7 @@ describe('runWorkspaceCommand', () => {
     const fs = createFakeFs({
       [`/ws/${WORKSPACE_MANIFEST}`]: renderWorkspaceManifest({
         version: WORKSPACE_VERSION,
+        name: 'ws',
         runtime: 'deno',
         basePort: 65535,
         broker: 'memory',
@@ -214,6 +218,7 @@ describe('runWorkspaceCommand', () => {
     const fs = createFakeFs({
       [`/ws/${WORKSPACE_MANIFEST}`]: renderWorkspaceManifest({
         version: WORKSPACE_VERSION,
+        name: 'ws',
         runtime: 'deno',
         basePort: 3000,
         broker: 'memory',
@@ -235,10 +240,36 @@ describe('runWorkspaceCommand', () => {
     expect(fs.writes).toEqual([]);
   });
 
+  it('prints unknown deploy warnings once for ports --reallocate', async () => {
+    const fs = createFakeFs({
+      [`/ws/${WORKSPACE_MANIFEST}`]: JSON.stringify({
+        version: WORKSPACE_VERSION,
+        name: 'ws',
+        runtime: 'deno',
+        basePort: 3000,
+        broker: 'memory',
+        members: [{ name: 'orders', port: 3000, deploy: { replias: 3 } }],
+      }),
+      '/ws/apps/orders/.setu-member': '',
+    });
+    const err = createRecorder();
+    const code = await runWorkspaceCommand(parseArgs(['ports', '--reallocate', '--dry-run']), {
+      fs,
+      cwd: '/ws',
+      log: () => {},
+      error: err.sink,
+      portAvailable: () => Promise.resolve(true),
+    });
+    expect(code).toBe(0);
+    const warning = 'warning: member "orders" has unknown deploy key "replias"';
+    expect(err.text().split(warning)).toHaveLength(2);
+  });
+
   it('reports a filesystem write failure instead of throwing', async () => {
     const base = createFakeFs({
       [`/ws/${WORKSPACE_MANIFEST}`]: renderWorkspaceManifest({
         version: WORKSPACE_VERSION,
+        name: 'ws',
         runtime: 'deno',
         basePort: 3000,
         broker: 'memory',
@@ -264,6 +295,7 @@ describe('runWorkspaceCommand', () => {
     const fs = createFakeFs({
       [`/ws/${WORKSPACE_MANIFEST}`]: renderWorkspaceManifest({
         version: WORKSPACE_VERSION,
+        name: 'ws',
         runtime: 'deno',
         basePort: 3000,
         broker: 'memory',
@@ -289,6 +321,7 @@ describe('runWorkspaceCommand', () => {
     const base = createFakeFs({
       [`/ws/${WORKSPACE_MANIFEST}`]: renderWorkspaceManifest({
         version: WORKSPACE_VERSION,
+        name: 'ws',
         runtime: 'deno',
         basePort: 3000,
         broker: 'memory',
@@ -319,6 +352,7 @@ describe('runWorkspaceCommand', () => {
     const fs = createFakeFs({
       [`/ws/${WORKSPACE_MANIFEST}`]: renderWorkspaceManifest({
         version: WORKSPACE_VERSION,
+        name: 'ws',
         runtime: 'deno',
         basePort: 3000,
         broker: 'memory',
@@ -344,6 +378,7 @@ describe('runWorkspaceCommand', () => {
   it('distinguishes unreadable and non-directory workspace members', async () => {
     const manifest = {
       version: WORKSPACE_VERSION,
+      name: 'ws',
       runtime: 'deno' as const,
       basePort: 3000,
       broker: 'memory' as const,

@@ -1,7 +1,9 @@
 /**
- * The Kubernetes objects a generated workspace deploys with: a Deployment and a
- * Service per member, plus a `<member>-transport` ConfigMap per member when the
- * transport has connection defaults.
+ * The Kubernetes objects a generated workspace deploys with: a Deployment and two
+ * Services per member — a ClusterIP one siblings dial, and a headless
+ * `<member>-pods` one the SRV arm spreads a call across — plus a
+ * `<member>-transport` ConfigMap per member when the transport has connection
+ * defaults.
  *
  * M39 owns this repository's own chart; nothing produced objects for a user's
  * project, which is the half of that boundary this closes. It is deliberately raw
@@ -37,7 +39,12 @@ import type { GeneratedFile } from '../utils/file-writer.ts';
 import { hostVariable } from './discovery-module.ts';
 import { envFromBlock, SECRET_VERSION_ANNOTATION } from './secrets.ts';
 import { cliInvocation } from '../templates/project-files.ts';
-import type { WorkspaceManifest } from './manifest.ts';
+import {
+  DEFAULT_MEMORY_LIMIT,
+  DEFAULT_MEMORY_REQUEST,
+  type WorkspaceDeploySettings,
+  type WorkspaceManifest,
+} from './manifest.ts';
 import type { BrokerSpec } from './transport.ts';
 import { wrapProse } from '../utils/wrap-prose.ts';
 
@@ -77,23 +84,29 @@ function transportEntries(transport: BrokerSpec): readonly (readonly [string, st
 }
 
 /**
- * Renders the Deployment and Service for one member.
+ * Renders the Deployment, the ClusterIP Service, and the headless `<member>-pods`
+ * Service for one member.
  *
+ * @param workspace - The workspace's recorded project name, which prefixes the image tag
  * @param name - The member's name, used for every object and selector
  * @param port - The port it binds
  * @param siblings - Every other member, whose host variables it carries
  * @param transport - The workspace's transport
  * @param healthProbes - Whether the member serves `/live` and `/ready`
  * @param metricsEndpoint - Whether the member serves `/metrics`
- * @returns One YAML document pair
+ * @param deploy - The member's recorded `deploy` block, rendered as sizing and, for a member
+ * serving `/live` and `/ready`, as probe paths and delays
+ * @returns Three YAML documents
  */
 function memberObjects(
+  workspace: string,
   name: string,
   port: number,
   siblings: readonly WorkspaceManifest['members'][number][],
   transport: BrokerSpec,
   healthProbes: boolean,
   metricsEndpoint: boolean,
+  deploy?: WorkspaceDeploySettings,
 ): string {
   // X2-7: every generated Deployment used a TCP probe and a comment telling the
   // developer to switch to `httpGet` "once" the member registers HealthPlugin —
@@ -106,19 +119,21 @@ function memberObjects(
   // A template-LESS member keeps the TCP probe with the comment, because it
   // genuinely serves neither path — pointing a probe at a 404 would make it
   // permanently unready.
+  const availability = deploy?.readiness;
+  const live = deploy?.liveness;
   const probeBlock = healthProbes
     ? `          readinessProbe:
             httpGet:
-              path: /ready
+              path: ${availability?.path ?? '/ready'}
               port: http
-            initialDelaySeconds: 2
-            periodSeconds: 5
+            initialDelaySeconds: ${availability?.initialDelaySeconds ?? 2}
+            periodSeconds: ${availability?.periodSeconds ?? 5}
           livenessProbe:
             httpGet:
-              path: /live
+              path: ${live?.path ?? '/live'}
               port: http
-            initialDelaySeconds: 10
-            periodSeconds: 10`
+            initialDelaySeconds: ${live?.initialDelaySeconds ?? 10}
+            periodSeconds: ${live?.periodSeconds ?? 10}`
     : `          # A TCP probe, not an HTTP one: this member declares no
           # @setu-ts/health-plugin, so it serves neither \`/live\` nor \`/ready\`.
           # Add the plugin and switch to \`httpGet: { path: /ready, port: http }\`
@@ -127,26 +142,39 @@ function memberObjects(
           readinessProbe:
             tcpSocket:
               port: http
-            initialDelaySeconds: 2
-            periodSeconds: 5
+            initialDelaySeconds: ${availability?.initialDelaySeconds ?? 2}
+            periodSeconds: ${availability?.periodSeconds ?? 5}
           livenessProbe:
             tcpSocket:
               port: http
-            initialDelaySeconds: 10
-            periodSeconds: 10`;
+            initialDelaySeconds: ${live?.initialDelaySeconds ?? 10}
+            periodSeconds: ${live?.periodSeconds ?? 10}`;
 
   const env = Object.fromEntries(
     siblings.map((sibling) => [hostVariable(sibling.name), sibling.name]),
   );
   const defaults = transportEntries(transport);
-  const envBlock =
-    Object.keys(env).length === 0
-      ? ''
-      : `
+  // The two variables the generated discovery module reads. They are always
+  // rendered, siblings or not: SETU_DISCOVERY is what selects the SRV arm, and
+  // the downward API hands POD_NAMESPACE to every member — a lone member's
+  // Deployment is no different.
+  const discoveryEnv = [
+    `            - name: SETU_DISCOVERY
+              value: 'dns'`,
+    `            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace`,
+  ];
+  const envEntries = [
+    ...Object.entries(env).map(
+      ([key, value]) => `            - name: ${key}\n              value: '${value}'`,
+    ),
+    ...discoveryEnv,
+  ].join('\n');
+  const envBlock = `
           env:
-${Object.entries(env)
-  .map(([key, value]) => `            - name: ${key}\n              value: '${value}'`)
-  .join('\n')}`;
+${envEntries}`;
 
   // X10-6: Prometheus discovery annotations, emitted ONLY for a member the
   // manifest records as serving /metrics. Annotating a member that serves no
@@ -198,7 +226,7 @@ metadata:
     app.kubernetes.io/name: ${name}
     app.kubernetes.io/part-of: \${WORKSPACE}
 spec:
-  replicas: 1
+  replicas: ${deploy?.replicas ?? 1}
   selector:
     matchLabels:
       app.kubernetes.io/name: ${name}
@@ -223,11 +251,11 @@ ${annotationsBlock}      labels:
         - name: ${name}
           # \`setu workspace deploy\` builds this member and replaces this line with
           # the image it built. By hand instead:
-          #   docker build -f docker/Dockerfile --build-arg MEMBER=${name} -t ${name}:dev .
+          #   docker build -f docker/Dockerfile --build-arg MEMBER=${name} -t ${workspace}-${name}:dev .
           # then push it to a registry this cluster can pull from and put that
           # reference here. :dev with IfNotPresent reuses the node's cached image;
           # use a new tag after rebuilding. Deploy tags with the commit for this reason.
-          image: ${name}:dev
+          image: ${workspace}-${name}:dev
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
@@ -245,10 +273,12 @@ ${probeBlock}
 ${lifecycleBlock}
           resources:
             requests:
-              cpu: 50m
-              memory: 128Mi
+              # Quoted: unquoted, YAML reads 123456789012345678.9 as a float and
+              # rounds it before the cluster sees it. The grammar admits no quote.
+              cpu: '${deploy?.resources?.cpuRequest ?? '50m'}'
+              memory: '${deploy?.resources?.memoryRequest ?? DEFAULT_MEMORY_REQUEST}'
             limits:
-              memory: 512Mi
+              memory: '${deploy?.resources?.memoryLimit ?? DEFAULT_MEMORY_LIMIT}'
           volumeMounts:
             # Only /tmp. An emptyDir over the module-cache directory would MASK the
             # cache baked in at build time, and every pod would then re-resolve its
@@ -268,9 +298,30 @@ metadata:
     app.kubernetes.io/name: ${name}
     app.kubernetes.io/part-of: \${WORKSPACE}
 spec:
-  # The name every sibling dials: the generated discovery map reads
-  # \`${name.replace(/[^A-Za-z0-9]+/g, '_').toUpperCase()}_HOST\`, and in a cluster
-  # that value is this Service's name.
+  # The stable Service name for hand-written clients and the static map's
+  # \`<MEMBER>_HOST\` value in Compose and local runs. Generated cluster callers
+  # set SETU_DISCOVERY=dns and dial the headless Service's SRV pod targets.
+  selector:
+    app.kubernetes.io/name: ${name}
+  ports:
+    - name: http
+      port: ${port}
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  # The SRV arm's name: with SETU_DISCOVERY=dns a caller's lookup on
+  # \`_http._tcp.{service}-pods\` returns every pod of this member, and siblings
+  # dial those pod targets. The static \`<MEMBER>_HOST\` map is for Compose and
+  # local runs, where SETU_DISCOVERY is unset.
+  name: ${name}-pods
+  namespace: \${NAMESPACE}
+  labels:
+    app.kubernetes.io/name: ${name}-pods
+    app.kubernetes.io/part-of: \${WORKSPACE}
+spec:
+  clusterIP: None
   selector:
     app.kubernetes.io/name: ${name}
   ports:
@@ -322,12 +373,14 @@ ${data}
 `,
         ]),
     memberObjects(
+      manifest.name,
       member.name,
       member.port,
       members.filter((other) => other.name !== member.name),
       transport,
       member.healthProbes === true,
       member.metricsEndpoint === true,
+      member.deploy,
     ),
   ]);
 
@@ -340,15 +393,20 @@ ${data}
       '`setu.workspace.json` with `healthProbes: true` and gets `httpGet` probes on `/live` ' +
       'and `/ready`. A member with no such declaration keeps a `tcpSocket` probe, because ' +
       'pointing one at a 404 would make it permanently unready. The declaration is a ' +
-      'dependency, not proof that the plugin is registered — if the config never registers ' +
-      'it, or it uses custom endpoints, edit the probe paths.',
+      'dependency, not proof that the plugin is registered: if the config never registers ' +
+      'it, register it, because no path makes a probe pass on a member that serves none. ' +
+      'If it serves probes on custom paths, set the `readiness` and `liveness` paths in ' +
+      "that member's `deploy` block in `setu.workspace.json` (`k8s/members.yaml` is " +
+      'generated, and deploy refuses a hand-edited one). A path applies only to the ' +
+      '`httpGet` probes: a member without `healthProbes: true` ignores it, with a warning.',
   );
 
   const readme = `# Kubernetes
 
-Generated by \`setu generate app\` or \`setu adopt\` — one Deployment and one Service per member,
+Generated by \`setu generate app\` or \`setu adopt\` — one Deployment and two Services per member,
 plus a \`<member>-transport\` ConfigMap per member holding broker defaults when the broker has connection defaults;
-regenerated whenever a member is added.
+regenerated whenever a member is added, and by root \`setu sync\`, \`setu workspace ports --reallocate\`
+and \`setu workspace broker\`.
 
 ## Deploy
 
@@ -423,13 +481,16 @@ ${wrapProse(
   '- **HTTP probes** for a member with no declared health support. A member recorded with ' +
     '`healthProbes` serves `/live` and `/ready`, so its probes are `httpGet`; one without keeps ' +
     'a `tcpSocket` probe, because pointing a probe at a 404 would make it permanently unready. ' +
-    'A dependency does not prove registration, and custom endpoints need edited paths.',
+    "A dependency does not prove registration, and custom paths belong to the member's " +
+    '`deploy` block in `setu.workspace.json` — `k8s/members.yaml` is generated, and deploy ' +
+    'refuses a hand-edited one.',
   '  ',
 )}
-- **A discovery backend.** These objects make each member reachable by its Service name, which is
-  what the generated map's \`<MEMBER>_HOST\` variables are set to here. For anything beyond a fixed
-  list, use the plugin's \`kubernetes\` provider — it needs the RBAC documented in this repository's
-  deployment guide.
+- **A separate discovery backend.** In the cluster, siblings are found through the SRV records of
+  each \`<member>-pods\` Service (\`SETU_DISCOVERY=dns\`), and discovered calls dial those pods. The
+  static \`<MEMBER>_HOST\` map is what Compose and local runs use. For discovery beyond this
+  workspace, use the plugin's \`kubernetes\` provider — it needs the RBAC documented in this
+  repository's deployment guide.
 `;
 
   return [

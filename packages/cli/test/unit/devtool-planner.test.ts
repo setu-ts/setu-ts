@@ -91,6 +91,7 @@ function workspaceHarness(members: readonly WorkspaceMember[], withMemberFiles =
   const seed: Record<string, string> = {
     [`/ws/${WORKSPACE_MANIFEST}`]: renderWorkspaceManifest({
       version: WORKSPACE_VERSION,
+      name: 'ws',
       runtime: 'deno',
       basePort: 3000,
       broker: 'memory',

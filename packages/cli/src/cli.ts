@@ -137,7 +137,7 @@ function printHelp(log: (message: string) => void): void {
   log(`  build                          Bundle a Node service for production`);
   log(`  check                          Check CLI-owned wiring (read-only)`);
   log(`  client                         Generate or check the typed API client`);
-  log(`  sync                           Rewrite CLI-managed barrels`);
+  log(`  sync                           Regenerate CLI-managed project and workspace files`);
   log(`  agents                         Write or check this project's AGENTS.md brief`);
   log(`  adopt                          Convert this project into a workspace`);
   log(`  devtool enable [member]        Enable the local diagnostics connector`);
@@ -301,6 +301,7 @@ export async function runCli(argv: readonly string[], rawDeps: CliDependencies):
           fs: deps.fs,
           ...(deps.runCommand === undefined ? {} : { runCommand: deps.runCommand }),
           cwd: deps.cwd,
+          ...(deps.logicalCwd === undefined ? {} : { logicalCwd: deps.logicalCwd }),
           now: deps.now,
           log: deps.log,
           error: deps.error,
@@ -331,6 +332,7 @@ export async function runCli(argv: readonly string[], rawDeps: CliDependencies):
         return await runDevtoolCommand(rest, {
           fs: deps.fs,
           cwd: deps.cwd,
+          ...(deps.logicalCwd === undefined ? {} : { logicalCwd: deps.logicalCwd }),
           log: deps.log,
           error: deps.error,
           ...(deps.portAvailable === undefined ? {} : { portAvailable: deps.portAvailable }),

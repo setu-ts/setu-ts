@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
+import * as cliIndex from '../../../src/index.ts';
 import {
   hasNonImportBinding,
   lexImportSpecifiers,
   readImportSpecifiers,
+  readValueImports,
 } from '../../../src/utils/import-specifiers.ts';
 
 const SOURCE = [
@@ -28,22 +30,86 @@ const SOURCE = [
   '',
 ].join('\n');
 
+describe('readValueImports', () => {
+  it('is not exported from the package index', () => {
+    expect(cliIndex).not.toHaveProperty('readValueImports');
+  });
+
+  it('returns every value pair and namespace for one specifier across all declarations', () => {
+    const source = [
+      "import Def, { ServiceDiscoveryPlugin as $Discovery, createDefaultDiscoveryHttp as http } from 'pkg';",
+      "import { StaticProvider, DiscoveryUnavailableError, ServiceDiscoveryPlugin as Other } from 'pkg';",
+      "import * as sd from 'pkg';",
+      "import type { ServiceDiscoveryPlugin as TypeOnly } from 'pkg';",
+      "import { type ServiceDiscoveryPlugin as InlineType } from 'pkg';",
+      "import { ServiceDiscoveryPlugin as WrongPackage } from 'other';",
+      "import 'pkg';",
+    ].join('\n');
+    expect(readValueImports(source, 'pkg')).toEqual({
+      pairs: [
+        ['default', 'Def'],
+        ['ServiceDiscoveryPlugin', '$Discovery'],
+        ['createDefaultDiscoveryHttp', 'http'],
+        ['StaticProvider', 'StaticProvider'],
+        ['DiscoveryUnavailableError', 'DiscoveryUnavailableError'],
+        ['ServiceDiscoveryPlugin', 'Other'],
+      ],
+      namespaces: ['sd'],
+    });
+  });
+
+  it('returns no values for a type-only or side-effect-only specifier', () => {
+    expect(readValueImports("import type { T } from 'pkg';", 'pkg')).toEqual({
+      pairs: [],
+      namespaces: [],
+    });
+    expect(readValueImports("import 'pkg';", 'pkg')).toEqual({ pairs: [], namespaces: [] });
+    expect(readValueImports("import { T } from 'other';", 'pkg')).toEqual({
+      pairs: [],
+      namespaces: [],
+    });
+  });
+
+  it('returns undefined when the file or a matching import clause cannot be classified', () => {
+    expect(readValueImports("import { T } from 'pkg';", 'pkg')).toBeDefined();
+    expect(readValueImports("import { T } from 'pkg'; /* never closed", 'pkg')).toBeUndefined();
+    expect(readValueImports("import { T T } from 'pkg';", 'pkg')).toBeUndefined();
+  });
+});
+
 describe('lexImportSpecifiers', () => {
   it.each([
-    ["import Default from './x.ts'", ['Default'], []],
-    ["import type Default from './x.ts'", ['Default'], []],
-    ["import {} from './x.ts'", [], []],
-    ["import { same as same } from './x.ts'", ['same'], ['same']],
-    ["import { type as local } from './x.ts'", ['local'], []],
-    ["import { type T as Alias, A } from './x.ts'", ['Alias', 'A'], ['A']],
-    ["import Default, * as namespace from './x.ts'", ['Default', 'namespace'], []],
-    ["import './x.ts'", [], []],
-    ["import { A } from './x.ts' assert { type: 'json' }", ['A'], ['A']],
-  ] as const)('reads bindings and value names in %s', (source, bindings, named) => {
-    const lexed = lexImportSpecifiers(source);
-    if (lexed.kind !== 'ok') throw new Error(lexed.reason);
-    expect(lexed.spans[0]?.declaration).toEqual({ start: 0, end: source.length, bindings, named });
-  });
+    ["import Default from './x.ts'", ['Default'], [], [], [['default', 'Default']]],
+    ["import type Default from './x.ts'", ['Default'], [], [], []],
+    ["import {} from './x.ts'", [], [], [], []],
+    ["import { same as same } from './x.ts'", ['same'], ['same'], [], [['same', 'same']]],
+    ["import { type as local } from './x.ts'", ['local'], [], [], [['type', 'local']]],
+    ["import { type T } from './x.ts'", ['T'], [], [], []],
+    ["import { type T as Alias, A } from './x.ts'", ['Alias', 'A'], ['A'], [], [['A', 'A']]],
+    [
+      "import Default, * as namespace from './x.ts'",
+      ['Default', 'namespace'],
+      [],
+      ['namespace'],
+      [['default', 'Default']],
+    ],
+    ["import './x.ts'", [], [], [], []],
+    ["import { A } from './x.ts' assert { type: 'json' }", ['A'], ['A'], [], [['A', 'A']]],
+  ] as const)(
+    'reads bindings and value names in %s',
+    (source, bindings, named, namespaces, valuePairs) => {
+      const lexed = lexImportSpecifiers(source);
+      if (lexed.kind !== 'ok') throw new Error(lexed.reason);
+      expect(lexed.spans[0]?.declaration).toEqual({
+        start: 0,
+        end: source.length,
+        bindings,
+        named,
+        namespaces,
+        valuePairs,
+      });
+    },
+  );
   it.each([
     "import { a b } from './x.ts'",
     "import { a as } from './x.ts'",

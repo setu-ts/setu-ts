@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import {
   classifyWiring,
+  strictlyCalledOutsideImports,
   unregisteredPluginFindings,
   wiringFinding,
   wiringSites,
@@ -163,4 +164,14 @@ it('V12-32 classifies template substitutions and regex arrays without counting t
   expect(classifyWiring('const label = `APP_CONTROLLERS ${other}`;', 'APP_CONTROLLERS')).toBe(
     'unwired',
   );
+});
+
+it('matches a dotted or $-named call literally, not as a pattern', () => {
+  // `.` and `$` are escaped: `ns.Plugin(` matches only that call, not `nsXPlugin(`.
+  expect(strictlyCalledOutsideImports('ns.Plugin();\n', 'ns.Plugin')).toBe(true);
+  expect(strictlyCalledOutsideImports('nsXPlugin();\n', 'ns.Plugin')).toBe(false);
+  expect(strictlyCalledOutsideImports('$plugin();\n', '$plugin')).toBe(true);
+  expect(strictlyCalledOutsideImports('a$plugin();\n', '$plugin')).toBe(false);
+  // The lookbehind refuses a `$` before the name: `$transportPlugins()` is another call.
+  expect(strictlyCalledOutsideImports('$transportPlugins();\n', 'transportPlugins')).toBe(false);
 });
