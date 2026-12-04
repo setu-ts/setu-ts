@@ -17296,11 +17296,19 @@ keeps its status through a real React Router build; `check:apps` and `check:brow
 A prior-decision audit then withdrew two rows and reworded 27, and Part 26 added 76 (V13-195 …
 V13-270). That leaves 248 open or partial rows (23 High, 96 Medium, 129 Low), including the
 remainders of M139 (X3-3, V12-8, V12-14, V12-15) and M140 (V12-65, V12-70, V12-75, V12-82, V12-85,
-V12-111, V12-120, V12-125, V12-130). They are in eighteen letters, M143a to M143r.
-`smoke/FIX-ORDER.md` holds the grouping and its reasons.
+V12-111, V12-120, V12-125, V12-130). They are in eighteen letters, M143a to M143r; the 2026-12-04
+additions below bring the milestone to 291 rows in twenty-two letters. `smoke/FIX-ORDER.md` holds
+the grouping and its reasons.
 
-**What to expect when this milestone ships.** `0.14.0`, with each of the 248 rows fixed and re-run
-on the published packages. Each letter below states its own outcome; together they mean:
+**Added 2026-12-04: the plugin gap hunt.** A review of every plugin except the CLI, on `develop` at
+`67820a88b`, reproduced 43 more rows by probe, each with a control run
+(`smoke/GAP-HUNT-FINDINGS.md`, V13-280 … V13-322: 8 High, 21 Medium, 14 Low, 12 of them
+documentation). They are in four new letters, M143s to M143v, each in a lane of its own, and two
+rows and a half go to M143k.
+
+**What to expect when this milestone ships.** `0.14.0`, with each of the 291 rows (248, plus 43
+added on 2026-12-04) fixed and re-run on the published packages. Each letter below states its own
+outcome; together they mean:
 
 - **No High row is open.** A signed-in page cannot leak through a shared cache and a logout cannot
   be undone. The documented first commands work. A hung registry does not take its callers down.
@@ -17324,9 +17332,11 @@ on the published packages. Each letter below states its own outcome; together th
   `setu workspace broker`, `workspace rpc` and `workspace ports --reallocate`. All stay, and their
   rows are fixed in M143d.
 - **No experimental tier** (2026-11-20). Every published package is held to the same bar.
-- **One release** (2026-11-20). All eighteen letters ship together in `0.14.0`. No row closes until
-  that release is published and re-run.
+- **One release** (2026-11-20). All the letters ship together in `0.14.0` (eighteen, and four more
+  from 2026-12-04). No row closes until that release is published and re-run.
 - **M143g runs before M143e and M143f** (2026-11-21).
+- **The gap-hunt rows join this milestone** (2026-12-04) as M143s to M143v, at most four letters,
+  and ship in `0.14.0` with the rest.
 - **Part 26 joins this milestone** (2026-11-21), and not a milestone of its own.
 - **Letters are cut so that several can be built at once, in separate sessions** (2026-11-21). The
   letters of 2026-11-20 were grouped by defect shape, and five of them (c, h, i, j, m) crossed
@@ -17342,7 +17352,7 @@ in the same lane are built one after the other, in the order shown.
 
 | Lane             | Letters, in order                               | Rows | High | The lane alone edits                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | ---------------- | ----------------------------------------------- | ---- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **CLI**          | M143b, M143d, M143g, M143e, M143f, M143k, M143j | 95   | 7    | `cli`, `create`, `sdk`, `telemetry-plugin`, `apps/`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| **CLI**          | M143b, M143d, M143g, M143e, M143f, M143k, M143j | 97   | 7    | `cli`, `create`, `sdk`, `telemetry-plugin`, `apps/`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | **Web**          | M143a, M143l                                    | 20   | 3    | `session-plugin`, `http-security-plugin`, `react-router-plugin`, `auth-plugin`, `openapi-plugin`, `validation-plugin`, `mcp-plugin`, `starters`, `cache-plugin`, `decorator-plugin`; M143l also edits `common` and `static-plugin` (maintainer-approved 2026-11-28, Core follow-ups)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | **Core**         | M143i                                           | 13   | 0    | `kernel`, `runtime` (all but `src/adapters/workers`), `common`, `logger-plugin`, `health-plugin`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | **Services**     | M143c                                           | 9    | 1    | `service-discovery-plugin`, `resilience-plugin`, `grpc-plugin`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -17350,10 +17360,18 @@ in the same lane are built one after the other, in the order shown.
 | **Messaging**    | M143p, M143m                                    | 26   | 3    | `messaging-plugin`, `queue-plugin`, `realtime-backplane-plugin`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | **Workers**      | M143o                                           | 12   | 3    | `cloudflare-plugin`, `websocket-plugin`, `runtime` (`src/adapters/workers` only)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | **Integrations** | M143r                                           | 16   | 4    | `storage-plugin`, `secrets-plugin`, `mail-plugin`, `notification-plugin`, `feature-flags-plugin`, `worker-pool-plugin`, `localization-plugin`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| **Pipeline**     | M143s                                           | 17   | 1    | `kernel`, `runtime` (all but `src/adapters/workers`), `common`, `testing`, `decorator-plugin`, `view-plugin`, `validation-plugin`, `openapi-plugin`, `starters` (taken over from the finished Core and Web lanes, 2026-12-04)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| **Identity**     | M143t                                           | 10   | 3    | `auth-plugin`, `multi-tenancy-plugin`, `cache-plugin`, `database-plugin`, `audit-plugin` (taken over from the finished Web and Data lanes, 2026-12-04)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| **Protocols**    | M143u                                           | 6    | 2    | `sse-plugin`, `graphql-plugin`, `websocket-plugin`, `events-plugin` (2026-12-04)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| **Background**   | M143v                                           | 8    | 2    | `queue-plugin`, `resilience-plugin`, `feature-flags-plugin`, `secrets-plugin`, `localization-plugin`, `cloudflare-plugin` (taken over from the finished Messaging, Services, Integrations and Workers lanes, 2026-12-04)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | **Docs**         | M143n                                           | 30   | 0    | documentation of every package, after the code lanes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
-Eight sessions can start at once: M143a, M143b, M143c, M143i, M143o, M143p, M143q and M143r. Those
-eight letters and M143d, the second CLI letter, hold all 23 High rows.
+At the start, eight sessions could start at once: M143a, M143b, M143c, M143i, M143o, M143p, M143q
+and M143r. Those eight letters and M143d, the second CLI letter, hold all 23 High rows.
+
+The four lanes added on 2026-12-04 take their packages from lanes whose letters have all merged, so
+M143s, M143t, M143u and M143v can start at once, beside the CLI lane. `sse-plugin`,
+`graphql-plugin`, `events-plugin`, `view-plugin` and `testing` were in no lane before.
 
 **Rules that keep the lanes apart.**
 
@@ -17416,7 +17434,7 @@ eight letters and M143d, the second CLI letter, hold all 23 High rows.
 | **M143h** | Data         | fix    | database errors a client can act on, and store signals   | V13-9, V13-27, V13-39, V13-40, V13-115, V13-237, V13-5, V13-50, V13-132, V13-133, V13-139, V13-218, V13-252, V12-8, V12-15                                                                                                                                         |
 | **M143i** | Core         | fix    | what the process says, and what differs between runtimes | V13-11, V13-23, V13-41, V13-42, V13-43, V13-113, V13-200, V13-12, V13-13, V13-26, V13-53, V13-223, V13-256                                                                                                                                                         |
 | **M143j** | CLI          | fix    | the full-stack and Workers templates                     | V13-108, V13-109, V12-120, V13-211, V13-55, V13-110, V13-224                                                                                                                                                                                                       |
-| **M143k** | CLI          | fix    | prompts, devtool, briefs, client and build               | V13-122, V12-125, V13-32, V13-33, V13-57, V13-127, V13-169, V13-173, V13-174, V13-175, V13-177, V13-189, V13-190                                                                                                                                                   |
+| **M143k** | CLI          | fix    | prompts, devtool, briefs, client and build               | V13-122, V12-125, V13-32, V13-33, V13-57, V13-127, V13-169, V13-173, V13-174, V13-175, V13-177, V13-189, V13-190, V13-302, V13-307                                                                                                                                 |
 | **M143l** | Web          | design | pages, sign-in options and the OpenAPI document          | V13-192, V13-2, V13-58, V13-59, V13-61, V13-62, V13-63, V13-64, V13-65, V13-114, V12-131, V13-56                                                                                                                                                                   |
 | **M143m** | Messaging    | design | broker and queue bounds, health, errors and options      | V13-8, V13-38, V13-117, V13-118, V13-215, V13-259, V13-262, V13-263, V13-265, V13-10, V13-54, V13-120, V13-220, V13-267, V13-268                                                                                                                                   |
 | **M143n** | Docs         | docs   | documentation                                            | V13-28, V13-29, V13-106, V13-123, V13-124, V13-183, V13-1, V13-3, V13-19, V13-31, V13-35, V13-105, V13-126, V13-128, V13-134, V13-138, V13-160, V13-178, V13-184, V13-191, V13-221, V13-226, V13-227, V13-229, V13-250, V13-253, V13-269, V12-14, V13-129, V13-130 |
@@ -17424,6 +17442,10 @@ eight letters and M143d, the second CLI letter, hold all 23 High rows.
 | **M143p** | Messaging    | design | queued work and frames that are lost or repeated         | V13-198, V13-199, V13-258, X3-3, V13-107, V13-212, V13-213, V13-214, V13-260, V13-261, V13-266                                                                                                                                                                     |
 | **M143q** | Data         | design | databases off PostgreSQL                                 | V13-230, V13-231, V13-236, V13-238, V13-239, V13-240, V13-241, V13-242, V13-243, V13-244, V13-249, V13-251                                                                                                                                                         |
 | **M143r** | Integrations | fix    | provider arms and their options                          | V13-232, V13-233, V13-234, V13-235, V13-216, V13-217, V13-245, V13-248, V13-4, V13-119, V13-131, V12-132, V13-193, V13-228, V13-255, V13-257                                                                                                                       |
+| **M143s** | Pipeline     | fix    | process lifecycle and the request pipeline               | V13-281, V13-289, V13-290, V13-291, V13-292, V13-293, V13-303, V13-304, V13-306, V13-309, V13-312, V13-315, V13-317, V13-318, V13-319, V13-320, V13-322                                                                                                            |
+| **M143t** | Identity     | fix    | identity, tenancy and shared caches                      | V13-280, V13-284, V13-285, V13-288, V13-294, V13-295, V13-297, V13-298, V13-311, V13-316                                                                                                                                                                           |
+| **M143u** | Protocols    | fix    | realtime and query protocols                             | V13-282, V13-283, V13-305, V13-308, V13-310, V13-314                                                                                                                                                                                                               |
+| **M143v** | Background   | fix    | background work, resilience and provider arms            | V13-286, V13-287, V13-296, V13-299, V13-300, V13-301, V13-313, V13-321                                                                                                                                                                                             |
 
 #### Core follow-ups (after M143i)
 
@@ -17733,7 +17755,7 @@ M143q).
 
 ### Milestone 143k: Prompts, Devtool, Briefs, Client and Build
 
-**Lane:** CLI (after M143f). **Kind:** fix. **Rows:** 13. Ships in `0.14.0`. Friction in the
+**Lane:** CLI (after M143f). **Kind:** fix. **Rows:** 15. Ships in `0.14.0`. Friction in the
 remaining commands.
 
 **Outcome.** A refusal names what is wrong and where. A non-interactive run never prompts, and a
@@ -17756,6 +17778,12 @@ the method, path or source file, and a generated client accepts the SDK's idempo
   and does not say a policy is kernel middleware.
 - **V13-190** — The brief says no module-level caches while the generated service keeps a
   module-level `Map`.
+- **V13-302** (added 2026-12-04) — The SDK realtime and SSE clients stop for good after
+  `maxAttempts` + 1 connections, even when every connection succeeded.
+- **V13-307** (added 2026-12-04) — The SDK realtime client silently drops binary frames.
+
+Half of a row owned elsewhere: V13-289 (the telemetry half: name spans by the matched route template
+M143s adds; owned by M143s).
 
 ### Milestone 143l: Pages, Sign-In Options and the OpenAPI Document
 
@@ -18019,14 +18047,122 @@ type. Proof against the live services still needs accounts.
 
 Half of a row owned elsewhere: V13-215 (owned by M143m); V13-58 (owned by M143l).
 
+### Milestone 143s: Process Lifecycle and the Request Pipeline
+
+**Lane:** Pipeline (added 2026-12-04, the only letter in its lane). **Kind:** fix. **Rows:** 17.
+Ships in `0.14.0`. Rows from the 2026-12-04 plugin gap hunt in the kernel, the runtime, `common`,
+the testing package, the decorator, view, validation and OpenAPI plugins and the starters.
+
+**Outcome.** Every shutdown hook and close hook runs even when one fails, and `stop()` resolves only
+once the server has closed. A declared environment default is applied, `IPluginContext.options`
+holds the factory's options, and the request context names the matched route template. The testing
+`inject` keeps binary bodies and the abort signal. `renderView` and `@Render` resolve the same view
+engine. An async validation rule fails as a validation error rather than a 500. A second
+`@OnMessage` on one gateway is refused at boot. The starters document the error format they answer
+with, and the microservice starter's options match its README. Each documentation row states what
+the code does.
+
+- **V13-281** (High) — One failing shutdown hook skips every later shutdown hook and every close
+  hook.
+- **V13-289** — Span names and `http.route` carry the raw path. This letter adds the matched route
+  template to the request context; the telemetry half is M143k's.
+- **V13-290** — On Node, `stop()` resolves before the server has closed.
+- **V13-291** — `EnvVarSpec.default` is never applied.
+- **V13-292** — The microservice and full-stack starters answer in Problem Details but their
+  documents omit the schema.
+- **V13-293** — The testing `inject(app, request)` corrupts binary bodies and drops the abort
+  signal.
+- **V13-303** — `renderView` and `@Render` pick different view engines.
+- **V13-304** — Any async validation rule makes the route answer 500 for valid and invalid input.
+- **V13-306** — A second `@OnMessage` on one gateway silently replaces the first.
+- **V13-309** — `IPluginContext.options` is always empty.
+- **V13-312** — `ILifecycleApi` says every phase runs in registration order; stopping and shutdown
+  run in reverse.
+- **V13-315** — `IGrpcService.claims` documents a `basePath` rule the root mount does not follow.
+- **V13-317** — "Filters run last" is false.
+- **V13-318** — Method-level OpenAPI tags are silently dropped.
+- **V13-319** — `group()` documents group middleware it cannot take.
+- **V13-320** — `ctx.request.raw.body` streams past `maxBodyBytes`, and the docs do not say so.
+- **V13-322** — The microservice starter's tier plugins cannot be omitted, and `null` for two of
+  them throws.
+
+Half of a row owned elsewhere: V13-311 (the decorator examples; owned by M143t); V13-313 (the
+`setRpcHandler` note in `common`; owned by M143v).
+
+### Milestone 143t: Identity, Tenancy and Shared Caches
+
+**Lane:** Identity (added 2026-12-04, the only letter in its lane). **Kind:** fix. **Rows:** 10.
+Ships in `0.14.0`. Security-audited: it changes token refresh, tenant keys and cached responses.
+
+**Outcome.** A refreshed token carries the user's current roles, and a disabled user cannot refresh.
+A tenant cache key cannot be forged by another tenant's id. `cacheMiddleware` never replays one
+request's response to a different non-GET request. `uow.commit()` inside a transaction cannot commit
+twice, and the rollback documentation matches the code. Cache stores agree on non-positive and
+fractional TTLs and do not share objects with their callers. The audit query treats an empty filter
+the same on every backend. Two rate limiters sharing a store count separately.
+
+- **V13-280** (High) — A role removed from a user, or a disabled user, keeps working through
+  refresh.
+- **V13-284** (High) — `prefixCacheKey` is forgeable across tenants.
+- **V13-285** (High) — `cacheMiddleware` replays one POST's response to a different POST.
+- **V13-288** — Calling `uow.commit()` inside `transaction()` throws, yet the row is saved.
+- **V13-294** — A TTL of 0 or less never expires on Redis; a fractional TTL is sent as `EX 1.5`.
+- **V13-295** — The memory cache stores and returns the caller's object.
+- **V13-297** — The database audit query treats an empty-string filter as no filter.
+- **V13-298** — Two rate limiters sharing a store over- and under-count.
+- **V13-311** — Stale `findPage`, `IRepository.getRepository` and `ICacheService` documentation.
+- **V13-316** — `AuthPlugin`'s JSDoc lists four of the six capabilities it provides.
+
+### Milestone 143u: Realtime and Query Protocols
+
+**Lane:** Protocols (added 2026-12-04, the only letter in its lane). **Kind:** fix. **Rows:** 6.
+Ships in `0.14.0`. Security-audited: SSE frames and GraphQL documents are network input.
+
+**Outcome.** No text in an SSE message can add a field or an event. The GraphQL depth limit counts
+through fragments. An event handler can unsubscribe itself without another subscriber missing the
+event. A custom GraphQL context can reach the request context. Heartbeat replies stay out of
+application handlers, and `ISseConnection.send` behaves as documented.
+
+- **V13-282** (High) — SSE frames can be injected through `id`, `event` or a carriage return.
+- **V13-283** (High) — GraphQL `maxDepth` is bypassed through fragments.
+- **V13-305** — A handler that unsubscribes itself makes the next subscriber miss that event.
+- **V13-308** — A custom GraphQL `buildContext` cannot reach the request context.
+- **V13-310** — The SDK client's heartbeat replies reach the route's `onMessage`.
+- **V13-314** — `ISseConnection.send` is documented to throw when closed and drops silently.
+
+### Milestone 143v: Background Work, Resilience and Provider Arms
+
+**Lane:** Background (added 2026-12-04, the only letter in its lane). **Kind:** fix. **Rows:** 8.
+Ships in `0.14.0`. Security-audited for V13-286, where one user can be served another user's flags.
+
+**Outcome.** `app.stop()` waits for running queue jobs within its drain bound. LaunchDarkly receives
+the user key and the tenant the caller passed, and no attribute can replace them. The flag guard's
+answer names its status, and its first answer is the real flag value. A directly built
+`SecretsService` refreshes its cache. Out-of-range resilience options are refused when the policy is
+built. The Cloudflare binding and localization documentation matches the code.
+
+- **V13-286** (High) — A LaunchDarkly attribute named `key` replaces the user key, and the cached
+  snapshot then serves another user.
+- **V13-287** (High) — `app.stop()` returns while a queue job still runs, and the job's ack then
+  fails.
+- **V13-296** — A directly built `SecretsService` never refreshes its cache.
+- **V13-299** — `FlagContext.tenantId` never reaches LaunchDarkly.
+- **V13-300** — The flag guard answers a configured 403 as "Not Found", and LaunchDarkly's first
+  request gets the fallback.
+- **V13-301** — Out-of-range timeouts fire at once, and a bulkhead of 0 or `NaN` misbehaves.
+- **V13-313** — Cloudflare binding documentation omits `wrongShape`, and two notes are stale.
+- **V13-321** — The request-locale README recipe that M103 promised was never written.
+
 **Deliverables (M143 as a whole):**
 
-- [ ] M143a–M143r, each closing its rows on the published `0.14.0` re-run
+- [ ] M143a–M143v, each closing its rows on the published `0.14.0` re-run
 - [ ] `smoke/DEFECTS.md` rows updated as each letter ships
 - [ ] A plan per design letter (M143a, M143c, M143l, M143m, M143o, M143p, M143q) before
       implementation
 - [ ] The committed-tree security audit of M143a
-- [x] **ROADMAP.md** — this section and the Progress Tracking rows `143`–`143r`
+- [ ] A plan for each of M143s–M143v, and the committed-tree security audits of M143t, M143u and
+      M143v
+- [x] **ROADMAP.md** — this section and the Progress Tracking rows `143`–`143v`
 
 ---
 
@@ -18247,6 +18383,211 @@ re-run) and smoke under `check:apps`.
       `docs/migration-nestjs.md` and `CHANGELOG.md`
 - [x] `apps/data-retention`, offered by `setu new --example` and listed in `docs/examples.md`
 - [x] **ROADMAP.md** — this section and the Progress Tracking row `145`
+
+---
+
+## Milestone 147: Account Flows and Signed Tokens
+
+**Package(s):** `packages/auth-plugin`, `packages/session-plugin`, `packages/http-security-plugin`,
+`packages/secrets-plugin`; additive `packages/common`. Release not yet assigned.
+
+**Source:** the 2026-12-04 plugin gap hunt. Every plugin except the CLI was compared with the
+capabilities applications usually expect, and each missing capability was checked against the
+source, `ROADMAP.md`, the archived plans and the docs. A row is listed here only when it is absent,
+not a recorded decision, and not reachable through an existing public API in a few lines.
+
+**The problem.**
+
+- **No password reset or email verification.** M124 kept forced reset as a recipe; nothing issues,
+  delivers and redeems a reset or verification token. An application that signs one with the JWT
+  service gets a token `requireAuth` accepts as a Bearer token when `jwt.audience` is unset.
+- **No signed values or signed URLs for application routes.** The only signed URLs are
+  `IStorage.getSignedUrl`, for stored objects.
+- **No remember-me.** The session `maxAge` applies to the whole plugin and every session cookie
+  carries `Max-Age`.
+- **No IP allow or deny list.** `ipSecurityMiddleware` resolves the client address only.
+- **No encrypted credentials file.** The secret providers are `env`, `aws-kms`, `gcp`, `azure` and
+  `vault`, and the provider port is not exported.
+
+**What ships.**
+
+1. **A purpose-bound signed-value service.** A value signed for one purpose, with an expiry, does
+   not verify for another purpose and is never accepted as an access token.
+2. **Password reset** on that service: issue, deliver by mail, single use, expiry, and the user's
+   existing sessions and refresh tokens ended on success.
+3. **Email verification** on the same service.
+4. **Signed URLs for application routes**, with an expiry and a guard that verifies them.
+5. **Remember-me:** a sign-in chooses a persistent session or a browser-session cookie.
+6. **IP allow and deny lists** for IPv4 and IPv6 ranges, applied to the address the trusted-proxy
+   resolution yields.
+7. **An encrypted credentials file** as a secrets provider.
+
+**Not in scope.** Account lockout, password strength rules and issued API tokens (each reachable
+today and documented as a recipe instead); admin impersonation and listing a user's sessions (M124,
+"named, not taken").
+
+**Gate:** a reset or verification token refused as a Bearer token and on a second redemption; expiry
+by an injected clock; remember-me cookie lifetimes on both arms; IPv4 and IPv6 ranges behind a
+trusted proxy; the committed-tree security audit; every changed file at the 90% per-file bar; both
+publish gates.
+
+**Deliverables:**
+
+- [ ] The signed-value service, password reset, email verification and signed route URLs
+- [ ] Remember-me in `session-plugin`
+- [ ] IP allow and deny lists in `http-security-plugin`
+- [ ] The encrypted credentials file provider in `secrets-plugin`
+- [ ] READMEs, agent cards, `PUBLIC_API.md` and `CHANGELOG.md`
+- [x] **ROADMAP.md** — this section and the Progress Tracking row `147`
+
+---
+
+## Milestone 148: Transactions, Audit, Caching and Tenancy
+
+**Package(s):** `packages/database-plugin`, `packages/audit-plugin`, `packages/cache-plugin`,
+`packages/multi-tenancy-plugin`; additive `packages/common`. Release not yet assigned.
+
+**Source:** the 2026-12-04 plugin gap hunt (see M147).
+
+**The problem.**
+
+- **Nested transactions commit on their own.** A `transaction()` call inside another opens a second
+  transaction, so its rows stay committed when the outer one rolls back; on a single Drizzle
+  connection the inner call waits on the outer one.
+- **Audit records only what the application passes to `log()`.** Nothing records sign-ins or data
+  changes, and entries carry no tamper evidence.
+- **The cache has no stale-while-revalidate and no memory tier in front of Redis.**
+- **Tenancy isolates by column only.** The database tenant store refuses the schema and database
+  strategies, and no API provisions a tenant.
+
+**What ships.**
+
+1. **Nested transactions** join the caller's transaction or are refused; an inner call never commits
+   on its own.
+2. **Automatic audit** of sign-in events and data changes, through repository save hooks and
+   authentication events.
+3. **Tamper-evident audit entries** that can be verified.
+4. **Stale-while-revalidate** for get-or-compute reads.
+5. **A two-level cache**, a memory tier in front of Redis, invalidated across instances.
+6. **Schema and database tenant isolation** on the SQL adapters that can support it.
+7. **Tenant provisioning:** create a tenant and prepare its storage.
+
+**Not in scope.** Relations and eager loading, a portable `FOR UPDATE`, and programmatic migration
+(recorded decisions in M69, M90g and the database README).
+
+**Gate:** nested-transaction and schema-isolation tests on a real PostgreSQL; an audit chain that
+fails verification after an edit; every changed file at the 90% per-file bar; both publish gates.
+
+**Deliverables:**
+
+- [ ] Nested transactions and repository save hooks in `database-plugin`
+- [ ] Automatic and tamper-evident audit in `audit-plugin`
+- [ ] Stale-while-revalidate and the two-level cache in `cache-plugin`
+- [ ] Schema and database isolation and tenant provisioning in `multi-tenancy-plugin`
+- [ ] READMEs, agent cards, `PUBLIC_API.md` and `CHANGELOG.md`
+- [x] **ROADMAP.md** — this section and the Progress Tracking row `148`
+
+---
+
+## Milestone 149: Background Work and App Services
+
+**Package(s):** `packages/queue-plugin`, `packages/messaging-plugin`, `packages/worker-pool-plugin`,
+`packages/notification-plugin`, `packages/storage-plugin`, `packages/mail-plugin`; additive
+`packages/common`. Release not yet assigned.
+
+**Source:** the 2026-12-04 plugin gap hunt (see M147).
+
+**The problem.**
+
+- **A job has no execution timeout.** A hung processor keeps running while the job is retried; only
+  a worker-pool task can be stopped.
+- **A processor returns nothing**, so a job has no progress and no result.
+- **A queue has no priorities or rate limits, and no flows, chains or batches.**
+- **A message cannot be scheduled for later delivery** (`x-delay` is a reserved header), there is no
+  batch consumption, and there is no saga or process manager.
+- **A worker-pool message cannot transfer buffers.**
+- **App services:** notifications have no database channel, storage has no signed upload or
+  multipart upload and no image variants, and mail emits no events.
+
+**What ships.**
+
+1. A per-job execution timeout that stops the processor through an abort signal.
+2. Job progress and a stored result.
+3. Job priorities and per-queue rate limits.
+4. Flows, chains and batches, or a recorded "named, not taken" with a recipe, decided in the plan.
+5. Scheduled message delivery.
+6. Batch consumption.
+7. Sagas, or a recorded "named, not taken" with a recipe, decided in the plan.
+8. Transferable buffers for worker-pool tasks.
+9. A database notification channel with read state.
+10. Signed upload URLs and multipart upload.
+11. Image variants, as a documented library recipe.
+12. Mail events before and after a send.
+
+**Not in scope.** A queue dashboard.
+
+**Gate:** adapter-specific rows on their real backends where a container exists, the rest on
+stand-ins named in the plan; every changed file at the 90% per-file bar; both publish gates.
+
+**Deliverables:**
+
+- [ ] Rows 1–4 in `queue-plugin`, 5–7 in `messaging-plugin`, 8 in `worker-pool-plugin`
+- [ ] Rows 9–12 in `notification-plugin`, `storage-plugin` and `mail-plugin`
+- [ ] READMEs, agent cards, `PUBLIC_API.md` and `CHANGELOG.md`
+- [x] **ROADMAP.md** — this section and the Progress Tracking row `149`
+
+---
+
+## Milestone 150: HTTP, Protocols and Observability
+
+**Package(s):** `packages/kernel`, `packages/decorator-plugin`, `packages/openapi-plugin`,
+`packages/websocket-plugin`, `packages/grpc-plugin`, `packages/resilience-plugin`,
+`packages/metrics-plugin`, `packages/telemetry-plugin` (in the CLI lane: its row waits for M143k and
+builds on M143s's matched route template); additive `packages/common`. Release not yet assigned.
+
+**Source:** the 2026-12-04 plugin gap hunt (see M147).
+
+**The problem.**
+
+- **A declared response schema is documentation only.** A handler that returns a whole entity sends
+  every field, a password hash included.
+- **Routing:** no named routes or URL generation, no content negotiation, and versioning by URL
+  prefix only.
+- **Gateways:** one message handler per gateway, with no per-event routing and no acknowledgements.
+- **gRPC:** no client interceptors and no decorators.
+- **Retry** retries every error, client errors included, with no jitter, no delay cap and no
+  predicate.
+- **Observability:** metrics leave only through a Prometheus scrape, with no OTLP export and no
+  exemplars; tracing has no SQL driver instrumentation, a ratio sampler that ignores the parent's
+  decision, and no baggage.
+
+**What ships.**
+
+1. Response-schema enforcement: a declared response schema shapes what is sent.
+2. Named routes and URL generation.
+3. Content negotiation by `Accept`.
+4. Header and media-type API versioning.
+5. Per-event gateway routing.
+6. Acknowledgements over a socket, on the server and in the SDK client.
+7. gRPC client interceptors.
+8. gRPC decorators.
+9. A retry policy with jitter, a delay cap and a retry predicate.
+10. OTLP metrics export.
+11. Exemplars linking metrics to traces.
+12. SQL driver instrumentation, a parent-based sampler and baggage.
+
+**Not in scope.** Route-level response compression and a GraphQL code-first builder.
+
+**Gate:** a probe showing an undeclared field absent from the response; gateway routing and
+acknowledgement over a real socket; every changed file at the 90% per-file bar; both publish gates.
+
+**Deliverables:**
+
+- [ ] Rows 1–4 in `kernel`, `decorator-plugin` and `openapi-plugin`
+- [ ] Rows 5–8 in `websocket-plugin`, the SDK client and `grpc-plugin`
+- [ ] Row 9 in `resilience-plugin`; rows 10–12 in `metrics-plugin` and `telemetry-plugin`
+- [ ] READMEs, agent cards, `PUBLIC_API.md` and `CHANGELOG.md`
+- [x] **ROADMAP.md** — this section and the Progress Tracking row `150`
 
 ---
 
@@ -18537,7 +18878,7 @@ re-run) and smoke under `check:apps`.
 | 140e      | ✅     | docs — documentation the code letters change                                                                                                                                                                                                                                              |
 | 141       | ✅     | common + kernel + react-router + auth + cli — page route policies: route middleware for React Router actions                                                                                                                                                                              |
 | 142       | ✅     | cli + react-router-plugin + auth-plugin + apps/full-stack — pages that never need the app's own `/api`: generator actions, refusals keep their status, template and example practise it, `setu.W007`                                                                                      |
-| 143       | ⬜     | the `v0.13.0` smoke closeout — 248 rows in eighteen letters and eight parallel lanes, all shipping in `0.14.0`                                                                                                                                                                            |
+| 143       | ⬜     | the `v0.13.0` smoke closeout — 291 rows in twenty-two letters (248 in eighteen, plus 43 from the 2026-12-04 gap hunt in four more) and twelve parallel lanes, all shipping in `0.14.0`                                                                                                    |
 | 143a      | ✅     | Web lane: session + react-router + http-security + cli — sessions and shared caches (security-audited)                                                                                                                                                                                    |
 | 143b      | ✅     | CLI lane: cli + telemetry + database — a first command that fails                                                                                                                                                                                                                         |
 | 143c      | ✅     | Services lane: service-discovery + grpc — calls between services that hang or pile up (security-audited; V13-104, V13-246's name-server half and V13-23's client half follow the Core follow-ups)                                                                                         |
@@ -18556,9 +18897,14 @@ re-run) and smoke under `check:apps`.
 | 143p      | ✅     | Messaging lane: queue + messaging + realtime-backplane — queued work and frames that are lost or repeated (security-audited)                                                                                                                                                              |
 | 143q      | ✅     | Data lane: database — databases off PostgreSQL (security-audited)                                                                                                                                                                                                                         |
 | 143r      | ✅     | Integrations lane: storage + secrets + mail + notification + feature-flags + localization — provider arms and their options; all 16 rows (V13-131's worker-pool half reads M143i's `WorkerRunOptions.signal`)                                                                             |
+| 143s      | ⬜     | Pipeline lane: kernel + runtime + common + testing + decorator + view + validation + openapi + starters — process lifecycle and the request pipeline; 17 gap-hunt rows                                                                                                                    |
+| 143t      | ⬜     | Identity lane: auth + multi-tenancy + cache + database + audit — identity, tenancy and shared caches; 10 gap-hunt rows (security-audited)                                                                                                                                                 |
+| 143u      | ⬜     | Protocols lane: sse + graphql + websocket + events — realtime and query protocols; 6 gap-hunt rows (security-audited)                                                                                                                                                                     |
+| 143v      | ⬜     | Background lane: queue + resilience + feature-flags + secrets + localization + cloudflare — background work, resilience and provider arms; 8 gap-hunt rows (security-audited)                                                                                                             |
 | 144       | ⬜     | cli + website + docs — agent guidance: a repair section per `setu check` finding, `--json`, corrections in the brief, `llms.txt`                                                                                                                                                          |
 | 146       | ✅     | common + static-plugin + react-router-plugin + http-security-plugin + openapi + graphql + cli + database + secrets — cached public files, a nonce-based CSP, field-level encryption                                                                                                       |
-
-| 145 | ✅ | scheduler-plugin + common + decorator-plugin — scheduler ergonomics: per-job IANA time
-zones with a stated daylight-saving rule, `CRON_PRESETS`, `@Delay`, README led by decorators and
-`jobs`; the `data-retention` example |
+| 145       | ✅     | scheduler-plugin + common + decorator-plugin — scheduler ergonomics: per-job IANA time zones with a stated daylight-saving rule, `CRON_PRESETS`, `@Delay`, README led by decorators and `jobs`; the `data-retention` example                                                              |
+| 147       | ⬜     | auth + session + http-security + secrets — account flows and signed tokens                                                                                                                                                                                                                |
+| 148       | ⬜     | database + audit + cache + multi-tenancy — transactions, audit, caching and tenancy                                                                                                                                                                                                       |
+| 149       | ⬜     | queue + messaging + worker-pool + notification + storage + mail — background work and app services                                                                                                                                                                                        |
+| 150       | ⬜     | kernel + decorator + openapi + websocket + grpc + resilience + metrics + telemetry — HTTP, protocols and observability                                                                                                                                                                    |
