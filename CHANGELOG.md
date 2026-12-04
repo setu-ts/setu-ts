@@ -392,6 +392,49 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **BREAKING — `@setu-ts/auth-plugin` (M143t, !12; V13-280).** `RefreshTokenService` now requires
+  `resolvePrincipal`, a function that re-reads the user at every `refresh()`. The returned
+  principal's roles, permissions and claims are minted — the new access token carries the user's
+  current roles and permissions — and are what the next refresh receives. `null` (or a principal
+  whose `id` differs from the stored one) refuses the refresh: `refresh()` returns `null` and the
+  whole token family is revoked, plus its paired access tokens when `accessTokenRevocationStore` is
+  set. The token's `scopes` and `actor` always come from the stored principal, so a resolver cannot
+  widen a scope-confined or delegated token. A resolver that throws makes `refresh()` reject with
+  that error and revokes nothing. A new optional `refreshTokenFamilyMaxAge` (default `'30d'`) fixes
+  the absolute lifetime of one sign-in's token family at `issue()` — rotation never extends it, and
+  each successor's store record and JWT expire at the earlier of `refreshTokenExpiresIn` from now
+  and the family end. `RefreshTokenRecord` gains a required `familyExpiresAt`; a refresh token
+  stored before this release has none, so its refresh is refused and its family revoked, and that
+  user signs in again. Migration: pass `resolvePrincipal`; `(stored) => stored` keeps minting the
+  issue-time snapshot (the 30-day family cap still applies: raise `refreshTokenFamilyMaxAge` to keep
+  longer sign-ins); custom stores persist `familyExpiresAt`.
+- **BREAKING — `@setu-ts/database-plugin` (M143t, !12; V13-288).** `UnitOfWork` no longer has
+  `commit()` or `rollback()`. `IDatabaseService.transaction(work)` is the only place a transaction
+  is finalized — it commits when `work` returns and rolls back when `work` throws. Migration: remove
+  the call; return to commit, throw to roll back.
+- **BREAKING — `@setu-ts/multi-tenancy-plugin` (M143t, !12; V13-284).**
+  `prefixCacheKey(tenantId, key)` now returns
+  `<tenantId.length><separator><tenantId><separator><key>` (with the default separator,
+  `prefixCacheKey('acme', 'users:list')` is `'4:acme:users:list'`), closing a collision where a
+  tenant named `a:b` read tenant `a`'s entries. Existing tenant-prefixed cache entries are not found
+  after upgrading — a cold cache once.
+- **`@setu-ts/auth-plugin` (M143t, !12; V13-298).** Each `rateLimitMiddleware` counter key now reads
+  `p:<length of policyName>:<policyName>|w:<windowMs>|<keyGenerator(ctx)>` (with the default policy
+  name and a 60 s window, `p:7:default|w:60000|anonymous`). Limiters sharing one `store` count
+  separately unless they have the same `policyName` AND the same `windowMs`, in which case they
+  share one budget on purpose. Counters restart once after upgrading, because the key changed.
+- **`@setu-ts/cache-plugin` (M143t, !12; V13-294, V13-295).** On the memory and Redis stores
+  (through `CacheService` too), a `ttlSeconds` of zero or less stores nothing and removes any
+  existing entry under that key; a fractional TTL is kept to the millisecond (Redis receives
+  `PX <ms rounded up>` for a fractional TTL and `EX <seconds>` for a whole one); `NaN` or an
+  infinite TTL throws `RangeError`; a non-finite `defaultTtl` throws `RangeError` when
+  `CachePlugin(...)` is called or `CacheService` is constructed, and a non-finite `ttlSeconds` when
+  `cacheMiddleware(...)` is. `IRedisClient.set`'s third parameter is now `'EX' | 'PX'`. The memory
+  store keeps a JSON copy of each value and returns a fresh parse on each `get` (a `Date` reads back
+  as its ISO string, as on Redis); mutating an object after `set`, or a `get` result, no longer
+  changes the cache, and a value with no JSON form (`undefined`, a function, a `BigInt`, a cycle)
+  makes `set` throw `TypeError`.
+
 - **`@setu-ts/scheduler-plugin` (M145, !5, breaking).** `SchedulerPlugin`'s `timezone` option is
   renamed `timeZone`, matching `Intl` and the per-job option. An options object that still carries
   `timezone`, whatever its value, throws an error naming `timeZone` rather than falling back to UTC.
@@ -1092,6 +1135,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **`@setu-ts/audit-plugin` (M143t, !12; V13-297).** `DatabaseAuditStorage.query` now treats a
+  present empty-string filter (`{ userId: '' }`, likewise `action`, `resource` and `resourceId`) as
+  a filter that matches only an empty value, as `AuditQuery` documents and the memory and file
+  storages already do — it previously returned every row.
+- **`@setu-ts/database-plugin`, `@setu-ts/auth-plugin` (M143t, !12; V13-311, V13-316).** Docs: every
+  shipped database adapter implements `findPage` (memory, prisma, drizzle, mongodb, dynamodb,
+  cosmos, bigtable, and Cloudflare D1), and `AuthPlugin` registers all six capabilities with their
+  conditions — `jwt` (`jwt`), `authentication` (always), `authorization-diagnostics` (always),
+  `authorization` (`rbac`), `authorization-policies` (always), `auth-session` (`signIn`).
+
 - **`@setu-ts/graphql-plugin` (M146, !9).** The GraphiQL page loads again. It asked unpkg for the
   latest `graphiql`, which is now 6.0.1, a release with no browser build, so the page stopped with
   `GraphiQL is not defined`. It now loads `graphiql@4.1.2`, the last stable release with a browser
@@ -1382,6 +1435,17 @@ All notable changes to this project are documented here. The format follows
   passes while it has no members, through a generated `scripts/test.mjs`.
 
 ### Security
+
+- **`@setu-ts/cache-plugin` (M143t, !12; V13-285).** `cacheMiddleware` replayed one `POST`'s cached
+  response to a different `POST` to the same URL, because the cache key cannot see a request body.
+  Only `GET` and `HEAD` requests are cached now; any other method runs the route untouched, with no
+  lookup, no store and no `X-Cache` header.
+- **`@setu-ts/auth-plugin` (M143t, !12; V13-280).** Security fix: refreshed access tokens now
+  re-read the user at every refresh — the issue-time snapshot is not minted on rotation, and a
+  refused refresh revokes the whole token family.
+- **`@setu-ts/multi-tenancy-plugin` (M143t, !12; V13-284).** Security fix: tenant cache-key
+  collisions are closed — the length-prefixed key means a tenant named `a:b` can no longer read
+  tenant `a`'s entries.
 
 - **`@setu-ts/database-plugin` (M143q, #617).** V13-272: Drizzle on mysql2 under
   `NO_BACKSLASH_ESCAPES` was open to SQL injection through any bound string: mysql2 3.24 writes

@@ -56,4 +56,5 @@ export function registerOrderRoutes(router: IRouterApi): void {
   factory.
 - `tenants` also takes a registry or factory; `tenantCache` bounds its cache.
 - `exclude` skips paths; `middlewarePriority` changes ordering.
-- `prefixCacheKey` and `getTenantCachePrefix` scope cache keys; `cache.separator` defaults to `':'`.
+- `prefixCacheKey`/`getTenantCachePrefix` keys are `4:acme:<key>`; keep `cache.separator` non-empty,
+  not digit-led.

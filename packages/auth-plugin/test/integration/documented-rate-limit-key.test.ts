@@ -114,10 +114,10 @@ describe('documented rate-limit key (X22-4)', () => {
       expect(first.statusCode).toBe(200);
       expect(second.statusCode).toBe(200);
 
-      // The claim: both callers share ONE bucket, and its key is the literal
+      // The claim: both callers share ONE bucket, and its key ends in the literal
       // 'anonymous' — not one key per claimed address.
-      expect([...counts.keys()]).toEqual(['anonymous']);
-      expect(counts.get('anonymous')).toBe(2);
+      expect([...counts.keys()]).toEqual(['p:7:default|w:60000|anonymous']);
+      expect(counts.get('p:7:default|w:60000|anonymous')).toBe(2);
     } finally {
       await app.stop();
     }

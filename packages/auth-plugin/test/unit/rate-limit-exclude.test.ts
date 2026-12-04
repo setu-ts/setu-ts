@@ -96,7 +96,7 @@ describe('rateLimitMiddleware exclude (X32-1)', () => {
     expect(store.increments).toEqual([]);
 
     await drive(middleware, '/orders');
-    expect(store.increments).toEqual(['ip:1.2.3.4']);
+    expect(store.increments).toEqual(['p:7:default|w:60000|ip:1.2.3.4']);
   });
 
   it('an excluded path carries no RateLimit fields', async () => {

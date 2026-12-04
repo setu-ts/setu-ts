@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { IPluginContext, IRequestContext } from '@setu-ts/common';
+import type { HandlerResult, IPluginContext, IRequestContext } from '@setu-ts/common';
 
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
@@ -26,6 +26,73 @@ describe('Cache integration (through real kernel app.inject)', () => {
 
     await app.start();
     expect(app.services.has('cache')).toBe(true);
+    await app.stop();
+  });
+
+  // V13-285: the key cannot see a request body, so no method but GET and HEAD
+  // may read or write the cache.
+  for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
+    it(`never replays one ${method}'s response to another ${method}`, async () => {
+      let handlerCallCount = 0;
+      const app = createApplication({
+        plugins: [
+          RuntimePlugin(),
+          CachePlugin({ store: 'memory' }),
+          {
+            name: 'test-unsafe-route',
+            version: '1.0.0',
+            register(ctx: IPluginContext): void {
+              ctx.middleware.add(cacheMiddleware({ ttlSeconds: 60 }));
+              const handler = async (c: IRequestContext): Promise<HandlerResult> => {
+                handlerCallCount++;
+                return c.response.json({ order: handlerCallCount, body: await c.request.text() });
+              };
+              ctx.router.post('/orders', handler);
+              ctx.router.put('/orders', handler);
+              ctx.router.patch('/orders', handler);
+              ctx.router.delete('/orders', handler);
+            },
+          },
+        ],
+      });
+      await app.start();
+
+      const first = await app.inject({ method, url: 'http://localhost/orders', body: 'item=A' });
+      const second = await app.inject({ method, url: 'http://localhost/orders', body: 'item=B' });
+
+      expect(second.json<{ body: string }>().body).toBe('item=B');
+      expect(handlerCallCount).toBe(2);
+      expect(first.headers.get('x-cache')).toBeNull();
+      expect(second.headers.get('x-cache')).toBeNull();
+      await app.stop();
+    });
+  }
+
+  it('still caches HEAD', async () => {
+    let handlerCallCount = 0;
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        CachePlugin({ store: 'memory' }),
+        {
+          name: 'test-head-route',
+          version: '1.0.0',
+          register(ctx: IPluginContext): void {
+            ctx.middleware.add(cacheMiddleware({ ttlSeconds: 60 }));
+            ctx.router.get('/head', (c: IRequestContext) => {
+              handlerCallCount++;
+              return c.response.json({ n: handlerCallCount });
+            });
+          },
+        },
+      ],
+    });
+    await app.start();
+    const first = await app.inject({ method: 'HEAD', url: 'http://localhost/head' });
+    const second = await app.inject({ method: 'HEAD', url: 'http://localhost/head' });
+    expect(first.headers.get('x-cache')).toBe('MISS');
+    expect(second.headers.get('x-cache')).toBe('HIT');
+    expect(handlerCallCount).toBe(1);
     await app.stop();
   });
 

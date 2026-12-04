@@ -5,6 +5,11 @@
  * response on HIT (short-circuiting the handler chain), or captures the
  * handler's response on MISS and stores it when the status is cacheable.
  *
+ * Only `GET` and `HEAD` requests are cached. Any other method runs the route
+ * untouched — no lookup, no store, no coalescing, no `X-Cache` header —
+ * because the key cannot see a request body, and replaying one `POST`'s
+ * response to another would hand one caller's result to the next.
+ *
  * It never stores a per-visitor response. A response whose `Cache-Control`
  * says `private` or `no-store` is not stored, nor one captured after a
  * component set {@linkcode PER_VISITOR_RESPONSE_STATE_KEY} (the session plugin
@@ -40,6 +45,7 @@ import type { CachedResponsePayload, CacheMiddlewareOptions } from '../interface
 import { cacheCoalescer } from '../services/coalescer.ts';
 import { composeCacheKey } from '../utils/cache-key.ts';
 import { decodePayload, encodePayload } from '../utils/cache-payload.ts';
+import { classifyTtl } from '../utils/ttl.ts';
 
 /**
  * Hop-by-hop headers that must NOT be cached or replayed. Per RFC 7230/7231
@@ -55,6 +61,9 @@ const HOP_BY_HOP_HEADERS = new Set([
   'transfer-encoding',
   'upgrade',
 ]);
+
+/** The request methods this middleware reads from and writes to the cache. */
+const CACHEABLE_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD']);
 
 /** Result of one origin execution as observed by cache middleware. */
 type CacheOriginOutcome =
@@ -74,10 +83,15 @@ type CacheOriginOutcome =
  *
  * @param options - Optional middleware configuration
  * @returns The middleware function
+ * @throws {RangeError} When `ttlSeconds` is `NaN` or infinite
  * @since 0.1.0
  */
 export function cacheMiddleware(options?: CacheMiddlewareOptions): MiddlewareFunction {
   const ttlSeconds = options?.ttlSeconds;
+  // Refused here, before any request runs a handler whose response could then
+  // not be stored (V13-294): a `NaN` from an unset environment variable fails
+  // at start-up, not as a 500 after the work is done.
+  classifyTtl(ttlSeconds);
   const keyFn = options?.key;
   const varyFn = options?.vary;
   const bypassFn = options?.bypass;
@@ -86,8 +100,11 @@ export function cacheMiddleware(options?: CacheMiddlewareOptions): MiddlewareFun
   const credentialCookies = options?.credentialCookies;
 
   return async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
-    // Bypass: skip cache entirely.
-    if (bypassFn !== undefined && bypassFn(ctx)) {
+    // Bypass: skip cache entirely — for any method but GET and HEAD, always.
+    if (
+      !CACHEABLE_METHODS.has(ctx.request.method.toUpperCase()) ||
+      (bypassFn !== undefined && bypassFn(ctx))
+    ) {
       await next();
       return;
     }

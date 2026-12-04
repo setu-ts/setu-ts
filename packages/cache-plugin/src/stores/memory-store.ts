@@ -7,11 +7,16 @@
  * @module
  */
 import type { CacheStore } from './cache-store.ts';
+import { classifyTtl } from '../utils/ttl.ts';
 
 /** Internal entry stored in the Map. */
-interface Entry<T = unknown> {
-  /** The cached value. */
-  value: T;
+interface Entry {
+  /**
+   * The cached value as JSON — the same round trip the Redis store makes, so a
+   * caller's object is never shared with the cache and a value reads back the
+   * same on every store.
+   */
+  json: string;
   /** Monotonic timestamp (ms) when this entry expires; `Infinity` = no expiry. */
   expiresAt: number;
 }
@@ -32,6 +37,10 @@ type ClockFn = () => number;
  * MRU position). On `set`, if the map exceeds `maxSize`, the oldest entry
  * (first Map key) is evicted. Expired entries are lazily deleted on read
  * (`get`/`has`).
+ *
+ * Values are stored as JSON and parsed on every `get`, exactly as the Redis
+ * store does: mutating a value after `set`, or a `get` result, never changes
+ * the cache, and a value `JSON.stringify` cannot encode is refused.
  *
  * The constructor accepts a `prefix` for interface parity with other backends,
  * but MemoryStore intentionally does not use it: each plugin instance owns
@@ -98,13 +107,26 @@ export class MemoryStore implements CacheStore {
       return null;
     }
     // LRU: promote to MRU by delete + re-insert
-    const value = entry.value;
     this.#map.delete(key);
-    this.#map.set(key, { value, expiresAt: entry.expiresAt });
-    return value as T;
+    this.#map.set(key, entry);
+    return JSON.parse(entry.json) as T;
   }
 
+  /**
+   * Store a JSON copy of `value`. A TTL of zero or less stores nothing and
+   * removes any existing entry; a fractional TTL is kept to the millisecond.
+   *
+   * @throws {RangeError} When `ttlSeconds` is `NaN` or infinite
+   * @throws {TypeError} When `value` has no JSON form (`undefined`, a function,
+   *   a `BigInt`, a cycle)
+   */
   async set<T>(key: string, value: T, ttlSeconds?: number): Promise<void> {
+    const ttl = classifyTtl(ttlSeconds);
+    if (ttl.kind === 'expired') {
+      this.#map.delete(key);
+      return;
+    }
+    const json = encodeJson(value);
     // Evict if already at capacity (for new keys or overwrites)
     if (!this.#map.has(key) && this.#map.size >= this.#maxSize) {
       const oldestKey = this.#map.keys().next().value;
@@ -112,9 +134,9 @@ export class MemoryStore implements CacheStore {
         this.#map.delete(oldestKey);
       }
     }
-    const expiresAt = ttlSeconds !== undefined ? this.#clock() + ttlSeconds * 1000 : Infinity;
+    const expiresAt = ttl.kind === 'expires' ? this.#clock() + ttl.ms : Infinity;
     this.#map.delete(key); // Ensure MRU position on overwrite
-    this.#map.set(key, { value, expiresAt });
+    this.#map.set(key, { json, expiresAt });
   }
 
   async delete(key: string): Promise<boolean> {
@@ -137,4 +159,16 @@ export class MemoryStore implements CacheStore {
   async clear(): Promise<void> {
     this.#map.clear();
   }
+}
+
+/**
+ * `JSON.stringify` that refuses, as a Redis write would, a value with no JSON
+ * form instead of storing nothing under the key.
+ */
+function encodeJson(value: unknown): string {
+  const json = JSON.stringify(value);
+  if (json === undefined) {
+    throw new TypeError(`cache value has no JSON form (${typeof value})`);
+  }
+  return json;
 }

@@ -18,6 +18,7 @@ import type {
   MiddlewareOptions,
   SessionView,
 } from '@setu-ts/common';
+import type { AuthPluginOptions } from '../../src/interfaces/index.ts';
 import { AuthPluginConfigurationError } from '../../src/errors.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 import manifest from '../../deno.json' with { type: 'json' };
@@ -113,6 +114,48 @@ function createFakeContext(): {
 }
 
 describe('AuthPlugin', () => {
+  // V13-316: the capabilities the JSDoc, README and PUBLIC_API list, as data.
+  const PROVIDES: ReadonlyArray<readonly [string, AuthPluginOptions, readonly string[]]> = [
+    [
+      'jwt',
+      { jwt: { secret: 'x'.repeat(40) } },
+      [
+        CAPABILITIES.JWT,
+        CAPABILITIES.AUTH,
+        CAPABILITIES.AUTHORIZATION_DIAGNOSTICS,
+        CAPABILITIES.AUTHORIZATION_POLICIES,
+      ],
+    ],
+    [
+      'jwt + rbac',
+      { jwt: { secret: 'x'.repeat(40) }, rbac: { roles: {} } },
+      [
+        CAPABILITIES.JWT,
+        CAPABILITIES.AUTH,
+        CAPABILITIES.AUTHORIZATION_DIAGNOSTICS,
+        CAPABILITIES.AUTHORIZATION,
+        CAPABILITIES.AUTHORIZATION_POLICIES,
+      ],
+    ],
+    [
+      'jwt + rbac + signIn',
+      { jwt: { secret: 'x'.repeat(40) }, rbac: { roles: {} }, signIn: { providers: [] } },
+      [
+        CAPABILITIES.JWT,
+        CAPABILITIES.AUTH,
+        CAPABILITIES.AUTHORIZATION_DIAGNOSTICS,
+        CAPABILITIES.AUTHORIZATION,
+        CAPABILITIES.AUTHORIZATION_POLICIES,
+        CAPABILITIES.AUTH_SESSION,
+      ],
+    ],
+  ];
+  for (const [name, options, expected] of PROVIDES) {
+    it(`provides exactly the documented capabilities (${name})`, () => {
+      expect([...AuthPlugin(options).provides!].sort()).toEqual([...expected].sort());
+    });
+  }
+
   it('supports API-key authentication without JWT', async () => {
     const plugin = AuthPlugin({ apiKey: { validate: () => Promise.resolve(null) } });
     const { ctx, registered } = createFakeContext();

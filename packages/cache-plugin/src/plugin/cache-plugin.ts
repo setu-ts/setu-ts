@@ -39,6 +39,7 @@ import {
   createCacheDiagnosticsSource,
 } from '../diagnostics/cache-observations.ts';
 import { VERSION } from '../version.ts';
+import { classifyTtl } from '../utils/ttl.ts';
 
 /** Default store backend when none is specified. */
 const DEFAULT_STORE = 'memory';
@@ -82,6 +83,8 @@ export function CachePlugin(options?: CachePluginOptions): IPlugin {
   // M101a V8-5: refused here, before any application exists, rather than at
   // `start()` where the store is built.
   if (storeType === 'redis') resolveCommandTimeoutMs(storeOptions.commandTimeoutMs);
+  // V13-294: a non-finite default TTL is refused before any application exists.
+  classifyTtl(storeOptions.defaultTtl);
   // M98i: validated here, before any application exists.
   const diagnosticsAlias =
     options?.diagnostics === undefined ? null : compileCacheDiagnosticsAlias(options.diagnostics);

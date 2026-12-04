@@ -70,7 +70,7 @@ export function createFakeIoredis(opts?: FakeIoredisOptions): {
     async set(
       key: string,
       value: string,
-      ttlMode?: 'EX',
+      ttlMode?: 'EX' | 'PX',
       ttlSeconds?: number,
     ): Promise<string | null> {
       calls.push({ method: 'set', args: [key, value, ttlMode, ttlSeconds] });

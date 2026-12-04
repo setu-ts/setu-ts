@@ -12,6 +12,43 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Refresh re-reads the user, tenant cache keys, cache TTLs and the unit of work (`@setu-ts/auth-plugin`, `@setu-ts/multi-tenancy-plugin`, `@setu-ts/cache-plugin`, `@setu-ts/database-plugin`)
+
+- **Pass `resolvePrincipal` to `RefreshTokenService`** — it is required now, and re-reads the user
+  at every refresh. Return the user's current principal (`id` must match the stored one) or `null`
+  to refuse; a `null` or a mismatched `id` revokes the whole token family, plus its paired access
+  tokens when `accessTokenRevocationStore` is set. `(stored) => stored` keeps the old snapshot
+  behaviour, though the family cap below still applies. A custom store must persist the new required
+  `familyExpiresAt`; a refresh token stored before the upgrade has none, so its refresh is refused
+  and that user signs in again. A rebuilt principal decides the minted roles, permissions and
+  claims; `scopes` and `actor` always come from the stored principal. `refreshTokenFamilyMaxAge`
+  (default `'30d'`) fixes one sign-in's absolute family lifetime; rotation never extends it.
+- **Tenant cache keys change format.** `prefixCacheKey(tenantId, key)` now returns
+  `<tenantId.length><separator><tenantId><separator><key>` (`'4:acme:users:list'` with the default
+  separator). Existing tenant-prefixed entries are not found after upgrading — re-seed the cache;
+  the first reads are cold.
+- **Only `GET` and `HEAD` requests are cached.** Any other method runs the route untouched — no
+  lookup, no store, no coalescing, no `X-Cache` header. An application that relied on the middleware
+  for other methods must not keep that assumption; call the cache store itself if it needs the value
+  cached.
+- **Zero-or-less TTLs store nothing.** On the memory and Redis stores, `ttlSeconds` of zero or less
+  removes the entry under the key (Redis used to store it with no expiry: omit the TTL to keep an
+  entry until it is evicted); a fractional TTL is kept to the millisecond (Redis receives
+  `PX <ms rounded up>`); `NaN` or an infinite TTL throws `RangeError` on those stores, as does a
+  non-finite `defaultTtl` or `cacheMiddleware` `ttlSeconds` when it is built.
+- **The memory store round-trips values through JSON.** A `Date` reads back as its ISO string;
+  mutating a value after `set`, or a `get` result, no longer changes the cache; a value with no JSON
+  form (`undefined`, a function, a `BigInt`, a cycle) makes `set` throw `TypeError`. Cache only
+  JSON-shaped values, and re-hydrate a `Date` (or any class instance) after `get`.
+- **The unit of work no longer has `commit()` or `rollback()`.**
+  `IDatabaseService.transaction(work)` is the only way a transaction is finalized: it commits when
+  `work` returns and rolls back when `work` throws. Remove the call; return to commit, throw to roll
+  back.
+- **Rate-limit counters restart once.** Counter keys changed to
+  `p:<length of policyName>:<policyName>|w:<windowMs>|<keyGenerator(ctx)>` — limiters sharing one
+  `store` count separately unless they have the same `policyName` AND the same `windowMs`. Existing
+  counters do not carry over.
+
 ### Response media types, single-use components, `onWarning`, `documents` and the `Authorization` header (`@setu-ts/common`, `@setu-ts/openapi-plugin`)
 
 - **A route response can name its media type:**

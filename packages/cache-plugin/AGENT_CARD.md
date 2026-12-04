@@ -1,8 +1,8 @@
 # @setu-ts/cache-plugin — response and value caching
 
-**Add it:** `setu add cache` adds it and inserts `CachePlugin()` (in-memory store) into
-`setu.config.ts`; `setu add cache --store redis` wires the Redis store on the Redis URL through the
-project's Redis client. It provides `CAPABILITIES.CACHE` (`ICacheStore`) and a health indicator.
+**Add it:** `setu add cache` inserts `CachePlugin()` (memory store) into `setu.config.ts`;
+`--store redis` wires Redis through the project's Redis client. It provides `CAPABILITIES.CACHE`
+(`ICacheStore`) and a health indicator.
 
 ## Cache a route's response
 
@@ -33,13 +33,15 @@ const rates = await cache.get<{ eur: number }>('rates');
 
 ## Behaviour the types do not show
 
-- The middleware sets `X-Cache` itself: `MISS` when the handler ran, `HIT` when replayed,
-  `COALESCED` when a concurrent miss shared one handler run. Do not set it yourself.
-- Stores status `200` (`cacheableStatuses`), never a stream, cookie-setting, private, no-store,
-  malformed, `Vary: *` or session-flagged one (write, token/data read). Vary Cookie/Authorization or
-  a session read: only without either. Credentialed: public only. Key: method, URL, tenant, locale.
-- `get` returns `null` for an absent or expired key, never `undefined`.
-- `ttlSeconds` is seconds; omitted, the store's `defaultTtl` applies.
+- The middleware sets `X-Cache`: `MISS` when the handler ran, `HIT` when replayed, `COALESCED` when
+  a concurrent miss shared one handler run.
+- Caches GET and HEAD only. Stores status `200` (`cacheableStatuses`), never a stream,
+  cookie-setting, private, no-store, malformed, `Vary: *` or session-flagged one (write, token/data
+  read). Vary Cookie/Authorization or a session read: only without either. Credentialed: public
+  only. Key: method, URL, tenant, locale.
+- `get` returns `null` for an absent or expired key, never `undefined`; memory values are JSON
+  copies.
+- `ttlSeconds` is seconds; omitted, `defaultTtl` applies; 0 or less stores nothing; NaN throws.
 - `CAPABILITIES.CACHE` resolves only after `app.start()`; in a handler `ctx.services` is ready.
 
 ## Other options

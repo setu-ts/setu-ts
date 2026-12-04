@@ -943,6 +943,12 @@ here.
   settings with a root `setu sync` and a drift refusal, gRPC at the root with an anchored CSRF
   exemption, discovery for gRPC callers and SRV spreading over replicas, no emulator value in the
   cluster, symlinked-member refusals, exit 130 on Ctrl-C; 16 V13/V12 rows) — complete (MR !10).
+- **Milestone 143t** (`auth-plugin` + `multi-tenancy-plugin` + `cache-plugin` + `database-plugin` +
+  `audit-plugin` — identity, tenancy and shared caches: a required `resolvePrincipal` re-reading the
+  user at each refresh with a 30-day family cap and the stored scopes/actor kept, length-prefixed
+  tenant cache keys, `cacheMiddleware` for GET/HEAD only, one TTL rule and JSON copies across the
+  memory and Redis stores, `transaction()` as the only finalizer, audit empty-string filters,
+  rate-limit keys per policy and window; 10 gap-hunt rows, security-audited) — complete (MR !12).
 - **Next milestone** — Milestone 143, the `v0.13.0` smoke closeout: 248 rows in eighteen letters
   (M143a–M143r) cut into eight lanes that can be built in parallel sessions, all shipping in
   `0.14.0`; the first wave (M143a, b, c, i, o, p, q and r) is complete. The 2026-12-04 plugin gap

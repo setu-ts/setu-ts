@@ -15,10 +15,23 @@ export interface RefreshTokenRecord {
   readonly jti: string;
   /** Principal ID the token belongs to. */
   readonly principalId: string;
-  /** Snapshot of the principal at issue time. */
+  /**
+   * The principal as last minted: set at issue and replaced at each refresh by
+   * the roles, permissions and claims `RefreshTokenOptions.resolvePrincipal`
+   * returned, with this token's `id`, `scopes` and `actor` kept. It is the value
+   * the next refresh hands to that resolver, never minted again without it.
+   */
   readonly principal: IPrincipal;
   /** Absolute expiry timestamp (ms since epoch). */
   readonly expiresAt: number;
+  /**
+   * The end of this token's whole rotation family (ms since epoch), fixed at
+   * `issue()` from `refreshTokenFamilyMaxAge` and copied unchanged to every
+   * successor. A family past it cannot refresh, however often it rotated.
+   *
+   * @since 0.14.0
+   */
+  readonly familyExpiresAt: number;
   /** Whether the token has been revoked. */
   revoked: boolean;
   /** Family identifier shared by a rotated refresh-token lineage. */

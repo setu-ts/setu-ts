@@ -192,7 +192,12 @@ describe('M16b integration — refresh rotation + rate limiting', () => {
 
   it('login → refresh rotation round-trip; the re-minted access token authenticates', async () => {
     const store = new MemoryRefreshTokenStore(runtime);
-    const service = new RefreshTokenService({ jwt, store, runtime });
+    const service = new RefreshTokenService({
+      jwt,
+      store,
+      runtime,
+      resolvePrincipal: (stored) => stored,
+    });
     const principal: IPrincipal = { id: 'user-42', roles: ['admin'] };
 
     // Login: issue the initial pair
@@ -218,9 +223,38 @@ describe('M16b integration — refresh rotation + rate limiting', () => {
     expect(ctx.request.user?.roles).toEqual(['admin']);
   });
 
+  it('a refreshed access token authenticates with the roles the user holds NOW', async () => {
+    const users = new Map([['user-7', { roles: ['admin'], disabled: false }]]);
+    const service = new RefreshTokenService({
+      jwt,
+      store: new MemoryRefreshTokenStore(runtime),
+      runtime,
+      resolvePrincipal: (stored) => {
+        const user = users.get(stored.id);
+        return user === undefined || user.disabled ? null : { id: stored.id, roles: user.roles };
+      },
+    });
+    const first = await service.issue({ id: 'user-7', roles: ['admin'] });
+
+    users.set('user-7', { roles: [], disabled: false });
+    const second = await service.refresh(first.refreshToken);
+    const { ctx } = createRequestContext(registered, runtime, { authToken: second!.accessToken });
+    await authMiddleware()(ctx, () => Promise.resolve());
+    expect(ctx.request.user?.id).toBe('user-7');
+    expect(ctx.request.user?.roles).toEqual([]);
+
+    users.set('user-7', { roles: [], disabled: true });
+    expect(await service.refresh(second!.refreshToken)).toBeNull();
+  });
+
   it('revoke (logout) then refresh fails', async () => {
     const store = new MemoryRefreshTokenStore(runtime);
-    const service = new RefreshTokenService({ jwt, store, runtime });
+    const service = new RefreshTokenService({
+      jwt,
+      store,
+      runtime,
+      resolvePrincipal: (stored) => stored,
+    });
 
     const pair = await service.issue({ id: 'user-42' });
 
@@ -233,6 +267,7 @@ describe('M16b integration — refresh rotation + rate limiting', () => {
     const revocationRegistered = registerAuthPlugin(runtime, accessTokenRevocationStore);
     const revocationJwt = revocationRegistered.get(CAPABILITIES.JWT) as IJwtService;
     const service = new RefreshTokenService({
+      resolvePrincipal: (stored) => stored,
       jwt: revocationJwt,
       store: new MemoryRefreshTokenStore(runtime),
       runtime,

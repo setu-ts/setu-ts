@@ -17,6 +17,7 @@ import type { ConnectionErrorReporter } from '@setu-ts/common';
 import { CacheStoreUnavailableError } from '../errors.ts';
 import type { CacheStore } from './cache-store.ts';
 import type { IRedisClient } from '../interfaces/index.ts';
+import { classifyTtl } from '../utils/ttl.ts';
 
 /**
  * Lazily load ioredis at runtime. Pin to 5.x for stability. The import is
@@ -318,16 +319,35 @@ export class RedisStore implements CacheStore {
     }
   }
 
+  /**
+   * Store `value` as JSON. A TTL of zero or less stores nothing and deletes any
+   * existing entry (the memory store's rule); a whole-second TTL is sent as
+   * `EX`, a fractional one as `PX` in whole milliseconds rounded up, because
+   * Redis refuses a non-integer `EX`.
+   *
+   * @throws {RangeError} When `ttlSeconds` is `NaN` or infinite
+   * @throws {TypeError} When `value` has no JSON form
+   */
   async set<T>(key: string, value: T, ttlSeconds?: number): Promise<void> {
+    const ttl = classifyTtl(ttlSeconds);
     try {
       if (!this.#client) {
         throw new Error('RedisStore is not connected');
       }
+      if (ttl.kind === 'expired') {
+        await this.#client.del(key);
+        return;
+      }
       const serialized = JSON.stringify(value);
-      if (ttlSeconds !== undefined && ttlSeconds > 0) {
-        await this.#client.set(key, serialized, 'EX', ttlSeconds);
-      } else {
+      if (serialized === undefined) {
+        throw new TypeError(`cache value has no JSON form (${typeof value})`);
+      }
+      if (ttl.kind === 'none') {
         await this.#client.set(key, serialized);
+      } else if (Number.isInteger(ttl.ms / 1000)) {
+        await this.#client.set(key, serialized, 'EX', ttl.ms / 1000);
+      } else {
+        await this.#client.set(key, serialized, 'PX', Math.ceil(ttl.ms));
       }
     } catch (error) {
       throw isConnectionFault(error) ? new CacheStoreUnavailableError(error) : error;

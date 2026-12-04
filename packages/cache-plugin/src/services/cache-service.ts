@@ -11,6 +11,7 @@ import {
   type CacheObservationCollector,
   observeCacheCall,
 } from '../diagnostics/cache-observations.ts';
+import { classifyTtl } from '../utils/ttl.ts';
 
 /** Writes a service's private collector slot; bound in the class's static block. */
 let writeCollector: (
@@ -54,8 +55,10 @@ export class CacheService implements ICacheStore {
    * @param prefix - Key prefix prepended to all keyed operations. Also passed
    *   to the backend constructor for `clear()` scoping.
    * @param defaultTtl - Default TTL in seconds applied when `set()` omits ttlSeconds
+   * @throws {RangeError} When `defaultTtl` is `NaN` or infinite
    */
   constructor(backend: CacheStore, prefix: string, defaultTtl?: number) {
+    classifyTtl(defaultTtl);
     this.#backend = backend;
     this.#prefix = prefix;
     this.#defaultTtl = defaultTtl;
