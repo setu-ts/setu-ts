@@ -297,10 +297,13 @@ setu sync --dry-run   # print every managed file it would write
 
 `setu check` reads the project and never loads or starts it. It reports an artifact its barrel does
 not list (or a barrel listing one that is gone), a barrel `setu.config.ts` does not reference, an
-artifact registered both by its barrel and by hand, an artifact or module the scan skips, and a
-module nothing activates. Each finding has a stable id (`setu.E003`); errors exit `1`, warnings
-print and exit `0` unless `--strict`. Silence an accepted finding in `.setu-ts/check.json`, by id or
-by id and path. From a workspace root it checks every member. Generated projects carry
+artifact registered both by its barrel and by hand, an artifact or module the scan skips, a module
+nothing activates, a CLI-owned file that differs from what `setu sync` writes (listing the
+statements), a plugin the starter already registers registered again by hand (`setu.E019`), and an
+installed plugin with no call, or whose call's result is discarded (`setu.W006`). It parses
+`setu.config.ts` with `@babel/parser`. Each finding has a stable id (`setu.E003`); errors exit `1`,
+warnings print and exit `0` unless `--strict`. Silence an accepted finding in `.setu-ts/check.json`,
+by id or by id and path. From a workspace root it checks every member. Generated projects carry
 `@setu-ts/cli` as a development dependency and run `setu check` from their `check` script. See
 [the CLI guide](https://github.com/setu-ts/setu-ts/blob/main/docs/cli.md#wiring-check-setu-check-and-setu-sync).
 
@@ -410,6 +413,7 @@ setu g service user-profile        # `g` is an alias, `n` aliases `new`
 | `middleware`       | `src/middleware/<name>.middleware.ts`                                                                                                                                                                   | —                                                              |
 | `job`              | `src/jobs/<name>.job.ts`; class-based: `src/ingress/<name>-job.ingress.ts`; functional + queue wires `QueuePlugin({ processors })`                                                                      | `queue-plugin` in class-based or queue-owning starter projects |
 | `guard`            | `src/guards/<name>.guard.ts` — delegates to `requirePermission`                                                                                                                                         | `auth-plugin`                                                  |
+| `policy`           | `src/policies/<name>.policy.ts` — a pass-through route or page middleware for `pagePolicies`                                                                                                            | —                                                              |
 | `health-indicator` | `src/health/<name>.indicator.ts`                                                                                                                                                                        | `health-plugin`                                                |
 | `metric`           | `src/metrics/<name>.metric.ts`                                                                                                                                                                          | `metrics-plugin`                                               |
 | `command-handler`  | `src/cqrs/<name>.command-handler.ts`; class-based: `src/ingress/<name>-command-handler.ingress.ts`                                                                                                      | `cqrs-plugin`                                                  |
@@ -632,18 +636,20 @@ request-bound module instead: `<name>.token.ts`, a service factory taking the re
 without `--page`, `/api/<name>` routes and tests that sign a session and send its CSRF token.
 `--page` instead writes a guarded page, `app/routes/_app/<name>._index.tsx`, with a loader, an
 action and a CSRF form, and no `/api` controller; `--page --api` writes both. The action and the API
-share the service's `parse` rule. Pages may import kernel code only as `import type` or from a
-`*.token.ts` module; `setu check` refuses other value imports (`setu.E017`), except in React Router
-`.server` modules confirmed inside `app/`: both the path the page is reached by and its real path
-must be server-only, so a file or directory symlink cannot move a page out of the check. Confirmed
-`.server` modules are skipped entirely, so neither E017 nor an oversized-file `setu.E018` is
-reported for them; a symlink leaving `app/` is still E018. Where the file system cannot resolve real
-paths, nothing is confirmed and `.server` modules are scanned like any page. Every path a symlink
-gives a page directory is scanned, each resolving its relative imports from where it sits, as Vite
-does under `resolve.preserveSymlinks`, and each path's findings are reported (and silenced)
-separately; only a link back to one of its own parent directories is skipped. A walk past 4,096
-directories, every symlink path counted, reports the rest as `setu.E018`. It reads only a page's own
-imports, not re-exports in files outside `app/`.
+share the service's `parse` rule. Pages may import kernel code only as `import type`, from a
+`*.token.ts` module, or from a data module under `src/shared/`, whose own imports the check follows
+(other `src/shared/` modules, `.json` files under `src/shared/`, types, npm packages that are not
+Node builtins, and `@setu-ts/localization-plugin/format`); `setu check` refuses other value imports
+(`setu.E017`), except in React Router `.server` modules confirmed inside `app/`: both the path the
+page is reached by and its real path must be server-only, so a file or directory symlink cannot move
+a page out of the check. Confirmed `.server` modules are skipped entirely, so neither E017 nor an
+oversized-file `setu.E018` is reported for them; a symlink leaving `app/` is still E018. Where the
+file system cannot resolve real paths, nothing is confirmed and `.server` modules are scanned like
+any page. Every path a symlink gives a page directory is scanned, each resolving its relative
+imports from where it sits, as Vite does under `resolve.preserveSymlinks`, and each path's findings
+are reported (and silenced) separately; only a link back to one of its own parent directories is
+skipped. A walk past 4,096 directories, every symlink path counted, reports the rest as `setu.E018`.
+It reads only a page's own imports, not re-exports in files outside `app/`.
 
 A module holds `<name>.controller.ts` (`GET /<name>`, `GET /<name>/:id`, `POST /<name>`,
 `PATCH /<name>/:id`), `<name>.service.ts` (an in-memory `Map` the JSDoc says to replace with a

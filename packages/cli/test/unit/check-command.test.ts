@@ -5,6 +5,8 @@ import { renderCheckFindings } from '../../src/diagnostics/render.ts';
 import { findingId } from '../../src/diagnostics/ids.ts';
 import { CHECK_FINDINGS } from '../fixtures/check-findings.ts';
 import { createFakeFs, createRecorder } from '../fixtures/fake-fs.ts';
+import { CONTROLLERS_SEAM } from '../../src/seams/http.ts';
+import { renderModuleBarrel } from '../../src/schematics/module-barrel.ts';
 
 function harness(seed: Readonly<Record<string, string>> = { '/app/package.json': '{}' }) {
   const fs = createFakeFs(seed);
@@ -37,6 +39,46 @@ it('V12-59 renders W006, fails only in strict mode, and supports silencing', asy
   expect(await silent.run(['check', '--strict'])).toBe(0);
   expect(silent.err.text()).not.toContain('setu.W006');
   expect(silent.log.text()).toContain('1 silenced');
+});
+
+it('fails E019 and silences it by bare id or config path', async () => {
+  const seed = {
+    '/app/package.json': JSON.stringify({
+      dependencies: {
+        '@setu-ts/rest-starter': '^0.13.0',
+        '@setu-ts/config-plugin': '^0.13.0',
+      },
+    }),
+    '/app/setu.config.ts':
+      "import { createRestApp } from '@setu-ts/rest-starter';\n" +
+      "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
+      'const app = createRestApp({});\n' +
+      'app.register(ConfigPlugin());',
+  };
+  const h = harness(seed);
+  expect(await h.run(['check'])).toBe(1);
+  expect(h.err.text()).toContain('setu.E019');
+
+  for (const silence of [['setu.E019'], [{ id: 'setu.E019', path: 'setu.config.ts' }]]) {
+    const silent = harness({
+      ...seed,
+      '/app/.setu-ts/check.json': JSON.stringify({ silence }),
+    });
+    expect(await silent.run(['check'])).toBe(0);
+    expect(silent.err.text()).not.toContain('setu.E019');
+    expect(silent.log.text()).toContain('1 silenced');
+  }
+});
+
+it('tells the user to restore a missing functional module index', async () => {
+  const h = harness({
+    '/app/package.json': '{}',
+    '/app/src/modules/orders/orders.controller.ts': 'export function registerOrdersRoutes() {}',
+  });
+  expect(await h.run(['check'])).toBe(1);
+  expect(h.err.lines).toContain(
+    'error setu.E007: src/modules/orders is missing its CLI-owned index.ts; run setu sync to restore it.',
+  );
 });
 
 it('V12-32 check accepts ordinary template and regex literals without W001', async () => {
@@ -153,8 +195,8 @@ it('V11-8 emits one located config warning and silences it by the config path', 
       '/app/package.json': JSON.stringify({
         dependencies: { '@setu-ts/decorator-plugin': '^0.11.0' },
       }),
-      '/app/src/controllers/index.ts': '',
-      '/app/src/modules/index.ts': '',
+      '/app/src/controllers/index.ts': CONTROLLERS_SEAM.renderBarrel({}),
+      '/app/src/modules/index.ts': renderModuleBarrel([]),
       '/app/setu.config.ts': '// line one\n' + construct,
     };
     const h = harness(seed);
@@ -247,6 +289,9 @@ it('renders each stable id with its severity and strict counts', () => {
     'src/services/plain.service.ts is not re-exported from src/services/index.ts: it does not export describePlain.',
     'Installed @setu-ts/mcp-plugin has no McpPlugin call in setu.config.ts.',
     "app/routes/_app/products._index.tsx:12 fetches /api/products, the application's own API.",
+    'CachePlugin is registered by hand at line 4, and createFullStackAppFromConfig already registers it through its `cache` option; configure it there instead (a second registration is a "Duplicate plugin name" error at startup).',
+    'src/modules/orders/index.ts differs from what setu sync writes:',
+    'src/controllers/legacy.ts is not a `.controller.ts` file, so no barrel lists it; rename it to `legacy.controller.ts`, the file name its export registerLegacyRoutes matches.',
   ];
   for (const [index, finding] of CHECK_FINDINGS.entries()) {
     for (const strict of [false, true]) {
@@ -261,6 +306,19 @@ it('renders each stable id with its severity and strict counts', () => {
       for (const remedy of err.lines.slice(1)) expect(remedy.startsWith('  ')).toBe(true);
     }
   }
+});
+
+it('renders sided managed-file edits on separate indented lines', () => {
+  const finding = CHECK_FINDINGS.find(
+    (candidate) => candidate.kind === 'barrel-drift' && candidate.edited !== undefined,
+  )!;
+  const lines: string[] = [];
+  renderCheckFindings([finding], (line) => lines.push(line));
+  expect(lines).toEqual([
+    'error setu.E003: src/modules/orders/index.ts differs from what setu sync writes:',
+    '  + extra();',
+    '  - registerOrdersRoutes(router, services);',
+  ]);
 });
 
 it('checks without AGENTS.md or mutations, and prints the no-seams and summary lines', async () => {
@@ -383,4 +441,37 @@ it('refuses a page value import as setu.E017 and lets .setu-ts/check.json silenc
   expect(silenced.log.lines.at(-1)).toBe(
     'setu check: 0 error(s), 0 warning(s), 1 silenced in /app.',
   );
+});
+
+it('points a skipped or hand-registered global middleware at setu generate policy', () => {
+  const hint =
+    '  A middleware used per route or per page (pagePolicies) belongs in src/policies/: run setu generate policy <name>.';
+  const render = (finding: Parameters<typeof renderCheckFindings>[0][number]): string[] => {
+    const lines: string[] = [];
+    renderCheckFindings([finding], (line) => lines.push(line));
+    return lines;
+  };
+  expect(
+    render({ kind: 'artifact-skipped', path: 'src/middleware/rate.middleware.ts', missing: ['X'] }),
+  ).toContain(hint);
+  expect(
+    render({
+      kind: 'manual-registration',
+      path: 'src/middleware/rate.middleware.ts',
+      symbol: 'rateMiddleware',
+      wiredIn: 'setu.config.ts',
+    }),
+  ).toContain(hint);
+  // Innocent: the same findings on another family carry no policy pointer.
+  expect(
+    render({ kind: 'artifact-skipped', path: 'src/services/rate.service.ts', missing: ['X'] }),
+  ).not.toContain(hint);
+  expect(
+    render({
+      kind: 'manual-registration',
+      path: 'src/plugins/rate.plugin.ts',
+      symbol: 'RatePlugin',
+      wiredIn: 'setu.config.ts',
+    }),
+  ).not.toContain(hint);
 });

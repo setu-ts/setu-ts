@@ -13,7 +13,13 @@ import {
   rewriteExampleSource,
   rewriteSmokeHelper,
 } from './rewrite.ts';
-import { deriveNames, escapeName, isPathSegmentSafe, PROJECT_NAME_RULE } from '../utils/names.ts';
+import {
+  asciiNameHint,
+  deriveNames,
+  escapeName,
+  isPathSegmentSafe,
+  PROJECT_NAME_RULE,
+} from '../utils/names.ts';
 import {
   findExisting,
   joinPath,
@@ -137,7 +143,9 @@ export async function runExampleNew(
   const example = rawExample as ExampleName;
   const names = deriveNames(rawName);
   if (/\p{Cc}/u.test(rawName) || !isPathSegmentSafe(names)) {
-    deps.error(`Invalid project name: "${escapeName(rawName)}". ${PROJECT_NAME_RULE}`);
+    deps.error(
+      `Invalid project name: "${escapeName(rawName)}". ${PROJECT_NAME_RULE}${asciiNameHint(rawName, isPathSegmentSafe)}`,
+    );
     return EXIT_USAGE;
   }
   const root = joinPath(resolveDir(deps.cwd, stringFlag(args.flags, 'dir')), names.kebab);

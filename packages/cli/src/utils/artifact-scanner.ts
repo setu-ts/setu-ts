@@ -19,6 +19,7 @@ import { joinPath, MAX_EXISTING_FILE_BYTES } from './file-writer.ts';
 import { isMissingPath } from './filesystem-errors.ts';
 import { artifactNames } from './artifact-path.ts';
 import { walkArtifactFiles, type IUnreadableDirectory } from './artifact-walk.ts';
+import type { UnreadableReason } from '../diagnostics/barrel-drift.ts';
 
 /**
  * A file the barrel is claiming that the CLI did not generate.
@@ -106,7 +107,7 @@ export interface UnreadableArtifact {
   /** The path, relative to the project root. */
   readonly path: string;
   /** Why it could not be read. */
-  readonly reason: 'not-a-file' | 'too-large' | 'unclassifiable' | IUnreadableDirectory['reason'];
+  readonly reason: UnreadableReason | IUnreadableDirectory['reason'];
 }
 
 /** One family's scan result. */

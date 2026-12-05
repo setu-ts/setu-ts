@@ -7,8 +7,9 @@
  * `src/modules/`, and a loader reaches a module's service with
  * `getService(context, TOKEN)`, importing only types and token modules through
  * the `~kernel/*` alias — `setu check` refuses any other value import
- * (setu.E017). Framework capabilities a plugin owns (logger, secrets, cache) are
- * reached the same way, never reimplemented here.
+ * (setu.E017) except from a data module under `src/shared/`. Framework
+ * capabilities a plugin owns (logger, secrets, cache) are reached the same way,
+ * never reimplemented here.
  *
  * @module
  */
@@ -933,9 +934,9 @@ the form, and the header's Sign out opens \`app/routes/_app/logout.tsx\`, whose 
 \`serviceCall\` in a loader or a resource route so a refusal keeps its status instead of answering
 500. \`/api\` routes are for callers outside the app.
 
-\`app/\` imports kernel code only through \`~kernel/*\`, and only types and \`*.token.ts\` modules:
-\`setu check\` refuses any other value import (setu.E017), except in React Router .server modules, so no server code reaches the browser
-bundle. Keep a token file to its token. Add a module with
+\`app/\` imports kernel code only through \`~kernel/*\`, and only types, \`*.token.ts\` modules and
+data modules under \`src/shared/\`: \`setu check\` refuses any other value import (setu.E017), except in
+React Router .server modules, so no server code reaches the browser bundle. Keep a token file to its token. Add a module with
 \`${invocation} generate module <name>\` (\`/api/<name>\` routes), or with \`--page\` (a page whose
 action writes through the service, and no \`/api\` routes); add \`--api\` to \`--page\` for both.
 

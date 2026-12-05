@@ -27,6 +27,7 @@ import {
   deriveNames,
   escapeName,
   IDENTIFIER_NAME_RULE,
+  asciiNameHint,
   isIdentifierSafe,
   overlongComponent,
 } from '../utils/names.ts';
@@ -137,7 +138,9 @@ export async function runLibraryCommand(
   if (!isIdentifierSafe(names)) {
     // Quoting the name back as typed, so through `escapeName`: a control
     // character here would forge a standalone line in the rendered message.
-    deps.error(`Invalid name "${escapeName(rawName)}": ${IDENTIFIER_NAME_RULE}`);
+    deps.error(
+      `Invalid name "${escapeName(rawName)}": ${IDENTIFIER_NAME_RULE}${asciiNameHint(rawName, isIdentifierSafe)}`,
+    );
     return EXIT_USAGE;
   }
 

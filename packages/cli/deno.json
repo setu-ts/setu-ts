@@ -33,6 +33,7 @@
     }
   },
   "imports": {
+    "@babel/parser": "npm:@babel/parser@^7.29.14",
     "drizzle-kit": "npm:drizzle-kit@0.31.11",
     "esbuild": "npm:esbuild@~0.28.0",
     "prettier": "npm:prettier@^3.9.10",

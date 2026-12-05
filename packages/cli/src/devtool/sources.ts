@@ -139,7 +139,7 @@ function isCodeChar(c: string): boolean {
  * can decide: reflection, prototype mutation and global object access can change
  * what an options object holds without the text saying so (audit round 5).
  */
-const UNDECIDABLE_IDENTIFIERS: ReadonlySet<string> = new Set([
+export const UNDECIDABLE_IDENTIFIERS: ReadonlySet<string> = new Set([
   'Object',
   'Reflect',
   'Proxy',
@@ -233,7 +233,7 @@ export const FRAMEWORK_PACKAGES: ReadonlySet<string> = new Set([
  * relative file. A bare specifier — including an unknown `@setu-ts/` name — can be
  * remapped by an import map to anything (audit rounds 5 and 6).
  */
-function isRecognizedSpecifier(specifier: string): boolean {
+export function isRecognizedSpecifier(specifier: string): boolean {
   if (specifier.startsWith('./') || specifier.startsWith('../')) return true;
   if (!specifier.startsWith('@setu-ts/')) return false;
   const rest = specifier.slice('@setu-ts/'.length);

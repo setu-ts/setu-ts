@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { runCli } from '../../src/cli.ts';
 import { scanSeamSpecs } from '../../src/seams/registry.ts';
 import { deriveNames } from '../../src/utils/names.ts';
@@ -12,6 +12,7 @@ vi.mock('../../src/utils/prettier-format.ts', async (original) => {
 import { createFakeFs, createRecorder } from '../fixtures/fake-fs.ts';
 import { renderModuleBarrel } from '../../src/schematics/module-barrel.ts';
 import {
+  MODULE_INDEX_MARKER,
   renderFunctionalModuleBarrel,
   renderFunctionalModuleIndex,
 } from '../../src/seams/modules.ts';
@@ -96,7 +97,9 @@ it('renders both activation modes and functional internal barrels while preservi
     if (mode === 'functional')
       await h.fs.writeFile(
         '/app/src/modules/orders/index.ts',
-        new TextEncoder().encode('export function registerOrdersModule() {}'),
+        new TextEncoder().encode(
+          `${MODULE_INDEX_MARKER}\nexport function registerOrdersModule() {}`,
+        ),
       );
     expect(await h.run(['sync']), h.err.text()).toBe(0);
     const expected =
@@ -408,4 +411,298 @@ it('writes a member transport module when its config cannot be read, and only th
     await runCli(['sync'], { fs, cwd: '/app', now: () => 0, log: () => {}, error: err.sink }),
   ).toBe(1);
   expect(err.text()).toContain('setu sync wrote nothing: setu.config.ts cannot be read');
+});
+
+describe('sync restores and rewrites CLI-owned module files', () => {
+  const CONFIG = { '/app/setu.config.ts': 'registerModules(app.router, app.services);' };
+  const activation = (h: ReturnType<typeof harness>) => h.fs.read('/app/src/modules/index.ts');
+
+  it('restores a deleted module index and keeps the module activated', async () => {
+    const h = harness(CONFIG);
+    expect(await h.run(['generate', 'module', 'orders'])).toBe(0);
+    const index = h.fs.read('/app/src/modules/orders/index.ts');
+    await h.fs.rm('/app/src/modules/orders/index.ts');
+    expect(await h.run(['check'])).toBe(1);
+    expect(h.err.text()).toContain(
+      'src/modules/orders is missing its CLI-owned index.ts; run setu sync to restore it.',
+    );
+    expect(await h.run(['sync']), h.err.text()).toBe(0);
+    expect(h.fs.read('/app/src/modules/orders/index.ts')).toBe(index);
+    expect(activation(h)).toContain("from './orders/index.ts'");
+  });
+
+  it('restores the index of a module whose only controller has another name', async () => {
+    const h = harness({
+      ...CONFIG,
+      '/app/src/modules/orders/other.controller.ts':
+        'export function registerOtherRoutes(router: unknown) { void router; }\n',
+    });
+    expect(await h.run(['sync']), h.err.text()).toBe(0);
+    expect(h.fs.read('/app/src/modules/orders/index.ts')).toContain(
+      "import { registerOtherRoutes } from './other.controller.ts';",
+    );
+    expect(activation(h)).toContain('registerOrdersModule(router, services);');
+  });
+
+  it('restores the index of a page-only module with its service registration', async () => {
+    const h = harness({
+      ...CONFIG,
+      '/app/package.json': JSON.stringify({
+        dependencies: { '@setu-ts/react-router-plugin': '^0.13.0' },
+      }),
+      '/app/src/modules/orders/orders.token.ts':
+        "import { createToken } from '@setu-ts/common';\nexport const ORDERS = createToken('orders');\n",
+      '/app/src/modules/orders/orders.service.ts':
+        'export function ordersService() { return {}; }\n',
+    });
+    expect(await h.run(['sync']), h.err.text()).toBe(0);
+    expect(h.fs.read('/app/src/modules/orders/index.ts')).toContain(
+      'services.register(ORDERS, requestService(ordersService));',
+    );
+    expect(activation(h)).toContain('registerOrdersModule(router, services);');
+  });
+
+  it('rewrites a marked index that lost its registrar, naming what it removes', async () => {
+    const h = harness(CONFIG);
+    expect(await h.run(['generate', 'module', 'orders'])).toBe(0);
+    const index = h.fs.read('/app/src/modules/orders/index.ts');
+    await h.fs.writeFile(
+      '/app/src/modules/orders/index.ts',
+      new TextEncoder().encode(index.replaceAll('registerOrdersModule', 'registerOrdersModuleX')),
+    );
+    const before = h.err.lines.length;
+    expect(await h.run(['sync']), h.err.text()).toBe(0);
+    const warning = h.err.lines.slice(before);
+    expect(warning[0]).toBe(
+      'warning: src/modules/orders/index.ts differs from what setu sync writes; rewriting it removes:',
+    );
+    expect(
+      warning.some((line) => line.startsWith('    export function registerOrdersModuleX(')),
+    ).toBe(true);
+    expect(h.fs.read('/app/src/modules/orders/index.ts')).toBe(index);
+    expect(activation(h)).toContain('registerOrdersModule(router, services);');
+  });
+
+  it('refuses the write when an index loses its marker line after the diagnosis', async () => {
+    const h = harness(CONFIG);
+    expect(await h.run(['generate', 'module', 'orders'])).toBe(0);
+    const path = '/app/src/modules/orders/index.ts';
+    const index = h.fs.read(path);
+    await h.fs.writeFile(
+      path,
+      new TextEncoder().encode(
+        index.replace(/(registerOrdersRoutes\(router, services\);)/, '$1\n  hand();'),
+      ),
+    );
+    const mine = 'export function registerOrdersModule() {}\n';
+    // The rewrite warning prints after the diagnosis and before the write: the
+    // developer's edit lands in that window.
+    const errors: string[] = [];
+    const code = await runCli(['sync'], {
+      fs: h.fs,
+      cwd: '/app',
+      now: () => 0,
+      log: () => {},
+      error: (line) => {
+        errors.push(line);
+        if (line.startsWith('warning: src/modules/orders/index.ts'))
+          void h.fs.writeFile(path, new TextEncoder().encode(mine));
+      },
+    });
+    expect(code).toBe(1);
+    expect(h.fs.read(path)).toBe(mine);
+    expect(errors).toContain(
+      "setu sync wrote nothing: src/modules/orders/index.ts no longer starts with setu's CLI-owned marker line, so it is the project's own.",
+    );
+  });
+
+  it('leaves an index without the marker line byte-for-byte and keeps its module listed', async () => {
+    const h = harness(CONFIG);
+    expect(await h.run(['generate', 'module', 'orders'])).toBe(0);
+    const mine = 'export function registerOrdersModuleX() {}\n';
+    await h.fs.writeFile('/app/src/modules/orders/index.ts', new TextEncoder().encode(mine));
+    expect(await h.run(['sync'])).toBe(1);
+    expect(h.fs.read('/app/src/modules/orders/index.ts')).toBe(mine);
+    expect(h.err.text()).toContain('it is missing registerOrdersModule');
+    expect(h.err.text()).not.toContain('rewriting it removes');
+    expect(h.err.text()).not.toContain('src/modules/orders/index.ts differs');
+    expect(activation(h)).toContain("from './orders/index.ts'");
+  });
+
+  it('warns about an added statement before rewriting, prints it in a dry run, and is quiet when unedited', async () => {
+    const h = harness(CONFIG);
+    expect(await h.run(['generate', 'module', 'orders'])).toBe(0);
+    const index = h.fs.read('/app/src/modules/orders/index.ts');
+    const before = h.err.lines.length;
+    expect(await h.run(['sync'])).toBe(0);
+    expect(h.err.lines.slice(before).join('\n')).not.toContain('rewriting it removes');
+    const edited = index.replace(
+      /(registerOrdersRoutes\(router, services\);)/,
+      "$1\n  console.log('hand');",
+    );
+    await h.fs.writeFile('/app/src/modules/orders/index.ts', new TextEncoder().encode(edited));
+    const writes = h.fs.projectWrites.length;
+    const dry = h.err.lines.length;
+    expect(await h.run(['sync', '--dry-run'])).toBe(0);
+    expect(h.err.lines.slice(dry)).toEqual(
+      expect.arrayContaining([
+        'warning: src/modules/orders/index.ts differs from what setu sync writes; rewriting it removes:',
+        "    console.log('hand');",
+      ]),
+    );
+    expect(h.fs.projectWrites.length).toBe(writes);
+    expect(h.fs.read('/app/src/modules/orders/index.ts')).toBe(edited);
+    expect(await h.run(['sync'])).toBe(0);
+    expect(h.fs.read('/app/src/modules/orders/index.ts')).toBe(index);
+  });
+
+  it('restores a deleted class-based module index and keeps the module listed', async () => {
+    const h = harness({
+      '/app/package.json': JSON.stringify({
+        dependencies: { '@setu-ts/decorator-plugin': '^0.13.0' },
+      }),
+      '/app/setu.config.ts': 'registerModules(app.router, app.services); MODULES;',
+    });
+    expect(await h.run(['generate', 'module', 'orders'])).toBe(0);
+    const index = h.fs.read('/app/src/modules/orders/index.ts');
+    await h.fs.rm('/app/src/modules/orders/index.ts');
+    expect(await h.run(['sync']), h.err.text()).toBe(0);
+    expect(h.fs.read('/app/src/modules/orders/index.ts')).toBe(index);
+  });
+
+  it('restores the index of a module whose controllers sit in a subfolder', async () => {
+    const h = harness({
+      ...CONFIG,
+      '/app/src/modules/shipping/controllers/tracking.controller.ts':
+        'export function registerTrackingRoutes(router: unknown) { void router; }\n',
+    });
+    expect(await h.run(['check'])).toBe(1);
+    expect(h.err.text()).toContain('src/modules/shipping is missing its CLI-owned index.ts');
+    expect(await h.run(['sync']), h.err.text()).toBe(0);
+    expect(h.fs.read('/app/src/modules/shipping/index.ts')).toContain('registerTrackingRoutes');
+    expect(activation(h)).toContain("from './shipping/index.ts'");
+  });
+
+  it('names a hand-added statement even when the index also has set drift', async () => {
+    const h = harness(CONFIG);
+    expect(await h.run(['generate', 'module', 'orders'])).toBe(0);
+    const index = h.fs.read('/app/src/modules/orders/index.ts');
+    await h.fs.writeFile(
+      '/app/src/modules/orders/index.ts',
+      new TextEncoder().encode(`${index}\nexport const handAdded = 1;\n`),
+    );
+    await h.fs.writeFile(
+      '/app/src/modules/orders/extra.controller.ts',
+      new TextEncoder().encode(
+        'export function registerExtraRoutes(router: unknown) { void router; }\n',
+      ),
+    );
+    const before = h.err.lines.length;
+    expect(await h.run(['sync'])).toBe(0);
+    expect(h.err.lines.slice(before)).toEqual(
+      expect.arrayContaining([
+        'warning: src/modules/orders/index.ts differs from what setu sync writes; rewriting it removes:',
+        '    export const handAdded = 1;',
+      ]),
+    );
+    expect(h.fs.read('/app/src/modules/orders/index.ts')).toContain('registerExtraRoutes');
+  });
+
+  it('lists a dropped comment but not a statement it only moves', async () => {
+    const h = harness({
+      ...CONFIG,
+      '/app/src/modules/orders/orders.controller.ts':
+        'export function registerOrdersRoutes(router: unknown) { void router; }\n',
+      '/app/src/modules/orders/zeta.controller.ts':
+        'export function registerZetaRoutes(router: unknown) { void router; }\n',
+    });
+    expect(await h.run(['sync'])).toBe(0);
+    const index = h.fs.read('/app/src/modules/orders/index.ts');
+    const swapped = index
+      .replace('  registerOrdersRoutes(router, services);\n', '\u0000')
+      .replace(
+        '  registerZetaRoutes(router, services);\n',
+        '  registerOrdersRoutes(router, services);\n',
+      )
+      .replace('\u0000', '  // keep me\n  registerZetaRoutes(router, services);\n');
+    expect(swapped).not.toBe(index);
+    await h.fs.writeFile('/app/src/modules/orders/index.ts', new TextEncoder().encode(swapped));
+    expect(await h.run(['check'])).toBe(1);
+    const before = h.err.lines.length;
+    expect(await h.run(['sync'])).toBe(0);
+    const warning = h.err.lines.slice(before);
+    expect(warning).toContain('    /* keep me */');
+    expect(warning.some((line) => line.includes('registerZetaRoutes'))).toBe(false);
+    expect(warning.some((line) => line.includes('registerOrdersRoutes'))).toBe(false);
+  });
+
+  it('warns about a comment-only hand edit that setu check passes', async () => {
+    const h = harness(CONFIG);
+    expect(await h.run(['generate', 'module', 'orders'])).toBe(0);
+    const index = h.fs.read('/app/src/modules/orders/index.ts');
+    await h.fs.writeFile(
+      '/app/src/modules/orders/index.ts',
+      new TextEncoder().encode(`${index}// TODO-free note: wire billing next\n`),
+    );
+    expect(await h.run(['check'])).toBe(0);
+    const before = h.err.lines.length;
+    expect(await h.run(['sync'])).toBe(0);
+    expect(h.err.lines.slice(before)).toContain('    /* TODO-free note: wire billing next */');
+  });
+
+  it('gives no warning when the edit only removed statements the rewrite restores', async () => {
+    const h = harness(CONFIG);
+    expect(await h.run(['generate', 'module', 'orders'])).toBe(0);
+    const index = h.fs.read('/app/src/modules/orders/index.ts');
+    await h.fs.writeFile(
+      '/app/src/modules/orders/index.ts',
+      new TextEncoder().encode(index.replace('  registerOrdersRoutes(router, services);\n', '')),
+    );
+    const before = h.err.lines.length;
+    expect(await h.run(['sync'])).toBe(0);
+    expect(h.err.lines.slice(before).join('\n')).not.toContain('rewriting it removes');
+    expect(h.fs.read('/app/src/modules/orders/index.ts')).toBe(index);
+  });
+});
+
+it('compares a workspace member transport module and warns before restoring a hand edit', async () => {
+  const h = harness({
+    '/app/setu.workspace.json': JSON.stringify({
+      version: 1,
+      runtime: 'node',
+      basePort: 3000,
+      transport: 'http',
+      members: [{ name: 'orders', port: 3000 }],
+    }),
+    '/app/apps/orders/package.json': '{}',
+    '/app/apps/orders/setu.config.ts': 'transportPlugins();',
+  });
+  expect(await h.run(['sync'])).toBe(0);
+  const transport = h.fs.read('/app/apps/orders/src/transport/index.ts');
+  expect(await h.run(['check'])).toBe(0);
+  await h.fs.writeFile(
+    '/app/apps/orders/src/transport/index.ts',
+    new TextEncoder().encode(`${transport}\nexport const handAdded = 1;\n`),
+  );
+  const before = h.err.lines.length;
+  expect(await h.run(['check'])).toBe(1);
+  expect(h.err.lines.slice(before)).toEqual(
+    expect.arrayContaining([
+      'orders: error setu.E003: src/transport/index.ts differs from what setu sync writes:',
+      'orders:   + export const handAdded = 1;',
+    ]),
+  );
+  expect(await h.run(['sync'])).toBe(0);
+  expect(h.err.lines).toContainEqual(
+    'orders: warning: src/transport/index.ts differs from what setu sync writes; rewriting it removes:',
+  );
+  expect(h.fs.read('/app/apps/orders/src/transport/index.ts')).toBe(transport);
+});
+
+it('fails on a workspace root whose manifest cannot be read, writing nothing', async () => {
+  const h = harness({ '/app/setu.workspace.json': '{ not json' });
+  const writes = h.fs.projectWrites.length;
+  expect(await h.run(['sync'])).toBe(1);
+  expect(h.fs.projectWrites.length).toBe(writes);
+  expect(h.err.text()).toContain('setu.workspace.json');
 });

@@ -267,7 +267,7 @@ export async function planModuleSwitch(input: IModuleSwitchInput): Promise<Modul
     };
 
   // The config's registration lines switch with the layout.
-  const configRead = await readBarrel(fs, joinPath(dir, 'setu.config.ts'));
+  const configRead = await readBarrel(fs, dir, joinPath(dir, 'setu.config.ts'));
   if (configRead.kind === 'unreadable')
     return {
       kind: 'refused',

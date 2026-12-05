@@ -36,6 +36,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createNodeRuntimeServices } from '@setu-ts/runtime';
 import type { IFileSystem } from '@setu-ts/common';
 import { runCli } from '../../src/cli.ts';
+import { VERSION } from '../../src/version.ts';
 import type { Prompter } from '../../src/prompt.ts';
 import { BROKERS, brokerSpec } from '../../src/workspace/transport.ts';
 import {
@@ -570,6 +571,27 @@ for (const target of ['deno', 'bun'] as const) {
         expect(broken.code, broken.output).not.toBe(0);
         expect(broken.output).toContain('setu.E003');
         expect(broken.output).toContain('greeting.controller.ts');
+        await nodeFs.writeFile(path, source);
+        // A deleted module index fails the runtime's own check script, and sync
+        // restores it. The parser is resolved from this runtime's install of the
+        // CLI: Deno runs the CLI itself, while Bun's `bun x` honours the bin's
+        // Node shebang, so on Bun the lane proves the install, not a Bun parse.
+        expect(await run(['g', 'module', 'orders', '--dir', project])).toBe(0);
+        await nodeFs.rm(`${project}/src/modules/orders/index.ts`);
+        // The check script type-checks first, which the missing file fails; the
+        // CLI half is run the way that script runs it on this runtime.
+        const setuCheck =
+          target === 'deno'
+            ? ['run', '-A', '--no-lock', `npm:@setu-ts/cli@${VERSION}`, 'check']
+            : ['x', 'setu', 'check'];
+        const missing = await runIn(project, target, setuCheck, overlay);
+        expect(missing.code, missing.output).not.toBe(0);
+        expect(missing.output).toContain(
+          'src/modules/orders is missing its CLI-owned index.ts; run setu sync to restore it.',
+        );
+        expect(await run(['sync', '--dir', project])).toBe(0);
+        const restored = await runIn(project, target, args, overlay);
+        expect(restored.code, restored.output).toBe(0);
       } finally {
         await overlay.close();
       }
@@ -2521,3 +2543,233 @@ async function withAdoptedMember<T>(
   }
   return { result, output };
 }
+
+/**
+ * `setu check` on scaffolded projects: the gate fails the mis-wirings it used to
+ * pass and passes the correct applications it used to fail. Each row edits a
+ * stock scaffold, runs the check, and where the defect is a runtime failure,
+ * proves it at runtime too, so a check that cries wolf would show here.
+ */
+describe('setu check on scaffolded projects', () => {
+  /** Runs `setu check` (and sync) in-process, keeping what it printed. */
+  async function cli(args: readonly string[]): Promise<{ code: number; text: string }> {
+    const lines: string[] = [];
+    const code = await runCli(args, {
+      fs,
+      cwd: root,
+      now: () => runtime.now(),
+      log: (line) => lines.push(line),
+      error: (line) => lines.push(line),
+    });
+    return { code, text: lines.join('\n') };
+  }
+  const edit = async (path: string, change: (text: string) => string): Promise<void> =>
+    nodeFs.writeFile(path, change(await nodeFs.readFile(path, 'utf8')));
+
+  it('refuses a non-ASCII project name and suggests the accent-free one', async () => {
+    const refused = await cli(['new', 'café', '--runtime', 'node', '--template', 'rest']);
+    expect(refused.code).toBe(2);
+    expect(refused.text).toContain(' `é` is not ASCII; try `cafe`.');
+  });
+
+  it('checks a REST scaffold: re-export, discarded factory, deleted and edited module index', async () => {
+    expect(await run(['new', '--runtime', 'node', 'shop', '--template', 'rest'])).toBe(0);
+    const project = `${root}/shop`;
+    const overlay = await startOverlay();
+    try {
+      const installed = await npmInstall(project, overlay);
+      expect(installed.code, installed.output).toBe(0);
+      const config = `${project}/setu.config.ts`;
+      const original = await nodeFs.readFile(config, 'utf8');
+
+      // V13-162: a re-exported createApp is one W001, not E006, and no W006.
+      await nodeFs.writeFile(
+        `${project}/src/app.ts`,
+        original.replaceAll("from './src/", "from './"),
+      );
+      await nodeFs.writeFile(config, "export { createApp } from './src/app.ts';\n");
+      const reexported = await npmRun(project, 'check');
+      expect(reexported.code, reexported.output).toBe(0);
+      expect(reexported.output).toContain('setu.W001');
+      expect(reexported.output).toContain('re-exported createApp from ./src/app.ts');
+      expect(reexported.output).not.toContain('setu.E006');
+      expect(reexported.output).not.toContain('setu.W006');
+      expect((await cli(['check', '--strict', '--dir', project])).code).toBe(1);
+      await nodeFs.rm(`${project}/src/app.ts`);
+      await nodeFs.writeFile(config, original);
+
+      // V13-49: a plugin factory whose result is discarded warns with its line.
+      await edit(`${project}/package.json`, (text) =>
+        text.replace('"dependencies": {', '"dependencies": {\n    "@setu-ts/view-plugin": "*",'),
+      );
+      await nodeFs.writeFile(
+        config,
+        `import { ViewPlugin } from '@setu-ts/view-plugin';\n${original.replace(
+          '  return app;\n}',
+          '  const view = ViewPlugin();\n  return app;\n}',
+        )}`,
+      );
+      const discarded = await cli(['check', '--dir', project]);
+      expect(discarded.text).toMatch(
+        /setu\.W006: ViewPlugin is called but its result is never used \(line \d+\)/,
+      );
+      await nodeFs.writeFile(config, original);
+      await edit(`${project}/package.json`, (text) =>
+        text.replace('\n    "@setu-ts/view-plugin": "*",', ''),
+      );
+
+      // V13-146: a deleted module index is E007 with the restore hint; sync restores it.
+      expect(await run(['g', 'module', 'orders', '--dir', project])).toBe(0);
+      const index = `${project}/src/modules/orders/index.ts`;
+      const written = await nodeFs.readFile(index, 'utf8');
+      await nodeFs.rm(index);
+      const missing = await cli(['check', '--dir', project]);
+      expect(missing.code).toBe(1);
+      expect(missing.text).toContain(
+        'src/modules/orders is missing its CLI-owned index.ts; run setu sync to restore it.',
+      );
+      expect((await cli(['sync', '--dir', project])).code).toBe(0);
+      expect(await nodeFs.readFile(index, 'utf8')).toBe(written);
+
+      // V13-158: a hand edit fails the check and sync names what it removes.
+      await nodeFs.writeFile(index, `${written}\nexport const handAdded = 1;\n`);
+      const edited = await cli(['check', '--dir', project]);
+      expect(edited.code).toBe(1);
+      expect(edited.text).toContain(
+        'src/modules/orders/index.ts differs from what setu sync writes:',
+      );
+      const synced = await cli(['sync', '--dir', project]);
+      expect(synced.code).toBe(0);
+      expect(synced.text).toContain(
+        'warning: src/modules/orders/index.ts differs from what setu sync writes; rewriting it removes:',
+      );
+
+      // The restored project builds and serves the module's route.
+      const built = await npmRun(project, 'build');
+      expect(built.code, built.output).toBe(0);
+      const booted = await withNodeServer(
+        project,
+        async (origin) => (await fetch(`${origin}/orders`)).status,
+      );
+      expect(booted.result, booted.output).toBe(200);
+    } finally {
+      await overlay.close();
+    }
+  }, 900_000);
+
+  it('checks a full-stack scaffold: computed policy key, shared module, duplicate plugin, removed service', async () => {
+    expect(await run(['new', '--runtime', 'node', 'portal', '--template', 'full-stack'])).toBe(0);
+    const project = `${root}/portal`;
+    const overlay = await startOverlay();
+    try {
+      const installed = await npmInstall(project, overlay);
+      expect(installed.code, installed.output).toBe(0);
+      const config = `${project}/setu.config.ts`;
+
+      // V13-194 + V13-7: a generated policy attached through a computed route-id key.
+      expect(await run(['g', 'policy', 'rate', '--dir', project])).toBe(0);
+      await edit(`${project}/src/policies/rate.policy.ts`, (text) =>
+        text.replace(
+          '  return async (_ctx, next) => {\n    await next();\n  };',
+          "  return async (ctx, next) => {\n    void next;\n    ctx.response.status(429).json({ error: 'slow down' });\n  };",
+        ),
+      );
+      await edit(config, (text) =>
+        text
+          .replace(
+            'import { registerModules }',
+            "import { ratePolicy } from './src/policies/rate.policy.ts';\nconst PRODUCTS_PAGE = 'routes/_app/products._index';\nimport { registerModules }",
+          )
+          .replace(
+            '        reactRouter: {\n',
+            "        reactRouter: {\n          pagePolicies: { [PRODUCTS_PAGE]: { on: 'all', middleware: [ratePolicy()] } },\n",
+          ),
+      );
+
+      // V12-130: a page imports a data-only module from src/shared/ by value.
+      await nodeFs.mkdir(`${project}/src/shared`, { recursive: true });
+      await nodeFs.writeFile(
+        `${project}/src/shared/catalogue.ts`,
+        "export const catalogue = { en: { welcome: 'Welcome' } } as const;\n",
+      );
+      await edit(
+        `${project}/app/routes/_auth/login.tsx`,
+        (text) =>
+          `import { catalogue } from '~kernel/shared/catalogue.ts';\n${text.replace(
+            'export default function',
+            "if (typeof document !== 'undefined') document.title ||= catalogue.en.welcome;\n\nexport default function",
+          )}`,
+      );
+
+      const checked = await npmRun(project, 'check');
+      expect(checked.code, checked.output).toBe(0);
+      expect(checked.output).not.toContain('setu.W001');
+      expect(checked.output).not.toContain('setu.E017');
+      const built = await npmRun(project, 'build');
+      expect(built.code, built.output).toBe(0);
+      // The shared module reaches the browser bundle, and nothing under src/modules does.
+      const clientAssets = `${project}/build/client/assets`;
+      const clientJs = (
+        await Promise.all(
+          (await nodeFs.readdir(clientAssets))
+            .filter((name) => name.endsWith('.js'))
+            .map((name) => nodeFs.readFile(`${clientAssets}/${name}`, 'utf8')),
+        )
+      ).join('\n');
+      expect(clientJs).toContain('Welcome');
+      expect(clientJs).not.toContain('src/modules');
+      const policed = await withNodeServer(project, async (origin) => [
+        (await fetch(`${origin}/products`, { redirect: 'manual' })).status,
+        (await fetch(`${origin}/login`, { redirect: 'manual' })).status,
+      ]);
+      expect(policed.result, policed.output).toEqual([429, 200]);
+
+      // V13-47: the starter already registers the cache; a hand one is E019 and fails at boot.
+      const wired = await nodeFs.readFile(config, 'utf8');
+      await nodeFs.writeFile(
+        config,
+        `import { CachePlugin } from '@setu-ts/cache-plugin';\n${wired.replace(
+          '  return app;\n}',
+          '  app.register(CachePlugin());\n  return app;\n}',
+        )}`,
+      );
+      const duplicate = await cli(['check', '--dir', project]);
+      expect(duplicate.code).toBe(1);
+      expect(duplicate.text).toContain('setu.E019: CachePlugin is registered by hand');
+      await nodeFs.writeFile(
+        `${project}/boot-probe.ts`,
+        "import { createApp } from './setu.config.ts';\nconst app = await createApp();\nawait app.start({ port: 0, hostname: '127.0.0.1' });\nawait app.stop();\n",
+      );
+      const bootDuplicate = await runIn(project, `${project}/node_modules/.bin/tsx`, [
+        'boot-probe.ts',
+      ]);
+      expect(bootDuplicate.code).not.toBe(0);
+      expect(bootDuplicate.output).toContain('Duplicate plugin name');
+      await nodeFs.writeFile(config, wired);
+
+      // V13-48: removing the module's service registration is E003, and its API answers 500.
+      const productsIndex = `${project}/src/modules/products/index.ts`;
+      await edit(productsIndex, (text) =>
+        text.replace(/\n\s*services\.register\(PRODUCTS, requestService\(productsService\)\);/, ''),
+      );
+      const removed = await cli(['check', '--dir', project]);
+      expect(removed.code).toBe(1);
+      expect(removed.text).toContain(
+        'src/modules/products/index.ts differs from what setu sync writes:',
+      );
+      expect(removed.text).toContain(
+        '- services.register(PRODUCTS, requestService(productsService));',
+      );
+      await nodeFs.writeFile(
+        `${project}/boot-probe.ts`,
+        "import { createApp } from './setu.config.ts';\nconst app = await createApp();\nawait app.start({ port: 0, hostname: '127.0.0.1' });\nconst response = await app.inject({ method: 'GET', url: 'http://localhost/api/products' });\nconsole.log('STATUS', response.statusCode);\nawait app.stop();\n",
+      );
+      const bootRemoved = await runIn(project, `${project}/node_modules/.bin/tsx`, [
+        'boot-probe.ts',
+      ]);
+      expect(bootRemoved.output).toContain('STATUS 500');
+    } finally {
+      await overlay.close();
+    }
+  }, 1_200_000);
+});

@@ -949,6 +949,12 @@ here.
   tenant cache keys, `cacheMiddleware` for GET/HEAD only, one TTL rule and JSON copies across the
   memory and Redis stores, `transaction()` as the only finalizer, audit empty-string filters,
   rate-limit keys per policy and window; 10 gap-hunt rows, security-audited) — complete (MR !12).
+- **Milestone 143g** (`packages/cli` — `setu check` and CLI-owned files: `setu.config.ts` read with
+  `@babel/parser`, CLI-owned files compared to what the CLI would write with marker-line ownership,
+  a deleted module index restored rather than dropped, `src/shared/` modules a page may import by
+  value, duplicate starter registrations and discarded plugin factories, unlisted route registrars
+  (W005), ASCII names, no project file read through a link; 10 V13/V12 rows, security-audited) —
+  complete (MR !14).
 - **Next milestone** — Milestone 143, the `v0.13.0` smoke closeout: 248 rows in eighteen letters
   (M143a–M143r) cut into eight lanes that can be built in parallel sessions, all shipping in
   `0.14.0`; the first wave (M143a, b, c, i, o, p, q and r) is complete. The 2026-12-04 plugin gap

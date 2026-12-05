@@ -368,10 +368,11 @@ describe('example scaffolding', () => {
     expect(h.err.text()).not.toContain('Cause:');
   });
   it('refuses unsafe names and collisions, including dry-run collisions', async () => {
-    for (const name of ['../escape', '.', 'bad\nname']) {
+    for (const name of ['../escape', '.', 'bad\nname', 'café', 'a..b']) {
       const h = harness();
       expect(await h.run(['new', name, '--example', 'minimal'])).toBe(2);
       expect(h.fs.writes).toEqual([]);
+      if (name === 'café') expect(h.err.text()).toContain(' `é` is not ASCII; try `cafe`.');
     }
     for (const dry of [[], ['--dry-run']]) {
       const fetchFile = vi.fn();

@@ -20,8 +20,8 @@ import {
   seamNames,
 } from '../../../src/seams/seam-spec.ts';
 
-/** The two artifacts with no registration site, and why each has none. */
-const UNWIRED = ['guard', 'migration'] as const;
+/** The artifacts with no registration site, and why each has none. */
+const UNWIRED = ['guard', 'migration', 'policy'] as const;
 
 describe('seam registry', () => {
   it('declares one controller family plus the other registration seams', () => {
@@ -47,7 +47,7 @@ describe('seam registry', () => {
   // Not an omission — the milestone's finding. A guard's positions are all per target
   // and a global one would 401 /health; a job is transport-ambiguous by design; and no
   // plugin in this repository calls `ctx.cli.register`, so no migration runner exists.
-  it('declares no seam for guard or migration', () => {
+  it('declares no seam for guard, migration or policy', () => {
     for (const schematic of UNWIRED) {
       expect(seamSpecFor(schematic)).toBeUndefined();
     }

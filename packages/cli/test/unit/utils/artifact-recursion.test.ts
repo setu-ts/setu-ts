@@ -160,6 +160,17 @@ describe('recursive artifact identity', () => {
     ]);
   });
 
+  it('rejects a non-ASCII artifact file name before emitting an import', async () => {
+    const fs = createFakeFs({
+      '/app/src/controllers/café.controller.ts': 'export function registerCaféRoutes() {}',
+    });
+    const scan = await readArtifactNames(fs, '/app', CONTROLLERS);
+    expect(scan.names).toEqual([]);
+    expect(scan.skipped).toEqual([
+      { path: 'src/controllers/café.controller.ts', missing: [], invalidName: true },
+    ]);
+  });
+
   it('does not require subfolder names to be identifiers', async () => {
     for (const folder of ['Billing', '_internal', '2026', 'with space']) {
       const fs = createFakeFs({
@@ -237,6 +248,7 @@ describe('module declaration identity', () => {
         names: ['shipment'],
         skipped: [],
         rejected: [],
+        indexMissing: [],
       });
       const scan = await scanModuleArtifacts(fs, '/app', 'shipment', mode);
       expect(scan.artifacts.controller).toEqual(['controllers/tracking']);
@@ -356,6 +368,7 @@ describe('directory link handling', () => {
         names: [],
         skipped: [],
         rejected: [],
+        indexMissing: [],
         unreadable: [{ path: link, reason: 'unsafe-directory' }],
       });
       expect(reads).toEqual([]);

@@ -10,6 +10,7 @@
  * @module
  */
 
+import { walkArtifactFiles } from './artifact-walk.ts';
 import type { IFileSystem } from '@setu-ts/common';
 
 import {
@@ -52,6 +53,8 @@ export interface ModuleScan {
   readonly names: readonly string[];
   /** Candidate modules missing their declaration or exported registrar. */
   readonly skipped: readonly SkippedModule[];
+  /** Functional candidates whose CLI-owned index.ts is absent. */
+  readonly indexMissing: readonly string[];
   /**
    * Module-shaped directories whose name is not a kebab-case identifier, as
    * `src/modules/<name>` paths. They are never admitted: the barrel interpolates
@@ -81,6 +84,23 @@ async function exportStatus(fs: IFileSystem, path: string, symbol: string): Prom
   } catch {
     return 'missing-export';
   }
+}
+
+/**
+ * Whether a module directory holds a `*.controller.ts` file anywhere the
+ * artifact scan reads (`controllers/tracking.controller.ts` included), so a
+ * module whose index was deleted is still recognised. It walks through
+ * {@linkcode walkArtifactFiles}, so the same depth bound applies and no link
+ * is followed.
+ *
+ * @param fs - The filesystem to read through
+ * @param dir - The project root (absolute)
+ * @param module - The module directory name
+ * @returns Whether a controller file was found
+ */
+async function hasControllerBelow(fs: IFileSystem, dir: string, module: string): Promise<boolean> {
+  const walk = await walkArtifactFiles(fs, dir, `${MODULES_DIR}/${module}`);
+  return walk.files.some((file) => file.endsWith('.controller.ts'));
 }
 
 /**
@@ -135,6 +155,7 @@ export async function scanModules(
       names: [],
       skipped: [],
       rejected: [],
+      indexMissing: [],
       unreadable: [{ path: MODULES_DIR, reason: 'unsafe-directory' }],
     };
   }
@@ -144,12 +165,13 @@ export async function scanModules(
     entries = await fs.readdir(root);
   } catch {
     // No `src/modules/` yet, or it is unreadable: there are no modules to list.
-    return { names: [], skipped: [], rejected: [] };
+    return { names: [], skipped: [], rejected: [], indexMissing: [] };
   }
 
   const names: string[] = [];
   const skipped: SkippedModule[] = [];
   const rejected: string[] = [];
+  const indexMissing: string[] = [];
   for (const entry of entries) {
     try {
       await assertInsideProject(fs, dir, joinPath(root, entry));
@@ -170,18 +192,33 @@ export async function scanModules(
 
     const base = joinPath(root, entry, entry);
     if (mode === 'functional') {
+      const moduleRoot = joinPath(root, entry);
+      const indexPath = joinPath(moduleRoot, 'index.ts');
+      let indexExists = false;
+      let indexAbsent = false;
+      try {
+        indexExists = (await fs.stat(indexPath)).isFile;
+      } catch (cause) {
+        indexAbsent = isMissingPath(cause);
+      }
       if (
-        !(await isFile(fs, joinPath(root, entry, 'index.ts'))) &&
-        !(await isFile(fs, `${base}.controller.ts`))
+        !indexExists &&
+        !(await isFile(fs, `${base}.controller.ts`)) &&
+        !(await hasControllerBelow(fs, dir, entry)) &&
+        !(await isFile(fs, `${base}.token.ts`))
       )
         continue;
       if (!isKebabIdentifier(entry)) {
         rejected.push(`${MODULES_DIR}/${entry}`);
         continue;
       }
-      const symbol = registerModuleSymbol(deriveNames(entry));
-      if ((await exportStatus(fs, joinPath(root, entry, 'index.ts'), symbol)) === 'exported')
+      if (indexAbsent) {
         names.push(entry);
+        indexMissing.push(entry);
+        continue;
+      }
+      const symbol = registerModuleSymbol(deriveNames(entry));
+      if ((await exportStatus(fs, indexPath, symbol)) === 'exported') names.push(entry);
       else
         skipped.push({
           kind: 'missing-export',
@@ -231,6 +268,7 @@ export async function scanModules(
     names: names.sort(),
     skipped: skipped.sort((a, b) => a.path.localeCompare(b.path)),
     rejected: rejected.sort(),
+    indexMissing: indexMissing.sort(),
     ...(unreadable.length === 0 ? {} : { unreadable }),
   };
 }

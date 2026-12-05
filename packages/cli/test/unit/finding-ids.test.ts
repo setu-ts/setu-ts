@@ -6,8 +6,8 @@ it('assigns exactly one unique stable id to each finding kind and wiring outcome
   const ids = Object.values(FINDING_IDS).flatMap((value) =>
     typeof value === 'string' ? [value] : Object.values(value),
   );
-  expect(new Set(ids).size).toBe(25);
-  expect(CHECK_FINDINGS.map(findingId).sort()).toEqual([...ids].sort());
+  expect(new Set(ids).size).toBe(26);
+  expect(new Set(CHECK_FINDINGS.map(findingId))).toEqual(new Set(ids));
   expect(ids).toEqual([
     'setu.E001',
     'setu.E002',
@@ -34,6 +34,7 @@ it('assigns exactly one unique stable id to each finding kind and wiring outcome
     'setu.W005',
     'setu.W006',
     'setu.W007',
+    'setu.E019',
   ]);
 });
 
@@ -64,5 +65,8 @@ it('uses project-relative primary paths for path entries and ordering', () => {
     'src/services/plain.service.ts',
     'setu.config.ts',
     'app/routes/_app/products._index.tsx',
+    'setu.config.ts',
+    'src/modules/orders/index.ts',
+    'src/controllers/legacy.ts',
   ]);
 });

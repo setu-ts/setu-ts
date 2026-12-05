@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { moduleActive, moduleSymbol, withoutImports } from '../../src/diagnostics/modules.ts';
+import { scanModules } from '../../src/utils/module-scanner.ts';
+import { createFakeFs } from '../fixtures/fake-fs.ts';
 
 describe('module activation', () => {
   it('names the registrar or the module class by mode', () => {
@@ -99,5 +101,33 @@ describe('withoutImports without semicolons (M131c review)', () => {
     expect(kept).not.toContain('X');
     expect(kept).not.toContain('* as y');
     expect(kept).toContain('const z = 1');
+  });
+});
+
+describe('functional module candidates', () => {
+  it('keeps controller, other-controller and page-only modules whose index is missing', async () => {
+    const fs = createFakeFs({
+      '/app/src/modules/orders/orders.controller.ts': 'export function registerOrdersRoutes() {}',
+      '/app/src/modules/inventory/other.controller.ts': 'export function registerOtherRoutes() {}',
+      '/app/src/modules/products/products.token.ts': 'export const PRODUCTS = Symbol();',
+      '/app/src/modules/products/products.service.ts': 'export class ProductsService {}',
+    });
+    expect(await scanModules(fs, '/app', 'functional')).toMatchObject({
+      names: ['inventory', 'orders', 'products'],
+      indexMissing: ['inventory', 'orders', 'products'],
+      skipped: [],
+    });
+  });
+
+  it('leaves class-based module discovery unchanged', async () => {
+    const fs = createFakeFs({
+      '/app/src/modules/orders/orders.module.ts': 'export class OrdersModule {}',
+    });
+    expect(await scanModules(fs, '/app', 'class-based')).toEqual({
+      names: ['orders'],
+      skipped: [],
+      rejected: [],
+      indexMissing: [],
+    });
   });
 });

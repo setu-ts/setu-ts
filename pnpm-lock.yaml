@@ -1615,6 +1615,9 @@ importers:
 
   packages/cli:
     dependencies:
+      '@babel/parser':
+        specifier: ^7.29.14
+        version: 7.29.14
       '@setu-ts/common':
         specifier: workspace:^
         version: link:../common

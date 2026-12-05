@@ -21,6 +21,7 @@ import { workspaceProfile } from '../../src/workspace/runtime-profile.ts';
 import { PRETTIER_OPTIONS } from '../../src/templates/npm-tooling.ts';
 import { ZERO_CONFIG_WIRINGS } from '../../src/utils/plugin-wirings.ts';
 import { unregisteredPluginFindings } from '../../src/diagnostics/wiring.ts';
+import { parseConfigAst } from '../../src/diagnostics/config-ast.ts';
 import { deriveNames } from '../../src/utils/names.ts';
 import { gatherFacts } from '../../src/agents/facts.ts';
 import { renderBrief } from '../../src/agents/render.ts';
@@ -74,12 +75,14 @@ describe('generated code and guidance', () => {
   it('registers validation on minimal and diagnoses its missing registration', async () => {
     expect(ZERO_CONFIG_WIRINGS.get('validation-plugin')).toEqual({ symbol: 'ValidationPlugin' });
     const installed = new Set(['validation-plugin']);
-    expect(unregisteredPluginFindings('', installed)).toEqual([
+    expect(await unregisteredPluginFindings(await parseConfigAst(''), installed)).toEqual([
       { kind: 'plugin-unregistered', pkg: 'validation-plugin', symbol: 'ValidationPlugin' },
     ]);
     expect(
-      unregisteredPluginFindings(
-        "import { createRestApp } from '@setu-ts/rest-starter'; createRestApp({});",
+      await unregisteredPluginFindings(
+        await parseConfigAst(
+          "import { createRestApp } from '@setu-ts/rest-starter'; createRestApp({});",
+        ),
         installed,
       ),
     ).toEqual([]);

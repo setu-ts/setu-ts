@@ -3,8 +3,22 @@ import type { Finding, ProjectDiagnosis } from './diagnose.ts';
 import { findingId, findingPath } from './ids.ts';
 import { STARTER_SEAMS, starterSeamLiteral } from '../templates/seam.ts';
 import { STARTER_ARMS } from '../utils/starter-arms.ts';
-import { escapeName } from '../utils/names.ts';
+import { deriveNames, escapeName } from '../utils/names.ts';
 import { legacyLayoutNotice, legacyRegistrarNotice } from '../utils/legacy-layout.ts';
+import { routeRegistrarSymbol } from '../seams/http.ts';
+
+/**
+ * The pointer an E001 or E005 on a global middleware prints: a middleware used
+ * on some routes or pages only (`pagePolicies`) does not belong in the global
+ * seam, where the barrel adds it to every request.
+ */
+function policyHint(path: string): readonly string[] {
+  return path.startsWith('src/middleware/')
+    ? [
+        '  A middleware used per route or per page (pagePolicies) belongs in src/policies/: run setu generate policy <name>.',
+      ]
+    : [];
+}
 
 function lines(finding: Finding): readonly string[] {
   const f = finding;
@@ -14,9 +28,20 @@ function lines(finding: Finding): readonly string[] {
         `Skipped ${escapeName(f.path)}: its name is not a kebab-case identifier, so it cannot be listed in the activation barrel. Rename the directory.`,
       ];
     case 'module-skipped':
+      if (f.missing === 'index.ts')
+        return [
+          `${escapeName(f.path)} is missing its CLI-owned index.ts; run setu sync to restore it.`,
+          ...(f.held === true
+            ? [
+                '  A file in it cannot be read (setu.E013), so setu sync holds the index back until that file is fixed.',
+              ]
+            : []),
+        ];
       return [
         `Skipped ${escapeName(f.path)}: it is missing ${escapeName(f.missing)}, so it cannot be listed in the ${f.mode === 'class-based' ? 'MODULES' : 'registerModules'} activation barrel.`,
-        `  Add ${escapeName(f.missing)}${f.legacy ? ' with @Module(...)' : ' as an export'} or delete and regenerate the module.`,
+        f.legacy || f.mode === 'class-based'
+          ? `  Add ${escapeName(f.missing)}${f.legacy ? ' with @Module(...)' : ' as an export'} or delete and regenerate the module.`
+          : `  Add ${escapeName(f.missing)} as an export, or run setu sync to rewrite the index when it starts with setu's CLI-owned marker line.`,
       ];
     case 'artifact-invalid':
       return [
@@ -26,8 +51,10 @@ function lines(finding: Finding): readonly string[] {
       return [
         `Skipped ${escapeName(f.path)}: it does not export ${escapeName(f.missing.join(', '))}, so it cannot be listed in the generated barrel and nothing registers it.`,
         '  Add that export to the file — or rename an existing one — or delete the file and run this schematic again.',
+        ...policyHint(f.path),
       ];
     case 'artifact-unlisted':
+      if (f.reason === 'unlisted-registrar') return [unlistedRegistrarLine(f.path, f.registrars)];
       return [
         `${escapeName(f.path)} is not re-exported from src/services/index.ts: it does not export ${escapeName(f.missing.join(', '))}.`,
       ];
@@ -35,6 +62,7 @@ function lines(finding: Finding): readonly string[] {
       return [
         `Skipped ${escapeName(f.path)}: ${escapeName(f.symbol)} is already registered by hand in ${escapeName(f.wiredIn)}, so listing it in the generated barrel would register it twice.`,
         '  Remove the manual registration to let the barrel own it, or leave it as it is.',
+        ...policyHint(f.path),
       ];
     case 'legacy-layout':
       return legacyLayoutNotice(f.files);
@@ -50,6 +78,16 @@ function lines(finding: Finding): readonly string[] {
       ];
     case 'unwired': {
       const symbol = f.symbols.join(', ');
+      if (f.stop !== undefined && f.uncheckedProviders !== undefined)
+        return [
+          `setu.config.ts has ${escapeName(f.stop.reason)} at line ${f.stop.line}; ` +
+            (f.symbols.length === 0
+              ? ''
+              : `setu check cannot tell whether it registers ${escapeName(symbol)}, and `) +
+            (f.uncheckedProviders.length === 0
+              ? 'setu check cannot check its installed provider wiring.'
+              : `setu check cannot check installed providers ${escapeName(f.uncheckedProviders.join(', '))}.`),
+        ];
       if (f.stop !== undefined)
         return [
           `could not classify setu.config.ts at line ${f.stop.line} (\`${escapeName(f.stop.reason)}\`); setu check cannot tell whether it registers ${escapeName(symbol)}`,
@@ -94,6 +132,13 @@ function lines(finding: Finding): readonly string[] {
       return [...result, `  import { ${symbol} } from './${f.barrel}';`];
     }
     case 'barrel-drift':
+      if (f.edited !== undefined)
+        return [
+          `${escapeName(f.barrel)} differs from what setu sync writes:`,
+          ...f.edited.map(
+            (edit) => `  ${edit.side === 'disk' ? '+' : '-'} ${escapeName(edit.line)}`,
+          ),
+        ];
       return [
         `${escapeName(f.barrel)} has barrel drift: unlisted ${escapeName(f.unlisted.join(', ')) || '(none)'}; stale ${escapeName(f.stale.join(', ')) || '(none)'}.`,
         ...f.uncalled.map(
@@ -134,13 +179,24 @@ function lines(finding: Finding): readonly string[] {
         '  A project keeps them in one place: move them into a module, then run `setu sync`.',
       ];
     case 'page-kernel-value-import':
+      if (f.reason === 'unresolved')
+        return [
+          `${escapeName(f.path)}:${f.line} imports ${escapeName(f.specifier)}, which resolves to no file under src/shared/.`,
+        ];
+      if (f.via !== undefined && f.via !== f.path)
+        return [
+          `${escapeName(f.path)}:${f.line} imports ${escapeName(f.specifier)} ${PAGE_IMPORT_REASONS[f.reason]}; ${escapeName(f.via)} reaches this shared module, so it would enter the browser bundle.`,
+          '  A module under src/shared/ imports only other src/shared/ modules, type imports, npm packages that are not Node builtins, and @setu-ts/localization-plugin/format.',
+        ];
       return [
         `${escapeName(f.path)}:${f.line} imports ${escapeName(f.specifier)} ${PAGE_IMPORT_REASONS[f.reason]}, which would carry kernel code into the browser bundle.`,
         f.reason === 'inline-type-only'
           ? '  Write `import type { … }`: braces of `type` bindings still leave a side-effect import.'
-          : '  A page imports kernel code only as `import type`, or a `*.token.ts` module; reach the service with getService(context, TOKEN).',
+          : '  A page imports kernel code only as `import type`, a `*.token.ts` module, or a data module under src/shared/; reach the service with getService(context, TOKEN).',
       ];
     case 'plugin-unregistered':
+      if (f.line !== undefined)
+        return [`${escapeName(f.symbol)} is called but its result is never used (line ${f.line})`];
       if (f.starterArm !== undefined)
         return [
           `Installed @setu-ts/${escapeName(f.pkg)} is not composed: ${escapeName(f.starterArm.starter)} registers ${escapeName(f.symbol)} only when its \`${escapeName(f.starterArm.arm)}\` option is set, and setu.config.ts does not set it.`,
@@ -149,6 +205,10 @@ function lines(finding: Finding): readonly string[] {
       return [
         `Installed @setu-ts/${escapeName(f.pkg)} has no ${escapeName(f.symbol)} call in setu.config.ts.`,
         `  Add ${escapeName(f.symbol)}({ … }) in that config factory. If registered in another module, silence setu.W006 in .setu-ts/check.json.`,
+      ];
+    case 'plugin-registered-twice':
+      return [
+        `${escapeName(f.symbol)} is registered by hand at line ${f.line}, and ${escapeName(f.starter)} already registers it through its \`${escapeName(f.arm)}\` option; configure it there instead (a second registration is a "Duplicate plugin name" error at startup).`,
       ];
     case 'page-fetches-own-api':
       return [
@@ -185,6 +245,8 @@ const PAGE_IMPORT_REASONS = {
   'export-star': 'with `export *`',
   dynamic: 'with a dynamic import()',
   glob: 'through an import.meta.glob pattern',
+  'shared-import': 'by value',
+  unresolved: 'by value',
 } as const;
 
 /** Renders the generator's pre-write reports or its planned-barrel/module notices. */
@@ -308,4 +370,62 @@ export function refuseDuplicateNames(
       );
     }
   return found;
+}
+
+/**
+ * Warns, before `setu sync` or `setu generate` rewrites a CLI-owned file, which
+ * statements and comments the rewrite removes (plan §3.6): each statement on disk
+ * that appears nowhere in the render, then each comment the render lacks. A file
+ * whose rewrite only restores or reorders statements gets no warning: nothing of
+ * the developer's is lost.
+ *
+ * @param losses - The diagnosis's `rewriteLosses`, by project-relative path
+ * @param dir - The project root the planned paths are under
+ * @param paths - The absolute paths about to be written
+ * @param sink - Where the warning lines go
+ */
+export function renderEditWarnings(
+  losses: ReadonlyMap<string, readonly string[]>,
+  dir: string,
+  paths: readonly string[],
+  sink: (line: string) => void,
+): void {
+  const root = dir.replace(/\/+$/, '');
+  for (const path of paths) {
+    const relative = path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
+    const removed = losses.get(relative);
+    if (removed === undefined || removed.length === 0) continue;
+    sink(
+      `warning: ${escapeName(relative)} differs from what setu sync writes; rewriting it removes:`,
+    );
+    for (const line of removed) sink(`    ${escapeName(line)}`);
+  }
+}
+
+/**
+ * W005 for a file that plainly defines route registrars but is not a `.controller.ts`
+ * file. A controller file lists exactly one registrar, named from the file by
+ * {@linkcode routeRegistrarSymbol}: several registrars ask for a split; one gets
+ * the file name that maps back to it (split at its own word breaks, so
+ * `OrdersV2` is `orders-v2`), and the export rename too when it cannot (some
+ * all-capitals runs, such as `HTTP`, do not survive).
+ *
+ * @param path - The file, relative to the project root
+ * @param registrars - The registrars it plainly defines
+ * @returns The finding's line
+ */
+function unlistedRegistrarLine(path: string, registrars: readonly [string, ...string[]]): string {
+  const head = `${escapeName(path)} is not a \`.controller.ts\` file, so no barrel lists it;`;
+  if (registrars.length > 1)
+    return `${head} it exports ${registrars.length} route registrars (${registrars.map(escapeName).join(', ')}), and a controller file lists one, so split it into one \`.controller.ts\` file per registrar.`;
+  const registrar = registrars[0];
+  const core = registrar.slice('register'.length, -'Routes'.length);
+  // A capital after a lowercase letter or digit starts a word: `OrdersV2` is
+  // `orders-v2`, which maps back exactly; some all-capitals runs (`HTTP`) cannot.
+  const names = deriveNames(core.replace(/([a-z0-9])([A-Z])/g, '$1-$2'));
+  const file = `${names.kebab}.controller.ts`;
+  const listed = routeRegistrarSymbol(names);
+  return listed === registrar
+    ? `${head} rename it to \`${escapeName(file)}\`, the file name its export ${escapeName(registrar)} matches.`
+    : `${head} rename it to \`${escapeName(file)}\` and its export ${escapeName(registrar)} to ${escapeName(listed)}, the name that file's barrel entry imports.`;
 }

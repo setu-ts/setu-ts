@@ -1401,6 +1401,13 @@ describe('runAdoptCommand', () => {
     expect(h.fs.has('/work/svc/apps/orders/setu.config.ts')).toBe(true);
   });
 
+  it('refuses a non-ASCII member name with the accent-free suggestion', async () => {
+    const h = harness();
+    expect(await h.run(['--name', 'café'])).toBe(2);
+    expect(h.err.text()).toContain(' `é` is not ASCII; try `cafe`. Pass --name <member>.');
+    expect(h.fs.writes).toEqual([]);
+  });
+
   it('refuses a member name that cannot form an identifier', async () => {
     const h = harness();
     expect(await h.run(['--name', '2fa'])).toBe(2);

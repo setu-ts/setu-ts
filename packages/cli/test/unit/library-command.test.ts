@@ -119,6 +119,13 @@ describe('runLibraryCommand', () => {
     expect(h.err.text()).toContain('generate library <name>');
   });
 
+  it('refuses a non-ASCII library name with the accent-free suggestion', async () => {
+    const h = harness();
+    expect(await h.run(['library', 'café'])).toBe(2);
+    expect(h.err.text()).toContain(' `é` is not ASCII; try `cafe`.');
+    expect(h.fs.writes).toEqual([]);
+  });
+
   it('refuses a name that cannot form an identifier', async () => {
     const h = harness();
     expect(await h.run(['library', '2fa'])).toBe(2);

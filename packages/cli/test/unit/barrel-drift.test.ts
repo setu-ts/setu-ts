@@ -159,6 +159,36 @@ it('reports each unreadable reason without opening non-regular or oversized file
   }
   const fs = createFakeFs();
   expect(
-    await readBarrel({ ...fs, stat: () => Promise.reject(new Error('permission denied')) }, barrel),
+    await readBarrel(
+      { ...fs, stat: () => Promise.reject(new Error('permission denied')) },
+      '/app',
+      barrel,
+    ),
+  ).toEqual({ kind: 'unreadable', reason: 'unclassifiable' });
+  // A file reached through a link is refused unread; a read that fails after stat is unclassifiable.
+  const linked = createFakeFs({ [barrel]: 'export const secret = 1;\n' });
+  const reads: string[] = [];
+  expect(
+    await readBarrel(
+      {
+        ...linked,
+        realPath: (path: string) =>
+          path === barrel ? Promise.resolve('/outside/secret.ts') : linked.realPath!(path),
+        readFile: (path: string) => {
+          reads.push(path);
+          return linked.readFile(path);
+        },
+      },
+      '/app',
+      barrel,
+    ),
+  ).toEqual({ kind: 'unreadable', reason: 'symbolic-link' });
+  expect(reads).toEqual([]);
+  expect(
+    await readBarrel(
+      { ...linked, readFile: () => Promise.reject(new Error('EIO')) },
+      '/app',
+      barrel,
+    ),
   ).toEqual({ kind: 'unreadable', reason: 'unclassifiable' });
 });

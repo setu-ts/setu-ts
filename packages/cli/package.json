@@ -50,6 +50,7 @@
     "build": "tsc -b"
   },
   "dependencies": {
+    "@babel/parser": "^7.29.14",
     "@setu-ts/common": "workspace:^",
     "@setu-ts/runtime": "workspace:^",
     "esbuild": "~0.28.0",

@@ -2,7 +2,7 @@
 import type { IFileSystem } from '@setu-ts/common';
 import type { SeamArtifacts, SeamSpec } from '../seams/seam-spec.ts';
 import { maskComments, maskSourceCode } from '../devtool/sources.ts';
-import { joinPath, MAX_EXISTING_FILE_BYTES } from '../utils/file-writer.ts';
+import { assertInsideProject, joinPath, MAX_EXISTING_FILE_BYTES } from '../utils/file-writer.ts';
 import { isMissingPath } from '../utils/filesystem-errors.ts';
 import type { Finding } from './diagnose.ts';
 import { routeRegistrarSymbol } from '../seams/http.ts';
@@ -10,24 +10,50 @@ import { artifactNames } from '../utils/artifact-path.ts';
 import { referencedOutsideImports } from './wiring.ts';
 import { isIdentifierSafe } from '../utils/names.ts';
 
-/** Reads only regular, bounded files; absence and unsafe evidence stay distinct. */
+/** Why a project file was not read. */
+export type UnreadableReason = 'not-a-file' | 'too-large' | 'unclassifiable' | 'symbolic-link';
+
+/**
+ * Reads only regular, bounded files inside the project; absence and unsafe
+ * evidence stay distinct. A path that reaches its file through a symbolic
+ * link, in any component, is refused unread with the same check the writer
+ * uses (`assertInsideProject`): a pull request could otherwise point a
+ * CLI-owned file at a secret on the machine running `setu check`, whose
+ * findings quote what they read.
+ *
+ * @param fs - The CLI's filesystem
+ * @param root - The project root the file must stay inside (absolute)
+ * @param path - The file to read (absolute)
+ * @returns The source, absence, or why it was not read
+ */
 export async function readBarrel(
   fs: IFileSystem,
+  root: string,
   path: string,
 ): Promise<
   | { readonly kind: 'absent' }
   | { readonly kind: 'source'; readonly source: string }
-  | { readonly kind: 'unreadable'; readonly reason: 'not-a-file' | 'too-large' | 'unclassifiable' }
+  | { readonly kind: 'unreadable'; readonly reason: UnreadableReason }
 > {
+  let stat: Awaited<ReturnType<IFileSystem['stat']>>;
   try {
-    const stat = await fs.stat(path);
-    if (!stat.isFile) return { kind: 'unreadable', reason: 'not-a-file' };
-    if (stat.size > MAX_EXISTING_FILE_BYTES) return { kind: 'unreadable', reason: 'too-large' };
-    return { kind: 'source', source: new TextDecoder().decode(await fs.readFile(path)) };
+    stat = await fs.stat(path);
   } catch (cause) {
     return isMissingPath(cause)
       ? { kind: 'absent' }
       : { kind: 'unreadable', reason: 'unclassifiable' };
+  }
+  try {
+    await assertInsideProject(fs, root, path);
+  } catch {
+    return { kind: 'unreadable', reason: 'symbolic-link' };
+  }
+  if (!stat.isFile) return { kind: 'unreadable', reason: 'not-a-file' };
+  if (stat.size > MAX_EXISTING_FILE_BYTES) return { kind: 'unreadable', reason: 'too-large' };
+  try {
+    return { kind: 'source', source: new TextDecoder().decode(await fs.readFile(path)) };
+  } catch {
+    return { kind: 'unreadable', reason: 'unclassifiable' };
   }
 }
 
@@ -156,7 +182,7 @@ export async function diagnoseBarrels(
   }
   const findings: Finding[] = [];
   for (const [barrel, families] of groups) {
-    const read = await readBarrel(fs, joinPath(dir, barrel));
+    const read = await readBarrel(fs, dir, joinPath(dir, barrel));
     if (read.kind === 'unreadable') {
       findings.push({ kind: 'barrel-unreadable', barrel, reason: read.reason });
       continue;

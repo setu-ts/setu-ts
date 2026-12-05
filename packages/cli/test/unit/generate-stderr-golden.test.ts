@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { runCli } from '../../src/cli.ts';
 import { createFakeFs, createRecorder } from '../fixtures/fake-fs.ts';
+import { MODULE_INDEX_MARKER } from '../../src/seams/modules.ts';
 
 const manifest = (...names: string[]) =>
   JSON.stringify({
@@ -28,7 +29,7 @@ const cases = [
     expected: [
       'Skipped src/modules/Bad: its name is not a kebab-case identifier, so it cannot be listed in the activation barrel. Rename the directory.',
       'Skipped src/modules/orders: it is missing registerOrdersModule, so it cannot be listed in the registerModules activation barrel.',
-      '  Add registerOrdersModule as an export or delete and regenerate the module.',
+      "  Add registerOrdersModule as an export, or run setu sync to rewrite the index when it starts with setu's CLI-owned marker line.",
       'Skipped src/controllers/Bad.controller.ts: its name is not a kebab-case identifier, so it cannot be listed in the barrel. Rename the file.',
       'Skipped src/controllers/broken.controller.ts: it does not export registerBrokenRoutes, so it cannot be listed in the generated barrel and nothing registers it.',
       '  Add that export to the file — or rename an existing one — or delete the file and run this schematic again.',
@@ -113,10 +114,12 @@ const cases = [
     seed: {
       '/app/deno.json': manifest(),
       '/app/src/modules/orders/orders.controller.ts': 'export function registerOrdersRoutes() {}',
-      '/app/src/modules/orders/index.ts': 'export function registerOrdersModule() {}',
+      '/app/src/modules/orders/index.ts': `${MODULE_INDEX_MARKER}\nexport function registerOrdersModule() {}`,
     },
     argv: ['generate', 'controller', 'summary', '--module', 'orders', '--dry-run'],
     expected: [
+      'warning: src/modules/orders/index.ts differs from what setu sync writes; rewriting it removes:',
+      '    export function registerOrdersModule() {}',
       "Would adopt src/modules/orders/orders.controller.ts into src/modules/orders/index.ts: it matches this family's naming convention, so the generated barrel registers it.",
       '  Remove any manual registration of it, or rename the file.',
       'Module "orders" is not activated in src/modules/index.ts, so its routes are unreachable; add:',
