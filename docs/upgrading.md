@@ -12,6 +12,17 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### A session re-read for another user is anonymous (`@setu-ts/auth-plugin`)
+
+- **`signIn.refreshPrincipal` must return the session's own user.** A returned principal whose `id`
+  differs from the signed-in one now makes the request anonymous, as `null` does; before, the
+  request was signed in as that other user. A re-read that changes the id on purpose should end the
+  session (`IAuthSessionService.signOut`) and sign the new user in. Return the id in the type the
+  session stored (`'1'` and `1` differ).
+- **A class instance or ORM document returned by the re-read no longer brings its other own
+  properties onto `ctx.request.user`** — only the principal fields are read from it. Return a plain
+  object carrying the extra fields the request needs, or read them by `id` from your own store.
+
 ### Refresh re-reads the user, tenant cache keys, cache TTLs and the unit of work (`@setu-ts/auth-plugin`, `@setu-ts/multi-tenancy-plugin`, `@setu-ts/cache-plugin`, `@setu-ts/database-plugin`)
 
 - **Pass `resolvePrincipal` to `RefreshTokenService`** — it is required now, and re-reads the user

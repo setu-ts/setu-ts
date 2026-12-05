@@ -1135,6 +1135,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **`@setu-ts/auth-plugin` (V13-323, !13).** A `signIn.refreshPrincipal` re-read that returns
+  another user's principal now makes the request anonymous instead of signing it in as that user,
+  and a re-read principal whose fields are getters (a class instance, an ORM document) keeps its
+  `id` and `roles` instead of losing them to a spread; its other own properties are not copied onto
+  the request, and a getter that throws reads as anonymous. A plain-object re-read keeps its own
+  enumerable properties, string- and symbol-keyed, as a spread did.
 - **`@setu-ts/audit-plugin` (M143t, !12; V13-297).** `DatabaseAuditStorage.query` now treats a
   present empty-string filter (`{ userId: '' }`, likewise `action`, `resource` and `resourceId`) as
   a filter that matches only an empty value, as `AuditQuery` documents and the memory and file
