@@ -71,6 +71,119 @@ describe('auth-session strategy', () => {
     expect(seen[0].id).toBe('alice');
   });
 
+  // V13-323: the re-read may change what the user holds, never who they are.
+  it('is anonymous when refreshPrincipal returns another user', async () => {
+    await passwordLogin({
+      signIn: { refreshPrincipal: () => ({ id: 'mallory', roles: ['admin'] }) },
+    });
+    expect((await jar.fetch(harness.app, '/me')).status).toBe(401);
+  });
+
+  it('authenticates a refreshPrincipal result whose fields are getters', async () => {
+    class UserDocument {
+      constructor(readonly raw: { id: string; roles: string[] }) {}
+      get id(): string {
+        return this.raw.id;
+      }
+      get roles(): string[] {
+        return this.raw.roles;
+      }
+    }
+    await passwordLogin({
+      signIn: {
+        refreshPrincipal: (stored) => new UserDocument({ id: stored.id, roles: ['editor'] }),
+      },
+    });
+    const me = await json(await jar.fetch(harness.app, '/me'));
+    expect(me.user).toEqual({ id: 'alice', roles: ['editor'], claims: { amr: ['pwd'] } });
+  });
+
+  it('is anonymous when refreshPrincipal returns something that is not a principal', async () => {
+    await passwordLogin({
+      signIn: { refreshPrincipal: () => undefined as unknown as IPrincipal },
+    });
+    expect((await jar.fetch(harness.app, '/me')).status).toBe(401);
+  });
+
+  it('reads a plain re-read whose id is a non-enumerable getter', async () => {
+    await passwordLogin({
+      signIn: {
+        refreshPrincipal: (stored) => {
+          const plain: Record<string, unknown> = { roles: ['viewer'] };
+          Object.defineProperty(plain, 'id', { get: () => stored.id, enumerable: false });
+          return plain as unknown as IPrincipal;
+        },
+      },
+    });
+    const me = await json(await jar.fetch(harness.app, '/me'));
+    expect(me.user).toEqual({ id: 'alice', roles: ['viewer'], claims: { amr: ['pwd'] } });
+  });
+
+  it('reads each field of a plain re-read once, extra properties included', async () => {
+    let idReads = 0;
+    await passwordLogin({
+      signIn: {
+        refreshPrincipal: (stored) => ({
+          get id(): string {
+            idReads += 1;
+            if (idReads > 1) throw new Error('read twice');
+            return stored.id;
+          },
+          email: 'alice@example.test',
+        }),
+      },
+    });
+    const me = await json(await jar.fetch(harness.app, '/me'));
+    expect(me.user).toEqual({ id: 'alice', email: 'alice@example.test', claims: { amr: ['pwd'] } });
+  });
+
+  it('is anonymous, not a 500, when a re-read getter throws', async () => {
+    class Unloaded {
+      get id(): string {
+        throw new Error('relation not loaded');
+      }
+    }
+    await passwordLogin({
+      signIn: { refreshPrincipal: () => new Unloaded() as unknown as IPrincipal },
+    });
+    expect((await jar.fetch(harness.app, '/me')).status).toBe(401);
+  });
+
+  it('reads a re-read id once, so a getter cannot switch the user after the check', async () => {
+    let reads = 0;
+    class Shifting {
+      get id(): string {
+        reads += 1;
+        return reads === 1 ? 'alice' : 'mallory';
+      }
+    }
+    await passwordLogin({ signIn: { refreshPrincipal: () => new Shifting() } });
+    const me = await json(await jar.fetch(harness.app, '/me'));
+    expect((me.user as IPrincipal).id).toBe('alice');
+  });
+
+  it("keeps a plain re-read's extra fields but not a class instance's internals", async () => {
+    await passwordLogin({
+      signIn: { refreshPrincipal: (stored) => ({ ...stored, email: 'alice@example.test' }) },
+    });
+    expect(
+      ((await json(await jar.fetch(harness.app, '/me'))).user as Record<string, unknown>).email,
+    ).toBe('alice@example.test');
+    await harness.app.stop();
+
+    class UserDocument {
+      readonly passwordHash = 'secret-hash';
+      get id(): string {
+        return 'alice';
+      }
+    }
+    await passwordLogin({ signIn: { refreshPrincipal: () => new UserDocument() } });
+    expect(
+      ((await json(await jar.fetch(harness.app, '/me'))).user as Record<string, unknown>)
+        .passwordHash,
+    ).toBeUndefined();
+  });
+
   it('fails closed — anonymous, never the stale snapshot — when refreshPrincipal throws', async () => {
     await passwordLogin({
       signIn: {
@@ -108,6 +221,27 @@ describe('auth-session strategy', () => {
       expect((await jar.fetch(harness.app, '/me')).status).toBe(401);
       stamp = null;
       expect((await jar.fetch(harness.app, '/me')).status).toBe(401);
+    });
+
+    it('hands sessionStamp the very object refreshPrincipal returned (the README recipe)', async () => {
+      const loaded = new WeakSet<IPrincipal>();
+      let recognised = 0;
+      await passwordLogin({
+        signIn: {
+          providers: [],
+          refreshPrincipal: (stored) => {
+            const current = { ...stored };
+            loaded.add(current);
+            return current;
+          },
+          sessionStamp: (principal) => {
+            if (loaded.has(principal)) recognised += 1;
+            return 'v1';
+          },
+        },
+      });
+      expect((await jar.fetch(harness.app, '/me')).status).toBe(200);
+      expect(recognised).toBeGreaterThan(0);
     });
 
     it('matches a user with no stamp only while the user still has none', async () => {

@@ -174,7 +174,10 @@ export function parseAuthSessionRecord(raw: unknown): AuthSessionRecord | null {
 
 /** The per-read re-checks `signIn` configures (`refreshPrincipal`, `sessionStamp`). */
 export interface AuthSessionChecks {
-  /** Re-reads the stored principal; `null` or a throw makes the read anonymous. */
+  /**
+   * Re-reads the stored principal; `null`, a throw, or a principal whose `id`
+   * is not the session's makes the read anonymous.
+   */
   readonly refreshPrincipal?: RefreshPrincipal;
   /** Compares the user's current stamp with the recorded digest. */
   readonly sessionStamp?: SessionStampCheck;
@@ -191,6 +194,8 @@ function withAmr(principal: IPrincipal, record: AuthSessionRecord): IPrincipal {
   // `amr` is placed AFTER the spread so it replaces any value the stored
   // principal carried, and the result is frozen so nothing downstream can
   // quietly upgrade the authentication method of an authenticated request.
+  // `principal` is always a plain object here: the stored snapshot (JSON), or
+  // a re-read already passed through `snapshotPrincipal`.
   return Object.freeze({
     ...principal,
     claims: Object.freeze({
@@ -201,14 +206,56 @@ function withAmr(principal: IPrincipal, record: AuthSessionRecord): IPrincipal {
 }
 
 /**
+ * A plain copy of a principal a `refreshPrincipal` re-read returned (V13-323).
+ * A plain object (this realm's `Object.prototype` or `null` as its prototype:
+ * a JSON snapshot, a literal) keeps its own enumerable properties, as a spread
+ * does. Anything else — a class instance, an ORM document, an object from
+ * another realm — is read field by field, so getters work and its own
+ * internals (`raw`, `_doc`, a password hash) never reach the request. `claims`
+ * is copied here too, so a throwing getter inside it fails the re-read (an
+ * anonymous request) rather than the later `amr` merge.
+ */
+function snapshotPrincipal(resolved: IPrincipal): IPrincipal {
+  const prototype: unknown = Object.getPrototypeOf(resolved);
+  // A plain object is copied by the engine's own spread, which reads each own
+  // enumerable property once (symbols included, a `__proto__` key kept as an
+  // own property). A class instance contributes nothing but its fields.
+  const copy: Record<PropertyKey, unknown> =
+    prototype === Object.prototype || prototype === null ? { ...resolved } : {};
+  // Each IPrincipal field comes from that copy, or — when it is not an own
+  // enumerable property (a class getter, a non-enumerable getter) — is read
+  // once from the object itself, so a getter cannot answer the id check and
+  // the request differently.
+  const source = resolved as unknown as Record<PropertyKey, unknown>;
+  const read = (key: keyof IPrincipal): unknown =>
+    Object.hasOwn(copy, key) ? copy[key] : source[key];
+  const roles = read('roles') as IPrincipal['roles'];
+  const permissions = read('permissions') as IPrincipal['permissions'];
+  const scopes = read('scopes') as IPrincipal['scopes'];
+  const actor = read('actor') as IPrincipal['actor'];
+  const readClaims = read('claims') as IPrincipal['claims'];
+  const claims =
+    typeof readClaims === 'object' && readClaims !== null ? { ...readClaims } : readClaims;
+  return {
+    ...copy,
+    id: read('id') as string,
+    ...(roles === undefined ? {} : { roles }),
+    ...(permissions === undefined ? {} : { permissions }),
+    ...(scopes === undefined ? {} : { scopes }),
+    ...(actor === undefined ? {} : { actor }),
+    ...(claims === undefined ? {} : { claims }),
+  };
+}
+
+/**
  * Turns a signed-in record into the principal it still authenticates, or `null`.
  *
  * The ONE implementation of the re-checks: the `auth-session` strategy runs it
  * for every request and {@linkcode AuthSessionService.verifiedCurrent} for the
  * package's own identity reads (passkey registration), so a session the stamp
  * or `refreshPrincipal` has ended cannot act anywhere. Fails closed: a
- * re-read that throws, or a stamp that does not match, answers `null` — never
- * the stale snapshot.
+ * re-read that throws or returns another user's principal, or a stamp that
+ * does not match, answers `null` — never the stale snapshot.
  *
  * @param record - A parsed signed-in record
  * @param checks - The configured re-checks
@@ -221,22 +268,40 @@ export async function verifyAuthSessionRecord(
   onMismatch?: () => void,
 ): Promise<IPrincipal | null> {
   let principal: IPrincipal | null = record.principal;
+  // What `sessionStamp` receives: the re-read's own object, so a reader may
+  // recognise the principal its `refreshPrincipal` loaded (the README's
+  // WeakSet recipe); the request gets the snapshot.
+  let stampSubject: IPrincipal = record.principal;
   if (checks.refreshPrincipal !== undefined) {
     // A failing identity store must not turn every signed-in request into a
     // 500, and it must not fall back to the stale snapshot either.
+    // Its fields are read inside the try too: a getter that throws (a
+    // relation the ORM did not load) is a failed re-read, not a 500.
     try {
-      principal = await checks.refreshPrincipal(record.principal);
+      const resolved = await checks.refreshPrincipal(record.principal);
+      if (typeof resolved !== 'object' || resolved === null) {
+        return null;
+      }
+      principal = snapshotPrincipal(resolved);
+      stampSubject = resolved;
     } catch {
       return null;
     }
-    if (principal === null) {
+    // The re-read may change what the user holds, never who the session is
+    // for: a principal for another user ends this request as anonymous, like
+    // `null` (V13-323). The id was read once, into the snapshot.
+    if (principal.id !== record.principal.id) {
       return null;
     }
   }
   // The stamp is compared against the principal this read resolved, so a
   // `refreshPrincipal` that loaded the user can carry the stamp in a claim.
   if (checks.sessionStamp !== undefined) {
-    const result = await sessionStampMatches(checks.sessionStamp, principal, record.stamp ?? null);
+    const result = await sessionStampMatches(
+      checks.sessionStamp,
+      stampSubject,
+      record.stamp ?? null,
+    );
     if (result !== 'match') {
       if (result === 'mismatch') onMismatch?.();
       return null;

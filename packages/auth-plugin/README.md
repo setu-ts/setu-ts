@@ -1021,7 +1021,15 @@ app.router.get('/account', (ctx) =>
 - **A stored principal is a snapshot.** Roles revoked after sign-in stay in force until the session
   ends. `signIn.refreshPrincipal(stored)` re-reads it on every request: return the current
   principal, or `null` to make the request anonymous. It runs per request, so it is opt-in; a
-  throwing re-read is treated as anonymous, never as the stale snapshot.
+  throwing re-read, or one returning another user's `id`, is treated as anonymous, never as the
+  stale snapshot. The request gets a copy of what the re-read returns: the `IPrincipal` fields
+  (`id`, `roles`, `permissions`, `scopes`, `actor`, `claims`), each read once even when it is a
+  getter (a throwing getter reads as anonymous), plus — for a plain object only — its own enumerable
+  string- and symbol-keyed properties (an accessor is copied as the value it returned). Nothing else
+  is kept: not a class instance's internals or methods, not non-enumerable extras. The `id` must
+  come back in the type the session stored (`'1'` and `1` differ). An app that needs the original
+  object keeps its own reference to it by `id`. The principal given to `IAuthSessionService.signIn`
+  is stored as JSON, so give it a plain object.
 - **Ending every session of one user** is `signIn.sessionStamp` — see below.
 - **`IAuthSessionService.current(ctx)` reads the stored snapshot without re-checking it.** Use
   `ctx.request.user` for authorization. A reader fault or `refreshPrincipal` refusal can leave the

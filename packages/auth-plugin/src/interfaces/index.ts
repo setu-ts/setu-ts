@@ -707,8 +707,9 @@ export type SignInProvider = OidcProvider | OAuth2Provider | SamlProvider;
 
 /**
  * Re-reads the stored principal. As `signIn.refreshPrincipal` it runs on each
- * request, and returning `null` makes that request anonymous, which is how a
- * deactivation or a revoked role takes effect before the session ends. As
+ * request, and returning `null` (or a principal for another `id`) makes that
+ * request anonymous, which is how a deactivation or a revoked role takes
+ * effect before the session ends. As
  * `RefreshTokenOptions.resolvePrincipal` it runs at each token refresh, and
  * `null` refuses the refresh and revokes the token family.
  *
@@ -921,8 +922,16 @@ export interface SignInConfig {
   /**
    * Re-read the principal on every request instead of trusting the session
    * snapshot. Return `null` to make the request anonymous — that is how a
-   * deactivation or a revoked role takes effect before the session ends. Absent,
+   * deactivation or a revoked role takes effect before the session ends. A
+   * principal whose `id` is not the session's is treated as `null`. Absent,
    * the snapshot is used and stays in force until sign-out.
+   *
+   * The request gets a copy: the `IPrincipal` fields, each read once (getters
+   * included; a throwing one reads as anonymous), plus — for a plain object
+   * only — its own enumerable string- and symbol-keyed properties (an
+   * accessor as the value it returned). Nothing else of the returned object
+   * is kept; keep a reference to it by `id` if the application needs the
+   * original. The `id` must be returned in the type the session stored.
    */
   refreshPrincipal?: RefreshPrincipal;
   /**
