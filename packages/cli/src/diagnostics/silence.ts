@@ -24,7 +24,7 @@ export async function readSilence(
     findings: [...findings, { kind: 'check-config-invalid', path: SILENCE_PATH, entry }],
     silenced: 0,
   });
-  const read = await readBarrel(fs, joinPath(dir, SILENCE_PATH));
+  const read = await readBarrel(fs, dir, joinPath(dir, SILENCE_PATH));
   if (read.kind === 'absent') return { findings, silenced: 0 };
   if (read.kind === 'unreadable') return invalid(read.reason);
   let value: unknown;

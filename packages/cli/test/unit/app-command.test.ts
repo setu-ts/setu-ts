@@ -305,6 +305,13 @@ describe('runAppCommand', () => {
       expect(h.err.text()).toContain('generate app <name>');
     });
 
+    it('refuses a non-ASCII member name with the accent-free suggestion', async () => {
+      const h = harness([]);
+      expect(await h.run(['app', 'café'])).toBe(2);
+      expect(h.err.text()).toContain(' `é` is not ASCII; try `cafe`.');
+      expect(h.fs.writes).toEqual([]);
+    });
+
     it('refuses a name that cannot form an identifier', async () => {
       const h = harness([]);
       expect(await h.run(['app', '2fa'])).toBe(2);

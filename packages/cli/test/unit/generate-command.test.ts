@@ -92,6 +92,31 @@ describe('runGenerateCommand', () => {
     expect(h.out.text()).toContain('job  (unavailable — run `setu add queue`)');
   });
 
+  it('tells the global middleware schematic from the per-route policy one in its listing', async () => {
+    const h = harness({ '/app/deno.json': DENO_MANIFEST() });
+    expect(await h.run(['--help'])).toBe(0);
+    expect(h.out.text()).toContain(
+      'middleware runs on every request; policy is for one route or page (pagePolicies).',
+    );
+    expect(h.out.text()).toContain('\n  middleware\n');
+    expect(h.out.text()).toContain('\n  policy\n');
+  });
+
+  it('writes an ungated policy and says g middleware is global', async () => {
+    const h = harness({ '/app/deno.json': DENO_MANIFEST() });
+    expect(await h.run(['policy', 'rate-limit'])).toBe(0);
+    expect(h.fs.read('/app/src/policies/rate-limit.policy.ts')).toContain(
+      'export function rateLimitPolicy(): MiddlewareFunction',
+    );
+    expect(h.out.text()).not.toContain('adds this middleware to every request');
+    const m = harness({ '/app/deno.json': DENO_MANIFEST() });
+    expect(await m.run(['middleware', 'request-id'])).toBe(0);
+    expect(m.out.text()).toContain(
+      'The middleware barrel (src/middleware/index.ts) adds this middleware to every request once setu.config.ts walks GENERATED_MIDDLEWARE. For one route or page (pagePolicies), run',
+    );
+    expect(m.out.text()).toContain('generate policy <name>.');
+  });
+
   it('emits decorated ingress once the class-based project has queue', async () => {
     const h = harness({ '/app/deno.json': DENO_MANIFEST('decorator-plugin', 'queue-plugin') });
     expect(await h.run(['job', 'nightly'])).toBe(0);
@@ -590,6 +615,14 @@ describe('runGenerateCommand', () => {
       expect(h.fs.projectWrites).toEqual([]);
     });
 
+    it('rejects a non-ASCII name with the accent-free suggestion, writing nothing', async () => {
+      const h = harness();
+      expect(await h.run(['service', 'crème'])).toBe(2);
+      expect(h.err.text()).toContain('Invalid name "crème"');
+      expect(h.err.text()).toContain(' `è` is not ASCII; try `creme`.');
+      expect(h.fs.projectWrites).toEqual([]);
+    });
+
     it('rejects a digit-leading name, writing nothing', async () => {
       // Previously emitted `class 2faService`, which does not parse.
       const h = harness();
@@ -913,6 +946,37 @@ describe('runGenerateCommand — adopted and hand-wired artifacts (M70g, X4-4/F2
     );
     expect(dry.fs.has('/app/src/controllers/index.ts')).toBe(false);
   });
+});
+
+it('generates without classification or wiring notices for computed keys and re-exported createApp', async () => {
+  // A class-based project, where generate does report wiring: the positive
+  // control below proves the notice prints when the config really is unwired.
+  const manifest = DENO_MANIFEST('decorator-plugin', 'di-plugin');
+  const configs = [
+    "import { APP_SERVICES } from './src/services/index.ts';\n" +
+      'const ROUTE_ID = "root";\n' +
+      'const pagePolicies = { [ROUTE_ID]: policy };\n' +
+      'export const plugins = [{ services: [...APP_SERVICES] }, pagePolicies];\n',
+    "export { createApp } from './app.ts';\n",
+  ];
+  for (const config of configs) {
+    const h = harness({ '/app/deno.json': manifest, '/app/setu.config.ts': config });
+    expect(await h.run(['service', 'billing']), config).toBe(0);
+    expect(h.err.text()).not.toContain('could not classify');
+    expect(h.err.text()).not.toContain('does not reference');
+  }
+  const unwired = harness({
+    '/app/deno.json': manifest,
+    '/app/setu.config.ts': 'export const plugins = [];\n',
+  });
+  expect(await unwired.run(['service', 'billing'])).toBe(0);
+  expect(unwired.err.text()).toContain('setu.config.ts does not reference APP_SERVICES;');
+  const undecidable = harness({
+    '/app/deno.json': manifest,
+    '/app/setu.config.ts': 'export const plugins = [globalThis];\n',
+  });
+  expect(await undecidable.run(['service', 'billing'])).toBe(0);
+  expect(undecidable.err.text()).toContain('could not classify');
 });
 
 // L1 audit: a CLI-owned managed file (a schematic's regenerated barrel) that is

@@ -297,6 +297,18 @@ describe('readWorkspaceManifest', () => {
       },
     );
 
+    it('refuses a non-ASCII member name when the manifest is read', async () => {
+      expect(isMemberName('café')).toBe(false);
+      const result = await read(
+        JSON.stringify({
+          version: WORKSPACE_VERSION,
+          basePort: 3000,
+          members: [{ name: 'café', port: 3000 }],
+        }),
+      );
+      expect(result).toEqual({ ok: false, problem: { kind: 'invalid-member-name', name: 'café' } });
+    });
+
     it('accepts an innocent 58-character name whose pods Service is exactly 63 characters', async () => {
       const name = 'a'.repeat(58);
       expect(isMemberName(name)).toBe(true);

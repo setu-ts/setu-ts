@@ -27,7 +27,7 @@ import {
 } from '../constants.ts';
 import { interruptionMessage, throwIfInterrupted } from '../utils/interruption.ts';
 import { isMissingPath } from '../utils/filesystem-errors.ts';
-import { deriveNames, escapeName, IDENTIFIER_NAME_RULE } from '../utils/names.ts';
+import { asciiNameHint, deriveNames, escapeName, IDENTIFIER_NAME_RULE } from '../utils/names.ts';
 import {
   assertInsideProject,
   findExisting,
@@ -227,7 +227,7 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
   if (!isMemberName(names.kebab)) {
     deps.error(
       `Cannot use "${escapeName(rawName)}" as a member name: ${IDENTIFIER_NAME_RULE} ` +
-        `${MEMBER_NAME_RULE} Pass --name <member>.`,
+        `${MEMBER_NAME_RULE}${asciiNameHint(rawName, (n) => isMemberName(n.kebab))} Pass --name <member>.`,
     );
     return EXIT_USAGE;
   }

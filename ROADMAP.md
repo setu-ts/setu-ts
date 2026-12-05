@@ -17631,9 +17631,9 @@ file. `--dry-run` reports what a real run writes.
 mis-wiring, or fails a correctly wired application.
 
 **Outcome.** `setu check` fails on the mis-wirings it passed (a duplicate starter-owned
-registration, a removed module service, a factory call that registers nothing) and passes the
-correct applications it failed. `setu sync` never drops a module or a hand edit without saying so.
-Every later `add` and `generate` fix can then use a failing `setu check` as its test.
+registration, a removed module service), warns on a factory call whose result is discarded, and
+passes the correct applications it failed. `setu sync` never drops a module or a hand edit without
+saying so. Every later `add` and `generate` fix can then use a failing `setu check` as its test.
 
 - **V12-130** — E017 refuses server-only modules; no shared data-module place.
 - **V13-146** — sync drops module from barrel when its index.ts deleted.
@@ -18885,7 +18885,7 @@ acknowledgement over a real socket; every changed file at the 90% per-file bar; 
 | 143d      | ✅     | CLI lane: cli — `adopt` and workspace output                                                                                                                                                                                                                                              |
 | 143e      | ⬜     | CLI lane: cli — `add` wiring that is incomplete                                                                                                                                                                                                                                           |
 | 143f      | ⬜     | CLI lane: cli — `generate` output that is wrong or unwired                                                                                                                                                                                                                                |
-| 143g      | ⬜     | CLI lane: cli — `setu check` and CLI-owned files                                                                                                                                                                                                                                          |
+| 143g      | ✅     | CLI lane: cli — `setu check` and CLI-owned files (security-audited)                                                                                                                                                                                                                       |
 | 143h      | ✅     | Data lane: database + exceptions + audit + agent-runs + vector-store — database errors a client can act on, and store signals                                                                                                                                                             |
 | 143i      | ✅     | Core lane: kernel + runtime + common + logger — what the process says, and what differs between runtimes                                                                                                                                                                                  |
 | 143j      | ⬜     | CLI lane: cli — the full-stack and Workers templates, and the template half of plugin rows                                                                                                                                                                                                |

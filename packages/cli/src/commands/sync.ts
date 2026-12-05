@@ -8,18 +8,20 @@ import { detectProject } from '../utils/project-detector.ts';
 import { readWorkspaceManifest, WORKSPACE_MANIFEST } from '../workspace/manifest.ts';
 import { managedFiles } from './workspace.ts';
 import { diagnoseProject } from '../diagnostics/diagnose.ts';
-import { refuseDuplicateNames, renderCheckFindings } from '../diagnostics/render.ts';
+import {
+  refuseDuplicateNames,
+  renderCheckFindings,
+  renderEditWarnings,
+} from '../diagnostics/render.ts';
 import { readSilence } from '../diagnostics/silence.ts';
 import { detectPlugins } from '../utils/plugin-detector.ts';
 import { detectTargetRuntime } from '../utils/runtime-detector.ts';
-import { scanSeamSpecs } from '../seams/registry.ts';
-import { renderFunctionalModuleBarrel, renderModuleIndex } from '../seams/modules.ts';
 import { readBarrel } from '../diagnostics/barrel-drift.ts';
 import { withRelocatedDeclarationImports } from '../utils/module-declaration.ts';
 import { walkProjectFiles } from '../workspace/adopt.ts';
-import { renderModuleBarrel } from '../schematics/module-barrel.ts';
-import { deriveNames, escapeName } from '../utils/names.ts';
+import { escapeName } from '../utils/names.ts';
 import {
+  findExisting,
   joinPath,
   preflightWrites,
   reportDryRunPlan,
@@ -34,6 +36,10 @@ import type { IFileSystem } from '@setu-ts/common';
 import { workspaceMemberOf } from '../app-loader.ts';
 import { memberTransportModule } from '../workspace/rewire.ts';
 import { TRANSPORT_MODULE } from '../workspace/transport-module.ts';
+import { MODULE_INDEX_MARKER } from '../seams/modules.ts';
+
+/** A module's CLI-owned index, the one managed file that carries an ownership marker. */
+const MODULE_INDEX_PATH = /^src\/modules\/[^/]+\/index\.ts$/;
 
 /**
  * The transport module a workspace member's sync rewrites, if `dir` is a member.
@@ -208,57 +214,23 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
         }
         const files = new Map<string, GeneratedFile>();
         const plan = (path: string, contents: string): void => {
-          files.set(path, { path: joinPath(dir, path), contents, managed: true });
+          files.set(path, {
+            path: joinPath(dir, path),
+            contents,
+            managed: true,
+            // Checked again just before the write (findExisting): an index that lost
+            // its marker since the diagnosis is the project's own, and is refused.
+            ...(MODULE_INDEX_PATH.test(path) ? { ownedMarker: MODULE_INDEX_MARKER } : {}),
+          });
         };
         if (transportModule !== undefined) plan(TRANSPORT_MODULE, transportModule);
-        // A barrel whose family holds an artifact that could not be read is left as
-        // it is: rewriting it from the scan would drop an import nobody can verify
-        // (M118 audit F7). The E013 finding printed below names the file.
-        const issues = diagnosis.findings.flatMap((finding) =>
-          finding.kind === 'artifact-unreadable' ? [finding] : [],
+        // The same renders `setu check` compares: every CLI-owned barrel and module
+        // index, restored when absent, a family with an unreadable artifact held back
+        // (M118 audit F7), and a module index without the marker line left alone.
+        for (const [path, contents] of diagnosis.managedRenders) plan(path, contents);
+        const unreadable = diagnosis.findings.flatMap((finding) =>
+          finding.kind === 'artifact-unreadable' ? [finding.path] : [],
         );
-        const unreadable = issues.map((issue) => issue.path);
-        const held = new Set(
-          scanSeamSpecs(installed)
-            .filter((spec) =>
-              issues.some(({ path, reason }) =>
-                ['unsafe-directory', 'depth-limit', 'unreadable-directory'].includes(reason)
-                  ? path === spec.dir ||
-                    spec.dir.startsWith(`${path}/`) ||
-                    path.startsWith(`${spec.dir}/`)
-                  : path.startsWith(`${spec.dir}/`) && path.endsWith(spec.suffix),
-              ),
-            )
-            .map((spec) => spec.barrel),
-        );
-        for (const spec of scanSeamSpecs(installed)) {
-          if (held.has(spec.barrel)) continue;
-          if (
-            diagnosis.presentBarrels.has(spec.barrel) ||
-            (diagnosis.artifacts[spec.schematic]?.length ?? 0) > 0
-          )
-            plan(spec.barrel, spec.renderBarrel(diagnosis.artifacts));
-        }
-        if (
-          (diagnosis.presentBarrels.has('src/modules/index.ts') || diagnosis.modules.length > 0) &&
-          !issues.some(
-            ({ path, reason }) =>
-              reason === 'unsafe-directory' &&
-              (path === 'src/modules' || path.startsWith('src/modules/')),
-          )
-        )
-          plan(
-            'src/modules/index.ts',
-            diagnosis.mode === 'class-based'
-              ? renderModuleBarrel(diagnosis.modules, diagnosis.legacyModules)
-              : renderFunctionalModuleBarrel(diagnosis.modules),
-          );
-        for (const [module, artifacts] of diagnosis.moduleArtifacts)
-          if (!unreadable.some((path) => path.startsWith(`src/modules/${module}/`)))
-            plan(
-              `src/modules/${module}/index.ts`,
-              renderModuleIndex(diagnosis.mode, deriveNames(module), artifacts),
-            );
         // A class controller or service moved within its module (into a subfolder,
         // say) leaves the module's own declaration importing the old path.
         if (diagnosis.mode === 'class-based')
@@ -266,7 +238,7 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
             const moduleDir = `src/modules/${module}`;
             if (unreadable.some((path) => path.startsWith(`${moduleDir}/`))) continue;
             const declaration = `${moduleDir}/${module}.module.ts`;
-            const read = await readBarrel(deps.fs, joinPath(dir, declaration));
+            const read = await readBarrel(deps.fs, dir, joinPath(dir, declaration));
             if (read.kind !== 'source') continue;
             const relocated = withRelocatedDeclarationImports(
               read.source,
@@ -282,7 +254,24 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
           dir,
           deps.error,
         );
+        renderEditWarnings(
+          diagnosis.rewriteLosses,
+          dir,
+          formatted.map((file) => file.path),
+          deps.error,
+        );
         if (args.flags['dry-run'] === true) return reportDryRunPlan(deps, formatted);
+        // A module index that lost its marker line since the diagnosis is the
+        // project's own by now (D16): refuse the whole write, as a dry run would.
+        const refused = await findExisting(deps.fs, formatted);
+        if (refused.length > 0) {
+          for (const [path, file] of files)
+            if (refused.includes(file.path))
+              deps.error(
+                `setu sync wrote nothing: ${escapeName(path)} no longer starts with setu's CLI-owned marker line, so it is the project's own.`,
+              );
+          return EXIT_ERROR;
+        }
         const outcomes = await writeFiles(deps.fs, formatted, {
           root: dir,
           ...(deps.interrupt === undefined ? {} : { signal: deps.interrupt }),

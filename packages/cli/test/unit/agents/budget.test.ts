@@ -61,12 +61,12 @@ describe('agent brief byte budgets', () => {
           });
           const label = `${runtime}/${style}/${installed.size}`;
           expect(new TextEncoder().encode(renderBrief(facts)).length, label).toBeLessThanOrEqual(
-            13568,
+            13824,
           );
           expect(
             new TextEncoder().encode(renderBrief(facts, true)).length,
             label,
-          ).toBeLessThanOrEqual(13568);
+          ).toBeLessThanOrEqual(13824);
         }
       }
       expect(

@@ -8,6 +8,48 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **`@setu-ts/cli` (M143g, !14; V13-47).** `setu check` reports `setu.E019` when `setu.config.ts`
+  registers by hand a plugin its starter already registers — an always-composed option such as
+  `cache` or `logger`, or a gated one that is set — which fails at startup with "Duplicate plugin
+  name". A second instance with its own `name` (`CachePlugin({ name: 'sessions' })`), an options
+  object the check cannot read, and a call whose result does not provably reach `register(…)` are
+  not reported.
+- **`@setu-ts/cli` (M143g, !14; V13-194).** `setu generate policy <name>` writes
+  `src/policies/<name>.policy.ts`, a pass-through middleware for one page (`pagePolicies`) or one
+  route's `middleware` list; it needs no plugin and no barrel. `setu generate middleware` and the
+  E001/E005 text for `src/middleware/` say that middleware is global and point to it.
+- **`@setu-ts/cli` (M143g, !14; V12-130).** A page may import a module under `src/shared/` by value
+  (`~kernel/shared/…`). `setu check` (E017) then checks that module's own imports, transitively:
+  other `src/shared/` modules, `.json` files under `src/shared/`, type imports, npm packages that
+  are not Node builtins, and `@setu-ts/localization-plugin/format` pass; a `node:`, `bun:`, `npm:`,
+  `jsr:` or `deno:` specifier, any other `@setu-ts/*` specifier, a dynamic import, a glob, an import
+  that resolves to nothing and a symlink out of `src/shared/` fail, each reported once per shared
+  module that makes it, at most 100 findings per module. The check does not judge whether an npm
+  package runs in a browser. At most 512 shared modules are read; the next is E018.
+- **`@setu-ts/cli` (M143g, !14; V13-48, V13-158).** `setu check` compares each CLI-owned file — the
+  seam barrels, `src/modules/index.ts`, each module `index.ts` and a workspace member's
+  `src/transport/index.ts` — with what `setu sync` would write, by parsed statements: formatting,
+  quotes and import order still pass, and a removed, added or reordered statement is `setu.E003`
+  listing each line (`+` on disk only, `-` in the render only). `setu sync` and `setu generate`
+  print `warning: <file> differs from what setu sync writes; rewriting it removes:` and each
+  statement and comment they would remove before they rewrite a CLI-owned file, in a dry run too —
+  whatever else the check reports for it. Comments never make a file E003.
+- **`@setu-ts/cli` (M143g, !14).** `setu check` and `setu sync` read no project file through a
+  symbolic link: a CLI-owned file, `setu.config.ts` or a scanned controller file that is a link, or
+  sits under one, is reported unreadable (`symbolic-link`) without being opened, so a pull request
+  cannot make the check quote a file outside the checkout. Line numbers for imports a page or
+  `src/shared/` module makes are found in linear time.
+- **`@setu-ts/cli` (M143g, !14; V13-158).** A file in `src/controllers/` or a module directory that
+  is not a `.controller.ts` file, no sibling imports, and exports `register<Name>Routes` is
+  `setu.W005`, with the rename to make: the file, the export too when its name does not map back
+  from the file name, or a split when the file exports several registrars. Only a registrar a file
+  plainly defines counts (a function declaration, or a `const` holding a function or arrow
+  expression; never a class, which the barrel cannot call); any other `register…Routes` export is
+  left alone, a file that names another route file through an import that runs, `export … from`,
+  `export *` or a string-literal `import()` is an aggregator and is not reported, and a file that
+  `setu.config.ts` or any scanned file reaches the same ways counts as used (nothing is reported
+  when the config or a scanned file cannot be read), so a registrar defined indirectly, an
+  aggregator, or one reached only through a re-export chain that nothing lists is not reported.
 - **`@setu-ts/scheduler-plugin`, `@setu-ts/common`, `@setu-ts/decorator-plugin` (M145, !5).** Cron
   jobs read their expression in an IANA time zone: `SchedulerPlugin({ timeZone })` sets the default
   (still `'UTC'`), and `CronScheduleOptions.timeZone` (common; the options type of
@@ -1133,8 +1175,35 @@ All notable changes to this project are documented here. The format follows
   file (`k8s/secrets/<member>/.env`) missing it, by name — a deployed emulator member takes the data
   connection from its Secret, since no emulator host reaches the cluster.
 
+- **BREAKING — `@setu-ts/cli` (M143g, !14; V13-157).** Names the CLI admits are ASCII: `setu new`,
+  `generate`, `generate app`, `adopt` and `library` refuse a name with a non-ASCII letter, naming
+  the character and suggesting the accent-free name when there is one (`café` → `cafe`), and a
+  project name must also be a valid Docker image name once it is in kebab case (`.` and `-` only
+  between letters or digits, so `My.App`, which becomes `my.-app`, is refused), since the generated
+  README tags the image with it. An existing module directory, artifact file or workspace member
+  with such a name is refused too (E008, E002, the manifest reader).
+- **BREAKING — `@setu-ts/cli` (M143g, !14).** A module `index.ts` that does not start with the CLI's
+  marker line is the project's own file: `setu sync` no longer rewrites it and `setu check` no
+  longer compares it. Restore the marker as the file's first line to hand it back to the CLI:
+  `/** CLI-owned; regenerated by setu generate module or setu generate … --module <name>. */`.
+  `setu check` reports a marked index that lost its registrar as `setu.E007` with "run setu sync to
+  rewrite the index", and as `setu.E003` with the lines that differ; `setu sync` rewrites it, with
+  the warning above when the rewrite removes something on disk, and its module stays activated.
+- **`@setu-ts/cli` (M143g, !14; V13-7, V13-162, V13-49).** `setu check` reads `setu.config.ts` with
+  `@babel/parser` (a new dependency) instead of a hand-written scanner, for both `check` and
+  `generate`'s wiring notices. A computed object key (`pagePolicies: { [ROUTE_ID]: … }`) no longer
+  makes the whole config `setu.W001`; a re-exported `createApp` is one `setu.W001` naming the
+  re-export rather than `setu.E006`, with no `setu.W006`; and `setu.W006` also warns on a plugin
+  factory whose result is discarded (`ViewPlugin();`, or a `const` never read). A config Babel
+  cannot parse, including one nested past its stack, is `setu.W001` with the line.
+
 ### Fixed
 
+- **`@setu-ts/cli` (M143g, !14; V13-146).** A deleted module `index.ts` no longer drops the module:
+  `setu check` reports `setu.E007` with "run setu sync to restore it" (with `setu.E015` for the
+  activation barrel's import of it and `setu.E003` for the index's missing entries), the module
+  stays in `src/modules/index.ts`, and `setu sync` writes the index again — for a module whose
+  controller has another name, and for a page-only module, too.
 - **`@setu-ts/auth-plugin` (V13-323, !13).** A `signIn.refreshPrincipal` re-read that returns
   another user's principal now makes the request anonymous instead of signing it in as that user,
   and a re-read principal whose fields are getters (a class instance, an ORM document) keeps its

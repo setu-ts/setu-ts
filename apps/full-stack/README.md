@@ -91,7 +91,8 @@ process. Seeding runs in `main.ts` and `dev.ts` after startup, when the database
 - `app/routes/_app/products.export.tsx` — the CSV resource route, through `serviceCall`.
 - `app/routes/_app/logout.tsx` — the sign-out page and its action.
 
-Pages import kernel code only as `import type` or from a `*.token.ts` module through `~kernel/*`.
+Pages import kernel code only as `import type`, from a `*.token.ts` module, or from a data module
+under `src/shared/`, through `~kernel/*`.
 Token modules contain only the token and type imports; they never import the service by value.
 `populateLoadContext` sets only the request id, session and CSRF values; `requireUser` sets the
 signed-in user. The price formatter stays in the page.

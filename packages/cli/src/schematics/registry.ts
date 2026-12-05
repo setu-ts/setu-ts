@@ -19,6 +19,7 @@ import { generateService } from './service.ts';
 import { generateRoute } from './route.ts';
 import { generateMiddleware } from './middleware.ts';
 import { generateGuard } from './guard.ts';
+import { generatePolicy } from './policy.ts';
 import { generateHealthIndicator } from './health-indicator.ts';
 import { generateMetric } from './metric.ts';
 import { generateCommandHandler } from './command-handler.ts';
@@ -162,6 +163,8 @@ const REGISTRY: ReadonlyMap<string, SchematicMetadata> = new Map<string, Schemat
   ['schema', { factory: generateSchema, requiresPlugin: 'validation-plugin' }],
   ['middleware', { factory: generateMiddleware }],
   ['guard', { factory: generateGuard, requiresPlugin: 'auth-plugin' }],
+  // Ungated: a per-route or per-page middleware (`pagePolicies`), never global.
+  ['policy', { factory: generatePolicy }],
   ['health-indicator', { factory: generateHealthIndicator, requiresPlugin: 'health-plugin' }],
   ['metric', { factory: generateMetric, requiresPlugin: 'metrics-plugin' }],
   ['command-handler', { factory: generateCommandHandler, requiresPlugin: 'cqrs-plugin' }],

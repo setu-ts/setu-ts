@@ -434,6 +434,31 @@ describe('Workers project names', () => {
     expect(h.fs.writes).toEqual([]);
   });
 
+  it('refuses a non-ASCII project name and suggests the accent-free one', async () => {
+    const h = harness();
+    expect(await h.run(['café'])).toBe(2);
+    expect(h.err.text()).toMatch(
+      /^Invalid project name: "café"\. It must start with an ASCII letter/,
+    );
+    expect(h.err.text()).toContain(' `é` is not ASCII; try `cafe`.');
+    expect(h.fs.writes).toEqual([]);
+  });
+
+  it('suggests no accent-free name the Workers rule would still refuse', async () => {
+    const h = harness();
+    expect(await h.run(['café.app', '--runtime', 'cloudflare-workers'])).toBe(2);
+    expect(h.err.text()).toContain(' `é` is not ASCII.');
+    expect(h.err.text()).not.toContain('try `cafe.app`');
+  });
+
+  it('refuses a project name Docker refuses as an image name, with no ASCII hint', async () => {
+    const h = harness();
+    expect(await h.run(['a..b'])).toBe(2);
+    expect(h.err.text()).toContain('Invalid project name: "a..b"');
+    expect(h.err.text()).not.toContain('is not ASCII');
+    expect(h.fs.writes).toEqual([]);
+  });
+
   it('refuses a control character as typed, before whitespace folding, on every runtime', async () => {
     for (const raw of ['a\nb', 'a\rb', 'a\tb', 'a\u0000b', 'a\u007fb']) {
       for (const runtime of ['cloudflare-workers', 'node']) {

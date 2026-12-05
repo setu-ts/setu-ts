@@ -80,6 +80,7 @@ import {
   isPathSegmentSafe,
   isWorkerNameSafe,
   PROJECT_NAME_RULE,
+  asciiNameHint,
   WORKER_NAME_RULE,
 } from '../utils/names.ts';
 import {
@@ -757,12 +758,19 @@ export async function runNewCommand(args: ParsedArgs, deps: NewDependencies): Pr
     // The name is quoted back as typed, so it goes through `escapeName`: a
     // control character in the refusal would forge a standalone line in the
     // rendered message.
-    deps.error(`Invalid project name: "${escapeName(rawName)}". ${PROJECT_NAME_RULE}`);
+    deps.error(
+      `Invalid project name: "${escapeName(rawName)}". ${PROJECT_NAME_RULE}${asciiNameHint(
+        rawName,
+        (suggestion) =>
+          isPathSegmentSafe(suggestion) &&
+          (runtime !== 'cloudflare-workers' || isWorkerNameSafe(suggestion.kebab)),
+      )}`,
+    );
     return EXIT_USAGE;
   }
   // `wrangler.toml` carries the kebab as the Worker's `name`, and wrangler
   // refuses a name outside `[a-z0-9-]` — a narrower rule than the portable path
-  // one above, which admits `.` and Unicode letters. Checked after it so a
+  // one above, which admits `.`. Checked after it so a
   // Workers project gets the reason that actually applies.
   if (runtime === 'cloudflare-workers' && !isWorkerNameSafe(names.kebab)) {
     deps.error(`Invalid Workers project name: "${escapeName(rawName)}". ${WORKER_NAME_RULE}`);

@@ -151,6 +151,40 @@ function harness(seed: Readonly<Record<string, string>> = CLASS_BASED): Harness 
 }
 
 describe('setu generate module', () => {
+  it('refuses to rewrite a module index without the marker line, naming why', async () => {
+    const h = harness({ '/app/deno.json': manifest('logger-plugin') });
+    expect(await h.run(['module', 'orders'])).toBe(0);
+    const mine = 'export function registerOrdersModule(router: unknown) { void router; }\n';
+    await h.fs.writeFile('/app/src/modules/orders/index.ts', new TextEncoder().encode(mine));
+    expect(await h.run(['route', 'summary', '--module', 'orders'])).toBe(1);
+    expect(h.err.text()).toContain('Refusing to overwrite existing files:');
+    expect(h.err.text()).toContain("A module index there is the project's own");
+    expect(h.err.text()).not.toContain('A test support file');
+    expect(h.fs.read('/app/src/modules/orders/index.ts')).toBe(mine);
+  });
+  it('warns before rewriting a hand-edited module index, naming what it removes', async () => {
+    const h = harness({ '/app/deno.json': manifest('logger-plugin') });
+    expect(await h.run(['module', 'orders'])).toBe(0);
+    const index = h.fs.read('/app/src/modules/orders/index.ts');
+    await h.fs.writeFile(
+      '/app/src/modules/orders/index.ts',
+      new TextEncoder().encode(
+        index.replace(/(registerOrdersRoutes\(router, services\);)/, "$1\n  console.log('hand');"),
+      ),
+    );
+    expect(await h.run(['route', 'summary', '--module', 'orders'])).toBe(0);
+    expect(h.err.lines).toEqual(
+      expect.arrayContaining([
+        'warning: src/modules/orders/index.ts differs from what setu sync writes; rewriting it removes:',
+        "    console.log('hand');",
+      ]),
+    );
+    expect(h.fs.read('/app/src/modules/orders/index.ts')).not.toContain("console.log('hand')");
+    // Innocent: an unedited index is rewritten without a warning.
+    const before = h.err.lines.length;
+    expect(await h.run(['route', 'other', '--module', 'orders'])).toBe(0);
+    expect(h.err.lines.slice(before).join('\n')).not.toContain('rewriting it removes');
+  });
   it('never imports a quoted artifact name into a flat or module barrel', async () => {
     const h = harness({ '/app/deno.json': manifest('logger-plugin') });
     expect(await h.run(['module', 'orders'])).toBe(0);

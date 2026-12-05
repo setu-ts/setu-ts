@@ -142,8 +142,8 @@ export const ${priorityConst} = ${DEFAULT_PRIORITY};
  *
  * Added for you through the \`${GENERATED_MIDDLEWARE_EXPORT}\` barrel in
  * \`src/middleware/index.ts\`, which \`setu.config.ts\` walks — so this module needs no
- * further wiring. Call \`${names.camel}Middleware()\` directly to add it to one route's
- * \`middleware\` list, or from a plugin's \`ctx.middleware.add(...)\`.
+ * further wiring. It runs on every request; for a middleware that guards only some
+ * routes or pages (\`pagePolicies\`), run \`setu generate policy <name>\` instead.
  *${options.plugins.has('react-router-plugin') ? `\n${REACT_ROUTER_NOTE}\n *` : ''}
  * @returns The middleware function
  */

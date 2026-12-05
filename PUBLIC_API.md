@@ -498,7 +498,7 @@ loaders share (M130).
   service type parameters extend `object`.
 
 ```typescript
-// src/modules/products/products.token.ts — the only module a page imports by value
+// src/modules/products/products.token.ts — a page imports this module by value
 export const PRODUCTS = requestServiceToken<ProductsService>('module.products');
 
 // src/modules/products/index.ts — before the application starts
@@ -13152,8 +13152,11 @@ The managed files are the CLI-owned **seam barrels** — one `index.ts` per gene
 (`src/modules/`, `src/controllers/`, `src/services/`, `src/middleware/`, `src/plugins/`,
 `src/health/`, `src/metrics/`, `src/cqrs/`, `src/events/`) — and each functional module's own
 `src/modules/<name>/index.ts`, which `setu generate module` and `setu generate … --module <name>`
-regenerate. The development-only source policy `src/devtool/diagnostics.ts` is also CLI-managed. No
-flag can make an arbitrary path managed.
+regenerate while it starts with the CLI's marker line (without it, the index is the project's own:
+`generate` refuses to write it and `sync` leaves it alone). A workspace member's
+`src/transport/index.ts` is managed too: `setu sync` writes it and `setu check` compares it
+(`setu.E003`). The development-only source policy `src/devtool/diagnostics.ts` is also CLI-managed.
+No flag can make an arbitrary path managed.
 
 ### Generated code is wired
 
@@ -13179,6 +13182,7 @@ registration site, and the reason is recorded rather than left to discovery.
 | `query-handler`    | `src/cqrs/<name>.query-handler.ts`; class-based: `src/ingress/<name>-query-handler.ingress.ts`                                                                                                   | `CqrsPlugin({ queryHandlers: QUERY_HANDLERS })`; class-based: `DecoratorPlugin({ ingress })`                                                                                    |
 | `event-handler`    | `src/events/<name>.event-handler.ts`; class-based: `src/ingress/<name>-event-handler.ingress.ts`                                                                                                 | `EventsPlugin({ handlers: EVENT_HANDLERS })`; class-based: `DecoratorPlugin({ ingress })`                                                                                       |
 | `guard`            | `src/guards/<name>.guard.ts`                                                                                                                                                                     | **None** — per route, by design (see below)                                                                                                                                     |
+| `policy`           | `src/policies/<name>.policy.ts`                                                                                                                                                                  | **None** — per route or page (`pagePolicies`), by design                                                                                                                        |
 | `job`              | `src/jobs/<name>.job.ts`; class-based: `src/ingress/<name>-job.ingress.ts`                                                                                                                       | Functional + queue: `QueuePlugin({ processors: [...QUEUE_PROCESSORS] })`; standalone without queue; class-based: `DecoratorPlugin({ ingress })`                                 |
 | `migration`        | `src/migrations/<stamp>-<name>.ts`                                                                                                                                                               | **None** — the framework ships no migration runner                                                                                                                              |
 
@@ -13191,6 +13195,11 @@ Registration details for artifacts with conditional or per-route wiring:
   route. The emitted guard delegates to `requirePermission('<name>')`, enforcing the installed
   authorization provider for anonymous and insufficient-permission requests. A wiring that must not
   be applied is not a wiring.
+- **`policy` is applied per route or per page.** It writes `src/policies/<name>.policy.ts`, a
+  `MiddlewareFunction` factory that lets every request through until you edit it. List it in a
+  kernel route's `middleware`, or in the full-stack starter's `reactRouter.pagePolicies` for a page.
+  `src/policies/` has no barrel, because a barrel would run the policy on every request, which is
+  what `setu generate middleware` is for.
 - **`job` uses the installed queue.** Functional projects with `queue-plugin` emit a processor
   factory and the managed `src/jobs/index.ts` barrel for
   `QueuePlugin({ processors: [...QUEUE_PROCESSORS] })`. Without queue they emit a standalone
@@ -13268,7 +13277,7 @@ Functional (the default composition):
 src/modules/<name>/<name>.service.ts        in-memory `Map` store — replace with a repository
 src/modules/<name>/<name>.routes.ts         register<Name>Routes — GET /, GET /:id, POST / (201), PATCH /:id
 src/modules/<name>/<name>.schemas.ts        one Zod value and a `z.infer` type per shape (with `validation-plugin`)
-src/modules/<name>/index.ts                 CLI-owned, regenerated — exports `register<Name>Module(router, services?)` and nothing else
+src/modules/<name>/index.ts                 CLI-owned while it starts with the marker line, regenerated — exports `register<Name>Module(router, services?)` and nothing else
 src/modules/<name>/<name>.test.ts           in-process contract test (socket targets only)
 src/modules/<name>/<name>.e2e.test.ts       real-HTTP contract test (socket targets only)
 src/modules/index.ts                        the activation barrel (managed — regenerated)
@@ -13423,13 +13432,14 @@ routes and a managed `index.ts` that registers the service with `requestService`
 client-safe `lib/` and server-only `server/` (the session, CSRF and current-user keys, and the
 `requireUser` route middleware). A loader reaches a module's service with
 `getService(context, PRODUCTS)`, and the page and `/api/products` share one instance within a
-request. `app/` imports kernel code through the `~kernel/*` alias, and only as `import type` or from
-a `*.token.ts` module: `setu check` refuses any other value import (`setu.E017`), except in React
-Router `.server` files and `.server/` directories. The generated `entry.server.tsx` exports
-`handleError`, which ignores aborted requests and 404s and logs everything else once through
-`getService(context, CAPABILITIES.LOGGER)` with `describeError`. `setu g module <name> --page` adds
-a module and its page with a loader, action and CSRF form, without an API controller. Add `--api`
-for callers outside the app; both write paths share the service's trimming `parse` rule.
+request. `app/` imports kernel code through the `~kernel/*` alias, and only as `import type`, from a
+`*.token.ts` module, or from a data module under `src/shared/`: `setu check` refuses any other value
+import (`setu.E017`), except in React Router `.server` files and `.server/` directories. The
+generated `entry.server.tsx` exports `handleError`, which ignores aborted requests and 404s and logs
+everything else once through `getService(context, CAPABILITIES.LOGGER)` with `describeError`.
+`setu g module <name> --page` adds a module and its page with a loader, action and CSRF form,
+without an API controller. Add `--api` for callers outside the app; both write paths share the
+service's trimming `parse` rule.
 
 Session values reach loaders through keys the **application** declares, never a plugin-to-plugin
 import: `getSession` takes an `IRequestContext`, which a loader never sees, while

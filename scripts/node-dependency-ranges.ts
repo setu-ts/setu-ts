@@ -25,6 +25,7 @@
 /** The range a scanned external specifier is listed at. */
 export const EXTERNAL_RANGES: Readonly<Record<string, string>> = {
   ai: '^7.0.159',
+  '@babel/parser': '^7.29.14',
   '@modelcontextprotocol/server': '^2.4.0',
   '@modelcontextprotocol/client': '^2.4.0',
   esbuild: '~0.28.0',
@@ -167,6 +168,14 @@ export const OVERRIDES: readonly Override[] = [
       'the CLI formats every file it writes into an npm-target project with ' +
       'Prettier (utils/prettier-format.ts), so a fresh scaffold passes its own ' +
       '`npm run format:check` — loaded lazily, but required (M111d §3.7, maintainer-approved)',
+  },
+  {
+    package: 'packages/cli',
+    dependency: '@babel/parser',
+    kind: 'regular-dependency',
+    reason:
+      '`setu check` parses setu.config.ts and CLI-owned files with it — loaded lazily, ' +
+      'but required (M143g §3.1, maintainer-approved)',
   },
   {
     package: 'packages/cli',

@@ -1448,9 +1448,9 @@ scaffolds projects for all four runtimes, Node by default.
   `--template rest --style class-based`
 - `setu new <name> --workspace` - Create a monorepo root (`--port`, `--broker`);
   `setu workspace broker|rpc` changes it later
-- `setu generate <type> <name>` - Generate code; 16 schematics, every one except `guard`,
-  `migration` and (in a functional project) `service` and `job` wired into a registration site with
-  no edit to a file you own
+- `setu generate <type> <name>` - Generate code; 18 schematics, every one except `guard`, `policy`,
+  `migration`, `schema` and (in a functional project) `service`, and `job` without `queue-plugin`,
+  wired into a registration site with no edit to a file you own
 - `setu generate app <name>` - Add a service to a workspace, allocating its port and registering it
   in every sibling's discovery map
 - `setu commands` - List the commands this project's plugins provide

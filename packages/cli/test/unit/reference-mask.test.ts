@@ -1,4 +1,5 @@
-import { calledOutsideImports, referencedOutsideImports } from '../../src/diagnostics/wiring.ts';
+import { referencedOutsideImports } from '../../src/diagnostics/wiring.ts';
+import { calledOutsideImports } from '../fixtures/legacy-wiring.ts';
 import { describe, expect, it } from 'vitest';
 import { referenceMask, referenceDiagnosis } from '../../src/diagnostics/reference-mask.ts';
 import { maskSourceCode } from '../../src/devtool/sources.ts';

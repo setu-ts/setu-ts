@@ -87,6 +87,7 @@ describe('functional module scanning', () => {
         },
       ],
       rejected: [],
+      indexMissing: [],
     });
   });
   for (const oversized of [false, true]) {
@@ -139,12 +140,13 @@ describe('functional module scanning', () => {
       '/app/src/modules/shared/helper.ts': '',
     });
     const scan = await scanModules(fs, '/app', 'functional');
-    expect(scan.names).toEqual(['billing', 'zebra']);
-    expect(scan.skipped.map((skip) => skip.name)).toEqual(['broken', 'legacy', 'missing']);
+    expect(scan.names).toEqual(['billing', 'missing', 'zebra']);
+    expect(scan.indexMissing).toEqual(['missing']);
+    expect(scan.skipped.map((skip) => skip.name)).toEqual(['broken', 'legacy']);
     expect(scan.skipped[0]?.missing).toBe('registerBrokenModule');
     expect((await scanModules(fs, '/app', 'class-based')).names).toEqual([]);
     const unreadable = { ...fs, readFile: () => Promise.reject(new Error('unreadable')) };
-    expect((await scanModules(unreadable, '/app', 'functional')).names).toEqual([]);
+    expect((await scanModules(unreadable, '/app', 'functional')).names).toEqual(['missing']);
   });
   it('scans sibling routes and controllers by the symbols their index imports', async () => {
     const fs = createFakeFs({
@@ -210,6 +212,7 @@ describe('class-based module exports', () => {
           skipped: [
             { kind: 'missing-export', name: 'orders', path: 'src/modules/orders', missing: symbol },
           ],
+          indexMissing: [],
         });
       });
     }
@@ -230,6 +233,7 @@ describe('class-based module exports', () => {
           missing: 'orders.module.ts',
         },
       ],
+      indexMissing: [],
     });
   });
 });
@@ -365,7 +369,8 @@ describe('module directory names', () => {
   // A directory name is spliced into an import specifier and an identifier in the
   // CLI-owned activation barrel, so a name that does not round-trip through
   // `deriveNames` is rejected rather than written into generated source.
-  const hostile = ['Bad_Name', '9lives', 'a"b', 'x\u001b[31m'];
+  // `café` is a Unicode identifier but not ASCII: the barrel scanners read ASCII only.
+  const hostile = ['Bad_Name', '9lives', 'a"b', 'x\u001b[31m', 'café'];
   it('rejects a functional module whose name is not a kebab-case identifier', async () => {
     const files: Record<string, string> = {
       '/app/src/modules/billing/billing.controller.ts': '',

@@ -51,7 +51,7 @@ import { resolveLoggerChoice, withLogger } from '../templates/logger.ts';
 import { isCoveredDotenvName, readEnvFilePath } from '../templates/env-file.ts';
 import { planWorkspacePeers } from '../utils/peer-dependencies.ts';
 import { listTemplates } from '../templates/registry.ts';
-import { deriveNames, escapeName, IDENTIFIER_NAME_RULE } from '../utils/names.ts';
+import { asciiNameHint, deriveNames, escapeName, IDENTIFIER_NAME_RULE } from '../utils/names.ts';
 import {
   findExisting,
   readExistingText,
@@ -559,7 +559,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
     // Quoting the name back as typed, so through `escapeName`: a control
     // character here would forge a standalone line in the rendered message.
     deps.error(
-      `Invalid name "${escapeName(rawName)}": ${IDENTIFIER_NAME_RULE} ${MEMBER_NAME_RULE}`,
+      `Invalid name "${escapeName(rawName)}": ${IDENTIFIER_NAME_RULE} ${MEMBER_NAME_RULE}${asciiNameHint(rawName, (n) => isMemberName(n.kebab))}`,
     );
     return EXIT_USAGE;
   }

@@ -11,7 +11,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { createNodeRuntimeServices } from '@setu-ts/runtime';
 import { tempDir } from '../../../../../test/node-helpers.ts';
 import {
+  lineLocator,
+  MAX_FINDINGS_PER_SHARED_FILE,
+  BROWSER_SAFE_SUBPATHS,
   globReachesKernel,
+  MAX_SHARED_FILES,
+  sharedBareAllowed,
   kernelTarget,
   scanPageImports,
   scanPageSource,
@@ -943,5 +948,306 @@ describe('SharedLoads', () => {
     expect(loads.take('ts\0/r', () => 'other')).toBe('ts');
     expect(loads.take('tsx\0/r', () => 'other')).toBe('tsx');
     expect(loads.size).toBe(0);
+  });
+});
+
+describe('src/shared/ data modules a page imports by value', () => {
+  const page = (imports: string): Record<string, string> => ({
+    '/p/package.json': '{}',
+    [`/p/${PAGE}`]: `${imports}\nexport default function Page() { return null; }\n`,
+  });
+  const scan = (files: Record<string, string>) => scanPageImports(createFakeFs(files), '/p');
+
+  it('lets a page import a data-only shared module by value, through either spelling', async () => {
+    for (const spec of [
+      '~kernel/shared/i18n/catalogues.ts',
+      '../../../src/shared/i18n/catalogues.ts',
+    ])
+      expect(
+        (
+          await scan({
+            ...page(`import { catalogues } from '${spec}';\nvoid catalogues;`),
+            '/p/src/shared/i18n/catalogues.ts': 'export const catalogues = { en: { hi: "Hi" } };\n',
+          })
+        ).violations,
+        spec,
+      ).toEqual([]);
+  });
+
+  it('still refuses the same value import from outside src/shared/', async () => {
+    const result = await scan({
+      ...page("import { s } from '~kernel/modules/p/p.service.ts';\nvoid s;"),
+      '/p/src/modules/p/p.service.ts': 'export const s = 1;\n',
+    });
+    expect(result.violations.map((v) => v.reason)).toEqual(['value-import']);
+  });
+
+  it('admits the documented browser-safe subpath and npm packages, refuses the rest', async () => {
+    const shared = (body: string) => ({
+      ...page("import { t } from '~kernel/shared/t.ts';\nvoid t;"),
+      '/p/src/shared/t.ts': `${body}\nexport const t = 1;\n`,
+    });
+    for (const ok of [
+      "import { format } from '@setu-ts/localization-plugin/format'; void format;",
+      "import { z } from 'zod'; void z;",
+      "import { d } from '@scope/browser-lib'; void d;",
+      "import type { IRequestContext } from '@setu-ts/common';",
+    ])
+      expect((await scan(shared(ok))).violations, ok).toEqual([]);
+    for (const refused of [
+      "import { L } from '@setu-ts/localization-plugin'; void L;",
+      "import { C } from '@setu-ts/common'; void C;",
+      "import { readFile } from 'node:fs'; void readFile;",
+      "import { readFile } from 'fs'; void readFile;",
+      "import { join } from 'path/posix'; void join;",
+      "import { Database } from 'bun:sqlite'; void Database;",
+      "import x from 'npm:left-pad'; void x;",
+      "import y from 'jsr:@std/path'; void y;",
+      "import { s } from '~kernel/services/x.ts'; void s;",
+      "import { s } from '../modules/p/p.service.ts'; void s;",
+      "import { l } from '~/lib/app-only.ts'; void l;",
+    ]) {
+      const result = await scan(shared(refused));
+      expect(result.violations, refused).toHaveLength(1);
+      expect(result.violations[0], refused).toMatchObject({
+        path: 'src/shared/t.ts',
+        reason: 'shared-import',
+        via: PAGE,
+        line: 1,
+      });
+    }
+  });
+
+  it('follows shared → shared transitively and refuses a builtin two hops away', async () => {
+    const result = await scan({
+      ...page("import { a } from '~kernel/shared/a.ts';\nvoid a;"),
+      '/p/src/shared/a.ts': "export { b as a } from './b.ts';\n",
+      '/p/src/shared/b.ts':
+        "import { readFileSync } from 'node:fs';\nexport const b = readFileSync;\n",
+    });
+    expect(result.violations).toEqual([
+      {
+        path: 'src/shared/b.ts',
+        line: 1,
+        specifier: 'node:fs',
+        reason: 'shared-import',
+        via: PAGE,
+      },
+    ]);
+  });
+
+  it('resolves an extensionless import as the page scan does, and refuses one that resolves to nothing', async () => {
+    expect(
+      (
+        await scan({
+          ...page("import { a } from '~kernel/shared/a';\nvoid a;"),
+          '/p/src/shared/a.ts': 'export const a = 1;\n',
+        })
+      ).violations,
+    ).toEqual([]);
+    expect(
+      (await scan(page("import { a } from '~kernel/shared/missing';\nvoid a;"))).violations,
+    ).toEqual([
+      { path: PAGE, line: 1, specifier: '~kernel/shared/missing', reason: 'unresolved', via: PAGE },
+    ]);
+  });
+
+  it('scans a large shared file of repeated imports in linear time', async () => {
+    // Was one full rescan per import: 75 s at 128 KiB. Linear, it is well under a second.
+    const body = "import 'react';\n".repeat(Math.floor((256 * 1024) / 16));
+    const started = performance.now();
+    const result = await scan({
+      ...page("import { a } from '~kernel/shared/a.ts';\nvoid a;"),
+      '/p/src/shared/a.ts': `${body}export const a = 1;\n`,
+    });
+    expect(result.violations).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(15_000);
+  });
+
+  it('reports a missing shared module once per importing file, and refusals once per specifier', async () => {
+    const result = await scan({
+      ...page(
+        "import { a } from '~kernel/shared/a.ts';\nimport { b } from '~kernel/shared/b.ts';\nvoid a, b;",
+      ),
+      '/p/src/shared/a.ts':
+        "import './gone.ts';\nimport './gone.ts';\nimport 'node:fs';\nimport 'node:fs';\nexport const a = 1;\n",
+      '/p/src/shared/b.ts': "import './gone.ts';\nexport const b = 1;\n",
+    });
+    expect(
+      result.violations.map(({ path, line, specifier, reason }) => [path, line, specifier, reason]),
+    ).toEqual([
+      ['src/shared/a.ts', 3, 'node:fs', 'shared-import'],
+      ['src/shared/a.ts', 1, './gone.ts', 'unresolved'],
+      ['src/shared/b.ts', 1, './gone.ts', 'unresolved'],
+    ]);
+  });
+
+  it('caps the findings one shared file contributes, and the distinct targets the walk follows', async () => {
+    const many = Array.from(
+      { length: MAX_FINDINGS_PER_SHARED_FILE + 50 },
+      (_, index) => `import 'npm:pkg${index}';`,
+    ).join('\n');
+    const capped = await scan({
+      ...page("import { a } from '~kernel/shared/a.ts';\nvoid a;"),
+      '/p/src/shared/a.ts': `${many}\nexport const a = 1;\n`,
+    });
+    expect(capped.violations).toHaveLength(MAX_FINDINGS_PER_SHARED_FILE);
+    // Distinct targets share the file cap: past it, each new target is unreadable (fail closed).
+    const extra = 9;
+    const targets = Array.from(
+      { length: MAX_SHARED_FILES + extra },
+      (_, index) => `import './m${index}.ts';`,
+    ).join('\n');
+    const walked = await scan({
+      ...page("import { hub } from '~kernel/shared/hub.ts';\nvoid hub;"),
+      '/p/src/shared/hub.ts': `${targets}\nexport const hub = 1;\n`,
+    });
+    // The module whose walk stopped is reported once, however many names lie past the cap,
+    // and its missing-import findings count toward its per-module cap.
+    expect(walked.unreadable).toEqual(['src/shared/hub.ts']);
+    expect(walked.violations).toHaveLength(MAX_FINDINGS_PER_SHARED_FILE);
+    expect(walked.violations.every((violation) => violation.reason === 'unresolved')).toBe(true);
+  });
+
+  it('drains a queue fed by many shared files in linear time', async () => {
+    // Was one array copy per entry: 70 s for 32 files of 20,000 imports.
+    const files: Record<string, string> = {
+      ...page("import { hub } from '~kernel/shared/hub.ts';\nvoid hub;"),
+      '/p/src/shared/z.ts': 'export const z = 1;\n',
+    };
+    const names = Array.from({ length: 32 }, (_, index) => `f${index}`);
+    files['/p/src/shared/hub.ts'] =
+      `${names.map((name) => `import './${name}.ts';`).join('\n')}\nexport const hub = 1;\n`;
+    for (const name of names)
+      files[`/p/src/shared/${name}.ts`] = "import './z.ts';\n".repeat(20_000);
+    const started = performance.now();
+    const result = await scan(files);
+    expect(result).toMatchObject({ violations: [], unreadable: [] });
+    expect(performance.now() - started).toBeLessThan(15_000);
+  });
+
+  it('reports reached shared files as unreadable when src/shared/ itself cannot be resolved', async () => {
+    const fs = createFakeFs({
+      ...page("import { a } from '~kernel/shared/a.ts';\nvoid a;"),
+      '/p/src/shared/a.ts': 'export const a = 1;\n',
+    });
+    const realPath = fs.realPath!;
+    fs.realPath = (path: string) =>
+      path === '/p/src/shared' ? Promise.reject(new Error('EACCES')) : realPath(path);
+    const result = await scanPageImports(fs, '/p');
+    expect(result.violations).toEqual([]);
+    expect(result.unreadable).toEqual(['src/shared/a.ts']);
+  });
+
+  it('reads a JSON data file and a directory index under src/shared/ as the bundler does', async () => {
+    const result = await scan({
+      ...page("import { units } from '~kernel/shared/units';\nvoid units;"),
+      '/p/src/shared/units/index.ts':
+        "import en from '../i18n/en.json';\nexport const units = { en };\n",
+      '/p/src/shared/i18n/en.json': '{ "metre": "m" }\n',
+    });
+    expect(result).toMatchObject({ violations: [], unreadable: [] });
+  });
+
+  it('refuses a dynamic import() and an import.meta.glob inside a shared module', async () => {
+    const dynamic = await scan({
+      ...page("import { a } from '~kernel/shared/a.ts';\nvoid a;"),
+      '/p/src/shared/a.ts': "export const a = () => import('./b.ts');\n",
+      '/p/src/shared/b.ts': 'export const b = 1;\n',
+    });
+    expect(dynamic.violations.map((v) => v.reason)).toEqual(['dynamic']);
+    const glob = await scan({
+      ...page("import { a } from '~kernel/shared/a.ts';\nvoid a;"),
+      '/p/src/shared/a.ts': "export const a = import.meta.glob('./*.json');\n",
+    });
+    expect(glob.violations.map((v) => v.reason)).toEqual(['glob']);
+  });
+
+  it('ends a cycle between shared modules', async () => {
+    const result = await scan({
+      ...page("import { a } from '~kernel/shared/a.ts';\nvoid a;"),
+      '/p/src/shared/a.ts': "import { b } from './b.ts';\nexport const a = b;\n",
+      '/p/src/shared/b.ts': "import { a } from './a.ts';\nexport const b = () => a;\n",
+    });
+    expect(result).toMatchObject({ violations: [], unreadable: [] });
+  });
+
+  it('reads at most MAX_SHARED_FILES shared modules and reports the module whose walk stopped', async () => {
+    const files: Record<string, string> = page(
+      "import { m } from '~kernel/shared/m0.ts';\nvoid m;",
+    );
+    for (let i = 0; i <= MAX_SHARED_FILES; i++)
+      files[`/p/src/shared/m${i}.ts`] =
+        i < MAX_SHARED_FILES ? `export { m } from './m${i + 1}.ts';\n` : 'export const m = 1;\n';
+    const result = await scan(files);
+    expect(result.violations).toEqual([]);
+    // m0 … m511 are read; m511's import of m512 is past the cap, so m511 is unreadable.
+    expect(result.unreadable).toEqual([`src/shared/m${MAX_SHARED_FILES - 1}.ts`]);
+  });
+
+  it('judges bare specifiers by the documented rule', () => {
+    expect([...BROWSER_SAFE_SUBPATHS]).toEqual(['@setu-ts/localization-plugin/format']);
+    expect(sharedBareAllowed('react')).toBe(true);
+    expect(sharedBareAllowed('crypto')).toBe(false);
+    expect(sharedBareAllowed('deno:x')).toBe(false);
+  });
+});
+
+describe('src/shared/ over real symlinks', () => {
+  it('refuses a shared module a symlink places outside src/shared/, under its lexical path too', async () => {
+    const root = await tempDir({ prefix: 'page-shared-link-' });
+    try {
+      await nodeFs.mkdir(`${root}/app/routes`, { recursive: true });
+      await nodeFs.mkdir(`${root}/src/shared`, { recursive: true });
+      await nodeFs.mkdir(`${root}/src/modules/p`, { recursive: true });
+      await nodeFs.writeFile(`${root}/package.json`, '{}');
+      await nodeFs.writeFile(`${root}/src/modules/p/p.service.ts`, 'export const s = 1;\n');
+      await nodeFs.symlink('../modules/p/p.service.ts', `${root}/src/shared/s.ts`);
+      await nodeFs.writeFile(
+        `${root}/app/routes/page.tsx`,
+        "import { s } from '~kernel/shared/s.ts';\nvoid s;\nexport default function P() { return null; }\n",
+      );
+      const scan = await scanPageImports(createNodeRuntimeServices().fs!, root);
+      expect(scan.violations).toEqual([]);
+      expect(scan.unreadable).toEqual(['src/shared/s.ts']);
+    } finally {
+      await nodeFs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('lineLocator', () => {
+  it('finds each occurrence of a quoted specifier, skipping comments', () => {
+    const lineOf = lineLocator(
+      [
+        "import a from './a.ts';",
+        "// import a from './a.ts';",
+        'import b from "./a.ts";',
+        "import c from './c.ts';",
+        'const t = "x\'";',
+      ].join('\n'),
+    );
+    expect(lineOf('./a.ts', 0)).toBe(1);
+    expect(lineOf('./a.ts', 1)).toBe(3);
+    expect(lineOf('./c.ts', 0)).toBe(4);
+    expect(lineOf("x'", 0)).toBe(5);
+    expect(lineOf('./a.ts', 2)).toBe(1);
+    expect(lineOf('./missing.ts', 0)).toBe(1);
+  });
+
+  it('locates lines in linear time on one long line and with an unclosed quote per line', () => {
+    for (const source of [
+      "'',".repeat(Math.floor((1024 * 1024) / 3)),
+      'const s = "open\n'.repeat(Math.floor((1024 * 1024) / 16)),
+    ]) {
+      const started = performance.now();
+      lineLocator(source)('./a.ts', 0);
+      expect(performance.now() - started).toBeLessThan(5_000);
+    }
+  });
+
+  it('skips a quote that does not close on its line', () => {
+    const lineOf = lineLocator("const s = 'open\nimport a from './a.ts';");
+    expect(lineOf('./a.ts', 0)).toBe(2);
   });
 });

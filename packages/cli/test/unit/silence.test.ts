@@ -21,7 +21,8 @@ it('leaves absent files alone and matches global and exact-path entries against 
     }),
   });
   const result = await readSilence(fs, '/app', CHECK_FINDINGS);
-  expect(result.silenced).toBe(3);
+  // Bare setu.E003 silences both the original drift fixture and the edited-barrel fixture.
+  expect(result.silenced).toBe(4);
   expect(result.findings).toEqual(
     CHECK_FINDINGS.filter(
       (f) =>

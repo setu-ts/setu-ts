@@ -13,6 +13,7 @@ import { describe, expect, it } from 'vitest';
 import { createFakeFs, createRecorder } from '../../fixtures/fake-fs.ts';
 import { runCli } from '../../../src/cli.ts';
 import { unregisteredPluginFindings } from '../../../src/diagnostics/wiring.ts';
+import { parseConfigAst } from '../../../src/diagnostics/config-ast.ts';
 import { LOCAL_TRANSPORT_HEADING } from '../../../src/templates/project-files.ts';
 import { withServedRoutes } from '../../../src/commands/add-view.ts';
 import { CONFIGURED_PROVIDERS, ZERO_CONFIG_WIRINGS } from '../../../src/utils/plugin-wirings.ts';
@@ -253,17 +254,19 @@ describe('setu add backend guidance', () => {
     expect(p.read('drizzle.config.ts')).toContain("dialect: 'sqlite'");
   });
 
-  it('reports an installed database or vector-store plugin that nothing registers', () => {
+  it('reports an installed database or vector-store plugin that nothing registers', async () => {
     for (const [pkg, symbol] of [
       ['database-plugin', 'DatabasePlugin'],
       ['vector-store-plugin', 'VectorStorePlugin'],
     ] as const) {
-      expect(unregisteredPluginFindings('', new Set([pkg]))).toEqual([
+      expect(await unregisteredPluginFindings(await parseConfigAst(''), new Set([pkg]))).toEqual([
         { kind: 'plugin-unregistered', pkg, symbol },
       ]);
       expect(
-        unregisteredPluginFindings(
-          `import { ${symbol} } from '@setu-ts/${pkg}';\nexport const p = ${symbol}({});`,
+        await unregisteredPluginFindings(
+          await parseConfigAst(
+            `import { ${symbol} } from '@setu-ts/${pkg}';\nexport const p = ${symbol}({});`,
+          ),
           new Set([pkg]),
         ),
       ).toEqual([]);
@@ -539,24 +542,31 @@ describe('setu add backend guidance', () => {
     expect(fullStack.out.text()).not.toContain('createTestApp');
   });
 
-  it('reports every printed-registration provider that nothing registers, with three exceptions', () => {
+  it('reports every printed-registration provider that nothing registers, with three exceptions', async () => {
     for (const [pkg, { symbol }] of CONFIGURED_PROVIDERS) {
-      expect(unregisteredPluginFindings('', new Set([pkg]))).toEqual([
+      expect(await unregisteredPluginFindings(await parseConfigAst(''), new Set([pkg]))).toEqual([
         { kind: 'plugin-unregistered', pkg, symbol },
       ]);
       expect(ZERO_CONFIG_WIRINGS.has(pkg)).toBe(false);
     }
     expect(CONFIGURED_PROVIDERS.has('auth-plugin')).toBe(false);
     expect(
-      unregisteredPluginFindings(
-        "import { transportPlugins } from './src/transport/index.ts';\nexport const p = [...transportPlugins()];",
+      await unregisteredPluginFindings(
+        await parseConfigAst(
+          "import { transportPlugins } from './src/transport/index.ts';\nexport const p = [...transportPlugins()];",
+        ),
         new Set(['grpc-plugin']),
       ),
     ).toEqual([]);
     const workers = 'export function createApp(env = {}, waitUntil?: () => void) {}';
     expect(
-      unregisteredPluginFindings(workers, new Set(['cache-plugin', 'storage-plugin'])),
+      await unregisteredPluginFindings(
+        await parseConfigAst(workers),
+        new Set(['cache-plugin', 'storage-plugin']),
+      ),
     ).toEqual([]);
-    expect(unregisteredPluginFindings('', new Set(['cache-plugin']))).toHaveLength(1);
+    expect(
+      await unregisteredPluginFindings(await parseConfigAst(''), new Set(['cache-plugin'])),
+    ).toHaveLength(1);
   });
 });
