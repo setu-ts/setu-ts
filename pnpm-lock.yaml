@@ -222,7 +222,7 @@ importers:
         specifier: 17.13.0
         version: 17.13.0
       graphql:
-        specifier: ^16
+        specifier: ^16.6.0
         version: 16.15.0
       hono:
         specifier: ^4.12.30
@@ -2214,7 +2214,7 @@ importers:
         specifier: ^24
         version: 24.19.2
       graphql:
-        specifier: ^16
+        specifier: ^16.6.0
         version: 16.15.0
       typescript:
         specifier: 6.0.3

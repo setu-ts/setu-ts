@@ -2,8 +2,14 @@
  * Unit tests for InMemoryEventBus.
  */
 import { beforeEach, describe, expect, it } from 'vitest';
-import { InMemoryEventBus } from '../../src/bus/in-memory-event-bus.ts';
+import type { IRuntimeServices } from '@setu-ts/common';
+import { attachEventObserver, InMemoryEventBus } from '../../src/bus/in-memory-event-bus.ts';
+import {
+  compileEventsDiagnosticsPolicy,
+  EventObservationCollector,
+} from '../../src/diagnostics/event-observations.ts';
 import { defineDomainEvent } from '../../src/events/domain-event.ts';
+import type { EventsDiagnosticsOptions } from '../../src/interfaces/index.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 
 describe('InMemoryEventBus', () => {
@@ -270,5 +276,283 @@ describe('InMemoryEventBus', () => {
   it('should whenIdle resolve immediately when no pending', async () => {
     const bus = createBus({ async: true });
     await expect(bus.whenIdle()).resolves.toBeUndefined();
+  });
+
+  it('delivers to exactly the subscriptions that existed when publish was called (sync)', async () => {
+    const bus = createBus();
+    const { DomainEvent: BoundDomainEvent } = defineDomainEvent(runtime);
+
+    class TestEvent extends BoundDomainEvent<{ value: string }> {
+      readonly type = 'TestEvent';
+    }
+
+    const received: string[] = [];
+    let published = 0;
+
+    const unsubscribeA = bus.subscribe('TestEvent', () => {
+      received.push(`A#${published}`);
+      unsubscribeA();
+    });
+    bus.subscribe('TestEvent', () => {
+      received.push(`B#${published}`);
+    });
+    bus.subscribe('TestEvent', () => {
+      received.push(`C#${published}`);
+    });
+
+    published = 1;
+    await bus.publish(new TestEvent({ value: '1' }));
+    published = 2;
+    await bus.publish(new TestEvent({ value: '2' }));
+
+    expect(received).toEqual(['A#1', 'B#1', 'C#1', 'B#2', 'C#2']);
+  });
+
+  it('delivers to exactly the subscriptions that existed when publish was called (async)', async () => {
+    const bus = createBus({ async: true });
+    const { DomainEvent: BoundDomainEvent } = defineDomainEvent(runtime);
+
+    class TestEvent extends BoundDomainEvent<{ value: string }> {
+      readonly type = 'TestEvent';
+    }
+
+    const received: string[] = [];
+    let published = 0;
+
+    const unsubscribeA = bus.subscribe('TestEvent', () => {
+      received.push(`A#${published}`);
+      unsubscribeA();
+    });
+    bus.subscribe('TestEvent', () => {
+      received.push(`B#${published}`);
+    });
+    bus.subscribe('TestEvent', () => {
+      received.push(`C#${published}`);
+    });
+
+    published = 1;
+    await bus.publish(new TestEvent({ value: '1' }));
+    await bus.whenIdle();
+    published = 2;
+    await bus.publish(new TestEvent({ value: '2' }));
+    await bus.whenIdle();
+
+    expect(received).toEqual(['A#1', 'B#1', 'C#1', 'B#2', 'C#2']);
+  });
+
+  it('delivers to exactly the subscriptions that existed when publish was called (observed)', async () => {
+    const clock = {
+      nowMs: 0,
+      hrtime(): number {
+        return this.nowMs;
+      },
+    };
+    const runtimeForClock = { hrtime: () => clock.hrtime() } as unknown as IRuntimeServices;
+    const options = {
+      enabled: true,
+      alias: 'bus',
+      events: { TestEvent: 'test-bus' },
+    } satisfies EventsDiagnosticsOptions;
+    const observer = new EventObservationCollector(
+      compileEventsDiagnosticsPolicy(options),
+      runtimeForClock,
+    );
+    const bus = createBus();
+    attachEventObserver(bus, observer);
+    const { DomainEvent: BoundDomainEvent } = defineDomainEvent(runtime);
+
+    class TestEvent extends BoundDomainEvent<{ value: string }> {
+      readonly type = 'TestEvent';
+    }
+
+    const received: string[] = [];
+    let published = 0;
+
+    const unsubscribeA = bus.subscribe('TestEvent', () => {
+      received.push(`A#${published}`);
+      unsubscribeA();
+    });
+    bus.subscribe('TestEvent', () => {
+      received.push(`B#${published}`);
+    });
+    bus.subscribe('TestEvent', () => {
+      received.push(`C#${published}`);
+    });
+
+    published = 1;
+    await bus.publish(new TestEvent({ value: '1' }));
+    published = 2;
+    await bus.publish(new TestEvent({ value: '2' }));
+
+    expect(received).toEqual(['A#1', 'B#1', 'C#1', 'B#2', 'C#2']);
+    const snapshot = observer.snapshot();
+    expect(snapshot.records.find((record) => record.operation === 'publish')!.succeeded).toBe(2);
+    expect(snapshot.records.find((record) => record.operation === 'handler')!.count).toBe(5);
+  });
+
+  it('still delivers to a handler unsubscribed during the dispatch', async () => {
+    const bus = createBus();
+    const { DomainEvent: BoundDomainEvent } = defineDomainEvent(runtime);
+
+    class TestEvent extends BoundDomainEvent<{ value: string }> {
+      readonly type = 'TestEvent';
+    }
+
+    const received: string[] = [];
+    let published = 0;
+
+    const holder = { unsubscribeB: (): void => {} };
+    bus.subscribe('TestEvent', () => {
+      received.push(`A#${published}`);
+      holder.unsubscribeB();
+    });
+    holder.unsubscribeB = bus.subscribe('TestEvent', () => {
+      received.push(`B#${published}`);
+    });
+
+    published = 1;
+    await bus.publish(new TestEvent({ value: '1' }));
+    published = 2;
+    await bus.publish(new TestEvent({ value: '2' }));
+
+    expect(received).toEqual(['A#1', 'B#1', 'A#2']);
+  });
+
+  it('does not deliver to a handler subscribed during the dispatch', async () => {
+    const bus = createBus();
+    const { DomainEvent: BoundDomainEvent } = defineDomainEvent(runtime);
+
+    class TestEvent extends BoundDomainEvent<{ value: string }> {
+      readonly type = 'TestEvent';
+    }
+
+    const received: string[] = [];
+    let published = 0;
+
+    bus.subscribe('TestEvent', () => {
+      received.push(`A#${published}`);
+      bus.subscribe('TestEvent', () => {
+        received.push(`D#${published}`);
+      });
+    });
+
+    published = 1;
+    await bus.publish(new TestEvent({ value: '1' }));
+    published = 2;
+    await bus.publish(new TestEvent({ value: '2' }));
+
+    expect(received).toEqual(['A#1', 'A#2', 'D#2']);
+  });
+
+  it('still delivers to a handler unsubscribed by an async handler mid-dispatch', async () => {
+    const bus = createBus({ async: true });
+    const { DomainEvent: BoundDomainEvent } = defineDomainEvent(runtime);
+
+    class TestEvent extends BoundDomainEvent<{ value: string }> {
+      readonly type = 'TestEvent';
+    }
+
+    const received: string[] = [];
+    let published = 0;
+
+    const holder = { unsubscribeB: (): void => {} };
+    bus.subscribe('TestEvent', async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      received.push(`A#${published}`);
+      holder.unsubscribeB();
+    });
+    holder.unsubscribeB = bus.subscribe('TestEvent', () => {
+      received.push(`B#${published}`);
+    });
+
+    published = 1;
+    await bus.publish(new TestEvent({ value: '1' }));
+    await bus.whenIdle();
+    published = 2;
+    await bus.publish(new TestEvent({ value: '2' }));
+    await bus.whenIdle();
+
+    expect(received).toEqual(['A#1', 'B#1', 'A#2']);
+  });
+
+  it('keeps two registrations of the same handler independent', async () => {
+    const bus = createBus();
+    const { DomainEvent: BoundDomainEvent } = defineDomainEvent(runtime);
+
+    class TestEvent extends BoundDomainEvent<{ value: string }> {
+      readonly type = 'TestEvent';
+    }
+
+    let calls = 0;
+    const f = (): void => {
+      calls++;
+    };
+    const u1 = bus.subscribe('TestEvent', f);
+    bus.subscribe('TestEvent', f);
+
+    u1();
+    u1(); // second call must be a no-op, not a second removal
+
+    await bus.publish(new TestEvent({ value: '1' }));
+    expect(calls).toBe(1);
+  });
+
+  it('never removes a later registration when an unsubscribe kept from before clear() is called', async () => {
+    const bus = createBus();
+    const { DomainEvent: BoundDomainEvent } = defineDomainEvent(runtime);
+
+    class TestEvent extends BoundDomainEvent<{ value: string }> {
+      readonly type = 'TestEvent';
+    }
+
+    let calls = 0;
+    const f = (): void => {
+      calls++;
+    };
+
+    const u = bus.subscribe('TestEvent', f);
+    bus.clear();
+    bus.subscribe('TestEvent', f);
+    u(); // must not touch the second registration
+
+    await bus.publish(new TestEvent({ value: '1' }));
+    expect(calls).toBe(1);
+  });
+
+  it('stops delivery after a plain unsubscribe (control)', async () => {
+    const bus = createBus();
+    const { DomainEvent: BoundDomainEvent } = defineDomainEvent(runtime);
+
+    class TestEvent extends BoundDomainEvent<{ value: string }> {
+      readonly type = 'TestEvent';
+    }
+
+    let calls = 0;
+    const u = bus.subscribe('TestEvent', () => {
+      calls++;
+    });
+
+    u();
+    u(); // must not throw
+
+    await bus.publish(new TestEvent({ value: '1' }));
+    expect(calls).toBe(0);
+  });
+
+  it('keeps the (empty) type entry when its only handler is unsubscribed (control)', async () => {
+    const bus = createBus();
+    const { DomainEvent: BoundDomainEvent } = defineDomainEvent(runtime);
+
+    class TestEvent extends BoundDomainEvent<{ value: string }> {
+      readonly type = 'TestEvent';
+    }
+
+    const u = bus.subscribe('TestEvent', () => {});
+    expect(bus.subscriptionCount).toBe(1);
+
+    u();
+    expect(bus.subscriptionCount).toBe(1);
+
+    await bus.publish(new TestEvent({ value: '1' }));
   });
 });

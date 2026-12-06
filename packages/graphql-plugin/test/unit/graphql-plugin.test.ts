@@ -7,7 +7,7 @@ import { CAPABILITIES } from '@setu-ts/common';
 import { GraphqlPlugin } from '../../src/plugin/graphql-plugin.ts';
 import type { ResolverMap } from '../../src/interfaces/options.ts';
 import type { GraphqlDocumentNodeLike } from '../../src/interfaces/graphql-runtime.ts';
-import { createHandlerLogger } from '../../src/plugin/graphql-plugin.ts';
+import { createHandlerLogger, createReportErrorLogger } from '../../src/plugin/graphql-plugin.ts';
 
 describe('createHandlerLogger', () => {
   it('creates handler logger with info and error wrappers', () => {
@@ -22,10 +22,82 @@ describe('createHandlerLogger', () => {
     const handlerLogger = createHandlerLogger(mockLogger as never);
 
     handlerLogger.info('test info');
-    handlerLogger.error('test error', new Error('test'));
+    const error = new Error('test');
+    handlerLogger.error('test error', error);
+    handlerLogger.error('no error');
 
     expect(infoCalls).toEqual(['test info']);
-    expect(errorCalls).toEqual([{ msg: 'test error', err: new Error('test') }]);
+    // The error goes under a key, where a logger serializes and redacts it;
+    // spread as the whole record it lost its message and skipped redaction.
+    expect(errorCalls).toEqual([
+      { msg: 'test error', err: { error } },
+      { msg: 'no error', err: undefined },
+    ]);
+    expect(errorCalls[0]?.err).not.toBe(error);
+  });
+});
+
+describe('createReportErrorLogger', () => {
+  it('writes one masked record per error to runtime.reportError', () => {
+    const records: Array<Readonly<Record<string, unknown>>> = [];
+    const logger = createReportErrorLogger({
+      reportError: (record: Readonly<Record<string, unknown>>) => records.push(record),
+    } as never);
+
+    logger?.error(
+      'GraphQL subscription release failed',
+      new Error('cannot reach postgres://u:pw@db:5432/app'),
+    );
+    logger?.error('no error');
+
+    expect(records).toHaveLength(2);
+    expect(records[0]?.level).toBe('error');
+    expect(records[0]?.msg).toBe('GraphQL subscription release failed');
+    expect(JSON.stringify(records[0])).toContain('cannot reach');
+    expect(JSON.stringify(records[0])).not.toContain('u:pw');
+    expect(records[1]).toEqual({ level: 'error', msg: 'no error' });
+  });
+
+  it('is what the plugin hands the service when no LoggerPlugin is registered', async () => {
+    const records: Array<Readonly<Record<string, unknown>>> = [];
+    const plugin = GraphqlPlugin({
+      typeDefs: 'type Query { boom: String }',
+      resolvers: {
+        Query: {
+          boom: () => {
+            throw new Error('cannot reach postgres://dbuser:canary-pw@db:5432/app');
+          },
+        },
+      },
+    });
+    let registeredService: unknown;
+    await plugin.register({
+      router: { post: () => {}, get: () => {} },
+      services: {
+        register: (_token: string, service: unknown) => {
+          registeredService = service;
+        },
+        has: (token: string) => token === CAPABILITIES.RUNTIME,
+        get: () => ({
+          reportError: (record: Readonly<Record<string, unknown>>) => records.push(record),
+        }),
+      },
+      health: { register: () => {} },
+    } as unknown as Parameters<typeof plugin.register>[0]);
+
+    const service = registeredService as {
+      execute(params: { query: string }): Promise<unknown>;
+    };
+    await service.execute({ query: '{ boom }' });
+
+    const internal = records.filter((r) => r.msg === 'Internal GraphQL error');
+    expect(internal).toHaveLength(1);
+    expect(JSON.stringify(internal[0])).toContain('cannot reach');
+    expect(JSON.stringify(records)).not.toContain('canary-pw');
+  });
+
+  it('is undefined when the runtime has no reportError sink', () => {
+    expect(createReportErrorLogger({} as never)).toBeUndefined();
   });
 });
 
@@ -261,9 +333,10 @@ describe('GraphqlPlugin', () => {
       // ...but the operator does.
       const masked = errorCalls.filter((c) => c.msg === 'Internal GraphQL error');
       expect(masked.length).toBe(1);
-      expect(String((masked[0]!.err as { message?: string })?.message)).toContain(
-        'SECRET internal detail',
-      );
+      // Under an `error` key, where LoggerPlugin serializes and redacts it.
+      expect(
+        String((masked[0]!.err as { error?: { message?: string } })?.error?.message),
+      ).toContain('SECRET internal detail');
     });
 
     it('registers the service and both routes in schema-first mode', async () => {
@@ -422,6 +495,7 @@ describe('GraphqlPlugin', () => {
         },
         services: {
           register: (token: string, service: unknown) => registered.push([token, service]),
+          has: () => false,
         },
         health: {
           register: () => {},

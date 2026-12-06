@@ -9,8 +9,10 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { withHttpStatusHint } from '@setu-ts/common';
 import type {
   GraphqlConnectionInfo,
+  GraphqlExecutionResult,
   GraphqlOperationContext,
   GraphqlRequestParams,
   GraphqlSubscriptionOutcome,
@@ -93,6 +95,591 @@ async function init(handlers: ReturnType<typeof createWsHandlers>, conn: IWebSoc
 }
 
 describe('createWsHandlers', () => {
+  describe('a stream whose source fires after the client completed it', () => {
+    /**
+     * Behaves like an async generator: `return()` while a `next()` is pending
+     * does not settle that `next()` — the source still delivers its value.
+     */
+    function lateStream(): {
+      stream: AsyncIterable<GraphqlExecutionResult>;
+      fire: (value: GraphqlExecutionResult) => void;
+      fail: (error: unknown) => void;
+      returned: () => boolean;
+    } {
+      let returned = false;
+      let deliver: ((r: IteratorResult<GraphqlExecutionResult>) => void) | undefined;
+      let reject: ((e: unknown) => void) | undefined;
+      const iterator: AsyncIterator<GraphqlExecutionResult> = {
+        next: () =>
+          new Promise((resolve, rej) => {
+            deliver = resolve;
+            reject = rej;
+          }),
+        return: () => {
+          returned = true;
+          return Promise.resolve({ done: true, value: undefined });
+        },
+      };
+      return {
+        stream: { [Symbol.asyncIterator]: () => iterator },
+        fire: (value) => deliver?.({ done: false, value }),
+        fail: (error) => reject?.(error),
+        returned: () => returned,
+      };
+    }
+
+    function streamingService(
+      streams: Array<AsyncIterable<GraphqlExecutionResult>>,
+    ): IGraphqlService {
+      let call = 0;
+      return {
+        ...createMockService(() => ({ kind: 'single', status: 200, result: { data: {} } })),
+        subscribe: () => {
+          const stream = streams[call++] as AsyncIterable<GraphqlExecutionResult>;
+          const outcome: GraphqlSubscriptionOutcome = { kind: 'stream', status: 200, stream };
+          return Promise.resolve(outcome);
+        },
+      };
+    }
+
+    const subscribeX = encodeFrame({
+      type: GQL_SUBSCRIBE,
+      id: 'X',
+      payload: { query: 'subscription { tick }' },
+    });
+
+    it('sends nothing more under the id once the client completed it', async () => {
+      const first = lateStream();
+      const handlers = createWsHandlers(
+        streamingService([first.stream]),
+        {},
+        createFakeRuntime().runtime,
+      );
+      const conn = createMockConnection();
+      await init(handlers, conn);
+
+      await handlers.onMessage!(conn, subscribeX);
+      await handlers.onMessage!(conn, encodeFrame({ type: GQL_COMPLETE, id: 'X' }));
+      const before = conn.sent.length;
+
+      first.fire({ data: { tick: 'late' } });
+      await new Promise((r) => setTimeout(r, 5));
+
+      expect(conn.sent.slice(before)).toEqual([]);
+    });
+
+    it('sends no error frame under the id when the source fails after complete', async () => {
+      const first = lateStream();
+      const handlers = createWsHandlers(
+        streamingService([first.stream]),
+        {},
+        createFakeRuntime().runtime,
+      );
+      const conn = createMockConnection();
+      await init(handlers, conn);
+
+      await handlers.onMessage!(conn, subscribeX);
+      await handlers.onMessage!(conn, encodeFrame({ type: GQL_COMPLETE, id: 'X' }));
+      const before = conn.sent.length;
+
+      first.fail(new Error('formatError threw'));
+      await new Promise((r) => setTimeout(r, 5));
+
+      expect(conn.sent.slice(before)).toEqual([]);
+    });
+
+    it("never sends the first stream's data or completion under a reused id", async () => {
+      const first = lateStream();
+      const later = lateStream();
+      const handlers = createWsHandlers(
+        streamingService([first.stream, later.stream]),
+        {},
+        createFakeRuntime().runtime,
+      );
+      const conn = createMockConnection();
+      await init(handlers, conn);
+
+      await handlers.onMessage!(conn, subscribeX);
+      await handlers.onMessage!(conn, encodeFrame({ type: GQL_COMPLETE, id: 'X' }));
+      await handlers.onMessage!(conn, subscribeX); // the later operation reuses X
+      const before = conn.sent.length;
+
+      first.fire({ data: { tick: 'stale' } });
+      await new Promise((r) => setTimeout(r, 5));
+
+      expect(conn.sent.slice(before)).toEqual([]);
+      // The later operation is still tracked: the client's `complete` stops it.
+      await handlers.onMessage!(conn, encodeFrame({ type: GQL_COMPLETE, id: 'X' }));
+      expect(later.returned()).toBe(true);
+    });
+  });
+
+  describe('a source whose release fails', () => {
+    function failingReleaseService(release: () => unknown): IGraphqlService {
+      const iterator = {
+        next: () => new Promise<IteratorResult<GraphqlExecutionResult>>(() => {}),
+        return: release,
+      } as AsyncIterator<GraphqlExecutionResult>;
+      const outcome: GraphqlSubscriptionOutcome = {
+        kind: 'stream',
+        status: 200,
+        stream: { [Symbol.asyncIterator]: () => iterator },
+      };
+      return createMockService(() => outcome);
+    }
+
+    async function unhandledDuring(action: () => Promise<void> | void): Promise<unknown[]> {
+      const seen: unknown[] = [];
+      const listener = (reason: unknown): void => {
+        seen.push(reason);
+      };
+      process.on('unhandledRejection', listener);
+      try {
+        await action();
+        await new Promise((r) => setTimeout(r, 10));
+      } finally {
+        process.off('unhandledRejection', listener);
+      }
+      return seen;
+    }
+
+    it.each([
+      ['rejects', (): unknown => Promise.reject(new Error('cursor close failed'))],
+      [
+        'throws',
+        (): unknown => {
+          throw new Error('cursor close failed');
+        },
+      ],
+    ] as const)('leaves no unhandled rejection when return() %s', async (_how, release) => {
+      for (const end of ['complete', 'close'] as const) {
+        const logged: string[] = [];
+        const handlers = createWsHandlers(
+          failingReleaseService(release),
+          {},
+          createFakeRuntime().runtime,
+          null,
+          { error: (msg: string) => logged.push(msg) },
+        );
+        const conn = createMockConnection();
+        await init(handlers, conn);
+        await handlers.onMessage!(
+          conn,
+          encodeFrame({ type: GQL_SUBSCRIBE, id: '1', payload: { query: 'subscription { t }' } }),
+        );
+        await new Promise((r) => setTimeout(r, 2));
+
+        const unhandled = await unhandledDuring(() =>
+          end === 'complete'
+            ? handlers.onMessage!(conn, encodeFrame({ type: GQL_COMPLETE, id: '1' }))
+            : handlers.onClose!(conn, { code: 1000, reason: '' } as CloseEvent),
+        );
+
+        expect(unhandled, end).toEqual([]);
+        expect(logged, end).toEqual(['GraphQL WebSocket subscription release failed']);
+      }
+    });
+  });
+
+  it('reports a failed release of a stream completed while it was resolving', async () => {
+    const logged: string[] = [];
+    let resolveSubscribe: ((o: GraphqlSubscriptionOutcome) => void) | undefined;
+    const service: IGraphqlService = {
+      ...createMockService(() => ({ kind: 'single', status: 200, result: { data: {} } })),
+      subscribe: () =>
+        new Promise<GraphqlSubscriptionOutcome>((resolve) => {
+          resolveSubscribe = resolve;
+        }),
+    };
+    const handlers = createWsHandlers(service, {}, createFakeRuntime().runtime, null, {
+      error: (msg: string) => logged.push(msg),
+    });
+    const conn = createMockConnection();
+    await init(handlers, conn);
+
+    const subscribing = handlers.onMessage!(
+      conn,
+      encodeFrame({ type: GQL_SUBSCRIBE, id: '1', payload: { query: 'subscription { t }' } }),
+    );
+    await handlers.onMessage!(conn, encodeFrame({ type: GQL_COMPLETE, id: '1' }));
+    const iterator = {
+      next: () => new Promise<IteratorResult<GraphqlExecutionResult>>(() => {}),
+      return: () => Promise.reject(new Error('cursor close failed')),
+    } as AsyncIterator<GraphqlExecutionResult>;
+    resolveSubscribe?.({
+      kind: 'stream',
+      status: 200,
+      stream: { [Symbol.asyncIterator]: () => iterator },
+    });
+    await subscribing;
+    await new Promise((r) => setTimeout(r, 2));
+
+    expect(logged).toEqual(['GraphQL WebSocket subscription release failed']);
+    expect(conn.sent).toHaveLength(1); // the ack only
+  });
+
+  it('does not release a completed stream again when its pending pull then rejects', async () => {
+    let releases = 0;
+    let rejectPull: ((e: unknown) => void) | undefined;
+    const iterator = {
+      next: () =>
+        new Promise<IteratorResult<GraphqlExecutionResult>>((_resolve, reject) => {
+          rejectPull = reject;
+        }),
+      return: () => {
+        releases += 1;
+        rejectPull?.(new Error('closed'));
+        return Promise.resolve({ done: true as const, value: undefined });
+      },
+    } as AsyncIterator<GraphqlExecutionResult>;
+    const service = createMockService(() => ({
+      kind: 'stream',
+      status: 200,
+      stream: { [Symbol.asyncIterator]: () => iterator },
+    }));
+    const handlers = createWsHandlers(service, {}, createFakeRuntime().runtime);
+    const conn = createMockConnection();
+    await init(handlers, conn);
+
+    await handlers.onMessage!(
+      conn,
+      encodeFrame({ type: GQL_SUBSCRIBE, id: '1', payload: { query: 'subscription { t }' } }),
+    );
+    await new Promise((r) => setTimeout(r, 2));
+    await handlers.onMessage!(conn, encodeFrame({ type: GQL_COMPLETE, id: '1' }));
+    await new Promise((r) => setTimeout(r, 5));
+
+    expect(releases).toBe(1);
+  });
+
+  it('releases the source when the stream itself rejects', async () => {
+    let releases = 0;
+    const iterator = {
+      next: () => Promise.reject(new Error('iterator misbehaved')),
+      return: () => {
+        releases += 1;
+        return Promise.resolve({ done: true as const, value: undefined });
+      },
+    } as AsyncIterator<GraphqlExecutionResult>;
+    const service = createMockService(() => ({
+      kind: 'stream',
+      status: 200,
+      stream: { [Symbol.asyncIterator]: () => iterator },
+    }));
+    const handlers = createWsHandlers(service, {}, createFakeRuntime().runtime);
+    const conn = createMockConnection();
+    await init(handlers, conn);
+
+    await handlers.onMessage!(
+      conn,
+      encodeFrame({ type: GQL_SUBSCRIBE, id: '1', payload: { query: 'subscription { t }' } }),
+    );
+    await new Promise((r) => setTimeout(r, 5));
+
+    expect(decodeFrame(conn.sent[1])?.type).toBe(GQL_ERROR);
+    expect(releases).toBe(1);
+  });
+
+  describe('a late failure never releases a later operation that reused the id', () => {
+    /** An iterator whose `next` never settles until `return` is called. */
+    function pendingStream(): { stream: AsyncIterable<unknown>; returned: () => boolean } {
+      let returned = false;
+      let release: (() => void) | undefined;
+      const iterator: AsyncIterator<unknown> = {
+        next: () =>
+          new Promise<IteratorResult<unknown>>((resolve) => {
+            release = () => resolve({ done: true, value: undefined });
+          }),
+        return: () => {
+          returned = true;
+          release?.();
+          return Promise.resolve({ done: true, value: undefined });
+        },
+      };
+      return { stream: { [Symbol.asyncIterator]: () => iterator }, returned: () => returned };
+    }
+
+    it.each([
+      ['throws', (settle: { reject: (e: unknown) => void }) => settle.reject(new Error('boom'))],
+      [
+        'returns a request error',
+        (settle: { resolve: (o: GraphqlSubscriptionOutcome) => void }) =>
+          settle.resolve({ kind: 'error', status: 400, result: { errors: [{ message: 'bad' }] } }),
+      ],
+    ] as const)(
+      'when the first operation %s after the client completed it and reused its id',
+      async (_how, finish) => {
+        const later = pendingStream();
+        let firstSettle!: {
+          resolve: (o: GraphqlSubscriptionOutcome) => void;
+          reject: (e: unknown) => void;
+        };
+        let calls = 0;
+        const service: IGraphqlService = {
+          ...createMockService(() => ({ kind: 'single', status: 200, result: { data: {} } })),
+          subscribe: () => {
+            calls += 1;
+            if (calls === 1) {
+              return new Promise<GraphqlSubscriptionOutcome>((resolve, reject) => {
+                firstSettle = { resolve, reject };
+              });
+            }
+            const outcome: GraphqlSubscriptionOutcome = {
+              kind: 'stream',
+              status: 200,
+              stream: later.stream as AsyncIterable<GraphqlExecutionResult>,
+            };
+            return Promise.resolve(outcome);
+          },
+        };
+        const handlers = createWsHandlers(service, {}, createFakeRuntime().runtime);
+        const conn = createMockConnection();
+        await init(handlers, conn);
+
+        const subscribe = encodeFrame({
+          type: GQL_SUBSCRIBE,
+          id: 'X',
+          payload: { query: 'subscription { tick }' },
+        });
+        const first = handlers.onMessage!(conn, subscribe);
+        await handlers.onMessage!(conn, encodeFrame({ type: GQL_COMPLETE, id: 'X' }));
+        await handlers.onMessage!(conn, subscribe); // the later operation, now streaming
+
+        (finish as (s: typeof firstSettle) => void)(firstSettle);
+        await first;
+
+        // The later operation is still tracked: the client's `complete` stops it.
+        await handlers.onMessage!(conn, encodeFrame({ type: GQL_COMPLETE, id: 'X' }));
+        expect(later.returned()).toBe(true);
+      },
+    );
+  });
+
+  describe('a throw from the subscribe phase', () => {
+    function throwingService(onSubscribe?: () => void): IGraphqlService {
+      return {
+        ...createMockService(() => ({ kind: 'single', status: 200, result: { data: {} } })),
+        subscribe: () => {
+          onSubscribe?.();
+          return Promise.reject(new RangeError('Invalid count value: -1'));
+        },
+      };
+    }
+
+    it('logs it, answers the operation with the masked internal error and frees the id', async () => {
+      const logged: Array<{ msg: string; err: unknown }> = [];
+      const logger = { error: (msg: string, err?: unknown) => logged.push({ msg, err }) };
+      const handlers = createWsHandlers(
+        throwingService(),
+        {},
+        createFakeRuntime().runtime,
+        null,
+        logger,
+      );
+      const conn = createMockConnection();
+      await init(handlers, conn);
+
+      await handlers.onMessage!(
+        conn,
+        encodeFrame({ type: GQL_SUBSCRIBE, id: '1', payload: { query: '{ t }' } }),
+      );
+
+      const frame = decodeFrame(conn.sent[1]);
+      expect(frame).toEqual({
+        type: GQL_ERROR,
+        id: '1',
+        payload: [
+          { message: 'Internal server error', extensions: { code: 'INTERNAL_SERVER_ERROR' } },
+        ],
+      });
+      expect(JSON.stringify(conn.sent)).not.toContain('Invalid count value');
+      expect(logged).toHaveLength(1);
+      expect(logged[0]?.msg).toBe('GraphQL WebSocket subscribe failed');
+
+      // The id was released: reusing it is not a duplicate subscriber (4409).
+      await handlers.onMessage!(
+        conn,
+        encodeFrame({ type: GQL_SUBSCRIBE, id: '1', payload: { query: '{ t }' } }),
+      );
+      expect(conn.closed).toBeUndefined();
+      expect(conn.sent).toHaveLength(3);
+    });
+
+    it('sends nothing when the connection closed while the operation resolved', async () => {
+      const conn = createMockConnection();
+      const handlers = createWsHandlers(
+        throwingService(() => conn.close(1000)),
+        {},
+        createFakeRuntime().runtime,
+      );
+      await init(handlers, conn);
+
+      await handlers.onMessage!(
+        conn,
+        encodeFrame({ type: GQL_SUBSCRIBE, id: '1', payload: { query: '{ t }' } }),
+      );
+
+      expect(conn.sent).toHaveLength(1); // the ack only
+    });
+
+    it('keeps a caller error thrown in the subscribe phase as a caller error, unlogged', async () => {
+      const logged: unknown[] = [];
+      const service: IGraphqlService = {
+        ...createMockService(() => ({ kind: 'single', status: 200, result: { data: {} } })),
+        subscribe: () =>
+          Promise.reject(
+            withHttpStatusHint(new Error('token store said: secret'), {
+              status: 401,
+              title: 'Unauthorized',
+              detail: 'Sign in first',
+            }),
+          ),
+      };
+      const handlers = createWsHandlers(service, {}, createFakeRuntime().runtime, null, {
+        error: (msg: string) => logged.push(msg),
+      });
+      const conn = createMockConnection();
+      await init(handlers, conn);
+
+      await handlers.onMessage!(
+        conn,
+        encodeFrame({ type: GQL_SUBSCRIBE, id: '1', payload: { query: '{ t }' } }),
+      );
+
+      expect(decodeFrame(conn.sent[1])).toEqual({
+        type: GQL_ERROR,
+        id: '1',
+        payload: [{ message: 'Sign in first', extensions: { code: 'UNAUTHENTICATED' } }],
+      });
+      expect(JSON.stringify(conn.sent)).not.toContain('secret');
+      expect(logged).toHaveLength(0);
+    });
+
+    it('answers an APQ store failure with the masked internal error and frees the id', async () => {
+      const logged: string[] = [];
+      const apq = { resolve: () => Promise.reject(new Error('cache store down')) };
+      const handlers = createWsHandlers(
+        createMockService(() => ({ kind: 'single', status: 200, result: { data: {} } })),
+        {},
+        createFakeRuntime().runtime,
+        apq,
+        { error: (msg: string) => logged.push(msg) },
+      );
+      const conn = createMockConnection();
+      await init(handlers, conn);
+
+      await handlers.onMessage!(
+        conn,
+        encodeFrame({ type: GQL_SUBSCRIBE, id: '1', payload: { query: '{ t }' } }),
+      );
+
+      expect(decodeFrame(conn.sent[1])?.payload).toEqual([
+        { message: 'Internal server error', extensions: { code: 'INTERNAL_SERVER_ERROR' } },
+      ]);
+      expect(logged).toEqual(['GraphQL WebSocket subscribe failed']);
+    });
+
+    it('reports to runtime.reportError, userinfo masked, when no logger is registered', async () => {
+      const records: Array<Readonly<Record<string, unknown>>> = [];
+      const { runtime } = createFakeRuntime();
+      Object.assign(runtime, {
+        reportError: (record: Readonly<Record<string, unknown>>) => records.push(record),
+      });
+      const service: IGraphqlService = {
+        ...createMockService(() => ({ kind: 'single', status: 200, result: { data: {} } })),
+        subscribe: () => Promise.reject(new Error('cannot reach redis://user:pw@cache:6379')),
+      };
+      const handlers = createWsHandlers(service, {}, runtime);
+      const conn = createMockConnection();
+      await init(handlers, conn);
+
+      await handlers.onMessage!(
+        conn,
+        encodeFrame({ type: GQL_SUBSCRIBE, id: '1', payload: { query: '{ t }' } }),
+      );
+
+      expect(records).toHaveLength(1);
+      expect(records[0]?.msg).toBe('GraphQL WebSocket subscribe failed');
+      expect(records[0]?.level).toBe('error');
+      expect(JSON.stringify(records[0])).not.toContain('user:pw');
+    });
+
+    it('answers a revoked Proxy thrown in the subscribe phase with the masked error', async () => {
+      const { proxy, revoke } = Proxy.revocable({}, {});
+      revoke();
+      const service: IGraphqlService = {
+        ...createMockService(() => ({ kind: 'single', status: 200, result: { data: {} } })),
+        subscribe: () => Promise.reject(proxy),
+      };
+      const handlers = createWsHandlers(service, {}, createFakeRuntime().runtime, null, {
+        error: () => {},
+      });
+      const conn = createMockConnection();
+      await init(handlers, conn);
+
+      await handlers.onMessage!(
+        conn,
+        encodeFrame({ type: GQL_SUBSCRIBE, id: '1', payload: { query: '{ t }' } }),
+      );
+
+      expect(decodeFrame(conn.sent[1])?.payload).toEqual([
+        { message: 'Internal server error', extensions: { code: 'INTERNAL_SERVER_ERROR' } },
+      ]);
+    });
+
+    it('does not report a failed APQ refusal send as a subscribe failure', async () => {
+      const logged: string[] = [];
+      const apq = {
+        resolve: () => ({
+          ok: false as const,
+          message: 'PersistedQueryNotFound',
+          code: 'PERSISTED_QUERY_NOT_FOUND',
+          status: 200,
+        }),
+      };
+      const handlers = createWsHandlers(
+        createMockService(() => ({ kind: 'single', status: 200, result: { data: {} } })),
+        {},
+        createFakeRuntime().runtime,
+        apq,
+        { error: (msg: string) => logged.push(msg) },
+      );
+      const conn = createMockConnection();
+      await init(handlers, conn);
+      let sends = 0;
+      conn.send = () => {
+        sends += 1;
+        throw new Error('socket went away');
+      };
+
+      await expect(
+        handlers.onMessage!(
+          conn,
+          encodeFrame({ type: GQL_SUBSCRIBE, id: '1', payload: { query: '{ t }' } }),
+        ),
+      ).rejects.toThrow('socket went away');
+      expect(sends).toBe(1);
+      expect(logged).toEqual([]);
+    });
+
+    it('still answers the client when the logger itself throws', async () => {
+      const handlers = createWsHandlers(throwingService(), {}, createFakeRuntime().runtime, null, {
+        error: () => {
+          throw new Error('logger down');
+        },
+      });
+      const conn = createMockConnection();
+      await init(handlers, conn);
+
+      await handlers.onMessage!(
+        conn,
+        encodeFrame({ type: GQL_SUBSCRIBE, id: '1', payload: { query: '{ t }' } }),
+      );
+
+      expect(decodeFrame(conn.sent[1])?.type).toBe(GQL_ERROR);
+    });
+  });
+
   it('returns handlers object', () => {
     const service = createMockService(() => ({
       kind: 'single',

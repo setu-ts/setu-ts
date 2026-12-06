@@ -80,27 +80,141 @@ function isTenant(value: unknown): value is ITenant {
  * from the source becomes a final masked error payload rather than a rejection
  * the transport has to invent a wire shape for.
  *
- * `return()` is forwarded to the source in `finally`, so a client disconnect
- * still runs a generator-based producer's own cleanup.
+ * Hand-written rather than an async generator, so `return()` reaches the source
+ * at once, even before the first `next()` and while a `next()` is pending (a
+ * source that itself queues `return()` behind a pending `next()`, as an async
+ * generator does, still settles that `next()` first; its value is dropped). An
+ * async generator ends without running its body when returned before it
+ * starts, which skipped the source's `return()`: a client that completed an
+ * operation while `subscribe()` was resolving left a producer (a PubSub
+ * listener, a database watch) open for the life of the process. The source is
+ * released exactly once — on `return()`, when it finishes, or after its
+ * failure becomes the final masked payload. A failed release reaches one
+ * place: the caller of the `return()` that started it, or the logger when the
+ * stream ended on its own (a later `return()` then resolves).
+ *
+ * @param source - The live subscription from graphql
+ * @param options - Masking options
+ * @returns An async iterator of masked payloads
  */
-async function* maskStream(
+function maskStream(
   source: AsyncIterable<GraphqlExecutionResult>,
   options: MaskOptions,
-): AsyncGenerator<GraphqlExecutionResult, void, undefined> {
+): AsyncIterableIterator<GraphqlExecutionResult> {
   const iterator = source[Symbol.asyncIterator]();
-  try {
-    while (true) {
-      const { done, value } = await iterator.next();
-      if (done) {
-        return;
-      }
-      yield maskErrors(value, options) as GraphqlExecutionResult;
+  let released = false;
+  let returned = false;
+  // The source's release, started once: every later `return()` awaits the same
+  // promise, so none reports done before the source has actually closed (or
+  // misses that its close failed).
+  let releasing: Promise<void> | undefined;
+  // Set when the stream ended on its own and started the release: its failure
+  // is then logged here, so a later consumer `return()` does not hand the same
+  // error to a transport that would report it a second time.
+  let releasedByStream = false;
+  // `return()` from the consumer: the source's own release outcome is the
+  // caller's to handle (the WebSocket transport reports it; SSE drops it).
+  const release = (): Promise<void> => {
+    if (releasing === undefined) {
+      released = true;
+      releasing = (async () => {
+        await iterator.return?.();
+      })();
     }
-  } catch (e) {
-    yield maskErrors({ errors: [toInternalError(e)] }, options) as GraphqlExecutionResult;
-  } finally {
-    await iterator.return?.();
-  }
+    return releasing;
+  };
+  // The stream ending on its own (done, or a source failure turned into the
+  // final payload): a failed release is logged here and never replaces what
+  // the consumer receives.
+  const releaseQuietly = async (): Promise<void> => {
+    if (releasing === undefined) releasedByStream = true;
+    try {
+      await release();
+    } catch (error) {
+      try {
+        options.logger?.error('GraphQL subscription release failed', error);
+      } catch {
+        // Reporting must never replace the stream's final payload.
+      }
+    }
+  };
+  // An application `formatError` (or a logger) that throws while a payload is
+  // masked ends the stream with a generic error on the wire; the operator is
+  // told why, once.
+  const reportFormatFailure = (error: unknown): void => {
+    try {
+      options.logger?.error('GraphQL subscription payload could not be formatted', error);
+    } catch {
+      // Reporting must never replace the failure the consumer receives.
+    }
+  };
+  const finished: IteratorResult<GraphqlExecutionResult> = { done: true, value: undefined };
+
+  // One pull at a time, in order: a consumer that asks for two results before
+  // the first settles gets them in the order the source produced them.
+  // `return()` stays outside this queue, so it reaches the source at once.
+  let queue: Promise<unknown> = Promise.resolve();
+  const pull = async (): Promise<IteratorResult<GraphqlExecutionResult>> => {
+    if (released) return finished;
+    let step: IteratorResult<GraphqlExecutionResult>;
+    try {
+      step = await iterator.next();
+    } catch (e) {
+      // A source that rejects its pending `next()` because it was returned
+      // is ending, not failing: nothing is delivered after `return()`.
+      if (released) return finished;
+      let payload: GraphqlExecutionResult;
+      try {
+        payload = maskErrors({ errors: [toInternalError(e)] }, options) as GraphqlExecutionResult;
+      } catch (formatFailure) {
+        reportFormatFailure(formatFailure);
+        throw formatFailure;
+      } finally {
+        // Released even when masking itself throws (an application
+        // `formatError` or a logger that throws): the source must not leak.
+        await releaseQuietly();
+      }
+      // A consumer `return()` that arrived while the release was in flight
+      // ends the stream: nothing after it.
+      if (returned) return finished;
+      return { done: false, value: payload };
+    }
+    // A source that queues `return()` behind a pending `next()` (an async
+    // generator does) still settles that `next()` with a value: drop it.
+    if (released) return finished;
+    if (step.done) {
+      await releaseQuietly();
+      return finished;
+    }
+    try {
+      return { done: false, value: maskErrors(step.value, options) as GraphqlExecutionResult };
+    } catch (error) {
+      // Masking threw: the stream cannot continue, so release the source
+      // before the failure reaches the consumer.
+      reportFormatFailure(error);
+      await releaseQuietly();
+      throw error;
+    }
+  };
+
+  const masked: AsyncIterableIterator<GraphqlExecutionResult> = {
+    [Symbol.asyncIterator]: () => masked,
+    next: () => {
+      const result = queue.then(pull, pull);
+      queue = result.catch(() => undefined);
+      return result;
+    },
+    return: async () => {
+      returned = true;
+      const closing = release();
+      // The stream's own release already logged its failure: wait for the
+      // close, but do not pass the same error on.
+      if (releasedByStream) await closing.catch(() => undefined);
+      else await closing;
+      return finished;
+    },
+  };
+  return masked;
 }
 
 /**
@@ -115,6 +229,8 @@ export class GraphqlService implements IGraphqlService {
   #validationRules: unknown[]; // A1: built once at construction, reused per request
   #maxDepth: number;
   #maxNodes: number;
+  #maxTokens: number;
+  #maxNestingDepth: number;
   #introspection: boolean;
   #maskInternalErrors: boolean;
   #formatError: (error: unknown) => unknown;
@@ -138,15 +254,30 @@ export class GraphqlService implements IGraphqlService {
        * caller constructing this service directly should not have to opt out.
        */
       maxNodes?: number;
+      /**
+       * Lexical-token budget applied by the parser; `0` disables it. Optional
+       * for the same reason as `maxNodes` — the plugin option it mirrors has a
+       * default, and a caller constructing this service directly should not
+       * have to restate it.
+       */
+      maxTokens?: number;
+      /**
+       * Maximum nesting of `{` and `[`, checked before parse; `0` disables it.
+       * Optional for the same reason as `maxNodes`.
+       */
+      maxNestingDepth?: number;
       introspection: boolean;
       maskInternalErrors: boolean;
       formatError?: (error: unknown) => unknown;
       buildContext?: (input: GraphqlContextInput) => unknown | Promise<unknown>;
       rootValue?: unknown;
       /**
-       * Sink for masked internal errors. Supplied by the plugin from
-       * `IPluginContext.logger`; `IRequestContext` carries no logger, so this is
-       * the only path by which a masked error reaches an operator.
+       * Sink for masked internal errors, failed subscription releases and subscription payloads `formatError` could not format.
+       * Supplied by the plugin as an adapter over `IPluginContext.logger` (the
+       * error under an `error` key), or over `runtime.reportError` when no
+       * logger is registered; `IRequestContext` carries no logger, so this is the
+       * only path by which a masked error reaches an operator. It receives the
+       * raw thrown value: do not pass `IPluginContext.logger` itself.
        */
       logger?: GraphqlLogger;
       /** Plugin-level registry (for WS subscription context). */
@@ -158,6 +289,20 @@ export class GraphqlService implements IGraphqlService {
     this.#endpoint = options.endpoint;
     this.#documentCache = new DocumentCache(options.documentCacheSize);
     this.#customValidationRules = options.validationRules;
+    // Validated here for the same reason as `maxNodes` below: BOTH documented
+    // entry points are guarded even though the plugin factory passes
+    // `maxDepth ?? 10`. `NaN` is again the value that matters — every
+    // comparison against it is `false`, so `depth > NaN` never reports and the
+    // depth limit is silently INERT while reading as configured. `Infinity`
+    // and a negative or fractional value cannot bound anything either, and
+    // `Number(env.GRAPHQL_MAX_DEPTH)` of an unset variable is exactly `NaN`.
+    // `0` disables the rule deliberately and is accepted.
+    if (!Number.isSafeInteger(options.maxDepth) || options.maxDepth < 0) {
+      throw new Error(
+        `GraphqlService: maxDepth must be a non-negative integer, received ` +
+          `${String(options.maxDepth)}. Use 0 to disable the depth limit.`,
+      );
+    }
     this.#maxDepth = options.maxDepth;
     // Validated here rather than in the plugin factory so BOTH documented
     // entry points are guarded: `GraphqlService` is barrel-exported and an
@@ -178,6 +323,34 @@ export class GraphqlService implements IGraphqlService {
       );
     }
     this.#maxNodes = options.maxNodes ?? 0;
+    // Validated here for the same reason as `maxNodes`: BOTH documented entry
+    // points are guarded. `NaN` is again the value that matters — the parser's
+    // token count is compared against it, and a non-number cannot bound
+    // anything, so the limit would be silently INERT while reading as
+    // configured. `0` disables the limit deliberately and is accepted.
+    if (
+      options.maxTokens !== undefined &&
+      (!Number.isSafeInteger(options.maxTokens) || options.maxTokens < 0)
+    ) {
+      throw new Error(
+        `GraphqlService: maxTokens must be a non-negative integer, received ${String(options.maxTokens)}. Use 0 to disable the token limit.`,
+      );
+    }
+    this.#maxTokens = options.maxTokens ?? 15_000;
+    // Validated here for the same reason as `maxTokens`: BOTH documented entry
+    // points are guarded. `NaN` is again the value that matters — every
+    // comparison against it is `false`, so the limit would be silently INERT
+    // while reading as configured. `0` disables the limit deliberately and is
+    // accepted.
+    if (
+      options.maxNestingDepth !== undefined &&
+      (!Number.isSafeInteger(options.maxNestingDepth) || options.maxNestingDepth < 0)
+    ) {
+      throw new Error(
+        `GraphqlService: maxNestingDepth must be a non-negative integer, received ${String(options.maxNestingDepth)}. Use 0 to disable the nesting limit.`,
+      );
+    }
+    this.#maxNestingDepth = options.maxNestingDepth ?? 200;
     this.#introspection = options.introspection;
     this.#maskInternalErrors = options.maskInternalErrors;
     // formatError is only used when masking errors; default to identity when not masking
@@ -219,6 +392,12 @@ export class GraphqlService implements IGraphqlService {
     const input: GraphqlContextInput = { services, request };
     if (connection) {
       input.connection = connection;
+    }
+    // Never assign `undefined`: `exactOptionalPropertyTypes` is on, and the
+    // absence of a request context (the WebSocket transport, a server-side
+    // call made without one) is exactly the same information as no member.
+    if (context.requestContext !== undefined) {
+      input.requestContext = context.requestContext;
     }
     return input;
   }
@@ -269,6 +448,8 @@ export class GraphqlService implements IGraphqlService {
       runtime: this.#runtime,
       documentCache: this.#documentCache,
       validationRules: this.#validationRules, // A1: use pre-built rules
+      maxTokens: this.#maxTokens,
+      maxNestingDepth: this.#maxNestingDepth,
       operationName: params.operationName ?? '',
       variableValues: params.variables ?? {},
       contextValue,
@@ -343,6 +524,8 @@ export class GraphqlService implements IGraphqlService {
       runtime: this.#runtime,
       documentCache: this.#documentCache,
       validationRules: this.#validationRules,
+      maxTokens: this.#maxTokens,
+      maxNestingDepth: this.#maxNestingDepth,
       ...(params.operationName ? { operationName: params.operationName } : {}),
       variableValues: params.variables ?? {},
       contextValue,

@@ -3670,7 +3670,7 @@
       },
       "jsr:@setu-ts/graphql-plugin@0.13.0": {
         "dependencies": [
-          "npm:graphql@16",
+          "npm:graphql@^16.6.0",
           "npm:vitest@5.0.3"
         ]
       },

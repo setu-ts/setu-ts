@@ -40,7 +40,7 @@
     "@setu-ts/common": "workspace:^"
   },
   "peerDependencies": {
-    "graphql": "^16"
+    "graphql": "^16.6.0"
   },
   "peerDependenciesMeta": {
     "graphql": {
@@ -54,7 +54,7 @@
     "@setu-ts/runtime": "workspace:^",
     "@setu-ts/websocket-plugin": "workspace:^",
     "@types/node": "^24",
-    "graphql": "^16",
+    "graphql": "^16.6.0",
     "typescript": "6.0.3",
     "vitest": "5.0.3"
   }

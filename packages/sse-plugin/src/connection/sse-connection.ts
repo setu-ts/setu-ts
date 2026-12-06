@@ -113,12 +113,27 @@ export class SseConnection implements IConn {
     return this.#isOpen;
   }
 
-  /** Enqueue an encoded SSE message. */
+  /**
+   * Enqueue an encoded SSE message.
+   *
+   * Once the connection is closed this does nothing — no throw, nothing
+   * written; check {@linkcode isOpen} before sending.
+   *
+   * @param msg - The message to encode and send
+   * @throws {TypeError} If the message cannot be encoded (see SseMessage)
+   */
   send(msg: SseMessage): void {
     this.#enqueue(() => encodeSseMessage(msg));
   }
 
-  /** Enqueue a plain-text comment frame. */
+  /**
+   * Enqueue a plain-text comment frame (`: <text>\n\n` for a single-line text).
+   *
+   * Once the connection is closed this does nothing — no throw, nothing
+   * written; check {@linkcode isOpen} before sending.
+   *
+   * @param text - The comment text
+   */
   comment(text: string): void {
     this.#enqueue(() => encodeSseComment(text));
   }

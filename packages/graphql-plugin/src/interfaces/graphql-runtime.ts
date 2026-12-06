@@ -212,7 +212,10 @@ export type GraphqlSubscribeResultLike =
  * synchronously.
  */
 export interface GraphqlRuntime {
-  parse(source: unknown): GraphqlDocumentNodeLike;
+  parse(
+    source: unknown,
+    options?: { maxTokens?: number; maxLexicalTokens?: number },
+  ): GraphqlDocumentNodeLike;
   validate(
     schema: GraphqlSchemaLike,
     document: GraphqlDocumentNodeLike,
@@ -279,8 +282,14 @@ export interface GraphqlRuntime {
  * genuine `graphql` module assign here.
  */
 export interface GraphqlModuleLike {
-  /** Parse a query/mutation/subscription document. */
-  parse(source: unknown): unknown;
+  /**
+   * Parse a query/mutation/subscription document.
+   *
+   * An injected module MUST honour `maxTokens` or `maxLexicalTokens` (graphql
+   * 16.6 or newer reads one of them). The plugin passes both keys, so a module
+   * on either side of the 16.15 rename reads the budget.
+   */
+  parse(source: unknown, options?: { maxTokens?: number; maxLexicalTokens?: number }): unknown;
   /** Validate a document against a schema; returns validation errors. */
   validate(schema: GraphqlSchemaLike, document: unknown, rules?: readonly unknown[]): unknown;
   /** Execute a document; the result carries `data` and/or `errors`. */

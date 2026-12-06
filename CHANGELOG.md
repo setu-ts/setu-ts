@@ -434,6 +434,84 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **BREAKING — `@setu-ts/graphql-plugin` (M143u, !15).** `GraphqlPlugin({ apq: { ttlSeconds } })`
+  (and a directly built `ApqResolver`) now refuses a `ttlSeconds` that is not a finite number above
+  0 with a `RangeError` when the plugin registers, whether or not a cache store is registered. With
+  a cache store, such a value was already broken: `0` or a negative value kept nothing in the
+  memory, Redis or Cloudflare KV store, so every hash-only request got `PersistedQueryNotFound`, and
+  `NaN` (for example `Number(process.env.APQ_TTL)` with the variable unset) made each request that
+  sent a document with its hash fail on the memory and Redis stores (what Cloudflare KV does with it
+  is not verified). Without a cache store the in-process fallback ignored the TTL, so an app that
+  passed such a value started and served APQ, and now fails at startup. Omit `ttlSeconds` for the
+  300-second default. `apq.maxEntries` is refused the same way unless it is a whole number of at
+  least 1: the fallback evicts only when its size reaches the bound, so `NaN` or `Infinity` let any
+  client grow it without limit by sending distinct document-and-hash pairs, and `0` or a negative
+  value kept one entry. Omit it for the 1000-entry default.
+- **BREAKING — `@setu-ts/graphql-plugin` (M143u, !15).** `GraphqlPlugin({ maxTokens })` bounds a
+  document's lexical tokens at parse (default 15000, `0` disables): an oversized document gets a
+  parse error before any validation rule runs. `GraphqlPlugin({ maxNestingDepth })` (default 200,
+  `0` disables) bounds the nesting of `{` and `[` in the source before parsing, so a deeply nested
+  document is answered like a parse error without ever reaching the parser; the same limit bounds
+  objects and arrays in `variables` (the variables object itself counts as level 1), which graphql
+  otherwise coerces recursively. A message that is the engine's stack overflow is masked like an
+  internal error. A document that still exhausts the engine's call stack during parse or validation
+  is answered with `Document is too complex to process`, never a 500. The standard introspection
+  query is about 160 tokens, and both values are validated like `maxNodes` — a `NaN`, `Infinity`,
+  negative or fractional value is refused when the plugin registers. The plugin's graphql peer range
+  is now `^16.6.0`. The `maxNodes` counter now walks with an explicit stack, like the depth walk; a
+  ~2,000-fragment chain with `maxNodes` set, or a ~10,000-fragment chain at any setting, used to
+  overflow validation and answer 500 (no reply over WebSocket).
+- **BREAKING — `@setu-ts/sse-plugin`, `@setu-ts/common` (M143u, !15; V13-282, V13-314).** A string
+  `data` is now split into `data:` lines at every line terminator the browser recognises (`\r\n`,
+  `\r` and `\n`), so a `\r` inside data can no longer end the field and forge a second field or
+  event. An `id` containing a line break or NUL (U+0000), an `event` containing a line break, a
+  non-string `id` or `event`, or a `retry` that is not a non-negative whole number of milliseconds
+  are now refused: `ISseConnection.send(msg)` and `SseChannel.publish(msg)` throw a `TypeError`
+  naming the problem and write nothing, where they used to write a broken frame. `publish` now
+  checks the message once BEFORE delivering, so a message it cannot encode (a circular structure or
+  a `bigint` nested in data included) throws from `publish` and no member and no cross-replica
+  backplane receives it, where local delivery used to swallow the error —
+  `publish({ data: undefined })`, which `send` already refused, used to deliver nothing silently and
+  now throws. `comment` writes one `: ` line per line of text, so it cannot start a field. On a
+  closed connection `send` and `comment` do nothing (no throw; check `isOpen`). A message refused on
+  arrival from the realtime backplane is dropped and logged at `warn`
+  (`sse: refused backplane message`, with the channel and the reason, not the content); local
+  members do not receive it. `SsePlugin({ retryMs })` must be a whole number from 0 to 2147483647 —
+  anything else is refused when the plugin registers.
+- **BREAKING — `@setu-ts/graphql-plugin` (M143u, !15; V13-283).** Depth now counts through fragment
+  spreads: a field inside a named fragment counts at the depth where the fragment is spread, so a
+  deep query written with fragments can no longer bypass `maxDepth`. Only fields add a level — an
+  inline fragment (`... on T { }`) and a fragment spread add none (before, an inline fragment
+  counted as a level). The deepest operation in the document is measured, and a document over the
+  limit gets ONE error: `Query is too deep. Maximum depth is <max>, but query has depth of <depth>`.
+  Top-level introspection fields `__schema` and `__type` are not counted (matched by the field's own
+  name, so an alias or a fragment name cannot use the exemption). Documents that are deep only
+  through fragments, which used to be served, are now refused. The depth walk no longer recurses,
+  and with the new `maxTokens` limit at its default and a non-recursive `maxNodes` count a long
+  fragment chain gets a parse or validation error instead of a 500. And a `maxDepth` that is not a
+  non-negative integer (`NaN` from an unset variable, `Infinity`, a negative number), which used to
+  disable the limit silently, is now refused when the plugin registers, and `createDepthLimitRule`
+  throws `RangeError` for it; `0` still turns the limit off.
+- **BREAKING — `@setu-ts/graphql-plugin` (M143u, !15).** With `maskInternalErrors` on (the default),
+  only a `GraphQLError` with no wrapped cause and the plugin's own refusals are shown to the client
+  unmasked. graphql reuses a thrown `Error` that carries an array `path` as the reported error, so
+  an application's own message, secrets included, used to reach the client; a revoked Proxy thrown
+  by a resolver showed graphql's engine `TypeError`. Both are now masked and logged. An `Error` with
+  an explicit `extensions.code`, and a 4xx `HttpError`, are still shown.
+- **BREAKING — `@setu-ts/websocket-plugin` (M143u, !15; V13-310).** When `heartbeatMs > 0`, an
+  inbound TEXT frame exactly equal to `heartbeatPayload` (default `'ping'`) on a route that takes
+  part in heartbeats is dropped (an empty `heartbeatPayload` turns the drop off) before the route's
+  behaviours and `onMessage` handler — it still counts as inbound activity for `idleTimeoutMs`. A
+  route with `heartbeat: false`, binary frames, any other text, and `heartbeatMs: 0` are unaffected;
+  before, a client echoing the heartbeat reached `onMessage`. An application whose clients send the
+  payload as their own message (a `'ping'` answered from `onMessage`) sets a different
+  `heartbeatPayload` or passes `heartbeat: false` on that route.
+- **BREAKING — `@setu-ts/events-plugin`, `@setu-ts/common` (M143u, !15; V13-305).** A publish is
+  delivered to the handlers subscribed when `publish` was called: subscribing or unsubscribing
+  during a dispatch takes effect from the next publish. A handler subscribed mid-dispatch does not
+  receive the in-flight event; a handler unsubscribed mid-dispatch that had not run yet still
+  receives it. Each unsubscribe function removes only its own subscription, and calling it again
+  does nothing (before, a second call could remove another registration of the same function).
 - **BREAKING — `@setu-ts/auth-plugin` (M143t, !12; V13-280).** `RefreshTokenService` now requires
   `resolvePrincipal`, a function that re-reads the user at every `refresh()`. The returned
   principal's roles, permissions and claims are minted — the new access token carries the user's
@@ -1198,6 +1276,43 @@ All notable changes to this project are documented here. The format follows
   cannot parse, including one nested past its stack, is `setu.W001` with the line.
 
 ### Fixed
+
+- **`@setu-ts/graphql-plugin` (M143u, !15; V13-308).** `GraphqlContextInput` gains an optional
+  `requestContext?: IRequestContext`. Over HTTP and SSE the custom `buildContext(input)` now
+  receives `input.requestContext` — the same request context the default context carries — alongside
+  `request` and `services`; over WebSocket subscriptions it is absent (no per-operation request
+  context).
+
+- **`@setu-ts/cli` (M143u, !15).** `setu add graphql` records `graphql` at `^16.6.0`, the plugin's
+  peer range (graphql 16.6 added the parser token limit the plugin's `maxTokens` relies on).
+
+- **`@setu-ts/graphql-plugin` (M143u, !15).** The plugin's log lines (`Internal GraphQL error`, the
+  schema-build failures and the transport failures) pass the error to LoggerPlugin under an `error`
+  key, so it is serialized and redacted. The raw error used to be passed as the whole record: a
+  plain `Error` (the schema-build and transport lines) lost its message and stack, and a located
+  GraphQL error lost its stack. A subscription whose source failed, or whose `subscribe` threw, was
+  logged as an internal wrapper whose own serialization re-emitted its raw message: on
+  LoggerPlugin's console transport the line lost its `level` and `msg` and wrote a database URL's
+  password unmasked. The line now logs the underlying `Error`. A throwing `formatError` on a
+  subscription is logged as `GraphQL subscription payload could not be formatted`. Without a
+  LoggerPlugin, the service's lines go to `runtime.reportError` with URL userinfo masked.
+
+- **`@setu-ts/graphql-plugin` (M143u, !15).** Over WebSocket, an operation that throws before it
+  starts (an application validation rule, `buildContext`, an APQ cache store that is down) used to
+  get no reply and keep its id until the socket closed. It now gets an `error` frame: a caller error
+  (a 4xx status hint, such as a 401 from `buildContext`) keeps its code and safe detail as on HTTP,
+  and anything else is masked as `INTERNAL_SERVER_ERROR` and reported to the logger, or to
+  `runtime.reportError` when none is registered. The id is freed, and a late failure no longer
+  releases a later operation the client started with the same id after completing the first, which
+  left that stream running after `complete`, close and shutdown. Once the client completes an
+  operation, nothing more — no `next`, `complete` or `error` — is sent under its id, and a source
+  whose release fails on `complete` or close can no longer end the process with an unhandled
+  rejection; over WebSocket the failure is reported (`GraphQL WebSocket subscription release failed`
+  to the logger, or `runtime.reportError`; SSE drops it), and a stream that ends on its own and then
+  fails to release logs `GraphQL subscription release failed` the same way. Over WebSocket and SSE,
+  an operation completed or aborted while `subscribe()` was still resolving, or before its first
+  event, now releases its source: a PubSub listener or database watch used to stay open for the life
+  of the process.
 
 - **`@setu-ts/cli` (M143g, !14; V13-146).** A deleted module `index.ts` no longer drops the module:
   `setu check` reports `setu.E007` with "run setu sync to restore it" (with `setu.E015` for the

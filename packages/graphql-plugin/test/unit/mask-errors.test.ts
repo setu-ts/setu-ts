@@ -3,18 +3,23 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { GraphQLError } from 'graphql';
 import { withHttpStatusHint } from '@setu-ts/common';
+import { toInternalError } from '../../src/execution/executor.ts';
 import {
   CALLER_ERROR_CODES,
   DEFAULT_CALLER_ERROR_CODE,
+  callerErrorOf,
   isExposable,
+  statusHintOf,
   maskErrors,
 } from '../../src/security/mask-errors.ts';
 
 describe('mask-errors', () => {
   describe('isExposable', () => {
     it('returns true for error without originalError', () => {
-      const error = new Error('Parse error');
+      // graphql's own request errors are GraphQLErrors.
+      const error = new GraphQLError('Parse error');
       expect(isExposable(error)).toBe(true);
     });
 
@@ -32,6 +37,217 @@ describe('mask-errors', () => {
       error.originalError = new Error('Cause');
       error.extensions = {} as { code: string };
       expect(isExposable(error)).toBe(false);
+    });
+
+    it('reads no hint, and does not throw, from a value whose originalError cannot be read', () => {
+      const { proxy, revoke } = Proxy.revocable({}, {});
+      revoke();
+      expect(statusHintOf(proxy)).toBeUndefined();
+      const getterThrows = Object.defineProperty({}, 'originalError', {
+        get: () => {
+          throw new Error('getter');
+        },
+      });
+      expect(statusHintOf(getterThrows)).toBeUndefined();
+    });
+
+    it('reads an unreadable extensions.code on a caller error as absent', () => {
+      const error = hinted(401, 'Sign in first');
+      Object.defineProperty(error, 'extensions', {
+        get: () => {
+          throw new Error('getter');
+        },
+      });
+      // The snapshot is required and reused: `undefined` means no hint, and the
+      // formatter does not read the error again.
+      expect(callerErrorOf(error, undefined)).toBeUndefined();
+      expect(callerErrorOf(error, statusHintOf(error))).toEqual({
+        message: 'Sign in first',
+        extensions: { code: 'UNAUTHENTICATED' },
+      });
+    });
+
+    it.each(['originalError', 'message', 'extensions'])(
+      'answers an error whose %s getter throws as the internal error, without throwing',
+      (property) => {
+        const error = Object.defineProperty({ message: 'internal detail' }, property, {
+          get: () => {
+            throw new Error('getter');
+          },
+        });
+        const masked = maskErrors({ errors: [error] }, { maskInternalErrors: true });
+        expect(masked.errors).toEqual([
+          { message: 'Internal server error', extensions: { code: 'INTERNAL_SERVER_ERROR' } },
+        ]);
+      },
+    );
+
+    it("logs a fixed marker when a wrapper's originalError cannot be read", () => {
+      const wrapper = {
+        message: 'internal',
+        get originalError(): unknown {
+          throw new Error('getter');
+        },
+      };
+      const logged: unknown[] = [];
+      maskErrors(
+        { errors: [wrapper] },
+        {
+          maskInternalErrors: true,
+          logger: { error: (_msg: string, err?: unknown) => logged.push(err) },
+        },
+      );
+      expect(logged).toHaveLength(1);
+      expect((logged[0] as Error).message).toBe('Unreadable thrown value');
+      expect(logged[0]).not.toBe(wrapper);
+    });
+
+    it('masks and logs a fixed marker for a revoked Proxy, even with a logger that throws', () => {
+      const { proxy, revoke } = Proxy.revocable({}, {});
+      revoke();
+      const logged: unknown[] = [];
+      const masked = maskErrors(
+        { errors: [proxy] },
+        {
+          maskInternalErrors: true,
+          logger: { error: (_msg: string, err?: unknown) => logged.push(err) },
+        },
+      );
+      expect(masked.errors).toEqual([
+        { message: 'Internal server error', extensions: { code: 'INTERNAL_SERVER_ERROR' } },
+      ]);
+      expect(logged).toHaveLength(1);
+      expect((logged[0] as Error).message).toBe('Unreadable thrown value');
+
+      const throwingLogger = {
+        error: () => {
+          throw new Error('logger down');
+        },
+      };
+      expect(
+        maskErrors({ errors: [proxy] }, { maskInternalErrors: true, logger: throwingLogger })
+          .errors,
+      ).toEqual([
+        { message: 'Internal server error', extensions: { code: 'INTERNAL_SERVER_ERROR' } },
+      ]);
+    });
+
+    it('logs a masked error once when a later read throws, even if the logger throws', () => {
+      const error = Object.defineProperty(new Error('internal'), 'path', {
+        get: () => {
+          throw new Error('getter');
+        },
+      });
+      let calls = 0;
+      const masked = maskErrors(
+        { errors: [error] },
+        {
+          maskInternalErrors: true,
+          logger: {
+            error: () => {
+              calls += 1;
+              throw new Error('logger down');
+            },
+          },
+        },
+      );
+      expect(calls).toBe(1);
+      expect(masked.errors).toEqual([
+        { message: 'Internal server error', extensions: { code: 'INTERNAL_SERVER_ERROR' } },
+      ]);
+    });
+
+    it('logs a class-instance error as an Error, so the logger redacts it', () => {
+      const failure = new (class Failure {
+        readonly message = 'cannot reach postgres://u:pw@db/app';
+      })();
+      const logged: unknown[] = [];
+      maskErrors(
+        { errors: [failure] },
+        {
+          maskInternalErrors: true,
+          logger: { error: (_m: string, e?: unknown) => logged.push(e) },
+        },
+      );
+      expect(logged[0]).toBeInstanceOf(Error);
+      expect((logged[0] as Error).message).toBe('cannot reach postgres://u:pw@db/app');
+    });
+
+    it('logs the Error a non-Error wrapper carries, never the wrapper', () => {
+      // toInternalError's wrapper re-emits its raw message from toJSON, which
+      // would undo a logger's redaction; the logger must get the real Error.
+      const cause = new Error('cannot reach postgres://u:pw@db/app');
+      const logged: unknown[] = [];
+      maskErrors(
+        { errors: [toInternalError(cause)] },
+        {
+          maskInternalErrors: true,
+          logger: { error: (_msg: string, err?: unknown) => logged.push(err) },
+        },
+      );
+      expect(logged).toEqual([cause]);
+      expect(logged[0]).toBe(cause);
+    });
+
+    it('does not expose an engine stack overflow graphql returned as a plain error', () => {
+      // graphql catches a stack overflow while coercing deeply nested
+      // variables and returns it without an originalError.
+      expect(isExposable(new Error('Maximum call stack size exceeded'))).toBe(false);
+      expect(isExposable(new Error('Maximum call stack size exceeded.'))).toBe(false);
+      expect(isExposable(new GraphQLError('Variable "$v" got invalid value'))).toBe(true);
+    });
+
+    it.each([
+      ['a GraphQLError', () => new GraphQLError('Cannot query field "x"'), true],
+      ['a GraphQLError subclass', () => new (class extends GraphQLError {})('Bad input'), true],
+      [
+        'an application GraphQLError carrying a path (graphql reports it as is)',
+        () => new GraphQLError('shown as is', { path: ['field'] }),
+        true,
+      ],
+      [
+        "the plugin's own refusal object",
+        () => ({ message: 'Document nesting exceeds 200 levels' }),
+        true,
+      ],
+      [
+        'an application Error carrying a path',
+        () => Object.assign(new Error('cannot reach postgres://u:pw@db/app'), { path: ['field'] }),
+        false,
+      ],
+      [
+        'an engine TypeError',
+        () => new TypeError("Cannot perform 'getPrototypeOf' on a proxy"),
+        false,
+      ],
+      [
+        'a refusal object with a null prototype',
+        () =>
+          Object.assign(Object.create(null) as object, {
+            message: 'Document nesting exceeds 200 levels',
+          }),
+        true,
+      ],
+      [
+        'a class instance carrying a message',
+        () =>
+          new (class Failure {
+            readonly message = 'cannot reach postgres://u:pw@db/app';
+          })(),
+        false,
+      ],
+      [
+        'an object whose prototype is not Object.prototype (another realm, say)',
+        () => Object.assign(Object.create({ kind: 'foreign' }) as object, { message: 'secret' }),
+        false,
+      ],
+      [
+        'an application Error with an explicit code',
+        () => Object.assign(new Error('Coded'), { extensions: { code: 'BAD_USER_INPUT' } }),
+        true,
+      ],
+    ] as const)('exposes %s with no originalError: %s', (_what, make, exposable) => {
+      expect(isExposable(make())).toBe(exposable);
     });
 
     it('returns false for null/undefined', () => {
@@ -72,12 +288,7 @@ describe('mask-errors', () => {
     });
 
     it('exposes exposable errors', () => {
-      const exposableError = new Error('Parse error') as Error & {
-        message: string;
-        originalError?: Error;
-        extensions?: { code: string };
-        path?: Array<string | number>;
-      };
+      const exposableError = new GraphQLError('Parse error');
       // No originalError = exposable
 
       const result = {
@@ -120,11 +331,7 @@ describe('mask-errors', () => {
     });
 
     it('applies formatError to exposed errors (B7)', () => {
-      const exposableError = new Error('Parse error') as Error & {
-        message: string;
-        originalError?: Error;
-        extensions?: { code: string };
-      };
+      const exposableError = new GraphQLError('Parse error');
 
       const result = {
         data: null,

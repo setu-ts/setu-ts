@@ -246,6 +246,47 @@ export function frameByteLength(data: string | Uint8Array): number {
 }
 
 /**
+ * Whether an inbound frame is the client's heartbeat reply rather than an
+ * application message.
+ *
+ * Every condition exists for its own reason:
+ *
+ * - `typeof data === 'string'` — the payload is a text frame, so a binary frame
+ *   that happens to encode the same bytes is never taken for a reply; binary
+ *   messages are the application's own protocol (e.g. msgpack).
+ * - `options.heartbeatMs > 0` — a heartbeat is only a protocol when it is
+ *   enabled; with the heartbeat off there is no reply to drop.
+ * - `options.heartbeatPayload !== ''` — an empty payload would swallow every
+ *   empty text frame, making one empty frame invisible to the application;
+ *   an empty payload turns the drop off.
+ * - `routeHeartbeat` — only a route that takes part in the heartbeat sweep is
+ *   one whose inbound frames are replies. A route that registered with
+ *   `heartbeat: false` speaks its own protocol (e.g. graphql-transport-ws)
+ *   and `'ping'` is a real application frame there.
+ * - `data === options.heartbeatPayload` — an exact match is the client's own
+ *   reply; anything else is the application's message, however close it is.
+ *
+ * @param data - The inbound frame
+ * @param options - The resolved plugin options
+ * @param routeHeartbeat - Whether the matched route takes part in the heartbeat
+ * @returns `true` when the frame is a heartbeat reply to drop
+ * @since 0.14.0
+ */
+export function isHeartbeatEcho(
+  data: string | Uint8Array,
+  options: ResolvedOptions,
+  routeHeartbeat: boolean,
+): boolean {
+  return (
+    typeof data === 'string' &&
+    options.heartbeatMs > 0 &&
+    options.heartbeatPayload !== '' &&
+    routeHeartbeat &&
+    data === options.heartbeatPayload
+  );
+}
+
+/**
  * The WebSocket hub.
  *
  * @since 0.1.0
@@ -960,6 +1001,17 @@ export class WebSocketService implements IWebSocketService {
         const limit = this.#options.maxMessageBytes;
         if (limit > 0 && frameByteLength(data) > limit) {
           target.close(CLOSE_MESSAGE_TOO_BIG, 'Message too large');
+          return;
+        }
+
+        // The client's heartbeat reply: it counted as activity (touched
+        // above) and still size-checks, but it is not an application frame —
+        // drop it before the zero-configuration fast path, the behaviour
+        // chain, and the handler so a plugin-level frame counter, a
+        // throttling behaviour or an application never sees the payload it
+        // did not send. One condition call, shared by every route and by
+        // both modes, so the reply is dropped identically everywhere.
+        if (isHeartbeatEcho(data, this.#options, route.heartbeat)) {
           return;
         }
 

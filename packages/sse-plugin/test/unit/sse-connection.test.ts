@@ -266,6 +266,55 @@ describe('SseConnection', () => {
   });
 
   // ---------------------------------------------------------------------------
+  // Encode-refusal contract (M143U): send/comment on an open connection throw
+  // TypeError; once closed, they are no-ops.
+  // ---------------------------------------------------------------------------
+
+  it('should throw TypeError on an open connection for a refused message', () => {
+    const { conn } = makeConnection();
+    expect(() => conn.send({ id: 'a\nb', data: 'x' })).toThrow(TypeError);
+    expect(conn.isOpen).toBe(true);
+    conn.close();
+  });
+
+  it('should do nothing once closed — no throw, nothing enqueued', () => {
+    const controllers: ReadableStreamDefaultController<Uint8Array>[] = [];
+    const teardown = captureControllers((ctrl) => controllers.push(ctrl));
+
+    try {
+      const ac = new AbortController();
+      ctx = createFakeContext({ signal: ac.signal, runtime });
+      const conn = new SseConnection(ctx, runtime, undefined, undefined, () => {
+        onClosedCalled++;
+      });
+
+      conn.close();
+      expect(conn.isOpen).toBe(false);
+
+      const ctrl = controllers[0];
+      if (ctrl === undefined) throw new Error('expected a captured controller');
+      const enqueued: Uint8Array[] = [];
+      const original = ctrl.enqueue.bind(ctrl);
+      Object.defineProperty(ctrl, 'enqueue', {
+        value(chunk: Uint8Array) {
+          enqueued.push(chunk);
+          original(chunk);
+        },
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+
+      expect(() => conn.send({ data: 'x' })).not.toThrow();
+      expect(() => conn.send({ id: 'a\nb', data: 'x' })).not.toThrow();
+      expect(() => conn.comment('x')).not.toThrow();
+      expect(enqueued).toEqual([]);
+    } finally {
+      teardown();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
   // Heartbeat timing tests
   // ---------------------------------------------------------------------------
 

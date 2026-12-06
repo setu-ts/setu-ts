@@ -41,8 +41,21 @@ interface MaxNodesVisitor {
   Document?(node: GraphqlDocumentNodeLike): void;
 }
 
-/** A selection set, in the shape both definition and selection nodes carry. */
-type SelectionSetLike = { selections: readonly GraphqlSelectionNodeLike[] } | null | undefined;
+/**
+ * One selection set being evaluated, held on an explicit stack. `total` sums
+ * the resolved fields of the selections seen so far; `add` is `1` for a counted
+ * `Field`'s selection set (the field itself) and `0` for an operation, an
+ * inline fragment, or a fragment definition. `fragment` is set when the frame
+ * expands a named fragment's definition, so the memo can be filled when it
+ * completes.
+ */
+interface Frame {
+  readonly selections: readonly GraphqlSelectionNodeLike[];
+  index: number;
+  total: number;
+  readonly add: number;
+  readonly fragment?: string;
+}
 
 /**
  * Counts the fields an operation would resolve, expanding fragment spreads.
@@ -77,6 +90,9 @@ type SelectionSetLike = { selections: readonly GraphqlSelectionNodeLike[] } | nu
  * and the validation cache is keyed on query text alone. The maximum needs
  * neither, so nothing has to be threaded through the executor.
  *
+ * The walk uses an explicit stack of selection sets and never calls itself,
+ * directly or indirectly, so a document's size cannot overflow the call stack.
+ *
  * @param document - The parsed document
  * @returns The number of fields the document's largest operation would resolve
  */
@@ -91,47 +107,90 @@ export function countResolvedFields(document: GraphqlDocumentNodeLike): number {
   const memo = new Map<string, number>();
   const expanding = new Set<string>();
 
-  const countSelections = (selectionSet: SelectionSetLike): number => {
-    if (!selectionSet) return 0;
-    let total = 0;
-    for (const selection of selectionSet.selections) {
+  const stack: Frame[] = [];
+  let largest = 0;
+
+  // Drain the stack for one operation. `total` accumulates the counted fields
+  // of each selection set; a completed frame folds that total into its parent
+  // (or into the operation result when the stack empties). A `Field` frame
+  // carries `add: 1` so the field itself is counted when its selection set
+  // completes, mirroring the recursive `1 + countSelections(...)`.
+  const drain = (): void => {
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1];
+
+      if (frame.index >= frame.selections.length) {
+        stack.pop();
+        const result = frame.total + frame.add;
+        // A fragment frame's completion fills the memo with the selection-set
+        // sum (WITHOUT the frame's `add`) and clears the cycle guard, exactly
+        // as the recursive walk did when its call returned.
+        if (frame.fragment !== undefined) {
+          memo.set(frame.fragment, frame.total);
+          expanding.delete(frame.fragment);
+        }
+        if (stack.length === 0) {
+          if (result > largest) largest = result;
+        } else {
+          stack[stack.length - 1].total += result;
+        }
+        continue;
+      }
+
+      const selection = frame.selections[frame.index];
+      frame.index += 1;
+
       if (selection.kind === 'FragmentSpread') {
-        total += countFragment(selection.name?.value);
+        const name = selection.name?.value;
+        if (name === undefined) continue;
+        const cached = memo.get(name);
+        if (cached !== undefined) {
+          frame.total += cached;
+          continue;
+        }
+        if (expanding.has(name)) continue;
+        const definition = fragments.get(name);
+        if (definition === undefined) continue;
+        expanding.add(name);
+        stack.push({
+          selections: definition.selectionSet?.selections ?? [],
+          index: 0,
+          total: 0,
+          add: 0,
+          fragment: name,
+        });
       } else if (selection.kind === 'InlineFragment') {
         // An inline fragment is not itself a resolved field — only what it
         // selects is.
-        total += countSelections(selection.selectionSet);
+        stack.push({
+          selections: selection.selectionSet?.selections ?? [],
+          index: 0,
+          total: 0,
+          add: 0,
+        });
       } else {
         // A Field. Its alias does not matter here: two aliases of one field
         // are two separate `Field` nodes, which is precisely the breadth this
-        // rule exists to bound.
-        total += 1 + countSelections(selection.selectionSet);
+        // rule exists to bound. The field is counted by its frame's `add`.
+        stack.push({
+          selections: selection.selectionSet?.selections ?? [],
+          index: 0,
+          total: 0,
+          add: 1,
+        });
       }
     }
-    return total;
   };
 
-  const countFragment = (name: string | undefined): number => {
-    if (name === undefined) return 0;
-    const cached = memo.get(name);
-    if (cached !== undefined) return cached;
-    if (expanding.has(name)) return 0;
-    const definition = fragments.get(name);
-    if (definition === undefined) return 0;
-    expanding.add(name);
-    const total = countSelections(definition.selectionSet);
-    expanding.delete(name);
-    memo.set(name, total);
-    return total;
-  };
-
-  let largest = 0;
   for (const definition of document.definitions) {
     if (definition.kind === 'OperationDefinition') {
-      const cost = countSelections(definition.selectionSet);
-      if (cost > largest) {
-        largest = cost;
-      }
+      stack.push({
+        selections: definition.selectionSet?.selections ?? [],
+        index: 0,
+        total: 0,
+        add: 0,
+      });
+      drain();
     }
   }
   return largest;

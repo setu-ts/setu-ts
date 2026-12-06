@@ -24,7 +24,8 @@ export interface SsePluginOptions {
   /**
    * Reconnection time in milliseconds. When set, the first bytes on every new
    * stream are `retry: <ms>` advertising the reconnect delay. Omit to send no
-   * `retry:` field.
+   * `retry:` field. Must be a whole number from 0 to 2147483647; anything
+   * else is refused at registration.
    *
    * @since 0.1.0
    */

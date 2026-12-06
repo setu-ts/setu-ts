@@ -11,8 +11,8 @@ import type {
   IRuntimeServices,
   IWebSocketService,
 } from '@setu-ts/common';
-import { CAPABILITIES as CAP } from '@setu-ts/common';
-import type { GraphqlPluginOptions } from '../interfaces/options.ts';
+import { CAPABILITIES as CAP, createRedactionService, serializeError } from '@setu-ts/common';
+import type { GraphqlLogger, GraphqlPluginOptions } from '../interfaces/options.ts';
 import { adaptGraphqlModule, loadGraphqlModule } from '../runtime/graphql-loader.ts';
 import { buildSchema } from '../schema/build-schema.ts';
 import { GraphqlService } from '../services/graphql-service.ts';
@@ -23,6 +23,12 @@ import { VERSION } from '../version.ts';
 
 /**
  * Create a handler logger wrapper from a plugin context logger.
+ *
+ * The error goes under an `error` key, never as the metadata object itself: a
+ * logger serializes (and redacts) an `Error` it finds under a key, but spread
+ * as the record a raw `Error` loses its message and stack, and a plain object
+ * carrying a URL is written unredacted over the line's own fields.
+ *
  * This is extracted as a named function for testability.
  * @internal - exported for testing only
  */
@@ -32,7 +38,44 @@ export function createHandlerLogger(logger: NonNullable<IPluginContext['logger']
 } {
   return {
     info: (msg: string) => logger.info(msg),
-    error: (msg: string, err?: unknown) => logger.error(msg, err as Record<string, unknown>),
+    error: (msg: string, err?: unknown) => {
+      if (err === undefined) {
+        logger.error(msg);
+      } else {
+        logger.error(msg, { error: err });
+      }
+    },
+  };
+}
+
+/** Masks URL userinfo in a record written to the runtime's last-resort sink. */
+const URL_USERINFO_MASK = createRedactionService({ fields: {} });
+
+/**
+ * The service's logger when no LoggerPlugin is registered: one JSON line per
+ * call to `runtime.reportError`, URL userinfo masked, as the kernel reports an
+ * unhandled request error without a logger. Only the service gets it (masked
+ * internal errors, failed subscription releases, subscription payloads
+ * `formatError` could not format); the HTTP handler's client-error lines stay
+ * unlogged without a logger, as before.
+ *
+ * @internal - exported for testing only
+ * @param runtime - Runtime services carrying the optional `reportError` sink
+ * @returns A logger, or `undefined` when the runtime has no sink
+ */
+export function createReportErrorLogger(runtime: IRuntimeServices): GraphqlLogger | undefined {
+  const reportError = runtime.reportError?.bind(runtime);
+  if (reportError === undefined) return undefined;
+  return {
+    error: (msg: string, err?: unknown) => {
+      reportError(
+        URL_USERINFO_MASK.redactRecord({
+          level: 'error',
+          msg,
+          ...(err === undefined ? {} : serializeError(err)),
+        }),
+      );
+    },
   };
 }
 
@@ -48,6 +91,8 @@ export function GraphqlPlugin(options: GraphqlPluginOptions): IPlugin {
   const introspection = options.introspection ?? true;
   const maxDepth = options.maxDepth ?? 10;
   const maxNodes = options.maxNodes ?? 0;
+  const maxTokens = options.maxTokens ?? 15_000;
+  const maxNestingDepth = options.maxNestingDepth ?? 200;
   const maskInternalErrors = options.maskInternalErrors ?? true;
   const documentCacheSize = options.documentCacheSize ?? 1000;
   const formatError = options.formatError ?? ((_e: unknown) => _e);
@@ -98,7 +143,7 @@ export function GraphqlPlugin(options: GraphqlPluginOptions): IPlugin {
       try {
         schema = buildSchema(options, runtime);
       } catch (error) {
-        logger?.error('Failed to build GraphQL schema', error as Record<string, unknown>);
+        logger?.error('Failed to build GraphQL schema', { error });
         throw error;
       }
 
@@ -108,25 +153,32 @@ export function GraphqlPlugin(options: GraphqlPluginOptions): IPlugin {
           const { attachResolvers } = await import('../schema/attach-resolvers.ts');
           attachResolvers(schema, options.resolvers);
         } catch (error) {
-          logger?.error('Failed to attach resolvers', error as Record<string, unknown>);
+          logger?.error('Failed to attach resolvers', { error });
           throw error;
         }
       }
 
       // Create service
       const handlerLogger = ctx.logger ? createHandlerLogger(ctx.logger) : undefined;
+      const serviceLogger =
+        handlerLogger ??
+        (ctx.services.has(CAP.RUNTIME)
+          ? createReportErrorLogger(ctx.services.get<IRuntimeServices>(CAP.RUNTIME))
+          : undefined);
       graphqlService = new GraphqlService(runtime, schema, {
         endpoint: path,
         documentCacheSize,
         ...(options.validationRules && { validationRules: options.validationRules }),
         maxDepth,
         maxNodes,
+        maxTokens,
+        maxNestingDepth,
         introspection,
         maskInternalErrors,
         formatError,
         ...(buildContext && { buildContext }),
         rootValue,
-        ...(handlerLogger && { logger: handlerLogger }),
+        ...(serviceLogger && { logger: serviceLogger }),
         serviceRegistry: ctx.services,
       });
 
@@ -175,6 +227,7 @@ export function GraphqlPlugin(options: GraphqlPluginOptions): IPlugin {
                 wsOpt ?? {},
                 runtimeServices,
                 apqResolver,
+                handlerLogger,
               );
               wsService.route(wsPath, wsHandlers, {
                 protocols: [GRAPHQL_TRANSPORT_WS],

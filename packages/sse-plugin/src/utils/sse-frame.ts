@@ -15,14 +15,29 @@ import type { SseMessage } from '@setu-ts/common';
 /**
  * Encodes an SSE message into the wire-format string.
  *
+ * Validation happens FIRST — before any output is built — and each failure
+ * throws `TypeError`:
+ * 1. `id` present and not a string → `SSE message id must be a string`
+ * 2. `id` contains `\r`, `\n` or `\0` → `SSE message id must not contain a
+ *    line break or NUL`
+ * 3. `event` present and not a string → `SSE message event must be a string`
+ * 4. `event` contains `\r` or `\n` → `SSE message event must not contain a
+ *    line break`
+ * 5. `data` is `undefined` → `SSE message data must not be undefined`
+ * 6. `retry` present and not a safe integer ≥ 0 →
+ *    `SSE message retry must be a non-negative whole number of milliseconds`
+ *
  * Field order: `id:`, `event:`, `data:` (one `data:` line per line of payload),
  * `retry:`, terminated by a blank line. Omitted fields emit **no** line.
- * String data is taken literally and split on `\n` into multiple `data:` lines;
- * any non-string is `JSON.stringify`-ed. `undefined` data throws `TypeError`.
+ * A string `data` is taken literally and split on `\r\n`, `\r` and `\n` into
+ * one `data:` line per piece; a non-string `data` is `JSON.stringify`-ed on
+ * one line (JSON escapes line breaks).
  *
  * @param msg - The message to encode
  * @returns The encoded SSE frame string
- * @throws {TypeError} If `data` is `undefined`
+ * @throws {TypeError} If `id`/`event` are not strings or carry line breaks,
+ *   or `data` is `undefined`, or `retry` is not a non-negative whole number
+ *   of milliseconds
  * @example
  * ```typescript
  * encodeSseMessage({ id: '1', event: 'tick', data: { n: 1 } })
@@ -31,28 +46,46 @@ import type { SseMessage } from '@setu-ts/common';
  * @since 0.1.0
  */
 export function encodeSseMessage(msg: SseMessage): string {
-  let result = '';
+  // Read each field once: a getter-backed message could otherwise return a
+  // safe value to a check and a line-broken one to the write.
+  const { id, event, data, retry } = msg;
 
-  if (msg.id !== undefined) {
-    result += `id: ${msg.id}\n`;
+  if (id !== undefined && typeof id !== 'string') {
+    throw new TypeError('SSE message id must be a string');
   }
-
-  if (msg.event !== undefined) {
-    result += `event: ${msg.event}\n`;
+  if (id !== undefined && /[\r\n\0]/.test(id)) {
+    throw new TypeError('SSE message id must not contain a line break or NUL');
   }
-
-  if (msg.data === undefined) {
+  if (event !== undefined && typeof event !== 'string') {
+    throw new TypeError('SSE message event must be a string');
+  }
+  if (event !== undefined && /[\r\n]/.test(event)) {
+    throw new TypeError('SSE message event must not contain a line break');
+  }
+  if (data === undefined) {
     throw new TypeError('SSE message data must not be undefined');
   }
+  if (retry !== undefined && !(Number.isSafeInteger(retry) && retry >= 0)) {
+    throw new TypeError('SSE message retry must be a non-negative whole number of milliseconds');
+  }
 
-  const dataLines =
-    typeof msg.data === 'string' ? msg.data.split('\n') : [JSON.stringify(msg.data)];
+  let result = '';
+
+  if (id !== undefined) {
+    result += `id: ${id}\n`;
+  }
+
+  if (event !== undefined) {
+    result += `event: ${event}\n`;
+  }
+
+  const dataLines = typeof data === 'string' ? data.split(/\r\n|\r|\n/) : [JSON.stringify(data)];
   for (const line of dataLines) {
     result += `data: ${line}\n`;
   }
 
-  if (msg.retry !== undefined) {
-    result += `retry: ${msg.retry}\n`;
+  if (retry !== undefined) {
+    result += `retry: ${retry}\n`;
   }
 
   result += '\n';
@@ -62,12 +95,21 @@ export function encodeSseMessage(msg: SseMessage): string {
 /**
  * Encodes a plain-text SSE comment frame.
  *
- * Comments are used for keep-alive heartbeats (`: heartbeat\n\n`).
+ * Comments are used for keep-alive heartbeats (`: heartbeat\n\n`). The text is
+ * split on `\r\n`, `\r` and `\n` and each piece becomes one `: <piece>` line;
+ * the frame is terminated by a blank line. A single-line text gives exactly
+ * `: <text>\n\n`.
  *
  * @param text - The comment text
  * @returns The encoded comment frame
  * @since 0.1.0
  */
 export function encodeSseComment(text: string): string {
-  return `: ${text}\n\n`;
+  const pieces = text.split(/\r\n|\r|\n/);
+  let result = '';
+  for (const piece of pieces) {
+    result += `: ${piece}\n`;
+  }
+  result += '\n';
+  return result;
 }

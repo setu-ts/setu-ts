@@ -5268,6 +5268,10 @@ interface IEventBus {
 }
 ```
 
+A publish is delivered to the handlers subscribed when it was called; subscribing or unsubscribing
+during a dispatch takes effect from the next publish. The returned `Unsubscribe` removes only its
+own subscription, and calling it again does nothing.
+
 ### EventsPlugin Exports
 
 - **`EventsPlugin`** — Plugin factory that configures and registers the in-memory event bus with the
@@ -5346,7 +5350,7 @@ app.router.post('/broadcast', async (ctx) => {
 | Option          | Type                         | Default  | Description                                                                                                                                                                                                                                                                                                                                                                |
 | --------------- | ---------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `heartbeatMs`   | `number`                     | `30_000` | Sends a heartbeat comment every 30 seconds by default; `0` disables the timer.                                                                                                                                                                                                                                                                                             |
-| `retryMs`       | `number`                     | omitted  | When set, sends `retry: <ms>\n\n` as the first frame.                                                                                                                                                                                                                                                                                                                      |
+| `retryMs`       | `number`                     | omitted  | When set, sends `retry: <ms>\n\n` as the first frame. Whole number from 0 to 2147483647; anything else is refused when the plugin registers.                                                                                                                                                                                                                               |
 | `scalingNotice` | `boolean`                    | `true`   | Logs one `info` line at registration when no realtime backplane is registered, stating that channels broadcast in-process only. `false` silences the message; channel delivery is unaffected.                                                                                                                                                                              |
 | `diagnostics`   | `RealtimeDiagnosticsOptions` | omitted  | M98l opt-in: `{ enabled: true, alias }` counts stream opens, closes (backlog-guard closes separately as `backpressureCloses`) and enqueued frames, and reads the live connection and channel counts, for the diagnostics connector's `GET /v1/realtime`. Validated when `SsePlugin(...)` is called. Absent, the plugin registers a `disabled` source and observes nothing. |
 
@@ -5369,11 +5373,21 @@ Omitting `retryMs` sends no retry field.
   `channels`. Drops when the last member leaves and becomes zero at shutdown. Disconnect cleanup
   visits only channels joined by that connection. Added in M74; a **required** member, like `peek`.
 - `ISseConnection.send(msg)` — enqueue an encoded SSE frame (`id:`, `event:`, `data:` / multi-line
-  `data:`, `retry:` + blank-line terminator).
-- `ISseConnection.comment(text)` — enqueue a comment frame (`: text\n\n`).
+  `data:`, `retry:` + blank-line terminator). A string `data` is split into `data:` lines at every
+  line terminator the browser recognises — `\r\n`, `\r` and `\n`. It throws `TypeError` for a
+  message it cannot encode: a non-string `id` or `event`, an `id` containing a line break or NUL
+  (U+0000), an `event` containing a line break, a `retry` that is not a non-negative whole number of
+  milliseconds, or `data` of `undefined`. On a closed connection it does nothing — no throw, nothing
+  written (check `isOpen`).
+- `ISseConnection.comment(text)` — enqueue a comment frame: text with line terminators is written as
+  one `: ` line per piece, so it cannot start a field. On a closed connection it does nothing — no
+  throw, nothing written.
 - `ISseConnection.close()` — close the connection (idempotent).
 - `ISseConnection.lastEventId` — the value of the `Last-Event-ID` request header (for resume logic).
-- `SseChannel.publish(msg)` — broadcast to every open member, skipping closed ones.
+- `SseChannel.publish(msg)` — broadcast to every open member, skipping closed ones. The message is
+  checked once BEFORE delivering: a message that cannot be encoded (the refusals above, plus
+  circular data or a `bigint` nested in data) throws `TypeError` from `publish`, and no member and
+  no cross-replica backplane receives it.
 
 ### Exports
 
@@ -5493,7 +5507,7 @@ app.register(
 | `checkOrigin`      | `boolean`                                                            | `true`      | Whether every handshake's `Origin` is checked: one that is neither the public origin (`requestOriginOf`, honouring a trusted proxy) nor listed is refused `403` before route guards and before a connection slot; a missing `Origin` (non-browser client) is admitted. `false` admits any origin. Ships in 0.12.0                                                                                                 |
 | `maxConnections`   | `number`                                                             | `0`         | Simultaneous open connections across all routes; `0` is unlimited. At the limit, upgrades get HTTP 503.                                                                                                                                                                                                                                                                                                           |
 | `heartbeatMs`      | `number`                                                             | `0`         | Heartbeat interval, from `0` to 2147483647; `0` disables it and creates no timer. Anything else throws.                                                                                                                                                                                                                                                                                                           |
-| `heartbeatPayload` | `string`                                                             | `'ping'`    | The text frame sent each tick. Read only when `heartbeatMs > 0`.                                                                                                                                                                                                                                                                                                                                                  |
+| `heartbeatPayload` | `string`                                                             | `'ping'`    | The text frame sent each tick. Read only when `heartbeatMs > 0`. An inbound text frame exactly equal to it, on a route that takes part in heartbeats, is dropped before the route's behaviours and `onMessage` — it still counts as inbound activity for `idleTimeoutMs`. An empty payload turns the drop off.                                                                                                    |
 | `idleTimeoutMs`    | `number`                                                             | `0`         | Inbound silence after which a connection is closed with `1001`; `0` disables. A negative, infinite or `NaN` value throws. Requires `heartbeatMs > 0` — otherwise `WebSocketPlugin()` throws, so the option can never be silently inert.                                                                                                                                                                           |
 | `maxMessageBytes`  | `number`                                                             | `1_048_576` | Largest inbound message; `0` is unlimited. Oversized messages close with `1009`. Node enforces this while reading; Bun and Deno check after buffering.                                                                                                                                                                                                                                                            |
 | `scalingNotice`    | `boolean`                                                            | `true`      | Logs one `info` line at registration when no realtime backplane is registered, stating that rooms broadcast in-process only. `false` silences the message; room delivery is unaffected.                                                                                                                                                                                                                           |
@@ -5531,10 +5545,10 @@ ws.route(
 
 #### Route options
 
-| Option      | Type                | Default | Purpose                                                                                                                 |
-| ----------- | ------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `protocols` | `readonly string[]` | omitted | Subprotocol allow-list; the first client match is echoed back                                                           |
-| `heartbeat` | `boolean`           | `true`  | `false` excludes this route's connections from the shared heartbeat sweep — both the payload send AND the idle eviction |
+| Option      | Type                | Default | Purpose                                                                                                                                                                                                                                                                                                                                            |
+| ----------- | ------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `protocols` | `readonly string[]` | omitted | Subprotocol allow-list; the first client match is echoed back                                                                                                                                                                                                                                                                                      |
+| `heartbeat` | `boolean`           | `true`  | `false` excludes this route's connections from the shared heartbeat sweep — both the payload send AND the idle eviction. An inbound text frame exactly equal to `heartbeatPayload` is dropped before the route's behaviours and `onMessage` on routes that take part in heartbeats; `heartbeat: false` routes and an empty payload are not dropped |
 
 > Set `heartbeat: false` when the route speaks its own liveness protocol. The sweeper sends
 > `heartbeatPayload` as a raw text frame to every connection on every route, which a protocol client
@@ -18568,25 +18582,28 @@ GraphqlPlugin({ schema });
 
 ### Options
 
-| Option               | Type                                      | Default    | Description                                                                            |
-| -------------------- | ----------------------------------------- | ---------- | -------------------------------------------------------------------------------------- |
-| `typeDefs`           | `string`                                  | -          | SDL schema definition (schema-first mode)                                              |
-| `resolvers`          | `ResolverMap`                             | -          | Resolver map (schema-first mode)                                                       |
-| `schema`             | `GraphqlSchemaLike`                       | -          | Pre-built schema (code-first mode)                                                     |
-| `path`               | `string`                                  | `/graphql` | Endpoint path                                                                          |
-| `graphiql`           | `boolean`                                 | `true`     | Enable GraphiQL UI                                                                     |
-| `introspection`      | `boolean`                                 | `true`     | Enable schema introspection                                                            |
-| `maxDepth`           | `number`                                  | `10`       | Maximum query depth (0 to disable)                                                     |
-| `validationRules`    | `unknown[]`                               | omitted    | Extra rules, appended after the built-ins, assembled once at registration              |
-| `maskInternalErrors` | `boolean`                                 | `true`     | Mask internal server errors                                                            |
-| `formatError`        | `(error: unknown) => unknown`             | omitted    | Custom error formatter applied after masking                                           |
-| `documentCacheSize`  | `number`                                  | `1000`     | Max cached documents (0 to disable)                                                    |
-| `buildContext`       | `(input: GraphqlContextInput) => unknown` | omitted    | Custom context builder                                                                 |
-| `rootValue`          | `unknown`                                 | omitted    | Root value for resolvers                                                               |
-| `graphqlModule`      | `GraphqlModuleLike`                       | omitted    | Injected graphql module (for testing or code-first scenarios)                          |
-| `subscriptions`      | `GraphqlSubscriptionsOptions`             | omitted    | Subscription transports. **Omitted registers no transport route at all.**              |
-| `apq`                | `GraphqlApqOptions`                       | omitted    | Automatic Persisted Queries. **Omitted disables APQ**; requires `CAPABILITIES.RUNTIME` |
-| `maxBatchSize`       | `number`                                  | `0`        | **`0` disables batching** and an array body is still refused with `400`                |
+| Option               | Type                                      | Default    | Description                                                                                                                                                                                                                                                                                                                                                                                |
+| -------------------- | ----------------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `typeDefs`           | `string`                                  | -          | SDL schema definition (schema-first mode)                                                                                                                                                                                                                                                                                                                                                  |
+| `resolvers`          | `ResolverMap`                             | -          | Resolver map (schema-first mode)                                                                                                                                                                                                                                                                                                                                                           |
+| `schema`             | `GraphqlSchemaLike`                       | -          | Pre-built schema (code-first mode)                                                                                                                                                                                                                                                                                                                                                         |
+| `path`               | `string`                                  | `/graphql` | Endpoint path                                                                                                                                                                                                                                                                                                                                                                              |
+| `graphiql`           | `boolean`                                 | `true`     | Enable GraphiQL UI                                                                                                                                                                                                                                                                                                                                                                         |
+| `introspection`      | `boolean`                                 | `true`     | Enable schema introspection                                                                                                                                                                                                                                                                                                                                                                |
+| `maxDepth`           | `number`                                  | `10`       | Maximum query depth (0 to disable) — nesting counted through fragment spreads; only fields add a level; a value that is not a non-negative integer is refused at registration                                                                                                                                                                                                              |
+| `maxNodes`           | `number`                                  | `0`        | Maximum fields a document's **largest operation** may resolve, aliases counted separately and fragment spreads expanded at each site. `0` (the default) is unbounded                                                                                                                                                                                                                       |
+| `maxTokens`          | `number`                                  | `15000`    | Maximum lexical tokens in a document, checked by the parser before validation; over the limit is answered like a parse error (status 400 under `application/graphql-response+json`, 200 with `errors` under `application/json`, an error message over WebSocket and SSE); a value that is not a non-negative integer is refused at registration. `0` disables. Needs graphql 16.6 or newer |
+| `maxNestingDepth`    | `number`                                  | `200`      | Maximum nesting of `{` and `[` in a document, and of objects and arrays in `variables` (the variables object itself is level 1), checked before parsing; a deeper request is answered like a parse error; a value that is not a non-negative integer is refused at registration. `0` disables                                                                                              |
+| `validationRules`    | `unknown[]`                               | omitted    | Extra rules, appended after the built-ins, assembled once at registration                                                                                                                                                                                                                                                                                                                  |
+| `maskInternalErrors` | `boolean`                                 | `true`     | Mask internal server errors                                                                                                                                                                                                                                                                                                                                                                |
+| `formatError`        | `(error: unknown) => unknown`             | omitted    | Custom error formatter applied after masking                                                                                                                                                                                                                                                                                                                                               |
+| `documentCacheSize`  | `number`                                  | `1000`     | Max cached documents (0 to disable)                                                                                                                                                                                                                                                                                                                                                        |
+| `buildContext`       | `(input: GraphqlContextInput) => unknown` | omitted    | Custom context builder; receives `services`, plus `requestContext` and its `request` over HTTP and SSE, or `connection` over WebSocket                                                                                                                                                                                                                                                     |
+| `rootValue`          | `unknown`                                 | omitted    | Root value for resolvers                                                                                                                                                                                                                                                                                                                                                                   |
+| `graphqlModule`      | `GraphqlModuleLike`                       | omitted    | Injected graphql module (for testing or code-first scenarios); its `parse` must honour `maxTokens` or `maxLexicalTokens` (graphql 16.6+ reads one of them; the plugin passes both)                                                                                                                                                                                                         |
+| `subscriptions`      | `GraphqlSubscriptionsOptions`             | omitted    | Subscription transports. **Omitted registers no transport route at all.**                                                                                                                                                                                                                                                                                                                  |
+| `apq`                | `GraphqlApqOptions`                       | omitted    | Automatic Persisted Queries. **Omitted disables APQ**; requires `CAPABILITIES.RUNTIME`                                                                                                                                                                                                                                                                                                     |
+| `maxBatchSize`       | `number`                                  | `0`        | **`0` disables batching** and an array body is still refused with `400`                                                                                                                                                                                                                                                                                                                    |
 
 #### `subscriptions`
 
@@ -18603,10 +18620,10 @@ GraphqlPlugin({ schema });
 
 #### `apq`
 
-| Option       | Type     | Default | Purpose                                                            |
-| ------------ | -------- | ------- | ------------------------------------------------------------------ |
-| `ttlSeconds` | `number` | `300`   | TTL for entries in a registered `ICacheStore`                      |
-| `maxEntries` | `number` | `1000`  | Bound on the in-process LRU used when no cache store is registered |
+| Option       | Type     | Default | Purpose                                                                                                                               |
+| ------------ | -------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `ttlSeconds` | `number` | `300`   | TTL for entries in a registered `ICacheStore`; a finite number above 0, else a `RangeError` at registration                           |
+| `maxEntries` | `number` | `1000`  | Bound on the in-process LRU used when no cache store is registered; a whole number of at least 1, else a `RangeError` at registration |
 
 ### Exports
 
@@ -18616,7 +18633,7 @@ GraphqlPlugin({ schema });
 | `GraphqlService`              | class     | The `IGraphqlService` implementation; exported for testing                                                                                                                                                                                                                             |
 | `adaptGraphqlModule`          | function  | Structural adaptation of graphql module into internal runtime port                                                                                                                                                                                                                     |
 | `graphiqlHtml`                | function  | Generates GraphiQL UI HTML page; `GraphiQLOptions.nonce` (0.14.0) is written on every `<script>`, `<style>` and stylesheet `<link>`, and the handler passes `cspNonceOf(ctx)`; the page loads `graphiql@4.1.2` and `react`/`react-dom@18.3.1` with SHA-384 `integrity` hashes (0.14.0) |
-| `createDepthLimitRule`        | function  | Creates a validation rule for query depth limiting                                                                                                                                                                                                                                     |
+| `createDepthLimitRule`        | function  | Creates a validation rule for query depth limiting — depth counts through fragment spreads, only fields add a level, and the deepest operation is reported in one error; throws `RangeError` for a `maxDepth` that is not a non-negative integer                                       |
 | `GraphqlSchemaError`          | class     | Thrown when schema construction or resolver attachment fails                                                                                                                                                                                                                           |
 | `GraphqlRuntimeLoadError`     | class     | Thrown when graphql runtime cannot be loaded                                                                                                                                                                                                                                           |
 | `loadGraphqlModule`           | function  | Loads `graphql` through a real dynamic import                                                                                                                                                                                                                                          |
@@ -18647,7 +18664,7 @@ GraphqlPlugin({ schema });
 | `GraphqlSchemaLike`           | type      | Structural constraint for pre-built schemas                                                                                                                                                                                                                                            |
 | `GraphqlModuleLike`           | type      | Structural constraint for injected graphql modules                                                                                                                                                                                                                                     |
 | `DefaultGraphqlContext`       | type      | Default context shape passed to resolvers                                                                                                                                                                                                                                              |
-| `GraphqlContextInput`         | type      | Input type for custom context builder                                                                                                                                                                                                                                                  |
+| `GraphqlContextInput`         | type      | Input type for custom context builder — optional `requestContext?: IRequestContext`, present over HTTP and SSE and absent over WebSocket                                                                                                                                               |
 
 > `GraphqlRuntime` and the structural graphql facades are **not** exported. They are an internal
 > port.
@@ -18711,8 +18728,11 @@ GraphqlPlugin({ schema });
   no `operationName`, or a name absent from the document — is a `400` with code
   `OPERATION_RESOLUTION_FAILED`, decided after parse and before validation.
 - **Error masking.** Internal errors (resolvers throwing without a `code` in extensions) are masked
-  by default. The original is logged through the plugin context's `logger` when one is registered,
-  so masking never silently discards it.
+  by default. An error with no wrapped cause is shown only when it is a `GraphQLError` or one of the
+  plugin's own refusal objects; any other value (an application `Error` graphql passed through
+  because it carries a `path`, an engine `TypeError`, a value whose fields cannot be read) is
+  masked. The original is logged through the plugin context's `logger` when one is registered, or
+  else to `runtime.reportError` with URL userinfo masked, so masking never silently discards it.
 - **Caller errors keep their meaning.** A resolver that throws an error carrying a `400`–`499`
   status hint — a 4xx `HttpError` from `@setu-ts/exceptions` (`notFound()`, `forbidden()`, …) or any
   error branded with `withHttpStatusHint` — is answered on every transport (HTTP, SSE, WebSocket)
@@ -18725,6 +18745,10 @@ GraphqlPlugin({ schema });
   code, but its message is still the hint's `detail`, and a 5xx hint stays masked. The field still
   resolves to `null` inside a `200` result.
 - **Query depth limiting.** Defaults to 10 levels; set to 0 to disable.
+- **Document bounds.** `maxTokens` (15000) bounds a document's lexical tokens at parse, and
+  `maxNestingDepth` (200) bounds `{`/`[` nesting in the document and object/array nesting in
+  `variables` before parse; a document that still exhausts the engine's call stack is answered
+  `Document is too complex to process`. `0` disables either limit. Needs graphql 16.6 or newer.
 - **Document caching.** Parse and validation results are cached together, keyed on the raw query
   string, and the operation guard reads the cached AST — so a repeated query is neither re-parsed
   nor re-validated. `documentCacheSize: 0` disables the cache.
