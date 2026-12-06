@@ -33,6 +33,7 @@ export type { FromConfigOptions } from './from-config.ts';
 // starter's composition.
 export { REQUEST_LOCALIZER } from './request-localizer-plugin.ts';
 export type { RealtimeArm } from '@setu-ts/microservice-starter';
+export type { StarterComposition } from '@setu-ts/microservice-starter';
 // Re-exported for the same reason: the gated `static` arm carries this shape,
 // so naming it must not require installing `@setu-ts/static-plugin` separately.
 export type { StaticPluginOptions } from '@setu-ts/static-plugin';

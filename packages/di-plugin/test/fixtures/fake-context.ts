@@ -126,7 +126,6 @@ export function createFakeContext(): {
     decorators: { register: () => {} },
     cli: { register: () => {} },
     environment: { validate: () => {} },
-    options: {},
     app: {} as unknown as IApplication,
   };
 

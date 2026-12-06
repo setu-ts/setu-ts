@@ -155,7 +155,6 @@ describe('SsePlugin registration', () => {
       },
       metadata: undefined as never,
       container: undefined as never,
-      options: {},
       app: {} as unknown as typeof ctx.app,
     };
   });
@@ -288,7 +287,6 @@ describe('SsePlugin duplicate registration', () => {
       runtime: {} as never,
       metadata: undefined as never,
       container: undefined as never,
-      options: {},
       app: {} as never,
     } as unknown as IPluginContext;
 
@@ -347,7 +345,6 @@ describe('SsePlugin duplicate registration', () => {
       runtime: {} as never,
       metadata: undefined as never,
       container: undefined as never,
-      options: {},
       app: {} as never,
     } as unknown as IPluginContext;
 

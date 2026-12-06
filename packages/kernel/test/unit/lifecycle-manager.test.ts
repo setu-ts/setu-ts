@@ -124,6 +124,88 @@ describe('LifecycleManager — onStopping', () => {
     lifecycle.onStopping(() => Promise.reject(new Error('hook failed')));
     await expect(lifecycle.runStopping()).rejects.toThrow('hook failed');
   });
+
+  it('runs every stopping hook and preserves one failure identity', async () => {
+    const lifecycle = new LifecycleManager();
+    const ran: string[] = [];
+    const failure = new Error('middle failed');
+    lifecycle.onStopping(() => {
+      ran.push('first');
+    });
+    lifecycle.onStopping(() => {
+      ran.push('middle');
+      throw failure;
+    });
+    lifecycle.onStopping(() => {
+      ran.push('last');
+    });
+
+    await expect(lifecycle.runStopping()).rejects.toBe(failure);
+    expect(ran).toEqual(['last', 'middle', 'first']);
+  });
+
+  it('aggregates multiple stopping hook failures with the phase name', async () => {
+    const lifecycle = new LifecycleManager();
+    const first = new Error('first');
+    const second = new Error('second');
+    lifecycle.onStopping(() => {
+      throw first;
+    });
+    lifecycle.onStopping(() => {
+      throw second;
+    });
+
+    const failure = await lifecycle.runStopping().then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(AggregateError);
+    if (!(failure instanceof AggregateError)) throw new Error('expected AggregateError');
+    expect(failure.message).toBe('One or more stopping hooks failed.');
+    expect(failure.errors).toEqual([second, first]);
+  });
+});
+
+describe('LifecycleManager — onShutdown', () => {
+  it('runs every shutdown hook and preserves one failure identity', async () => {
+    const lifecycle = new LifecycleManager();
+    const ran: string[] = [];
+    const failure = new Error('middle failed');
+    lifecycle.onShutdown(() => {
+      ran.push('first');
+    });
+    lifecycle.onShutdown(() => {
+      ran.push('middle');
+      throw failure;
+    });
+    lifecycle.onShutdown(() => {
+      ran.push('last');
+    });
+
+    await expect(lifecycle.runShutdown()).rejects.toBe(failure);
+    expect(ran).toEqual(['last', 'middle', 'first']);
+  });
+
+  it('aggregates multiple shutdown hook failures with the phase name', async () => {
+    const lifecycle = new LifecycleManager();
+    const first = new Error('first');
+    const second = new Error('second');
+    lifecycle.onShutdown(() => {
+      throw first;
+    });
+    lifecycle.onShutdown(() => {
+      throw second;
+    });
+
+    const failure = await lifecycle.runShutdown().then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(AggregateError);
+    if (!(failure instanceof AggregateError)) throw new Error('expected AggregateError');
+    expect(failure.message).toBe('One or more shutdown hooks failed.');
+    expect(failure.errors).toEqual([second, first]);
+  });
 });
 
 describe('LifecycleManager after a cancelled start', () => {
@@ -156,5 +238,112 @@ describe('LifecycleManager after a cancelled start', () => {
     expect(late).toHaveLength(1);
     await late[0]!();
     expect(ran).toEqual(['close']);
+  });
+});
+
+describe('LifecycleManager — hooks registered during a phase', () => {
+  it('does not rerun or loop when a shutdown hook registers another shutdown hook', async () => {
+    const manager = new LifecycleManager();
+    const ran: string[] = [];
+    manager.onShutdown(() => {
+      ran.push('release');
+    });
+    manager.onShutdown(() => {
+      ran.push('register-extra');
+      manager.onShutdown(() => {
+        ran.push('extra');
+      });
+    });
+
+    await manager.runShutdown();
+
+    expect(ran).toEqual(['register-extra', 'release']);
+  });
+
+  it('does not rerun or loop when a stopping hook registers another stopping hook', async () => {
+    const manager = new LifecycleManager();
+    const ran: string[] = [];
+    manager.onStopping(() => {
+      ran.push('first');
+    });
+    manager.onStopping(() => {
+      ran.push('register-extra');
+      manager.onStopping(() => {
+        ran.push('extra');
+      });
+    });
+
+    await manager.runStopping();
+
+    expect(ran).toEqual(['register-extra', 'first']);
+  });
+
+  it('does not rerun or loop when a close hook registers another close hook', async () => {
+    const manager = new LifecycleManager();
+    const ran: string[] = [];
+    const reRegister = (): void => {
+      ran.push('register-extra');
+      manager.onClose(reRegister);
+    };
+    manager.onClose(reRegister);
+    manager.onClose(() => {
+      ran.push('second');
+    });
+
+    await manager.runClose();
+
+    expect(ran).toEqual(['register-extra', 'second']);
+  });
+});
+
+describe('LifecycleManager — observed ordinals', () => {
+  it('numbers hooks by execution order in the drain phases, LIFO phases included', async () => {
+    const manager = new LifecycleManager();
+    const seen: string[] = [];
+    manager.setLifecycleObserver({
+      clock: () => null,
+      onHook: (observation) => {
+        seen.push(`${observation.phase}:${observation.ordinal}`);
+      },
+    });
+    const ran: string[] = [];
+    for (const name of ['a', 'b', 'c']) {
+      manager.onStopping(() => {
+        ran.push(`stopping-${name}`);
+      });
+      manager.onShutdown(() => {
+        ran.push(`shutdown-${name}`);
+      });
+      manager.onClose(() => {
+        ran.push(`close-${name}`);
+      });
+    }
+
+    await manager.runStopping();
+    await manager.runShutdown();
+    await manager.runClose();
+
+    expect(ran).toEqual([
+      'stopping-c',
+      'stopping-b',
+      'stopping-a',
+      'shutdown-c',
+      'shutdown-b',
+      'shutdown-a',
+      'close-a',
+      'close-b',
+      'close-c',
+    ]);
+    expect(seen).toEqual([
+      'stopping:1',
+      'stopping:2',
+      'stopping:3',
+      'shutdown:1',
+      'shutdown:2',
+      'shutdown:3',
+      'close:1',
+      'close:2',
+      'close:3',
+    ]);
   });
 });

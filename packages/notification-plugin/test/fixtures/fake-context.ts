@@ -113,7 +113,6 @@ export function createFakeContext(services?: Readonly<Record<string, unknown>>):
     decorators: { register: (): void => {} },
     cli: { register: (): void => {} },
     runtime,
-    options: {},
     app: null as unknown as IPluginContext['app'],
   } as unknown as IPluginContext;
 

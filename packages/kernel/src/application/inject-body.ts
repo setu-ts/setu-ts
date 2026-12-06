@@ -149,6 +149,8 @@ export class InjectedRequest implements IRequest {
   // shape the object literal this replaced had.
   declare readonly ip?: string;
   declare readonly raw?: Request;
+  /** Injected request cancellation signal, when supplied by the caller. */
+  declare readonly signal?: AbortSignal;
   // `declare`, never class fields: an own property would shadow the guard.
   declare user?: IPrincipal;
   declare tenant?: ITenant;
@@ -167,6 +169,7 @@ export class InjectedRequest implements IRequest {
    * @param bodyBytes - The coerced body, or `undefined` when none was sent
    * @param ip - The caller-supplied client address, if any
    * @param raw - The web `Request` the handler may inspect, if it could be built
+   * @param signal - The request cancellation signal, when supplied
    */
   constructor(
     method: HttpMethod,
@@ -175,6 +178,7 @@ export class InjectedRequest implements IRequest {
     bodyBytes: Uint8Array | undefined,
     ip: string | undefined,
     raw: Request | undefined,
+    signal?: AbortSignal,
   ) {
     // Guarded on the prototype like the runtime's served request, so an
     // injected and a served request guard identity the same way. Installed by
@@ -186,6 +190,7 @@ export class InjectedRequest implements IRequest {
     this.#bodyBytes = bodyBytes;
     if (ip !== undefined) (this as { ip?: string }).ip = ip;
     if (raw !== undefined) (this as { raw?: Request }).raw = raw;
+    if (signal !== undefined) (this as { signal?: AbortSignal }).signal = signal;
   }
 
   get path(): string {

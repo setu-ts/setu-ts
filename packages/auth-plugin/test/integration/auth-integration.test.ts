@@ -90,7 +90,6 @@ function createFakeContext(runtime: ReturnType<typeof createFakeRuntime>): {
       onShutdown: () => {},
     },
     runtime,
-    options: {},
     app: null as unknown as IPluginContext['app'],
   };
 

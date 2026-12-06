@@ -479,7 +479,13 @@ export class Router implements IRouterApi {
     this.#registerMethod('OPTIONS', path, route);
   }
 
-  group(prefix: string, configure: (router: IRouterApi) => void): void {
+  /** Creates a route group scoped to a path prefix. */
+  group(prefix: string, configure: (router: IRouterApi) => void, ...unsupported: unknown[]): void {
+    if (unsupported.length > 0) {
+      throw new TypeError(
+        'group() takes only a prefix and a configure callback; set `middleware` on each route in the group to share a guard.',
+      );
+    }
     configure(new GroupRouter(this, prefix));
   }
 
@@ -731,7 +737,13 @@ class GroupRouter implements IRouterApi {
     this.#parent.options(this.#resolvePath(path), route);
   }
 
-  group(prefix: string, configure: (router: IRouterApi) => void): void {
+  /** Creates a nested route group with a combined prefix. */
+  group(prefix: string, configure: (router: IRouterApi) => void, ...unsupported: unknown[]): void {
+    if (unsupported.length > 0) {
+      throw new TypeError(
+        'group() takes only a prefix and a configure callback; set `middleware` on each route in the group to share a guard.',
+      );
+    }
     this.#parent.group(joinGroupPath(this.#prefix, prefix), configure);
   }
 

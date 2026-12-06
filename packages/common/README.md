@@ -393,6 +393,7 @@ package fits the plugin architecture.
 | `dispatchRealtimeFrame`               | function  |
 | `encodeCursor`                        | function  |
 | `encodeFrameData`                     | function  |
+| `encodeRedirectLocation`              | function  |
 | `eraseRedactor`                       | function  |
 | `err`                                 | function  |
 | `errorResponderOf`                    | function  |
@@ -455,6 +456,7 @@ package fits the plugin architecture.
 | `resolveRegistryEntry`                | function  |
 | `resolveRequestService`               | function  |
 | `resolveResponseStatus`               | function  |
+| `resolveViewEngine`                   | function  |
 | `respondWithAuthorizationFailure`     | function  |
 | `respondWithError`                    | function  |
 | `responseMetadataOf`                  | function  |

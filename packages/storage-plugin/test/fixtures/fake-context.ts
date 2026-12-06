@@ -128,7 +128,6 @@ export function createFakeContext(
     decorators: { register: (): void => {} },
     cli: { register: (): void => {} },
     runtime,
-    options: {},
     app: null as unknown as IPluginContext['app'],
   } as unknown as IPluginContext;
 

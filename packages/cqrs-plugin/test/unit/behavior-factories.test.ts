@@ -64,7 +64,6 @@ function makeContext(): {
     decorators: { register: () => {} },
     cli: { register: () => {} },
     environment: { validate: () => {} },
-    options: {},
     app: {} as IPluginContext['app'],
   };
   return { ctx, services, onInit };

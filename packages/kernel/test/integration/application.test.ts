@@ -20,6 +20,29 @@ function runtimePlugin(env: Record<string, string | undefined> = {}): IPlugin {
 }
 
 describe('Application integration', () => {
+  it('does not expose an options property on the plugin context', async () => {
+    let ownsOptions: boolean | undefined;
+    const app = createApplication({
+      plugins: [
+        runtimePlugin(),
+        {
+          name: 'context-inspector',
+          version: '1.0.0',
+          register(ctx): void {
+            ownsOptions = Object.hasOwn(ctx, 'options');
+          },
+        },
+      ],
+    });
+
+    await app.start();
+    try {
+      expect(ownsOptions).toBe(false);
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('stores health readiness only when the contributor supplies it', async () => {
     const app = createApplication({
       plugins: [
@@ -1217,7 +1240,15 @@ describe('Application review fixes', () => {
         },
       ],
     });
-    await expect(app.start()).rejects.toThrow("expected number but got 'not-a-number'");
+    {
+      const failure = await app.start().then(
+        () => undefined,
+        (error: unknown) => error as Error,
+      );
+      expect(failure?.message).toContain('expected a number');
+      // The value itself is never echoed: a secret in a mistyped variable must not leak.
+      expect(failure?.message).not.toContain('not-a-number');
+    }
   });
 
   it('env validation: type number rejects an empty string (blank coerces to 0)', async () => {
@@ -1235,7 +1266,15 @@ describe('Application review fixes', () => {
         },
       ],
     });
-    await expect(app.start()).rejects.toThrow("expected number but got ''");
+    {
+      const failure = await app.start().then(
+        () => undefined,
+        (error: unknown) => error as Error,
+      );
+      expect(failure?.message).toContain('expected a number');
+      // The value itself is never echoed: a secret in a mistyped variable must not leak.
+      expect(failure?.message).not.toContain("''");
+    }
   });
 
   it('env validation: type number rejects a whitespace-only string', async () => {
@@ -1253,7 +1292,15 @@ describe('Application review fixes', () => {
         },
       ],
     });
-    await expect(app.start()).rejects.toThrow("expected number but got '   '");
+    {
+      const failure = await app.start().then(
+        () => undefined,
+        (error: unknown) => error as Error,
+      );
+      expect(failure?.message).toContain('expected a number');
+      // The value itself is never echoed: a secret in a mistyped variable must not leak.
+      expect(failure?.message).not.toContain('   ');
+    }
   });
 
   it('env validation: type number rejects Infinity', async () => {
@@ -1271,7 +1318,15 @@ describe('Application review fixes', () => {
         },
       ],
     });
-    await expect(app.start()).rejects.toThrow("expected number but got 'Infinity'");
+    {
+      const failure = await app.start().then(
+        () => undefined,
+        (error: unknown) => error as Error,
+      );
+      expect(failure?.message).toContain('expected a number');
+      // The value itself is never echoed: a secret in a mistyped variable must not leak.
+      expect(failure?.message).not.toContain('Infinity');
+    }
   });
 
   it('env validation: type number accepts a valid numeric string', async () => {
@@ -1308,7 +1363,14 @@ describe('Application review fixes', () => {
         },
       ],
     });
-    await expect(app.start()).rejects.toThrow("expected boolean but got 'maybe'");
+    {
+      const failure = await app.start().then(
+        () => undefined,
+        (error: unknown) => error as Error,
+      );
+      expect(failure?.message).toContain("expected 'true' or 'false'");
+      expect(failure?.message).not.toContain('maybe');
+    }
   });
 
   it('env validation: multiple violations aggregate into one error', async () => {
@@ -2144,7 +2206,7 @@ it('validates true and false environment flags and refuses another boolean spell
         },
       ],
     });
-    if (value === 'yes') await expect(app.start()).rejects.toThrow('expected boolean');
+    if (value === 'yes') await expect(app.start()).rejects.toThrow("expected 'true' or 'false'");
     else {
       await app.start();
       await app.stop();

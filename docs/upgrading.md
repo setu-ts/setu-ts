@@ -12,6 +12,68 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Shutdown, plugin context, environment defaults, streamed errors and starters (`@setu-ts/kernel`, `@setu-ts/common`, `@setu-ts/runtime`, `@setu-ts/validation-plugin`, `@setu-ts/decorator-plugin`, starters)
+
+- **`ctx.options` is gone.** The context carries no options of its own — read a plugin's options
+  from the plugin factory (`MyPlugin(options)` closes over them and passes them to the `register`
+  closure). Hand-built `IPluginContext` objects in tests must not carry `options` either — delete
+  `options` from any hand-built `IPluginContext`; a cast such as `as unknown as IPluginContext`
+  hides the stale property from the type check.
+- **`stop()` waits for the server to close on Node and Bun.** Connections still open after 1000 ms
+  are ended (Node also ends HTTP/2 sessions and WebSocket clients); shutdown and close hooks run
+  while the close is in progress, and `stop()` waits for them as well as for the close; and a bad
+  handle to `close()` rejects the promise rather than throwing. Every hook in the stopping, shutdown
+  and close phases runs even when one rejects; a single failure rejects as itself, several failures
+  inside ONE phase are one `AggregateError` with the message `One or more stopping hooks failed.`,
+  `One or more shutdown hooks failed.` or `One or more close hooks failed.`, and failures in more
+  than one step (stopping, the server close, shutdown, close) become one
+  `AggregateError('One or more shutdown steps failed.')`, which may hold a phase's `AggregateError`
+  as one of its `errors`. A caller that used to assume `stop()` resolves silently must handle the
+  rejection.
+- **Environment defaults are written into the environment.** An absent variable with a `default`
+  gets it in `runtime.env` and, on Node and Bun, in `process.env`, before `onInit` hooks run — a
+  default that fails its `type` now fails the start. `ctx.config.get()` does not see the default,
+  because the ConfigPlugin reads the environment at registration. All plugins' specs are merged
+  before anything is written; two different defaults for one absent variable fail the start naming
+  both plugins; a start that fails environment validation writes nothing (defaults already written
+  stay when a later step, such as an `onInit` hook, fails the start).
+- **`router.group()` refuses a third argument** with a `TypeError` (the same for nested groups); set
+  `middleware` on each route in the group to share a guard instead.
+- **A `@Render` view engine that cannot be built fails the start.** When an application has a
+  `@Render` route, `DecoratorPlugin` resolves the view engine at `register()`; a request-scoped
+  engine, or one whose constructor throws, now fails the start with its own error instead of a 500
+  on every rendered request. Register the engine as a singleton. An engine waiting on a later
+  plugin's dependency is built once the DI container closes, still during startup.
+- **A gateway takes one handler per event.** Declaring two `@OnOpen`, `@OnMessage` or `@OnClose`
+  handlers on one gateway fails the start, naming the class, the count and every handler in
+  declaration order — dispatch inside one handler instead.
+- **A custom `IValidationService` may add `validateAsync`.** Without it, the validation middleware
+  calls your `validate` only for schemas without `safeParseAsync`; a Zod schema is parsed
+  asynchronously by the middleware itself, so behaviour your `validate` adds (a transform, logging)
+  does not run for it on routes. Implement `validateAsync` to keep it: the middleware calls that
+  first and it honours async rules. A `ValidationService` subclass that overrides `validate` must
+  also override `validateAsync`: the inherited one is called instead, so the override would never
+  run on routes. The first-party service has both, and its synchronous `validate()` now refuses a
+  schema with an asynchronous rule with a `TypeError` naming `validateAsync`.
+- **A streamed response that throws answers the same 500** from `app.fetch()` and `inject()` as over
+  HTTP; a buffered call after `stream()` replaces and cancels the replaced stream, so its source is
+  released promptly (`json` serializes first, so a body it cannot serialize throws and leaves the
+  stream in place).
+- **`redirect()` percent-encodes its target.** Spaces, CR/LF, non-ASCII text and a `%` that starts
+  no escape reach the `Location` header as UTF-8 escapes, so `redirect('/中')` sends `/%E4%B8%AD`;
+  whitespace at either end is still dropped, so `redirect(' /x ')` sends `/x`. An already-encoded
+  URL is unchanged; code that encoded the target itself needs no change. `@Redirect` follows the
+  same rule: a non-ASCII target that was refused at startup now boots and is sent encoded, and a
+  target with a control character is still refused.
+- **A close hook registered during the close phase no longer runs in it**, matching the stopping and
+  shutdown phases. A plugin that registered cleanup from inside `onClose` calls it directly.
+- **Microservice and full-stack starters' OpenAPI documents change.** `createMicroserviceApp`,
+  `createFullStackApp` and `createFullStackAppFromConfig` install the RFC 9457 `errorHandler`, so
+  error responses reference `ProblemDetails` in their documents — like `createRestApp` — while
+  `validation.errorFormat` is a Problem Details format (`'rfc9457'`, the default, its alias
+  `'rfc7807'`, or the `rfc9457Formatter` reference). A custom `build*Plugins()` composition passes
+  `{ errorHandlerInstalled: true }` when it installs that handler.
+
 ### A session re-read for another user is anonymous (`@setu-ts/auth-plugin`)
 
 - **`signIn.refreshPrincipal` must return the session's own user.** A returned principal whose `id`

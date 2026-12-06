@@ -65,6 +65,18 @@ masks to a 500. The old read still works and is unchanged:
 `ctx.state.get(validatedStateKey('body'))` keeps carrying the parsed value, and the
 `@ValidateBody`/`@ValidateQuery`/`@ValidateParams` resolvers read through it.
 
+Asynchronous rules (a Zod `refine` with an `async` callback) run on routes: the middleware calls the
+service's `validateAsync` (the plugin's service has it), so a rule that fails answers `400` with its
+issue and a passing body reaches the handler. A custom `IValidationService` without `validateAsync`
+passed to `createValidationMiddleware` is called through `validate` only for a schema without
+`safeParseAsync`; a Zod schema is parsed asynchronously by the middleware itself, so that service's
+`validate` logic does not run for it. Add `validateAsync` to keep it: the middleware calls it first.
+A `ValidationService` subclass that overrides `validate` must also override `validateAsync`: the
+middleware calls the inherited `validateAsync`, which never calls `this.validate`. The synchronous
+`validate()` refuses a schema with an asynchronous rule with a `TypeError` naming `validateAsync`;
+Zod has already started those rules by then and does not watch their promises, so never pass such a
+schema to `validate()`.
+
 ## Form bodies
 
 `validateBody(schema, { forms: true })` and `@ValidateBody(schema, { forms: true })` also validate

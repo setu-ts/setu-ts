@@ -105,7 +105,6 @@ function createPluginContext(): {
       onClose: () => {},
     },
     runtime,
-    options: {},
     app: {
       register: () => ctx.app,
       start: async () => {},

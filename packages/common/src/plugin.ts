@@ -144,11 +144,12 @@ export interface IRouterApi {
    */
   options(path: string, route: RouteHandler | RouteDefinition): void;
   /**
-   * Creates a route group: routes registered inside the callback share the
-   * prefix and any group middleware.
+   * Registers routes under the given path prefix.
    *
-   * @param prefix - Path prefix for every route in the group
-   * @param configure - Receives a router scoped to the prefix
+   * @param prefix - Route path prefix
+   * @param configure - Callback that registers routes on the group router
+   * @throws {TypeError} When called with a third argument; set `middleware`
+   * on each route to share it.
    */
   group(prefix: string, configure: (router: IRouterApi) => void): void;
   /**
@@ -173,7 +174,16 @@ export interface EnvVarSpec {
   readonly required?: boolean;
   /** Expected primitive type (defaults to `'string'`). */
   readonly type?: 'string' | 'number' | 'boolean';
-  /** Default applied when the variable is absent. */
+  /**
+   * Default for an absent variable. All plugins' specs for a variable are merged
+   * first: two different defaults for one absent variable fail the start, naming
+   * both plugins. The chosen default is checked against every declaring spec's
+   * `type`, and only when environment validation finds no violation is it
+   * written as a string to `runtime.env` (once all plugins have registered,
+   * before `onInit` hooks). Code reading `runtime.env` from `onInit` on sees it;
+   * `ctx.config.get()` does not, because `ConfigPlugin` reads the environment
+   * when it registers.
+   */
   readonly default?: string | number | boolean;
 }
 
@@ -194,7 +204,9 @@ export interface IEnvironmentApi {
    * checked.
    *
    * @param spec - Variable specifications keyed by variable name
-   * @throws {Error} At startup when a required variable is missing or mistyped
+   * @throws {Error} At startup when a required variable is missing or mistyped,
+   *   when two specs give different defaults for one absent variable, or when the
+   *   runtime environment refuses a default write
    */
   validate(spec: Readonly<Record<string, EnvVarSpec>>): void;
 }
@@ -316,8 +328,12 @@ export interface ICliApi {
 }
 
 /**
- * Lifecycle hook registration surface. Hooks run in registration order
- * within each phase.
+ * Lifecycle hook registration surface. `onStopping` and `onShutdown` hooks
+ * run in reverse registration order (last registered first); every other
+ * phase runs in registration order. In the stopping, shutdown and close
+ * phases every hook runs even when an earlier one rejects; the failures are
+ * reported when `stop()` settles, one failure as itself and several as an
+ * `AggregateError`.
  *
  * @since 0.1.0
  */
@@ -366,15 +382,19 @@ export interface ILifecycleApi {
    * normally, which is what makes it the right home for "tell the outside
    * world to stop sending me traffic" work — deregistering from a service
    * registry, for instance. Deregistering in {@linkcode onShutdown} instead
-   * means the socket is already closed by the time the registry hears about
+   * means the server has already stopped accepting connections by the time the registry hears about
    * it, so callers keep being routed to a dead port for up to one health-check
    * interval on every rolling deploy.
    *
-   * Hooks run LIFO and are awaited, so a slow hook delays the whole shutdown
+   * Hooks run LIFO; a hook registered while this phase runs is not run in it.
+   * Hooks are awaited, so a slow hook delays the whole shutdown
    * and a rejecting one surfaces from `stop()` — but only after the shutdown
    * has completed, because a hook failure must not be able to prevent the
-   * application stopping. With no hooks registered this
-   * window has zero width and `stop()` behaves exactly as it did before.
+   * application stopping. A rejecting hook does not stop the later ones:
+   * every hook runs, and the failures are reported when `stop()` settles, one
+   * failure as itself and several as an `AggregateError`. With no hooks
+   * registered this window has zero width and `stop()` behaves exactly as it
+   * did before.
    *
    * @param fn - Hook body
    * @since 0.2.0
@@ -384,14 +404,23 @@ export interface ILifecycleApi {
    * Runs when shutdown begins — close connections, flush buffers here.
    *
    * By this point the application is already refusing new requests and the
-   * server socket is closed; use {@linkcode onStopping} for work that must
-   * happen while traffic is still being served.
+   * server has stopped accepting connections with its close in progress; use
+   * {@linkcode onStopping} for work that must happen while traffic is still
+   * being served. Hooks run in reverse registration order (LIFO); a hook
+   * registered while this phase runs is not run in it. A rejecting
+   * hook does not stop the later ones: every hook runs, and the failures are
+   * reported when `stop()` settles, one failure as itself and several as an
+   * `AggregateError`.
    *
    * @param fn - Hook body
    */
   onShutdown(fn: () => void | Promise<void>): void;
   /**
-   * Runs after shutdown completes.
+   * Runs after shutdown completes. Hooks run in registration order; a hook
+   * registered while this phase runs is not run in it. A rejecting hook does
+   * not stop the later ones: every hook runs, and the failures are reported
+   * when `stop()` settles, one failure as itself and several as an
+   * `AggregateError`.
    *
    * @param fn - Hook body
    */
@@ -568,8 +597,6 @@ export interface IPluginContext {
   readonly metadata?: IMetadataStore;
   /** DI container (from the DiPlugin, when registered). */
   readonly container?: IContainer;
-  /** Options the application passed to this plugin's factory. */
-  readonly options: Readonly<Record<string, unknown>>;
   /** The owning application. */
   readonly app: IApplication;
   /**

@@ -94,6 +94,14 @@ export function classifyPreface(bytes: Uint8Array): PrefaceVerdict {
  */
 export const HTTP2_IDLE_TIMEOUT_MS = 75_000;
 
+/** A graceful session closer that can also destroy every tracked session. */
+export interface Http2SessionCloser {
+  /** Sends GOAWAY to tracked sessions and closes sessions that arrive later. */
+  (): void;
+  /** Destroys every currently tracked session immediately. */
+  destroy(): void;
+}
+
 /**
  * Closes, gracefully, every HTTP/2 session a server holds when the returned
  * function runs. An HTTP/2 server's own `close()` only stops new connections:
@@ -117,7 +125,7 @@ export function trackHttp2Sessions(
     on(event: 'session', listener: (session: Http2Session) => void): unknown;
   },
   idleTimeoutMs: number = HTTP2_IDLE_TIMEOUT_MS,
-): () => void {
+): Http2SessionCloser {
   const sessions = new Set<Http2Session>();
   let closing = false;
   server.on('session', (session) => {
@@ -143,10 +151,15 @@ export function trackHttp2Sessions(
       });
     });
   });
-  return () => {
+  const closeSessions = (() => {
     closing = true;
     for (const session of sessions) session.close();
+  }) as Http2SessionCloser;
+  closeSessions.destroy = (): void => {
+    closing = true;
+    for (const session of sessions) session.destroy();
   };
+  return closeSessions;
 }
 
 /** The request listener both inner servers share (node-server's `getRequestListener`). */
@@ -183,7 +196,7 @@ export class CleartextHttp2Server {
   readonly #outer: NetServer;
   readonly #http1: HttpServer;
   readonly #http2: ReturnType<typeof createHttp2Server>;
-  readonly #closeSessions: () => void;
+  readonly #closeSessions: Http2SessionCloser;
 
   constructor(
     outer: NetServer,
@@ -223,7 +236,17 @@ export class CleartextHttp2Server {
    * @param listener - The upgrade listener
    * @returns This server
    */
-  on(event: 'upgrade', listener: (...args: never[]) => void): this {
+  on(event: 'upgrade', listener: (...args: never[]) => void): this;
+  /** Registers accepted sockets on the outer shared-port listener. */
+  on(event: 'connection', listener: (socket: Socket) => void): this;
+  on(
+    event: 'upgrade' | 'connection',
+    listener: ((...args: never[]) => void) | ((socket: Socket) => void),
+  ): this {
+    if (event === 'connection') {
+      this.#outer.on('connection', listener as (socket: Socket) => void);
+      return this;
+    }
     this.#http1.on(event, listener as (...args: unknown[]) => void);
     return this;
   }
@@ -239,15 +262,44 @@ export class CleartextHttp2Server {
   }
 
   /**
-   * Stops accepting connections, closes both inner servers, sends GOAWAY to
-   * every open HTTP/2 session and closes idle HTTP/1.1 keep-alive connections.
+   * Stops accepting connections and closes both inner servers, invoking the
+   * callback once all three close operations finish.
+   * @param callback - Called once the outer and inner servers have closed
    */
-  close(): void {
-    this.#outer.close();
-    this.#http1.close();
+  close(callback?: (error?: Error) => void): void {
+    let remaining = 3;
+    let called = false;
+    const done = (error?: Error): void => {
+      if (called) return;
+      if (
+        error !== undefined &&
+        (error as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING'
+      ) {
+        called = true;
+        callback?.(error);
+        return;
+      }
+      remaining--;
+      if (remaining === 0) {
+        called = true;
+        callback?.();
+      }
+    };
+    this.#outer.close(done);
+    this.#http1.close(done);
     this.#http1.closeIdleConnections();
-    this.#http2.close();
+    this.#http2.close(done);
     this.#closeSessions();
+  }
+
+  /** Destroys every HTTP/2 session tracked by this shared listener. */
+  forceCloseSessions(): void {
+    this.#closeSessions.destroy();
+  }
+
+  /** Destroys active HTTP/1 connections after the graceful close bound. */
+  closeAllConnections(): void {
+    this.#http1.closeAllConnections();
   }
 }
 

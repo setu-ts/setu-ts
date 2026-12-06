@@ -110,7 +110,6 @@ describe('EventsPlugin — handler failure logging (X2-5)', () => {
       runtime: makeRuntime() as never,
       metadata: undefined as never,
       container: undefined as never,
-      options: {},
       app: {} as unknown as typeof ctx.app,
     };
   });

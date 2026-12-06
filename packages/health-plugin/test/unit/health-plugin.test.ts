@@ -107,7 +107,6 @@ describe('HealthPlugin', () => {
       openapi: {} as IOpenApiApi,
       decorators: {} as IDecoratorApi,
       cli: {} as ICliApi,
-      options: {},
       app: {} as IApplication,
     };
   }
@@ -641,7 +640,6 @@ describe('HealthPlugin', () => {
       openapi: {} as IOpenApiApi,
       decorators: {} as IDecoratorApi,
       cli: {} as ICliApi,
-      options: {},
       app: {} as IApplication,
     } as unknown as IPluginContext;
 
@@ -748,7 +746,6 @@ describe('HealthPlugin', () => {
       openapi: {} as IOpenApiApi,
       decorators: {} as IDecoratorApi,
       cli: {} as ICliApi,
-      options: {},
       app: {} as IApplication,
     } as IPluginContext;
 
@@ -845,7 +842,6 @@ describe('HealthPlugin', () => {
         openapi: {} as IOpenApiApi,
         decorators: {} as IDecoratorApi,
         cli: {} as ICliApi,
-        options: {},
         app: {} as IApplication,
       } as unknown as IPluginContext;
 
@@ -951,7 +947,6 @@ describe('HealthPlugin', () => {
         openapi: {} as IOpenApiApi,
         decorators: {} as IDecoratorApi,
         cli: {} as ICliApi,
-        options: {},
         app: {} as IApplication,
       } as unknown as IPluginContext;
 
@@ -1057,7 +1052,6 @@ describe('HealthPlugin', () => {
         openapi: {} as IOpenApiApi,
         decorators: {} as IDecoratorApi,
         cli: {} as ICliApi,
-        options: {},
         app: {} as IApplication,
       } as unknown as IPluginContext;
 
@@ -1165,7 +1159,6 @@ describe('HealthPlugin', () => {
         openapi: {} as IOpenApiApi,
         decorators: {} as IDecoratorApi,
         cli: {} as ICliApi,
-        options: {},
         app: {} as IApplication,
       } as unknown as IPluginContext;
 
@@ -1278,7 +1271,6 @@ describe('HealthPlugin', () => {
         openapi: {} as IOpenApiApi,
         decorators: {} as IDecoratorApi,
         cli: {} as ICliApi,
-        options: {},
         app: {} as IApplication,
       } as unknown as IPluginContext;
 
@@ -1394,7 +1386,6 @@ describe('HealthPlugin', () => {
         openapi: {} as IOpenApiApi,
         decorators: {} as IDecoratorApi,
         cli: {} as ICliApi,
-        options: {},
         app: {} as IApplication,
       } as unknown as IPluginContext;
 
@@ -1517,7 +1508,6 @@ describe('HealthPlugin', () => {
         openapi: {} as IOpenApiApi,
         decorators: {} as IDecoratorApi,
         cli: {} as ICliApi,
-        options: {},
         app: {} as IApplication,
       } as unknown as IPluginContext;
 

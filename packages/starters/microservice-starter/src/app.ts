@@ -7,6 +7,7 @@ import type { IPlugin } from '@setu-ts/common';
 import { errorHandler } from '@setu-ts/exceptions';
 // Import rest-starter via bare specifier to enable cross-tier composition
 import { buildRestPlugins } from '@setu-ts/rest-starter';
+import type { StarterComposition } from '@setu-ts/rest-starter';
 import type { MicroserviceStarterOptions } from './options.ts';
 import { MessagingPlugin } from '@setu-ts/messaging-plugin';
 import { QueuePlugin } from '@setu-ts/queue-plugin';
@@ -19,17 +20,22 @@ import { TelemetryPlugin } from '@setu-ts/telemetry-plugin';
  * The list is exported so full-stack can compose from it.
  *
  * @param options - Optional per-plugin configuration arms.
+ * @param composition - How the caller composes the list (see {@linkcode StarterComposition}).
  * @returns Array of {@linkcode IPlugin} instances in registration order.
  */
-export function buildMicroservicePlugins(options: MicroserviceStarterOptions = {}): IPlugin[] {
+export function buildMicroservicePlugins(
+  options: MicroserviceStarterOptions = {},
+  composition: StarterComposition = {},
+): IPlugin[] {
   // Start with the REST base set
   const plugins: IPlugin[] = [
-    ...buildRestPlugins(options),
-    // Microservice-specific additions (always-on, defaults provided)
-    MessagingPlugin(options.messaging),
-    QueuePlugin(options.queue),
-    ResiliencePlugin(options.resilience),
-    TelemetryPlugin(options.telemetry),
+    ...buildRestPlugins(options, composition),
+    // Microservice-specific additions (always-on, defaults provided). A JavaScript
+    // caller can pass `null` for an arm, which is treated as absent.
+    MessagingPlugin(options.messaging ?? undefined),
+    QueuePlugin(options.queue ?? undefined),
+    ResiliencePlugin(options.resilience ?? undefined),
+    TelemetryPlugin(options.telemetry ?? undefined),
   ];
 
   return plugins;
@@ -55,7 +61,7 @@ export function buildMicroservicePlugins(options: MicroserviceStarterOptions = {
  * ```
  */
 export function createMicroserviceApp(options?: MicroserviceStarterOptions): IKernelApplication {
-  const plugins = buildMicroservicePlugins(options);
+  const plugins = buildMicroservicePlugins(options, { errorHandlerInstalled: true });
   const app = createApplication({ plugins });
 
   // Add error handler as outermost middleware (priority 0) — required by

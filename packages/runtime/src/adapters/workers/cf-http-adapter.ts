@@ -206,7 +206,7 @@ export class CloudflareWorkersServerHandle {
  * is a no-op. Deployers export `export default { fetch: app.fetch }`.
  *
  * @param wsHost - Injected WebSocket host (defaults to the real Workers globals)
- * @param options - Adapter options; `maxBodyBytes` bounds the body read
+ * @param options - Adapter options; `maxBodyBytes` bounds the framework's body readers (not `raw.body`)
  */
 export class CloudflareWorkersHttpAdapter implements IHttpAdapter {
   #handle: CloudflareWorkersServerHandle;

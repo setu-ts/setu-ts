@@ -962,12 +962,19 @@ here.
   event-bus snapshot per publish, `requestContext` in `buildContext`, heartbeat replies kept out of
   `onMessage`, and released subscriptions on every transport; 6 gap-hunt rows, security-audited) —
   complete (MR !15).
+- **Milestone 143s** (`kernel` + `runtime` + `common` + `testing` + `decorator-plugin` +
+  `view-plugin` + `validation-plugin` + `openapi-plugin` + `starters` — process lifecycle and the
+  request pipeline: every stopping, shutdown and close hook runs with one snapshot per phase,
+  `stop()` resolving once the server has closed, in-process 500 for a stream that throws, applied
+  environment defaults, `IPluginContext.options` removed, `ctx.route`, binary and abortable
+  `inject`, `resolveViewEngine`, `validateAsync`, percent-encoded redirect targets; 19 rows,
+  security-audited) — complete (MR !16).
 - **Next milestone** — Milestone 143, the `v0.13.0` smoke closeout: 248 rows in eighteen letters
   (M143a–M143r) cut into eight lanes that can be built in parallel sessions, all shipping in
   `0.14.0`; the first wave (M143a, b, c, i, o, p, q and r) is complete. The 2026-12-04 plugin gap
-  hunt added 43 rows in four more letters, M143s–M143v, each in a lane of its own (291 rows in
-  twenty-two letters and twelve parallel lanes in all), and opened M147–M150 for the confirmed
-  feature gaps.
+  hunt added 43 rows in four more letters, M143s–M143v, each in a lane of its own, and V13-324 and
+  V13-325 joined M143s on 2026-12-05 (293 rows in twenty-two letters and twelve parallel lanes in
+  all), and opened M147–M150 for the confirmed feature gaps.
 
 ## Verification (run before declaring any work done)
 

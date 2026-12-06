@@ -449,11 +449,14 @@ describe('NodeHttpAdapter WebSocket upgrade', () => {
 
     let upgradeListener: ((...args: never[]) => void) | null = null;
     const server: NodeServer = {
-      close: () => {},
+      close: (callback?: (error?: Error) => void) => callback?.(),
       ...(options?.omitOn === true
         ? {}
         : {
-            on: (_event: string, listener: (...args: never[]) => void) => {
+            on: (event: string, listener: (...args: never[]) => void) => {
+              // Keyed by event like a real server: the adapter also listens
+              // for 'connection' to track sockets for the bounded close.
+              if (event !== 'upgrade') return;
               upgradeListener = listener;
             },
           }),
@@ -660,7 +663,11 @@ describe('NodeHttpAdapter WebSocket upgrade', () => {
     const harness = build();
     await harness.adapter.listen(3000);
 
-    expect(() => harness.adapter.close({})).toThrow('Invalid server handle');
+    let closing: Promise<void> | undefined;
+    expect(() => {
+      closing = harness.adapter.close({});
+    }).not.toThrow();
+    await expect(closing).rejects.toThrow('Invalid server handle');
   });
 
   it('leaves the plain HTTP fetch path untouched', async () => {

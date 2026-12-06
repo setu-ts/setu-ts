@@ -105,6 +105,10 @@ export interface IRequest {
    * framework mapping. Optional because injected or test requests may not
    * carry one.
    *
+   * Its `body` is the undisturbed request stream and is NOT bounded by the
+   * runtime's `maxBodyBytes`. For a bounded read use `bytes()`, `text()`,
+   * `json()` or `formData()`.
+   *
    * @since 0.3.0
    */
   readonly raw?: Request;
@@ -202,7 +206,9 @@ export function parseJsonBody(text: string): unknown {
 /**
  * Runtime-agnostic response builder. Configuration methods (`status`,
  * `header`) chain; terminal methods (`json`, `text`, `send`, `redirect`)
- * produce the {@linkcode HandlerResult} a route handler returns.
+ * produce the {@linkcode HandlerResult} a route handler returns. The last
+ * terminal call decides the response body; when it replaces a stream, that
+ * stream is cancelled without delaying the replacement.
  *
  * @example
  * ```typescript
@@ -300,6 +306,13 @@ export interface IResponse {
   send(body?: Uint8Array): HandlerResult;
   /**
    * Sends a redirect response.
+   *
+   * The target is percent-encoded before it becomes the `Location` header.
+   * Tabs, line breaks and spaces at either end are dropped first, as `Headers`
+   * drops them; then valid `%XX` escapes and URL punctuation are kept, and spaces, control
+   * characters, non-ASCII text and a `%` that starts no escape are UTF-8
+   * percent-encoded. An already-encoded URL is unchanged. Where the target
+   * points is not checked; validate a request-supplied one first.
    *
    * @param url - Redirect target
    * @param status - Redirect status code (defaults to 302)
@@ -424,6 +437,11 @@ export interface IRequestContext {
   readonly services: IServiceRegistry;
   /** Path parameters extracted by the router (e.g. `:id`). */
   readonly params: Readonly<Record<string, string>>;
+  /**
+   * The matched route template, including any group prefix; undefined before routing or on a 404.
+   * @since 0.14.0
+   */
+  readonly route?: string | undefined;
   /** Query string parameters. */
   readonly query: Readonly<Record<string, string>>;
   /** Request-scoped state for passing data between middleware and handlers. */
@@ -449,6 +467,10 @@ export interface IRequestContext {
    * Threaded from {@linkcode IRequest.raw} by the kernel's request-context
    * factory. Absent when the adapter did not provide one (injected or test
    * requests).
+   *
+   * Its `body` is the undisturbed request stream and is NOT bounded by the
+   * runtime's `maxBodyBytes`. For a bounded read use `bytes()`, `text()`,
+   * `json()` or `formData()`.
    *
    * @since 0.3.0
    */

@@ -154,9 +154,10 @@ The `'local'` provider's `LocalStorageProviderOptions` has one optional field:
 | `maxFiles`         | `number`   | unlimited | File-count cap. Exceeding it answers `400`.                |
 
 The effective parse bound is `min(maxSize * 2 + framing, maxBodyBytes)`. It bounds parsing and the
-per-part copies the parse makes, **not** the initial read: the HTTP adapter buffers the whole body
-before any middleware runs and `IRequest` exposes no body stream, so no middleware can decline to
-read it.
+per-part copies the parse makes, **not** the initial read. The body is read lazily by its first
+consumer, and `RuntimePlugin({ maxBodyBytes })` bounds that read for every framework body reader
+(`bytes()`, `text()`, `json()`, `formData()`); it does not bound `ctx.request.raw.body`, the
+undisturbed web `Request` stream, which a handler can read without that bound.
 
 ## Object metadata
 

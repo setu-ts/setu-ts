@@ -164,6 +164,44 @@ function pipelineBehaviors(
   return behaviors;
 }
 
+/**
+ * Refuses a gateway that declares more than one handler for the same event.
+ *
+ * A WebSocket route binds exactly one open, message and close handler, so a
+ * second declaration of the same kind was silently discarded in favour of the
+ * last one. Fail at registration instead, naming the class, the count and
+ * every handler in declaration order.
+ *
+ * @param target - The gateway class
+ * @param entries - The class's ingress metadata
+ */
+function refuseMultipleGatewayHandlers(
+  target: Constructor,
+  entries: readonly IngressMetadata[],
+): void {
+  const kinds: ReadonlyArray<{
+    readonly kind: 'websocket-open' | 'websocket-message' | 'websocket-close';
+    readonly decorator: string;
+  }> = [
+    { kind: 'websocket-open', decorator: '@OnOpen' },
+    { kind: 'websocket-message', decorator: '@OnMessage' },
+    { kind: 'websocket-close', decorator: '@OnClose' },
+  ];
+  for (const { kind, decorator } of kinds) {
+    const handlers = entries
+      .filter(isWebsocketEntry)
+      .filter((entry) => entry.kind === kind)
+      .map((entry) => entry.handler);
+    if (handlers.length > 1) {
+      throw new Error(
+        `${className(target)} declares ${handlers.length} ${decorator} handlers ` +
+          `(${handlers.join(', ')}); a gateway takes one handler per event. ` +
+          'Dispatch inside one handler instead.',
+      );
+    }
+  }
+}
+
 /** Refuses HTTP guards whose request context cannot exist on non-HTTP ingress. */
 function refuseHttpGuards(target: Constructor, entries: readonly IngressMetadata[]): void {
   if (entries.some((entry) => entry.kind === 'gateway')) {
@@ -235,6 +273,9 @@ export async function registerIngresses(
 
     refuseMultiplePrimaryIngresses(target, entries);
     refuseHttpGuards(target, entries);
+    if (entries.some((entry) => entry.kind === 'gateway')) {
+      refuseMultipleGatewayHandlers(target, entries);
+    }
     const instance = instantiate(target);
     for (const entry of entries) {
       if (entry.kind === 'ingress-behaviors') ingressBehaviors(entries, target, entry.handler);

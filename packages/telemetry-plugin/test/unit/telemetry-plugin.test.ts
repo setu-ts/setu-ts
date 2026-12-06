@@ -880,7 +880,6 @@ function createMockContext(): MockResult {
     logger: undefined as never,
     metadata: undefined as never,
     container: undefined as never,
-    options: {},
     app: {} as never,
   } as IPluginContext;
 
@@ -1057,7 +1056,6 @@ function createMockContextWithMiddlewareCapture(): MockResultWithMiddlewareCaptu
     logger: undefined as never,
     metadata: undefined as never,
     container: undefined as never,
-    options: {},
     app: {} as never,
   } as IPluginContext;
 

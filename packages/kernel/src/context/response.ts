@@ -11,6 +11,7 @@ import type {
   ResponseSnapshotInit,
   StreamOptions,
 } from '@setu-ts/common';
+import { encodeRedirectLocation } from '@setu-ts/common';
 
 /** Opaque brand — only the kernel constructs values of this type. */
 const HANDLER_RESULT: HandlerResult = { __handlerResult: true };
@@ -135,14 +136,21 @@ export class ResponseBuilder implements IResponse {
     return this;
   }
 
+  /** Replaces the response body with JSON, cancelling any prior stream. */
   json<T>(body: T): HandlerResult {
-    this.#body = JSON.stringify(body);
+    // Serialized first: a body that cannot be serialized throws here, leaving
+    // the current response (and any stream it holds) untouched.
+    const serialized = JSON.stringify(body);
+    this.#replaceStream();
+    this.#body = serialized;
     this.#setBuiltInHeader('content-type', 'application/json; charset=utf-8', JSON_INIT);
     this.#ended = true;
     return HANDLER_RESULT;
   }
 
+  /** Replaces the response body with text, cancelling any prior stream. */
   text(body: string): HandlerResult {
+    this.#replaceStream();
     this.#body = body;
     this.#setBuiltInHeader('content-type', 'text/plain; charset=utf-8', TEXT_INIT);
     this.#ended = true;
@@ -156,13 +164,16 @@ export class ResponseBuilder implements IResponse {
    * @returns The handler result
    */
   html(body: string): HandlerResult {
+    this.#replaceStream();
     this.#body = body;
     this.#setBuiltInHeader('content-type', 'text/html; charset=utf-8', HTML_INIT);
     this.#ended = true;
     return HANDLER_RESULT;
   }
 
+  /** Replaces the response body with bytes, cancelling any prior stream. */
   send(body?: Uint8Array): HandlerResult {
+    this.#replaceStream();
     this.#body = body ?? null;
     if (body !== undefined && !this.#hasHeader('content-type')) {
       this.#setBuiltInHeader('content-type', 'application/octet-stream', BINARY_INIT);
@@ -171,9 +182,17 @@ export class ResponseBuilder implements IResponse {
     return HANDLER_RESULT;
   }
 
+  /**
+   * Replaces the response body with a redirect, cancelling any prior stream.
+   * The URL is percent-encoded first (`encodeRedirectLocation`), so any string
+   * whose encoded form fits in a JavaScript string is accepted and the value
+   * written is always a legal header value.
+   */
   redirect(url: string, status: number = 302): HandlerResult {
+    const location = encodeRedirectLocation(url);
+    this.#setBuiltInHeader('location', location, responseInit({ location }));
+    this.#replaceStream();
     this.#status = status;
-    this.#setBuiltInHeader('location', url, responseInit({ location: url }));
     this.#body = null;
     this.#ended = true;
     return HANDLER_RESULT;
@@ -271,6 +290,20 @@ export class ResponseBuilder implements IResponse {
       this.#initHeaderName = undefined;
     }
     return this.#headers;
+  }
+
+  /** Cancels a stream replaced by a buffered terminal call without waiting. */
+  #replaceStream(): void {
+    if (this.#streaming) {
+      const stream = this.#body as ReadableStream<Uint8Array>;
+      try {
+        void stream.cancel().catch(ignoreRejection);
+      } catch {
+        // A replacement must complete even when a custom stream throws.
+      }
+    }
+    this.#streaming = false;
+    this.#trailers = undefined;
   }
 
   /** Supplies the documented live headers view to an internal snapshot. */

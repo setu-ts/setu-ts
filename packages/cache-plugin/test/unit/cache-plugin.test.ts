@@ -95,7 +95,6 @@ describe('CachePlugin', () => {
         clearTimeout: (handle: unknown): void =>
           clearTimeout(handle as ReturnType<typeof setTimeout>),
       } as unknown as IPluginContext['runtime'],
-      options: {},
       app: null as unknown as IPluginContext['app'],
     };
 

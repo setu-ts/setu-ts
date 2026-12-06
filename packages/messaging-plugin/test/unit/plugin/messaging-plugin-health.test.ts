@@ -110,7 +110,6 @@ function makeContext(runtime?: IRuntimeServices): {
     decorators: { register: () => {} },
     cli: { register: () => {} },
     runtime: runtime ?? makeRuntime(),
-    options: {},
     app: null as unknown as IPluginContext['app'],
   };
   return { ctx, indicators };

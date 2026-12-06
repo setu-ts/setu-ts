@@ -84,7 +84,6 @@ function registerAuthPlugin(
       onShutdown: () => {},
     },
     runtime,
-    options: {},
     app: null,
   } as unknown as IPluginContext;
 

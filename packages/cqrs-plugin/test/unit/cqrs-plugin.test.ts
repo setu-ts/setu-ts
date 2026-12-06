@@ -93,7 +93,6 @@ describe('CqrsPlugin', () => {
         decorators: { register: () => {} },
         cli: { register: () => {} },
         environment: { validate: () => {} },
-        options: {},
         app: {} as IPluginContext['app'],
       };
 
@@ -177,7 +176,6 @@ describe('CqrsPlugin', () => {
         decorators: { register: () => {} },
         cli: { register: () => {} },
         environment: { validate: () => {} },
-        options: {},
         app: {} as IPluginContext['app'],
       };
 
@@ -248,7 +246,6 @@ describe('CqrsPlugin', () => {
         decorators: { register: () => {} },
         cli: { register: () => {} },
         environment: { validate: () => {} },
-        options: {},
         app: {} as IPluginContext['app'],
       };
 
@@ -316,7 +313,6 @@ describe('CqrsPlugin', () => {
         decorators: { register: () => {} },
         cli: { register: () => {} },
         environment: { validate: () => {} },
-        options: {},
         app: {} as IPluginContext['app'],
       };
 
@@ -383,7 +379,6 @@ describe('CqrsPlugin', () => {
         decorators: { register: () => {} },
         cli: { register: () => {} },
         environment: { validate: () => {} },
-        options: {},
         app: {} as IPluginContext['app'],
       };
 
@@ -447,7 +442,6 @@ describe('CqrsPlugin', () => {
         decorators: { register: () => {} },
         cli: { register: () => {} },
         environment: { validate: () => {} },
-        options: {},
         app: {} as IPluginContext['app'],
       };
 
@@ -508,7 +502,6 @@ describe('CqrsPlugin', () => {
         decorators: { register: () => {} },
         cli: { register: () => {} },
         environment: { validate: () => {} },
-        options: {},
         app: {} as IPluginContext['app'],
       };
 
@@ -566,7 +559,6 @@ describe('CqrsPlugin', () => {
         decorators: { register: () => {} },
         cli: { register: () => {} },
         environment: { validate: () => {} },
-        options: {},
         app: {} as IPluginContext['app'],
       };
 
@@ -624,7 +616,6 @@ describe('CqrsPlugin', () => {
         decorators: { register: () => {} },
         cli: { register: () => {} },
         environment: { validate: () => {} },
-        options: {},
         app: {} as IPluginContext['app'],
       };
 

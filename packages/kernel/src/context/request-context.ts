@@ -16,7 +16,7 @@ import type { DeferredCleanup } from './deferred.ts';
 
 /**
  * Internal result of {@linkcode createRequestContext}: the immutable
- * {@linkcode IRequestContext} plus a `setParams` mutator the kernel uses
+ * {@linkcode IRequestContext} plus route and params mutators the kernel uses
  * to install matched route parameters after routing. This shape is NOT
  * exported from the package public API — only the kernel dispatch path
  * uses `setParams`.
@@ -34,6 +34,8 @@ export interface RequestContextHandle {
   handlerSettled?: boolean;
   /** Replaces the params exposed by `ctx.params` (used after route match). */
   setParams(params: Record<string, string>): void;
+  /** Sets the matched route template before route middleware runs. */
+  setRoute(route: string): void;
   /**
    * Marks completion and takes ownership of the lazily allocated cleanup list.
    * @returns The registered callbacks, or undefined for an unused context
@@ -82,6 +84,7 @@ class RequestContext implements IRequestContext {
   readonly #registry: ServiceRegistry;
   readonly #runtime: IRuntimeServices;
   #params: Readonly<Record<string, string>> = EMPTY_PARAMS;
+  #route: string | undefined;
   #id: string | undefined;
   #services: IServiceRegistry | undefined;
   #state: Map<string, unknown> | undefined;
@@ -182,6 +185,16 @@ class RequestContext implements IRequestContext {
   /** Installs matched route parameters after routing. */
   setParams(params: Record<string, string>): void {
     this.#params = params;
+  }
+
+  /** The matched route template; `undefined` before routing and on a 404. */
+  get route(): string | undefined {
+    return this.#route;
+  }
+
+  /** Installs the matched route template before route middleware runs. */
+  setRoute(route: string): void {
+    this.#route = route;
   }
 
   /**
@@ -332,6 +345,9 @@ export function createRequestContext(
     ctx,
     setParams(next: Record<string, string>): void {
       ctx.setParams(next);
+    },
+    setRoute(route: string): void {
+      ctx.setRoute(route);
     },
     takeDeferred: () => ctx.takeDeferred(),
     disarmAbort: () => ctx.disarmAbort(),

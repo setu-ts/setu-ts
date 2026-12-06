@@ -383,6 +383,59 @@ describe('createTestContext', () => {
 });
 
 describe('MockResponse', () => {
+  it.each([
+    ['json', (response: MockResponse) => response.json({ ok: true }), '{"ok":true}'],
+    ['text', (response: MockResponse) => response.text('replacement'), 'replacement'],
+    ['html', (response: MockResponse) => response.html('<p>replacement</p>'), '<p>replacement</p>'],
+    [
+      'send',
+      (response: MockResponse) => response.send(new Uint8Array([7, 8])),
+      new Uint8Array([7, 8]),
+    ],
+    ['redirect', (response: MockResponse) => response.redirect('/replacement'), null],
+  ] as const)(
+    '%s replaces a stream, clears trailers, and cancels once',
+    (_name, terminal, body) => {
+      let cancelCalls = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        cancel() {
+          cancelCalls++;
+        },
+      });
+      const response = new MockResponse();
+      response.stream(stream, { trailers: Promise.resolve(new Headers({ 'x-end': 'yes' })) });
+
+      terminal(response);
+
+      const snapshot = response.snapshot();
+      expect(snapshot.streaming).toBe(false);
+      expect(snapshot.body).toEqual(body);
+      expect('trailers' in snapshot).toBe(false);
+      expect(cancelCalls).toBe(1);
+    },
+  );
+
+  it('does not wait for a replaced stream cancellation that never settles', () => {
+    const response = new MockResponse();
+    response.stream(new ReadableStream<Uint8Array>({ cancel: () => new Promise<void>(() => {}) }));
+
+    expect(() => response.text('ready')).not.toThrow();
+    expect(response.snapshot().streaming).toBe(false);
+    expect(response.snapshot().body).toBe('ready');
+  });
+
+  it('observes but ignores a replaced stream cancellation rejection', async () => {
+    const response = new MockResponse();
+    response.stream(
+      new ReadableStream<Uint8Array>({ cancel: () => Promise.reject(new Error('cancel failed')) }),
+    );
+
+    expect(() => response.send(new Uint8Array([1]))).not.toThrow();
+    await Promise.resolve();
+    expect(response.snapshot().streaming).toBe(false);
+    expect(response.snapshot().body).toEqual(new Uint8Array([1]));
+  });
+
   it('json() sets ended=true and snapshot body', () => {
     const resp = new MockResponse();
     resp.json({ x: 1 });
@@ -421,6 +474,14 @@ describe('MockResponse', () => {
     expect(resp.ended).toBe(true);
     expect(resp.snapshot().status).toBe(301);
     expect(resp.snapshot().headers.get('Location')).toBe('/new-path');
+  });
+
+  it('redirect() encodes the location as the kernel does', () => {
+    const resp = new MockResponse();
+    resp.redirect('/\u4e2d\r\nx-injected: 1');
+    const headers = resp.snapshot().headers;
+    expect(headers.get('Location')).toBe('/%E4%B8%AD%0D%0Ax-injected:%201');
+    expect(headers.has('x-injected')).toBe(false);
   });
 
   it('send() sets ended', () => {

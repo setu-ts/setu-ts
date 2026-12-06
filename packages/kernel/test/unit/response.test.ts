@@ -181,6 +181,67 @@ describe('ResponseBuilder', () => {
 
   // M42 — streaming response body
   describe('M42 streaming', () => {
+    it.each([
+      ['json', (response: ResponseBuilder) => response.json({ ok: true }), '{"ok":true}'],
+      ['text', (response: ResponseBuilder) => response.text('replacement'), 'replacement'],
+      [
+        'html',
+        (response: ResponseBuilder) => response.html('<p>replacement</p>'),
+        '<p>replacement</p>',
+      ],
+      [
+        'send',
+        (response: ResponseBuilder) => response.send(new Uint8Array([7, 8])),
+        new Uint8Array([7, 8]),
+      ],
+      ['redirect', (response: ResponseBuilder) => response.redirect('/replacement'), null],
+    ] as const)(
+      '%s replaces a stream, clears trailers, and cancels once',
+      (_name, terminal, body) => {
+        let cancelCalls = 0;
+        const stream = new ReadableStream<Uint8Array>({
+          cancel() {
+            cancelCalls++;
+          },
+        });
+        const response = new ResponseBuilder();
+        response.stream(stream, { trailers: Promise.resolve(new Headers({ 'x-end': 'yes' })) });
+
+        terminal(response);
+
+        const snapshot = response.snapshot();
+        expect(snapshot.streaming).toBe(false);
+        expect(snapshot.body).toEqual(body);
+        expect('trailers' in snapshot).toBe(false);
+        expect(cancelCalls).toBe(1);
+      },
+    );
+
+    it('does not await a replaced stream cancellation that never settles', () => {
+      const stream = new ReadableStream<Uint8Array>({
+        cancel: () => new Promise<void>(() => {}),
+      });
+      const response = new ResponseBuilder();
+      response.stream(stream);
+
+      expect(() => response.text('ready')).not.toThrow();
+      expect(response.snapshot().body).toBe('ready');
+      expect(response.snapshot().streaming).toBe(false);
+    });
+
+    it('observes but ignores a replaced stream cancellation rejection', async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        cancel: () => Promise.reject(new Error('cancel failed')),
+      });
+      const response = new ResponseBuilder();
+      response.stream(stream);
+
+      expect(() => response.send(new Uint8Array([1]))).not.toThrow();
+      await Promise.resolve();
+      expect(response.snapshot().streaming).toBe(false);
+      expect(response.snapshot().body).toEqual(new Uint8Array([1]));
+    });
+
     it('stream() returns HandlerResult brand and sets ended', () => {
       const res = new ResponseBuilder();
       const stream = new ReadableStream<Uint8Array>({
@@ -426,5 +487,65 @@ describe('M139b §3.3 stream trailers', () => {
     } finally {
       process.off('unhandledRejection', listener);
     }
+  });
+});
+
+describe('ResponseBuilder.json after stream with an unserializable body', () => {
+  it('leaves the stream in place when serialization throws', () => {
+    const response = new ResponseBuilder();
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled = true;
+      },
+    });
+    response.stream(stream);
+    const circular: { self?: unknown } = {};
+    circular.self = circular;
+
+    expect(() => response.json(circular)).toThrow(TypeError);
+    expect(cancelled).toBe(false);
+    expect(response.streamingBody).toBe(stream);
+  });
+});
+
+describe('ResponseBuilder.redirect location encoding', () => {
+  it.each([
+    ['/next\r\nx-injected: 1', '/next%0D%0Ax-injected:%201'],
+    ['/\u4e2d', '/%E4%B8%AD'],
+    ['https://example.com', 'https://example.com'],
+  ])('sends %j as %j', (url, expected) => {
+    for (const prior of [false, true]) {
+      const response = new ResponseBuilder();
+      if (prior) response.header('x-existing', '1');
+      response.redirect(url);
+      // The fast-path initializer is what a native server writes; read it before
+      // the snapshot materializes the headers.
+      if (!prior) {
+        expect(response.responseInitForSnapshot()?.headers).toEqual({ location: expected });
+      }
+      expect(response.snapshot().headers.get('location')).toBe(expected);
+    }
+  });
+
+  it('replaces a stream with an encoded redirect when no header was set first', () => {
+    const response = new ResponseBuilder();
+    let cancelled = false;
+    response.stream(
+      new ReadableStream<Uint8Array>({
+        cancel() {
+          cancelled = true;
+        },
+      }),
+    );
+
+    response.redirect('/next\r\nx-injected: 1', 307);
+
+    expect(cancelled).toBe(true);
+    expect(response.streamingBody).toBeUndefined();
+    const snapshot = response.snapshot();
+    expect(snapshot.status).toBe(307);
+    expect(snapshot.headers.get('location')).toBe('/next%0D%0Ax-injected:%201');
+    expect(snapshot.headers.has('x-injected')).toBe(false);
   });
 });

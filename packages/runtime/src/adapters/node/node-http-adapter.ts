@@ -202,9 +202,14 @@ export interface NodeServeHost {
  */
 export interface NodeServer {
   /**
-   * Stops the server gracefully.
+   * Stops the server and calls back when it is closed.
+   * @param callback - Called with any native close error
    */
-  close(): void;
+  close(callback?: (error?: Error) => void): void;
+  /** Closes active HTTP/1 connections after the graceful bound. */
+  closeAllConnections?(): void;
+  /** Destroys tracked HTTP/2 sessions after the graceful bound. */
+  forceCloseSessions?(): void;
   /**
    * Starts the drain: GOAWAY to every HTTP/2 session, idle HTTP/1.1
    * connections closed, in-flight requests left to finish. Present on the
@@ -217,6 +222,14 @@ export interface NodeServer {
    * @since 0.14.0
    */
   closeIdleConnections?(): void;
+}
+
+/** The connection controls the adapter needs during forced shutdown. */
+export interface NodeConnection {
+  /** Destroys the underlying TCP connection. */
+  destroy(): void;
+  /** Removes a closed connection from adapter tracking. */
+  once(event: 'close', listener: () => void): unknown;
 }
 
 /**
@@ -321,6 +334,7 @@ async function serveHttp2(
         closeSessions,
         server as unknown as NodeServer,
       );
+      (server as unknown as NodeServer).forceCloseSessions = () => closeSessions.destroy();
       function ready(): void {
         server.removeListener('error', failed);
         resolve(server);
@@ -542,6 +556,7 @@ const MAX_REPORTED_HANDSHAKE_ERRORS = 16;
 export class NodeHttpServerHandle {
   #handler: ((request: IRequest) => IResponse | Promise<IResponse>) | null = null;
   #server: NodeServer | null = null;
+  readonly #connections = new Set<NodeConnection>();
   readonly #upgrades = new UpgradeRouterStore();
   readonly #coordinator: NodeUpgradeCoordinator;
   readonly #maxBodyBytes: number | undefined;
@@ -719,6 +734,32 @@ export class NodeHttpServerHandle {
     this.#coordinator.close();
   }
 
+  /** Tracks an accepted socket until it closes. */
+  trackConnection(socket: NodeConnection): void {
+    this.#connections.add(socket);
+    socket.once('close', () => this.#connections.delete(socket));
+  }
+
+  /** Destroys all accepted TCP sockets remaining after graceful shutdown. */
+  destroyConnections(): void {
+    for (const socket of this.#connections) socket.destroy();
+    this.#connections.clear();
+  }
+
+  /** Terminates remaining WebSocket clients after the graceful close bound. */
+  terminateWebSocketClients(): void {
+    this.#coordinator.terminateClients();
+  }
+
+  /** Reports a close that exceeded its bounded graceful and forced waits. */
+  reportCloseWarning(): void {
+    try {
+      this.#reportError?.({ level: 'warn', msg: 'Node server close exceeded its 2000 ms bound' });
+    } catch {
+      // Reporting must not change shutdown completion.
+    }
+  }
+
   /**
    * Gets the underlying Node server (after listen is called).
    */
@@ -871,7 +912,7 @@ export function isNodeHttpServerHandle(handle: ServerHandle): handle is NodeHttp
  *
  * @param host - Injected Node serve host (defaults to lazy @hono/node-server)
  * @param wsModule - Injected `ws` module (defaults to a lazy `ws` import)
- * @param options - Adapter options; `maxBodyBytes` bounds the body read and
+ * @param options - Adapter options; `maxBodyBytes` bounds the framework's body readers (not `raw.body`) and
  * `reportError` receives a server-side handshake failure
  */
 export class NodeHttpAdapter implements IHttpAdapter {
@@ -906,6 +947,13 @@ export class NodeHttpAdapter implements IHttpAdapter {
       ...(this.#http2 !== undefined && { http2: this.#http2 }),
     });
     this.#handle.server = server;
+    // Every listener shape (HTTP/1, TLS HTTP/2 with HTTP/1 fallback, h2c) is
+    // tracked, so a socket still open after the close bound can be destroyed
+    // even where the server has no `closeAllConnections()`.
+    const connectionServer = server as NodeServer & {
+      on?: (event: 'connection', listener: (socket: NodeConnection) => void) => unknown;
+    };
+    connectionServer.on?.('connection', (socket) => this.#handle.trackConnection(socket));
     // WebSocket upgrades never reach the fetch callback on Node — they arrive
     // on the server's raw `upgrade` event, which only exists once serve() has
     // produced a server.
@@ -933,16 +981,54 @@ export class NodeHttpAdapter implements IHttpAdapter {
     else server.closeIdleConnections?.();
   }
 
-  close(handle: ServerHandle): Promise<void> {
+  async close(handle: ServerHandle): Promise<void> {
     if (!isNodeHttpServerHandle(handle)) {
       throw new Error('Invalid server handle for NodeHttpAdapter');
     }
 
     handle.closeWebSocketServer();
-    if (handle.server !== null) {
-      handle.server.close();
-      handle.server = null;
-    }
-    return Promise.resolve();
+    const server = handle.server;
+    handle.server = null;
+    if (server === null) return;
+
+    let complete!: () => void;
+    let fail!: (error: Error) => void;
+    let settled = false;
+    const closed = new Promise<void>((resolve, reject) => {
+      complete = () => {
+        settled = true;
+        resolve();
+      };
+      fail = (error) => {
+        settled = true;
+        reject(error);
+      };
+    });
+    server.close((error) => {
+      if (error !== undefined) fail(error);
+      else complete();
+    });
+    server.closeIdleConnections?.();
+    await settlesWithin(closed, 1_000);
+    server.closeAllConnections?.();
+    handle.destroyConnections();
+    server.forceCloseSessions?.();
+    handle.terminateWebSocketClients();
+    if (settled) return;
+    if (await settlesWithin(closed, 1_000)) return;
+    if (!settled) handle.reportCloseWarning();
+  }
+}
+
+/** Waits for a promise up to a bounded duration without cancelling it. */
+async function settlesWithin(promise: Promise<void>, milliseconds: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), milliseconds);
+  });
+  try {
+    return await Promise.race([promise.then(() => true as const), timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
