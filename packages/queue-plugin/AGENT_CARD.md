@@ -5,16 +5,13 @@
 ## Enqueue
 
 ```ts
-import { CAPABILITIES } from '@setu-ts/common';
-import type { IQueue, IRouterApi } from '@setu-ts/common';
+import { CAPABILITIES, type IQueue, type IRouterApi } from '@setu-ts/common';
 
 export function registerReceiptRoutes(router: IRouterApi): void {
   router.post('/orders/:id/receipt', {
     handler: async (ctx) => {
       const queue = ctx.services.get<IQueue>(CAPABILITIES.QUEUE);
-      const id = await queue.add('receipt', { orderId: ctx.params.id! }, {
-        maxAttempts: 3, delayMs: 100,
-      });
+      const id = await queue.add('receipt', { orderId: ctx.params.id! });
       return ctx.response.status(202).json({ id });
     },
   });
@@ -46,15 +43,17 @@ export function createReceiptJobProcessor(
 
 ## Behaviour
 
-- `add` returns the ID; processing runs on a later poll (`pollIntervalMs`: 1000 ms). Read back
-  effects. Memory is process-local; `delayMs` uses milliseconds.
+- `add` returns the ID; processing runs on a later poll (`pollIntervalMs`: 1000 ms). Memory is
+  process-local; `delayMs` is ms.
 - Factories resolve at `onInit`. Default concurrency is 1 per name.
 - `job.attempts` starts at 1. Throws retry; `onFailed` runs only after the last attempt.
-- `retryDelayMs`: function of the failed attempt or finite non-negative ms; omitted/undefined keeps
-  backoff. Other values throw RangeError at plugin/service construction. Results clamp to
-  0–2147483647; throwing/nonfinite results warn once and retry immediately.
-- `health.probeCacheMs`: 5000 (0 probes every read); `probeTimeoutMs`: 2000. Failures are cached.
-  Reserve outages warn once per name; recovery logs at info.
+- `retryDelayMs`: function of the failed attempt or finite non-negative ms; omitted keeps backoff.
+  Other values throw RangeError at construction. Results clamp to 0-2147483647; throwing/nonfinite
+  results warn once and retry immediately.
+- `stop` drains in the queue's `onStopping` hook up to `drainTimeoutMs` (default 10000 ms, `0` no
+  wait); idle SQS polls abort. Adapters disconnect at `onClose`. Jobs past the bound redeliver,
+  except on memory.
+- `health.probeCacheMs`: 5000; `probeTimeoutMs`: 2000. Reserve outages warn once.
 
 ## Options
 

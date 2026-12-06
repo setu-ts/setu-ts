@@ -208,6 +208,7 @@ await queue.addRecurring('cleanup', {}, { cron: '0 0 * * *' }); // Daily at midn
 | `sqs`                | `SqsQueueOptions`                                                    | —                          | SQS configuration; required when `adapter: 'sqs'`                                                                                                                                                                                                                                                                                     |
 | `defaultMaxAttempts` | `number`                                                             | `3`                        | Default retry attempts                                                                                                                                                                                                                                                                                                                |
 | `pollIntervalMs`     | `number`                                                             | `1000`                     | Worker poll interval                                                                                                                                                                                                                                                                                                                  |
+| `drainTimeoutMs`     | `number`                                                             | `10000`                    | The longest `stop()` waits for running jobs before the adapter disconnects: a whole number from 0 to 2147483647; `0` does not wait. Anything else is a `RangeError` from `QueuePlugin(...)`                                                                                                                                           |
 | `deadLetterTtlMs`    | `number`                                                             | — (retained forever)       | Retention for a dead-lettered payload (Redis only)                                                                                                                                                                                                                                                                                    |
 | `keyPrefix`          | `string`                                                             | `'queue:'`                 | Redis namespace for every key, including recurring keys; non-empty, at most 128 characters, no control characters                                                                                                                                                                                                                     |
 | `commandTimeoutMs`   | `number`                                                             | `15000`                    | Bound on one Redis command (Redis only; `0` disables). A paused server makes `add()` reject and a poll record the failure instead of waiting forever. The server may still apply a timed-out command, so a rejected `add()` can still have enqueued the job — retrying it can run the job twice. Not applied to an injected `client`. |
@@ -240,6 +241,25 @@ every refusal consumes an attempt. With the default 3 attempts and the 2 s / 4 s
 span is 6 s, shorter than the default 30 s ingress lease, so a crashed holder's job is dead-lettered
 rather than retried. For a job name you make idempotent, keep the queue's retry span ABOVE the
 lease: with the default backoff that means `defaultMaxAttempts ≥ 6`.
+
+## Shutdown drain
+
+On `app.stop()` the queue stops intake and waits — in its own `onStopping` hook, while the
+application still serves — for the in-flight reserve tasks, recurring ticks and dispatched
+processors, together, up to `drainTimeoutMs` (default `10000`; a whole number from `0` to
+`2147483647`, `0` does not wait, anything else a `RangeError` from `QueuePlugin(...)`). The adapter
+disconnects at `onClose`, after the drain; `add()` keeps working throughout, because the service
+stays connected until `onClose`. Stopping hooks run in reverse registration order, so a plugin
+registered before the queue stops after this wait. An idle SQS long poll is cancelled when the drain
+starts rather than waited out, so it neither holds the drain nor receives a message after intake
+stops. Past the bound the queue logs one `queue drain timed out` warning with the number of running
+processors and the bound: Redis, SQS and RabbitMQ redeliver those jobs — after the visibility
+timeout or on the channel close — and the memory adapter loses them with the process, as it loses
+every queued job. Budget the queue drain with the kernel's own `drainTimeoutMs` and the shutdown
+hooks: queue + kernel + hooks must fit inside the orchestrator's grace period minus the pre-stop
+delay. Several named `QueuePlugin` instances drain one after another, so the queue term is the sum
+of their bounds (`PUBLIC_API.md`, "The two drain numbers, in one place" carries the arithmetic for
+the generated deployment manifests).
 
 ## Queue observations (M98f)
 

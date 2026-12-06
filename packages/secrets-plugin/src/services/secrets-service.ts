@@ -28,9 +28,10 @@ export interface SecretsServiceOptions {
   /** Read-cache TTL in seconds. `0` disables caching. Default `300`. */
   cacheTtlSeconds?: number;
   /**
-   * Monotonic clock in milliseconds (e.g. `runtime.hrtime`). Defaults to a
-   * monotonic `performance.now`-free stub returning `0`, which — combined with
-   * a non-zero TTL — still caches within a request but never mixes wall-clock.
+   * Monotonic clock in milliseconds (e.g. `runtime.hrtime`). Defaults to
+   * `performance.now()`, which is monotonic and exists on Node, Deno, Bun and
+   * Workers — a directly built service therefore caches for the TTL instead of
+   * caching forever and never refreshing a rotated secret.
    */
   clock?: () => number;
 }
@@ -58,7 +59,7 @@ export class SecretsService implements ISecretManager {
     this.#provider = provider;
     const ttlSeconds = options?.cacheTtlSeconds ?? DEFAULT_CACHE_TTL_SECONDS;
     this.#cacheTtlMs = ttlSeconds * 1000;
-    this.#clock = options?.clock ?? ((): number => 0);
+    this.#clock = options?.clock ?? ((): number => performance.now());
   }
 
   /**

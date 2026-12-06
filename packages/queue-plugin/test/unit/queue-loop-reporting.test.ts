@@ -196,6 +196,63 @@ describe('QueueService loop-failure reporting (M131a X88-9)', () => {
     expect(logger.info).toHaveBeenCalledWith('queue poll recovered', { failures: 1 });
     await service.disconnect();
   });
+  it('warns again on the first failure after a restart while the backend stays down', async () => {
+    const runtime = new FakeRuntimeServices(0);
+    const adapter = new MemoryQueue();
+    vi.spyOn(adapter, 'reserve').mockRejectedValue(new Error('offline'));
+    const logger = { error: vi.fn(), warn: vi.fn(), info: vi.fn() };
+    const service = new QueueService(adapter, runtime, { logger, pollIntervalMs: 100 });
+    service.process('one', () => {});
+    await service.connect();
+    await runtime.advanceMs(300);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    await service.disconnect();
+    await service.connect();
+    await runtime.advanceMs(100);
+    expect(logger.warn).toHaveBeenCalledTimes(2);
+    expect(logger.info).not.toHaveBeenCalled();
+    await service.disconnect();
+  });
+
+  it('reports no reserve recovery once the drain has started', async () => {
+    const runtime = new FakeRuntimeServices(0);
+    const adapter = new MemoryQueue();
+    const reserve = vi.spyOn(adapter, 'reserve').mockRejectedValue(new Error('offline'));
+    const logger = { error: vi.fn(), warn: vi.fn(), info: vi.fn() };
+    const service = new QueueService(adapter, runtime, {
+      logger,
+      pollIntervalMs: 100,
+      drainTimeoutMs: 1000,
+    });
+    service.process('one', () => {});
+    await service.connect();
+    await runtime.advanceMs(100);
+    expect(logger.warn).toHaveBeenCalledWith('queue reserve failed', {
+      error: 'Error: offline',
+      name: 'one',
+    });
+    // The next reserve is in flight when the drain starts, and then answers
+    // no jobs — as SQS does once its polls are aborted.
+    const pending = Promise.withResolvers<readonly never[]>();
+    reserve.mockImplementation(() => pending.promise);
+    await runtime.advanceMs(100);
+    const draining = service.drain();
+    pending.resolve([]);
+    await draining;
+    expect(logger.info).not.toHaveBeenCalledWith('queue reserve recovered', expect.anything());
+    await service.disconnect();
+    // After a restart, the first failure warns again.
+    logger.warn.mockClear();
+    reserve.mockRejectedValue(new Error('offline'));
+    await service.connect();
+    await runtime.advanceMs(100);
+    expect(logger.warn).toHaveBeenCalledWith('queue reserve failed', {
+      error: 'Error: offline',
+      name: 'one',
+    });
+    await service.disconnect();
+  });
+
   it('tracks reserve failures by name and reports each episode count on recovery', async () => {
     const runtime = new FakeRuntimeServices(0);
     const adapter = new MemoryQueue();
@@ -291,6 +348,169 @@ describe('QueueService loop-failure reporting (M131a X88-9)', () => {
     vi.spyOn(adapter, 'fetchRecurringDue').mockRejectedValue(new Error('backend down'));
     await runtime.advanceMs(100 * 10);
     expect(errors.filter((m) => m.includes('recurring'))).toHaveLength(1);
+    await service.disconnect();
+  });
+
+  it('ignores a recurring tick that fails after disconnect(), and warns on the next connection', async () => {
+    const runtime = new FakeRuntimeServices();
+    const warns: string[] = [];
+    const adapter = new MemoryQueue();
+    const service = new QueueService(adapter, runtime, {
+      pollIntervalMs: 100,
+      drainTimeoutMs: 0,
+      logger: { error: (): void => {}, warn: (message: string): void => void warns.push(message) },
+    });
+    await service.connect();
+    // A tick hangs on a backend that is down and outlives the drain.
+    const hung = Promise.withResolvers<never>();
+    const fetchDue = vi.spyOn(adapter, 'fetchRecurringDue').mockReturnValue(hung.promise);
+    await runtime.advanceMs(100);
+    await service.disconnect();
+    hung.reject(new Error('backend down'));
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(warns.filter((m) => m.includes('recurring'))).toEqual([]);
+    // Next connection, backend still down: the first failure warns.
+    fetchDue.mockRejectedValue(new Error('backend down'));
+    await service.connect();
+    await runtime.advanceMs(100);
+    expect(warns.filter((m) => m.includes('recurring'))).toHaveLength(1);
+    await service.disconnect();
+  });
+
+  it('keeps a depth probe that fails after disconnect() out of the next connection', async () => {
+    const runtime = new FakeRuntimeServices();
+    const adapter = new MemoryQueue();
+    const logger = { error: vi.fn(), warn: vi.fn(), info: vi.fn() };
+    const service = new QueueService(adapter, runtime, { logger, drainTimeoutMs: 0 });
+    service.process('one', () => {});
+    await service.connect();
+    const stale = Promise.withResolvers<{ ready: number; processing: number; dead: number }>();
+    const depths = vi.spyOn(adapter, 'depths').mockReturnValueOnce(stale.promise);
+    const checking = service.createHealthIndicator()();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    await service.disconnect();
+    stale.reject(new Error('backend down'));
+    await checking;
+    expect(logger.warn).not.toHaveBeenCalled();
+    // The next connection's first failure warns.
+    depths.mockRejectedValue(new Error('backend down'));
+    await service.connect();
+    await service.createHealthIndicator()();
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    await service.disconnect();
+  });
+
+  it('keeps a depth probe that recovers after disconnect() from ending the next episode', async () => {
+    const runtime = new FakeRuntimeServices();
+    const adapter = new MemoryQueue();
+    const logger = { error: vi.fn(), warn: vi.fn(), info: vi.fn() };
+    const service = new QueueService(adapter, runtime, { logger, drainTimeoutMs: 0 });
+    service.process('one', () => {});
+    await service.connect();
+    const stale = Promise.withResolvers<{ ready: number; processing: number; dead: number }>();
+    vi.spyOn(adapter, 'depths')
+      .mockReturnValueOnce(stale.promise)
+      .mockRejectedValue(new Error('backend down'));
+    const checking = service.createHealthIndicator()();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    await service.disconnect();
+    await service.connect();
+    const indicator = service.createHealthIndicator();
+    await indicator();
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    // The stale check now succeeds: it must not report a recovery or end the
+    // new connection's failure episode.
+    stale.resolve({ ready: 0, processing: 0, dead: 0 });
+    await checking;
+    expect(logger.info).not.toHaveBeenCalled();
+    await indicator();
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    await service.disconnect();
+  });
+
+  it('keeps a health check whose probe spans disconnect() out of the next connection', async () => {
+    const runtime = new FakeRuntimeServices();
+    const adapter = new MemoryQueue();
+    const gate = Promise.withResolvers<boolean>();
+    Object.assign(adapter, { isHealthy: (): Promise<boolean> => gate.promise });
+    const logger = { error: vi.fn(), warn: vi.fn(), info: vi.fn() };
+    const service = new QueueService(adapter, runtime, {
+      logger,
+      drainTimeoutMs: 0,
+      health: { probeCacheMs: 0 },
+    });
+    service.process('one', () => {});
+    await service.connect();
+    vi.spyOn(adapter, 'depths').mockRejectedValue(new Error('backend down'));
+    const checking = service.createHealthIndicator()();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    await service.disconnect();
+    gate.resolve(true);
+    await checking;
+    expect(logger.warn).not.toHaveBeenCalled();
+    await service.connect();
+    await service.createHealthIndicator()();
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    await service.disconnect();
+  });
+
+  it('keeps a recurring enqueue that fails after disconnect() out of the next connection', async () => {
+    const runtime = new FakeRuntimeServices();
+    const adapter = new MemoryQueue();
+    const logger = { error: vi.fn(), warn: vi.fn(), info: vi.fn() };
+    const service = new QueueService(adapter, runtime, {
+      logger,
+      pollIntervalMs: 100,
+      drainTimeoutMs: 0,
+    });
+    vi.spyOn(adapter, 'fetchRecurringDue').mockResolvedValue([
+      { id: 'r', name: 'one', data: {}, cron: '* * * * *', nextRunAtMs: 0 },
+    ]);
+    const stale = Promise.withResolvers<void>();
+    vi.spyOn(adapter, 'enqueue')
+      .mockReturnValueOnce(stale.promise)
+      .mockRejectedValue(new Error('backend down'));
+    await service.connect();
+    await runtime.advanceMs(100);
+    await service.disconnect();
+    stale.reject(new Error('backend down'));
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    expect(logger.warn).not.toHaveBeenCalled();
+    await service.connect();
+    await runtime.advanceMs(100);
+    expect(logger.warn).toHaveBeenCalledWith('queue recurring enqueue failed', expect.anything());
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    await service.disconnect();
+  });
+
+  it('keeps a recurring enqueue that recovers after disconnect() from ending the next episode', async () => {
+    const runtime = new FakeRuntimeServices();
+    const adapter = new MemoryQueue();
+    const logger = { error: vi.fn(), warn: vi.fn(), info: vi.fn() };
+    const service = new QueueService(adapter, runtime, {
+      logger,
+      pollIntervalMs: 100,
+      drainTimeoutMs: 0,
+    });
+    vi.spyOn(adapter, 'fetchRecurringDue').mockResolvedValue([
+      { id: 'r', name: 'one', data: {}, cron: '* * * * *', nextRunAtMs: 0 },
+    ]);
+    const stale = Promise.withResolvers<void>();
+    vi.spyOn(adapter, 'enqueue')
+      .mockReturnValueOnce(stale.promise)
+      .mockRejectedValue(new Error('backend down'));
+    vi.spyOn(adapter, 'advanceRecurring').mockResolvedValue();
+    await service.connect();
+    await runtime.advanceMs(100);
+    await service.disconnect();
+    await service.connect();
+    await runtime.advanceMs(100);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    stale.resolve();
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    expect(logger.info).not.toHaveBeenCalled();
+    await runtime.advanceMs(100);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
     await service.disconnect();
   });
 

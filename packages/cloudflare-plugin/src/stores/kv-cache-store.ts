@@ -36,8 +36,27 @@ export interface KvCacheStoreOptions {
    * sharing the namespace.
    */
   readonly prefix?: string;
-  /** TTL in seconds applied when `set` omits one. Omitted means no expiry. */
+  /**
+   * TTL in seconds applied when `set` omits one. Omitted means no expiry.
+   * Must be a finite number of seconds; refused at construction otherwise.
+   */
   readonly defaultTtlSeconds?: number;
+}
+
+/**
+ * Refuses a TTL the platform cannot honor: `NaN`, infinite or not a number.
+ *
+ * The message mirrors the `cache-plugin`'s, which plugins may not import.
+ *
+ * @param ttlSeconds - The TTL a caller passed, or the configured default
+ * @throws {RangeError} When `ttlSeconds` is not a finite number of seconds
+ */
+function assertFiniteTtl(ttlSeconds: number): void {
+  if (typeof ttlSeconds !== 'number' || !Number.isFinite(ttlSeconds)) {
+    throw new RangeError(
+      `cache TTL must be a finite number of seconds or omitted, got ${String(ttlSeconds)}`,
+    );
+  }
 }
 
 /**
@@ -70,8 +89,13 @@ export class KvCacheStore implements ICacheStore {
    * @param kv - The KV namespace binding
    * @param clock - Wall clock; pass `IRuntimeServices`
    * @param options - Key prefix and default TTL
+   * @throws {RangeError} When `defaultTtlSeconds` is not a finite number of
+   * seconds
    */
   constructor(kv: IKvNamespace, clock: CacheClock, options?: KvCacheStoreOptions) {
+    if (options?.defaultTtlSeconds !== undefined) {
+      assertFiniteTtl(options.defaultTtlSeconds);
+    }
     this.#kv = kv;
     this.#clock = clock;
     this.#prefix = options?.prefix;
@@ -93,11 +117,35 @@ export class KvCacheStore implements ICacheStore {
     return read.kind === 'hit' ? (read.value ?? null) : null;
   }
 
+  /**
+   * Stores a value, honoring the {@linkcode ICacheStore.set} rule exactly.
+   *
+   * A TTL of zero or less is already expired: the key is deleted and nothing
+   * is written, per the rule. A non-finite or non-number TTL throws before
+   * any KV call. Fractional TTLs are honored as today.
+   *
+   * @typeParam T - The value type
+   * @param key - Cache key
+   * @param value - Value to store
+   * @param ttlSeconds - Time-to-live in seconds; omit for the store default
+   * @throws {RangeError} When `ttlSeconds` (or the configured default) is not
+   * a finite number of seconds
+   */
   async set<T>(key: string, value: T, ttlSeconds?: number): Promise<void> {
+    // A supplied TTL is checked before the default is resolved: an explicit
+    // `null` from a JavaScript caller is refused, not read as "omitted".
+    if (ttlSeconds !== undefined) assertFiniteTtl(ttlSeconds);
     const ttl = ttlSeconds ?? this.#defaultTtlSeconds;
 
     if (ttl === undefined) {
       await this.#kv.put(this.#key(key), encodeEnvelope(value, null));
+      return;
+    }
+
+    assertFiniteTtl(ttl);
+
+    if (ttl <= 0) {
+      await this.#kv.delete(this.#key(key));
       return;
     }
 

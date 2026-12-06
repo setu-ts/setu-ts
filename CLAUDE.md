@@ -969,6 +969,13 @@ here.
   environment defaults, `IPluginContext.options` removed, `ctx.route`, binary and abortable
   `inject`, `resolveViewEngine`, `validateAsync`, percent-encoded redirect targets; 19 rows,
   security-audited) — complete (MR !16).
+- **Milestone 143v** (`queue-plugin` + `feature-flags-plugin` + `resilience-plugin` +
+  `secrets-plugin` + `cloudflare-plugin` + `common` + `logger-plugin` — background work, resilience
+  and provider arms: a bounded queue drain in `onStopping` that cancels an idle SQS long poll, the
+  LaunchDarkly user key and tenant kind no attribute can replace with a whole-context snapshot key,
+  an awaited flag guard limited to 400–599, refused out-of-range resilience timeouts and bulkheads,
+  a monotonic default secrets clock, the KV TTL rule, and redaction of the form the serializer
+  writes; 9 gap-hunt rows, security-audited) — complete (MR !17).
 - **Next milestone** — Milestone 143, the `v0.13.0` smoke closeout: 248 rows in eighteen letters
   (M143a–M143r) cut into eight lanes that can be built in parallel sessions, all shipping in
   `0.14.0`; the first wave (M143a, b, c, i, o, p, q and r) is complete. The 2026-12-04 plugin gap
@@ -1025,8 +1032,13 @@ lints, installs, type-checks and BOOTS each template, then requests the endpoint
 advertises. Its boot deliberately does not use `-A`: a permission the generated task forgot to ask
 for is unobservable under a blanket grant.
 
-**A milestone that adds or changes a package ALSO runs the two publish gates — the four above cannot
-see a publish-blocking defect.**
+**A milestone that adds or changes a package ALSO runs the publish gates — the four above cannot see
+a publish-blocking defect.** `release:publish --dry-run` runs for every change to a package;
+`release:verify` runs only when a package is added or removed or a package manifest (`package.json`)
+changes, and always on a release branch against its new version (maintainer decision 2026-12-06: on
+a feature branch the packages still carry the last release's version, so its version,
+CHANGELOG-section and merged-request checks only re-confirm that release, and it never tests what
+the code does).
 
 ```bash
 pnpm run release:publish --dry-run  # pack, packed-manifest rules, npm lookup and publish dry run
@@ -1230,12 +1242,14 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   somewhere other than its declaration and assignment; (3) diff each spec-named output (RFC 7807,
   compatibility, OpenAPI) field-by-field against its PUBLIC_API.md example; (4) if a behavior has
   two entry points, confirm one test drives BOTH under a non-default configuration.
-- **Run the two publish gates on the committed tree.** `pnpm run release:publish --dry-run` and
-  `pnpm run release:verify <version>` — see the Verification section for the three M51 defects that
-  every other gate passed over. A milestone whose package cannot publish is not done, and the merge
-  gate (Key conventions) refuses a merge request without both publish gates passing.
+- **Run the publish gates on the committed tree.** `pnpm run release:publish --dry-run`, and
+  `pnpm run release:verify <version>` when a package is added or removed or a `package.json` changes
+  — see the Verification section for the three M51 defects that every other gate passed over. A
+  milestone whose package cannot publish is not done, and the merge gate (Key conventions) refuses a
+  merge request without the publish gates it requires passing.
 - **Report the evidence.** When handing back, paste the ANSI-stripped per-file coverage table, the
-  grep result, and the exit status of both publish gates. "Done" without that evidence is not done.
+  grep result, and the exit status of each publish gate that ran. "Done" without that evidence is
+  not done.
 - **Flip the milestone's status IN the milestone PR, before it merges.** A completed milestone is
   not done until its ROADMAP.md "Progress Tracking" row is `✅` AND the CLAUDE.md "Current status"
   section reflects it (mark the finished milestone complete with its PR number and point "Next
@@ -1372,25 +1386,27 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   description, all on the exact head commit (maintainer decision 2026-12-03):
   - **Always:** a full `pnpm run ci:local --include compat --include node-build` (GitHub's
     `boundary-compatibility` and `node-build` jobs, which a plain `ci:local` skips); the publish
-    gates (`release:publish --dry-run`, `release:verify <version>`, `pnpm run check:versions`);
-    `pnpm run audit:ci`; `pnpm run check:browser`; the clean CodeRabbit CLI run with its findings
-    table (`cr_cli.ts summary`, or the same table written by hand without the wrapper) — on the
-    head, or on the earlier commit whose run returned no findings, which ends CodeRabbit on the
-    branch; the code-review and docs-claims passes; and the security audit record where the plan
-    requires one or the diff crosses a trust boundary (see "Verification"). A `docs/…` branch drops
-    only two items, the CodeRabbit CLI run and the code review, both replaced by the docs-claims
-    pass on its head; a `main` → `develop` back-merge drops the CodeRabbit CLI run (its commits were
-    reviewed). Every other item still applies to both, including the tests that read documentation
-    (they run in `ci:local`) and the website build for the paths `website.yml` watches.
-  - **When the change touches what they check:** `pnpm run check:deploy` (and
-    `check:deploy --cluster --workspace`) for deployment output, Dockerfiles, Compose, Kubernetes or
-    the CLI templates that write them; `pnpm run test:deno-lane` (or `--include deno-lane`) for
-    runtime or package code; the website build (`website.yml`'s steps) for changes under the paths
-    `website.yml` watches (`docs/`, `website/`, `assets/`, `scripts/generate-api-docs.ts`,
-    `package.json`, the lockfile); the published-package compat suite for changes under `compat/` or
-    to `compat.yml` (`cd compat && npm install && npm run test:node`, then
-    `bun install && bun run test:bun`, as `compat.yml` runs them; it installs the published
-    `@setu-ts` packages).
+    gates (`release:publish --dry-run`, `pnpm run check:versions`); `pnpm run audit:ci`;
+    `pnpm run check:browser`; the clean CodeRabbit CLI run with its findings table
+    (`cr_cli.ts summary`, or the same table written by hand without the wrapper) — on the head, or
+    on the earlier commit whose run returned no findings, which ends CodeRabbit on the branch; the
+    code-review and docs-claims passes; and the security audit record where the plan requires one or
+    the diff crosses a trust boundary (see "Verification"). A `docs/…` branch drops only two items,
+    the CodeRabbit CLI run and the code review, both replaced by the docs-claims pass on its head; a
+    `main` → `develop` back-merge drops the CodeRabbit CLI run (its commits were reviewed). Every
+    other item still applies to both, including the tests that read documentation (they run in
+    `ci:local`) and the website build for the paths `website.yml` watches.
+  - **When the change touches what they check:** `pnpm run release:verify <version>` when a package
+    is added or removed or a package manifest (`package.json`) changes (maintainer decision
+    2026-12-06; a release merge request into `main` always runs it, against the new version);
+    `pnpm run check:deploy` (and `check:deploy --cluster --workspace`) for deployment output,
+    Dockerfiles, Compose, Kubernetes or the CLI templates that write them; `pnpm run test:deno-lane`
+    (or `--include deno-lane`) for runtime or package code; the website build (`website.yml`'s
+    steps) for changes under the paths `website.yml` watches (`docs/`, `website/`, `assets/`,
+    `scripts/generate-api-docs.ts`, `package.json`, the lockfile); the published-package compat
+    suite for changes under `compat/` or to `compat.yml`
+    (`cd compat && npm install && npm run test:node`, then `bun install && bun run test:bun`, as
+    `compat.yml` runs them; it installs the published `@setu-ts` packages).
   - **A merge into `main`:** `git ls-tree -r --name-only HEAD -- plans ROADMAP.md` prints nothing.
 
   A plain `ci:local` is NOT the old GitHub workflow: it runs the static, CLI, messaging, packages

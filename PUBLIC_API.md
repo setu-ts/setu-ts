@@ -255,16 +255,22 @@ interface StartOptions {
 }
 ```
 
-The drain bound is `StartOptions.drainTimeoutMs`; there is no other shutdown option.
+The kernel drain bound is `StartOptions.drainTimeoutMs`. `QueuePlugin` registers a second drain of
+its own — `QueuePluginOptions.drainTimeoutMs` — waited for before the HTTP drain; see
+[Queue](#queue-setu-tsqueue-plugin) and the budget below.
 
-**The two drain numbers, in one place.** The bound must fit inside the orchestrator's grace period
-(the time between `SIGTERM` and `SIGKILL`) minus the pre-stop delay and the time the shutdown and
-close hooks need. The library default is **10 000 ms**, which fits a 30 s grace with room to spare.
-For a project deployed with the manifests `setu new` generates, **20 000 ms** fits: they give 30 s
-of grace and a 5 s pre-stop sleep, leaving 25 s, of which 20 s drain and 5 s close the server and
-run the hooks. The generated entry does not pass it yet, so such a project drains for the default.
-Change any one of the grace period, the pre-stop sleep or `drainTimeoutMs`, and recheck the other
-two.
+**The two drain numbers, in one place.** The queue drain and the kernel drain must together fit
+inside the orchestrator's grace period (the time between `SIGTERM` and `SIGKILL`) minus the pre-stop
+delay and the time the shutdown and close hooks need: **queue `drainTimeoutMs` + kernel
+`drainTimeoutMs` + hooks ≤ grace − pre-stop**. Several named `QueuePlugin` instances drain one after
+another, so the queue term is the sum of their bounds. The library default is **10 000 ms** for each
+drain, which fits a 30 s grace with room to spare. With `QueuePlugin` registered, on the manifests
+`setu new` generates — 30 s of grace and a 5 s pre-stop sleep, leaving 25 s — keep both drains at
+their 10 000 ms defaults (10 + 10 + 5 = 25 s) with one queue; with more, lower the queue bounds so
+their sum and the kernel drain still fit. The **20 000 ms** kernel figure fits those manifests only
+without `QueuePlugin`: 20 s drain and 5 s close the server and run the hooks. The generated entry
+does not pass either bound yet, so such a project drains for the default. Change any one of the
+grace period, the pre-stop sleep or either drain bound, and recheck the others.
 
 The kernel's pre-pipeline drain answer sets `UNPROCESSED_HEADER: UNPROCESSED_SHUTDOWN`
 (`x-setu-unprocessed: shutdown`), after the error responder, independent of its status. The header
@@ -9032,6 +9038,19 @@ types (including `null`, strings, objects and booleans) and negative or non-fini
 probe: defaults 5000/2000 ms, integer ranges 0–2147483647 / 1–2147483647. TTL 0 probes every read;
 failures share the cache TTL. Invalid values throw `RangeError` at construction.
 
+`QueuePluginOptions.drainTimeoutMs?: number` (default 10000) bounds the queue's own shutdown drain:
+a whole number from 0 to 2147483647, `0` does not wait, and anything else throws `RangeError`
+synchronously at `QueuePlugin(...)`. On `app.stop()` the queue stops intake and, in its own
+`onStopping` hook while the application still serves (stopping hooks run in reverse registration
+order), waits up to the bound for the in-flight reserve tasks, recurring ticks and dispatched
+processors; an idle SQS long poll is cancelled when the drain starts rather than waited out. The
+adapter disconnects at `onClose`, and `add()` keeps working until then. Past the bound one
+`queue drain timed out` warning carries the number of running processors and the bound; Redis, SQS
+and RabbitMQ redeliver those jobs — after the visibility timeout or on the channel close — and the
+memory adapter loses them with the process. Budget this drain with the kernel's
+`StartOptions.drainTimeoutMs` and the shutdown hooks (see "The two drain numbers, in one place"
+above).
+
 Every queue loop-failure line (`queue reserve failed`, `queue poll failed`,
 `queue recurring failed`, `queue depth-probe failed`, `queue recurring enqueue failed`) reports once
 per failure episode at warn (error when warn is absent), then info on recovery with the failure
@@ -9093,7 +9112,7 @@ reserve does not reject for that move, and the warning does not expose driver te
 - **`QueuePlugin`** — Plugin factory for registering the queue service
 - **`QueueAdapterType`** — `'memory' | 'redis' | 'rabbitmq' | 'sqs'`
 - **`QueuePluginOptions`** — Plugin configuration options (includes `client`, `url`, `prefix?`,
-  `sqs?`)
+  `sqs?`, `drainTimeoutMs?`)
 - **`MemoryQueue`** — In-memory queue adapter for development/testing
 - **`RedisQueue`** — Redis-backed queue adapter for production
 - **`RedisQueueOptions`** — Redis adapter configuration, including `keyPrefix?` (default `queue:`)
@@ -9116,7 +9135,7 @@ reserve does not reject for that move, and the warning does not expose driver te
   `setu-source-message-id` attributes and then deleted; an unreadable message is never logged with
   its body.
 
-  Public consumer members, both `@since 0.14.0`:
+  Public consumer members, all `@since 0.14.0`:
 
   - `prepareConsumer(name: string): Promise<void>` resolves once a dead-letter target (or explicit
     `false` discard opt-out) is proved. Concurrent target resolution for a name is shared.
@@ -9137,6 +9156,11 @@ reserve does not reject for that move, and the warning does not expose driver te
     whole second it returns `false` without calling SQS. A successful extension refreshes the local
     claim expiry. This member reports renewal refusal through `false`, not an exception, and never
     revives an expired claim.
+  - `abortReserves(): void` aborts every in-flight long poll and answers later `reserve` calls with
+    no jobs until the next `connect()`. `QueueService` calls it when its shutdown drain starts, so
+    an idle `waitTimeSeconds` neither holds the drain nor receives a message after intake stops; an
+    application has no reason to call it. A message whose receive is aborted mid-response becomes
+    visible again after the visibility timeout, as on `disconnect()`.
 
 - **`SqsQueueOptions`** — SQS adapter configuration (`queues`, `deadLetterQueues?`,
   `visibilityTimeoutSeconds?`, `region?`, `credentials?`, `endpoint?`, `client?`,
@@ -10013,7 +10037,10 @@ asymmetry: a fixed window genuinely knows when it resets.
   1 (total attempts); `delay` is finite and non-negative in milliseconds. `ResiliencePlugin`
   registration throws `RangeError` for an invalid `defaultRetry`. `IResilienceService.wrap` throws
   `RangeError` when the selected per-call/default retry policy is invalid, before calling fn.
-- **`BulkheadPolicy`** — `maxConcurrent`, `maxQueue?` (re-exported)
+- **`BulkheadPolicy`** — `maxConcurrent`, `maxQueue?` (re-exported). `maxConcurrent` is a safe
+  integer of at least 1 and `maxQueue`, when set, a safe integer of at least 0; `Infinity` means "no
+  limit" for both. Anything else throws `RangeError` at `wrap()` for the selected policy, and at
+  `ResiliencePlugin` registration for `defaultBulkhead`.
 - **`BackoffStrategy`** — `'fixed' | 'exponential'` (re-exported)
 
 ### Registration
@@ -10780,38 +10807,40 @@ app.router.get('/beta', {
 
 ### Exports
 
-| Symbol                         | Kind             | Description                                                                   |
-| ------------------------------ | ---------------- | ----------------------------------------------------------------------------- |
-| `FeatureFlagsPlugin`           | function         | Plugin factory — registers `IFeatureFlags` under `CAPABILITIES.FEATURE_FLAGS` |
-| `FeatureFlagService`           | class            | Service implementing `IFeatureFlags`                                          |
-| `createProvider`               | function         | Provider factory dispatching on the `provider` discriminant                   |
-| `ConfigProvider`               | class            | Immutable config-backed provider                                              |
-| `MemoryProvider`               | class            | Mutable in-process provider with `setFlag`/`removeFlag`/`replaceFlags`        |
-| `DatabaseProvider`             | class            | Polled database-backed provider                                               |
-| `LaunchDarklyProvider`         | class            | LaunchDarkly-backed provider bridging its async SDK to the sync contract      |
-| `toLaunchDarklyContext`        | function         | Maps a `FlagContext` to the SDK's single-kind `user` context                  |
-| `adaptLaunchDarklyModule`      | function         | Narrows an SDK module to `ILaunchDarklyModule`                                |
-| `loadLaunchDarklyModule`       | function         | Real lazy `import('@launchdarkly/node-server-sdk')`                           |
-| `LaunchDarklyModuleError`      | class            | Thrown when the SDK cannot be loaded or does not expose `init()`              |
-| `ILaunchDarklyClient`          | interface        | Injection facade for the SDK client                                           |
-| `ILaunchDarklyModule`          | interface        | Injection facade for the SDK module                                           |
-| `ILaunchDarklyFlagsState`      | interface        | The snapshot facade — its `getFlagValue` is the synchronous read              |
-| `LaunchDarklyContext`          | interface        | The SDK evaluation context this provider builds                               |
-| `createFlagGuard`              | function         | Free-function route guard — short-circuits to redirect/404 when flag is off   |
-| `FlagProvider`                 | interface        | Port implemented by all providers, and by the `'custom'` arm's instance       |
-| `FlagProviderStatus`           | interface        | Health status shape (`{ healthy, detail? }`)                                  |
-| `FlagProviderType`             | type             | `'config' \| 'memory' \| 'database' \| 'launchdarkly' \| 'custom'`            |
-| `FlagDefinition`               | interface        | `{ enabled, percentage?, users?, tenants? }`                                  |
-| `IFlagStore`                   | interface        | Structural facade for `DatabaseProvider`                                      |
-| `FeatureFlagsPluginOptions`    | type             | Discriminated union of the four provider option shapes                        |
-| `ConfigProviderOptions`        | interface        | The `'config'` arm — requires `options.flags`                                 |
-| `MemoryProviderOptions`        | interface        | The `'memory'` arm — `options.flags` optional                                 |
-| `DatabaseProviderOptions`      | interface        | The `'database'` arm — requires `options.store`                               |
-| `LaunchDarklyProviderOptions`  | interface        | The `'launchdarkly'` arm                                                      |
-| `LaunchDarklyProviderConfig`   | interface        | That arm's configuration shape                                                |
-| `CustomProviderOptions`        | interface        | The `'custom'` arm — requires `options.instance`                              |
-| `FlagGuardOptions`             | interface        | `createFlagGuard` options (`fallback`, `statusCode`, `context`)               |
-| `IFeatureFlags`, `FlagContext` | type (re-export) | From `@setu-ts/common`                                                        |
+| Symbol                         | Kind             | Description                                                                                                                                                               |
+| ------------------------------ | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `FeatureFlagsPlugin`           | function         | Plugin factory — registers `IFeatureFlags` under `CAPABILITIES.FEATURE_FLAGS`                                                                                             |
+| `FeatureFlagService`           | class            | Service implementing `IFeatureFlags`                                                                                                                                      |
+| `createProvider`               | function         | Provider factory dispatching on the `provider` discriminant                                                                                                               |
+| `ConfigProvider`               | class            | Immutable config-backed provider                                                                                                                                          |
+| `MemoryProvider`               | class            | Mutable in-process provider with `setFlag`/`removeFlag`/`replaceFlags`                                                                                                    |
+| `DatabaseProvider`             | class            | Polled database-backed provider                                                                                                                                           |
+| `LaunchDarklyProvider`         | class            | LaunchDarkly-backed provider bridging its async SDK to the sync contract                                                                                                  |
+| `toLaunchDarklyContext`        | function         | Maps a `FlagContext` to the SDK's `user` context, or a `multi` context carrying the tenant when the context names one                                                     |
+| `adaptLaunchDarklyModule`      | function         | Narrows an SDK module to `ILaunchDarklyModule`                                                                                                                            |
+| `loadLaunchDarklyModule`       | function         | Real lazy `import('@launchdarkly/node-server-sdk')`                                                                                                                       |
+| `LaunchDarklyModuleError`      | class            | Thrown when the SDK cannot be loaded or does not expose `init()`                                                                                                          |
+| `ILaunchDarklyClient`          | interface        | Injection facade for the SDK client                                                                                                                                       |
+| `ILaunchDarklyModule`          | interface        | Injection facade for the SDK module                                                                                                                                       |
+| `ILaunchDarklyFlagsState`      | interface        | The snapshot facade — its `getFlagValue` is the synchronous read                                                                                                          |
+| `LaunchDarklyContext`          | type             | The SDK evaluation context this provider builds: `LaunchDarklyUserContext` or `LaunchDarklyMultiContext` — narrow before reading its fields                               |
+| `LaunchDarklyUserContext`      | interface        | The single-kind `user` evaluation context                                                                                                                                 |
+| `LaunchDarklyMultiContext`     | interface        | The `multi` context carrying a `user` and a `tenant`                                                                                                                      |
+| `createFlagGuard`              | function         | Free-function route guard — short-circuits to a redirect or a titled refusal when the flag is off; `statusCode` must be an integer 400–599, else `RangeError` at creation |
+| `FlagProvider`                 | interface        | Port implemented by all providers, and by the `'custom'` arm's instance                                                                                                   |
+| `FlagProviderStatus`           | interface        | Health status shape (`{ healthy, detail? }`)                                                                                                                              |
+| `FlagProviderType`             | type             | `'config' \| 'memory' \| 'database' \| 'launchdarkly' \| 'custom'`                                                                                                        |
+| `FlagDefinition`               | interface        | `{ enabled, percentage?, users?, tenants? }`                                                                                                                              |
+| `IFlagStore`                   | interface        | Structural facade for `DatabaseProvider`                                                                                                                                  |
+| `FeatureFlagsPluginOptions`    | type             | Discriminated union of the four provider option shapes                                                                                                                    |
+| `ConfigProviderOptions`        | interface        | The `'config'` arm — requires `options.flags`                                                                                                                             |
+| `MemoryProviderOptions`        | interface        | The `'memory'` arm — `options.flags` optional                                                                                                                             |
+| `DatabaseProviderOptions`      | interface        | The `'database'` arm — requires `options.store`                                                                                                                           |
+| `LaunchDarklyProviderOptions`  | interface        | The `'launchdarkly'` arm                                                                                                                                                  |
+| `LaunchDarklyProviderConfig`   | interface        | That arm's configuration shape                                                                                                                                            |
+| `CustomProviderOptions`        | interface        | The `'custom'` arm — requires `options.instance`                                                                                                                          |
+| `FlagGuardOptions`             | interface        | `createFlagGuard` options (`fallback`, `statusCode`, `context`)                                                                                                           |
+| `IFeatureFlags`, `FlagContext` | type (re-export) | From `@setu-ts/common`                                                                                                                                                    |
 
 ### Notes
 
@@ -10836,13 +10865,24 @@ app.router.get('/beta', {
 - **LaunchDarkly.** Every evaluation method on the Node server SDK is asynchronous, so it cannot
   directly satisfy the synchronous `isEnabled`. `LaunchDarklyProvider` bridges it using the one
   synchronous read the SDK does offer, `LDFlagsState.getFlagValue`: it fetches a per-context
-  snapshot asynchronously and reads it synchronously thereafter. **On a cold context** — the first
-  evaluation for a given `userId` — `isEnabled` returns the configured `fallbackValue` and schedules
-  a background refill, so every later read for that user is real LaunchDarkly state. `start()`
-  prewarms the anonymous context and an SDK `update` event drops the cache. Use `isEnabledAsync`
-  wherever a wrong answer on a cold context would matter; it awaits `boolVariation` and carries no
-  such caveat. The provider is Node/Deno/Bun only (the SDK uses `node:events` and Node HTTP), and
-  the SDK is never a hard dependency.
+  snapshot asynchronously and reads it synchronously thereafter. The snapshot cache is keyed by the
+  whole context — the user, the tenant and the kept attributes — so one tenant's or one attribute
+  set's snapshot is never served to another. An attribute value must be a string, number or boolean;
+  any other value is dropped with a warning naming the attribute (the first 100 names; one summary
+  warning after that). `maxCachedContexts` also caps background refills in flight. **On a cold
+  context** — the first evaluation for a given context — `isEnabled` returns the configured
+  `fallbackValue` and schedules a background refill; once that refill completes successfully, later
+  reads for that context are real LaunchDarkly state (a read before it completes, or after it fails,
+  also returns `fallbackValue`); a caller that varies an attribute per request gets one
+  `fallbackValue` per new attribute set on the sync path. `start()` prewarms the anonymous context
+  and an SDK `update` event drops the cache. Use `isEnabledAsync` wherever a wrong answer on a cold
+  context would matter — and wherever the attributes vary per request; it awaits `boolVariation` and
+  carries no such caveat. With a `tenantId`, LaunchDarkly receives a multi-context
+  `{ kind: 'multi', user, tenant }` — target tenants with the context kind `tenant`; the attributes
+  `key`, `kind`, `anonymous` and `_meta` are dropped from `FlagContext.attributes` (one warning per
+  name, naming the attribute never its value), `name` is an ordinary attribute, and an empty
+  `userId`/`tenantId` counts as absent. The provider is Node/Deno/Bun only (the SDK uses
+  `node:events` and Node HTTP), and the SDK is never a hard dependency.
 
 ---
 
@@ -15152,18 +15192,28 @@ number) and map classifications to a `Redactor`. Matching is case-insensitive by
 `createRedactionService(policy, { caseSensitive: true })` enables case-sensitive matching. When
 patterns overlap, the most specific match wins; equally specific patterns retain declaration order.
 `eraseRedactor` replaces values with `'[Redacted]'`, while `createMaskRedactor({ keep: 4 })`
-preserves a trailing suffix of strings. `redactRecord()` never mutates caller metadata and descends
-only into plain objects and arrays. Since 0.11.0 it returns a snapshot: each plain object and array
-it walks is read once and copied, unclassified subtrees included, so what a logger serializes is
-exactly what redaction checked (a getter cannot change it afterwards). Earlier versions returned
-unclassified subtrees by identity. Since 0.12.0 a string value no pattern matches has its URL
-userinfo masked (`scheme://user:password@host` → `scheme://***@host`) by `maskUrlUserinfo(value)`,
-also exported. The userinfo runs to the URL's last `@` on its line, covering the malformed shapes
-the common README lists; a URL with no userinfo, an email address and an `@` in a path are
-unchanged, except a path `@` after a port, which is masked; the scan is linear in the string's
-length with no length cut-off. The logger, telemetry, and audit plugins accept either a policy or an
-`IRedactionService` through their `redaction` option; this is an option-passed pure utility, not a
-capability token.
+preserves a trailing suffix of strings. `redactRecord()` never mutates caller metadata. Since 0.14.0
+redaction sees the value as `JSON.stringify` would write it: `toJSON` is applied once, with the
+property key, and any other object is walked by its own enumerable fields, so a class instance is
+redacted (and written) as a plain object. A boxed `String`, `Number`, `Boolean` or `BigInt` is
+written as `JSON.stringify` writes it: its `toJSON` result when it has one (own or inherited), else
+`String(box)` or `ToNumber(box)` for a string or number box (a conversion that throws is replaced by
+`'[unserializable value]'`) and the stored primitive for a boolean or bigint box (`JSON.stringify`
+itself throws on a bigint box), a function-valued `toJSON` entry is left out of the copy, and a
+`toJSON` on a `Date` or binary value other than the built-in one (an own one, or a subclass's) is
+applied. An application class named `Buffer` that extends `Uint8Array` is treated as the host
+`Buffer`: its inherited `toJSON` passes through. The record passed to `redactRecord` itself is
+walked by its own fields; its own `toJSON` is not applied, so the result is always a record. Since
+0.11.0 it returns a snapshot: each object and array it walks is read once and copied, unclassified
+subtrees included, so what a logger serializes is exactly what redaction checked (a getter cannot
+change it afterwards). Earlier versions returned unclassified subtrees by identity. Since 0.12.0 a
+string value no pattern matches has its URL userinfo masked (`scheme://user:password@host` →
+`scheme://***@host`) by `maskUrlUserinfo(value)`, also exported. The userinfo runs to the URL's last
+`@` on its line, covering the malformed shapes the common README lists; a URL with no userinfo, an
+email address and an `@` in a path are unchanged, except a path `@` after a port, which is masked;
+the scan is linear in the string's length with no length cut-off. The logger, telemetry, and audit
+plugins accept either a policy or an `IRedactionService` through their `redaction` option; this is
+an option-passed pure utility, not a capability token.
 
 `RedactionPolicy` has three members:
 
@@ -15258,7 +15308,7 @@ reaches `redactors[<string>]`):
 | `formEncodingOf(contentType)`                          | function  | Classifies a content-type as `'urlencoded'` or `'multipart'` — case-insensitively and parameter-tolerantly — or `undefined` when the type is not a parseable form, a multipart type with no `boundary=` included. The ONE classifier the upload middleware's multipart guard and the CSRF verifier's form guard both read, replacing two private `includes()` checks that had drifted on case folding (M94b)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `FormBody` / `FormFile` / `FormValue` / `FormEncoding` | types     | The form read `IRequest.formData?()` resolves: a read-only `get`/`getAll`/`entries` view over `string \| FormFile` values, where `FormFile` carries the parser's own SYNCHRONOUS `Uint8Array` — the web `File`'s async, copying byte access is deliberately not adopted, because it would add a second full copy per file part on the upload path this abstraction exists to make cheaper. Named `FormBody`, never `FormData`, so it cannot shadow the global. The write side is not adopted: a request body is a fact about the request, not a collection a handler edits (M94b)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `UnsupportedFormEncodingError`                         | class     | The not-a-form rejection behind `parseFormBody` and `IRequest.formData?()`, branded `415 Unsupported Media Type` at construction — the `MalformedRequestBodyError` precedent: answered in the application's configured format rather than a masked `500`, and exported so a handler catching its own `formData()` rejection can use `instanceof` (M94b)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `resolveResponseStatus(status, target)`                | function  | Returns a status the web `Response` constructor accepts, clamping anything outside `[200, 599]`, any non-integer, and the null-body statuses `204`/`205`/`304` (in range, but the Fetch standard forbids the body every path here writes — unclamped, the runtime mapper would drop that body and serve a bodiless `204`, discarding the error) to `500` and reporting it through the logger capability when the target carries one. Applied by `respondWithError` before it delegates, and by `createErrorResponder`'s responder before it builds the error, so the formatted body's status member and the written status cannot disagree. Exists because three shipped call sites take a status the APPLICATION authors (`FlagGuardOptions.statusCode`, the multi-tenancy `rejectionStatus`, a `WebSocketGuardDecision.status`), so a typo such as `4004` for `404` otherwise threw `RangeError` out of the error path itself.                                                                                                                                                                                                                                                                                                                                             |
+| `resolveResponseStatus(status, target)`                | function  | Returns a status the web `Response` constructor accepts, clamping anything outside `[200, 599]`, any non-integer, and the null-body statuses `204`/`205`/`304` (in range, but the Fetch standard forbids the body every path here writes — unclamped, the runtime mapper would drop that body and serve a bodiless `204`, discarding the error) to `500` and reporting it through the logger capability when the target carries one. Applied by `respondWithError` before it delegates, and by `createErrorResponder`'s responder before it builds the error, so the formatted body's status member and the written status cannot disagree. Exists because two shipped call sites take a status the APPLICATION authors (the multi-tenancy `rejectionStatus`, a `WebSocketGuardDecision.status`; `FlagGuardOptions.statusCode` was a third until M143v, when `createFlagGuard` began refusing any status outside 400–599 at guard creation), so a typo such as `4004` for `404` otherwise threw `RangeError` out of the error path itself.                                                                                                                                                                                                                                   |
 | `resolveViewEngine(services)`                          | function  | The one lookup `renderView` (`@setu-ts/view-plugin`) and `@Render` (`@setu-ts/decorator-plugin`) use per request: the registry's `CAPABILITIES.VIEW`, else the DI container's when it has the token. A container construction failure propagates; absent means absent — the caller's per-route refusal is the diagnostic. `services` is `ctx.services` at request time; `DecoratorPlugin` also calls it during startup when a `@Render` route exists (at `register()`, or once the DI container closes for an engine waiting on a later plugin's dependency), so an engine that cannot be built fails the start (M92, 0.14.0)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `respondWithError(ctx, init)`                          | function  | Writes an error response through the request's published `IErrorResponder` (the application's configured format), falling back to `{ error, detail? }` when `errorHandler` has not published one. The seam that lets a package that produces error responses but may not import `@setu-ts/exceptions` answer in the configured format (M70f). An optional `problem` on the init is honoured by both Problem Details formats only — the fallback and `default` format ignore it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `ProblemTypeInit`                                      | type      | **Since 0.12.0.** `{ type, title, extensions? }` carried by `ErrorResponseInit.problem`. Both Problem Details formats (`rfc9457`, `rfc7807`) emit its `type` and `title` instead of the status-derived ones and merge `extensions` into the body, dropping any extension named after a core member (`type`, `title`, `status`, `detail`, `instance`, `errors`, `stack`) even when that member is absent. The `default` format and the no-responder fallback ignore it, so their output is unchanged.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -15591,10 +15641,12 @@ Contract notes:
   so an unserveable status would make the error handler itself the fault — a throw escaping the one
   `catch` that exists to contain throws — and a hint says how an ERROR is answered, which is never a
   success or a redirect. This is deliberately stricter than the `ErrorResponseInit` it extends,
-  whose `status` is a plain `number` that an application authors (`FlagGuardOptions.statusCode` is
-  the shipped example) and so may legitimately be any serveable status, not only an error one.
-  `ErrorResponseInit.status` is guarded separately, by `resolveResponseStatus`, against the
-  serveability bound `[200, 599]` rather than this error-ness one.
+  whose `status` is a plain `number` that an application authors (the multi-tenancy
+  `rejectionStatus` is the shipped example — `FlagGuardOptions.statusCode` was one until M143v, when
+  `createFlagGuard` began refusing any status outside 400–599 at guard creation) and so may
+  legitimately be any serveable status, not only an error one. `ErrorResponseInit.status` is guarded
+  separately, by `resolveResponseStatus`, against the serveability bound `[200, 599]` rather than
+  this error-ness one.
 
 - `withValidationMetadata` brands a `MiddlewareFunction` with a `RouteValidationMetadata`
   (`{ target: ValidationTarget; schema: unknown; forms?: true }`), and `validationMetadataOf` reads
@@ -18106,7 +18158,7 @@ other runtime — and injection is what the platform docs recommend for testabil
 | `cache.binding`                  | `string`                         | —            | `KvCacheStore` — the KV namespace serving `CAPABILITIES.CACHE`                                                                                                                                                                                        |
 | `cache.name`                     | `string`                         | `'default'`  | Plugin factory — derives `cache.<name>` when not `'default'`                                                                                                                                                                                          |
 | `cache.prefix`                   | `string`                         | —            | `KvCacheStore` — key prefix; **required to call `clear()`**                                                                                                                                                                                           |
-| `cache.defaultTtlSeconds`        | `number`                         | —            | `KvCacheStore.set` — applied when `ttlSeconds` is omitted                                                                                                                                                                                             |
+| `cache.defaultTtlSeconds`        | `number`                         | —            | `KvCacheStore.set` — applied when `ttlSeconds` is omitted; must be a finite number of seconds, `register()` refuses anything else                                                                                                                     |
 | `storage.binding`                | `string`                         | —            | `R2Storage` — the R2 bucket serving `CAPABILITIES.STORAGE`                                                                                                                                                                                            |
 | `storage.name`                   | `string`                         | `'default'`  | Plugin factory — derives `storage.<name>` when not `'default'`                                                                                                                                                                                        |
 | `storage.prefix`                 | `string`                         | —            | `R2Storage` — object-key prefix                                                                                                                                                                                                                       |
@@ -18366,10 +18418,12 @@ account.
 
 Every accessor **throws** `CloudflareBindingMissingError` for an absent name — naming the binding
 and listing the ones that are present — rather than returning `undefined`; a missing binding is a
-deployment error, not an expected case. Use `has` when absence is expected. `kv`, `r2` and
-`durableObject` additionally validate the binding's shape, so an R2 bucket wired into a KV option
-fails at `register()` with a message rather than at first use with a `TypeError`. (`d1` is validated
-by `D1Adapter`'s constructor instead, where the adapter is built.)
+deployment error, not an expected case. Use `has` when absence is expected. Every typed accessor —
+`kv`, `r2`, `d1`, `queue`, `service` and `durableObject` — additionally validates the binding's
+shape, so an R2 bucket wired into a KV option fails with a message saying the binding is present but
+not that shape, rather than at first use with a `TypeError`. The plugin's arms read through the
+accessors while registering, so a wrong-shaped binding fails `register()`; `D1Adapter`'s constructor
+validates its binding too, where the adapter is built.
 
 ### Notes
 
@@ -18378,10 +18432,12 @@ by `D1Adapter`'s constructor instead, where the adapter is built.)
   `cache.<name>` / `storage.<name>` exactly as `CachePlugin` does, so a KV cache can sit beside a
   memory one. Registering an unnamed instance beside `CachePlugin()` is a startup error, because the
   kernel rejects two providers of one token.
-- **KV's `expirationTtl` minimum is 60 seconds, and `ICacheStore.set` is unbounded.** Values carry a
-  `{ v, e }` envelope whose logical deadline is checked against `runtime.now()` on every read, while
-  the physical `expirationTtl` is floored at 60 so KV can still reclaim the key. A 5-second entry
-  therefore expires in 5 seconds. The same envelope backs `KvSessionStore`.
+- **KV's `expirationTtl` minimum is 60 seconds, and `ICacheStore.set` accepts any finite positive
+  TTL.** Values carry a `{ v, e }` envelope whose logical deadline is checked against
+  `runtime.now()` on every read, while the physical `expirationTtl` is floored at 60 so KV can still
+  reclaim the key. A 5-second entry therefore expires in 5 seconds. A non-finite TTL is a
+  `RangeError` before any KV call, and a TTL of zero or less deletes the key and writes nothing —
+  the `ICacheStore.set` rule exactly. The same envelope backs `KvSessionStore`.
 - **`clear()` requires a prefix.** The binding has no bulk delete, so the sweep pages `list` (1000
   keys maximum) and deletes each key. Without a prefix it would delete keys the store does not own,
   so it throws `CloudflareUnsupportedError` instead.

@@ -74,6 +74,63 @@ cutting a release renames that heading to the version and is a rename, not a rec
   `'rfc7807'`, or the `rfc9457Formatter` reference). A custom `build*Plugins()` composition passes
   `{ errorHandlerInstalled: true }` when it installs that handler.
 
+### The LaunchDarkly evaluation context is a union (`@setu-ts/feature-flags-plugin`)
+
+`LaunchDarklyContext` is now `LaunchDarklyUserContext | LaunchDarklyMultiContext`: with a
+`tenantId`, the provider sends LaunchDarkly a multi-context (`{ kind: 'multi', user, tenant }`) so
+an organisation is targeted through LaunchDarkly's own context kind `tenant` — target tenants in
+LaunchDarkly with that kind. Code that reads `.key` on a `LaunchDarklyContext`, or checks
+`.kind === 'user'`, must narrow first: callers of `toLaunchDarklyContext` and injected
+`ILaunchDarklyClient` implementations that read context fields. A client that only forwards the
+context keeps compiling. The caller attributes `key`, `kind`, `anonymous` and `_meta` are now
+dropped from `FlagContext.attributes` (the user key, kind and anonymous flag always come from the
+framework context), with one warning per name the first time the provider drops it; `name` remains
+an ordinary attribute. A non-string/number/boolean attribute value is now dropped with a warning.
+
+### `createFlagGuard` evaluates asynchronously and refuses statuses outside 400–599 (`@setu-ts/feature-flags-plugin`)
+
+The guard awaits `isEnabledAsync` when the resolved service exposes it, so a flag whose synchronous
+answer is a cold-context fallback no longer refuses the first request; a service with only
+`isEnabled` still works. `statusCode` must be an integer from 400 to 599 — anything else throws a
+`RangeError` when the guard is created, whether or not `fallback` is set. The refusal title now
+names the status served: 401 `Unauthorized`, 403 `Forbidden`, 404 `Not Found`, 410 `Gone`, 451
+`Unavailable For Legal Reasons`, 503 `Service Unavailable`, `Error` for any other status in the
+range.
+
+### Resilience refuses unusable timeouts and bulkhead limits (`@setu-ts/resilience-plugin`)
+
+`wrap({ timeout })` must be a finite number above 0 and at most 2147483647 ms, and a bulkhead
+policy's `maxConcurrent` a safe integer of at least 1 (or `Infinity`) and `maxQueue`, when set, a
+safe integer of at least 0 (or `Infinity`) — anything else is a `RangeError` at `wrap()`, and at
+`ResiliencePlugin` registration for `defaultBulkhead`. `Infinity` still means "no limit" for both
+bounds. A configuration that previously booted with a timer that would fire at once, a bulkhead that
+would hang its callers, or a limit `NaN` silently disabled, now fails loudly.
+
+### `QueuePlugin` waits for running jobs when the application stops (`@setu-ts/queue-plugin`)
+
+`app.stop()` no longer abandons running jobs: the queue stops intake and, in its own `onStopping`
+hook while the application still serves, waits up to `drainTimeoutMs` — a new option, default 10000,
+a whole number from 0 to 2147483647, `0` does not wait, anything else a `RangeError` from
+`QueuePlugin(...)` — for the in-flight reserve tasks, recurring ticks and dispatched processors; an
+idle SQS long poll is cancelled rather than waited out. The adapter disconnects at `onClose`, and
+`add()` keeps working until then. Past the bound one `queue drain timed out` warning carries the
+number of running processors and the bound; Redis, SQS and RabbitMQ redeliver those jobs, the memory
+adapter loses them with the process. A plugin registered before the queue has its `onStopping` run
+after the queue's wait (hooks run LIFO), so a service-discovery deregistration can be delayed by up
+to the bound while the application keeps serving. Budget the drains together — queue
+`drainTimeoutMs` (summed over every named `QueuePlugin`, which drain one after another) + kernel
+`drainTimeoutMs` + hooks ≤ grace − pre-stop: with `QueuePlugin` on the generated manifests keep both
+drains at their 10 000 ms defaults (10 + 10 + 5 = 25 s); the 20 000 ms kernel figure holds only
+without `QueuePlugin`.
+
+### A directly built `SecretsService` expires its read cache (`@setu-ts/secrets-plugin`)
+
+A directly built `SecretsService` now defaults its clock to `performance.now()`, so
+`cacheTtlSeconds` expires read-cache entries instead of caching them forever — the previous default
+(a stub returning `0`) never expired, so a secret changed outside the process stayed cached for the
+process's lifetime. Reads reach the provider again after each TTL. `SecretsPlugin` still passes the
+runtime's monotonic clock when one is available, so plugin-built services behave as before.
+
 ### A session re-read for another user is anonymous (`@setu-ts/auth-plugin`)
 
 - **`signIn.refreshPrincipal` must return the session's own user.** A returned principal whose `id`
@@ -121,6 +178,14 @@ cutting a release renames that heading to the version and is a rename, not a rec
   `p:<length of policyName>:<policyName>|w:<windowMs>|<keyGenerator(ctx)>` — limiters sharing one
   `store` count separately unless they have the same `policyName` AND the same `windowMs`. Existing
   counters do not carry over.
+
+### The Workers KV cache follows the `ICacheStore.set` TTL rule (`@setu-ts/cloudflare-plugin`)
+
+`KvCacheStore` now refuses a non-finite `defaultTtlSeconds` at construction — and so at plugin
+registration — and a non-finite `ttlSeconds` on `set`, with
+`RangeError('cache TTL must be a finite number of seconds or omitted, got <value>')` before any KV
+call, and deletes the key, writing nothing, for a TTL of zero or less instead of writing an
+already-expired envelope. Fractional TTLs keep their behaviour.
 
 ### Response media types, single-use components, `onWarning`, `documents` and the `Authorization` header (`@setu-ts/common`, `@setu-ts/openapi-plugin`)
 
@@ -921,9 +986,12 @@ may send that request again.
 ### Process signals, the drain and runtime differences (`@setu-ts/kernel`, `@setu-ts/runtime`, `@setu-ts/common`, `@setu-ts/logger-plugin`)
 
 - **Drain bound.** Pass `drainTimeoutMs` to `app.start({ port, drainTimeoutMs })` to change the 10 s
-  bound. Keep it below the orchestrator's grace period minus any pre-stop delay and the time the
-  shutdown hooks need; `PUBLIC_API.md` ("The two drain numbers, in one place") gives the default and
-  the value that fits the generated deployment manifests, with the arithmetic.
+  bound. With `QueuePlugin` registered the queue drains first, up to its own `drainTimeoutMs`
+  (default 10 000; several named queues drain one after another, so add their bounds): budget
+  queue + kernel + hooks inside the grace period minus the pre-stop delay — on the generated
+  manifests keep both drains at 10 000 ms (10 + 10 + 5 = 25 s); the 20 000 ms kernel figure holds
+  only without `QueuePlugin`. `PUBLIC_API.md` ("The two drain numbers, in one place") gives the
+  default and the value that fits the generated deployment manifests, with the arithmetic.
 - **SIGHUP.** `RuntimeSignal` now includes `'SIGHUP'`. Add it to an entry's signal loop so a closed
   terminal stops the application cleanly. An exhaustive `switch` over `RuntimeSignal` needs a new
   arm.
@@ -1571,6 +1639,24 @@ What to do: remove any code that filtered the echo out yourself. An application 
 send the heartbeat payload as a message (a client `'ping'` answered with `'pong'` from `onMessage`,
 on the default payload) no longer receives it: set a different `heartbeatPayload`, or pass
 `heartbeat: false` on that route and run its own liveness protocol.
+
+### Redaction sees what is written (`@setu-ts/common`)
+
+Redaction now sees a value the way `JSON.stringify` would write it: a value's `toJSON()` result is
+what gets redacted (`toJSON` receives the property key), and any other object is walked by its own
+enumerable fields. A boxed `String`, `Number`, `Boolean` or `BigInt` is written as `JSON.stringify`
+writes it: its `toJSON` result when it has one (own or inherited), else `String(box)` or
+`ToNumber(box)` for a string or number box (a conversion that throws is replaced by
+`'[unserializable value]'`) and the stored primitive for a boolean or bigint box (`JSON.stringify`
+itself throws on a bigint box), and a function-valued `toJSON` entry is left out of the copy; the
+record passed to `redactRecord` is walked by its own fields, without applying its own `toJSON`. A
+class instance in log metadata or audit metadata is therefore written as a plain, masked object
+instead of passing through unredacted. An `Error` redacts as its serialized form; a `Date` and
+binary values (`ArrayBuffer`, typed arrays, `Buffer`) pass through unchanged unless their `toJSON`
+is not the built-in one (an own one, or a subclass's), which is then applied (an application class
+named `Buffer` that extends `Uint8Array` is treated as the host `Buffer`); and a `toJSON` that
+throws is replaced by `'[unserializable value]'` in that field, so the rest of the log entry is kept
+(it used to replace all of the entry's metadata with `'[unserializable metadata]'`).
 
 ## 0.13.0
 

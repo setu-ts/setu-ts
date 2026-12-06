@@ -51,9 +51,20 @@ class FakeHealthServices {
  */
 class FakeLifecycleServices {
   #onCloseHandlers: Array<() => Promise<void>> = [];
+  #onStoppingHandlers: Array<() => Promise<void>> = [];
 
   onClose(handler: () => Promise<void>): void {
     this.#onCloseHandlers.push(handler);
+  }
+
+  onStopping(handler: () => Promise<void>): void {
+    this.#onStoppingHandlers.push(handler);
+  }
+
+  async triggerStopping(): Promise<void> {
+    for (const handler of this.#onStoppingHandlers) {
+      await handler();
+    }
   }
 
   async triggerClose(): Promise<void> {

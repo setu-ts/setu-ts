@@ -186,12 +186,22 @@ export interface RetryPolicy {
 /**
  * Bulkhead policy consumed by the ResiliencePlugin's bulkhead pattern.
  *
+ * Both bounds take `Infinity` as "no limit". Any other value outside the
+ * range below is refused with a `RangeError` at `wrap()`, and at plugin
+ * registration for the plugin's `defaultBulkhead`.
+ *
  * @since 0.1.0
  */
 export interface BulkheadPolicy {
-  /** Maximum concurrent in-flight executions. */
+  /**
+   * Maximum concurrent in-flight executions. A safe integer of at least `1`,
+   * or `Infinity`.
+   */
   readonly maxConcurrent: number;
-  /** Maximum queued executions once concurrency is saturated. Defaults to 0. */
+  /**
+   * Maximum queued executions once concurrency is saturated. Defaults to `0`.
+   * A safe integer of at least `0`, or `Infinity`.
+   */
   readonly maxQueue?: number;
 }
 
@@ -210,7 +220,11 @@ export interface WrapOptions {
   readonly circuitBreaker?: boolean | CircuitBreakerPolicy;
   /** Retry layer: `true` uses the default, a policy overrides. */
   readonly retry?: boolean | RetryPolicy;
-  /** Per-attempt timeout in milliseconds; absent disables the timeout layer. */
+  /**
+   * Per-attempt timeout in milliseconds; absent disables the timeout layer.
+   * Finite, greater than `0` and at most `2147483647`; `wrap()` refuses any
+   * other value with a `RangeError`.
+   */
   readonly timeout?: number;
   /** Bulkhead layer: `true` uses the default, a policy overrides. */
   readonly bulkhead?: boolean | BulkheadPolicy;

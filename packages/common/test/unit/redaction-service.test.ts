@@ -353,7 +353,7 @@ describe('redactRecord reads each property once', () => {
     ).toEqual({ method: 'GET', path: '/', status: 200, authorization: '[Redacted]' });
   });
 
-  it('decides traversal from one prototype read, so a nested Proxy cannot hide a secret', () => {
+  it('decides traversal from internal slots, so a nested Proxy with a changing prototype cannot hide a secret', () => {
     const service = createRedactionService({ fields: { 'nested.token': 'secret' } });
     let prototypeReads = 0;
     // Answers "plain object" on its first prototype read, "not plain" after.
@@ -366,7 +366,10 @@ describe('redactRecord reads each property once', () => {
     const output = service.redactRecord({ nested });
     expect(JSON.stringify(output)).not.toContain('leaked-if-unredacted');
     expect(output['nested']).toEqual({ token: '[Redacted]', safe: 1 });
-    expect(prototypeReads).toBe(1);
+    // One prototype read per kind check: `jsonForm` on the child, then
+    // `isTraversable` on entering it. A Proxy has no slot, so either answer
+    // ends in an ordinary object (M143v review).
+    expect(prototypeReads).toBe(2);
   });
 
   it('returns a non-object record from a JavaScript caller unchanged', () => {
@@ -389,7 +392,11 @@ describe('redactRecord reads each property once', () => {
     );
     const output = JSON.stringify(service.redactRecord(build(shared) as never));
     expect(output).not.toContain('leaked-if-unredacted');
-    expect(prototypeReads).toBe(1);
+    // One prototype read per kind check: `jsonForm` and `isTraversable` at
+    // the first reference, then `jsonForm` again at the second; the entered
+    // object's traversability is cached. A Proxy has no slot, so every answer
+    // ends in an ordinary object (M143v review).
+    expect(prototypeReads).toBe(3);
   });
 
   it('never hands a value to a setter on a polluted Object.prototype', () => {

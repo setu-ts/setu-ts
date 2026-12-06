@@ -87,6 +87,12 @@ All notable changes to this project are documented here. The format follows
   `setu.config.ts` or any scanned file reaches the same ways counts as used (nothing is reported
   when the config or a scanned file cannot be read), so a registrar defined indirectly, an
   aggregator, or one reached only through a re-export chain that nothing lists is not reported.
+- **`@setu-ts/queue-plugin` (M143v, !17; V13-287).** `QueuePluginOptions.drainTimeoutMs` (default
+  `10000`; a whole number from `0` to `2147483647`, `0` does not wait, anything else a `RangeError`
+  from `QueuePlugin(...)`) bounds how long the queue's shutdown drain waits for running jobs. Budget
+  it with the kernel's `StartOptions.drainTimeoutMs` and the shutdown hooks: queue + kernel + hooks
+  must fit inside the orchestrator's grace period minus the pre-stop delay, with every named queue's
+  bound added (`PUBLIC_API.md`, "The two drain numbers, in one place" carries the arithmetic).
 - **`@setu-ts/scheduler-plugin`, `@setu-ts/common`, `@setu-ts/decorator-plugin` (M145, !5).** Cron
   jobs read their expression in an IANA time zone: `SchedulerPlugin({ timeZone })` sets the default
   (still `'UTC'`), and `CronScheduleOptions.timeZone` (common; the options type of
@@ -585,6 +591,26 @@ All notable changes to this project are documented here. The format follows
   receive the in-flight event; a handler unsubscribed mid-dispatch that had not run yet still
   receives it. Each unsubscribe function removes only its own subscription, and calling it again
   does nothing (before, a second call could remove another registration of the same function).
+- **BREAKING — `@setu-ts/feature-flags-plugin` (M143v, !17; V13-299).** `LaunchDarklyContext` is now
+  the union `LaunchDarklyUserContext | LaunchDarklyMultiContext`: with a `tenantId` the provider
+  sends LaunchDarkly a multi-context
+  `{ kind: 'multi', user: { key, …attributes }, tenant: { key: tenantId } }`, so LaunchDarkly
+  targets a tenant through its own context kind `tenant` rather than through an attribute that would
+  collide with a caller attribute of the same name. Migration: code that reads `.key` on a
+  `LaunchDarklyContext`, or checks `.kind === 'user'`, must narrow first — callers of
+  `toLaunchDarklyContext` and injected `ILaunchDarklyClient` implementations that read context
+  fields; a client that only forwards the context keeps compiling.
+- **`@setu-ts/resilience-plugin` (M143v, !17; V13-301).** `wrap()` refuses a `timeout` that is not a
+  finite number above 0 and at most 2147483647 ms, and a bulkhead policy whose `maxConcurrent` is
+  not a safe integer of at least 1 or `Infinity`, or whose `maxQueue` is not a safe integer of at
+  least 0 or `Infinity` — each a `RangeError` at `wrap()`, and at `ResiliencePlugin` registration
+  for an invalid `defaultBulkhead`. `Infinity` still means "no limit" for both bounds.
+- **`@setu-ts/cloudflare-plugin` (M143v, !17; V13-294).** The Workers KV cache store follows the
+  `ICacheStore.set` TTL rule exactly: a `NaN` or infinite TTL — on `set`, or the configured
+  `defaultTtlSeconds` at construction and plugin registration — throws
+  `RangeError('cache TTL must be a finite number of seconds or omitted, got <value>')` before any KV
+  call, and a TTL of zero or less deletes the key and writes nothing instead of writing an
+  already-expired envelope.
 - **BREAKING — `@setu-ts/auth-plugin` (M143t, !12; V13-280).** `RefreshTokenService` now requires
   `resolvePrincipal`, a function that re-reads the user at every `refresh()`. The returned
   principal's roles, permissions and claims are minted — the new access token carries the user's
@@ -1407,6 +1433,24 @@ All notable changes to this project are documented here. The format follows
   activation barrel's import of it and `setu.E003` for the index's missing entries), the module
   stays in `src/modules/index.ts`, and `setu sync` writes the index again — for a module whose
   controller has another name, and for a page-only module, too.
+- **`@setu-ts/queue-plugin` (M143v, !17; V13-287).** `app.stop()` no longer abandons running jobs:
+  the queue stops intake and, in its own `onStopping` hook while the application still serves, waits
+  up to `drainTimeoutMs` for the in-flight reserve tasks, recurring ticks and dispatched processors,
+  cancelling an idle SQS long poll rather than waiting it out; the adapter disconnects at `onClose`,
+  and `add()` keeps working until then. Past the bound one `queue drain timed out` warning carries
+  the number of running processors and the bound; Redis, SQS and RabbitMQ redeliver those jobs, and
+  the memory adapter loses them with the process.
+- **`@setu-ts/secrets-plugin` (M143v, !17; V13-296).** A directly built `SecretsService` defaults
+  its clock to `performance.now()`, so `cacheTtlSeconds` expires read-cache entries instead of
+  caching them forever; `SecretsPlugin` still passes the runtime's monotonic clock when one is
+  available.
+- **`@setu-ts/feature-flags-plugin` (M143v, !17; V13-300).** `createFlagGuard` evaluates with
+  `isEnabledAsync` when the resolved service exposes it — a flag whose synchronous answer is a
+  cold-context fallback no longer refuses the request the async evidence would let through — and
+  refuses a `statusCode` outside 400–599 with a `RangeError` when the guard is created, whether or
+  not `fallback` is set. Its refusal title now names the status served: `Unauthorized` (401),
+  `Forbidden` (403), `Not Found` (404), `Gone` (410), `Unavailable For Legal Reasons` (451),
+  `Service Unavailable` (503), `Error` otherwise.
 - **`@setu-ts/auth-plugin` (V13-323, !13).** A `signIn.refreshPrincipal` re-read that returns
   another user's principal now makes the request anonymous instead of signing it in as that user,
   and a re-read principal whose fields are getters (a class instance, an ORM document) keeps its
@@ -1726,6 +1770,15 @@ All notable changes to this project are documented here. The format follows
 - **`@setu-ts/kernel` (M143s, !16).** An environment-validation error names the variable, the
   expected type and the declaring plugin, and no longer repeats the value, so a secret placed in a
   mistyped variable does not appear in the start error.
+- **`@setu-ts/feature-flags-plugin` (M143v, !17; V13-286).** Security fix: the LaunchDarkly user key
+  always comes from the framework context — the caller attributes named `key`, `kind`, `anonymous`
+  and `_meta` are dropped from `FlagContext.attributes` (one warning per name, naming the attribute
+  never its value), so an attribute can no longer make one user be evaluated as, or served from the
+  snapshot cached for, another. The synchronous snapshot cache is keyed by the whole context — the
+  user, the tenant and the kept attributes — so one tenant's or one attribute set's snapshot is
+  never served to another; the cap stays `maxCachedContexts` (default 10,000). An attribute whose
+  value is not a string, number or boolean is dropped too, with a warning naming it for the first
+  100 names and one summary warning after that.
 - **`@setu-ts/cache-plugin` (M143t, !12; V13-285).** `cacheMiddleware` replayed one `POST`'s cached
   response to a different `POST` to the same URL, because the cache key cannot see a request body.
   Only `GET` and `HEAD` requests are cached now; any other method runs the route untouched, with no
@@ -1751,6 +1804,13 @@ All notable changes to this project are documented here. The format follows
   now start at `^8.23.0`, up from `^8.18.0`: every `ws` 8.x below 8.23.0 has GHSA-37g9-w4hg-h9qr,
   memory exhaustion through unbounded automatic pong replies. Raise `ws` in the application's
   `package.json` to `^8.23.0`; `docs/upgrading.md` says what each package manager does meanwhile.
+- **`@setu-ts/common`, `@setu-ts/logger-plugin` (M143v, !17; V13-326).** Informational: the shared
+  redaction walker redacts the JSON form of a value — `toJSON` is applied once and any object is
+  walked by its own enumerable fields — so five shapes that reached a log or audit record unmasked
+  are now masked: an own `toJSON` returning a string with URL userinfo, a prototype `toJSON`
+  returning `{ url: secret }`, an own `toJSON` nested one level deeper, a class instance with a
+  `url` field, and a class instance with a `password` field. A plain object was masked before and is
+  masked still.
 
 ## [0.13.0] — 2026-11-17
 

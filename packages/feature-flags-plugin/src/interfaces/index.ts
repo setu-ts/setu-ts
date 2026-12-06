@@ -218,7 +218,14 @@ export type FeatureFlagsPluginOptions =
 export interface FlagGuardOptions {
   /** Fallback URL for a 302 redirect when the flag is off. */
   fallback?: string;
-  /** HTTP status code when no fallback is provided (default 404). */
+  /**
+   * HTTP status code when no fallback is provided (default 404).
+   *
+   * Must be an integer from 400 to 599 — the guard refuses any other
+   * status at `createFlagGuard` time, so the title it serves always describes
+   * the status it actually sends. The refusal is `RangeError`, whether or not
+   * `fallback` is set.
+   */
   statusCode?: number;
   /** Static context override for the flag evaluation. */
   context?: FlagContext;

@@ -72,9 +72,11 @@ export interface ICloudflareBindings {
    */
   vars(): Readonly<Record<string, string>>;
   /**
-   * A binding of a type this package has no facade for — Hyperdrive,
-   * Vectorize, Workers AI, Analytics Engine, and anything Cloudflare ships
-   * next.
+   * A binding of a type this package has no typed accessor for — Hyperdrive,
+   * Workers AI, Analytics Engine, and anything Cloudflare ships next.
+   * Vectorize is not one of these: it is reached through
+   * {@linkcode VectorizeVectorStore} and its
+   * {@linkcode VectorizeIndexLike} facade.
    *
    * @typeParam T - The caller's own type for the binding
    * @param name - The binding name
@@ -103,7 +105,7 @@ export interface ICloudflareBindings {
    *
    * @param name - The binding name
    * @returns The D1 database
-   * @throws {CloudflareBindingMissingError} When the binding is absent
+   * @throws {CloudflareBindingMissingError} When absent, or not D1-shaped
    */
   d1(name: string): ID1Database;
   /**
@@ -111,7 +113,7 @@ export interface ICloudflareBindings {
    *
    * @param name - The binding name
    * @returns The queue producer
-   * @throws {CloudflareBindingMissingError} When the binding is absent
+   * @throws {CloudflareBindingMissingError} When absent, or not Queues-shaped
    */
   queue(name: string): IQueueProducer;
   /**
@@ -119,7 +121,7 @@ export interface ICloudflareBindings {
    *
    * @param name - The binding name
    * @returns The service binding
-   * @throws {CloudflareBindingMissingError} When the binding is absent
+   * @throws {CloudflareBindingMissingError} When absent, or not service-shaped
    */
   service(name: string): IServiceBinding;
   /**
@@ -127,7 +129,7 @@ export interface ICloudflareBindings {
    *
    * @param name - The binding name
    * @returns The Durable Object namespace
-   * @throws {CloudflareBindingMissingError} When the binding is absent
+   * @throws {CloudflareBindingMissingError} When absent, or not Durable-Object-shaped
    */
   durableObject(name: string): IDurableObjectNamespace;
   /**

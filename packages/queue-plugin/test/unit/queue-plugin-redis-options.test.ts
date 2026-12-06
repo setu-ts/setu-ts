@@ -41,6 +41,7 @@ describe('QueuePlugin Redis namespace', () => {
           onClose: (fn: () => void | Promise<void>) => {
             close.push(fn);
           },
+          onStopping: () => {},
         },
       } as unknown as IPluginContext;
       await QueuePlugin({

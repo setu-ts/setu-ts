@@ -55,10 +55,15 @@ class FakeHealthServices {
 
 class FakeLifecycleServices {
   #onCloseHandlers: Array<() => Promise<void>> = [];
+  #onStoppingHandlers: Array<() => Promise<void>> = [];
   readonly initHooks: Array<() => void | Promise<void>> = [];
 
   onClose(handler: () => Promise<void>): void {
     this.#onCloseHandlers.push(handler);
+  }
+
+  onStopping(handler: () => Promise<void>): void {
+    this.#onStoppingHandlers.push(handler);
   }
 
   onInit(handler: () => void | Promise<void>): void {

@@ -49,7 +49,11 @@ import {
   validateClient as isAmqpQueueConnection,
 } from '../adapters/rabbitmq-queue.ts';
 import { SqsQueue } from '../adapters/sqs-queue.ts';
-import { QueueService, resolveQueueServiceOptions } from '../services/queue-service.ts';
+import {
+  QueueService,
+  resolveDrainTimeoutMs,
+  resolveQueueServiceOptions,
+} from '../services/queue-service.ts';
 import { resolveSqsRequestTimeout } from '../adapters/sqs-faults.ts';
 import { withIngressBehaviors } from '../processors/job-processor.ts';
 import { QueueCollector } from '../metrics/queue-collector.ts';
@@ -82,6 +86,7 @@ import { VERSION } from '../version.ts';
  */
 export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
   resolveQueueServiceOptions(options);
+  const drainTimeoutMs = resolveDrainTimeoutMs(options?.drainTimeoutMs);
   if (options?.adapter === 'sqs') resolveSqsRequestTimeout(options.sqs?.requestTimeoutMs);
   const adapterType: QueueAdapterType = options?.adapter ?? 'memory';
   const name = options?.name;
@@ -286,6 +291,7 @@ export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
         ...(options?.retryDelayMs === undefined ? {} : { retryDelayMs: options.retryDelayMs }),
         defaultMaxAttempts,
         pollIntervalMs,
+        drainTimeoutMs,
         ...(logger !== undefined && { logger }),
         ...(collector === undefined ? {} : { collector }),
         ...(observation === null ? {} : { observer: observation }),
@@ -374,9 +380,15 @@ export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
         });
       }
 
+      // Stop intake and wait for in-flight work while the application still
+      // serves. The adapter disconnects at onClose, after every onShutdown —
+      // the collector closes there too, so a settlement completing past the
+      // drain bound is discarded.
+      ctx.lifecycle.onStopping(() => service.drain());
+
       // Register lifecycle hook for cleanup. The collector closes FIRST, so a
-      // settlement or count completing during the disconnect is discarded
-      // rather than retained.
+      // settlement completing past the drain bound is discarded rather than
+      // retained.
       ctx.lifecycle.onClose(async () => {
         observation?.close();
         await service.disconnect();
@@ -469,6 +481,8 @@ class BehaviorChainQueueService extends QueueService {
     options: {
       defaultMaxAttempts?: number;
       pollIntervalMs?: number;
+      /** The longest a drain waits for in-flight work; the plugin always passes the resolved bound. */
+      drainTimeoutMs?: number;
       health?: QueuePluginOptions['health'];
       retryDelayMs?: QueuePluginOptions['retryDelayMs'];
       logger?: QueueLogger | undefined;

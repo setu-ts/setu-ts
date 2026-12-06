@@ -2,15 +2,14 @@
 
 **Add it:** on Workers, `setu add cloudflare` registers it and renames `_waitUntil` to `waitUntil`,
 or prints both steps. `CloudflarePlugin` provides `CAPABILITIES.CLOUDFLARE` (`ICloudflareBindings`),
-plus the capabilities selected by its arms.
+plus the capabilities its arms select.
 
 ## Register platform cache and storage
 
 Call it from the Workers composition; put the result in the config's plugins array:
 
 ```ts
-import { CloudflarePlugin } from '@setu-ts/cloudflare-plugin';
-import type { CloudflareWorkerEnv, WaitUntilHost } from '@setu-ts/cloudflare-plugin';
+import { CloudflarePlugin, type CloudflareWorkerEnv, type WaitUntilHost } from '@setu-ts/cloudflare-plugin';
 
 export function bindings(env: CloudflareWorkerEnv, waitUntil: WaitUntilHost) {
   return CloudflarePlugin({
@@ -41,9 +40,10 @@ export function registerCatalogRoutes(router: IRouterApi): void {
 
 - Missing `requireBindings` entries fail registration; a missing binding throws
   `CloudflareBindingMissingError`.
-- Omitted arms register nothing. Cache supplies `CAPABILITIES.CACHE` (`ICacheStore`); storage
-  supplies `CAPABILITIES.STORAGE` (`IStorage`). Named arms derive separate capability tokens.
-- KV default expiry and edge `ttlSeconds` use seconds; omitting KV expiry means no expiry.
+- Omitted arms register nothing. Cache supplies `CAPABILITIES.CACHE` (`ICacheStore`), storage
+  `CAPABILITIES.STORAGE` (`IStorage`); named arms derive separate tokens.
+- KV default expiry and edge `ttlSeconds` use seconds. KV only: omitted means no expiry; a
+  non-finite TTL is a RangeError; TTL ≤ 0 deletes the key.
 - The edge cache is per datacenter; without one, middleware passes through.
 - Edge hits skip the handler; put per-route caching after guards. Per-visitor responses are never
   stored; `purgeCacheApi` evicts.
@@ -53,7 +53,7 @@ export function registerCatalogRoutes(router: IRouterApi): void {
 
 - `queue` supplies `IQueue`; consuming needs `createQueueHandler(app)` and `deadLetterQueue`
   (producer or `false`).
-- `messaging` supplies `IMessageBroker`; `rpc` adds replies via a Durable Object.
+- `messaging` supplies `IMessageBroker`; `rpc` replies via a Durable Object.
 - `durableObject` supplies `IRealtimeBackplane` (rooms need it); `WorkersCron` handles cron.
 - `bindings.service('NAME').fetch()` calls a Worker; deploy it first.
 - `VectorizeVectorStore` serves vectors (namespace = scope; no `replaceSource`/`deleteScope`).

@@ -7,20 +7,27 @@
  * below are also where the SDK's `any`-typed `EventEmitter.on` is wrapped, so
  * no `any` escapes into the provider (§5.2).
  *
+ * The seam itself has shipped since 0.2.0; the context facades added in
+ * 0.14.0 carry their own `@since` tags.
+ *
  * @module
- * @since 0.2.0
  */
 
 /**
- * The LaunchDarkly evaluation context.
+ * The LaunchDarkly evaluation context for a single `user`.
  *
- * The SDK accepts a rich multi-kind context; the provider only ever builds the
- * single-kind `user` shape, so the facade declares exactly that rather than
- * re-exporting the SDK's own union.
+ * The SDK accepts a rich multi-kind context; the provider builds exactly two
+ * shapes — this single-kind `user` context when the framework context names
+ * no tenant, and {@linkcode LaunchDarklyMultiContext} when it does — so the
+ * facades declare those rather than re-exporting the SDK's own union.
+ * Targeting attributes are carried through on the context (reserved names
+ * such as `key` and `kind` are dropped by the provider before either shape is
+ * built) so LaunchDarkly's own rules can read them — the built-in evaluator
+ * ignores them, but the provider does not.
  *
- * @since 0.2.0
+ * @since 0.14.0
  */
-export interface LaunchDarklyContext {
+export interface LaunchDarklyUserContext {
   /** Context kind — always `'user'` for the contexts this provider builds. */
   readonly kind: 'user';
   /** The context key; the anonymous key when no `userId` was supplied. */
@@ -30,6 +37,42 @@ export interface LaunchDarklyContext {
   /** Targeting attributes copied from the `FlagContext`. */
   readonly [attribute: string]: string | number | boolean | undefined;
 }
+
+/**
+ * The LaunchDarkly evaluation context for a context carrying a tenant.
+ *
+ * LaunchDarkly targets an organisation through its own context kind with its
+ * own key, so rules and percentage rollouts can address the tenant directly;
+ * an attribute on the user would collide with a caller attribute of the same
+ * name. The user context inside the multi-context carries the same shape as a
+ * {@linkcode LaunchDarklyUserContext}.
+ *
+ * @since 0.14.0
+ */
+export interface LaunchDarklyMultiContext {
+  /** Context kind — always `'multi'` for the contexts this provider builds. */
+  readonly kind: 'multi';
+  /** The user context inside the multi-context. */
+  readonly user: {
+    /** The user context key; the anonymous key when no `userId` was supplied. */
+    readonly key: string;
+    /** True when no `userId` was supplied. */
+    readonly anonymous?: boolean;
+    /** Targeting attributes copied from the `FlagContext`. */
+    readonly [attribute: string]: string | number | boolean | undefined;
+  };
+  /** The tenant context inside the multi-context. */
+  readonly tenant: { readonly key: string };
+}
+
+/**
+ * The LaunchDarkly evaluation context: a single `user` context, or a `multi`
+ * context carrying a `user` and a `tenant` when the framework context names
+ * one.
+ *
+ * @since 0.14.0
+ */
+export type LaunchDarklyContext = LaunchDarklyUserContext | LaunchDarklyMultiContext;
 
 /**
  * The subset of LaunchDarkly's `LDFlagsState` this provider reads.

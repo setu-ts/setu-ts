@@ -34,7 +34,9 @@ export const secrets = SecretsPlugin({
 - Environment names are uppercased and `/`, `-` and `.` become `_`; the configured prefix is
   prepended first. The example reads database/password from APP_DATABASE_PASSWORD.
 - `get` rejects when absent; `has` returns false. Both successful reads populate the cache.
-- `options.cacheTtl` is seconds, defaults to 300, and `0` disables the read cache.
+- `options.cacheTtl` is seconds, defaults to 300, and `0` disables the read cache. A directly built
+  `SecretsService` defaults its clock to `performance.now()`, so the TTL expires; `SecretsPlugin`
+  passes the runtime clock when one is available.
 - `rotate` writes through the provider and refreshes the cache. The environment provider refuses
   writes with `ReadOnlySecretProviderError` carrying a 501 hint.
 - Plugin registration logs provider metadata, never secret values.

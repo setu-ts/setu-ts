@@ -239,6 +239,10 @@ cloud-provider outages; 4xx handling is unchanged (404 reads return null).
 | `options.disableChallengeResourceVerification`       | `azure`                            | Turn off the SDK's challenge-domain check; emulator or test vault only. Default `false`.                                        |
 | `fieldKeys`                                          | all                                | Field-encryption keys held as secrets; also provides `CAPABILITIES.FIELD_KEYRING` (see below). Since 0.14.0.                    |
 
+A directly built `SecretsService` timestamps its read cache with `performance.now()` by default, so
+`cacheTtlSeconds` expires entries there too; `SecretsPlugin` passes the runtime's monotonic clock
+when one is available.
+
 ## Field-encryption keys
 
 `fieldKeys` names the secrets that hold the keys `@setu-ts/database-plugin`'s field encryption uses.

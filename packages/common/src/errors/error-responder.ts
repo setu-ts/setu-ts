@@ -284,10 +284,13 @@ function isErrorResponder(value: unknown): value is IErrorResponder {
  *
  * Deliberately NOT the `400` floor of `MIN_HINT_STATUS` in `status-hint.ts`.
  * An {@linkcode ErrorResponseInit} carries a plain `number` that an application
- * authors — `FlagGuardOptions.statusCode` is the shipped example — so any
- * serveable status is expressible here, where an `HttpStatusHint`, which says
- * how an *error* is answered, is restricted to `400`-`599`. This bound is
+ * authors — the multi-tenancy `rejectionStatus` is the shipped example — so
+ * any serveable status is expressible here, where an `HttpStatusHint`, which
+ * says how an *error* is answered, is restricted to `400`-`599`. This bound is
  * serveability; that one is error-ness.
+ * (`FlagGuardOptions.statusCode` was the shipped example until M143v:
+ * `createFlagGuard` now refuses any status outside 400–599 when the guard is
+ * created, so it can no longer bring an unvalidated number to this seam.)
  */
 const MIN_SERVEABLE_STATUS = 200;
 
@@ -326,10 +329,12 @@ const CLAMPED_STATUS = 500;
  * null-body statuses `204`/`205`/`304` (see {@linkcode NULL_BODY_STATUSES}) —
  * any of which would make the error path itself the fault: the response the
  * caller asked for is replaced by an unhandled exception on the real serve
- * path. Three shipped call sites pass a status the
- * APPLICATION authors — `FlagGuardOptions.statusCode`, the multi-tenancy
- * `rejectionStatus`, and a `WebSocketGuardDecision.status` — so a plausible
- * typo such as `4004` for `404` crashes every request to that route.
+ * path. Two shipped call sites pass a status the APPLICATION authors — the
+ * multi-tenancy `rejectionStatus` and a `WebSocketGuardDecision.status` — so
+ * a plausible typo such as `4004` for `404` crashes every request to that
+ * route. `FlagGuardOptions.statusCode` was a third until M143v: the guard now
+ * refuses any status outside 400–599 when it is created, so a typo there
+ * fails at construction instead of reaching this seam.
  *
  * Clamping to `500` rather than treating the status as absent is deliberate:
  * the caller definitely wants an error response and only the number is wrong.

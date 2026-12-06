@@ -186,6 +186,28 @@ describe('AuditService', () => {
     expect(Object.isFrozen(appends[0])).toBe(true);
   });
 
+  it('redacts a class instance in metadata by its own fields', async () => {
+    const { storage, appends } = makeFakeStorage();
+    const service = new AuditService(
+      storage,
+      fakeRuntime,
+      createRedactionService({ fields: { '**.password': 'secret' } }),
+    );
+
+    class Credentials {
+      readonly password = 'metadata-secret';
+    }
+
+    await service.log({
+      action: 'user.update',
+      resource: 'user',
+      result: 'success',
+      metadata: { credentials: new Credentials() },
+    });
+
+    expect(appends[0]?.metadata).toEqual({ credentials: { password: '[Redacted]' } });
+  });
+
   it('keeps all optional bodies unchanged when no redaction service is supplied', async () => {
     const { storage, appends } = makeFakeStorage();
     const service = new AuditService(storage, fakeRuntime);

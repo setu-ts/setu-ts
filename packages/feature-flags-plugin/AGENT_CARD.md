@@ -1,7 +1,7 @@
 # @setu-ts/feature-flags-plugin — control feature rollout and route access
 
-**Add it:** `setu add feature-flags` adds it and prints the registration for `setu.config.ts`; add
-`FeatureFlagsPlugin` with a provider. It provides `CAPABILITIES.FEATURE_FLAGS` (`IFeatureFlags`).
+**Add it:** `setu add feature-flags` prints the registration; add `FeatureFlagsPlugin` with a
+provider. It provides `CAPABILITIES.FEATURE_FLAGS` (`IFeatureFlags`).
 
 ## Define a targeted rollout
 
@@ -22,8 +22,7 @@ export const flags = FeatureFlagsPlugin({
 ## Guard a route and evaluate a flag
 
 ```ts
-import { CAPABILITIES } from '@setu-ts/common';
-import type { IFeatureFlags, IRouterApi } from '@setu-ts/common';
+import { CAPABILITIES, type IFeatureFlags, type IRouterApi } from '@setu-ts/common';
 import { createFlagGuard } from '@setu-ts/feature-flags-plugin';
 
 export function registerCheckoutRoutes(router: IRouterApi): void {
@@ -40,21 +39,22 @@ export function registerCheckoutRoutes(router: IRouterApi): void {
 
 ## Behaviour the types do not show
 
-- For local definitions, unknown flags are false. A non-empty `tenants` list restricts first, then a
+- For local definitions, unknown flags are false. A non-empty `tenants` list restricts first; a
   matching `users` entry overrides even `enabled: false`.
-- Partial percentage rollouts need `userId`; their bucket is deterministic for flag plus user.
-  `percentage: 100` does not require a user id.
-- The guard derives user and tenant ids from the request unless `context` overrides them. An enabled
-  flag calls the handler; disabled redirects to `fallback` or returns 404 by default.
-- Missing `CAPABILITIES.FEATURE_FLAGS` propagates the registry error instead of silently allowing.
-- `isEnabled` is synchronous. `isEnabledAsync` awaits an asynchronous provider when available,
-  otherwise resolves the synchronous result.
+- Partial percentage rollouts need `userId`; the bucket is deterministic for flag plus user.
+  `percentage: 100` needs no user id.
+- `isEnabled` is synchronous; the guard awaits `isEnabledAsync` when the service has it, and derives
+  user and tenant ids from the request unless `context` overrides them. Enabled calls the handler;
+  disabled redirects to `fallback` or answers 404 (or `statusCode`).
+- Missing `CAPABILITIES.FEATURE_FLAGS` propagates the registry error, not a silent allow.
 
 ## Other options
 
-- `provider` also selects `'memory'`, `'database'`, `'launchdarkly'` or `'custom'`.
-- `MemoryProvider` supports `setFlag`, `removeFlag` and `replaceFlags`; config flags stay fixed.
-- `statusCode` overrides the guard's refusal status; `fallback` takes precedence.
-- LaunchDarkly accepts `sdkKey` or injected `client`, `fallbackValue`, `initTimeoutSeconds` and
-  `ldOptions` in `options`. A failed, timed-out or invalid startup snapshot stays unhealthy until a
-  valid refill.
+- `provider` also selects `'memory'`, `'database'`, `'launchdarkly'`, `'custom'`.
+- `MemoryProvider` supports `setFlag`, `removeFlag`, `replaceFlags`; config flags stay fixed.
+- `statusCode` overrides the refusal status; `fallback` wins. Integer 400-599 only, else RangeError
+  at creation; title names the status served.
+- LaunchDarkly accepts `sdkKey` or injected `client`, `fallbackValue`, `initTimeoutSeconds`,
+  `ldOptions`. A bad startup snapshot stays unhealthy until a valid refill. A `tenantId` targets a
+  `tenant` context kind; `key`, `kind`, `anonymous`, `_meta` drop; `LaunchDarklyContext` is a union;
+  narrow before `.key`.

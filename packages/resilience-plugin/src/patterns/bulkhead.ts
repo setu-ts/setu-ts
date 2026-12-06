@@ -8,6 +8,46 @@ import { BulkheadFullError } from '../errors.ts';
 import { abortReasonOf, throwIfAborted } from './abort.ts';
 
 /**
+ * Refuses bulkhead policies that cannot execute a finite, safe limit.
+ *
+ * Reads each field once and returns the read-once copy, so a getter cannot
+ * pass the check and hand the limiter a different value and a later mutation
+ * of the caller's object cannot slip past. The copy is frozen: the limiter
+ * keeps exactly what was validated.
+ *
+ * @param policy - The read-once copy of the policy to validate
+ * @param label - Configuration location for the diagnostic
+ * @returns The validated copy
+ * @throws {RangeError} When `maxConcurrent` is not a safe integer of at least
+ * 1 (or `Infinity`), or `maxQueue`, when set, is not a safe integer of at
+ * least 0 (or `Infinity`)
+ * @internal
+ */
+export function validateBulkheadPolicy(policy: BulkheadPolicy, label: string): BulkheadPolicy {
+  // One read of each field: the validated value is the one used.
+  const maxConcurrent = policy.maxConcurrent;
+  const maxQueue = policy.maxQueue;
+
+  if (maxConcurrent !== Infinity && (!Number.isSafeInteger(maxConcurrent) || maxConcurrent < 1)) {
+    throw new RangeError(
+      `${label}: maxConcurrent must be a safe integer of at least 1, or Infinity`,
+    );
+  }
+  if (
+    maxQueue !== undefined &&
+    maxQueue !== Infinity &&
+    (!Number.isSafeInteger(maxQueue) || maxQueue < 0)
+  ) {
+    throw new RangeError(`${label}: maxQueue must be a safe integer of at least 0, or Infinity`);
+  }
+
+  return Object.freeze({
+    maxConcurrent,
+    ...(maxQueue === undefined ? {} : { maxQueue }),
+  });
+}
+
+/**
  * A waiter parked in the FIFO queue.
  *
  * It carries both settlement paths, because a queued caller can leave the queue
@@ -35,10 +75,26 @@ export class Bulkhead {
 
   /**
    * @param policy - The concurrency limit and queue bound
+   * @throws {RangeError} When `maxConcurrent` is not a safe integer of at least
+   * 1 (or `Infinity`), or `maxQueue`, when set, is not a safe integer of at
+   * least 0 (or `Infinity`)
    */
   constructor(policy: BulkheadPolicy) {
-    this.#maxConcurrent = policy.maxConcurrent;
-    this.#maxQueue = policy.maxQueue ?? 0;
+    // Read each field once, then validate the copy: a getter cannot pass the
+    // check and hand the limiter a different value, and a later mutation of
+    // the caller's object cannot slip past either (the circuit-breaker
+    // precedent).
+    const maxConcurrent = policy.maxConcurrent;
+    const maxQueue = policy.maxQueue;
+    const checked = validateBulkheadPolicy(
+      {
+        maxConcurrent,
+        ...(maxQueue === undefined ? {} : { maxQueue }),
+      },
+      'bulkhead',
+    );
+    this.#maxConcurrent = checked.maxConcurrent;
+    this.#maxQueue = checked.maxQueue ?? 0;
   }
 
   /** The current in-flight execution count. */

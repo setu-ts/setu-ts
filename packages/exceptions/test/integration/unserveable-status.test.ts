@@ -2,11 +2,14 @@
  * Regression: an application-authored status that the web `Response`
  * constructor refuses must not turn the error path itself into the fault.
  *
- * `FlagGuardOptions.statusCode` is a PUBLISHED option, so `4004` — a plausible
- * typo for `404` — is authored by application code and reaches
- * `respondWithError` unchecked. Before the guard, every request to that route
- * threw `RangeError: The status provided (4004) is outside the range
+ * `4004` — a plausible typo for `404` — is authored by application code and
+ * reaches `respondWithError` unchecked. Before the clamp, every request to that
+ * route threw `RangeError: The status provided (4004) is outside the range
  * [200, 599]` out of `app.fetch`.
+ *
+ * Since M143v `createFlagGuard` refuses a status outside 400–599 at creation,
+ * so the status is delivered here by calling `respondWithError` directly — the
+ * entry point application code still has.
  *
  * Driven with `app.fetch` and never `inject()`: `inject()` builds no native
  * `Response`, so it cannot observe this at all — the M51 `Allow`-header trap.
@@ -18,6 +21,8 @@ import { createTestApp } from '@setu-ts/testing';
 import type { IKernelApplication } from '@setu-ts/testing';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { LoggerPlugin } from '@setu-ts/logger-plugin';
+import { respondWithError } from '@setu-ts/common';
+import type { MiddlewareFunction } from '@setu-ts/common';
 
 /**
  * The structural pino instance `PinoFactory` returns. Declared here because
@@ -35,31 +40,28 @@ interface PinoLoggerLike {
   trace(obj: unknown, msg: string): void;
   child(bindings: Record<string, unknown>): PinoLoggerLike;
 }
-import { createFlagGuard, FeatureFlagsPlugin } from '@setu-ts/feature-flags-plugin';
-
 import { errorHandler } from '../../src/middleware/error-handler.ts';
 import { HttpError } from '../../src/errors/http-error.ts';
 
+/** A middleware that refuses the request with `status`, as application code might — the path `createFlagGuard` used. */
+function refuseWith(status: number): MiddlewareFunction {
+  return (ctx) => {
+    respondWithError(ctx, { status, title: status === 404 ? 'Not Found' : 'Error' });
+    return Promise.resolve();
+  };
+}
+
 /**
- * An app whose `/typo`, `/nan` and `/sane` routes are each guarded by a flag
- * guard carrying the named status.
+ * An app whose routes are each refused with the named status, as application
+ * code would.
  */
 async function buildApp(format: 'default' | 'rfc9457'): Promise<IKernelApplication> {
-  const app = await createTestApp({
-    plugins: [
-      RuntimePlugin(),
-      FeatureFlagsPlugin({
-        provider: 'memory',
-        options: { flags: { 'off-flag': { enabled: false } } },
-      }),
-    ],
-    autoStart: false,
-  });
+  const app = await createTestApp({ plugins: [RuntimePlugin()], autoStart: false });
   app.middleware.add(errorHandler({ format, logErrors: false }), {
     priority: 0,
     name: 'error-handler',
   });
-  const guards: ReadonlyArray<readonly [string, number]> = [
+  const refusals: ReadonlyArray<readonly [string, number]> = [
     ['/typo', 4004],
     ['/nan', Number.NaN],
     ['/huge', 999],
@@ -72,8 +74,8 @@ async function buildApp(format: 'default' | 'rfc9457'): Promise<IKernelApplicati
     ['/sane', 404],
   ];
   let priority = 100;
-  for (const [path, statusCode] of guards) {
-    const guard = createFlagGuard('off-flag', { statusCode });
+  for (const [path, statusCode] of refusals) {
+    const guard = refuseWith(statusCode);
     app.middleware.add((ctx, next) => (ctx.request.path === path ? guard(ctx, next) : next()), {
       priority: priority++,
       name: `guard${path}`,
@@ -90,11 +92,11 @@ async function drive(app: IKernelApplication, path: string) {
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }
 
-describe('an unserveable status on a published guard option', () => {
+describe('an unserveable status written by application code', () => {
   it('answers 500 instead of throwing RangeError out of app.fetch (default format)', async () => {
     const app = await buildApp('default');
     try {
-      // Each of these threw before the guard existed.
+      // Each of these threw before the clamp existed.
       for (const path of ['/typo', '/nan', '/huge', '/no-content', '/reset', '/not-modified']) {
         const res = await drive(app, path);
         expect(res.status).toBe(500);
@@ -133,7 +135,7 @@ describe('an unserveable status on a published guard option', () => {
     }
   });
 
-  it('never runs the guarded handler — the route is still refused, just serveably', async () => {
+  it('never runs the handler — the route is still refused, just serveably', async () => {
     const app = await buildApp('default');
     try {
       const res = await app.fetch(new Request('http://test.local/typo'));
@@ -250,10 +252,6 @@ describe('the clamp reported through a REAL first-party logger', () => {
         // The REAL PinoLogger class — its `error` reaches `this.#pino`, so a
         // detached call throws — writing into the sink above.
         LoggerPlugin({ transport: 'pino', level: 'error', pinoFactory: () => sink }),
-        FeatureFlagsPlugin({
-          provider: 'memory',
-          options: { flags: { 'off-flag': { enabled: false } } },
-        }),
       ],
       autoStart: false,
     });
@@ -261,7 +259,7 @@ describe('the clamp reported through a REAL first-party logger', () => {
       priority: 0,
       name: 'error-handler',
     });
-    const guard = createFlagGuard('off-flag', { statusCode: 4004 });
+    const guard = refuseWith(4004);
     app.middleware.add((ctx, next) => guard(ctx, next), { priority: 100, name: 'guard' });
     app.router.get('/typo', (ctx) => ctx.response.text('handler ran'));
     await app.start();
