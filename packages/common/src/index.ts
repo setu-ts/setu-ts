@@ -790,6 +790,7 @@ export type {
 export type { ISsrService } from './services/ssr.ts';
 
 // View rendering contracts
+export { resolveViewEngine } from './services/view.ts';
 export type { Component, IViewEngine } from './services/view.ts';
 
 // Localization contracts
@@ -832,6 +833,7 @@ export type {
 // Cookie codec (shared by the session plugin and the decorator plugin's @Cookie)
 export { parseCookie, serializeCookie } from './cookie.ts';
 export { cacheControlDirectives } from './cache-control.ts';
+export { encodeRedirectLocation } from './redirect-location.ts';
 export type { CookieAttributes } from './cookie.ts';
 
 // Worker pool contracts

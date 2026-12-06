@@ -332,7 +332,6 @@ function createFakeContext(): {
       register: () => {},
     },
     runtime,
-    options: {},
     app: null as unknown as IPluginContext['app'],
   };
 

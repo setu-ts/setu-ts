@@ -27,6 +27,9 @@ export interface HttpAdapterOptions {
    * itself can bound it. Set both to the same value: a higher one here admits
    * an undeclared body larger than `maxBodySize`.
    *
+   * It does not bound `ctx.request.raw.body` on any runtime; on Bun, Bun's own
+   * server body limit (`maxRequestBodySize`) still applies to it.
+   *
    * @since 0.5.0
    */
   readonly maxBodyBytes?: number;

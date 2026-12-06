@@ -256,20 +256,25 @@ describe('Node drain start (V13-23)', () => {
 
   it('calls the listener drain where it has one, else closes idle connections', async () => {
     const calls: string[] = [];
-    const h2 = await listening({ close: () => {}, drain: () => calls.push('drain') });
+    const h2 = await listening({
+      close: (callback?: (error?: Error) => void) => callback?.(),
+      drain: () => calls.push('drain'),
+    });
     h2.adapter.beginDrain(h2.handle);
     const h1 = await listening({
-      close: () => {},
+      close: (callback?: (error?: Error) => void) => callback?.(),
       closeIdleConnections: () => calls.push('idle'),
     });
     h1.adapter.beginDrain(h1.handle);
-    const bare = await listening({ close: () => {} });
+    const bare = await listening({ close: (callback?: (error?: Error) => void) => callback?.() });
     expect(() => bare.adapter.beginDrain(bare.handle)).not.toThrow();
     expect(calls).toEqual(['drain', 'idle']);
   });
 
   it('refuses a foreign handle and ignores a closed one', async () => {
-    const { adapter, handle } = await listening({ close: () => {} });
+    const { adapter, handle } = await listening({
+      close: (callback?: (error?: Error) => void) => callback?.(),
+    });
     expect(() => adapter.beginDrain({})).toThrow('Invalid server handle');
     await adapter.close(handle);
     expect(() => adapter.beginDrain(handle)).not.toThrow();

@@ -5,7 +5,8 @@
  * When a provider for `CAPABILITIES.VALIDATION` (the ValidationPlugin, or a
  * replacement) is registered AND `DecoratorPlugin`'s `enforceSchemas` option
  * is not `false`, each decorated target ALSO gets that capability's enforcing
- * middleware appended LAST in the route's chain (innermost, after guards), so
+ * middleware appended after guards, authorization checks, interceptors, middleware
+ * and filters, and before idempotency and the handler, so
  * an invalid request is rejected with `400` before the handler runs while
  * guard `401`/`403` precedence is preserved. Without such a provider the
  * schemas stay description-only (OpenAPI), and `DecoratorPlugin` logs one

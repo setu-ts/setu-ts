@@ -6,6 +6,8 @@
  */
 import { describe, expect, it } from 'vitest';
 
+import { z } from 'zod';
+
 import { applySchemaPolicy, ValidationService } from '../../src/services/validation-service.ts';
 import { defaultFormatter } from '../../src/formatters/default-formatter.ts';
 
@@ -224,5 +226,137 @@ describe('ValidationService — real Zod schema', () => {
       const schema = { strip: () => stripped, strict: () => stripped };
       expect(applySchemaPolicy(schema, {})).toBe(schema);
     });
+  });
+});
+
+describe('ValidationService — asynchronous rules', () => {
+  const service = new ValidationService(defaultFormatter);
+
+  it('validate() refuses an async-refine schema with a TypeError naming validateAsync', () => {
+    const schema = z.object({
+      // eslint-disable-next-line require-await -- an asynchronous rule is the case under test
+      email: z.string().refine(async (v) => v !== 'taken@x.io', 'taken'),
+    });
+
+    let thrown: unknown;
+    try {
+      service.validate(schema, { email: 'ok@x.io' });
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(TypeError);
+    const error = thrown as TypeError;
+    expect(error.message).toContain('validateAsync');
+    const cause = error.cause as Error | undefined;
+    expect(cause).toBeDefined();
+    expect(cause?.constructor.name).toBe('$ZodAsyncError');
+  });
+
+  it('recognizes Zod async parse errors by their stable message when minified', () => {
+    class ne extends Error {}
+    const failure = new ne(
+      'Encountered Promise during synchronous parse. Use .parseAsync() instead.',
+    );
+    const schema = {
+      safeParse(): never {
+        throw failure;
+      },
+    };
+
+    let thrown: unknown;
+    try {
+      service.validate(schema, {});
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(TypeError);
+    expect(thrown).toMatchObject({ cause: failure });
+    expect((thrown as TypeError).message).toContain('validateAsync');
+  });
+
+  it('validate() rethrows a non-async schema throw unchanged', () => {
+    const boom = new Error('boom');
+    const schema = {
+      safeParse() {
+        throw boom;
+      },
+    };
+
+    let thrown: unknown;
+    try {
+      service.validate(schema, {});
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBe(boom);
+  });
+
+  it('validateAsync() works with a schema that exposes only safeParse', async () => {
+    const schema = {
+      safeParse(data: unknown) {
+        if (typeof data === 'object' && data !== null && 'name' in data) {
+          return { success: true as const, data };
+        }
+        return {
+          success: false as const,
+          error: { issues: [{ path: ['name'], message: 'Required' }] },
+        };
+      },
+    };
+
+    const result = await service.validateAsync(schema, { name: 'Alice' });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.value).toEqual({ name: 'Alice' });
+    }
+
+    const failure = await service.validateAsync(schema, {});
+    expect(failure.success).toBe(false);
+    if (!failure.success) {
+      expect(failure.error).toEqual([{ path: 'name', message: 'Required' }]);
+    }
+  });
+
+  it('validateAsync() refuses a schema exposing neither safeParse nor safeParseAsync', async () => {
+    await expect(service.validateAsync({ foo: 'bar' }, {})).rejects.toThrow(TypeError);
+    await expect(service.validateAsync({ foo: 'bar' }, {})).rejects.toThrow(/safeParse/);
+  });
+
+  it('validateAsync() awaits safeParseAsync and maps its result', async () => {
+    const schema = z.object({
+      // eslint-disable-next-line require-await -- an asynchronous rule is the case under test
+      email: z.string().refine(async (v) => v !== 'taken@x.io', 'taken'),
+    });
+
+    const accepted = await service.validateAsync(schema, { email: 'ok@x.io' });
+    expect(accepted.success).toBe(true);
+    if (accepted.success) {
+      expect(accepted.value).toEqual({ email: 'ok@x.io' });
+    }
+
+    const rejected = await service.validateAsync(schema, { email: 'taken@x.io' });
+    expect(rejected.success).toBe(false);
+    if (!rejected.success) {
+      expect(rejected.error).toEqual([{ path: 'email', message: 'taken', code: 'custom' }]);
+    }
+  });
+
+  it('validateAsync() calls safeParseAsync as a method of the schema', async () => {
+    class PrototypeSchema {
+      readonly #accepted = 'ok';
+      safeParse(): never {
+        throw new Error('the synchronous path must not run');
+      }
+      // eslint-disable-next-line require-await -- the duck-typed async parse is the case under test
+      async safeParseAsync(data: unknown): Promise<{ success: true; data: unknown }> {
+        return { success: true, data: `${this.#accepted}:${String(data)}` };
+      }
+    }
+
+    const result = await service.validateAsync(new PrototypeSchema(), 'x');
+    expect(result).toEqual({ success: true, value: 'ok:x' });
   });
 });

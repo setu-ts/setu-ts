@@ -15,25 +15,27 @@ import type { TelemetryPluginOptions } from '@setu-ts/telemetry-plugin';
  */
 export interface MicroserviceStarterOptions extends RestStarterOptions {
   /**
-   * Configuration for {@linkcode MessagingPlugin}, which this tier ALWAYS
+   * Configuration for {@linkcode MessagingPlugin}, which this tier always
    * registers — unlike the gated arms inherited from
    * {@linkcode RestStarterOptions}, omitting this does not skip the plugin.
-   * Omitted → the memory broker default.
+   * Omitted (or `null`, which is treated as absent) → the memory broker default.
    */
   messaging?: MessagingPluginOptions;
   /**
-   * Configuration for {@linkcode QueuePlugin}, always registered.
-   * Omitted → the memory adapter default.
+   * Configuration for {@linkcode QueuePlugin}, which this tier always
+   * registers. Omitted (or `null`, which is treated as absent) → the memory
+   * adapter default.
    */
   queue?: QueuePluginOptions;
   /**
-   * Configuration for {@linkcode ResiliencePlugin}, always registered.
-   * Omitted → plugin defaults.
+   * Configuration for {@linkcode ResiliencePlugin}, which this tier always
+   * registers. Omitted (or `null`, which is treated as absent) → plugin defaults.
    */
   resilience?: ResiliencePluginOptions;
   /**
-   * Configuration for {@linkcode TelemetryPlugin}, always registered.
-   * Omitted → a `NoopTelemetryService`, since no exporter is configured.
+   * Configuration for {@linkcode TelemetryPlugin}, which this tier always
+   * registers. Omitted (or `null`, which is treated as absent) → a
+   * `NoopTelemetryService`, since no exporter is configured.
    */
   telemetry?: TelemetryPluginOptions;
 }

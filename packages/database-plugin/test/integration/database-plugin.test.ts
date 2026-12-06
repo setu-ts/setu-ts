@@ -142,7 +142,6 @@ function createFakeContext(): IPluginContext {
     cli: { register: () => {} } as ICliApi,
     lifecycle: createFakeLifecycle(),
     runtime: createFakeRuntime(),
-    options: {},
     app: {} as never,
   };
 }

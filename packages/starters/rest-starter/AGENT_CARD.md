@@ -46,4 +46,5 @@ await app.start({ port: 3000 });
   configure the always-on plugins.
 - `database`, `auth`, `session`, `di`, `graphql` and `serviceDiscovery` are gated arms.
 - `realtime.websocket`, `realtime.sse` and `realtime.backplane` opt into each real-time plugin.
-- `buildRestPlugins(options)` supplies the array for a custom composition.
+- `buildRestPlugins(options, { errorHandlerInstalled })` supplies the array for a custom
+  composition; pass `true` when you add the RFC 9457 `errorHandler` yourself.

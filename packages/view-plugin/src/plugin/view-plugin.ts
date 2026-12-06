@@ -43,11 +43,14 @@ function selectEngine(options: ViewPluginOptions): IViewEngine {
  * Creates the ViewPlugin.
  *
  * The plugin registers one engine under `CAPABILITIES.VIEW` and a `view`
- * health indicator reporting the selected engine. The `@Render` decorator
- * resolves the engine once at `register()` (the `optionalDependencies` edge on
- * `DecoratorPlugin` is what makes that a contract rather than priority luck)
- * and `renderView` resolves it per request — both entry points honor the same
- * configured engine.
+ * health indicator reporting the selected engine. `@Render` resolves the view
+ * engine at startup when a rendered route exists (once the DI container closes,
+ * for one waiting on a later plugin's dependency), so an engine that cannot be
+ * built fails the start (the `optionalDependencies` edge on
+ * `DecoratorPlugin` is what makes that a contract rather than priority luck);
+ * the engine itself is resolved on every request through `resolveViewEngine`
+ * (`@setu-ts/common`), the same lookup `renderView` uses — both entry points
+ * honor the same configured engine.
  *
  * @param options - Engine selection; omit for the default `'hono-jsx'` arm
  * @returns The plugin instance

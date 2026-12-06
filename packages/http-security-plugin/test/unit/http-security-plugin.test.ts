@@ -84,7 +84,6 @@ describe('HttpSecurityPlugin', () => {
         onClose: () => {},
       },
       runtime,
-      options: {},
       app: {
         register: () => ctx.app,
         start: async () => {},

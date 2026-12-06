@@ -3292,6 +3292,9 @@ importers:
       '@setu-ts/session-plugin':
         specifier: workspace:^
         version: link:../../session-plugin
+      '@setu-ts/validation-plugin':
+        specifier: workspace:^
+        version: link:../../validation-plugin
       '@types/node':
         specifier: ^24
         version: 24.19.2
@@ -3329,6 +3332,9 @@ importers:
         specifier: workspace:^
         version: link:../../telemetry-plugin
     devDependencies:
+      '@setu-ts/validation-plugin':
+        specifier: workspace:^
+        version: link:../../validation-plugin
       '@types/node':
         specifier: ^24
         version: 24.19.2

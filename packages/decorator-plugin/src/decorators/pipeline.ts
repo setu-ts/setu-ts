@@ -5,9 +5,13 @@
  * Each accepts bare {@linkcode MiddlewareFunction}s or classes implementing
  * {@linkcode IMiddleware} (instantiated per invocation). Class-level
  * decorators apply to every route in the controller; method-level decorators
- * append after the class-level entries. At registration the plugin composes
- * them, in order: guards, interceptors, middleware, filters (class-level
- * before method-level within each band).
+ * append after the class-level entries. The plugin composes a decorated
+ * route's middleware in this order: guards; then `@Roles`/`@Permissions`
+ * (when role enforcement is on); then `@RequirePolicy`; then
+ * `@ScopedRoles`/`@ScopedPermissions`; then interceptors, `@UseMiddleware`
+ * middleware and filters (class-level before method-level within each); then
+ * validation (`@Body` schemas and the like, when schema enforcement is on);
+ * then idempotency (`@Idempotent`); then the handler.
  *
  * @module
  */
@@ -66,8 +70,9 @@ export function UseInterceptors(...middlewares: MiddlewareLike[]): SetuClassOrMe
 }
 
 /**
- * Attaches error filters to a controller or route. Filters run last in the
- * route middleware chain.
+ * Attaches error filters to a controller or route. Filters run after guards,
+ * authorization checks, interceptors and middleware, and before validation,
+ * idempotency and the handler.
  *
  * @param middlewares - Filter functions or `IMiddleware` classes
  * @returns A class or method decorator

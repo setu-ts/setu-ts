@@ -31,10 +31,22 @@ const fixture = resolve(root, '.tmp/runtime-edge-server/edge-server.mjs');
  */
 let bundled: Promise<unknown> | undefined;
 function bundleFixture(): Promise<unknown> {
-  bundled ??= mkdir(resolve(root, '.tmp/runtime-edge-server'), { recursive: true }).then(() =>
+  bundled ??= bundleWithSources(source, fixture);
+  return bundled;
+}
+
+/**
+ * Bundles one fixture entry with `@setu-ts/*` taken from each package's `src`.
+ *
+ * @param entry - The fixture source file
+ * @param outfile - Where the bundled module is written
+ * @returns The build result
+ */
+function bundleWithSources(entry: string, outfile: string): Promise<unknown> {
+  return mkdir(resolve(root, '.tmp/runtime-edge-server'), { recursive: true }).then(() =>
     build({
-      entryPoints: [source],
-      outfile: fixture,
+      entryPoints: [entry],
+      outfile,
       bundle: true,
       platform: 'node',
       format: 'esm',
@@ -65,7 +77,6 @@ function bundleFixture(): Promise<unknown> {
       ],
     }),
   );
-  return bundled;
 }
 
 /** Whether a binary runs here. */
@@ -257,4 +268,47 @@ describe.runIf(installed('bun'))('Bun chosen DNS servers', () => {
       await silent?.stop();
     }
   });
+});
+
+describe.runIf(installed('bun'))('BunHttpAdapter.close on real Bun', () => {
+  it('ends a client whose request never settles within the close bound', async () => {
+    const childFile = resolve(root, '.tmp/runtime-edge-server/bun-close-child.mjs');
+    await bundleWithSources(
+      resolve(root, 'packages/runtime/test/fixtures/bun-close-child.ts'),
+      childFile,
+    );
+    const output = await new Promise<string>((resolveOutput, reject) => {
+      const child = spawn('bun', [childFile], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let stdout = '';
+      let stderr = '';
+      const timeout = setTimeout(() => {
+        child.kill();
+        reject(new Error('Bun close child exceeded 10 s'));
+      }, 10_000);
+      child.stdout!.on('data', (chunk: Buffer) => {
+        stdout += chunk.toString();
+      });
+      child.stderr!.on('data', (chunk: Buffer) => {
+        stderr += chunk.toString();
+      });
+      child.on('error', (error) => {
+        clearTimeout(timeout);
+        reject(error);
+      });
+      // `close`, not `exit`: `exit` can fire before stdout has been read to the end.
+      child.on('close', (code) => {
+        clearTimeout(timeout);
+        if (code === 0) resolveOutput(stdout);
+        else reject(new Error(stderr));
+      });
+    });
+    const record = JSON.parse(output.trim().split('\n').at(-1)!) as {
+      elapsedMs: number;
+      socketClosed: boolean;
+      rejected?: string;
+    };
+    expect(record.rejected).toBeUndefined();
+    expect(record.elapsedMs).toBeLessThan(1500);
+    expect(record.socketClosed).toBe(true);
+  }, 20_000);
 });

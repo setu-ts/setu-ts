@@ -132,12 +132,13 @@ accepted only when `@Gateway(path, { guards })` declares the handshake's own gua
 
 `@ValidateBody(schema)` (and `@ValidateQuery` / `@ValidateParams`) do not merely describe a route
 for OpenAPI. When a `CAPABILITIES.VALIDATION` provider is registered — `ValidationPlugin`, or any
-replacement — and `enforceSchemas` is not `false`, the capability's middleware is appended LAST in
-the route's chain (innermost, after guards), so an invalid request is answered `400` before the
-handler runs while guard `401`/`403` precedence is preserved. `@Body()`, `@Query()` and `@Param()`
-then hand the handler the VALIDATED value — transforms, defaults and coercions included — falling
-back to the raw source when no validated value exists. Without a validation provider the schemas
-stay description-only and the plugin logs one warning per affected route naming `ValidationPlugin`.
+replacement — and `enforceSchemas` is not `false`, the capability's middleware is appended after
+guards, authorization checks, interceptors, middleware and filters, and before idempotency and the
+handler, so an invalid request is answered `400` before the handler runs while guard `401`/`403`
+precedence is preserved. `@Body()`, `@Query()` and `@Param()` then hand the handler the VALIDATED
+value — transforms, defaults and coercions included — falling back to the raw source when no
+validated value exists. Without a validation provider the schemas stay description-only and the
+plugin logs one warning per affected route naming `ValidationPlugin`.
 
 ```typescript
 import {
@@ -199,15 +200,20 @@ class PagesController {
 }
 ```
 
-The engine is resolved from `CAPABILITIES.VIEW` once at `register()` — which is why the token joins
-this plugin's `optionalDependencies` (a real ordering edge, not priority luck). A rendered route
-with no provider FAILS at `register()`, naming the controller, the handler and both remedies
-(register `ViewPlugin`, or any other `CAPABILITIES.VIEW` provider); the check is per route, so an
-application with no `@Render` route needs no view plugin. A FIXED status or header alongside a
-rendered body is declared with `@HttpCode` / `@ResponseHeader` (see below), and a computed one goes
-through `@Params(Ctx())`; the return value IS the props bag, so it cannot also carry a status, which
-is why `@Render` grows no `status` argument of its own. Rendering itself — engines, escaping, the
-`Suspense` refusal — lives in `@setu-ts/view-plugin`; this package imports no rendering runtime.
+Whether a view engine exists is checked once at `register()`, by resolving it when the first
+`@Render` route registers, so an engine that cannot be built from the root container (a
+request-scoped provider, a throwing constructor) fails the start with its own error; one waiting for
+a later plugin's dependency is built once the DI container closes, still during startup. That is why
+the token joins this plugin's `optionalDependencies` (a real ordering edge, not priority luck). A
+rendered route with no provider FAILS at `register()`, naming the controller, the handler and both
+remedies (register `ViewPlugin`, or any other `CAPABILITIES.VIEW` provider); the check is per route,
+so an application with no `@Render` route needs no view plugin. The engine itself is resolved on
+every request through `resolveViewEngine` (`@setu-ts/common`), the same lookup `renderView` uses. A
+FIXED status or header alongside a rendered body is declared with `@HttpCode` / `@ResponseHeader`
+(see below), and a computed one goes through `@Params(Ctx())`; the return value IS the props bag, so
+it cannot also carry a status, which is why `@Render` grows no `status` argument of its own.
+Rendering itself — engines, escaping, the `Suspense` refusal — lives in `@setu-ts/view-plugin`; this
+package imports no rendering runtime.
 
 ## Response shaping
 
@@ -260,11 +266,12 @@ builder BEFORE the handler runs, so `ctx.response.status(202).json(...)` answers
 **`@Redirect` does not skip the handler** — a decorator cannot decline to call the method, so the
 body still runs and a plain return is still serialised alongside `Location`. **Every argument is
 refused at `register()`, never per request**: `@HttpCode` takes an integer in `[200, 599]`,
-`@Redirect` one in `[300, 399]` plus a non-blank target the runtime will carry as a `Location`
-header, a header pair must be one the runtime accepts, a name may not be declared twice, and one
-handler may not carry both `@HttpCode` and `@Redirect`. Each refusal names the controller, the
-method and the value — the alternative is a `RangeError` thrown inside the HTTP adapter after the
-pipeline has finished, or a `TypeError` while headers are written, answering `500` on every request.
+`@Redirect` one in `[300, 399]` plus a non-blank target with no control character (any other target
+is sent percent-encoded, so `@Redirect('/中')` sends `/%E4%B8%AD`), a header pair must be one the
+runtime accepts, a name may not be declared twice, and one handler may not carry both `@HttpCode`
+and `@Redirect`. Each refusal names the controller, the method and the value — the alternative is a
+`RangeError` thrown inside the HTTP adapter after the pipeline has finished, or a `TypeError` while
+headers are written, answering `500` on every request.
 
 `@HttpCode(204)` serves a bodiless response, which is what a `DELETE` handler wants.
 
@@ -307,7 +314,10 @@ generated document lists their `401` and `403`.
 - **Response shaping** — `@HttpCode`, `@ResponseHeader`, `@Redirect`
 - **OpenAPI** — `@ApiTags`, `@ApiOperation`, `@ApiResponse` (`@ApiOperation` forwards `operationId`,
   `summary`, `description`, `deprecated` and `excludeFromDocument` into the route schema; OpenAPI
-  uses a declared id verbatim and derives one from method and path when it is absent.)
+  uses a declared id verbatim and derives one from method and path when it is absent. `@ApiTags`
+  also works on a method — its tags follow the controller's `@ApiTags` and are added to that route —
+  and `@ApiOperation({ tags })` adds tags after the controller's; class tags come first and
+  duplicates are listed once.)
 - **Extension** — `createDecorator`, `Custom`, `registerParameterResolver`
 - **Discovery** — `discoverControllers`
 

@@ -182,6 +182,11 @@ export interface InjectRequest {
   /** Request headers. */
   headers?: Record<string, string> | Headers;
   /**
+   * Abort signal exposed through `ctx.signal` and `ctx.request.raw.signal`.
+   * @since 0.14.0
+   */
+  signal?: AbortSignal;
+  /**
    * Request body. Carried VERBATIM for every byte-ish shape, but the
    * content-type default differs between them: a `Uint8Array` and an
    * `ArrayBuffer` get NONE, since only the caller knows whether those bytes
@@ -843,7 +848,6 @@ class Application implements IKernelApplication {
           envSpecs.push({ name: registrationOwner() ?? 'the application', spec });
         },
       },
-      options: {},
       app: this,
     };
 
@@ -1165,12 +1169,12 @@ class Application implements IKernelApplication {
     // because `#stopPromise` caches the result, one that can never be stopped
     // at all. The error is still surfaced to the caller, but only after the
     // shutdown it must not prevent has finished.
-    let stoppingError: { readonly cause: unknown } | null = null;
+    let stoppingFailure: { readonly cause: unknown } | null = null;
     if (this.#lifecycle.hasStopping()) {
       try {
         await this.#lifecycle.runStopping();
       } catch (error) {
-        stoppingError = { cause: error };
+        stoppingFailure = { cause: error };
       }
     }
 
@@ -1186,24 +1190,48 @@ class Application implements IKernelApplication {
     const drain = await this.#drainRequests();
     this.#logSafely(drain.timedOut ? 'warn' : 'info', 'Shutdown drain finished', drain);
 
-    // Close server if listening
+    // Start closing immediately, but observe its rejection before running
+    // shutdown hooks so a fast rejection cannot become unhandled.
+    let closePromise: Promise<{ readonly cause: unknown } | null> | undefined;
     if (this.#serverHandle !== null) {
       const adapter = this.#registry.get<IHttpAdapter>(CAPABILITIES.HTTP_ADAPTER);
-      await adapter.close(this.#serverHandle);
+      const handle = this.#serverHandle;
       this.#serverHandle = null;
+      try {
+        closePromise = adapter.close(handle).then(
+          () => null,
+          (error: unknown) => ({ cause: error }),
+        );
+      } catch (error) {
+        closePromise = Promise.resolve({ cause: error });
+      }
     }
 
-    // Run shutdown hooks (LIFO)
-    await this.#lifecycle.runShutdown();
+    let shutdownFailure: { readonly cause: unknown } | null = null;
+    try {
+      await this.#lifecycle.runShutdown();
+    } catch (error) {
+      shutdownFailure = { cause: error };
+    }
 
-    // Run close hooks
-    await this.#lifecycle.runClose();
+    let closeFailure: { readonly cause: unknown } | null = null;
+    try {
+      await this.#lifecycle.runClose();
+    } catch (error) {
+      closeFailure = { cause: error };
+    }
 
-    // Surfaced last: the application is fully stopped by now, so the caller
-    // learns the stopping hook failed without that failure having blocked the
-    // shutdown.
-    if (stoppingError !== null) {
-      throw stoppingError.cause;
+    const adapterCloseFailure = closePromise === undefined ? null : await closePromise;
+
+    const errors: unknown[] = [];
+    if (stoppingFailure !== null) errors.push(stoppingFailure.cause);
+    if (adapterCloseFailure !== null) errors.push(adapterCloseFailure.cause);
+    if (shutdownFailure !== null) errors.push(shutdownFailure.cause);
+    if (closeFailure !== null) errors.push(closeFailure.cause);
+
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) {
+      throw new AggregateError(errors, 'One or more shutdown steps failed.');
     }
   }
 
@@ -1310,6 +1338,7 @@ class Application implements IKernelApplication {
       raw = new Request(fullUrl, {
         method: request.method,
         headers,
+        ...(request.signal !== undefined ? { signal: request.signal } : {}),
         ...(requestBody !== undefined && request.method !== 'GET' && request.method !== 'HEAD'
           ? { body: requestBody }
           : {}),
@@ -1325,6 +1354,7 @@ class Application implements IKernelApplication {
       bodyBytes,
       request.ip,
       raw,
+      request.signal,
     );
 
     const response = await this.#handleRequest(syntheticRequest);
@@ -1803,6 +1833,7 @@ class Application implements IKernelApplication {
     // Install matched params via the internal setter (no readonly cast)
     const { definition, params, entry } = routeResult;
     handle.setParams(params);
+    handle.setRoute(entry.pattern);
 
     // Route middleware uses the same next()-chaining semantics as the global
     // pipeline: a stage that responds without calling next() short-circuits,
@@ -2997,40 +3028,120 @@ class Application implements IKernelApplication {
 
   #validateEnvironment(runtime: IRuntimeServices): void {
     const violations: string[] = [];
+    const declarationsByKey = new Map<
+      string,
+      { readonly name: string; readonly rules: EnvVarSpec }[]
+    >();
 
     for (const { name, spec } of this.#envSpecs) {
       for (const [key, rules] of Object.entries(spec)) {
-        const value = runtime.env[key];
+        const declarations = declarationsByKey.get(key) ?? [];
+        declarations.push({ name, rules });
+        declarationsByKey.set(key, declarations);
+      }
+    }
 
-        if (value === undefined) {
-          if (rules.required && rules.default === undefined) {
-            violations.push(
-              `Required environment variable '${key}' is missing (declared by ${name}).`,
-            );
-          }
-          continue;
+    const defaultsToWrite: {
+      readonly key: string;
+      readonly value: string;
+      readonly name: string;
+    }[] = [];
+
+    for (const [key, declarations] of declarationsByKey) {
+      const presentValue = runtime.env[key];
+      const defaults = declarations
+        .filter(({ rules }) => rules.default !== undefined)
+        .map(({ name, rules }) => ({ name, value: String(rules.default) }));
+      const firstDefault = defaults[0];
+      const conflictingDefault =
+        firstDefault === undefined
+          ? undefined
+          : defaults.find(({ value }) => value !== firstDefault.value);
+
+      if (
+        presentValue === undefined &&
+        conflictingDefault !== undefined &&
+        firstDefault !== undefined
+      ) {
+        violations.push(
+          `Environment variable '${key}' has conflicting defaults: ${firstDefault.value} ` +
+            `(declared by ${firstDefault.name}) and ${conflictingDefault.value} ` +
+            `(declared by ${conflictingDefault.name}).`,
+        );
+      }
+
+      if (presentValue === undefined && firstDefault === undefined) {
+        const required = declarations.find(({ rules }) => rules.required === true);
+        if (required !== undefined) {
+          violations.push(
+            `Required environment variable '${key}' is missing (declared by ${required.name}).`,
+          );
         }
+      }
 
-        // Type coercion checks
-        if (rules.type === 'number') {
+      const value =
+        presentValue ?? (conflictingDefault === undefined ? firstDefault?.value : undefined);
+      if (value !== undefined) {
+        for (const { name, rules } of declarations) {
           // `Number('')`, `Number('   ')`, and other blank strings coerce to
           // 0 (not NaN), so an empty/whitespace value would otherwise pass as
           // a valid number. Reject blanks explicitly, and use `isFinite` so
           // `Infinity`/`-Infinity` are rejected too.
-          const num = Number(value);
-          if (value.trim() === '' || !Number.isFinite(num)) {
+          if (rules.type === 'number') {
+            const num = Number(value);
+            if (value.trim() === '' || !Number.isFinite(num)) {
+              violations.push(
+                `Environment variable '${key}' expected a number (declared by ${name}).`,
+              );
+            }
+          } else if (rules.type === 'boolean' && value !== 'true' && value !== 'false') {
             violations.push(
-              `Environment variable '${key}' expected number but got '${value}' (declared by ${name}).`,
-            );
-          }
-        } else if (rules.type === 'boolean') {
-          if (value !== 'true' && value !== 'false') {
-            violations.push(
-              `Environment variable '${key}' expected boolean but got '${value}' (declared by ${name}).`,
+              `Environment variable '${key}' expected 'true' or 'false' (declared by ${name}).`,
             );
           }
         }
       }
+
+      if (
+        presentValue === undefined &&
+        firstDefault !== undefined &&
+        conflictingDefault === undefined
+      ) {
+        defaultsToWrite.push({ key, value: firstDefault.value, name: firstDefault.name });
+      }
+    }
+
+    if (violations.length > 0) {
+      throw new Error(
+        `Environment validation failed with ${violations.length} violation(s):\n` +
+          violations.map((v) => `  - ${v}`).join('\n'),
+      );
+    }
+
+    const attemptedKeys: string[] = [];
+    for (const { key, value, name } of defaultsToWrite) {
+      attemptedKeys.push(key);
+      let written: boolean;
+      let observedValue: string | undefined;
+      try {
+        written = Reflect.set(runtime.env, key, value);
+        observedValue = runtime.env[key];
+      } catch {
+        written = false;
+      }
+      if (written && observedValue === value) continue;
+
+      for (const attemptedKey of attemptedKeys) {
+        try {
+          Reflect.deleteProperty(runtime.env, attemptedKey);
+        } catch {
+          // Roll back every successful write even if a custom environment refuses deletion.
+        }
+      }
+      violations.push(
+        `Could not write default for environment variable '${key}' (declared by ${name}).`,
+      );
+      break;
     }
 
     if (violations.length > 0) {

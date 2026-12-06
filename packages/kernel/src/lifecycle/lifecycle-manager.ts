@@ -33,7 +33,11 @@ export type LifecycleHookPhase =
 export interface LifecycleHookObservation {
   /** The lifecycle phase being drained. */
   readonly phase: LifecycleHookPhase;
-  /** 1-based EXECUTION order within the phase (LIFO phases count downward). */
+  /**
+   * 1-based EXECUTION order within the phase: the first hook run is `1`. In
+   * the LIFO phases (`stopping`, `shutdown`) that first hook is the one
+   * registered last, so the ordinal counts runs, not registrations.
+   */
   readonly ordinal: number;
   /** Whether the hook threw (the error itself is never retained). */
   readonly failed: boolean;
@@ -202,24 +206,27 @@ export class LifecycleManager implements ILifecycleApi {
   }
 
   /**
-   * Runs stopping hooks in reverse registration order (LIFO), before the
-   * application starts refusing requests.
+   * Runs every stopping hook in reverse registration order (LIFO), before the
+   * application starts refusing requests, then reports any failures.
+   *
+   * @throws {AggregateError} When more than one hook rejected
    */
   async runStopping(): Promise<void> {
-    for (let i = this.#stopping.length - 1; i >= 0; i--) {
-      await this.#runObserved('stopping', this.#stopping.length - i, this.#stopping[i]!);
-    }
-  }
-
-  /** Runs shutdown hooks in reverse registration order (LIFO cleanup). */
-  async runShutdown(): Promise<void> {
-    for (let i = this.#shutdown.length - 1; i >= 0; i--) {
-      await this.#runObserved('shutdown', this.#shutdown.length - i, this.#shutdown[i]!);
-    }
+    await this.#runHooks('stopping', this.#stopping, true);
   }
 
   /**
-   * Runs close hooks in registration order (after shutdown completes).
+   * Runs every shutdown hook in reverse registration order (LIFO cleanup),
+   * then reports any failures.
+   *
+   * @throws {AggregateError} When more than one hook rejected
+   */
+  async runShutdown(): Promise<void> {
+    await this.#runHooks('shutdown', this.#shutdown, true);
+  }
+
+  /**
+   * Runs every close hook in registration order (after shutdown completes).
    *
    * EVERY hook runs, even when an earlier one rejects: a close hook releases
    * one plugin's resources, and letting the first failure abort the loop meant
@@ -232,21 +239,30 @@ export class LifecycleManager implements ILifecycleApi {
    * @throws {AggregateError} When more than one hook rejected
    */
   async runClose(): Promise<void> {
+    await this.#runHooks('close', this.#close, false);
+  }
+
+  /** Runs every hook in its phase order and reports all failures after the phase drains. */
+  async #runHooks(
+    phase: 'stopping' | 'shutdown' | 'close',
+    hooks: readonly VoidHook[],
+    reverse: boolean,
+  ): Promise<void> {
     const errors: unknown[] = [];
-    let ordinal = 0;
-    for (const fn of this.#close) {
-      ordinal++;
+    // Every phase runs the hooks registered when it starts (newest first when
+    // reversed): a hook registered during the phase is not run, so a hook that
+    // registers another cannot make the loop repeat or never end.
+    const order = reverse ? [...hooks].reverse() : [...hooks];
+    for (let ordinal = 0; ordinal < order.length; ordinal++) {
       try {
-        await this.#runObserved('close', ordinal, fn);
+        await this.#runObserved(phase, ordinal + 1, order[ordinal]!);
       } catch (error) {
         errors.push(error);
       }
     }
-    if (errors.length === 1) {
-      throw errors[0];
-    }
+    if (errors.length === 1) throw errors[0];
     if (errors.length > 1) {
-      throw new AggregateError(errors, 'One or more close hooks failed.');
+      throw new AggregateError(errors, `One or more ${phase} hooks failed.`);
     }
   }
 

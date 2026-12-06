@@ -744,7 +744,7 @@ describeNode('grpcClient scenarios', () => {
     expect((await billing.echo({ message: 'ok' })).response).toBe('echo: ok');
   });
 
-  it('when one of two instances stops, calls keep succeeding on the other', async () => {
+  it('while one of two instances stops, calls keep succeeding on the other', async () => {
     const one = await startServer(fresh());
     const two = await startServer(fresh());
     const caller = await startCaller([
@@ -753,7 +753,10 @@ describeNode('grpcClient scenarios', () => {
     ]);
     const billing = grpcClient(caller.services, SVC.echo, 'billing') as unknown as Echo;
     for (let i = 0; i < 4; i++) await billing.echo({ message: 'warm' });
-    await one.app.stop();
+    // The calls go out while `stop()` drains: it resolves only once the server
+    // has closed, and an instance that has already closed is the dead-port
+    // scenario above (that call fails, the instance is ejected).
+    const stopping = one.app.stop();
     apps.splice(apps.indexOf(one.app), 1);
     const outcomes: string[] = [];
     for (let i = 0; i < 6; i++) {
@@ -764,6 +767,7 @@ describeNode('grpcClient scenarios', () => {
         ),
       );
     }
+    await stopping;
     // Stopping sends GOAWAY, so a call already on the wire is refused
     // (REFUSED_STREAM). The client reports that as the instance's failure, which
     // ejects it, and sends the call once more to the other instance: no call

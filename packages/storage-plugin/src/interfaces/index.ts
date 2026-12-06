@@ -390,12 +390,12 @@ export interface UploadMiddlewareOptions {
    * parse produces — not the initial read. Nothing is read ahead of the first
    * consumer since the body became memoized-lazy in the HTTP adapter (M87),
    * and `RuntimePlugin({ maxBodyBytes })` (M90a) bounds the read itself —
-   * that runtime bound is the one covering every reader, including a CSRF
-   * middleware that parsed the same form before this middleware ran (M94b),
-   * which is why this parse is no longer necessarily the request's first. The
-   * read still cannot be declined: `IRequest` exposes no body stream, so
-   * capping it for every reader needs a streaming request body, a
-   * framework-level change.
+   * that runtime bound covers every framework body reader (`bytes()`,
+   * `text()`, `json()`, `formData()`), including a CSRF middleware that parsed
+   * the same form before this middleware ran (M94b), which is why this parse
+   * is no longer necessarily the request's first. It does not cover
+   * `ctx.request.raw.body`, the undisturbed web `Request` stream, which a
+   * handler can read without that bound.
    *
    * @since 0.3.0
    */

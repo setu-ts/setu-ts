@@ -80,11 +80,12 @@ function isWebRequest(value: unknown): value is Request {
 /**
  * Normalizes a web `Request` to an `InjectRequest`.
  *
- * Extracts `method`, `url` and `headers`, and reads the body via
- * `await request.text()` when the request carries one — that is, when the method
- * is not `GET`/`HEAD` **and** `request.body` is non-null. A `POST` with an empty
- * string body still carries a body (`''`), and the distinction is preserved: the
- * `body` key is present and empty rather than absent.
+ * Extracts `method`, `url` and `headers`, and reads the body as bytes
+ * (`arrayBuffer()`) when the request carries one — that is, when the method
+ * is not `GET`/`HEAD` **and** `request.body` is non-null. A binary body arrives
+ * unchanged, and a byte body gets no `application/json` content-type default:
+ * the `Request`'s own `content-type` header is kept. An empty body still
+ * carries a body, the key present and empty rather than absent.
  *
  * @param request - A web-standard Request
  * @returns An equivalent InjectRequest
@@ -95,6 +96,7 @@ async function normalizeWebRequest(request: Request): Promise<InjectRequest> {
   const base: InjectRequest = {
     method: request.method,
     url: request.url,
+    signal: request.signal,
     ...(Object.keys(headers).length > 0 ? { headers } : {}),
   };
 
@@ -117,7 +119,7 @@ async function normalizeWebRequest(request: Request): Promise<InjectRequest> {
     );
   }
 
-  return { ...base, body: await request.text() };
+  return { ...base, body: new Uint8Array(await request.arrayBuffer()) };
 }
 
 /**

@@ -109,7 +109,6 @@ describe('EventsPlugin', () => {
       },
       metadata: undefined as never,
       container: undefined as never,
-      options: {},
       app: {} as unknown as typeof ctx.app,
     };
   });

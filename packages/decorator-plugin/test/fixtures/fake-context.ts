@@ -165,7 +165,6 @@ export function createFakeContext(options: FakeContextOptions = {}): {
     environment: { validate() {} },
     ...(options.container !== undefined ? { container: options.container } : {}),
     ...(options.logger !== undefined ? { logger: options.logger } : {}),
-    options: {},
     app: {} as unknown as IApplication,
   };
 

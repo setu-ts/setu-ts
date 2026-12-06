@@ -8,6 +8,43 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **`@setu-ts/common`, `@setu-ts/kernel` (M143s, !16; V13-289).** `IRequestContext.route?: string` —
+  the matched route's registered pattern, group prefix included, set by the kernel once a route
+  matches; it is `undefined` before routing and on a 404.
+- **`@setu-ts/common`, `@setu-ts/view-plugin`, `@setu-ts/decorator-plugin` (M143s, !16; V13-303).**
+  `resolveViewEngine(services)` — the one lookup `renderView` (`@setu-ts/view-plugin`) and `@Render`
+  (`@setu-ts/decorator-plugin`) use per request: the registry's `CAPABILITIES.VIEW`, else the DI
+  container's when it has the token; a construction failure propagates, absent means absent.
+  `DecoratorPlugin` also resolves the engine at `register()` when a `@Render` route exists, so an
+  engine that cannot be built from the root container (a request-scoped provider, a throwing
+  constructor) fails the start with its own error; one waiting on a later plugin's dependency is
+  built once the DI container closes, still during startup.
+- **`@setu-ts/common`, `@setu-ts/validation-plugin` (M143s, !16; V13-304).**
+  `IValidationService.validateAsync?(schema, data)` — optional, honours asynchronous rules; the
+  validation middleware calls it when present; otherwise it parses a schema that exposes
+  `safeParseAsync` (a Zod schema) asynchronously itself and calls `validate` only for other schemas.
+  A custom service passed to `createValidationMiddleware` whose `validate` adds behaviour (a
+  transform, logging) is therefore not called for Zod schemas; implementing `validateAsync` restores
+  it, since the middleware calls that first. A `ValidationService` subclass that overrides
+  `validate` must also override `validateAsync`, which the middleware calls instead. The
+  `validateXxx` helpers use the registered service: the plugin's own service, or a replacement's own
+  `middleware()`. `validate` refuses a schema with an asynchronous rule with a `TypeError`; use
+  `validateAsync`.
+- **`@setu-ts/kernel`, `@setu-ts/testing` (M143s, !16; V13-293).**
+  `InjectRequest.signal?: AbortSignal` — an injected request can abort a request: the raw
+  `Request`'s signal and `ctx.signal` both carry it, and an already-aborted signal is reported like
+  a client that left. `inject(app, request)` with a web `Request` reads the body as bytes
+  (`arrayBuffer()`), so a binary body arrives unchanged; a byte body gets no `application/json`
+  content-type default (the `Request`'s own `content-type` header is kept).
+- **`@setu-ts/decorator-plugin` (M143s, !16; V13-318).** `@ApiTags` is now a class or a method
+  decorator — a method's tags follow the controller's `@ApiTags`, duplicates once — and
+  `@ApiOperation({ tags })` adds operation tags listed after the controller's.
+- **`@setu-ts/rest-starter`, `@setu-ts/microservice-starter`, `@setu-ts/full-stack-starter` (M143s,
+  !16; V13-292).** `StarterComposition` — `buildRestPlugins`, `buildMicroservicePlugins` and
+  `buildFullStackPlugins` take an optional second argument `composition?: StarterComposition`
+  (`{ errorHandlerInstalled?: boolean }`, default `false`); pass `true` when the caller installs the
+  RFC 9457 `errorHandler`, so the OpenAPI document promises a Problem Details body for thrown
+  errors.
 - **`@setu-ts/cli` (M143g, !14; V13-47).** `setu check` reports `setu.E019` when `setu.config.ts`
   registers by hand a plugin its starter already registers — an always-composed option such as
   `cache` or `logger`, or a gated one that is set — which fails at startup with "Duplicate plugin
@@ -434,6 +471,42 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **BREAKING — `@setu-ts/common`, `@setu-ts/kernel` (M143s, !16; V13-309).**
+  `IPluginContext.options` is removed (0.14.0): a plugin no longer reads its own options off the
+  context. Read them from the plugin factory — `MyPlugin(options)` closes over them and passes them
+  to the `register` closure — and delete `options` from hand-built `IPluginContext` objects in
+  tests.
+- **`@setu-ts/kernel` (M143s, !16; V13-281).** Every hook in the stopping, shutdown and close phases
+  runs even when one rejects — a failing socket close no longer skips them. A single failure rejects
+  as itself; several failures inside ONE phase are one `AggregateError` with the message
+  `One or more stopping hooks failed.`, `One or more shutdown hooks failed.` or
+  `One or more close hooks failed.`; failures in more than one step (stopping, the server close,
+  shutdown, close) become one `AggregateError('One or more shutdown steps failed.')`, which may hold
+  a phase's `AggregateError` as one of its `errors`. A hook registered while one of those phases
+  runs is not run in it: the close phase used to run one, so a close hook that kept registering
+  close hooks never let `stop()` settle.
+- **`@setu-ts/runtime`, `@setu-ts/kernel` (M143s, !16; V13-290, V13-325).** `stop()` resolves once
+  the server has closed on Node and Bun: connections still open after 1 000 ms are ended (Node also
+  ends HTTP/2 sessions and WebSocket clients); if the server has still not closed 1 000 ms after
+  that, `stop()` resolves anyway and a warning is reported. The shutdown and close hooks run while
+  the close is in progress, and `stop()` waits for them as well as for the close. A handle that is
+  not one of the adapter's rejects the returned promise rather than throwing.
+- **`@setu-ts/kernel` (M143s, !16; V13-291).** `EnvVarSpec.default` is written into `runtime.env` as
+  a string when the variable is absent — `process.env` on Node and Bun — after it is type-checked,
+  so a default that fails its `type` fails the start and is not written. All plugins' specs are
+  merged before anything is written; two different defaults for one absent variable fail the start
+  naming both plugins; a start that fails environment validation writes nothing (defaults already
+  written stay when a later step, such as an `onInit` hook, fails the start).
+- **`@setu-ts/kernel` (M143s, !16; V13-319).** `router.group()` refuses a third argument with a
+  `TypeError` (the same for nested groups); set `middleware` on each route in the group to share a
+  guard instead.
+- **`@setu-ts/decorator-plugin` (M143s, !16; V13-306).** A gateway that declares two `@OnOpen`,
+  `@OnMessage` or `@OnClose` handlers is refused at start, naming the class, the count and every
+  handler in declaration order; dispatch inside one handler instead.
+- **`@setu-ts/microservice-starter` (M143s, !16; V13-322).** `messaging`, `queue`, `resilience` and
+  `telemetry` are always registered — an omitted option, or `null` (treated as absent), selects the
+  plugin's defaults: the memory broker, the memory queue, the plugin defaults and the no-op
+  telemetry service. Build without one by composing the list from `buildRestPlugins()`.
 - **BREAKING — `@setu-ts/graphql-plugin` (M143u, !15).** `GraphqlPlugin({ apq: { ttlSeconds } })`
   (and a directly built `ApqResolver`) now refuses a `ttlSeconds` that is not a finite number above
   0 with a `RangeError` when the plugin registers, whether or not a cache store is registered. With
@@ -1277,6 +1350,21 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **`@setu-ts/kernel`, `@setu-ts/testing` (M143s, !16; V13-324).** A streamed response that throws
+  is answered with the same 500 from `app.fetch()` and `inject()` as over HTTP; a buffered call
+  after `stream()` replaces and cancels the stream, releasing the replaced source.
+- **`@setu-ts/microservice-starter`, `@setu-ts/full-stack-starter` (M143s, !16; V13-292).**
+  `createMicroserviceApp`, `createFullStackApp` and `createFullStackAppFromConfig` install the RFC
+  9457 `errorHandler` at priority 0, so the OpenAPI documents of both tiers reference
+  `ProblemDetails` for thrown errors like `createRestApp`, while `validation.errorFormat` is a
+  Problem Details format (`'rfc9457'`, the default, its alias `'rfc7807'`, or the `rfc9457Formatter`
+  reference).
+- **Documentation (M143s, !16; V13-311, V13-312, V13-313, V13-315, V13-317, V13-320).** Decorator
+  injection examples use `ICacheStore`; the lifecycle hook order (`onStopping`/`onShutdown` LIFO,
+  every hook runs in the stopping/shutdown/close phases), the gRPC seam and root-mount claims, the
+  decorated middleware order (guards → authorization → policy → scoped roles → interceptors →
+  middleware → filters → validation → idempotency → handler), and the raw `body` not bounded by
+  `maxBodyBytes` are documented.
 - **`@setu-ts/graphql-plugin` (M143u, !15; V13-308).** `GraphqlContextInput` gains an optional
   `requestContext?: IRequestContext`. Over HTTP and SSE the custom `buildContext(input)` now
   receives `input.requestContext` — the same request context the default context carries — alongside
@@ -1626,6 +1714,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Security
 
+- **`@setu-ts/common`, `@setu-ts/kernel`, `@setu-ts/testing`, `@setu-ts/decorator-plugin` (M143s,
+  !16).** `redirect()` percent-encodes its target before it becomes the `Location` header. A target
+  taken from the request could carry a non-ASCII or CR/LF character into the header, and when no
+  header had been set first Node's `writeHead` threw outside every handler and exited the process;
+  it now reaches the client as UTF-8 escapes, and an already-encoded URL is unchanged. Whitespace at
+  either end is dropped first, as `Headers` drops it. The rule is `encodeRedirectLocation` in
+  `@setu-ts/common`, which the testing package's `MockResponse.redirect()` also uses. `@Redirect`
+  sends its target through the same rule, so a non-ASCII literal now boots and is sent encoded; a
+  target with a control character is still refused at startup.
+- **`@setu-ts/kernel` (M143s, !16).** An environment-validation error names the variable, the
+  expected type and the declaring plugin, and no longer repeats the value, so a secret placed in a
+  mistyped variable does not appear in the start error.
 - **`@setu-ts/cache-plugin` (M143t, !12; V13-285).** `cacheMiddleware` replayed one `POST`'s cached
   response to a different `POST` to the same URL, because the cache key cannot see a request body.
   Only `GET` and `HEAD` requests are cached now; any other method runs the route untouched, with no

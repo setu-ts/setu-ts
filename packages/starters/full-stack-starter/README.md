@@ -126,8 +126,13 @@ const app = createApplication({
 
 OpenApiPlugin self-hosts Swagger UI by default, so install `swagger-ui-dist` (`^5`) in the consuming
 application, or pass `openapi: { swagger: { assets: 'cdn' } }`. Without either, startup fails with
-`OptionalDependencyUnavailableError`. On Cloudflare Workers, which has no filesystem to self-host
-from, the starter selects the CDN itself when no Swagger asset mode is chosen.
+`OptionalDependencyUnavailableError`. The documents of `createFullStackApp()` and
+`createFullStackAppFromConfig()` reference the `ProblemDetails` schema for error responses, as
+`createRestApp()`'s does, while `validation.errorFormat` is a Problem Details format (`'rfc9457'`,
+the default, its alias `'rfc7807'`, or the `rfc9457Formatter` reference); `buildFullStackPlugins()`
+promises no body unless you pass `{ errorHandlerInstalled: true }` after installing
+`errorHandler({ format: 'rfc9457' })` yourself. On Cloudflare Workers, which has no filesystem to
+self-host from, the starter selects the CDN itself when no Swagger asset mode is chosen.
 
 The inherited `auth` arm accepts any `AuthPluginOptions` with at least one passive strategy (`jwt`,
 `apiKey`, `session`, or `strategies`); a `signIn` block counts as one, so a password-only
@@ -459,6 +464,7 @@ createFullStackApp({ runtime: { maxBodyBytes: 10 * 1024 * 1024 } });
 | `FromConfigOptions`               | interface |
 | `FullStackStarterOptions`         | interface |
 | `RealtimeArm`                     | interface |
+| `StarterComposition`              | interface |
 | `StaticPluginOptions`             | type      |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it

@@ -95,6 +95,8 @@ export interface WsServerLike {
   ): void;
   /** Shuts the server down. */
   close(): void;
+  /** The connected clients the adapter must terminate during forced shutdown. */
+  readonly clients?: ReadonlySet<{ terminate(): void }>;
 }
 
 /**
@@ -406,6 +408,8 @@ export function createUpgradeRequest(incoming: NodeIncomingMessage): Request {
 export class NodeUpgradeCoordinator {
   #module: WsModuleLike | null;
   readonly #servers = new Map<number | undefined, WsServerLike>();
+  /** Closed servers retained until their remaining clients are terminated. */
+  readonly #closingServers = new Set<WsServerLike>();
   #pendingProtocol: string | undefined;
 
   /**
@@ -472,8 +476,19 @@ export class NodeUpgradeCoordinator {
 
   /** Shuts down the `ws` server, when one was ever created. */
   close(): void {
-    for (const server of this.#servers.values()) server.close();
+    for (const server of this.#servers.values()) {
+      server.close();
+      this.#closingServers.add(server);
+    }
     this.#servers.clear();
+  }
+
+  /** Terminates every remaining client across all created WebSocket servers. */
+  terminateClients(): void {
+    for (const server of [...this.#servers.values(), ...this.#closingServers]) {
+      for (const client of server.clients ?? []) client.terminate();
+    }
+    this.#closingServers.clear();
   }
 }
 

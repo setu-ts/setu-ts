@@ -10,8 +10,11 @@
 import '../metadata/symbol-metadata.ts';
 
 import type { RouteMediaTypeDocumentation, RouteResponseHeader } from '@setu-ts/common';
-import { classDecorator, methodDecorator } from '../metadata/context-bridge.ts';
-import type { SetuClassDecorator, SetuMethodDecorator } from '../metadata/context-bridge.ts';
+import { classOrMethodDecorator, methodDecorator } from '../metadata/context-bridge.ts';
+import type {
+  SetuClassOrMethodDecorator,
+  SetuMethodDecorator,
+} from '../metadata/context-bridge.ts';
 
 /**
  * Configuration for {@linkcode ApiOperation}.
@@ -29,6 +32,12 @@ export interface ApiOperationConfig {
   readonly deprecated?: boolean;
   /** Omits only this operation from OpenAPI when true; it stays served. @since 0.13.0 */
   readonly excludeFromDocument?: boolean;
+  /**
+   * Tags for this operation, listed after the controller's `@ApiTags`;
+   * duplicates are listed once.
+   * @since 0.14.0
+   */
+  readonly tags?: readonly string[];
 }
 
 /**
@@ -59,23 +68,36 @@ export interface ApiResponseConfig {
 }
 
 /**
- * Assigns OpenAPI tags to a controller. Tags are inherited by every route in
- * the controller and merged with any method-level tags.
+ * Assigns OpenAPI tags to a controller or a route handler method. Applied to
+ * the class, the tags are inherited by every route and listed first; applied
+ * to a method, the tags follow the controller's and are added to that route.
+ * Duplicates are listed once.
  *
  * @param tags - One or more tag names
- * @returns A class decorator
+ * @returns A class or method decorator
  * @since 0.1.0
  */
-export function ApiTags(...tags: string[]): SetuClassDecorator {
-  return classDecorator((store, target) => {
-    store.mergeController(target, { tags });
-  });
+export function ApiTags(...tags: string[]): SetuClassOrMethodDecorator {
+  return classOrMethodDecorator(
+    (store, target) => {
+      store.mergeController(target, { tags });
+    },
+    (store, target, handler) => {
+      store.mutateMethod(target, handler, (meta) => {
+        if (meta.openapi === undefined) {
+          meta.openapi = {};
+        }
+        meta.openapi.tags = [...(meta.openapi.tags ?? []), ...tags];
+      });
+    },
+  );
 }
 
 /**
- * Describes the OpenAPI operation for a route handler.
+ * Describes the OpenAPI operation for a route handler. Tags are appended to
+ * any method-level tags and follow the controller's `@ApiTags`.
  *
- * @param config - Operation id, summary, description, deprecation and document exclusion
+ * @param config - Operation id, summary, description, deprecation, document exclusion and tags
  * @returns A method decorator
  * @since 0.1.0
  */
@@ -100,6 +122,9 @@ export function ApiOperation(config: ApiOperationConfig): SetuMethodDecorator {
       }
       if (config.excludeFromDocument !== undefined) {
         oa.excludeFromDocument = config.excludeFromDocument;
+      }
+      if (config.tags !== undefined) {
+        oa.tags = [...(oa.tags ?? []), ...config.tags];
       }
     });
   });

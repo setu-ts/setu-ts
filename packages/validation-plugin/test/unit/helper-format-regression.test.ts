@@ -85,7 +85,6 @@ function registerPlugin(options?: Parameters<typeof ValidationPlugin>[0]): IVali
     decorators: { register: () => {} },
     cli: { register: () => {} },
     environment: { validate: () => {} },
-    options: {},
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     app: {} as any,
   };

@@ -68,6 +68,19 @@ export interface RealtimeArm {
 }
 
 /**
+ * How a caller composes the starter's plugin list.
+ * @since 0.14.0
+ */
+export interface StarterComposition {
+  /**
+   * Set to `true` when the caller installs `errorHandler({ format: 'rfc9457' })` from
+   * `@setu-ts/exceptions`; the OpenAPI document then promises a Problem Details body for
+   * thrown errors. Defaults to `false`.
+   */
+  readonly errorHandlerInstalled?: boolean;
+}
+
+/**
  * Options for {@linkcode createRestApp}. Per-plugin optional arms are threaded
  * straight through to each plugin factory. Omitted plugins use their default
  * configuration (no arguments required).
@@ -77,9 +90,9 @@ export interface RealtimeArm {
 export interface RestStarterOptions {
   /**
    * Options for `RuntimePlugin`, spread over the starter's default of
-   * `{ maxBodyBytes: 1_048_576 }` (1 MiB). The body read is bounded by
-   * default, chunked bodies included: a starter application refuses a larger
-   * body with `413`. Raise it here for routes that take uploads; the same
+   * `{ maxBodyBytes: 1_048_576 }` (1 MiB). The framework's body readers are
+   * bounded by default, chunked bodies included: a starter application refuses
+   * a larger body with `413`. `ctx.request.raw.body` is not bounded by it. Raise it here for routes that take uploads; the same
    * value becomes the default `httpSecurity.requestSize.maxBodySize`, so the
    * declared-length check refuses early at the same bound. An unbounded read
    * is `{ maxBodyBytes: Number.MAX_SAFE_INTEGER }`.

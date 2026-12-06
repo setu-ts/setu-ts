@@ -23,7 +23,6 @@ import type {
   IPluginContext,
   IResponse,
   IValidationService,
-  IViewEngine,
   MiddlewareFunction,
   ProviderOptions,
   RouteDefinition,
@@ -36,6 +35,7 @@ import {
   CAPABILITIES,
   RouteRegistrationError,
   PLUGIN_PRIORITY,
+  resolveViewEngine,
   withMcpToolMetadata,
   withResponseMetadata,
 } from '@setu-ts/common';
@@ -94,8 +94,8 @@ export interface DecoratorPluginOptions {
   /**
    * When `true` (the default), a route decorated with `@ValidateBody` /
    * `@ValidateQuery` / `@ValidateParams` gets the registered validation
-   * capability's enforcing middleware appended LAST in its chain (innermost,
-   * after guards and filters), so an invalid request is rejected with `400`
+   * capability's enforcing middleware appended after guards, authorization
+   * checks, interceptors, middleware and filters, and before idempotency, so an invalid request is rejected with `400`
    * before the handler runs — while guard `401`/`403` precedence is preserved.
    *
    * When `false`, schemas stay description-only (surfaced via
@@ -106,8 +106,8 @@ export interface DecoratorPluginOptions {
   /**
    * When `true` (the default), a route decorated with `@Roles` /
    * `@Permissions` gets enforcing authorization middleware appended to its
-   * chain — after the route's guards and filters, before any validation
-   * middleware. The middleware resolves `CAPABILITIES.AUTHORIZATION` per
+   * chain — after the route's guards, before interceptors, middleware and
+   * filters. The middleware resolves `CAPABILITIES.AUTHORIZATION` per
    * request: with a provider registered it answers `401`/`403` exactly like
    * the equivalent `@UseGuards(requireRole(...))` spelling; with none, the
    * route FAILS CLOSED — it answers `501` and is never served unguarded — and
@@ -485,9 +485,17 @@ function createHandler(
     if (render === undefined) {
       return ctx.response.json(result);
     }
-    // The render branch: the engine resolved once at register() renders the
-    // handler's returned props bag, and the answer is HTML — never JSON.
-    return ctx.response.html(await render.engine.render(render.view, result));
+    // The render branch: the engine is resolved per request through the same
+    // resolveViewEngine lookup renderView uses — the registry's
+    // CAPABILITIES.VIEW, else the DI container's — and renders the handler's
+    // returned props bag, so a replacement provider registered under the token
+    // is honored exactly like it is for renderView. The answer is HTML —
+    // never JSON.
+    const engine = resolveViewEngine(ctx.services);
+    if (engine === undefined) {
+      throw new Error('@Render route has no CAPABILITIES.VIEW provider for this request.');
+    }
+    return ctx.response.html(await engine.render(render.view, result));
   };
   // Brand the HANDLER, not a middleware: a documentation generator reads the
   // declared success status off `RouteInfo.definition.handler`, and a decorated
@@ -499,30 +507,9 @@ function createHandler(
     : withResponseMetadata(handler, { status: shaping.status });
 }
 
-/**
- * Resolves the view engine from wherever the application put it.
- *
- * The registry is the ordinary home, but `DecoratorPlugin({ services })`
- * registers an `@Injectable` into `ctx.container` when a DI container is
- * present, so a container-supplied engine is invisible to `ctx.services`. A
- * container miss is swallowed deliberately: absent means absent, and the
- * per-route refusal below is the diagnostic, not this lookup.
- */
-function resolveViewEngine(ctx: IPluginContext): IViewEngine | undefined {
-  if (ctx.services.has(CAPABILITIES.VIEW)) {
-    return ctx.services.get<IViewEngine>(CAPABILITIES.VIEW);
-  }
-  try {
-    return ctx.container?.resolve<IViewEngine>(CAPABILITIES.VIEW);
-  } catch {
-    return undefined;
-  }
-}
-
 /** The render pairing a route carries when it is decorated with `@Render`. */
 interface RenderRoute {
   readonly view: Component<unknown>;
-  readonly engine: IViewEngine;
 }
 
 /**
@@ -542,6 +529,37 @@ function routeLabel(target: Constructor, route: RouteMetadata, fullPath: string)
 }
 
 /**
+ * Whether a view engine can be resolved at `register()`: the shared
+ * `resolveViewEngine` lookup, whose errors propagate, except a
+ * `ContainerValidationError` from a DI container that is still open (the
+ * engine's dependencies register later), which counts as present and is
+ * resolved once more after the container closes, during bootstrap.
+ *
+ * @param ctx - The plugin context
+ * @returns `true` when an engine exists
+ */
+function viewEngineResolvable(ctx: IPluginContext): boolean {
+  try {
+    return resolveViewEngine(ctx.services) !== undefined;
+  } catch (error) {
+    // Read the named error contract without a runtime import of another plugin.
+    if (!(error instanceof Error) || error.name !== 'ContainerValidationError') throw error;
+    // The engine still has to be buildable: resolve it again once the container
+    // has closed. DiPlugin closes it from a hook its own `onBootstrap` hook adds.
+    // This branch runs only when the container already existed at this
+    // plugin's `register()`, so DiPlugin registered first and its outer hook is
+    // queued ahead of the one below; the nested hook here therefore runs after
+    // that close, and a throwing constructor fails the start.
+    ctx.lifecycle.onBootstrap(() => {
+      ctx.lifecycle.onBootstrap(() => {
+        resolveViewEngine(ctx.services);
+      });
+    });
+    return true;
+  }
+}
+
+/**
  * Refuses a rendered route whose application registered no
  * `CAPABILITIES.VIEW` provider, naming the controller, the handler, and both
  * remedies.
@@ -557,12 +575,12 @@ function routeLabel(target: Constructor, route: RouteMetadata, fullPath: string)
  * needs no view plugin at all.
  */
 function requireViewEngine(
-  engine: IViewEngine | undefined,
+  hasViewEngine: boolean,
   target: Constructor,
   route: RouteMetadata,
   fullPath: string,
-): IViewEngine {
-  if (engine === undefined) {
+): void {
+  if (!hasViewEngine) {
     throw new Error(
       `${routeLabel(target, route, fullPath)} is decorated ` +
         'with @Render, but no CAPABILITIES.VIEW provider is registered. Register ViewPlugin ' +
@@ -570,7 +588,6 @@ function requireViewEngine(
         'can answer HTML instead of JSON.',
     );
   }
-  return engine;
 }
 
 /**
@@ -673,7 +690,7 @@ function buildRouteSchema(
   requiresPolicyPrincipal: boolean,
 ): RouteSchema | undefined {
   const schema = route.schema;
-  const tags = [...ctrl.tags, ...(route.openapi?.tags ?? [])];
+  const tags = [...new Set([...ctrl.tags, ...(route.openapi?.tags ?? [])])];
   const summary = route.openapi?.summary;
   const operationId = route.openapi?.operationId;
   const description = route.openapi?.description;
@@ -861,8 +878,8 @@ function warnUnenforcedSchemas(
 
 /**
  * Appends the validation capability's enforcing middleware for each present
- * schema target, LAST in the route's middleware array (innermost — after
- * guards, interceptors and filters), so guard `401`/`403` decisions still
+ * schema target, after guards, authorization checks, interceptors, middleware
+ * and filters, and before idempotency and the handler, so guard `401`/`403` decisions still
  * precede any `400`. No-op when enforcement is off or the route has no
  * validation schema.
  */
@@ -1081,7 +1098,7 @@ function registerController(
   enforceSchemas: boolean,
   enforceRoles: boolean,
   authorization: IAuthorizationService | undefined,
-  viewEngine: IViewEngine | undefined,
+  viewEngineAvailable: () => boolean,
   idempotency: IIdempotencyService | undefined,
   policies: IAuthorizationPolicyService | undefined,
 ): void {
@@ -1120,10 +1137,13 @@ function registerController(
   for (const route of metadataStore.getRoutesFor(target)) {
     const fullPath = joinPaths(ctrlMeta.version ?? '', ctrlMeta.path, route.path);
     warnUnresolvableParameters(ctx, target, route);
-    const render =
-      route.view !== undefined
-        ? { view: route.view, engine: requireViewEngine(viewEngine, target, route, fullPath) }
-        : undefined;
+    let render: RenderRoute | undefined;
+    if (route.view !== undefined) {
+      // Boot refusal only: the engine itself is resolved per request by the
+      // render branch through resolveViewEngine, not snapshotted here.
+      requireViewEngine(viewEngineAvailable(), target, route, fullPath);
+      render = { view: route.view };
+    }
     const shaping = validateResponseShaping(route, routeLabel(target, route, fullPath));
     const handler = createHandler(
       instance,
@@ -1349,13 +1369,21 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
         registerService(ctx, svc, controllers.includes(svc));
       }
 
-      // Resolved AFTER the service loop, and only then, because
-      // `@Injectable({ token: CAPABILITIES.VIEW })` is a valid way to supply an
-      // engine: snapshotting before `registerService` made that composition
-      // fail at startup with a message telling the author to register a plugin
-      // they had deliberately replaced. In DI mode the provider lands in
-      // `ctx.container` rather than the registry, so both are consulted.
-      const viewEngine = resolveViewEngine(ctx);
+      // Resolved AFTER the service loop (an `@Injectable({ token: CAPABILITIES.VIEW })`
+      // engine lands in the container there), and only when the first `@Render`
+      // route asks: an application with no rendered route never constructs the
+      // engine. Resolving (not just checking presence) makes an engine that cannot
+      // be built from the root (a scoped provider, a throwing constructor) fail the
+      // start with its own error instead of answering 500 on every rendered request.
+      // One exception, the same one controllers make: while the DI container is
+      // still open, an engine whose dependencies come from a later plugin throws
+      // `ContainerValidationError`; it is present, and is resolved once more after
+      // the container closes, during bootstrap.
+      let viewEngineResolved: boolean | undefined;
+      const viewEngineAvailable = (): boolean => {
+        viewEngineResolved ??= viewEngineResolvable(ctx);
+        return viewEngineResolved;
+      };
       // Policy classes AFTER the service loop (a policy may inject a service
       // registered there) and BEFORE controllers (a route's `@RequirePolicy` names them).
       registerPolicyClasses(metadataStore, dedup(opts.policies ?? []), policyService, (policy) => {
@@ -1370,7 +1398,7 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
           enforceSchemas,
           enforceRoles,
           authorization,
-          viewEngine,
+          viewEngineAvailable,
           idempotency,
           policyService,
         );

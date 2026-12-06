@@ -113,7 +113,6 @@ export function createFakeContext(withLogger = false): FakeContext {
     decorators: { register: (): void => {} },
     cli: { register: (): void => {} },
     runtime,
-    options: {},
     app: null as unknown as IPluginContext['app'],
     ...(withLogger ? { logger } : {}),
   } as unknown as IPluginContext;

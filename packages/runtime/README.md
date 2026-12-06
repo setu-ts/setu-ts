@@ -87,7 +87,7 @@ RuntimePlugin({ platform: 'node' });
 | `waitUntil`    | `(promise) => void`       | —                 | Cloudflare Workers: `waitUntil` from `cloudflare:workers` (the module import, never one request's `ctx.waitUntil`). Becomes `runtime.waitUntil`, which keeps the kernel's `ctx.defer` cleanups alive after a client leaves, up to the platform's 30 s; `CloudflarePlugin` uses it when its own `waitUntil` is omitted. Ignored on Deno, Node and Bun. Since 0.14.0. |
 | `adapters`     | `RuntimeAdapterFactories` | —                 | Internal: override runtime adapter factories.                                                                                                                                                                                                                                                                                                                       |
 | `httpAdapters` | `HttpAdapterFactories`    | built-in four     | Internal: override HTTP adapter factories.                                                                                                                                                                                                                                                                                                                          |
-| `maxBodyBytes` | `number`                  | — (unbounded)     | Cap on the request-body read, enforced where the body is consumed.                                                                                                                                                                                                                                                                                                  |
+| `maxBodyBytes` | `number`                  | — (unbounded)     | Cap on the request-body read, enforced where the body is consumed. Does not bound `ctx.request.raw.body`.                                                                                                                                                                                                                                                           |
 | `http2`        | `true \| Http2TlsOptions` | — (HTTP/1.1)      | Serve HTTP/2 beside HTTP/1.1 on one port; see [HTTP/2](#http2).                                                                                                                                                                                                                                                                                                     |
 
 ### Bounding the request body
@@ -168,10 +168,15 @@ peer, as on Node. As on Node, `@hono/node-server` then installs its own `Request
 globals, which a native `Bun.serve` server started later in the same process does not accept: run
 one listener kind per process. `close()` sends `GOAWAY` to every open HTTP/2 session, so a client
 that keeps its session open cannot hold the listener past shutdown. An HTTP/2 session with no stream
-open for 75 s is closed the same way (a stream open but silent, such as a server stream waiting for
-events, keeps it, as does a request whose body never ends — as in grpc-go, nothing bounds an open
-stream), and HTTP/1.1 on the shared port keeps `node:http`'s own `headersTimeout` (60 s) and
-`requestTimeout` (300 s), as on the plain listener.
+open for 75 s is sent `GOAWAY` the same way (a stream open but silent, such as a server stream
+waiting for events, keeps it, as does a request whose body never ends — as in grpc-go, nothing
+bounds an open stream), and HTTP/1.1 on the shared port keeps `node:http`'s own `headersTimeout` (60
+s) and `requestTimeout` (300 s), as on the plain listener.
+
+`close()` is bounded on every listener: it waits up to 1000 ms for the server to close, then ends
+connections still open (Node also force-closes HTTP/2 sessions and terminates WebSocket clients); if
+the Node or Bun server has still not closed 1000 ms after that, shutdown resolves anyway and a
+warning is reported. Deno waits up to 1000 ms for its server and does not end connections.
 
 An HTTP/2 request on the Node adapter carries `IRequest.responseTrailers: true`, and a streamed
 response's trailers (`IResponse.stream(body, { trailers })`) are written after its last chunk. That

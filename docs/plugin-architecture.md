@@ -256,7 +256,7 @@ async function registerLifecycleHooks(ctx: IPluginContext) {
     // Stop new traffic arriving
   });
 
-  // The app now refuses requests and the socket is closed: close connections
+  // The app now refuses requests and the server's close is in progress: close connections
   ctx.lifecycle.onShutdown(() => {
     // Close connections, flush buffers
   });

@@ -44,6 +44,8 @@ export function registerSearchRoutes(router: IRouterApi): void {
   TypeError if that validator never ran successfully or a later validator overwrote its target.
 - Invalid input answers `400` before the handler runs. Body validation requires a JSON media type by
   default; unsupported or missing content types answer `415`, malformed JSON answers `400`.
+- Async Zod rules run on routes (the middleware calls `validateAsync`); the service's synchronous
+  check throws TypeError for one.
 - `errorFormat` defaults to `"default"`; `"rfc9457"` serves `application/problem+json`.
 - `whitelist` uses the schema strip method; `forbidNonWhitelisted` uses its strict method and takes
   precedence. Schemas without the respective methods are unchanged.

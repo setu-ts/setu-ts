@@ -8,6 +8,7 @@ import { errorHandler } from '@setu-ts/exceptions';
 import { detectRuntime } from '@setu-ts/runtime';
 // Import microservice-starter via bare specifier to enable cross-tier composition
 import { buildMicroservicePlugins } from '@setu-ts/microservice-starter';
+import type { StarterComposition } from '@setu-ts/microservice-starter';
 import type { FullStackStarterOptions } from './options.ts';
 import { CachePlugin } from '@setu-ts/cache-plugin';
 import { EventsPlugin } from '@setu-ts/events-plugin';
@@ -87,11 +88,19 @@ export function fullStackHttpSecurityOptions(
  * {@linkcode composeFullStackPlugins}). The list is exported for advanced custom composition.
  *
  * @param options - Optional per-plugin configuration arms.
+ * @param composition - How the caller composes the list (see {@linkcode StarterComposition}).
  * @returns Array of {@linkcode IPlugin} instances in registration order.
  */
-export function buildFullStackPlugins(options: FullStackStarterOptions = {}): IPlugin[] {
+export function buildFullStackPlugins(
+  options: FullStackStarterOptions = {},
+  composition: StarterComposition = {},
+): IPlugin[] {
   // An explicit `runtime.platform` wins, as it does for RuntimePlugin itself.
-  return composeFullStackPlugins(options, options.runtime?.platform ?? detectRuntime());
+  return composeFullStackPlugins(
+    options,
+    options.runtime?.platform ?? detectRuntime(),
+    composition,
+  );
 }
 
 /**
@@ -107,11 +116,13 @@ export function buildFullStackPlugins(options: FullStackStarterOptions = {}): IP
  *
  * @param options - Optional per-plugin configuration arms.
  * @param platform - The platform the application runs on.
+ * @param composition - How the caller composes the list (see {@linkcode StarterComposition}).
  * @returns Array of {@linkcode IPlugin} instances in registration order.
  */
 export function composeFullStackPlugins(
   options: FullStackStarterOptions,
   platform: RuntimePlatform,
+  composition: StarterComposition = {},
 ): IPlugin[] {
   const scheduler =
     platform === 'cloudflare-workers' && options.scheduler === undefined
@@ -120,11 +131,14 @@ export function composeFullStackPlugins(
   const httpSecurity = fullStackHttpSecurityOptions(options);
   // Start with the microservice base set
   const plugins: IPlugin[] = [
-    ...buildMicroservicePlugins({
-      ...options,
-      ...(httpSecurity === undefined ? {} : { httpSecurity }),
-      openapi: fullStackOpenApiOptions(options.openapi),
-    }),
+    ...buildMicroservicePlugins(
+      {
+        ...options,
+        ...(httpSecurity === undefined ? {} : { httpSecurity }),
+        openapi: fullStackOpenApiOptions(options.openapi),
+      },
+      composition,
+    ),
     // Full-stack always-on additions (all have sensible defaults)
     CachePlugin(options.cache),
     EventsPlugin(options.events),
@@ -170,7 +184,7 @@ export function composeFullStackPlugins(
  * ```
  */
 export function createFullStackApp(options?: FullStackStarterOptions): IKernelApplication {
-  const plugins = buildFullStackPlugins(options);
+  const plugins = buildFullStackPlugins(options, { errorHandlerInstalled: true });
   const app = createApplication({ plugins });
 
   // Add error handler as outermost middleware (priority 0) — required by

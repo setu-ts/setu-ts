@@ -684,28 +684,30 @@ Plugins never communicate directly. They communicate through:
 
 Plugins register lifecycle hooks via `ctx.lifecycle`:
 
-| Hook          | When                               | Use Case                           |
-| ------------- | ---------------------------------- | ---------------------------------- |
-| `onRegister`  | Plugin registration                | Initialize plugin state            |
-| `onInit`      | All plugins registered             | Validate cross-plugin state        |
-| `onBootstrap` | Server about to start              | Final preparation                  |
-| `onRequest`   | Every request                      | Per-request setup                  |
-| `onResponse`  | Every response                     | Per-response cleanup               |
-| `onError`     | Unhandled error                    | Error logging, alerting            |
-| `onStopping`  | `stop()` begins, **still serving** | Deregister from a service registry |
-| `onShutdown`  | Application shutting down          | Close connections, flush buffers   |
-| `onClose`     | Application closed                 | Final cleanup                      |
+| Hook          | Order          | When                               | Use Case                           |
+| ------------- | -------------- | ---------------------------------- | ---------------------------------- |
+| `onRegister`  | registration   | Plugin registration                | Initialize plugin state            |
+| `onInit`      | registration   | All plugins registered             | Validate cross-plugin state        |
+| `onBootstrap` | registration   | Server about to start              | Final preparation                  |
+| `onRequest`   | registration   | Every request                      | Per-request setup                  |
+| `onResponse`  | registration   | Every response                     | Per-response cleanup               |
+| `onError`     | registration   | Unhandled error                    | Error logging, alerting            |
+| `onStopping`  | reverse (LIFO) | `stop()` begins, **still serving** | Deregister from a service registry |
+| `onShutdown`  | reverse (LIFO) | Application shutting down          | Close connections, flush buffers   |
+| `onClose`     | registration   | Application closed                 | Final cleanup                      |
 
 `onStopping` is the only hook that runs while the application is still answering requests normally:
 it fires at the very start of `stop()`, **before** the application begins refusing new requests with
 a 503 and before the socket closes. That ordering is what makes it the right home for telling the
 outside world to stop routing here — deregistering from service discovery, for instance.
-Deregistering in `onShutdown` instead means the socket is already closed by the time the registry
-hears about it, so callers keep being routed at a dead port for up to one health-check interval on
-every rolling deploy. Hooks run LIFO and are awaited, so a slow hook delays shutdown and a rejecting
-one surfaces from `stop()` — but only after the rest of the shutdown has run, so a failing hook
-cannot leave an application that keeps serving and can never be stopped; with no hook registered the
-phase is skipped entirely and `stop()` behaves exactly as it did before.
+Deregistering in `onShutdown` instead means the server has already stopped accepting connections by
+the time the registry hears about it, so callers keep being routed at a dead port for up to one
+health-check interval on every rolling deploy. Every stopping, shutdown and close hook runs even
+when one rejects — a rejection does not skip the later hooks in the phase. `onStopping` hooks run
+LIFO and are awaited, so a slow hook delays shutdown and a rejecting one surfaces from `stop()` —
+but only after the rest of the shutdown has run, so a failing hook cannot leave an application that
+keeps serving and can never be stopped; with no hook registered the phase is skipped entirely and
+`stop()` behaves exactly as it did before.
 
 ### Extension Points
 

@@ -37,8 +37,9 @@ export const runtimePlugin = RuntimePlugin({ maxBodyBytes: 10 * 1024 * 1024 });
 ## Behaviour the types do not show
 
 - `RuntimePlugin` detects the platform unless `platform` is supplied.
-- `maxBodyBytes` counts bytes actually read, including chunked bodies. Omitted means unbounded; zero
-  refuses bodies. Negative, fractional or unsafe-integer limits throw at construction.
+- `maxBodyBytes` counts bytes read; it does not bound `ctx.request.raw.body`. Omitted means
+  unbounded; zero refuses bodies. Negative, fractional or unsafe-integer limits throw at
+  construction.
 - A body over the limit rejects with `RequestBodyTooLargeError` (413). Its optional cap is Infinity
   for an unknown native bound, with generic detail. Native read failures become
   `RequestBodyReadError` (400), with fixed detail and the native cause retained.

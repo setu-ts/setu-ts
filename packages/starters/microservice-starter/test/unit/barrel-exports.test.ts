@@ -24,4 +24,9 @@ describe('microservice-starter / barrel exports', () => {
     const microserviceStarterAny = microserviceStarter as Record<string, unknown>;
     expect(microserviceStarterAny['MicroserviceStarterOptions']).toBeUndefined();
   });
+
+  it('StarterComposition is a type (undefined at runtime)', () => {
+    const microserviceStarterAny = microserviceStarter as Record<string, unknown>;
+    expect(microserviceStarterAny['StarterComposition']).toBeUndefined();
+  });
 });

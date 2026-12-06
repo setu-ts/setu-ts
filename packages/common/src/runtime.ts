@@ -423,9 +423,10 @@ export interface IRuntimeServices {
    *
    * Treat it as a snapshot taken when the runtime services were created: the
    * Deno adapter materializes `Deno.env.toObject()` and the Workers adapter
-   * receives a per-invocation bindings object, so neither reflects a variable
-   * set after startup. (The Node and Bun adapters pass `process.env` through,
-   * which does.) Nothing in the framework mutates the environment at runtime.
+   * receives a per-invocation bindings object. The kernel writes declared
+   * defaults once at startup, visible to `runtime.env` readers from `onInit`
+   * onward. `config.get` does not see those values because ConfigPlugin takes
+   * its own snapshot when it registers.
    */
   readonly env: Readonly<Record<string, string | undefined>>;
   /**
@@ -596,7 +597,10 @@ export interface IHttpAdapter {
    */
   listen(port: number, hostname?: string): Promise<ServerHandle>;
   /**
-   * Stops the server gracefully.
+   * Stops accepting requests and closes server resources. The adapter may
+   * bound graceful shutdown, force remaining connections closed, and report
+   * when shutdown reaches its final bound. Invalid handles reject the returned
+   * promise rather than throwing before it is returned.
    *
    * @param handle - The server handle returned by `listen`
    */

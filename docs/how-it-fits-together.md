@@ -108,12 +108,22 @@ everything the application registered.
 
 1. **`onStopping`** hooks, last-registered first, while the application is still serving. This is
    the moment to deregister from service discovery, so no new traffic arrives.
-2. New requests get `503` from here on.
-3. Requests already in flight get up to 10 seconds to finish.
-4. The HTTP server closes its socket.
-5. **`onShutdown`** hooks, last-registered first.
-6. **`onClose`** hooks, in registration order. Every hook runs even if an earlier one fails. If
-   several fail, `stop()` rejects with an `AggregateError` listing them.
+2. New requests get `503` from here on, and in-flight requests drain, up to `drainTimeoutMs` (10
+   seconds by default).
+3. The server close starts — new connections are refused at once and the close is already in
+   progress while the next hooks run. On Node and Bun, connections still open 1000 ms after the
+   close started are ended (Node also destroys HTTP/2 sessions and terminates WebSocket clients); if
+   the Node or Bun server has still not closed 1000 ms after that, `stop()` resolves anyway and a
+   warning is reported. Deno waits up to 1000 ms for its server and does not end connections.
+4. **`onShutdown`** hooks, last-registered first, while the close is in progress.
+5. **`onClose`** hooks, in registration order.
+6. `stop()` waits for the server to finish closing.
+
+Every hook runs even when one rejects — a stopping, a shutdown or a close hook that fails does not
+skip the rest; `stop()` rejects with one failure as itself, several failures inside one phase as a
+single `AggregateError` (`One or more stopping hooks failed.` / `One or more shutdown hooks failed.`
+/ `One or more close hooks failed.`), and more than one failed step as an
+`AggregateError('One or more shutdown steps failed.')`.
 
 Release connections (database, broker, Redis) in `onClose`. That way a failed `start()` releases
 them too, because `onClose` also runs when startup fails part-way.

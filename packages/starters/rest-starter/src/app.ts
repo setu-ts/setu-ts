@@ -27,17 +27,25 @@ import { SessionPlugin } from '@setu-ts/session-plugin';
 import { GraphqlPlugin } from '@setu-ts/graphql-plugin';
 import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';
 import { errorHandler } from '@setu-ts/exceptions';
-import type { RestStarterOptions } from './options.ts';
+import type { RestStarterOptions, StarterComposition } from './options.ts';
 
 /**
  * Builds the canonical REST plugin set. The list is exported so the microservice
  * starter can compose from it without duplication.
  *
  * @param options - Optional per-plugin configuration arms. Omitted plugins use defaults.
+ * @param composition - How the caller composes the list (see {@linkcode StarterComposition}).
  * @returns Array of {@linkcode IPlugin} instances in registration order.
  */
-export function buildRestPlugins(options: RestStarterOptions = {}): IPlugin[] {
-  return composeRestPlugins(options, platformFor(options));
+export function buildRestPlugins(
+  options: RestStarterOptions = {},
+  composition: StarterComposition = {},
+): IPlugin[] {
+  return composeRestPlugins(
+    options,
+    platformFor(options),
+    composition.errorHandlerInstalled ?? false,
+  );
 }
 
 /**
@@ -59,10 +67,12 @@ function platformFor(options: RestStarterOptions): RuntimePlatform {
  * name no asset mode, so they get the CDN too.
  *
  * `errorSchema: 'rfc9457'` is the default only when `problemDetails` says
- * every generated error answers in that format: `createRestApp` installs the
- * RFC 9457 `errorHandler` and the validation format is RFC 9457 too. Otherwise
- * the document names no body the application might not send; a caller's own
- * `errorSchema` still wins (M137b §3.8).
+ * every generated error answers in that format: every starter factory installs
+ * the RFC 9457 `errorHandler` and the validation format is RFC 9457 too.
+ * Otherwise the document names no body the application might not send; a
+ * caller's own `errorSchema` still wins (M137b §3.8). A custom composition
+ * that installs the handler adds `{ errorHandlerInstalled: true }` to
+ * `buildRestPlugins`.
  *
  * @internal
  * @param openapi - The caller's OpenAPI options, if any.
@@ -169,8 +179,9 @@ export function starterHttpSecurityOptions(options: RestStarterOptions): HttpSec
  * @param options - Optional per-plugin configuration arms.
  * @param platform - The platform the application runs on.
  * @param errorHandlerInstalled - Whether the caller installs the RFC 9457
- *   `errorHandler`; only `createRestApp` does, and only then may the OpenAPI
- *   document promise a Problem Details body for thrown errors.
+ *   `errorHandler`; every starter factory does (`createRestApp`, `createMicroserviceApp`,
+ *   `createFullStackApp`), and only then may the OpenAPI document promise a
+ *   Problem Details body for thrown errors.
  * @returns Array of {@linkcode IPlugin} instances in registration order.
  */
 export function composeRestPlugins(

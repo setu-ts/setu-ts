@@ -33,6 +33,7 @@ import type {
   ValidationErrorFormatter,
 } from '../formatters/error-formatter.ts';
 import { rfc9457Formatter } from '../formatters/rfc9457-formatter.ts';
+import { exposesSafeParseAsync, validateSchemaAsync } from '../services/schema-parse.ts';
 import { formRecord } from './form-record.ts';
 import type { ValidatedOutput, ValidatorMiddleware } from './validator-reader.ts';
 import { bindValidatorReader, recordValidated, serviceMiddleware } from './validator-reader.ts';
@@ -167,7 +168,15 @@ async function extractTarget(
  * in `ctx.state` and continues the pipeline, or short-circuits with a 400
  * response containing the formatted validation errors.
  *
- * @param schema - The schema (must expose `safeParse`)
+ * The service is used through `validateAsync` when it has one. A service
+ * without `validateAsync` is called through `validate` only for a schema that
+ * does not expose `safeParseAsync`; a schema that does (every Zod schema) is
+ * parsed asynchronously by the middleware itself, because a synchronous parse
+ * starts asynchronous rules and leaves their promises unobserved. Such a
+ * service's own `validate` logic (a strictness policy, sanitizing, messages)
+ * therefore does not run for Zod schemas; give it `validateAsync` to keep it.
+ *
+ * @param schema - The schema (must expose `safeParse` or `safeParseAsync`)
  * @param target - Which request part to validate (`'body'`, `'query'`, etc.)
  * @param service - The validation service to use
  * @param formatter - Error formatter (resolved once at registration time)
@@ -230,7 +239,16 @@ export function buildValidationMiddleware<S>(
 
         if (rawData === BODY_REFUSED) return;
 
-        const result = service.validate(schema, rawData);
+        // A service without `validateAsync` keeps its synchronous `validate`, except
+        // for a schema that exposes `safeParseAsync`: parsing that one
+        // synchronously starts its asynchronous rules and leaves their promises
+        // unobserved, so a rule that later rejects would end the process.
+        const result =
+          service.validateAsync !== undefined
+            ? await service.validateAsync(schema, rawData)
+            : exposesSafeParseAsync(schema)
+              ? await validateSchemaAsync(schema, rawData)
+              : service.validate(schema, rawData);
 
         if (result.success) {
           ctx.state.set(validatedStateKey(target), result.value);
@@ -289,7 +307,7 @@ function respond(
  * service owns its own media-type handling. Cookie-authenticated routes still
  * need `csrfMiddleware` or `csrfFormMiddleware`, including opted-in form routes.
  *
- * @param schema - The schema (must expose `safeParse`)
+ * @param schema - The schema (must expose `safeParse` or `safeParseAsync`)
  * @param options - `forms: true` also validates urlencoded and multipart bodies
  * @returns A middleware function
  */
@@ -306,7 +324,7 @@ export function validateBody<S>(
  * Delegates to the configured {@linkcode IValidationService} so the error
  * format matches the plugin registration.
  *
- * @param schema - The schema (must expose `safeParse`)
+ * @param schema - The schema (must expose `safeParse` or `safeParseAsync`)
  * @returns A middleware function
  */
 export function validateQuery<S>(schema: S): ValidatorMiddleware<ValidatedOutput<S>> {
@@ -319,7 +337,7 @@ export function validateQuery<S>(schema: S): ValidatorMiddleware<ValidatedOutput
  * Delegates to the configured {@linkcode IValidationService} so the error
  * format matches the plugin registration.
  *
- * @param schema - The schema (must expose `safeParse`)
+ * @param schema - The schema (must expose `safeParse` or `safeParseAsync`)
  * @returns A middleware function
  */
 export function validateParams<S>(schema: S): ValidatorMiddleware<ValidatedOutput<S>> {
@@ -332,7 +350,7 @@ export function validateParams<S>(schema: S): ValidatorMiddleware<ValidatedOutpu
  * Delegates to the configured {@linkcode IValidationService} so the error
  * format matches the plugin registration.
  *
- * @param schema - The schema (must expose `safeParse`)
+ * @param schema - The schema (must expose `safeParse` or `safeParseAsync`)
  * @returns A middleware function
  */
 export function validateHeaders<S>(schema: S): ValidatorMiddleware<ValidatedOutput<S>> {
@@ -345,7 +363,7 @@ export function validateHeaders<S>(schema: S): ValidatorMiddleware<ValidatedOutp
  * Delegates to the configured {@linkcode IValidationService} so the error
  * format matches the plugin registration.
  *
- * @param schema - The schema (must expose `safeParse`)
+ * @param schema - The schema (must expose `safeParse` or `safeParseAsync`)
  * @returns A middleware function
  */
 export function validateCookies<S>(schema: S): ValidatorMiddleware<ValidatedOutput<S>> {

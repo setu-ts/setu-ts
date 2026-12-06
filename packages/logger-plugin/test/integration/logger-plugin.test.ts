@@ -90,7 +90,6 @@ function createFakeContext(runtime: IRuntimeServices): {
     decorators: { register: () => {} },
     cli: { register: () => {} },
     environment: { validate: () => {} },
-    options: {},
     app: {} as unknown as IApplication,
   };
 
@@ -417,7 +416,6 @@ describe('LoggerPlugin (integration)', () => {
       decorators: { register: () => {} },
       cli: { register: () => {} },
       environment: { validate: () => {} },
-      options: {},
       app: {} as unknown as IApplication,
     };
 

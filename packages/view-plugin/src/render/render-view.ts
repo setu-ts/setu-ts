@@ -12,8 +12,8 @@
  * @module
  * @since 0.6.0
  */
-import type { Component, HandlerResult, IRequestContext, IViewEngine } from '@setu-ts/common';
-import { CAPABILITIES } from '@setu-ts/common';
+import type { Component, HandlerResult, IRequestContext } from '@setu-ts/common';
+import { resolveViewEngine } from '@setu-ts/common';
 
 /**
  * Renders a view component with the given props and writes the result as the
@@ -47,18 +47,19 @@ export async function renderView<P>(
   component: Component<P>,
   props: P,
 ): Promise<HandlerResult> {
-  if (!ctx.services.has(CAPABILITIES.VIEW)) {
+  const engine = resolveViewEngine(ctx.services);
+  if (engine === undefined) {
     throw new Error(
       'renderView() requires a CAPABILITIES.VIEW provider. Register ViewPlugin from ' +
         '@setu-ts/view-plugin (or any other provider of CAPABILITIES.VIEW) before serving ' +
         'rendered routes.',
     );
   }
-  const engine = ctx.services.get<IViewEngine>(CAPABILITIES.VIEW);
-  // The render-and-respond sequence is two lines and is deliberately NOT
-  // extracted for sharing: AI_GUIDELINES §2.2 forbids `decorator-plugin`
-  // importing this package, so the `@Render` branch cannot call a helper here
-  // and performs the identical sequence inline. The shared implementation is
+  // Both entry points — this function and the `@Render` branch — call
+  // `resolveViewEngine` from `@setu-ts/common` per request, and both perform
+  // the identical render-and-respond sequence inline: AI_GUIDELINES §2.2
+  // forbids `decorator-plugin` importing this package, so a shared helper
+  // here could not be reused there. The shared implementation is
   // `IViewEngine.render` itself, which both entry points reach on the SAME
   // resolved engine — pinned byte-identically by both-entry-points.test.ts.
   return ctx.response.html(await engine.render(component, props));

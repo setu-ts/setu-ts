@@ -73,7 +73,7 @@ describe('inject (free function)', () => {
     expect(recorded[0].request.url).toBe('http://localhost/api/users');
   });
 
-  it('web Request with body reads text for non-GET/HEAD methods', async () => {
+  it('web Request with body preserves its bytes for non-GET/HEAD methods', async () => {
     const { app, recorded } = createFakeApp();
     const bodyContent = 'hello world';
     const req = new Request('http://localhost/data', {
@@ -83,7 +83,53 @@ describe('inject (free function)', () => {
     await inject(app, req);
 
     expect(recorded).toHaveLength(1);
-    expect(recorded[0].request.body).toBe(bodyContent);
+    expect(recorded[0].request.body).toEqual(new TextEncoder().encode(bodyContent));
+  });
+
+  it('web Request preserves binary bytes without UTF-8 decoding', async () => {
+    const { app, recorded } = createFakeApp();
+    const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0xff, 0xfe, 0x00, 0x80, 0xc3]);
+    await inject(
+      app,
+      new Request('http://localhost/image', {
+        method: 'POST',
+        headers: { 'content-type': 'image/png' },
+        body: bytes,
+      }),
+    );
+
+    expect(recorded[0].request.body).toEqual(bytes);
+  });
+
+  it('web Request carries its pre-aborted signal', async () => {
+    const { app, recorded } = createFakeApp();
+    const controller = new AbortController();
+    controller.abort();
+    await inject(
+      app,
+      new Request('http://localhost/data', {
+        method: 'POST',
+        body: 'body',
+        signal: controller.signal,
+      }),
+    );
+
+    expect(recorded[0].request.signal).toBeDefined();
+    expect(recorded[0].request.signal?.aborted).toBe(true);
+  });
+
+  it('web Request still preserves a JSON string body', async () => {
+    const { app, recorded } = createFakeApp();
+    await inject(
+      app,
+      new Request('http://localhost/data', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{"ok":true}',
+      }),
+    );
+
+    expect(recorded[0].request.body).toEqual(new TextEncoder().encode('{"ok":true}'));
   });
 
   // --- P1-3 empty string body preservation ---
@@ -98,7 +144,8 @@ describe('inject (free function)', () => {
     expect(recorded).toHaveLength(1);
     // The body key MUST be present (even though empty) because the
     // original Request.body is non-null — real kernel path would parse it.
-    expect(recorded[0].request).toHaveProperty('body', '');
+    expect(recorded[0].request).toHaveProperty('body');
+    expect(recorded[0].request.body).toEqual(new Uint8Array(0));
   });
 
   it('POST with no body at all omits the body key', async () => {
@@ -118,7 +165,7 @@ describe('inject (free function)', () => {
 
     // First inject succeeds and reads the body.
     await inject(app, req);
-    expect(recorded[0].request.body).toBe('once');
+    expect(recorded[0].request.body).toEqual(new TextEncoder().encode('once'));
 
     // The same Request a second time — its body is now consumed.
     let message = '';

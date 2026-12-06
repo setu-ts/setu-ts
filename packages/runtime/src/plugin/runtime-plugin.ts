@@ -98,7 +98,11 @@ export interface RuntimeOptions {
    * Maximum request-body size, in bytes, enforced where the body is read.
    * Omitted, the read is unbounded — the released behaviour, byte for byte.
    *
-   * This is the layer no request header can switch off.
+   * This is the layer no request header can switch off for the framework's own
+   * body readers (`bytes()`, `text()`, `json()`, `formData()`).
+   * `ctx.request.raw.body`, the undisturbed web `Request` stream, is not bounded
+   * by it, so a handler that streams `raw.body` must bound that read itself
+   * (on Bun, the server's own `maxRequestBodySize` still applies to it).
    * `HttpSecurityPlugin({ requestSize: { maxBodySize } })` refuses on a
    * DECLARED `Content-Length` before anything is read, which is cheaper and
    * reports earlier — but a chunked request declares no length, and since M87

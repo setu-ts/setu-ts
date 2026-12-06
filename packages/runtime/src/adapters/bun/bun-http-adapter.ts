@@ -74,9 +74,11 @@ export interface BunServer {
    */
   requestIP?(request: Request): { address: string } | null;
   /**
-   * Stops the server gracefully.
+   * Stops the server, optionally forcing active connections closed.
+   * @param force - Whether to close active connections immediately
+   * @returns Completion of shutdown when the host provides a promise
    */
-  stop(): void;
+  stop(force?: boolean): void | Promise<void>;
   /**
    * Upgrades an inbound request to a WebSocket.
    *
@@ -156,6 +158,7 @@ export class BunHttpServerHandle {
   readonly #upgrades = new UpgradeRouterStore();
   readonly #maxBodyBytes: number | undefined;
   readonly #ceiling: WebSocketCeilingReport;
+  readonly #reportError: ((record: Readonly<Record<string, unknown>>) => void) | undefined;
 
   /**
    * @param maxBodyBytes - Optional cap on the request-body read
@@ -166,7 +169,17 @@ export class BunHttpServerHandle {
     reportError?: (record: Readonly<Record<string, unknown>>) => void,
   ) {
     this.#maxBodyBytes = maxBodyBytes;
+    this.#reportError = reportError;
     this.#ceiling = new WebSocketCeilingReport(BUN_WS_MAX_MESSAGE_BYTES, 'bun', reportError);
+  }
+
+  /** Reports a close whose forced stop did not settle within its bound. */
+  reportCloseWarning(): void {
+    try {
+      this.#reportError?.({ level: 'warn', msg: 'Bun server close exceeded its 2000 ms bound' });
+    } catch {
+      // Reporting must not change shutdown completion.
+    }
   }
 
   /**
@@ -393,15 +406,45 @@ export class BunHttpAdapter implements IHttpAdapter {
     return this.#handle;
   }
 
-  close(handle: ServerHandle): Promise<void> {
+  async close(handle: ServerHandle): Promise<void> {
     if (!isBunHttpServerHandle(handle)) {
       throw new Error('Invalid server handle for BunHttpAdapter');
     }
 
-    if (handle.server !== null) {
-      handle.server.stop();
-      handle.server = null;
-    }
-    return Promise.resolve();
+    const server = handle.server;
+    handle.server = null;
+    if (server === null) return;
+    // Each stop gets its own 1000 ms bound: the graceful stop first, then the
+    // forced one, which some Bun releases can leave pending forever (a known
+    // Bun issue after a WebSocket close). Past the second bound `close()`
+    // resolves anyway and reports a warning, as the Node adapter does.
+    if (
+      await settlesWithin(
+        Promise.resolve().then(() => server.stop()),
+        1_000,
+      )
+    )
+      return;
+    if (
+      await settlesWithin(
+        Promise.resolve().then(() => server.stop(true)),
+        1_000,
+      )
+    )
+      return;
+    handle.reportCloseWarning();
+  }
+}
+
+/** Waits for a promise up to a bounded duration without cancelling it. */
+async function settlesWithin(promise: Promise<unknown>, milliseconds: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), milliseconds);
+  });
+  try {
+    return await Promise.race([promise.then(() => true as const), timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }

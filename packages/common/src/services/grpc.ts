@@ -2,10 +2,10 @@
  * gRPC service contracts — the types that enable a Hono application to co-serve
  * gRPC/Connect on the same port as ordinary Hono routes.
  *
- * The adapter seam (see {@linkcode IHttpAdapter.setRpcHandler?}) is consulted
- * before body mapping, allowing a fetch-native Connect handler to return a
- * {@linkcode Response} for RPC traffic or {@linkcode null} to fall through to
- * Hono.
+ * The kernel's terminal handler asks {@linkcode IGrpcService.claims} whether a
+ * request belongs to the gRPC service and, when it does, answers it with
+ * {@linkcode IGrpcService.handleRequest}; any other request falls through to
+ * the HTTP routes.
  *
  * @module
  * @since 0.3.0
@@ -208,8 +208,10 @@ export interface IGrpcService {
   ): void;
 
   /**
-   * Whether this service claims a request — that is, whether the request path
-   * lies inside the configured `basePath`.
+   * Whether this service claims a request — that is, whether this service
+   * answers the request: under a configured `basePath`, every path inside it;
+   * at the root mount (no `basePath`), only the paths of registered
+   * procedures, so an unknown root path keeps the kernel's own `404`.
    *
    * The kernel terminal handler calls this **before** {@linkcode
    * IGrpcService.handleRequest} so an ordinary unmatched route keeps the
@@ -228,7 +230,7 @@ export interface IGrpcService {
    * every unmatched route is the more damaging default.
    *
    * @param request - The native fetch request
-   * @returns `true` when the request lies inside this service's base path
+   * @returns `true` when this service answers the request
    * @since 0.3.0
    */
   claims?(request: Request): boolean;

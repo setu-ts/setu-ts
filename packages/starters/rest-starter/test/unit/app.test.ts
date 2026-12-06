@@ -6,6 +6,8 @@ import { buildRestPlugins, createRestApp } from '../../src/index.ts';
 import type { RestStarterOptions } from '../../src/options.ts';
 import { CAPABILITIES } from '@setu-ts/common';
 import { getSession } from '@setu-ts/session-plugin';
+import { createApplication } from '@setu-ts/kernel';
+import { validateBody } from '@setu-ts/validation-plugin';
 
 /**
  * A valid `auth` arm. `AuthPluginOptions` requires BOTH `jwt` and `rbac`
@@ -260,5 +262,70 @@ describe('rest-starter / createRestApp', () => {
     app.router.get('/test', (ctx) => ctx.response.text('ok'));
     await app.start();
     expect(app.services.has(CAPABILITIES.SESSION)).toBe(false);
+  });
+});
+
+describe('rest-starter / Problem Details document', () => {
+  /** A schema that always fails, so the route short-circuits with a 400. */
+  const failingSchema = {
+    safeParse(_data: unknown) {
+      return {
+        success: false as const,
+        error: { issues: [{ path: ['name'], message: 'name is required' }] },
+      };
+    },
+  };
+
+  /**
+   * Starts an app built from `buildRestPlugins` and reads the documented
+   * `POST /validate` responses and the component schemas.
+   *
+   * @param plugins - The plugins to compose.
+   * @returns The 400 response as documented and the component schemas.
+   */
+  async function documented(plugins: ReturnType<typeof buildRestPlugins>): Promise<{
+    responses: Record<string, unknown>;
+    schemas: Record<string, unknown>;
+  }> {
+    const app = createApplication({ plugins });
+    app.router.post('/validate', {
+      middleware: [validateBody(failingSchema)],
+      handler: (ctx) => ctx.response.text('ok'),
+    });
+    await app.start();
+    try {
+      const res = await app.inject({ method: 'GET', url: 'http://localhost/openapi.json' });
+      const doc = JSON.parse(res.body as string) as {
+        paths: Record<string, Record<string, { responses: Record<string, unknown> }>>;
+        components?: { schemas?: Record<string, unknown> };
+      };
+      return {
+        responses: doc.paths['/validate']?.['post']?.responses ?? {},
+        schemas: doc.components?.schemas ?? {},
+      };
+    } finally {
+      await app.stop();
+    }
+  }
+
+  it('buildRestPlugins with an installed errorHandler documents Problem Details', async () => {
+    const { responses, schemas } = await documented(
+      buildRestPlugins({}, { errorHandlerInstalled: true }),
+    );
+    expect(responses['400']).toEqual({
+      description: 'Bad request',
+      content: {
+        'application/problem+json': {
+          schema: { $ref: '#/components/schemas/ProblemDetails' },
+        },
+      },
+    });
+    expect(schemas['ProblemDetails']).toBeDefined();
+  });
+
+  it('buildRestPlugins without an errorHandler documents no Problem Details body', async () => {
+    const { responses, schemas } = await documented(buildRestPlugins({}));
+    expect(responses['400']).toEqual({ description: 'Bad request' });
+    expect(schemas['ProblemDetails']).toBeUndefined();
   });
 });

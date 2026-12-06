@@ -114,9 +114,10 @@ describe('curated guide source-derived contracts', () => {
       'runStopping()',
       'this.#stopping = true',
       'await this.#drainRequests()',
-      'await adapter.close',
+      'adapter.close(handle).then(',
       'runShutdown()',
       'runClose()',
+      'await closePromise',
     ];
     let cursor = 0;
     for (const marker of sequence) {
@@ -125,7 +126,9 @@ describe('curated guide source-derived contracts', () => {
       cursor += marker.length;
     }
     expect(guide).toContain('stopping hooks while requests are still accepted');
-    expect(guide).toContain('close the server socket → shutdown hooks → close hooks');
+    expect(guide).toContain('the server close starts');
+    expect(guide).toContain('shutdown hooks (LIFO) and close hooks (registration order)');
+    expect(guide).toContain('`stop()` waits for the server to finish closing');
   });
 
   /**

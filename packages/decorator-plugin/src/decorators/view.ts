@@ -59,10 +59,18 @@ export type RenderDecorator<P> = (
  * props bag, and the framework answers with the component rendered to HTML
  * (`text/html; charset=utf-8`), never JSON.
  *
- * The engine is resolved once at `register()` from `CAPABILITIES.VIEW`. A
- * rendered route in an application that registers no provider FAILS at
- * `register()`, naming the controller, the handler and both remedies — a
- * silently wrong content type (JSON where the author asked for HTML) is worse
+ * Whether an engine exists is checked once at `register()`; the engine itself
+ * is resolved per request, through the same `resolveViewEngine` lookup
+ * `renderView` uses (the registry's `CAPABILITIES.VIEW`, else the DI
+ * container's).
+ * An engine that cannot be built from the root container (a request-scoped
+ * provider, a throwing constructor) fails the start with its own error, since
+ * `register()` resolves it once when the first `@Render` route is registered;
+ * one waiting for a later plugin's dependency is built once the DI container
+ * closes, still during startup.
+ * A rendered route in an application that registers no provider
+ * FAILS at `register()`, naming the controller, the handler and both remedies —
+ * a silently wrong content type (JSON where the author asked for HTML) is worse
  * than a startup refusal. The check is per route, so an application with no
  * rendered route needs no view plugin.
  *

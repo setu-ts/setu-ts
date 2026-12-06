@@ -372,7 +372,7 @@ export function isDenoHttpServerHandle(handle: ServerHandle): handle is DenoHttp
  * Deno HTTP adapter implementation.
  *
  * @param host - Injected Deno serve host (defaults to real Deno global)
- * @param options - Adapter options; `maxBodyBytes` bounds the body read
+ * @param options - Adapter options; `maxBodyBytes` bounds the framework's body readers (not `raw.body`)
  */
 export class DenoHttpAdapter implements IHttpAdapter {
   #host: DenoServeHost;
