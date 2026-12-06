@@ -4,7 +4,7 @@
  * @module
  */
 import { describe, expect, it, vi } from 'vitest';
-import type { IRealtimeBackplane } from '@setu-ts/common';
+import type { ILogger, IRealtimeBackplane, ISseConnection, SseMessage } from '@setu-ts/common';
 import { SseService } from '../../src/services/sse-service.ts';
 import { createFakeContext } from '../fixtures/fake-context.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
@@ -37,6 +37,19 @@ describe('SseService', () => {
       );
     },
   );
+
+  it.each([-1, 1.5, Number.NaN, 2_147_483_648])(
+    'refuses a retryMs that is not a whole number from 0 to 2147483647 (%s)',
+    (retryMs) => {
+      expect(() => new SseService({ retryMs }, createFakeRuntime())).toThrow(
+        'SsePlugin: retryMs must be a whole number of milliseconds from 0 to 2147483647.',
+      );
+    },
+  );
+
+  it.each([0, 3000])('accepts a retryMs of %s', (retryMs) => {
+    expect(() => new SseService({ retryMs }, createFakeRuntime())).not.toThrow();
+  });
 
   it('should return 0 connections initially', () => {
     const runtime = createFakeRuntime({ uuidPrefix: 'svc' });
@@ -274,5 +287,95 @@ describe('SseService.channelCount (M74)', () => {
 
     expect(service.channelCount).toBe(0);
     expect(service.peek('a')).toBeUndefined();
+  });
+});
+
+describe('SseService.deliverRemoteFrame', () => {
+  /** A connection double recording every message it was asked to deliver. */
+  function recordingMember(received: SseMessage[]): ISseConnection {
+    return {
+      id: 'member',
+      lastEventId: null,
+      isOpen: true,
+      result: undefined,
+      send: (msg: SseMessage): void => {
+        received.push(msg);
+      },
+      comment: (): void => {},
+      close: (): void => {},
+    } as unknown as ISseConnection;
+  }
+
+  it('refuses an arriving frame whose id field carries a line break', () => {
+    const warnings: Array<{ message: string; meta: Record<string, unknown> | undefined }> = [];
+    const logger = {
+      warn: (message: string, meta?: Record<string, unknown>): void => {
+        warnings.push({ message, meta });
+      },
+    };
+    const service = new SseService(
+      {},
+      createFakeRuntime({ uuidPrefix: 'svc' }),
+      undefined,
+      logger as unknown as ILogger,
+    );
+    const received: SseMessage[] = [];
+    service.channel('news').add(recordingMember(received));
+
+    service.deliverRemoteFrame({
+      kind: 'sse-channel',
+      origin: 'node-b',
+      name: 'news',
+      data: JSON.stringify({ id: 'a\nb', data: 'x' }),
+    });
+
+    expect(received).toEqual([]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.message).toBe('sse: refused backplane message');
+    expect(warnings[0]?.meta?.channel).toBe('news');
+    // The forged id's text must never reach the log — only the reason.
+    expect(JSON.stringify(warnings[0]?.meta)).not.toContain('a\\nb');
+    expect(JSON.stringify(warnings[0]?.meta)).not.toContain('a\nb');
+  });
+
+  it('delivers a valid remote frame to local members (control)', () => {
+    const service = new SseService({}, createFakeRuntime({ uuidPrefix: 'svc' }));
+    const received: SseMessage[] = [];
+    service.channel('news').add(recordingMember(received));
+
+    service.deliverRemoteFrame({
+      kind: 'sse-channel',
+      origin: 'node-b',
+      name: 'news',
+      data: JSON.stringify({ id: '9', event: 'chat', data: 'hello' }),
+    });
+
+    expect(received).toEqual([{ id: '9', event: 'chat', data: 'hello' }]);
+  });
+
+  it('does not throw when the logger warn throws', () => {
+    const logger = {
+      warn: (): void => {
+        throw new Error('logger boom');
+      },
+    };
+    const service = new SseService(
+      {},
+      createFakeRuntime({ uuidPrefix: 'svc' }),
+      undefined,
+      logger as unknown as ILogger,
+    );
+    const received: SseMessage[] = [];
+    service.channel('news').add(recordingMember(received));
+
+    expect(() =>
+      service.deliverRemoteFrame({
+        kind: 'sse-channel',
+        origin: 'node-b',
+        name: 'news',
+        data: JSON.stringify({ id: 'a\nb', data: 'x' }),
+      }),
+    ).not.toThrow();
+    expect(received).toEqual([]);
   });
 });

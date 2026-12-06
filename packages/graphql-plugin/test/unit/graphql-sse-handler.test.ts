@@ -20,6 +20,8 @@ import type {
 } from '@setu-ts/common';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 import { createSseHandler } from '../../src/transports/sse/graphql-sse-handler.ts';
+import { GraphqlService } from '../../src/services/graphql-service.ts';
+import type { GraphqlRuntime, GraphqlSchemaLike } from '../../src/interfaces/graphql-runtime.ts';
 import type { ApqResolver, ApqResolveResult } from '../../src/apq/apq-resolver.ts';
 import { withHttpStatusHint } from '@setu-ts/common';
 
@@ -777,6 +779,88 @@ describe('createSseHandler — a consumer that goes away', () => {
     expect(released).toBe(true);
     // Bounded: the pump noticed the cancel rather than running forever.
     expect(produced).toBeLessThan(10);
+  });
+});
+
+/**
+ * A minimal `GraphqlRuntime` double for driving a REAL `GraphqlService` through
+ * the SSE handler: only the members the subscribe path touches.
+ */
+function createMinimalRuntime(schema: GraphqlSchemaLike): GraphqlRuntime {
+  return {
+    parse: () => ({
+      kind: 'Document',
+      definitions: [
+        {
+          kind: 'OperationDefinition',
+          operation: 'query',
+          selectionSet: { selections: [] },
+        },
+      ],
+    }),
+    validate: () => [],
+    execute: () => Promise.resolve({ data: {} }),
+    subscribe: () => Promise.resolve({ data: {} }),
+    buildSchema: () => schema,
+    validateSchema: () => [],
+    getOperationAST: (document: { definitions: unknown[] }) => document.definitions[0] ?? null,
+    GraphQLError: class extends Error {
+      toJSON() {
+        return { message: this.message };
+      }
+    },
+    NoSchemaIntrospectionCustomRule: {},
+    specifiedRules: [],
+  } as unknown as GraphqlRuntime;
+}
+
+describe('a buildContext on the service', () => {
+  it('receives requestContext equal to the handler request context', async () => {
+    const schema = {
+      getQueryType: () => null,
+      getMutationType: () => null,
+      getSubscriptionType: () => null,
+      getType: () => null,
+      getPossibleTypes: () => [],
+      getDirectives: () => [],
+      getDirective: () => null,
+    } as unknown as GraphqlSchemaLike;
+
+    let captured: unknown;
+    // A real service — not the `createMockService` double — so the plugin-side
+    // `buildContext` option actually runs through the SSE handler.
+    const service = new GraphqlService(createMinimalRuntime(schema), schema, {
+      serviceRegistry: {
+        register: () => {},
+        registerFactory: () => {},
+        get: () => {
+          throw new Error('not registered');
+        },
+        getAll: () => [],
+        has: () => false,
+        unregister: () => true,
+      } as unknown as IServiceRegistry,
+      endpoint: '/graphql',
+      documentCacheSize: 100,
+      maxDepth: 0, // disabled — the test is about context threading, not limits
+      introspection: true,
+      maskInternalErrors: true,
+      buildContext: (input) => {
+        captured = input;
+        return { marker: 'ctx' };
+      },
+    });
+
+    const { mock } = createMockResponse();
+    const ctx = createMockRequest({ body: { query: '{ hello }' }, response: mock });
+
+    const { post } = createSseHandler(service, createFakeRuntime().runtime);
+    await post(ctx);
+
+    expect(captured).toBeDefined();
+    // The handler built its operation context around this exact request
+    // context, and the service handed it through to the caller's buildContext.
+    expect((captured as { requestContext?: IRequestContext }).requestContext).toBe(ctx);
   });
 });
 

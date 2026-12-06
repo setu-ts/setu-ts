@@ -22,6 +22,7 @@ import type {
 import type { SsePluginOptions } from '../interfaces/index.ts';
 import { SseConnection } from '../connection/sse-connection.ts';
 import { ChannelRegistry } from '../channels/channel-registry.ts';
+import { encodeSseMessage } from '../utils/sse-frame.ts';
 import {
   attachRealtimeObserver,
   realtimeObserverOf,
@@ -57,7 +58,7 @@ export class SseService implements IService {
    *   channel publish is also sent to it; when absent, channels stay purely
    *   in-process, which is the behavior before the backplane existed.
    * @param logger - Optional logger used to report a failed fan-out
-   * @throws {Error} If `heartbeatMs` is not a whole number from 0 to 2^31-1; the plugin constructs this service when it registers
+   * @throws {Error} If `heartbeatMs` or `retryMs` is not a whole number of milliseconds from 0 to 2^31-1 (both accept `0`; for `heartbeatMs` it disables the heartbeat); the plugin constructs this service when it registers
    * @since 0.1.0
    */
   constructor(
@@ -74,8 +75,17 @@ export class SseService implements IService {
         'SsePlugin: heartbeatMs must be a whole number of milliseconds up to 2147483647, 0 to disable.',
       );
     }
+    const retryMs = options?.retryMs;
+    if (
+      retryMs !== undefined &&
+      !(Number.isSafeInteger(retryMs) && retryMs >= 0 && retryMs <= 2_147_483_647)
+    ) {
+      throw new Error(
+        'SsePlugin: retryMs must be a whole number of milliseconds from 0 to 2147483647.',
+      );
+    }
     this.#heartbeatMs = heartbeatMs === 0 ? undefined : heartbeatMs;
-    this.#retryMs = options?.retryMs;
+    this.#retryMs = retryMs;
     this.#runtime = runtime;
     this.#backplane = backplane;
     this.#logger = logger;
@@ -117,6 +127,9 @@ export class SseService implements IService {
    * ignored: one backplane topic carries both SSE channels and WebSocket rooms,
    * and a channel may legitimately share a name with a room.
    *
+   * A frame whose message cannot be encoded is refused — logged at `warn`
+   * (the reason only, never the message content) and delivered to nobody.
+   *
    * @param frame - The arriving frame
    * @since 0.2.0
    */
@@ -131,6 +144,22 @@ export class SseService implements IService {
       return;
     }
     if (typeof msg !== 'object' || msg === null || !('data' in msg)) {
+      return;
+    }
+    try {
+      encodeSseMessage(msg as SseMessage);
+    } catch (error) {
+      // An arriving message that cannot be encoded is refused, not delivered:
+      // the failure would surface as an unhandled throw inside a transport
+      // callback. The reason is logged, never the message content.
+      try {
+        this.#logger?.warn('sse: refused backplane message', {
+          channel: frame.name,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      } catch {
+        // A throwing logger must not break the delivery path.
+      }
       return;
     }
     this.#registry.deliverRemote(frame.name, msg as SseMessage);

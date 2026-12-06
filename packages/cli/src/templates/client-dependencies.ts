@@ -34,7 +34,7 @@ export const CLIENT_RANGES: Readonly<Record<string, string>> = {
   '@connectrpc/connect': '^2.2.0',
   '@connectrpc/connect-node': '^2.2.0',
   '@google-cloud/pubsub': '^6',
-  graphql: '^16',
+  graphql: '^16.6.0',
   '@modelcontextprotocol/server': '^2.4.0',
   ...TELEMETRY_PEERS,
   // `setu add telemetry` (M131a X88-10): the OTLP exporter, the ESM loader hook

@@ -9,6 +9,7 @@
  */
 
 import type { ISseConnection, SseChannel, SseMessage } from '@setu-ts/common';
+import { encodeSseMessage } from '../utils/sse-frame.ts';
 
 /** Membership resolver used by registry-backed handles. */
 interface IChannelMembership {
@@ -80,7 +81,21 @@ export class SseChannelImpl implements SseChannel {
     this.#membership.remove(conn);
   }
 
+  /**
+   * Publishes a message to every open member of this channel.
+   *
+   * The message is encoded FIRST; an unencodable message throws `TypeError`
+   * and neither the local delivery nor the backplane forward happens.
+   *
+   * @param msg - The message to broadcast
+   * @throws {TypeError} If the message cannot be encoded; nothing is delivered or forwarded
+   */
   publish(msg: SseMessage): void {
+    // Encode first, so an unencodable message is refused before any delivery —
+    // the local delivery path swallows a member's send failure per member, and
+    // the backplane path would throw out of the publisher, so neither is a
+    // reliable place to surface an invalid message.
+    encodeSseMessage(msg);
     this.publishLocal(msg);
     // Published after local delivery so a transport error can never cost local
     // members their message.

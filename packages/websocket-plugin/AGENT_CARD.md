@@ -48,16 +48,17 @@ ws.room('lobby').broadcastJson({ event: 'deployment', version: '1.2' });
 - Without an adapter upgrade seam `available` is false and `route` throws
   `WebSocketUnavailableError`. `app.fetch` and `app.inject` do not establish Node sockets.
 - `room` creates a room; `peek` does not. Closing leaves every room.
-- `heartbeatMs`/`idleTimeoutMs` default to `0` (off; invalid throws); idle needs a heartbeat.
-  `maxConnections` (default `0`, unlimited) refuses excess upgrades with 503.
+- `heartbeatMs`/`idleTimeoutMs` default to `0` (off); idle needs a heartbeat. Heartbeat routes drop
+  a non-empty `heartbeatPayload` text echo before `onMessage`. `maxConnections` (default `0`, no
+  limit) answers extra upgrades 503.
 - Rooms are local without a backplane. With one, sizes and `except` stay per replica.
-- Workers rooms need a link-capable backplane (`CloudflarePlugin({ durableObject })` is one), else
+- Workers rooms need a link-capable backplane (like `CloudflarePlugin({ durableObject })`), else
   `room`/`peek` throw `WebSocketRoomsUnavailableError`.
 
 ## Other options
 
-- `maxMessageBytes` defaults to 1 MiB; `0` disables it. Oversized messages close 1009. Node bounds
-  the read; Bun's transport cap is 16 MB. Bun/Deno check after buffering.
-- Route `options.guards` checks upgrades before acceptance; `protocols` selects a subprotocol.
-- `behaviors` wrap incoming messages; `diagnostics` opts in to observations; `scalingNotice` toggles
-  the startup notice.
+- `maxMessageBytes` defaults to 1 MiB (`0` is off). Oversize closes 1009. Node bounds the read; Bun
+  (16 MB transport cap) and Deno check after buffering.
+- Route `options.guards` vet upgrades pre-accept; `protocols` selects a subprotocol.
+- `behaviors` wrap incoming messages; `diagnostics` opts in; `scalingNotice` toggles the boot
+  notice.

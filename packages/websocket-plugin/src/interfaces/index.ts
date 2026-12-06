@@ -67,6 +67,11 @@ export interface WebSocketPluginOptions {
   /**
    * The text frame sent on each heartbeat tick. Defaults to `'ping'`. Read only
    * when {@linkcode WebSocketPluginOptions.heartbeatMs} is above `0`.
+   *
+   * An inbound text frame exactly equal to it, on a route that takes part in
+   * the heartbeat, is treated as the client's heartbeat reply: it counts as
+   * activity and is not passed to `onMessage` or ingress behaviours. An empty
+   * payload turns this off.
    */
   readonly heartbeatPayload?: string;
   /**

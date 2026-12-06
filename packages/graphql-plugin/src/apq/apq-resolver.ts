@@ -61,6 +61,19 @@ class InMemoryLru {
   }
 }
 
+/**
+ * A refused option value as the refusal names it: a number as written, `null`
+ * as `null`, and anything else by its type (`a string`, `an object`), so `'10'`
+ * from an unconverted environment value does not read as a valid `10`. Nothing
+ * is converted, so a null-prototype object or a throwing `toString` cannot
+ * replace the refusal with another error.
+ */
+function describeOption(value: unknown): string {
+  if (typeof value === 'number') return String(value);
+  if (value === null) return 'null';
+  return typeof value === 'object' ? 'an object' : `a ${typeof value}`;
+}
+
 /** Unified store interface for both paths. */
 interface ApqStore {
   get(key: string): Promise<string | null>;
@@ -91,6 +104,10 @@ export interface IApqResolver {
 
 /**
  * APQ resolver that verifies hashes before caching.
+ *
+ * @throws {RangeError} From the constructor when `options.ttlSeconds` is set
+ *   and is not a finite number above 0, or `options.maxEntries` is set and is
+ *   not a whole number of at least 1
  */
 export class ApqResolver implements IApqResolver {
   #store: ApqStore;
@@ -102,13 +119,40 @@ export class ApqResolver implements IApqResolver {
     subtle: SubtleCrypto,
     options: { ttlSeconds?: number; maxEntries?: number },
   ) {
+    // Checked here so both entry points are guarded: `GraphqlPlugin({ apq })`
+    // builds this resolver at registration, and the class is barrel-exported.
+    // The memory and Redis stores throw for a non-finite TTL on every write and
+    // keep nothing for one at or below 0, so `NaN` (an unset
+    // `Number(env.APQ_TTL)`) failed each request that registered a document and
+    // `0` never cached one. Refused even without a cache store, where the LRU
+    // fallback ignores the TTL, so a value is not valid on one deployment only.
+    const ttlSeconds = options.ttlSeconds;
+    if (
+      ttlSeconds !== undefined &&
+      (typeof ttlSeconds !== 'number' || !Number.isFinite(ttlSeconds) || ttlSeconds <= 0)
+    ) {
+      throw new RangeError(
+        `GraphQL APQ: ttlSeconds must be a finite number of seconds above 0, received ` +
+          `${describeOption(ttlSeconds)}. Omit it for the 300-second default.`,
+      );
+    }
+    // The in-memory fallback evicts only when its size reaches the bound, so a
+    // `NaN` or `Infinity` bound never evicts and any client could grow it
+    // without limit by sending distinct document-and-hash pairs.
+    const maxEntries = options.maxEntries;
+    if (maxEntries !== undefined && (!Number.isInteger(maxEntries) || maxEntries < 1)) {
+      throw new RangeError(
+        `GraphQL APQ: maxEntries must be a whole number of at least 1, received ` +
+          `${describeOption(maxEntries)}. Omit it for the 1000-entry default.`,
+      );
+    }
     if (store !== null) {
       this.#store = store;
     } else {
-      this.#store = new InMemoryLru(options.maxEntries ?? 1000);
+      this.#store = new InMemoryLru(maxEntries ?? 1000);
     }
     this.#subtle = subtle;
-    this.#ttlSeconds = options.ttlSeconds ?? 300;
+    this.#ttlSeconds = ttlSeconds ?? 300;
   }
 
   /**

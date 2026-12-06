@@ -40,6 +40,10 @@ export interface SubscribeOptions {
   runtime: GraphqlRuntime;
   documentCache: DocumentCache;
   validationRules: unknown[];
+  /** Lexical-token budget passed to the parser; `0` or omitted disables it. */
+  maxTokens?: number;
+  /** Maximum nesting of `{` and `[`, checked before parse; `0` or omitted disables it. */
+  maxNestingDepth?: number;
   rootValue?: unknown;
   contextValue?: unknown;
   /**

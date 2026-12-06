@@ -11,7 +11,7 @@ import { unusedPort as nodeUnusedPort } from '../../../../test/node-helpers.ts';
  * "Subscription field must return Async Iterable. Received: undefined."
  *
  * These tests declare a real `type Subscription`, resolve it through the real
- * `npm:graphql@^16`, and read the events off the wire.
+ * `npm:graphql@^16.6.0`, and read the events off the wire.
  */
 
 import { describe, expect, it } from 'vitest';

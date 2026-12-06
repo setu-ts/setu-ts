@@ -83,7 +83,7 @@ export const EXTERNAL_RANGES: Readonly<Record<string, string>> = {
   amqplib: '0.10.x',
   'drizzle-orm': '0.45.2',
   'drizzle-kit': '0.31.11',
-  graphql: '^16',
+  graphql: '^16.6.0',
   ioredis: '5.x',
   redis: '6.x',
   kafkajs: '2.x',

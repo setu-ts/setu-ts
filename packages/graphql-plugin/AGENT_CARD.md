@@ -38,7 +38,10 @@ ctx.response.status(outcome.status).json(outcome.result);
 ## Behaviour the types do not show
 
 - The HTTP path defaults to `/graphql`; `graphiql` and `introspection` default to `true`.
-- `maxDepth` defaults to 10; `0` disables it. `maxNodes` defaults to `0` (off).
+- `maxDepth` defaults to 10; `0` disables it; a non-integer or negative value is refused. Depth
+  counts through fragment spreads; only fields add a level. `maxNodes` defaults to `0` (off).
+  `maxTokens` (default 15000) bounds a document at parse; `maxNestingDepth` (default 200) bounds
+  `{`/`[` and `variables` nesting; `0` disables either; invalid values refused.
 - Internal errors are masked by default; `maskInternalErrors` controls that.
 - `documentCacheSize` defaults to 1000; `0` disables document caching.
 - Default resolver context contains `services`; HTTP requests also supply `requestContext`, `user`
@@ -50,3 +53,5 @@ ctx.response.status(outcome.status).json(outcome.result);
 - `subscriptions` enables transports; `apq` enables persisted queries; `maxBatchSize` enables
   batching.
 - `buildContext`, `formatError`, `validationRules` and `rootValue` customize execution.
+  `buildContext` gets `services`, plus `requestContext` and `request` over HTTP/SSE or `connection`
+  over WebSocket.

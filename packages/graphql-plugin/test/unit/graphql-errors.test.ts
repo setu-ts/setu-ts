@@ -36,7 +36,7 @@ describe('GraphqlRuntimeLoadError', () => {
 
   // The plugin cannot tell which package manager the project uses, so a Node or
   // Bun project must not be told only to run `deno add`.
-  it.each(['npm i graphql@^16', 'bun add graphql@^16', 'deno add npm:graphql@^16'])(
+  it.each(['npm i graphql@^16.6.0', 'bun add graphql@^16.6.0', 'deno add npm:graphql@^16.6.0'])(
     'names the install command %s',
     (command) => {
       const error = new GraphqlRuntimeLoadError('npm:graphql@^16', new Error('Failed'));

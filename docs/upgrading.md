@@ -1401,6 +1401,115 @@ above them; an existing entry is never changed.
 workspace ROOT"; a standalone project says "The build context is this project's directory". The five
 standalone `apps/*/.dockerignore` files regenerate.
 
+### SSE messages with line breaks in `id` or `event` are refused (`@setu-ts/sse-plugin`)
+
+Messages whose `id` contains a line break (`\r` or `\n`) or NUL (U+0000), whose `event` contains a
+line break, whose `id` or `event` is not a string, or whose `retry` is not a non-negative whole
+number of milliseconds are refused: `send` and `publish` throw a `TypeError` naming the problem and
+write nothing. `publish` also checks the message once BEFORE delivering — a message it cannot encode
+(a circular structure or a `bigint` nested in data included) throws from `publish` and no member and
+no cross-replica backplane receives it. That includes `data` of `undefined`: `send` already refused
+it, but `publish` used to deliver nothing silently and now throws, so check optional data before
+publishing. A message refused on arrival from the realtime backplane is dropped and logged at `warn`
+(`sse: refused backplane message`, with the channel and the reason, not the content).
+`SsePlugin({ retryMs })` must be a whole number from 0 to 2147483647 — anything else is refused when
+the plugin registers.
+
+What to do: strip or encode line breaks before putting user text in `id` or `event`; wrap `publish`
+in `try`/`catch` if a message may be unencodable; give `retryMs` a whole number. String `data` with
+a lone `\r` now becomes extra `data:` lines (split at `\r\n`, `\r` and `\n`) — the browser joins
+them with `\n`, so text with a lone `\r` arrives with `\n` there.
+
+### `maxDepth` counts through fragments (`@setu-ts/graphql-plugin`)
+
+Depth now counts through fragment spreads: a field inside a named fragment counts at the depth where
+the fragment is spread, so a deep query written with fragments can no longer bypass `maxDepth`. Only
+fields add a level — an inline fragment (`... on T { }`) and a fragment spread add none (before, an
+inline fragment counted as a level) — and the deepest operation in the document is measured,
+reporting one error. Top-level `__schema` and `__type` introspection is not counted (matched by the
+field's own name, so an alias or a fragment name cannot use the exemption). Documents that are deep
+only through fragments, which used to be served, are now refused.
+
+What to do: if a legitimate client query is now refused, raise `maxDepth` to its real depth.
+
+A `maxDepth` that is not a non-negative integer is refused when the plugin registers. If it comes
+from an environment variable, give the variable a value or leave the option out (the default is 10):
+`Number(undefined)` is `NaN`, which used to disable the limit silently. A negative `maxDepth` used
+to turn the limit off; use `0` to keep it off.
+
+### Documents are bounded at parse (`@setu-ts/graphql-plugin`)
+
+The new `maxTokens` option (default 15,000) bounds a document's lexical tokens at parse, so a larger
+document is answered with a parse error before any validation rule runs. If an application's clients
+send larger documents, raise `maxTokens`. Setting it to `0` turns the token limit off; a document
+that still exhausts the engine's call stack during parse or validation is answered with
+`Document is too complex to process`, never a 500.
+
+The new `maxNestingDepth` option (default 200) bounds the nesting of `{` and `[` in the source
+before parsing, so a deeply nested document is answered like a parse error without ever reaching the
+parser. A value that is not a non-negative integer is refused when the plugin registers; `0`
+disables the limit. A document over the limit is answered with
+`Document nesting exceeds <n> levels`. The same limit applies to the objects and arrays in a
+request's `variables` (`Variables nesting exceeds <n> levels`); the variables object itself counts
+as level 1, so a value nested 200 levels inside it is refused at the default; a client that sends
+variables that deep needs a higher `maxNestingDepth`.
+
+The plugin now needs graphql 16.6 or newer (peer range `^16.6.0`): the parser token limit was added
+in 16.6.0. An application on 16.0–16.5 upgrades graphql within 16.x. An injected `graphqlModule`
+must honour the parse option `maxTokens` or its newer name `maxLexicalTokens` (graphql 16.6 added
+`maxTokens`; later 16.x releases also read `maxLexicalTokens`), and the plugin passes both.
+
+### APQ `ttlSeconds` and `maxEntries` are checked (`@setu-ts/graphql-plugin`)
+
+`GraphqlPlugin({ apq: { ttlSeconds } })` now refuses a value that is not a finite number above 0
+with a `RangeError` when the plugin registers. An application without a cache store could pass
+`NaN`, `0` or a negative number before, because the in-process fallback never read it; it now fails
+at startup. With a cache store, such a value already broke APQ: `0` or a negative value kept nothing
+in the memory, Redis or Cloudflare KV store, and `NaN` failed each write on the memory and Redis
+stores. Omit `ttlSeconds` for the 300-second default, or set a positive number of seconds.
+
+`apq.maxEntries` must now be a whole number of at least 1. `NaN` or `Infinity` used to leave the
+in-process store without a bound, and `0` or a negative value kept a single entry; each is now
+refused at startup, with or without a cache store. Omit it for the 1000-entry default.
+
+### Only GraphQL errors are shown unmasked (`@setu-ts/graphql-plugin`)
+
+With `maskInternalErrors` on (the default), an error with no wrapped cause reaches the client
+unmasked only when it is a `GraphQLError` (graphql's own validation and parse errors, for instance)
+or one of the plugin's own refusals. Some of graphql's own errors do carry a cause and stay masked,
+as before: a variable value graphql cannot coerce, for one. A resolver that throws a plain `Error`
+carrying a `path` array, which graphql used to pass through as the reported error, now gets
+`Internal server error` and the error is logged. To show a message to the client, throw an `Error`
+or a `GraphQLError` with an explicit `extensions.code`, or a 4xx `HttpError`. graphql wraps what a
+resolver throws unless it already carries a `path` array, so an uncoded `GraphQLError` from a
+resolver is masked too, as before; one built with a `path` is reported as is and shown.
+
+### Event handlers changed during a publish (`@setu-ts/events-plugin`)
+
+A publish is delivered to the handlers subscribed when `publish` was called. Subscribing or
+unsubscribing during a dispatch takes effect from the next publish: a handler subscribed
+mid-dispatch does not receive the in-flight event; a handler unsubscribed mid-dispatch that had not
+run yet still receives it. Each unsubscribe function removes only its own subscription, and calling
+it again does nothing — before, a second call could remove another registration of the same
+function.
+
+This only matters for code that subscribes or unsubscribes from inside a handler. If an existing
+handler subscribes or unsubscribes, expect the subscription change to take effect on the next
+publish, not the in-flight one.
+
+### Heartbeat echoes no longer reach `onMessage` (`@setu-ts/websocket-plugin`)
+
+When `heartbeatMs > 0`, an inbound TEXT frame exactly equal to `heartbeatPayload` (default `'ping'`)
+on a route that takes part in heartbeats is dropped (an empty `heartbeatPayload` turns the drop off)
+before the route's behaviours and `onMessage` handler — it still counts as inbound activity for
+`idleTimeoutMs`. A route with `heartbeat: false`, binary frames, any other text, and
+`heartbeatMs: 0` are unaffected.
+
+What to do: remove any code that filtered the echo out yourself. An application whose own clients
+send the heartbeat payload as a message (a client `'ping'` answered with `'pong'` from `onMessage`,
+on the default payload) no longer receives it: set a different `heartbeatPayload`, or pass
+`heartbeat: false` on that route and run its own liveness protocol.
+
 ## 0.13.0
 
 ### `pagePolicies` and `RouteDefinition.middlewareGroups` (0.13.0)

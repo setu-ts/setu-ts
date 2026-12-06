@@ -6,6 +6,7 @@
 
 import type { GraphqlFormattedError } from '@setu-ts/common';
 import { httpStatusHintOf, maskUrlUserinfo } from '@setu-ts/common';
+import type { HttpStatusHint } from '@setu-ts/common';
 
 /**
  * The GraphQL `extensions.code` for each caller-error status a resolver can
@@ -29,16 +30,138 @@ export const CALLER_ERROR_CODES: Readonly<Record<number, string>> = {
 export const DEFAULT_CALLER_ERROR_CODE = 'BAD_REQUEST';
 
 /**
+ * The status hint on an error itself, or else on what it wraps: graphql-js
+ * reuses a thrown GraphQLError that already has a `path` as the located error,
+ * so its brand sits on the error, not on `originalError`.
+ *
+ * @param error - Any thrown or reported value
+ * @returns The hint, or `undefined`
+ */
+export function statusHintOf(error: unknown): HttpStatusHint | undefined {
+  const own = httpStatusHintOf(error);
+  if (own !== undefined) return own;
+  // `originalError` is read off whatever was thrown — a getter or a revoked
+  // Proxy can throw. A value that cannot be read carries no hint, as
+  // `httpStatusHintOf` treats an unreadable brand.
+  try {
+    const err = (error ?? {}) as { originalError?: unknown };
+    return httpStatusHintOf(err.originalError);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The client-facing form of a caller error, or `undefined` for anything else.
+ *
+ * A caller error carries a `4xx` status hint (a 4xx `HttpError` from
+ * `@setu-ts/exceptions` does), read once from the error itself or else from
+ * what it wraps. Only the hint's caller-safe `detail` is shown, with the
+ * error's own string `extensions.code` when it has one, else the code for the
+ * status. One rule for {@linkcode maskErrors} and for a throw the WebSocket
+ * transport catches outside a result.
+ *
+ * The hint is read ONCE, by the caller, and passed in (`undefined` included):
+ * the formatter never reads it again, so a stateful brand cannot answer twice.
+ *
+ * Internal: not exported from `src/index.ts`.
+ *
+ * @param error - Any thrown or reported value
+ * @param statusHint - The hint already read from `error` with {@linkcode statusHintOf}
+ * @returns The message and code to show, or `undefined` when it is not a caller error
+ */
+export function callerErrorOf(
+  error: unknown,
+  statusHint: HttpStatusHint | undefined,
+): { message: string; extensions: { code: string } } | undefined {
+  if (statusHint === undefined || statusHint.status > 499) return undefined;
+  // `extensions` is read off whatever was thrown, which may be a Proxy or carry
+  // a throwing getter: an unreadable code counts as absent.
+  let explicitCode: unknown;
+  try {
+    explicitCode = (error as { extensions?: Record<string, unknown> } | null)?.extensions?.code;
+  } catch {
+    explicitCode = undefined;
+  }
+  return {
+    message: maskUrlUserinfo(statusHint.detail),
+    extensions: {
+      code:
+        typeof explicitCode === 'string'
+          ? explicitCode
+          : (CALLER_ERROR_CODES[statusHint.status] ?? DEFAULT_CALLER_ERROR_CODE),
+    },
+  };
+}
+
+/**
+ * The value an operator log receives for a masked error: the error itself when
+ * it is an `Error` (graphql's located errors are), else the `Error` it wraps.
+ *
+ * A wrapper that is not an `Error` — the one `toInternalError` builds for a
+ * subscription source that failed — carries a `toJSON` that re-emits its raw
+ * message, which would undo a logger's redaction, and serializes to
+ * `[object Object]` where a logger expects an `Error`.
+ *
+ * @param err - The error being masked
+ * @returns The value to log
+ */
+function loggableError(err: unknown): unknown {
+  try {
+    if (err instanceof Error) return err;
+    const original = (err as { originalError?: unknown } | null)?.originalError;
+    if (original instanceof Error) return original;
+    // A logger serializes and redacts an `Error` or a plain object; anything
+    // else (a class instance, an object from another prototype chain) would be
+    // written raw, URL credentials included. Log its message as an `Error`.
+    const prototype: unknown = Object.getPrototypeOf(err);
+    if (
+      err !== null &&
+      typeof err === 'object' &&
+      prototype !== Object.prototype &&
+      prototype !== null
+    ) {
+      const message = (err as { message?: unknown }).message;
+      return new Error(typeof message === 'string' ? message : 'Unreadable thrown value');
+    }
+    return err;
+  } catch {
+    // Even `instanceof` throws on a revoked Proxy: log a fixed marker rather
+    // than a value the logger cannot read either.
+    return new Error('Unreadable thrown value');
+  }
+}
+
+/**
  * Check if an error is exposable to clients.
  *
  * An error is exposable if:
- * - It has no originalError (request error from graphql itself)
+ * - It has no originalError and is either a `GraphQLError` (tagged
+ *   `[object GraphQLError]`: graphql's own, or an application's that already
+ *   carries a `path` array, which graphql reports as is) or one of the plugin's
+ *   refusal objects (a plain object literal) — unless its message is the engine's stack overflow
+ *   (`Maximum call stack size exceeded`), which describes the server. Any other
+ *   value without an originalError (an application `Error` carrying a `path`,
+ *   an engine `TypeError`, a class instance) is masked.
  * - It has a code in extensions (explicitly coded error)
+ *
+ * A value any of whose reads throws (a getter, a revoked Proxy) is masked.
  *
  * @param error - The error to check
  * @returns True if the error can be exposed
  */
 export function isExposable(error: unknown): boolean {
+  // Every read below is off a value graphql or an application produced, which
+  // may carry throwing getters: anything that cannot be read is masked.
+  try {
+    return readExposable(error);
+  } catch {
+    return false;
+  }
+}
+
+/** The exposure rule itself; {@linkcode isExposable} masks it if it throws. */
+function readExposable(error: unknown): boolean {
   if (!error || typeof error !== 'object') {
     return false;
   }
@@ -47,14 +170,26 @@ export function isExposable(error: unknown): boolean {
     originalError?: Error;
     extensions?: Record<string, unknown>;
     message?: string;
-    locations?: Array<{ line: number; column: number }>;
-    path?: Array<string | number>;
   };
 
   // GraphQL validation/execution errors have a message but no originalError
-  // These are request errors that should be exposed to the client
-  if (typeof err.message === 'string' && !err.originalError) {
-    return true;
+  // These are request errors that should be exposed to the client. Only
+  // graphql's own errors (by tag, so a second copy of graphql still counts) and
+  // the plugin's own refusal objects (plain object literals) qualify: any other
+  // value — an application `Error` graphql passed through because it carries an
+  // array `path`, a revoked Proxy's raw `TypeError`, a class instance, an `Error`
+  // from another realm — may carry a secret, so it falls through to the
+  // explicit-code rule below and is otherwise masked.
+  const prototype: unknown = Object.getPrototypeOf(error);
+  const requestError =
+    Object.prototype.toString.call(error) === '[object GraphQLError]' ||
+    prototype === Object.prototype ||
+    prototype === null;
+  if (typeof err.message === 'string' && !err.originalError && requestError) {
+    // graphql catches some engine failures itself and returns them as plain
+    // errors — a stack overflow while coercing deeply nested variables, for
+    // one. That message describes the server, not the request: mask it.
+    return !err.message.startsWith('Maximum call stack size exceeded');
   }
 
   // Has a code in extensions = explicitly coded error
@@ -98,70 +233,80 @@ export function maskErrors(
     };
 
     let formatted: GraphqlFormattedError;
+    // Set once this error is logged, so a read that throws afterwards does not
+    // log it a second time.
+    let reported = false;
+    // Every field is read off a value graphql or an application produced: one
+    // that cannot be read (a throwing getter) is answered as an internal error
+    // rather than failing the whole response.
+    try {
+      // A caller error a resolver threw — a 4xx status hint, which a 4xx
+      // `HttpError` from `@setu-ts/exceptions` carries — is shown with a code
+      // whatever `maskInternalErrors` says, as `errorHandler` shows it on REST.
+      // Only the hint's caller-safe `detail` is shown — for an `HttpError` that
+      // is the message it was built with, for any other branded error never its
+      // own message. A 5xx hint is not a caller error and stays masked below.
+      //
+      // The hint is read BEFORE the exposable test: an error carrying both a
+      // hint and its own `extensions.code` keeps that code, but its message is
+      // still the operator diagnostic the hint exists to keep off the wire.
+      //
+      // The hint is read ONCE, from the error itself or else from what it wraps:
+      // graphql-js reuses a thrown GraphQLError that already has a `path` as the
+      // located error, so its brand sits on `err`, not on `originalError`. One
+      // snapshot decides both arms, so a stateful brand cannot answer twice.
+      // The hint is read first: exposure checks call into application getters,
+      // and a 4xx hint decides the answer before any of them runs.
+      const statusHint = statusHintOf(error);
+      // `fallbackErrorHint`'s rule on that one snapshot: 4xx is a caller error.
+      const callerError = callerErrorOf(error, statusHint);
 
-    // A caller error a resolver threw — a 4xx status hint, which a 4xx
-    // `HttpError` from `@setu-ts/exceptions` carries — is shown with a code
-    // whatever `maskInternalErrors` says, as `errorHandler` shows it on REST.
-    // Only the hint's caller-safe `detail` is shown — for an `HttpError` that
-    // is the message it was built with, for any other branded error never its
-    // own message. A 5xx hint is not a caller error and stays masked below.
-    //
-    // The hint is read BEFORE the exposable test: an error carrying both a
-    // hint and its own `extensions.code` keeps that code, but its message is
-    // still the operator diagnostic the hint exists to keep off the wire.
-    //
-    // The hint is read ONCE, from the error itself or else from what it wraps:
-    // graphql-js reuses a thrown GraphQLError that already has a `path` as the
-    // located error, so its brand sits on `err`, not on `originalError`. One
-    // snapshot decides both arms, so a stateful brand cannot answer twice.
-    const exposable = isExposable(error);
-    const statusHint = httpStatusHintOf(error) ?? httpStatusHintOf(err.originalError);
-    // `fallbackErrorHint`'s rule on that one snapshot: 4xx is a caller error.
-    const hint = statusHint !== undefined && statusHint.status <= 499 ? statusHint : undefined;
-
-    if (hint !== undefined) {
-      const explicitCode = err.extensions?.code;
-      formatted = {
-        message: maskUrlUserinfo(hint.detail),
-        extensions: {
-          code:
-            typeof explicitCode === 'string'
-              ? explicitCode
-              : (CALLER_ERROR_CODES[hint.status] ?? DEFAULT_CALLER_ERROR_CODE),
-        },
-      };
-      if (err.locations) {
-        formatted.locations = err.locations;
+      if (callerError !== undefined) {
+        formatted = callerError;
+        if (err.locations) {
+          formatted.locations = err.locations;
+        }
+        if (err.path) {
+          formatted.path = err.path;
+        }
+      } else if (maskInternalErrors && (statusHint !== undefined || !isExposable(error))) {
+        // A 5xx hint is a server fault even when the error carries its own
+        // `extensions.code`: its message is the diagnostic the hint marks unsafe.
+        // Mask internal error
+        reported = true;
+        logger?.error('Internal GraphQL error', loggableError(err));
+        formatted = {
+          message: 'Internal server error',
+          extensions: { code: 'INTERNAL_SERVER_ERROR' },
+        };
+        if (err.path) {
+          formatted.path = err.path;
+        }
+      } else {
+        // Expose the error
+        formatted = {
+          message: err.message,
+        };
+        if (err.locations) {
+          formatted.locations = err.locations;
+        }
+        if (err.path) {
+          formatted.path = err.path;
+        }
+        if (err.extensions) {
+          formatted.extensions = err.extensions;
+        }
       }
-      if (err.path) {
-        formatted.path = err.path;
+    } catch {
+      try {
+        if (!reported) logger?.error('Internal GraphQL error', loggableError(err));
+      } catch {
+        // A logger that throws must not fail the response either.
       }
-    } else if (maskInternalErrors && (!exposable || statusHint !== undefined)) {
-      // A 5xx hint is a server fault even when the error carries its own
-      // `extensions.code`: its message is the diagnostic the hint marks unsafe.
-      // Mask internal error
-      logger?.error('Internal GraphQL error', err);
       formatted = {
         message: 'Internal server error',
         extensions: { code: 'INTERNAL_SERVER_ERROR' },
       };
-      if (err.path) {
-        formatted.path = err.path;
-      }
-    } else {
-      // Expose the error
-      formatted = {
-        message: err.message,
-      };
-      if (err.locations) {
-        formatted.locations = err.locations;
-      }
-      if (err.path) {
-        formatted.path = err.path;
-      }
-      if (err.extensions) {
-        formatted.extensions = err.extensions;
-      }
     }
 
     // B7: Apply formatError after masking (for both masked and exposed errors)

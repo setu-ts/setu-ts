@@ -237,17 +237,30 @@ export interface GraphqlSseTransportOptions {
  * @since 0.3.0
  */
 export interface GraphqlApqOptions {
-  /** TTL in seconds for cache-store entries. Default `300`. */
+  /**
+   * TTL in seconds for cache-store entries. Default `300`. It must be a finite
+   * number above 0: `NaN`, `Infinity`, `0` or a negative value is refused with a
+   * `RangeError` when the plugin registers. The in-memory fallback (no
+   * `CAPABILITIES.CACHE`) keeps entries until evicted and does not read it.
+   */
   ttlSeconds?: number;
-  /** Maximum entries in the in-memory LRU fallback. Default `1000`. */
+  /**
+   * Maximum entries in the in-memory LRU fallback. Default `1000`. It must be a
+   * whole number of at least 1: any other value (`NaN`, `Infinity`, `0`, a
+   * negative or fractional number) is refused with a `RangeError` when the
+   * plugin registers, whether or not a cache store is registered.
+   */
   maxEntries?: number;
 }
 
 /**
  * The error sink the plugin hands to the service and the route handler.
  *
- * Structural on purpose: it is satisfied by `IPluginContext.logger` without the
- * plugin depending on the logger plugin.
+ * Structural on purpose, so the plugin does not depend on the logger plugin.
+ * Its second argument is the raw thrown value, which `IPluginContext.logger`
+ * would take as the whole metadata record: the plugin adapts the context logger
+ * (the error goes under an `error` key, where the logger serializes and redacts
+ * it), so a caller constructing `GraphqlService` itself should do the same.
  */
 export interface GraphqlLogger {
   error(message: string, error?: unknown): void;
@@ -262,6 +275,12 @@ export interface GraphqlLogger {
 export interface GraphqlContextInput {
   services: unknown;
   request?: unknown;
+  /**
+   * The HTTP request context: present over HTTP and the GraphQL SSE transport,
+   * absent over the WebSocket transport and on a server-side call made without
+   * one.
+   */
+  requestContext?: IRequestContext;
   /** Present when the operation arrives over a WebSocket subscription. */
   connection?: GraphqlConnectionInfo;
 }
@@ -338,7 +357,12 @@ export type GraphqlPluginOptions = (GraphqlSchemaFirstOptions | GraphqlCodeFirst
   introspection?: boolean;
 
   /**
-   * Maximum query depth. Defaults to 10. Set to 0 to disable.
+   * Maximum query depth. Defaults to 10. Set to 0 to disable. A value that is
+   * not a non-negative integer (`NaN`, `Infinity`, a negative or fractional
+   * number) is refused when the plugin registers.
+   *
+   * Depth counts through fragment spreads (a field in a fragment counts where
+   * the fragment is spread); only fields add a level.
    *
    * Bounds NESTING only. A document can be two levels deep and still ask for
    * a hundred thousand fields, because every alias is a separate field — see
@@ -364,6 +388,37 @@ export type GraphqlPluginOptions = (GraphqlSchemaFirstOptions | GraphqlCodeFirst
   maxNodes?: number;
 
   /**
+   * Maximum lexical tokens a document may contain. Defaults to 15000; 0 disables the limit.
+   *
+   * Checked by graphql's parser before any validation rule runs, so an oversized document costs
+   * neither validation nor execution and is answered like a parse error. The standard
+   * introspection query is about 160 tokens. A value that is not a non-negative integer is refused
+   * when the plugin registers.
+   *
+   * With `0`, nothing bounds the token count before validation; a document that still exhausts
+   * the engine's call stack is answered with `Document is too complex to process`.
+   *
+   * Needs graphql 16.6 or newer.
+   *
+   * @since 0.14.0
+   */
+  maxTokens?: number;
+
+  /**
+   * Maximum nesting of `{` and `[` in a document. Defaults to 200; 0 disables the limit.
+   *
+   * Checked on the source text before parsing, so a deeply nested document costs neither parsing nor
+   * validation; it is answered like a parse error. The same limit bounds the nesting of objects and
+   * arrays in a request's `variables`, the variables object itself counting as level 1
+   * (`Variables nesting exceeds <n> levels`). A value that is not a
+   * non-negative integer is
+   * refused when the plugin registers.
+   *
+   * @since 0.14.0
+   */
+  maxNestingDepth?: number;
+
+  /**
    * Additional validation rules to append.
    */
   validationRules?: unknown[];
@@ -384,7 +439,8 @@ export type GraphqlPluginOptions = (GraphqlSchemaFirstOptions | GraphqlCodeFirst
   documentCacheSize?: number;
 
   /**
-   * Custom context builder. Receives services and request, returns context value.
+   * Custom context builder. Receives the services, plus the request context and
+   * its request over HTTP and SSE, or the WebSocket connection over WebSocket.
    */
   buildContext?: (input: GraphqlContextInput) => unknown | Promise<unknown>;
 

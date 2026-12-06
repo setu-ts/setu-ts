@@ -70,7 +70,7 @@
     "yaml": "2.9.1",
     "hono": "^4.12.30",
     "zod": "^4.6.6",
-    "graphql": "^16",
+    "graphql": "^16.6.0",
     "drizzle-orm": "0.45.2",
     "@modelcontextprotocol/client": "^2.4.0",
     "ai": "7.0.159",

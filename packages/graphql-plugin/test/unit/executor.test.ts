@@ -231,6 +231,293 @@ describe('executeGraphql', () => {
     expect(outcome.executed).toBe(false);
     expect(outcome.result.errors).toBeDefined();
   });
+
+  it('passes { maxTokens } to the parser when the limit is positive', async () => {
+    const parseCalls: unknown[][] = [];
+    const runtime: GraphqlRuntime = {
+      ...createRuntime({ operation: { operation: 'query' } }),
+      parse: (...args: unknown[]) => {
+        parseCalls.push(args);
+        return { kind: 'Document', definitions: [] } as unknown as GraphqlDocumentNodeLike;
+      },
+    };
+    const outcome = await executeGraphql('{ x }', {
+      schema: {} as GraphqlSchemaLike,
+      runtime,
+      documentCache: new DocumentCache(10),
+      validationRules: [],
+      maxTokens: 50,
+    });
+    expect(outcome.status).toBe(200);
+    expect(parseCalls).toEqual([['{ x }', { maxLexicalTokens: 50, maxTokens: 50 }]]);
+  });
+
+  it('passes no parser options when maxTokens is 0 or omitted', async () => {
+    const makeRuntime = (calls: unknown[][]): GraphqlRuntime => ({
+      ...createRuntime({ operation: { operation: 'query' } }),
+      parse: (...args: unknown[]) => {
+        calls.push(args);
+        return { kind: 'Document', definitions: [] } as unknown as GraphqlDocumentNodeLike;
+      },
+    });
+
+    const zeroCalls: unknown[][] = [];
+    await executeGraphql('{ x }', {
+      schema: {} as GraphqlSchemaLike,
+      runtime: makeRuntime(zeroCalls),
+      documentCache: new DocumentCache(10),
+      validationRules: [],
+      maxTokens: 0,
+    });
+
+    const omittedCalls: unknown[][] = [];
+    await executeGraphql('{ x }', {
+      schema: {} as GraphqlSchemaLike,
+      runtime: makeRuntime(omittedCalls),
+      documentCache: new DocumentCache(10),
+      validationRules: [],
+    });
+
+    expect(zeroCalls).toHaveLength(1);
+    expect(zeroCalls[0]).toHaveLength(1);
+    expect(omittedCalls).toHaveLength(1);
+    expect(omittedCalls[0]).toHaveLength(1);
+  });
+});
+
+describe('maxNestingDepth (M143u D10)', () => {
+  /** A fake runtime whose `parse` records its arguments. */
+  function recordingRuntime(
+    calls: unknown[][],
+    opts: { operation?: { operation: string } | null } = {},
+  ): GraphqlRuntime {
+    return {
+      ...createRuntime({ operation: opts.operation ?? { operation: 'query' } }),
+      parse: (...args: unknown[]) => {
+        calls.push(args);
+        return { kind: 'Document', definitions: [] } as unknown as GraphqlDocumentNodeLike;
+      },
+    };
+  }
+
+  it('refuses a document over the nesting limit before calling parse', async () => {
+    const parseCalls: unknown[][] = [];
+    const outcome = await executeGraphql('{ a { b { c { d } } } }', {
+      schema: {} as GraphqlSchemaLike,
+      runtime: recordingRuntime(parseCalls),
+      documentCache: new DocumentCache(10),
+      validationRules: [],
+      maxNestingDepth: 3,
+    });
+
+    expect(outcome.status).toBe(400);
+    expect(outcome.executed).toBe(false);
+    expect(outcome.result.errors).toHaveLength(1);
+    expect(outcome.result.errors?.[0]?.message).toBe('Document nesting exceeds 3 levels');
+    expect(parseCalls).toHaveLength(0);
+  });
+
+  it('refuses variables nested over the limit before calling parse', async () => {
+    const parseCalls: unknown[][] = [];
+    const outcome = await executeGraphql('{ a }', {
+      schema: {} as GraphqlSchemaLike,
+      runtime: recordingRuntime(parseCalls),
+      documentCache: new DocumentCache(10),
+      validationRules: [],
+      maxNestingDepth: 3,
+      variableValues: { v: { w: { x: {} } } },
+    });
+
+    expect(outcome.status).toBe(400);
+    expect(outcome.result.errors).toHaveLength(1);
+    expect(outcome.result.errors?.[0]?.message).toBe('Variables nesting exceeds 3 levels');
+    expect(parseCalls).toHaveLength(0);
+  });
+
+  it('checks variables on a cached document too', async () => {
+    const parseCalls: unknown[][] = [];
+    const options = {
+      schema: {} as GraphqlSchemaLike,
+      runtime: recordingRuntime(parseCalls),
+      documentCache: new DocumentCache(10),
+      validationRules: [],
+      maxNestingDepth: 3,
+    };
+    const first = await executeGraphql('{ a }', options);
+    expect(first.status).toBe(200);
+
+    const second = await executeGraphql('{ a }', {
+      ...options,
+      variableValues: { v: { w: { x: {} } } },
+    });
+    expect(second.result.errors?.[0]?.message).toBe('Variables nesting exceeds 3 levels');
+    expect(parseCalls).toHaveLength(1);
+  });
+
+  it('does not check variables when maxNestingDepth is 0', async () => {
+    const parseCalls: unknown[][] = [];
+    const outcome = await executeGraphql('{ a }', {
+      schema: {} as GraphqlSchemaLike,
+      runtime: recordingRuntime(parseCalls),
+      documentCache: new DocumentCache(10),
+      validationRules: [],
+      maxNestingDepth: 0,
+      variableValues: { v: { w: { x: {} } } },
+    });
+
+    expect(outcome.status).toBe(200);
+  });
+
+  it('calls parse when maxNestingDepth is 0 (the limit is disabled)', async () => {
+    const parseCalls: unknown[][] = [];
+    const outcome = await executeGraphql('{ a { b { c { d } } } }', {
+      schema: {} as GraphqlSchemaLike,
+      runtime: recordingRuntime(parseCalls),
+      documentCache: new DocumentCache(10),
+      validationRules: [],
+      maxNestingDepth: 0,
+    });
+
+    expect(outcome.status).toBe(200);
+    expect(parseCalls).toHaveLength(1);
+  });
+
+  it('treats a RangeError whose message is not a string as an ordinary parse failure', async () => {
+    const odd = new RangeError('x');
+    Object.defineProperty(odd, 'message', { value: 42 });
+    const runtime = {
+      ...createRuntime({ operation: { operation: 'query' } }),
+      parse: () => {
+        throw odd;
+      },
+    } as unknown as GraphqlRuntime;
+    const outcome = await executeGraphql('{ x }', {
+      schema: {} as GraphqlSchemaLike,
+      runtime,
+      documentCache: new DocumentCache(10),
+      validationRules: [],
+    });
+
+    expect(outcome.status).toBe(400);
+    expect(outcome.result.errors?.[0]?.message).not.toBe('Document is too complex to process');
+  });
+
+  it('answers a RangeError from parse with the fixed client error', async () => {
+    const runtime = {
+      ...createRuntime({ operation: { operation: 'query' } }),
+      parse: () => {
+        throw new RangeError('Maximum call stack size exceeded');
+      },
+    } as unknown as GraphqlRuntime;
+    const outcome = await executeGraphql('{ x }', {
+      schema: {} as GraphqlSchemaLike,
+      runtime,
+      documentCache: new DocumentCache(10),
+      validationRules: [],
+    });
+
+    expect(outcome.status).toBe(400);
+    expect(outcome.result.errors).toHaveLength(1);
+    expect(outcome.result.errors?.[0]?.message).toBe('Document is too complex to process');
+    expect(JSON.stringify(outcome.result.errors?.[0]?.toJSON())).not.toContain(
+      'Maximum call stack',
+    );
+  });
+
+  it('keeps the existing parse-error message for a non-RangeError throw', async () => {
+    const runtime = createRuntime({ parseThrows: true, operation: { operation: 'query' } });
+    const outcome = await executeGraphql('{ x }', {
+      schema: {} as GraphqlSchemaLike,
+      runtime,
+      documentCache: new DocumentCache(10),
+      validationRules: [],
+    });
+
+    expect(outcome.result.errors?.[0]?.message).toBe('syntax error');
+  });
+
+  it('answers a RangeError from validate with the fixed error and does not cache it', async () => {
+    let validateCalls = 0;
+    const runtime = {
+      ...createRuntime({ operation: { operation: 'query' } }),
+      validate: () => {
+        validateCalls += 1;
+        throw new RangeError('Maximum call stack size exceeded');
+      },
+    } as unknown as GraphqlRuntime;
+    const cache = new DocumentCache(10);
+    const options = {
+      schema: {} as GraphqlSchemaLike,
+      runtime,
+      documentCache: cache,
+      validationRules: [],
+    };
+
+    const first = await executeGraphql('{ x }', options);
+    expect(first.result.errors?.[0]?.message).toBe('Document is too complex to process');
+    expect(cache.size).toBe(0);
+
+    // The failure was not cached: a second call validates again.
+    const second = await executeGraphql('{ x }', options);
+    expect(second.result.errors?.[0]?.message).toBe('Document is too complex to process');
+    expect(validateCalls).toBe(2);
+  });
+
+  it('re-throws a RangeError from validate that is not a stack overflow', async () => {
+    // An application rule's own bug (here `new Date(NaN).toISOString()`) must
+    // reach the handler's error log, not be answered as "too complex".
+    const runtime = {
+      ...createRuntime({ operation: { operation: 'query' } }),
+      validate: () => {
+        throw new RangeError('Invalid time value');
+      },
+    } as unknown as GraphqlRuntime;
+
+    await expect(
+      executeGraphql('{ x }', {
+        schema: {} as GraphqlSchemaLike,
+        runtime,
+        documentCache: new DocumentCache(10),
+        validationRules: [],
+      }),
+    ).rejects.toThrow('Invalid time value');
+  });
+
+  it('answers a parse RangeError that is not a stack overflow with its parse-error message', async () => {
+    const runtime = {
+      ...createRuntime({ operation: { operation: 'query' } }),
+      parse: () => {
+        throw new RangeError('Invalid array length');
+      },
+    } as unknown as GraphqlRuntime;
+
+    const outcome = await executeGraphql('{ x }', {
+      schema: {} as GraphqlSchemaLike,
+      runtime,
+      documentCache: new DocumentCache(10),
+      validationRules: [],
+    });
+
+    expect(outcome.result.errors?.[0]?.message).toBe('Invalid array length');
+  });
+
+  it('re-throws a non-RangeError from validate unchanged', async () => {
+    const runtime = {
+      ...createRuntime({ operation: { operation: 'query' } }),
+      validate: () => {
+        throw new TypeError('x');
+      },
+    } as unknown as GraphqlRuntime;
+
+    await expect(
+      executeGraphql('{ x }', {
+        schema: {} as GraphqlSchemaLike,
+        runtime,
+        documentCache: new DocumentCache(10),
+        validationRules: [],
+      }),
+    ).rejects.toThrow('x');
+  });
 });
 
 describe('toInternalError', () => {

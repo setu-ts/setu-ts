@@ -955,6 +955,13 @@ here.
   value, duplicate starter registrations and discarded plugin factories, unlisted route registrars
   (W005), ASCII names, no project file read through a link; 10 V13/V12 rows, security-audited) —
   complete (MR !14).
+- **Milestone 143u** (`sse-plugin` + `graphql-plugin` + `websocket-plugin` + `events-plugin` +
+  additive `common` — realtime and query protocols: SSE fields refused or split so no text adds a
+  field or event, a fragment-aware GraphQL depth limit with parse-time token and nesting bounds,
+  masked errors that show only GraphQL request errors, explicit codes and 4xx `HttpError`s, an
+  event-bus snapshot per publish, `requestContext` in `buildContext`, heartbeat replies kept out of
+  `onMessage`, and released subscriptions on every transport; 6 gap-hunt rows, security-audited) —
+  complete (MR !15).
 - **Next milestone** — Milestone 143, the `v0.13.0` smoke closeout: 248 rows in eighteen letters
   (M143a–M143r) cut into eight lanes that can be built in parallel sessions, all shipping in
   `0.14.0`; the first wave (M143a, b, c, i, o, p, q and r) is complete. The 2026-12-04 plugin gap

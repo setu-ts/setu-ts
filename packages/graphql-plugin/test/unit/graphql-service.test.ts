@@ -4,6 +4,14 @@
 
 import { describe, expect, it } from 'vitest';
 import { GraphqlService } from '../../src/services/graphql-service.ts';
+import { createWsHandlers } from '../../src/transports/ws/graphql-ws-handler.ts';
+import {
+  encodeFrame,
+  GQL_COMPLETE,
+  GQL_CONNECTION_INIT,
+  GQL_SUBSCRIBE,
+} from '../../src/transports/ws/ws-protocol.ts';
+import { createFakeRuntime as createFakeRuntimeServices } from '../fixtures/fake-runtime.ts';
 import type {
   GraphqlDocumentNodeLike,
   GraphqlRuntime,
@@ -14,6 +22,7 @@ import type {
   GraphqlOperationContext,
   IRequestContext,
   IServiceRegistry,
+  IWebSocketConnection,
 } from '@setu-ts/common';
 
 const mockServiceRegistry: IServiceRegistry = {
@@ -137,6 +146,146 @@ describe('GraphqlService', () => {
 
     it('accepts a positive budget', () => {
       expect(() => build(500)).not.toThrow();
+    });
+  });
+
+  describe('maxTokens option domain (M143u D9)', () => {
+    const build = (maxTokens: number) =>
+      new GraphqlService(createFakeRuntime(), createFakeSchema(), {
+        serviceRegistry: mockServiceRegistry,
+        endpoint: '/graphql',
+        documentCacheSize: 100,
+        maxDepth: 10,
+        maxTokens,
+        introspection: true,
+        maskInternalErrors: true,
+      });
+
+    // Same hazard as `maxNodes`: `NaN` is not a usable bound, yet it would make
+    // the token limit read as configured and enforce nothing. `Number()` of an
+    // unset env var is exactly `NaN`; `Infinity`, a negative, and a fractional
+    // value cannot bound a token count either. `0` disables the limit and is
+    // accepted.
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5]) {
+      it(`refuses maxTokens: ${String(bad)} by name`, () => {
+        expect(() => build(bad)).toThrow(/maxTokens must be a non-negative integer/);
+      });
+    }
+
+    it('accepts 0 — the documented way to disable the token limit', () => {
+      expect(() => build(0)).not.toThrow();
+    });
+
+    it('accepts a positive budget', () => {
+      expect(() => build(15000)).not.toThrow();
+    });
+  });
+
+  describe('maxNestingDepth option domain (M143u D10)', () => {
+    const build = (maxNestingDepth: number) =>
+      new GraphqlService(createFakeRuntime(), createFakeSchema(), {
+        serviceRegistry: mockServiceRegistry,
+        endpoint: '/graphql',
+        documentCacheSize: 100,
+        maxDepth: 10,
+        maxNestingDepth,
+        introspection: true,
+        maskInternalErrors: true,
+      });
+
+    // Same hazard as `maxTokens`: `NaN` is not a usable bound, yet it would make
+    // the nesting limit read as configured and enforce nothing. `Infinity`, a
+    // negative, and a fractional value cannot bound nesting either. `0`
+    // disables the limit and is accepted.
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5]) {
+      it(`refuses maxNestingDepth: ${String(bad)} by name`, () => {
+        expect(() => build(bad)).toThrow(/maxNestingDepth must be a non-negative integer/);
+      });
+    }
+
+    it('accepts 0 — the documented way to disable the nesting limit', () => {
+      expect(() => build(0)).not.toThrow();
+    });
+  });
+
+  describe('the token and nesting limits reach the subscribe path (M143u D10)', () => {
+    /** A fake runtime whose `parse` records its arguments. */
+    function recordingRuntime(calls: unknown[][]): GraphqlRuntime {
+      return {
+        ...createFakeRuntime(),
+        parse: (...args: unknown[]) => {
+          calls.push(args);
+          return {
+            kind: 'Document',
+            definitions: [
+              {
+                kind: 'OperationDefinition',
+                operation: 'query',
+                selectionSet: { kind: 'SelectionSet', selections: [] },
+              },
+            ],
+          };
+        },
+      } as unknown as GraphqlRuntime;
+    }
+
+    function serviceWith(runtime: GraphqlRuntime, maxNestingDepth?: number): GraphqlService {
+      return new GraphqlService(runtime, createFakeSchema(), {
+        serviceRegistry: mockServiceRegistry,
+        endpoint: '/graphql',
+        documentCacheSize: 100,
+        maxDepth: 10,
+        ...(maxNestingDepth !== undefined && { maxNestingDepth }),
+        introspection: true,
+        maskInternalErrors: true,
+      });
+    }
+
+    it('passes both parser keys on subscribe and refuses nesting before parse', async () => {
+      const parseCalls: unknown[][] = [];
+      const service = serviceWith(recordingRuntime(parseCalls));
+      const outcome = await service.subscribe({ query: '{ hello }' });
+
+      expect(outcome.kind).toBe('single');
+      expect(parseCalls).toEqual([['{ hello }', { maxLexicalTokens: 15000, maxTokens: 15000 }]]);
+
+      // The nesting option is read on the subscribe path too: a document over
+      // the service's limit is refused without `parse` being called.
+      const nestedCalls: unknown[][] = [];
+      const bounded = serviceWith(recordingRuntime(nestedCalls), 1);
+      const refused = await bounded.subscribe({ query: '{ a { b } }' });
+
+      expect(refused.kind).toBe('error');
+      if (refused.kind === 'error') {
+        expect(refused.result.errors?.[0]?.message).toBe('Document nesting exceeds 1 levels');
+      }
+      expect(nestedCalls).toHaveLength(0);
+    });
+  });
+
+  describe('maxDepth option domain', () => {
+    const build = (maxDepth: number) =>
+      new GraphqlService(createFakeRuntime(), createFakeSchema(), {
+        serviceRegistry: mockServiceRegistry,
+        endpoint: '/graphql',
+        documentCacheSize: 100,
+        maxDepth,
+        introspection: true,
+        maskInternalErrors: true,
+      });
+
+    // Same hazard as `maxNodes`: `depth > NaN` is false for every document, so
+    // the rule is built and enforces nothing. `Number()` of an unset env var is
+    // exactly `NaN`; `Infinity`, a negative, and a fractional value cannot bound
+    // a depth either. `0` disables the rule deliberately and is accepted.
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5]) {
+      it(`refuses maxDepth: ${String(bad)} by name`, () => {
+        expect(() => build(bad)).toThrow(/maxDepth must be a non-negative integer/);
+      });
+    }
+
+    it('accepts 0 — the documented way to disable the depth limit', () => {
+      expect(() => build(0)).not.toThrow();
     });
   });
 
@@ -374,6 +523,60 @@ describe('GraphqlService', () => {
     expect(capturedContext).toBeDefined();
   });
 
+  it('hands the request context to buildContext, its signal reachable', async () => {
+    let captured: unknown;
+    const service = new GraphqlService(createFakeRuntime(), createFakeSchema(), {
+      serviceRegistry: mockServiceRegistry,
+      endpoint: '/graphql',
+      documentCacheSize: 100,
+      maxDepth: 10,
+      introspection: true,
+      maskInternalErrors: true,
+      buildContext: (input) => {
+        captured = input;
+        return { custom: 'value' };
+      },
+    });
+    const signal = new AbortController().signal;
+    const requestContext = {
+      services: mockServiceRegistry,
+      request: { url: 'http://test.com', method: 'POST', signal },
+      signal,
+    } as unknown as IRequestContext;
+
+    await service.execute({ query: '{ hello }' }, requestContext);
+
+    const input = captured as {
+      services: unknown;
+      requestContext?: IRequestContext;
+      connection?: unknown;
+    };
+    expect(input.requestContext).toBe(requestContext);
+    expect(input.requestContext?.signal).toBe(signal);
+    expect(input.connection).toBeUndefined();
+  });
+
+  it('omits requestContext from the buildContext input when execute is called without one', async () => {
+    let captured: unknown;
+    const service = new GraphqlService(createFakeRuntime(), createFakeSchema(), {
+      serviceRegistry: mockServiceRegistry,
+      endpoint: '/graphql',
+      documentCacheSize: 100,
+      maxDepth: 10,
+      introspection: true,
+      maskInternalErrors: true,
+      buildContext: (input) => {
+        captured = input;
+        return { custom: 'value' };
+      },
+    });
+
+    await service.execute({ query: '{ hello }' });
+
+    expect(captured).toBeDefined();
+    expect('requestContext' in (captured as Record<string, unknown>)).toBe(false);
+  });
+
   describe('subscribe', () => {
     /** Fake runtime whose operation kind and parse behavior are controllable. */
     function createSubscribeRuntime(opts: {
@@ -431,7 +634,10 @@ describe('GraphqlService', () => {
 
     function makeService(
       runtime: GraphqlRuntime,
-      opts: { buildContext?: (input: unknown) => unknown } = {},
+      opts: {
+        buildContext?: (input: unknown) => unknown;
+        logger?: { info: (msg: string) => void; error: (msg: string, err?: unknown) => void };
+      } = {},
     ) {
       return new GraphqlService(runtime, createFakeSchema(), {
         serviceRegistry: mockServiceRegistry,
@@ -441,6 +647,7 @@ describe('GraphqlService', () => {
         introspection: true,
         maskInternalErrors: true,
         ...(opts.buildContext ? { buildContext: opts.buildContext as never } : {}),
+        ...(opts.logger ? { logger: opts.logger } : {}),
       });
     }
 
@@ -587,6 +794,28 @@ describe('GraphqlService', () => {
       expect((captured as { connection?: GraphqlConnectionInfo }).connection).toBe(connection);
     });
 
+    it('omits requestContext from the buildContext input on the WS path', async () => {
+      let captured: unknown;
+      const service = makeService(createSubscribeRuntime({ operation: 'subscription' }), {
+        buildContext: (input) => {
+          captured = input;
+          return { marker: 'ctx' };
+        },
+      });
+      const connection: GraphqlConnectionInfo = {
+        id: 'c1',
+        headers: new Headers(),
+        query: {},
+        data: new Map(),
+      };
+
+      await service.subscribe({ query: 'subscription { tick }' }, { connection });
+
+      // Absence, not undefined: a resolver reading `input.requestContext`
+      // over WS must not see a plausible object.
+      expect('requestContext' in (captured as Record<string, unknown>)).toBe(false);
+    });
+
     it('uses the default context (services from registry) when no buildContext, on the WS path', async () => {
       let subscribedContext: unknown;
       const runtime = createSubscribeRuntime({ operation: 'subscription' });
@@ -655,6 +884,403 @@ describe('GraphqlService', () => {
       expect(ctx.tenant).toEqual(tenant);
       // Still the HTTP shape: no connection member.
       expect('connection' in ctx).toBe(false);
+    });
+
+    describe('the masked stream releases its source', () => {
+      /** A source that counts releases and whose next() waits until resolved. */
+      function countingSource(options: { failWith?: unknown; finish?: boolean } = {}) {
+        let releases = 0;
+        let settle: ((r: IteratorResult<{ data: unknown }>) => void) | undefined;
+        let fail: ((e: unknown) => void) | undefined;
+        const iterator: AsyncIterator<{ data: unknown }> = {
+          next: () => {
+            if (options.failWith !== undefined) return Promise.reject(options.failWith);
+            if (options.finish === true) return Promise.resolve({ done: true, value: undefined });
+            return new Promise((resolve, reject) => {
+              settle = resolve;
+              fail = reject;
+            });
+          },
+          return: () => {
+            releases += 1;
+            settle?.({ done: true, value: undefined });
+            return Promise.resolve({ done: true, value: undefined });
+          },
+        };
+        return {
+          source: { [Symbol.asyncIterator]: () => iterator },
+          releases: () => releases,
+          fail: (e: unknown) => fail?.(e),
+        };
+      }
+
+      async function streamOf(
+        source: AsyncIterable<unknown>,
+        logged: Array<{ msg: string; err: unknown }> = [],
+      ): Promise<AsyncIterator<unknown>> {
+        const runtime = createSubscribeRuntime({ operation: 'subscription' });
+        (runtime as unknown as { subscribe: () => Promise<unknown> }).subscribe = () =>
+          Promise.resolve(source);
+        const logger = {
+          info: () => {},
+          error: (msg: string, err?: unknown) => logged.push({ msg, err }),
+        };
+        const outcome = await makeService(runtime, { logger }).subscribe({
+          query: 'subscription { tick }',
+        });
+        if (outcome.kind !== 'stream') throw new Error(`expected a stream, got ${outcome.kind}`);
+        return outcome.stream[Symbol.asyncIterator]();
+      }
+
+      it('delivers concurrent next() calls in source order', async () => {
+        const settles: Array<(r: IteratorResult<{ data: unknown }>) => void> = [];
+        let pulls = 0;
+        const source = {
+          [Symbol.asyncIterator]: () => ({
+            next: () => {
+              pulls += 1;
+              return new Promise<IteratorResult<{ data: unknown }>>((resolve) => {
+                settles.push(resolve);
+              });
+            },
+            return: () => Promise.resolve({ done: true as const, value: undefined }),
+          }),
+        };
+        const stream = await streamOf(source);
+        const first = stream.next();
+        const second = stream.next();
+        await new Promise((r) => setTimeout(r, 1));
+        // Serialized: the second pull has not reached the source yet.
+        expect(pulls).toBe(1);
+        settles[0]?.({ done: false, value: { data: { n: 1 } } });
+        await new Promise((r) => setTimeout(r, 1));
+        settles[1]?.({ done: false, value: { data: { n: 2 } } });
+
+        expect(await first).toEqual({ done: false, value: { data: { n: 1 } } });
+        expect(await second).toEqual({ done: false, value: { data: { n: 2 } } });
+      });
+
+      it('makes every return() wait for the one source close', async () => {
+        let closes = 0;
+        let finishClose: (() => void) | undefined;
+        const source = {
+          [Symbol.asyncIterator]: () => ({
+            next: () => new Promise<IteratorResult<{ data: unknown }>>(() => {}),
+            return: () => {
+              closes += 1;
+              return new Promise<IteratorResult<unknown>>((resolve) => {
+                finishClose = () => resolve({ done: true, value: undefined });
+              });
+            },
+          }),
+        };
+        const stream = await streamOf(source);
+        let secondDone = false;
+        const firstReturn = stream.return?.();
+        const secondReturn = stream.return?.().then(() => {
+          secondDone = true;
+        });
+        await new Promise((r) => setTimeout(r, 1));
+        expect(secondDone).toBe(false);
+        finishClose?.();
+        await firstReturn;
+        await secondReturn;
+        expect(secondDone).toBe(true);
+        expect(closes).toBe(1);
+      });
+
+      it('when returned before the first next()', async () => {
+        const counting = countingSource();
+        const stream = await streamOf(counting.source);
+        await stream.return?.();
+        expect(counting.releases()).toBe(1);
+      });
+
+      it('when returned while a next() is pending, and the pending next() ends', async () => {
+        const counting = countingSource();
+        const stream = await streamOf(counting.source);
+        const pending = stream.next();
+        await stream.return?.();
+        expect(counting.releases()).toBe(1);
+        await expect(pending).resolves.toEqual({ done: true, value: undefined });
+      });
+
+      it('once, after a source failure becomes the final masked payload', async () => {
+        const counting = countingSource({ failWith: new Error('db said: secret') });
+        const stream = await streamOf(counting.source);
+        const first = await stream.next();
+        expect(first.done).toBe(false);
+        expect(JSON.stringify(first.value)).not.toContain('secret');
+        expect(await stream.next()).toEqual({ done: true, value: undefined });
+        await stream.return?.();
+        expect(counting.releases()).toBe(1);
+      });
+
+      it('keeps the masked final payload when the source fails and its release fails too', async () => {
+        const logged: Array<{ msg: string; err: unknown }> = [];
+        const source = {
+          [Symbol.asyncIterator]: () => ({
+            next: () => Promise.reject(new Error('resolver boom')),
+            return: () => Promise.reject(new Error('close failed')),
+          }),
+        };
+        const stream = await streamOf(source, logged);
+
+        const first = await stream.next();
+        expect(first.done).toBe(false);
+        expect(JSON.stringify(first.value)).toContain('Internal server error');
+        expect(logged.map((l) => l.msg)).toEqual([
+          'Internal GraphQL error',
+          'GraphQL subscription release failed',
+        ]);
+        expect(await stream.next()).toEqual({ done: true, value: undefined });
+      });
+
+      it('drops the value an async-generator source delivers after return()', async () => {
+        let resolveTick: (() => void) | undefined;
+        let releases = 0;
+        async function* generatorSource(): AsyncGenerator<{ data: unknown }> {
+          try {
+            await new Promise<void>((resolve) => {
+              resolveTick = resolve;
+            });
+            yield { data: { tick: 'after-return' } };
+          } finally {
+            releases += 1;
+          }
+        }
+        const stream = await streamOf(generatorSource());
+        const pending = stream.next();
+        await new Promise((r) => setTimeout(r, 1));
+        const returned = stream.return?.();
+        resolveTick?.();
+
+        await expect(pending).resolves.toEqual({ done: true, value: undefined });
+        await returned;
+        expect(releases).toBe(1);
+      });
+
+      it('delivers no masked error when the source rejects its pending next() on return()', async () => {
+        const logged: Array<{ msg: string; err: unknown }> = [];
+        let reject: ((e: unknown) => void) | undefined;
+        const source = {
+          [Symbol.asyncIterator]: () => ({
+            next: () =>
+              new Promise<IteratorResult<{ data: unknown }>>((_resolve, rej) => {
+                reject = rej;
+              }),
+            return: () => {
+              reject?.(new Error('cancelled'));
+              return Promise.resolve({ done: true as const, value: undefined });
+            },
+          }),
+        };
+        const stream = await streamOf(source, logged);
+        const pending = stream.next();
+        await stream.return?.();
+
+        await expect(pending).resolves.toEqual({ done: true, value: undefined });
+        expect(logged).toEqual([]);
+      });
+
+      it.each([
+        ['fails', true],
+        ['delivers a value', false],
+      ] as const)(
+        'releases the source when masking throws after the source %s',
+        async (_how, sourceFails) => {
+          const logged: Array<{ msg: string; err: unknown }> = [];
+          let releases = 0;
+          const source = {
+            [Symbol.asyncIterator]: () => ({
+              next: () =>
+                sourceFails
+                  ? Promise.reject(new Error('resolver boom'))
+                  : Promise.resolve({ done: false, value: { errors: [new Error('field')] } }),
+              return: () => {
+                releases += 1;
+                return Promise.resolve({ done: true as const, value: undefined });
+              },
+            }),
+          };
+          const runtime = createSubscribeRuntime({ operation: 'subscription' });
+          (runtime as unknown as { subscribe: () => Promise<unknown> }).subscribe = () =>
+            Promise.resolve(source);
+          const service = new GraphqlService(runtime, createFakeSchema(), {
+            serviceRegistry: mockServiceRegistry,
+            endpoint: '/graphql',
+            documentCacheSize: 100,
+            maxDepth: 10,
+            introspection: true,
+            maskInternalErrors: true,
+            formatError: () => {
+              throw new Error('formatError threw');
+            },
+            logger: {
+              error: (msg: string, err?: unknown) => logged.push({ msg, err }),
+            },
+          });
+          const outcome = await service.subscribe({ query: 'subscription { tick }' });
+          if (outcome.kind !== 'stream') throw new Error('expected a stream');
+          const stream = outcome.stream[Symbol.asyncIterator]();
+
+          await expect(stream.next()).rejects.toThrow('formatError threw');
+          expect(releases).toBe(1);
+          expect(
+            logged.filter((l) => l.msg === 'GraphQL subscription payload could not be formatted'),
+          ).toHaveLength(1);
+        },
+      );
+
+      it('ends at a consumer return() that arrives while the failed source is releasing', async () => {
+        let finishRelease: (() => void) | undefined;
+        const source = {
+          [Symbol.asyncIterator]: () => ({
+            next: () => Promise.reject(new Error('resolver boom')),
+            return: () =>
+              new Promise<IteratorResult<unknown>>((resolve) => {
+                finishRelease = () => resolve({ done: true, value: undefined });
+              }),
+          }),
+        };
+        const stream = await streamOf(source);
+        const pending = stream.next();
+        await new Promise((r) => setTimeout(r, 1));
+        // return() waits for the same source close the failure started.
+        const returned = stream.return?.();
+        finishRelease?.();
+        await returned;
+
+        await expect(pending).resolves.toEqual({ done: true, value: undefined });
+      });
+
+      /** A source that finishes at once and whose close fails after `finishClose()`. */
+      function finishingSourceWithFailingClose(): {
+        source: AsyncIterable<{ data: unknown }>;
+        finishClose: () => void;
+        closes: () => number;
+      } {
+        let closes = 0;
+        let rejectClose: ((e: unknown) => void) | undefined;
+        return {
+          source: {
+            [Symbol.asyncIterator]: () => ({
+              next: () => Promise.resolve({ done: true as const, value: undefined }),
+              return: () => {
+                closes += 1;
+                return new Promise<IteratorResult<{ data: unknown }>>((_resolve, reject) => {
+                  rejectClose = reject;
+                });
+              },
+            }),
+          },
+          finishClose: () => rejectClose?.(new Error('close failed')),
+          closes: () => closes,
+        };
+      }
+
+      it('logs the close failure of a stream that finished on its own once, and return() resolves', async () => {
+        const logged: Array<{ msg: string; err: unknown }> = [];
+        const finishing = finishingSourceWithFailingClose();
+        const stream = await streamOf(finishing.source, logged);
+        const pending = stream.next();
+        await new Promise((r) => setTimeout(r, 1));
+        // The stream started the close; a consumer return() arrives meanwhile.
+        const returned = stream.return?.();
+        finishing.finishClose();
+
+        await expect(returned).resolves.toEqual({ done: true, value: undefined });
+        await expect(pending).resolves.toEqual({ done: true, value: undefined });
+        expect(await stream.return?.()).toEqual({ done: true, value: undefined });
+        expect(logged.map((l) => l.msg)).toEqual(['GraphQL subscription release failed']);
+        expect(finishing.closes()).toBe(1);
+      });
+
+      it('reports that close failure once over WebSocket when the client completes meanwhile', async () => {
+        const logged: string[] = [];
+        const finishing = finishingSourceWithFailingClose();
+        const runtime = createSubscribeRuntime({ operation: 'subscription' });
+        (runtime as unknown as { subscribe: () => Promise<unknown> }).subscribe = () =>
+          Promise.resolve(finishing.source);
+        const logger = {
+          info: () => {},
+          error: (msg: string) => logged.push(msg),
+        };
+        const handlers = createWsHandlers(
+          makeService(runtime, { logger }),
+          {},
+          createFakeRuntimeServices().runtime,
+          null,
+          logger,
+        );
+        const conn = {
+          id: 'conn-1',
+          data: new Map<string, unknown>(),
+          isOpen: true,
+          send: () => {},
+          sendJson: () => {},
+          close: () => {},
+        } as unknown as IWebSocketConnection;
+        handlers.onOpen!(conn, {
+          url: 'ws://localhost/graphql/ws',
+          path: '/graphql/ws',
+          query: {},
+          headers: new Headers(),
+        });
+        await handlers.onMessage!(conn, encodeFrame({ type: GQL_CONNECTION_INIT }));
+        await handlers.onMessage!(
+          conn,
+          encodeFrame({
+            type: GQL_SUBSCRIBE,
+            id: '1',
+            payload: { query: 'subscription { tick }' },
+          }),
+        );
+        await new Promise((r) => setTimeout(r, 1));
+        await handlers.onMessage!(conn, encodeFrame({ type: GQL_COMPLETE, id: '1' }));
+        finishing.finishClose();
+        await new Promise((r) => setTimeout(r, 5));
+
+        expect(logged).toEqual(['GraphQL subscription release failed']);
+        expect(finishing.closes()).toBe(1);
+      });
+
+      it('still delivers the masked final payload when the logger itself throws', async () => {
+        const runtime = createSubscribeRuntime({ operation: 'subscription' });
+        const source = {
+          [Symbol.asyncIterator]: () => ({
+            next: () => Promise.reject(new Error('resolver boom')),
+            return: () => Promise.reject(new Error('close failed')),
+          }),
+        };
+        (runtime as unknown as { subscribe: () => Promise<unknown> }).subscribe = () =>
+          Promise.resolve(source);
+        let calls = 0;
+        const logger = {
+          info: () => {},
+          error: (msg: string) => {
+            calls += 1;
+            if (msg === 'GraphQL subscription release failed') throw new Error('logger down');
+          },
+        };
+        const outcome = await makeService(runtime, { logger }).subscribe({
+          query: 'subscription { tick }',
+        });
+        if (outcome.kind !== 'stream') throw new Error('expected a stream');
+        const first = await outcome.stream[Symbol.asyncIterator]().next();
+
+        expect(first.done).toBe(false);
+        expect(JSON.stringify(first.value)).toContain('Internal server error');
+        expect(calls).toBe(2);
+      });
+
+      it('once, when the source finishes', async () => {
+        const counting = countingSource({ finish: true });
+        const stream = await streamOf(counting.source);
+        expect(await stream.next()).toEqual({ done: true, value: undefined });
+        await stream.return?.();
+        expect(counting.releases()).toBe(1);
+      });
     });
 
     it('X6-6: a non-principal conn.data user is dropped rather than mistyped', async () => {

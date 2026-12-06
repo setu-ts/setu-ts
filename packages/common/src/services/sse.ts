@@ -22,20 +22,30 @@ import type { JsonValue } from '../types.ts';
  * @since 0.1.0
  */
 export interface SseMessage {
-  /** Unique event identifier — sent as `id:` field; enables `Last-Event-ID` resume. */
+  /**
+   * Unique event identifier — sent as `id:` field; enables `Last-Event-ID` resume.
+   *
+   * Must be a string without `\r`, `\n` or NUL (`\0`), else `send` and `publish` throw `TypeError`.
+   */
   readonly id?: string;
-  /** Event type name — sent as `event:` field. */
+  /**
+   * Event type name — sent as `event:` field.
+   *
+   * Must be a string without `\r` or `\n`, else `send` and `publish` throw `TypeError`.
+   */
   readonly event?: string;
   /**
-   * Event data. A `string` is written literally (split on `\n` into multiple
-   * `data:` lines); any non-string is `JSON.stringify`-ed. `undefined` is
-   * forbidden — use `{}` or omit the message instead.
+   * Event data. A `string` is written literally (split on `\r\n`, `\r` and
+   * `\n` into multiple `data:` lines); any non-string is `JSON.stringify`-ed
+   * on one line (JSON escapes line breaks). `undefined` is forbidden — use
+   * `{}` or omit the message instead.
    *
    * Typed {@linkcode JsonValue}, so the compiler admits exactly what the
    * encoder can write. A `bigint` makes `JSON.stringify` throw, and a function
    * or symbol value makes it silently drop the key; both are refused here
-   * rather than at runtime, where the local delivery path swallows the failure
-   * per member and the backplane path throws out of `publish`.
+   * rather than at runtime, where `SseChannel.publish` throws for the message
+   * before any delivery happens (nothing is delivered or forwarded) and
+   * `ISseConnection.send` throws on an open connection.
    *
    * Three things the type cannot catch: a circular structure throws at runtime;
    * a named `interface` does not assign, because TypeScript grants implicit
@@ -45,7 +55,12 @@ export interface SseMessage {
    * `JSON.stringify` normalizes them rather than failing.
    */
   readonly data: JsonValue;
-  /** Reconnection time in milliseconds — sent as `retry:` field. */
+  /**
+   * Reconnection time in milliseconds — sent as `retry:` field.
+   *
+   * Must be a non-negative whole number of milliseconds, else `send` and
+   * `publish` throw `TypeError`.
+   */
   readonly retry?: number;
 }
 
@@ -72,13 +87,19 @@ export interface ISseConnection {
   /**
    * Enqueues an encoded SSE frame for the connected client.
    *
+   * Once the connection is closed, `send` does nothing — no throw, nothing
+   * written; check `isOpen` before sending.
+   *
    * @param msg - The message to encode and send
-   * @throws {Error} If the connection is closed
+   * @throws {TypeError} If the message cannot be encoded (see SseMessage)
    */
   send(msg: SseMessage): void;
   /**
-   * Enqueues a plain-text comment frame (`: <text>\n\n`) — commonly used as a
-   * keep-alive heartbeat.
+   * Enqueues a plain-text comment frame (`: <text>\n\n` for a single-line
+   * text) — commonly used as a keep-alive heartbeat.
+   *
+   * The text is split into one comment line per line (one `: <piece>` line per
+   * line in the text). Once the connection is closed, `comment` does nothing.
    *
    * @param text - The comment text
    */
@@ -119,6 +140,7 @@ export interface SseChannel {
    * connection whose {@linkcode ISseConnection.isOpen} is `false`.
    *
    * @param msg - The message to broadcast
+   * @throws {TypeError} If the message cannot be encoded; nothing is delivered or forwarded
    */
   publish(msg: SseMessage): void;
 }

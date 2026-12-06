@@ -115,6 +115,54 @@ describe('countResolvedFields', () => {
     expect(countResolvedFields(doc(source))).toBeGreaterThan(1000);
   });
 
+  it('counts a 10,000-fragment chain without overflowing the call stack', () => {
+    const fragments = Array.from({ length: 10000 }, (_, i) =>
+      i === 9999
+        ? `fragment F${i} on Node { child { id } }`
+        : `fragment F${i} on Node { child { ...F${i + 1} } }`,
+    ).join('\n');
+    const source = `query { root { ...F0 } }\n${fragments}`;
+    // root(1) + one `child` per fragment (10,000) + id(1) = 10,002.
+    expect(countResolvedFields(doc(source))).toBe(10002);
+  });
+
+  it('counts a 3-fragment chain by the same formula', () => {
+    const fragments = Array.from({ length: 3 }, (_, i) =>
+      i === 2
+        ? `fragment F${i} on Node { child { id } }`
+        : `fragment F${i} on Node { child { ...F${i + 1} } }`,
+    ).join('\n');
+    const source = `query { root { ...F0 } }\n${fragments}`;
+    // root(1) + one `child` per fragment (3) + id(1) = 5.
+    expect(countResolvedFields(doc(source))).toBe(5);
+  });
+
+  it('expands a doubly-spread 40-fragment chain once per fragment (memo)', () => {
+    // Without the memo this is 2^40 expansions. The walk is synchronous, so a
+    // timeout cannot stop it: each fragment's selection set counts its reads
+    // and throws past a bound, which fails the test instead of hanging it.
+    const fragments = Array.from({ length: 40 }, (_, i) =>
+      i === 39
+        ? `fragment F${i} on Node { child { id } }`
+        : `fragment F${i} on Node { ...F${i + 1} ...F${i + 1} }`,
+    ).join('\n');
+    const document = doc(`query { root { ...F0 } }\n${fragments}`);
+    let reads = 0;
+    for (const definition of document.definitions) {
+      if (definition.kind !== 'FragmentDefinition') continue;
+      const selectionSet = definition.selectionSet;
+      Object.defineProperty(definition, 'selectionSet', {
+        get: () => {
+          reads += 1;
+          if (reads > 1000) throw new Error('fragment selection sets re-read: memo not applied');
+          return selectionSet;
+        },
+      });
+    }
+    expect(countResolvedFields(document)).toBeGreaterThan(0);
+    expect(reads).toBeLessThanOrEqual(80);
+  });
+
   it('an unresolvable fragment spread counts zero', () => {
     // `KnownFragmentNames`, which runs in the same validation pass, reports it.
     expect(countResolvedFields(doc('{ a { ...Missing } }'))).toBe(1);
