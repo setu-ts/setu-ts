@@ -19,7 +19,7 @@ import { throwIfAborted } from '../patterns/abort.ts';
 import { CircuitBreaker } from '../patterns/circuit-breaker.ts';
 import { Bulkhead } from '../patterns/bulkhead.ts';
 import { runWithRetry, validateRetryPolicy } from '../patterns/retry.ts';
-import { runWithTimeout } from '../patterns/timeout.ts';
+import { runWithTimeout, validateTimeoutMs } from '../patterns/timeout.ts';
 
 /**
  * The concrete resilience service registered under `CAPABILITIES.RESILIENCE`.
@@ -74,7 +74,8 @@ export class ResilienceService implements IResilienceService {
    * @param options - Which patterns to apply and their policies
    * @returns A hardened callable reusing one shared pattern chain, accepting an
    * optional caller-owned signal
-   * @throws {RangeError} When the selected retry or circuit-breaker policy is invalid
+   * @throws {RangeError} When the selected timeout, retry, circuit-breaker,
+   * or bulkhead policy is invalid
    * @throws {Error} When a pattern is requested as `true` with no matching
    * `default*` policy configured on the plugin
    */
@@ -82,7 +83,13 @@ export class ResilienceService implements IResilienceService {
     const breakerPolicy = this.#resolveCircuitBreaker(options.circuitBreaker);
     const retryPolicy = this.#resolveRetry(options.retry);
     const bulkheadPolicy = this.#resolveBulkhead(options.bulkhead);
+    // Read once, then check that value before any chain is built: a deadline
+    // a runtime timer cannot honour would fire at once, and the call must
+    // never reach the chain.
     const timeoutMs = options.timeout;
+    if (timeoutMs !== undefined) {
+      validateTimeoutMs(timeoutMs, 'resilience.wrap timeout');
+    }
 
     // Built once per wrap, not per invocation: the stand-in handed to layers
     // when the caller supplies no signal of their own. It is never aborted, so

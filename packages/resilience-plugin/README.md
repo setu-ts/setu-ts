@@ -89,6 +89,10 @@ itself the retryable signal (RFC 9110). The rate limiter's `Retry-After` is the 
   positive safe integers, `failureRateThreshold` is finite from 1 to 100, `timeout` is finite and
   greater than 0 (count) or at least 10 (rate), at most 2147483647; `resetTimeout` is finite from 0
   to 2147483647. Fields of both arms, or neither arm, are refused.
+- `wrap`'s `timeout` is finite, above 0 and at most 2147483647 ms. `BulkheadPolicy.maxConcurrent` is
+  a safe integer of at least 1 and `maxQueue`, when set, a safe integer of at least 0 — `Infinity`
+  still means "no limit" for both. Every violation is a `RangeError`: at `wrap()` for the selected
+  policies, and at plugin registration for `defaultBulkhead`.
 - **`timeout` cancels the attempt.** The wrapped function receives an `AbortSignal` that the timeout
   aborts when the deadline elapses, with the `TimeoutError` as its `reason`; the timer is cleared in
   a `finally`. Forward the signal to your I/O (`fetch(url, { signal })`) and the call is genuinely

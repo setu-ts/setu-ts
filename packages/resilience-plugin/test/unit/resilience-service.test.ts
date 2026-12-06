@@ -182,6 +182,98 @@ describe('ResilienceService.wrap', () => {
     expect(runtime.armedDelays).toEqual([10, 10]);
   });
 
+  it('refuses a timeout a runtime timer cannot honour, before any call', () => {
+    const service = new ResilienceService(new FakeRuntime());
+    for (const timeout of [0, -1, NaN, Infinity, 2147483648]) {
+      let calls = 0;
+      expect(() =>
+        service.wrap(
+          () => {
+            calls++;
+            return Promise.resolve('ok');
+          },
+          { timeout },
+        ),
+      ).toThrow(
+        'resilience.wrap timeout: must be a finite number above 0 and at most 2147483647 ms',
+      );
+      expect(calls).toBe(0);
+    }
+  });
+
+  it('accepts timeouts of 1 ms and 2147483647 ms', () => {
+    const service = new ResilienceService(new FakeRuntime());
+    for (const timeout of [1, 2147483647]) {
+      expect(() => service.wrap(() => Promise.resolve('ok'), { timeout })).not.toThrow();
+    }
+  });
+
+  it('refuses a per-wrap bulkhead policy, before any call', () => {
+    const service = new ResilienceService(new FakeRuntime());
+    let calls = 0;
+    expect(() =>
+      service.wrap(
+        () => {
+          calls++;
+          return Promise.resolve('ok');
+        },
+        { bulkhead: { maxConcurrent: 0 } },
+      ),
+    ).toThrow('bulkhead: maxConcurrent must be a safe integer of at least 1, or Infinity');
+    expect(calls).toBe(0);
+  });
+
+  it('refuses bulkhead: true when the defaultBulkhead is mutated after registration', () => {
+    const defaultBulkhead = { maxConcurrent: 2, maxQueue: 1 };
+    const { ctx, registeredServices } = createFakeContext();
+    ResiliencePlugin({ defaultBulkhead }).register(ctx);
+    const service = registeredServices.get('resilience') as IResilienceService;
+
+    // Mutate after registration: the refusal must happen at wrap time, not
+    // only at registration.
+    defaultBulkhead.maxConcurrent = 0;
+
+    let calls = 0;
+    expect(() =>
+      service.wrap(
+        () => {
+          calls++;
+          return Promise.resolve('ok');
+        },
+        { bulkhead: true },
+      ),
+    ).toThrow('bulkhead: maxConcurrent must be a safe integer of at least 1, or Infinity');
+    expect(calls).toBe(0);
+  });
+
+  it('runs three concurrent calls end to end with Infinity bulkhead limits', async () => {
+    const service = new ResilienceService(new FakeRuntime(), {
+      defaultBulkhead: { maxConcurrent: Infinity, maxQueue: Infinity },
+    });
+    let calls = 0;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const guarded = service.wrap(
+      () => {
+        calls++;
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        return new Promise<string>((resolve) => {
+          setTimeout(() => {
+            inFlight--;
+            resolve('ok');
+          }, 5);
+        });
+      },
+      { bulkhead: true },
+    );
+
+    const results = await Promise.all([guarded(), guarded(), guarded()]);
+    expect(results).toEqual(['ok', 'ok', 'ok']);
+    expect(calls).toBe(3);
+    expect(maxInFlight).toBe(3);
+  });
+
   it('resolves bulkhead: true from defaultBulkhead', async () => {
     const service = new ResilienceService(new FakeRuntime(), {
       defaultBulkhead: { maxConcurrent: 1, maxQueue: 0 },

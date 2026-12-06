@@ -57,6 +57,8 @@ export type {
   ILaunchDarklyFlagsState,
   ILaunchDarklyModule,
   LaunchDarklyContext,
+  LaunchDarklyMultiContext,
+  LaunchDarklyUserContext,
 } from './providers/launchdarkly-module.ts';
 
 // ── Re-export common contracts ──────────────────────────────────────────────

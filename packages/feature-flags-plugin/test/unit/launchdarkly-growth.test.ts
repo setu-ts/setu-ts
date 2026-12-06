@@ -22,8 +22,12 @@ describe('bounded LaunchDarkly snapshots', () => {
     const set = vi.spyOn(Map.prototype, 'set');
     try {
       await app.start();
+      // The anonymous prewarm is keyed by the composite cache key
+      // `[null, null, []]` — the anonymous user carries no userId and no
+      // tenant, and the anonymous context is not the literal '__anonymous__'.
       const snapshots = set.mock.contexts.find(
-        (map): map is Map<unknown, unknown> => map instanceof Map && map.has('__anonymous__'),
+        (map): map is Map<unknown, unknown> =>
+          map instanceof Map && map.has(JSON.stringify([null, null, []])),
       );
       const flags = app.services.get<IFeatureFlags>(CAPABILITIES.FEATURE_FLAGS);
       for (let i = 0; i < 20_000; i++) {

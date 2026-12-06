@@ -186,6 +186,57 @@ describe('KvCacheStore', () => {
     expect(kv.deletes).toEqual(['short']);
   });
 
+  it('refuses a non-finite or non-number TTL at set, before any KV call', async () => {
+    const { kv, cache } = store();
+    // An explicit `null` is refused too, not read as omitted (CodeRabbit CLI).
+    const bad: unknown[] = [NaN, Infinity, -Infinity, '5', null];
+    for (const ttl of bad) {
+      await expect(cache.set('k', 'v', ttl as number)).rejects.toThrow(
+        `cache TTL must be a finite number of seconds or omitted, got ${String(ttl)}`,
+      );
+    }
+    expect(kv.puts).toEqual([]);
+    expect(kv.deletes).toEqual([]);
+  });
+
+  it('refuses a non-finite or non-number defaultTtlSeconds at construction', () => {
+    const kv = new FakeKv();
+    const clock = new FakeClock();
+    const bad: unknown[] = [NaN, Infinity, '5'];
+    for (const defaultTtlSeconds of bad) {
+      expect(
+        () => new KvCacheStore(kv, clock, { defaultTtlSeconds: defaultTtlSeconds as number }),
+      ).toThrow(RangeError);
+      expect(
+        () => new KvCacheStore(kv, clock, { defaultTtlSeconds: defaultTtlSeconds as number }),
+      ).toThrow(
+        `cache TTL must be a finite number of seconds or omitted, got ${String(defaultTtlSeconds)}`,
+      );
+    }
+  });
+
+  it('deletes the key and writes nothing for a zero or negative TTL', async () => {
+    const { kv, cache } = store();
+    await cache.set('k', 'v', 0);
+    await cache.set('k', 'v', -1);
+    expect(kv.deletes).toEqual(['k', 'k']);
+    expect(kv.puts).toEqual([]);
+    expect(kv.entries.has('k')).toBe(false);
+  });
+
+  it('with a prefix, a zero TTL sweeps the prefixed key', async () => {
+    const { kv, cache } = store({ prefix: 'p:' });
+    await cache.set('k', 'v');
+    const putsBefore = kv.puts.length;
+    expect(putsBefore).toBe(1);
+
+    await cache.set('k', 'v', 0);
+
+    expect(kv.entries.has('p:k')).toBe(false);
+    expect(kv.puts.length).toBe(putsBefore);
+    expect(kv.deletes).toEqual(['p:k']);
+  });
+
   it('refuses to clear an unprefixed store rather than wiping the namespace', async () => {
     const { kv, cache } = store();
     await cache.set('mine', 'value');

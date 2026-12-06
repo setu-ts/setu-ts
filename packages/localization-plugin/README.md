@@ -130,6 +130,46 @@ locale.
 `ctx.request.locale` accepts one implicit write per request, like `user` and `tenant`; a second
 plain assignment throws. Use `replaceLocale` for a deliberate change.
 
+## Reading the locale in a decorated handler
+
+With `@setu-ts/decorator-plugin`, the resolved locale and the request's localizer travel as custom
+parameters: a `Custom(name)` source reads whatever resolver the application registers under the same
+name, so a handler asks for its locale instead of reading `ctx.request` itself:
+
+```typescript
+import {
+  Controller,
+  Custom,
+  Get,
+  Params,
+  registerParameterResolver,
+} from '@setu-ts/decorator-plugin';
+import { localizerFor } from '@setu-ts/localization-plugin';
+import type { IRequestContext, ILocalizer } from '@setu-ts/common';
+
+// The resolved locale: `undefined` on an excluded path or before priority 45.
+registerParameterResolver('locale', (ctx: IRequestContext) => ctx.request.locale);
+export const Locale = () => Custom<string | undefined>('locale');
+
+// The request's localizer: `localizerFor` answers the default locale when the
+// locale is absent, so this parameter is always a localizer.
+registerParameterResolver('localizer', (ctx: IRequestContext) => localizerFor(ctx));
+export const Localizer = () => Custom<ILocalizer>('localizer');
+
+@Controller('/greetings')
+export class GreetingController {
+  @Get()
+  @Params(Locale(), Localizer())
+  greet(locale: string | undefined, localizer: ILocalizer) {
+    return { locale, greeting: localizer.t('greeting') };
+  }
+}
+```
+
+The resolvers are registered once at module scope; each runs per request, when the decorator plugin
+binds the handler's arguments. `localizerFor` throws only when no `CAPABILITIES.LOCALIZATION`
+provider is registered — the plugin's own registration is what supplies it.
+
 ## Response headers
 
 Every governed response carries `Vary: Accept-Language`, plus `Cookie` while the cookie source is

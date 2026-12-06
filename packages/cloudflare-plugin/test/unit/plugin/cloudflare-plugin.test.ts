@@ -17,8 +17,11 @@ afterAll(() => {
 
 import { describe, expect, it } from 'vitest';
 import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
+import type { IPluginContext, IServiceRegistry } from '@setu-ts/common';
+import { MockServiceRegistry } from '@setu-ts/testing';
 
 import { CloudflarePlugin } from '../../../src/index.ts';
+import { FakeKv } from '../../fakes.ts';
 
 const ENV = { CACHE_KV: {}, UPLOADS: {} };
 
@@ -82,5 +85,36 @@ describe('CloudflarePlugin descriptor', () => {
 
   it('provides nothing extra when the durableObject arm is omitted', () => {
     expect(CloudflarePlugin({ env: ENV }).provides).not.toContain(CAPABILITIES.REALTIME_BACKPLANE);
+  });
+});
+
+/**
+ * The minimal context `register()` needs for the cache arm: the registry, a
+ * platform-reporting runtime, and the health sink.
+ */
+function fakeCtx(): { ctx: IPluginContext; services: IServiceRegistry } {
+  const services = new MockServiceRegistry();
+  const runtime = {
+    platform: (): string => 'node',
+    now: (): number => 1_700_000_000_000,
+  };
+  const ctx = {
+    services,
+    runtime,
+    health: { register: (): void => {} },
+  } as unknown as IPluginContext;
+  return { ctx, services };
+}
+
+describe('CloudflarePlugin registration — cache defaultTtlSeconds', () => {
+  it('refuses cache.defaultTtlSeconds: NaN at registration', () => {
+    const plugin = CloudflarePlugin({
+      env: { CACHE_KV: new FakeKv() },
+      cache: { binding: 'CACHE_KV', defaultTtlSeconds: NaN },
+    });
+    const { ctx } = fakeCtx();
+    expect(() => plugin.register(ctx)).toThrow(
+      'cache TTL must be a finite number of seconds or omitted, got NaN',
+    );
   });
 });

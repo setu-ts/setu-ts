@@ -116,7 +116,9 @@ const READMES: Readonly<Record<string, number>> = {
   // M103: the new package's README is born gated — usage, a catalogue source,
   // the view-rendering path, the React Router loader recipe, and both halves
   // of the browser recipe (the exposing plugin and the `/format` client).
-  'packages/localization-plugin/README.md': 7,
+  // M143v: +1 for the decorated-handler locale recipe (the `locale` and
+  // `localizer` resolvers and the `@Params` controller in one fence).
+  'packages/localization-plugin/README.md': 8,
   // M137c: +1 for the formFile() upload example (imports the `/zod` subpath).
   // M143l: +1 for the formJson() JSON-part example (the real `formJson`, not a stand-in).
   'packages/validation-plugin/README.md': 5,

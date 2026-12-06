@@ -78,7 +78,7 @@ longer; only `waitUntil` needs the newer date.
 | `cache.binding`                  | `string`                 | —            | KV namespace serving `CAPABILITIES.CACHE`.                                                                                                                                                                                                                                  |
 | `cache.name`                     | `string`                 | `'default'`  | Derives `cache.<name>` when not `'default'`.                                                                                                                                                                                                                                |
 | `cache.prefix`                   | `string`                 | —            | Key prefix. **Required to call `clear()`.**                                                                                                                                                                                                                                 |
-| `cache.defaultTtlSeconds`        | `number`                 | —            | TTL applied when `set` omits one.                                                                                                                                                                                                                                           |
+| `cache.defaultTtlSeconds`        | `number`                 | —            | TTL applied when `set` omits one. Must be a finite number of seconds; `register()` refuses anything else.                                                                                                                                                                   |
 | `storage.binding`                | `string`                 | —            | R2 bucket serving `CAPABILITIES.STORAGE`.                                                                                                                                                                                                                                   |
 | `storage.name`                   | `string`                 | `'default'`  | Derives `storage.<name>` when not `'default'`.                                                                                                                                                                                                                              |
 | `storage.prefix`                 | `string`                 | —            | Object-key prefix.                                                                                                                                                                                                                                                          |
@@ -635,9 +635,11 @@ app.router.get('/invoices/:id', {
 
 ## Behaviour worth knowing before you deploy
 
-- **KV rejects a TTL under 60 seconds.** `ICacheStore.set` accepts any TTL, so the value carries its
-  own deadline: a 5-second entry reads as a miss on time even though the key survives up to a minute
-  longer. Short TTLs are correct; they are just not free of storage.
+- **KV rejects a TTL under 60 seconds.** The store follows the `ICacheStore.set` rule exactly — a
+  non-finite TTL is a `RangeError` before any KV call, and a TTL of zero or less deletes the key and
+  writes nothing — so the value carries its own deadline: a 5-second entry reads as a miss on time
+  even though the key survives up to a minute longer. Short TTLs are correct; they are just not free
+  of storage.
 - **KV writes are eventually consistent.** This suits read-heavy caching, not coordination. Reach
   for a Durable Object when you need a consistent read after write.
 - **A read never deletes a key the store does not own**, and a deliberately cached `null` survives a

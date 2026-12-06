@@ -492,7 +492,14 @@ its deadline. An ordinary application 503 has no such guarantee.
    notices — without it, traffic still arrives at a pod that is shutting down.
 3. `SIGTERM` is delivered; your handler calls `app.stop()`.
 4. `stop()` runs `onStopping` hooks **before** closing the socket, so a service deregisters while it
-   can still be reached, then drains, then runs `onShutdown`.
+   can still be reached, then drains, then runs `onShutdown`. With `QueuePlugin` registered, its
+   `onStopping` hook waits for the queue's running jobs first — up to
+   `QueuePluginOptions.drainTimeoutMs` (default 10000) — before the HTTP drain. Budget the two
+   drains and the hooks together: queue `drainTimeoutMs` + kernel `drainTimeoutMs` + hooks ≤ grace −
+   pre-stop, adding the bound of every named `QueuePlugin` (they drain one after another). On the
+   generated manifests with one queue, keep both drains at their 10 000 ms defaults (10 + 10 + 5 =
+   25 s); the 20 000 ms kernel figure holds only without `QueuePlugin` (`PUBLIC_API.md`, "The two
+   drain numbers, in one place").
 5. If the process has not exited after `terminationGracePeriodSeconds` (default 30), it is killed.
 
 Keep `preStopSleepSeconds` comfortably below `terminationGracePeriodSeconds`.

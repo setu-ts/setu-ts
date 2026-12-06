@@ -1,7 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { runWithTimeout } from '../../src/patterns/timeout.ts';
+import { runWithTimeout, validateTimeoutMs } from '../../src/patterns/timeout.ts';
 import { TimeoutError } from '../../src/errors.ts';
 import { FakeRuntime } from '../fixtures/fake-runtime.ts';
+
+describe('validateTimeoutMs', () => {
+  it.each([0, -1, NaN, Infinity, 2147483648])('refuses %s with the exact message', (value) => {
+    expect(() => validateTimeoutMs(value, 'resilience.wrap timeout')).toThrow(
+      new RangeError(
+        'resilience.wrap timeout: must be a finite number above 0 and at most 2147483647 ms',
+      ),
+    );
+  });
+
+  it.each([1, 0.5, 2147483647])('accepts %s', (value) => {
+    expect(() => validateTimeoutMs(value, 'resilience.wrap timeout')).not.toThrow();
+  });
+});
 
 describe('runWithTimeout', () => {
   it('returns the value when fn settles before the deadline and clears the timer', async () => {

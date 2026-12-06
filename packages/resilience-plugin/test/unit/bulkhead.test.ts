@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Bulkhead } from '../../src/patterns/bulkhead.ts';
+import { Bulkhead, validateBulkheadPolicy } from '../../src/patterns/bulkhead.ts';
 import { BulkheadFullError } from '../../src/errors.ts';
 
 interface Deferred<T> {
@@ -60,6 +60,69 @@ async function expectReject(promise: Promise<unknown>): Promise<unknown> {
   }
   throw new Error('expected the promise to reject');
 }
+
+describe('validateBulkheadPolicy', () => {
+  it.each([0, -1, 1.5, NaN, -Infinity])('refuses maxConcurrent %s', (maxConcurrent) => {
+    expect(() => validateBulkheadPolicy({ maxConcurrent }, 'bulkhead')).toThrow(
+      new RangeError('bulkhead: maxConcurrent must be a safe integer of at least 1, or Infinity'),
+    );
+  });
+
+  it.each([1, Infinity])('accepts maxConcurrent %s', (maxConcurrent) => {
+    expect(() => validateBulkheadPolicy({ maxConcurrent }, 'bulkhead')).not.toThrow();
+  });
+
+  it.each([-1, 1.5, NaN])('refuses maxQueue %s', (maxQueue) => {
+    expect(() => validateBulkheadPolicy({ maxConcurrent: 1, maxQueue }, 'bulkhead')).toThrow(
+      new RangeError('bulkhead: maxQueue must be a safe integer of at least 0, or Infinity'),
+    );
+  });
+
+  it.each([0, Infinity])('accepts maxQueue %s', (maxQueue) => {
+    expect(() => validateBulkheadPolicy({ maxConcurrent: 1, maxQueue }, 'bulkhead')).not.toThrow();
+  });
+
+  it('accepts an absent maxQueue', () => {
+    expect(() => validateBulkheadPolicy({ maxConcurrent: 1 }, 'bulkhead')).not.toThrow();
+  });
+
+  it('returns a copy of the policy, not the input object', () => {
+    const input = { maxConcurrent: 2, maxQueue: 3 };
+    const returned = validateBulkheadPolicy(input, 'bulkhead');
+    expect(returned).not.toBe(input);
+    expect(returned).toEqual({ maxConcurrent: 2, maxQueue: 3 });
+    expect(Object.isFrozen(returned)).toBe(true);
+  });
+});
+
+describe('Bulkhead policy validation', () => {
+  it('reads each field once and enforces the first-read value', async () => {
+    let maxConcurrentReads = 0;
+    let maxQueueReads = 0;
+    const policy = {
+      get maxConcurrent(): number {
+        maxConcurrentReads++;
+        return maxConcurrentReads === 1 ? 1 : 0;
+      },
+      get maxQueue(): number {
+        maxQueueReads++;
+        return 0;
+      },
+    };
+    const b = new Bulkhead(policy);
+    expect(maxConcurrentReads).toBe(1);
+    expect(maxQueueReads).toBe(1);
+
+    // The enforced limit is the first-read value (1): a second concurrent call
+    // is shed, not admitted under the 0 the getter would now return.
+    const d1 = deferred<string>();
+    const held = b.run(() => d1.promise);
+    const err = await expectReject(b.run(() => Promise.resolve('x')));
+    expect(err instanceof BulkheadFullError).toBe(true);
+    d1.resolve('done');
+    expect(await held).toBe('done');
+  });
+});
 
 describe('Bulkhead', () => {
   it('runs a call and returns to zero in-flight after it settles', async () => {

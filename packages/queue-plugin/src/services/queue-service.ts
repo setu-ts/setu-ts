@@ -73,6 +73,26 @@ export function resolveQueueServiceOptions(options?: {
 }
 
 /**
+ * Validates the optional `drainTimeoutMs` option at the plugin's construction entry.
+ * Internal to the package; the plugin always passes the resolved value, so only
+ * unit tests that build the service directly see the service's own default (`0`).
+ * @param value - The declared value
+ * @returns The resolved bound
+ * @throws {RangeError} For any value outside the range
+ * @since 0.14.0
+ */
+export function resolveDrainTimeoutMs(value: number | undefined): number {
+  if (value === undefined) {
+    return 10_000;
+  }
+  if (!Number.isInteger(value) || value < 0 || value > 2147483647)
+    throw new RangeError(
+      'queue-plugin: options.drainTimeoutMs must be a whole number of milliseconds from 0 to 2147483647',
+    );
+  return value;
+}
+
+/**
  * Minimal logger surface the service reports through — structurally compatible
  * with `ILogger` so the plugin can pass the resolved logger capability without
  * this package depending on the logger plugin.
@@ -136,6 +156,22 @@ export class QueueService implements IQueue {
   #generation = 0;
   #logger: QueueLogger | undefined;
   /**
+   * The promise returned by `processor().catch(...)` for every dispatched job,
+   * removed in its own `.finally`. The drain waits for these to settle.
+   */
+  readonly #running = new Set<Promise<void>>();
+  /**
+   * One promise per in-flight `#processRecurring()` call from the recurring
+   * interval, maintained like `#reserveTasks`. The drain waits for these too.
+   */
+  readonly #recurringTicks = new Set<Promise<void>>();
+  /** Set once the intake stops (the drain or the disconnect); nothing enqueues after. */
+  #intakeStopped = false;
+  /** The in-flight drain, memoised so concurrent and later calls share one. */
+  #draining: Promise<void> | null = null;
+  /** The longest a drain waits for in-flight work; the service's own default is 0. */
+  readonly #drainTimeoutMs: number;
+  /**
    * Per-loop failure state (M131a X88-9): the set of loop names currently in a
    * failure run, so a loop reports once per state change rather than per poll.
    */
@@ -162,6 +198,8 @@ export class QueueService implements IQueue {
     options?: {
       defaultMaxAttempts?: number;
       pollIntervalMs?: number;
+      /** The longest a drain waits for in-flight work; the plugin always passes the resolved bound. */
+      drainTimeoutMs?: number;
       health?: QueuePluginOptions['health'];
       retryDelayMs?: QueuePluginOptions['retryDelayMs'];
       /** Optional logger; when absent, failures are reported nowhere (see #report). */
@@ -178,6 +216,7 @@ export class QueueService implements IQueue {
     this.#runtime = runtime;
     this.#defaultMaxAttempts = options?.defaultMaxAttempts ?? 3;
     this.#pollIntervalMs = options?.pollIntervalMs ?? 1000;
+    this.#drainTimeoutMs = options?.drainTimeoutMs ?? 0;
     this.#processors = new Map();
     this.#logger = options?.logger;
     this.#collector = options?.collector;
@@ -278,14 +317,25 @@ export class QueueService implements IQueue {
     }
     await this.#adapter.connect();
     this.#connected = true;
+    // Intake restarts: the stopping flag and the memoised drain reset so the
+    // next stop drains again, and the loops restart below.
+    this.#intakeStopped = false;
+    this.#draining = null;
     for (const name of this.#processors.keys()) this.#startPreparation(name);
     this.#startWorkerLoop();
     this.#startRecurringLoop();
   }
 
   async disconnect(): Promise<void> {
-    this.#connected = false;
+    // Wait for in-flight work first, so a reserve task that has already
+    // claimed its jobs can still dispatch and its ack still lands. The
+    // generation is not bumped until the drain has settled.
+    await this.drain();
     this.#generation++;
+    this.#connected = false;
+    // Failure episodes end with the connection, so the first failure after the
+    // next `connect()` warns again whether or not the backend came back.
+    this.#loopFailing.clear();
     // Stop worker loop
     if (this.#workerHandle !== null) {
       this.#runtime.clearInterval(this.#workerHandle);
@@ -310,6 +360,92 @@ export class QueueService implements IQueue {
       this.#preparationRefused.clear();
       this.#preparationReported.clear();
       this.#preparationRetry.clear();
+    }
+  }
+
+  /**
+   * Stops intake and waits for in-flight work to settle, up to the bound.
+   *
+   * Stops the worker and recurring loops (in-flight recurring ticks are waited
+   * for below, and enqueue nothing once the intake is stopped), then waits for
+   * the in-flight reserve tasks, the in-flight recurring ticks and every
+   * dispatched processor — together, up to `drainTimeoutMs`.
+   * Claim-renewal timers keep running throughout.
+   *
+   * Memoised: concurrent and later calls share one drain, including one that
+   * timed out. Never rejects — the kernel's `runStopping` has no per-hook catch.
+   *
+   * @returns Resolves when the in-flight work settled or the bound expired
+   */
+  drain(): Promise<void> {
+    if (this.#draining !== null) {
+      return this.#draining;
+    }
+    this.#intakeStopped = true;
+    // A blocking reserve (SQS's long poll) is cancelled, not waited out: an idle
+    // poll would hold the drain to its bound and could take a job after intake
+    // stopped (M143v review, D17). A throwing adapter costs only the abort.
+    try {
+      this.#adapter.abortReserves?.();
+    } catch (error) {
+      this.#report('queue reserve abort failed', error);
+    }
+    if (this.#workerHandle !== null) {
+      this.#runtime.clearInterval(this.#workerHandle);
+      this.#workerHandle = null;
+    }
+    if (this.#recurringHandle !== null) {
+      this.#runtime.clearInterval(this.#recurringHandle);
+      this.#recurringHandle = null;
+    }
+    this.#draining = this.#drainInternal();
+    return this.#draining;
+  }
+
+  async #drainInternal(): Promise<void> {
+    // `0` does not wait — it stops intake but arms no timer.
+    if (this.#drainTimeoutMs === 0) {
+      return;
+    }
+    const { promise: expiredPromise, resolve: resolveExpired } = Promise.withResolvers<void>();
+    const deadline = this.#runtime.setTimeout(resolveExpired, this.#drainTimeoutMs);
+    try {
+      while (this.#reserveTasks.size + this.#recurringTicks.size + this.#running.size > 0) {
+        const outcome = await Promise.race<'settled' | 'expired'>([
+          Promise.allSettled([
+            ...this.#reserveTasks,
+            ...this.#recurringTicks,
+            ...this.#running,
+          ]).then(() => 'settled' as const),
+          expiredPromise.then(() => 'expired' as const),
+        ]);
+        if (outcome === 'expired') {
+          this.#reportDrainTimeout();
+          return;
+        }
+      }
+    } finally {
+      this.#runtime.clearTimeout(deadline);
+    }
+  }
+
+  /**
+   * Reports the bound expiring through the logger's `warn` (falling back to
+   * `error`), guarded: a broken logger must not take the drain down.
+   */
+  #reportDrainTimeout(): void {
+    const logger = this.#logger;
+    if (logger === undefined) {
+      return;
+    }
+    try {
+      const report = logger.warn ?? logger.error;
+      report.call(logger, 'queue drain timed out', {
+        running: this.#running.size,
+        drainTimeoutMs: this.#drainTimeoutMs,
+      });
+    } catch {
+      // A broken logger must not take the drain down.
     }
   }
 
@@ -476,6 +612,9 @@ export class QueueService implements IQueue {
   createHealthIndicator(): HealthIndicatorFn {
     const probe = this.#buildProbe();
     return async (): Promise<HealthCheckResult> => {
+      // Captured before the probe is awaited: a check that spans a
+      // `disconnect()` belongs to the connection it started on.
+      const generation = this.#generation;
       const adapterName = this.#adapter.constructor.name;
       if (!this.isReady()) {
         return { status: 'down', data: { adapter: adapterName, reachable: false } };
@@ -483,7 +622,11 @@ export class QueueService implements IQueue {
       if (probe === undefined) {
         return {
           status: 'up',
-          data: { adapter: adapterName, reachable: 'unknown', ...(await this.#collectDepths()) },
+          data: {
+            adapter: adapterName,
+            reachable: 'unknown',
+            ...(await this.#collectDepths(generation)),
+          },
         };
       }
       // Reachability FIRST, and depths only if the backend answered. Counting
@@ -500,7 +643,7 @@ export class QueueService implements IQueue {
       }
       return {
         status: 'up',
-        data: { adapter: adapterName, reachable: true, ...(await this.#collectDepths()) },
+        data: { adapter: adapterName, reachable: true, ...(await this.#collectDepths(generation)) },
       };
     };
   }
@@ -571,11 +714,14 @@ export class QueueService implements IQueue {
    *
    * @returns `{ queues }` keyed by job name, or `{}` when unavailable
    */
-  async #collectDepths(): Promise<Record<string, unknown>> {
+  async #collectDepths(generation: number): Promise<Record<string, unknown>> {
     const readDepths = this.#adapter.depths;
     if (typeof readDepths !== 'function' || this.#processors.size === 0) {
       return {};
     }
+    // Work that outlives a `disconnect()` must not write failure state into
+    // the next connection's episode: every report checks the generation the
+    // health check started on.
     const queues: Record<string, QueueDepths> = {};
     // M90b: the aggregate unfinished-work count across every name whose
     // depth read SUCCEEDED — `ready + processing` each. `dead` is excluded:
@@ -592,10 +738,10 @@ export class QueueService implements IQueue {
       } catch (error) {
         // M131a X88-9: one warn when the failure starts, nothing per poll.
         failed = true;
-        this.#loopFailed('depth-probe', error, { name });
+        if (generation === this.#generation) this.#loopFailed('depth-probe', error, { name });
       }
     }
-    if (!failed) {
+    if (!failed && generation === this.#generation) {
       this.#loopRecovered('depth-probe');
     }
     if (Object.keys(queues).length === 0) {
@@ -625,14 +771,19 @@ export class QueueService implements IQueue {
 
   #startRecurringLoop(): void {
     this.#recurringHandle = this.#runtime.setInterval(() => {
-      this.#processRecurring()
+      // A tick settling after `disconnect()` reports nothing: its outcome
+      // belongs to the connection that started it.
+      const generation = this.#generation;
+      const tick = this.#processRecurring(generation)
         .then(() => {
-          this.#loopRecovered('recurring');
+          if (generation === this.#generation) this.#loopRecovered('recurring');
         })
         .catch((error: unknown) => {
           // M131a X88-9: one warn when the failure starts, nothing per poll.
-          this.#loopFailed('recurring', error);
+          if (generation === this.#generation) this.#loopFailed('recurring', error);
         });
+      this.#recurringTicks.add(tick);
+      void tick.finally(() => this.#recurringTicks.delete(tick));
     }, this.#pollIntervalMs);
   }
 
@@ -680,13 +831,18 @@ export class QueueService implements IQueue {
           } catch (error) {
             // One name's failure must not stop the names after it this tick
             // (M106 audit R4-1); it is reported and retried on the next tick.
-            if (this.#connected && generation === this.#generation)
+            // A reserve the drain cancelled is not a failure.
+            if (this.#connected && generation === this.#generation && !this.#intakeStopped)
               this.#loopFailed(`reserve:${name}`, error, { name }, 'queue reserve failed');
             return;
           }
 
           if (!this.#connected || generation !== this.#generation) return;
-          this.#loopRecovered(`reserve:${name}`, 'queue reserve recovered', { name });
+          // After the drain starts a reserve answers no jobs, which says
+          // nothing about the backend: no recovery is reported then.
+          if (!this.#intakeStopped) {
+            this.#loopRecovered(`reserve:${name}`, 'queue reserve recovered', { name });
+          }
 
           for (const storedJob of jobs) {
             // Increment in-flight counter
@@ -835,12 +991,15 @@ export class QueueService implements IQueue {
     // call (ack / requeue / deadLetter) still rejects, and this promise is not
     // awaited: without a catch that rejection escapes and terminates the process.
     // The catch must NOT decrement inFlight — the finally above already did.
-    processor().catch((error: unknown) => {
+    // The promise is tracked so the drain can await the job's settlement.
+    const task = processor().catch((error: unknown) => {
       this.#report('queue job settlement failed', error, {
         job: storedJob.id,
         name: storedJob.name,
       });
     });
+    this.#running.add(task);
+    void task.finally(() => this.#running.delete(task));
   }
 
   /**
@@ -862,12 +1021,17 @@ export class QueueService implements IQueue {
     }
   }
 
-  async #processRecurring(): Promise<void> {
+  async #processRecurring(generation: number): Promise<void> {
     const now = this.#runtime.now();
 
     const due = await this.#adapter.fetchRecurringDue(now);
 
     for (const rec of due) {
+      // Intake is stopped by the drain: nothing is enqueued once the flag is
+      // set, and the entry stays due for the next intake.
+      if (this.#intakeStopped) {
+        return;
+      }
       // Enqueue a concrete job. A failure is reported and leaves this entry
       // due, so it is retried next tick, without stopping the entries after
       // it (M106 audit R4-1).
@@ -881,17 +1045,21 @@ export class QueueService implements IQueue {
           availableAtMs: now,
         });
       } catch (error) {
-        this.#loopFailed(
-          `recurring-enqueue:${rec.id}`,
-          error,
-          { name: rec.name },
-          'queue recurring enqueue failed',
-        );
+        if (generation === this.#generation) {
+          this.#loopFailed(
+            `recurring-enqueue:${rec.id}`,
+            error,
+            { name: rec.name },
+            'queue recurring enqueue failed',
+          );
+        }
         continue;
       }
-      this.#loopRecovered(`recurring-enqueue:${rec.id}`, 'queue recurring enqueue recovered', {
-        name: rec.name,
-      });
+      if (generation === this.#generation) {
+        this.#loopRecovered(`recurring-enqueue:${rec.id}`, 'queue recurring enqueue recovered', {
+          name: rec.name,
+        });
+      }
 
       // Advance the recurring schedule
       try {

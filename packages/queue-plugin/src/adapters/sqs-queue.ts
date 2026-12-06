@@ -387,6 +387,8 @@ export class SqsQueue implements QueueAdapter {
   readonly #requestTimeoutMs: number;
   readonly #waitTimeSeconds: number;
   readonly #receives = new Set<AbortController>();
+  /** Set by `abortReserves()` when a drain starts; cleared by `connect()`. */
+  #reservesAborted = false;
   /**
    * Probes every distinct configured queue URL when getQueueAttributes exists;
    * otherwise delegates to an injected isHealthy or stays absent (unknown).
@@ -495,6 +497,7 @@ export class SqsQueue implements QueueAdapter {
   }
 
   async connect(): Promise<void> {
+    this.#reservesAborted = false;
     if (this.#ready) return;
 
     if (this.#runtime.platform() === 'cloudflare-workers') {
@@ -568,6 +571,21 @@ export class SqsQueue implements QueueAdapter {
     } else {
       delete this.isHealthy;
     }
+  }
+
+  /**
+   * Aborts every in-flight long poll and answers later reserves with no jobs
+   * until the next `connect()`, so a stopping consumer neither waits out an
+   * idle `waitTimeSeconds` nor receives a message after intake stopped. A
+   * message whose receive is aborted mid-response becomes visible again after
+   * the visibility timeout, as on `disconnect()`. `QueueService` calls it when
+   * its shutdown drain starts; an application has no reason to call it.
+   *
+   * @since 0.14.0
+   */
+  abortReserves(): void {
+    this.#reservesAborted = true;
+    for (const controller of this.#receives) controller.abort(new Error('SqsQueue is draining'));
   }
 
   async disconnect(): Promise<void> {
@@ -679,6 +697,8 @@ export class SqsQueue implements QueueAdapter {
       throw new Error('SqsQueue is not connected');
     const queueUrl = this.#getQueueUrl(name);
     const target = this.#targets.get(name)!;
+    // A drain has started: open no new long poll.
+    if (this.#reservesAborted) return [];
     const receivedAtMs = this.#runtime.now();
     const controller = new AbortController();
     this.#receives.add(controller);

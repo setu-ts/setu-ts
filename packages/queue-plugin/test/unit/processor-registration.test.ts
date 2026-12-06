@@ -62,6 +62,7 @@ function createHarness(): Harness {
       onInit: (hook: () => void | Promise<void>): void => {
         initHooks.push(hook);
       },
+      onStopping: (_hook: () => void | Promise<void>): void => {},
     },
   } as unknown as IPluginContext;
 

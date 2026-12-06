@@ -78,6 +78,15 @@ describe('ResiliencePlugin', () => {
   });
 });
 
+it('refuses a defaultBulkhead with maxConcurrent below 1 at registration', () => {
+  const { ctx, registeredServices } = createFakeContext();
+  const plugin = ResiliencePlugin({ defaultBulkhead: { maxConcurrent: 0 } });
+  expect(() => plugin.register(ctx)).toThrow(
+    'ResiliencePlugin.defaultBulkhead: maxConcurrent must be a safe integer of at least 1, or Infinity',
+  );
+  expect(registeredServices.size).toBe(0);
+});
+
 it.each([
   { limit: 0, delay: 0 },
   { limit: 1, delay: -1 },

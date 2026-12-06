@@ -272,6 +272,12 @@ export interface QueuePluginOptions {
   /** Poll interval for worker loop (default 1000ms). */
   pollIntervalMs?: number;
   /**
+   * The longest `stop()` waits for running jobs before the adapter disconnects. A
+   * whole number of milliseconds from 0 to 2147483647; `0` does not wait. Default 10000.
+   * @since 0.14.0
+   */
+  drainTimeoutMs?: number;
+  /**
    * Queue name prefix for RabbitMQ adapter (default 'he.queue'). Queue names are
    * `<prefix>.<name>.ready|.delay|.dead`, each at most 255 UTF-8 bytes; a prefix
    * over 247 bytes is refused at construction, and a job name that does not fit

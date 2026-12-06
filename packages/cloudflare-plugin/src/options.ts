@@ -27,7 +27,10 @@ export interface KvCacheOptions {
    * recommended whenever the namespace is shared.
    */
   readonly prefix?: string;
-  /** TTL in seconds applied when `set` omits one. Omitted means no expiry. */
+  /**
+   * TTL in seconds applied when `set` omits one. Omitted means no expiry.
+   * Must be a finite number of seconds; refused at `register()` otherwise.
+   */
   readonly defaultTtlSeconds?: number;
 }
 
