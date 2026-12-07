@@ -1282,6 +1282,10 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   `plans/archive/` on completion in the milestone's own PR; plans and `ROADMAP.md` live on `develop`
   only, never on `main`. All other prompts/notes are scratchpad only and never committed (see the
   plan-cleanup rule in "Before reporting a task done").
+- `CHANGELOG.md` is one line per change; `docs/upgrading.md` is one short step per change a reader
+  must act on. The reasoning, review findings and row ids go in the merge request description.
+  `docs/releasing.md` ("Writing the CHANGELOG and the upgrade guide") has the shape, and
+  `check:docs` refuses an entry or a step over its length.
 - Package tests use `describe`, `it`, hooks, and `expect` from `vitest` in
   `test/{unit,integration,e2e}/` and run on Node 24. Root `test/` also imports `vitest` and runs in
   the `tooling` member. Deno-only proofs use the same Vitest-shaped files through the Deno-lane

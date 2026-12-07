@@ -899,6 +899,12 @@ setu workspace rpc orders grpc                  # one member
 setu workspace rpc orders http --dry-run        # print the plan, write nothing
 ```
 
+`setu workspace broker nats` warns once per string literal whose topic NATS would refuse, in `src/`
+and `setu.config.ts`, naming the file and line, then goes ahead. Only files that import
+`@setu-ts/messaging-plugin` or name `CAPABILITIES.MESSAGING` are scanned, and only string literals
+in them; a topic held in a constant or built at run time is not guessed at. An in-process event name
+in a scanned file is read too.
+
 <!-- version:history -->
 
 A change rewrites the files the CLI owns — each affected member's module and the manifest, and for a
@@ -1104,6 +1110,15 @@ inside a workspace. Replace the link with the directory it points at, then run s
 ```
 
 The logical path is used only to refuse; it never authorizes a write.
+
+The same refusal covers `add`, `generate`, `sync`, `client`, `build` and `devtool enable`: each
+exits 1, writing nothing, when the member is reached through a symbolic link. `setu check` at the
+workspace root reports a linked member the same way, exits 1, and goes on checking the other
+members. Run inside a member, the check walks both the shell's logical working directory and the
+physical `--dir` target, so `..` cannot escape the logical workspace and reach a linked member
+elsewhere. A link in an ancestor above the workspace moves both paths alike and is not refused. When
+the shell exports no logical `PWD` and the command runs inside the link's target, there is no
+logical chain to walk, so that case is not detected.
 
 ### Where cards come from
 
@@ -1389,7 +1404,7 @@ Deno full-stack prefixes its check task with `deno task build && `. The generate
 `start:debug` and `start` scripts do not run the wiring gate, so the edit loop is never blocked. The
 CLI generates no CI workflow; in your own, run `npm run check` (or `deno task check`). A project
 scaffolded before this change gets the script from
-[the upgrade guide](./upgrading.md#setu-check-in-the-generated-check-script-m118-0110-setu-tscli).
+[the upgrade guide](./upgrading.md#setu-check-in-the-generated-check-script).
 
 `check` and `sync` are built-in verbs, so they take precedence over a plugin command of the same
 name.

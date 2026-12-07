@@ -251,7 +251,7 @@ arise in this diff). A class left unaddressed is an incomplete audit.
     (M90a X32-6), and no attacker-controlled input into a backtracking regular expression.
 14. **Secure defaults.** Every new security-relevant option defaults to the most secure value
     (`AI_GUIDELINES.md` §13.4). A changed default is a breaking change and needs a `CHANGELOG.md`
-    entry with migration text naming what restores the old behavior.
+    entry and a `docs/upgrading.md` step naming what restores the old behavior.
 15. **Deployment surface.** A listener binds loopback unless the design says otherwise (M98b binds
     `127.0.0.1` only); Deno permissions in `deno.json` tasks are scoped to exact hosts, variables,
     and paths rather than blanket grants; a new npm dependency passes `pnpm run audit:ci`; and every

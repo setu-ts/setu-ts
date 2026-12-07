@@ -80,13 +80,7 @@ describe('M143d workspace documentation claims', () => {
   });
 
   it('scopes unknown deploy warnings to every command that rewrites or deploys workspace files', async () => {
-    for (const path of [
-      'docs/cli.md',
-      'docs/deployment.md',
-      'PUBLIC_API.md',
-      'docs/upgrading.md',
-      'CHANGELOG.md',
-    ]) {
+    for (const path of ['docs/cli.md', 'docs/deployment.md', 'PUBLIC_API.md']) {
       const text = await document(path);
       expect(text, path).toContain(
         'one warning per unknown key, per run, from the commands that rewrite or deploy workspace files',
@@ -111,11 +105,6 @@ describe('M143d workspace documentation claims', () => {
     for (const path of ['docs/cli.md', 'docs/deployment.md', 'PUBLIC_API.md']) {
       expect(await document(path), path).toContain('at most the effective `resources.memoryLimit`');
     }
-    for (const path of ['docs/upgrading.md', 'CHANGELOG.md']) {
-      expect(await document(path), path).toContain(
-        'a memory request may not exceed its effective memory limit',
-      );
-    }
   });
 
   it('documents a Deployment and two Services per member', async () => {
@@ -127,9 +116,9 @@ describe('M143d workspace documentation claims', () => {
   });
 
   it('documents standalone Compose names and the add warning', async () => {
-    for (const path of ['CHANGELOG.md', 'docs/upgrading.md']) {
+    for (const path of ['docs/deployment.md']) {
       const text = await document(path);
-      expect(text, path).toContain('standalone');
+      expect(text, path).toContain('A standalone');
       expect(text, path).toContain('`docker/compose.yaml`');
       expect(text, path).toContain('`name: <slug>`');
       expect(text, path).toContain(
@@ -168,7 +157,7 @@ describe('M143d workspace documentation claims', () => {
   });
 
   it('documents all three interruption lines and the shared SIGINT runner', async () => {
-    for (const path of ['CHANGELOG.md', 'docs/upgrading.md']) {
+    for (const path of ['docs/deployment.md']) {
       const text = await document(path);
       expect(text, path).toContain('Interrupted while building; nothing was applied.');
       expect(text, path).toContain('Interrupted after building <members>; nothing was applied.');
@@ -179,9 +168,9 @@ describe('M143d workspace documentation claims', () => {
       expect(text, path).toContain(
         'again with `--context=<name>` and the same options, to finish.',
       );
-      expect(text, path).toContain('`createCommandRunner`');
-      expect(text, path).toContain("killSignal: 'SIGINT'");
-      expect(text, path).toContain('any CLI command');
+      expect(text, path).toContain(
+        'Every external command the CLI runs (`docker`, `kubectl`, `kind`) is sent SIGINT',
+      );
     }
   });
 
@@ -196,7 +185,7 @@ describe('M143d workspace documentation claims', () => {
   });
 
   it('documents the combined Compose and Docker slug grammar', async () => {
-    for (const path of ['CHANGELOG.md', 'docs/upgrading.md', 'PUBLIC_API.md']) {
+    for (const path of ['docs/cli.md', 'docs/deployment.md', 'PUBLIC_API.md']) {
       const text = await document(path);
       expect(text, path).toContain('single `_`');
       expect(text, path).toContain('double `__`');
@@ -236,16 +225,14 @@ describe('M143d workspace documentation claims', () => {
   });
 
   it('keeps the upgrade probe bounds out of a rendered list and states the NATS literal limit', async () => {
-    const upgrading = await document('docs/upgrading.md');
-    expect(upgrading).toContain(
-      '`periodSeconds` and healthcheck `retries` are integers from 1 through 2147483647',
+    const deployment = await document('docs/deployment.md');
+    expect(deployment).toContain(
+      '| `readiness.periodSeconds` / `liveness.periodSeconds` | An integer from 1 through 2147483647.',
     );
-    expect(upgrading).toContain(
+    expect(deployment).toContain('| `healthcheck.retries` | An integer from 1 through 2147483647.');
+    expect(await document('docs/cli.md')).toContain(
       'and only string literals in them; a topic held in a constant or built at run time is not',
     );
-    const raw = await readFile(new URL('docs/upgrading.md', ROOT), 'utf8');
-    const deployNote = raw.slice(raw.indexOf('**Workspaces carry'), raw.indexOf('Deploy compares'));
-    expect(deployNote).not.toMatch(/^\d+\./m);
   });
 
   it('uses the measured data-endpoint mechanism for the unconfigured Service Bus probe', async () => {
@@ -276,7 +263,7 @@ describe('M143d workspace documentation claims', () => {
   });
 
   it("documents adopt's move/write overlap refusal", async () => {
-    for (const path of ['CHANGELOG.md', 'docs/upgrading.md', 'packages/cli/README.md']) {
+    for (const path of ['packages/cli/README.md']) {
       const text = await document(path);
       expect(text, path).toContain('move/write overlap');
       expect(text, path).toContain('exit 1');
@@ -295,9 +282,9 @@ describe('M143d workspace documentation claims', () => {
   });
 
   it('checks logical and physical member paths without refusing an ancestor link', async () => {
-    const upgrading = await document('docs/upgrading.md');
-    expect(upgrading).toContain('logical working directory');
-    expect(upgrading).toContain('physical `--dir` target');
-    expect(upgrading).toContain('ancestor above the workspace');
+    const cli = await document('docs/cli.md');
+    expect(cli).toContain('logical working directory');
+    expect(cli).toContain('physical `--dir` target');
+    expect(cli).toContain('ancestor above the workspace');
   });
 });

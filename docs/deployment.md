@@ -673,6 +673,15 @@ filled in, then waits for `kubectl rollout status` (`--timeout`, default `120s`)
 deploy refuses a `k8s/members.yaml` that differs from the manifest's render; root `setu sync`
 regenerates it.
 
+Ctrl-C during `setu workspace build` or `setu workspace deploy` exits 130 with one line naming what
+had happened: `Interrupted while building; nothing was applied.` when no image finished,
+`Interrupted after building <members>; nothing was applied.` after at least one, or
+``Interrupted while applying; run the same `setu workspace deploy` command again, with the same options, to finish.``
+after the build. A deploy run without `--context` names the context it was applying to
+(``Interrupted while applying to context <name>; … again with `--context=<name>` and the same options, to finish.``),
+so the retry cannot land on another cluster if the current context changes. Every external command
+the CLI runs (`docker`, `kubectl`, `kind`) is sent SIGINT when the run is interrupted.
+
 For an authenticated image registry, pass `--pull-secret <name>` once per existing registry Secret
 in that namespace. Deploy checks the namespace and Secret names before building, including under
 `--dry-run`, and adds their names to each member's pod `imagePullSecrets` in the applied manifest.
@@ -963,10 +972,14 @@ that a generated secret is set in the shell and passed with `-e` (see
 [Deploy a scaffolded project](#deploy-a-scaffolded-project)); the image installs and builds inside
 its own build stage. A Workers project emits neither, because it is not a container. A standalone
 template with `--broker` or `--queue` can additionally emit `docker/compose.yaml` for the selected
-backing services; that does not supply a Kubernetes manifest. Use a workspace
-(`setu new --workspace`, then `setu generate app`) for generated per-member deployment artifacts, or
-`setu adopt` to bring an existing project into a workspace. For an independently maintained image,
-adapt the generated `Dockerfile`'s entrypoint and dependency installation to your runtime.
+backing services; that does not supply a Kubernetes manifest. That file starts with `name: <slug>`,
+the project's Compose name. When a developer-owned `docker/compose.yaml` shows no top-level `name:`
+line (plain or quoted key), `setu add` prints
+`shows no top-level name: line; unless it names its project another way, add this near the top` and
+leaves the file in place. Use a workspace (`setu new --workspace`, then `setu generate app`) for
+generated per-member deployment artifacts, or `setu adopt` to bring an existing project into a
+workspace. For an independently maintained image, adapt the generated `Dockerfile`'s entrypoint and
+dependency installation to your runtime.
 
 ## Backup and restore
 

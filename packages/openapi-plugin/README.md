@@ -499,7 +499,7 @@ Distinct ids can still sanitize to the same SDK method: declared `getUsers` besi
 `GET /users` (derived `get-users`) is valid OpenAPI, but `@setu-ts/sdk` refuses it with
 `Duplicate operation name`. Choose ids that also yield distinct TypeScript names when generating
 clients. See
-[the upgrade guide](https://github.com/setu-ts/setu-ts/blob/main/docs/upgrading.md#declared-apioperation-ids-and-descriptions-0100)
+[the upgrade guide](https://github.com/setu-ts/setu-ts/blob/main/docs/upgrading.md#declared-apioperation-ids-and-descriptions)
 for generated-name changes.
 
 ## Documenting authentication

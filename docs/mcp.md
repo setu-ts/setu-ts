@@ -674,8 +674,8 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
 ## Security intent and scopes
 
 This example uses
-[resource-server authentication](./upgrading.md#resource-server-authentication-m132-setu-tsauth-plugin-setu-tscommon)
-and `requireScopes('items:read')` / `requireScopes('items:write')`. A read-only token lists exactly
+[resource-server authentication](./upgrading.md#401s-and-scope-403s-carry-www-authenticate) and
+`requireScopes('items:read')` / `requireScopes('items:write')`. A read-only token lists exactly
 `list_items` and `read_item`; a read/write token sees all four. Roles, permissions and policy checks
 still run on the route and do not filter the list.
 
