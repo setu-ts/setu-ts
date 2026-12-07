@@ -31,6 +31,8 @@ import {
   checkRequiredGuides,
   checkVersionClaims,
   collectMarkdown,
+  findLongChangelogEntries,
+  findLongUpgradeSteps,
   findMalformedTableRows,
   findSwallowedHeadings,
   POST_ALPHA_MINOR_LINES,
@@ -1116,6 +1118,185 @@ describe('documentation gate — release-breaking links (M119i)', () => {
     const source = '## [0.9.0]\n\n- breaking; see docs/upgrading.md (Unreleased)\n';
     const findings = checkDocument('CHANGELOG.md', source);
     expect(findings.some((f) => f.message.includes('Unreleased'))).toBe(true);
+  });
+});
+
+describe('documentation gate — changelog entry and upgrade step length', () => {
+  /**
+   * Builds `count` whitespace-separated words, numbered, so a reported count
+   * can be traced back to the exact text that produced it.
+   */
+  function words(count: number): string {
+    return Array.from({ length: count }, (_, index) => `w${index + 1}`).join(' ');
+  }
+
+  function fencesOf(lines: readonly string[]): readonly boolean[] {
+    return scanFences(lines).fenced;
+  }
+
+  it('passes an entry of exactly 60 words and reports 61 with its line and count', () => {
+    // The counter counts every whitespace-separated token, the entry's `- `
+    // marker included: the marker plus 59 words is exactly 60.
+    const atLimit = [`- ${words(59)}`];
+    expect(findLongChangelogEntries(atLimit, fencesOf(atLimit))).toEqual([]);
+
+    // One token more is over the limit, reported at the entry's first line.
+    const overLimit = [`- ${words(60)}`];
+    expect(findLongChangelogEntries(overLimit, fencesOf(overLimit))).toEqual([
+      { line: 1, words: 61 },
+    ]);
+  });
+
+  it('counts a two-space continuation line with its entry', () => {
+    // 30 tokens on the entry line (marker + 29 words) and 31 on the
+    // continuation: one entry of 61 words, reported at its first line.
+    const lines = [`- ${words(29)}`, `  ${words(31)}`];
+    expect(findLongChangelogEntries(lines, fencesOf(lines))).toEqual([{ line: 1, words: 61 }]);
+
+    // One word fewer on the continuation is exactly 60 and passes.
+    const under = [`- ${words(29)}`, `  ${words(30)}`];
+    expect(findLongChangelogEntries(under, fencesOf(under))).toEqual([]);
+  });
+
+  it('counts a link target as no words', () => {
+    // `[upgrade step](docs/upgrading.md#a-very-long-anchor)` collapses to its
+    // label: the marker, 58 words and the two label tokens are the entry's 61
+    // words, and the target adds nothing.
+    const withTarget = [`- ${words(58)} [upgrade step](docs/upgrading.md#a-very-long-anchor)`];
+    expect(findLongChangelogEntries(withTarget, fencesOf(withTarget))).toEqual([
+      { line: 1, words: 61 },
+    ]);
+
+    // The collapse is what a target carrying spaces needs: the title's words
+    // vanish with the target instead of pushing the entry over the limit.
+    const withTitle = [
+      `- ${words(58)} [upgrade step](docs/upgrading.md#a "a title of many words")`,
+    ];
+    expect(findLongChangelogEntries(withTitle, fencesOf(withTitle))).toEqual([
+      { line: 1, words: 61 },
+    ]);
+  });
+
+  it('skips entries and steps in a 0.1.0-alpha section, and checks the release after it', () => {
+    // A long entry under an alpha heading is exempt; the same entry under the
+    // next release's heading is reported, so the exemption ends at that `##`.
+    const changelog = [
+      '## [0.1.0-alpha.3] — 2026-07-30',
+      '',
+      `- ${words(60)}`,
+      '',
+      '## [0.1.0-alpha.2] — 2026-07-28',
+      '',
+      `- ${words(60)}`,
+      '',
+    ];
+    expect(findLongChangelogEntries(changelog, fencesOf(changelog))).toEqual([]);
+    const after = [
+      '## [0.1.0-alpha.3] — 2026-07-30',
+      `- ${words(60)}`,
+      '## [0.2.0] — 2026-09-02',
+      `- ${words(60)}`,
+    ];
+    expect(findLongChangelogEntries(after, fencesOf(after))).toEqual([{ line: 4, words: 61 }]);
+
+    // The guide's bare `## 0.1.0-alpha.N` form is exempt too, and a fenced
+    // `## 0.2.0` inside the alpha section does not end it.
+    const guide = [
+      '## 0.1.0-alpha.10',
+      '### old step',
+      words(121),
+      '```markdown',
+      '## 0.2.0',
+      '```',
+      '### another old step',
+      words(121),
+      '## 0.2.0',
+      '### new step',
+      words(121),
+    ];
+    expect(findLongUpgradeSteps(guide, fencesOf(guide))).toEqual([{ line: 10, words: 121 }]);
+  });
+
+  it('ignores a "- " line inside a fenced block', () => {
+    // 61 tokens of entry-shaped text inside a fence: an example, not an entry.
+    const lines = ['```markdown', `- ${words(60)}`, '```'];
+    expect(findLongChangelogEntries(lines, fencesOf(lines))).toEqual([]);
+
+    // A two-space-indented fence ends an entry too: its lines are fenced, so
+    // they are not continuation prose.
+    const indentedFence = [`- ${words(30)}`, '  ```markdown', '  const x = 1;', '  ```'];
+    expect(findLongChangelogEntries(indentedFence, fencesOf(indentedFence))).toEqual([]);
+  });
+
+  it('ends an entry at a blank line, a heading, and the next "- " line', () => {
+    // The heading ends the first entry, so its words do not join it; the next
+    // "- " starts a fresh entry, whose continuation stays under the limit.
+    const afterHeading = [`- ${words(61)}`, `## ${words(5)}`, `- ${words(10)}`, `  ${words(10)}`];
+    expect(findLongChangelogEntries(afterHeading, fencesOf(afterHeading))).toEqual([
+      { line: 1, words: 62 },
+    ]);
+
+    // A blank line ends the entry too — including one holding only spaces —
+    // and the indented line below starts no entry of its own.
+    const afterBlank = [`- ${words(30)}`, '   ', `  ${words(40)}`];
+    expect(findLongChangelogEntries(afterBlank, fencesOf(afterBlank))).toEqual([]);
+  });
+
+  it('passes a step of exactly 120 prose words and reports 121', () => {
+    // The heading is not counted: 120 prose words across two lines pass.
+    const atLimit = ['### `ctx.options` is removed', words(60), words(60)];
+    expect(findLongUpgradeSteps(atLimit, fencesOf(atLimit))).toEqual([]);
+
+    // One word more is reported at the heading's line with its count.
+    const overLimit = ['### `ctx.options` is removed', words(60), words(61)];
+    expect(findLongUpgradeSteps(overLimit, fencesOf(overLimit))).toEqual([{ line: 1, words: 121 }]);
+  });
+
+  it('excludes fenced code, the fence lines and HTML comments from a step', () => {
+    // 21 prose words. The fenced block (a heading-shaped line plus 99 words),
+    // its two delimiter lines and the comment line (100 words) are excluded:
+    // counting any of them would push the step past 120 and report it.
+    const lines = [
+      '### A step',
+      `  ${words(10)}`,
+      '```markdown',
+      '## Not a heading — fenced lines never end a step',
+      words(99),
+      '```',
+      `<!-- ${words(100)} -->`,
+      words(11),
+    ];
+    expect(findLongUpgradeSteps(lines, fencesOf(lines))).toEqual([]);
+  });
+
+  it('ends a step at a "## " heading', () => {
+    // The step's own prose is 60 words — at the limit. The `## ` heading ends
+    // the step, and the 90 words below it belong to the next section, not to
+    // this step: did the heading not end it, the step would report 152.
+    const lines = ['### A step', words(60), '## Next section', words(90)];
+    expect(findLongUpgradeSteps(lines, fencesOf(lines))).toEqual([]);
+  });
+
+  it('reports a long entry or step only in CHANGELOG.md and docs/upgrading.md', () => {
+    const entrySource = ['# T', '', `- ${words(61)}`, ''].join('\n');
+    const changelogFindings = checkDocument('CHANGELOG.md', entrySource);
+    expect(changelogFindings).toHaveLength(1);
+    expect(changelogFindings[0]?.line).toBe(3);
+    expect(changelogFindings[0]?.message).toContain('CHANGELOG entry has 62 words');
+    expect(changelogFindings[0]?.message).toContain('the limit is 60');
+    expect(changelogFindings[0]?.message).toContain('docs/releasing.md');
+
+    const stepSource = ['# T', '', '### A step', words(121), ''].join('\n');
+    const stepFindings = checkDocument('docs/upgrading.md', stepSource);
+    expect(stepFindings).toHaveLength(1);
+    expect(stepFindings[0]?.line).toBe(3);
+    expect(stepFindings[0]?.message).toContain('Upgrade step has 121 words of prose');
+    expect(stepFindings[0]?.message).toContain('the limit is 120');
+    expect(stepFindings[0]?.message).toContain('docs/releasing.md');
+
+    // The same text in any other file reports neither.
+    expect(checkDocument('README.md', entrySource)).toEqual([]);
+    expect(checkDocument('README.md', stepSource)).toEqual([]);
   });
 });
 

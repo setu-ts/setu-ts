@@ -96,6 +96,73 @@ no session outlives a sitting.
 The procedure follows [npm trusted publishing](https://docs.npmjs.com/trusted-publishers) and
 [npm trust](https://docs.npmjs.com/cli/v11/commands/npm-trust).
 
+## Writing the CHANGELOG and the upgrade guide
+
+Each file answers one question, and each answer is short:
+
+- **`CHANGELOG.md` — what changed.** One line per change, linked to its merge request.
+- **`docs/upgrading.md` — what a reader must do.** One step per change that needs action.
+- **The merge request description — why, and everything else.** The reasoning, review findings,
+  smoke-register row ids, exact error texts and edge cases. Package READMEs and `PUBLIC_API.md` stay
+  the full reference for behaviour.
+
+### A CHANGELOG entry
+
+Sections follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): `### Breaking changes`
+first, then `### Added`, `### Changed`, `### Fixed` and `### Security`, each only when it has
+entries. An entry is one or two sentences, about 40 words; `check:docs` refuses one over 60 (the
+`0.1.0-alpha` sections are exempt).
+
+```markdown
+### Breaking changes
+
+- **BREAKING — kernel, common** (M143s, !16) — `IPluginContext.options` is removed; read options in
+  the plugin factory ([upgrade step](docs/upgrading.md#iplugincontextoptions-is-removed)).
+
+### Changed
+
+- **kernel** (M143s, !16) — Every stopping, shutdown and close hook now runs even when one fails;
+  one failure is rethrown as itself, several reject together as an `AggregateError`.
+```
+
+- **The lead** names the packages by folder name (`kernel`, `auth-plugin`, `rest-starter`), then the
+  milestone and merge request in parentheses on the entry's first line: `(M143s, !16)`, `(!21)`
+  without a milestone, `#N` for a GitHub pull request merged before the move to GitLab.
+  `release:verify` finds a milestone's entry by that `(M<id>` and a merge request by its `!N`.
+- **Name every new export.** `check:changelog-coverage` refuses an export added to a published
+  barrel that `Unreleased` does not name.
+- **A breaking change** goes under `### Breaking changes`, keeps the `BREAKING —` lead (the release
+  shape check counts it), and, when it asks the reader to act, links its upgrade step.
+- **Leave out** how the defect was found, review history, row ids, exact error messages and every
+  edge case; they belong in the merge request description.
+
+### An upgrade-guide step
+
+A step exists only when a reader must change something. A change with nothing to do stays in the
+CHANGELOG. `check:docs` refuses a step with more than 120 words of prose (code blocks excluded; the
+`0.1.0-alpha` sections are exempt).
+
+````markdown
+### `ctx.options` is removed
+
+**Who:** plugins that read `ctx.options`, and tests that build an `IPluginContext` by hand.
+
+```typescript
+// Before
+register(ctx) { start(ctx.options); }
+// After: the factory's closure holds the options
+register() { start(options); }
+```
+
+Delete `options` from hand-built `IPluginContext` objects in tests.
+````
+
+- **The heading** says what changes and names its subject in backticks; every backticked word must
+  appear in that release's CHANGELOG section (`test/docs-gate.test.ts` checks it). Name packages on
+  the **Who:** line, not in the heading.
+- **The body** is a **Who:** line, then a Before/After code pair or one to three bullets, then at
+  most a line on the way back to the old behaviour where one exists.
+
 ## Cutting a release
 
 ### 1. Prepare on a release branch
@@ -211,13 +278,12 @@ own placeholder and trust configuration before their first real release.
     the bump.
   - **The CHANGELOG's references to "`docs/upgrading.md`, Unreleased"** are renamed with the
     headings.
-- Add the release's `CHANGELOG.md` entry.
-- **A release that carries reader action adds a `docs/upgrading.md` entry.** The CHANGELOG records
-  what the framework changed; the guide records what a reader must change in their own project. The
-  two answer different questions, and an entry that demands reader action — a breaking change to
+- Add the release's `CHANGELOG.md` entry, in the shape
+  [Writing the CHANGELOG and the upgrade guide](#writing-the-changelog-and-the-upgrade-guide) sets.
+- **A release that carries reader action adds a `docs/upgrading.md` step.** A breaking change to
   published or generated output, a required member added to a public interface, a manifest or
-  compiler-option edit — belongs in the guide, not buried in a feature entry. A release with none
-  needs no entry.
+  compiler-option edit: each gets a step in the guide, not a sentence buried in a feature entry. A
+  release with none needs no step.
 - **Rename `docs/upgrading.md`'s `## Unreleased` heading to the version being cut**, the same way
   the CHANGELOG's is renamed. Milestones file their reader actions under `Unreleased` as they land,
   so this step is a rename rather than a recall — which is the point: reconstructing what several

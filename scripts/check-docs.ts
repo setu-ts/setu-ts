@@ -596,6 +596,171 @@ export function findMalformedTableRows(
 }
 
 /**
+ * The word limit for one `CHANGELOG.md` entry, as `docs/releasing.md` sets it:
+ * an entry is one or two sentences, about 40 words, and `check:docs` refuses
+ * one over this. What is counted: every whitespace-separated token of the
+ * entry — its `- ` marker included — after each Markdown link target, the
+ * `](…)` after its label, has been collapsed away, so a long anchor or URL
+ * adds no words of its own.
+ */
+export const CHANGELOG_ENTRY_WORD_LIMIT = 60;
+
+/**
+ * The word limit for one `docs/upgrading.md` step's prose, as
+ * `docs/releasing.md` sets it: `check:docs` refuses a step with more than this
+ * many words of prose, code blocks excluded. What is counted: every
+ * whitespace-separated token of every line of the step that is neither fenced
+ * nor an HTML comment line, with Markdown link targets collapsed as for
+ * {@linkcode CHANGELOG_ENTRY_WORD_LIMIT}. The step's `### ` heading is not
+ * counted.
+ */
+export const UPGRADE_STEP_WORD_LIMIT = 120;
+
+/**
+ * A `##` heading that opens a `0.1.0-alpha.N` release section, in either file's
+ * form (`## [0.1.0-alpha.3] — …` in the CHANGELOG, `## 0.1.0-alpha.3` in the
+ * upgrade guide). The alpha sections predate the length rules and are kept as
+ * they were written, so both length checks skip them.
+ */
+const ALPHA_SECTION_HEADING = /^## \[?0\.1\.0-alpha\./;
+
+/**
+ * Marks the lines that sit inside a `0.1.0-alpha.N` release section: from an
+ * unfenced {@linkcode ALPHA_SECTION_HEADING} up to the next unfenced `## `
+ * heading, the alpha heading itself included.
+ *
+ * @param lines - The document's lines
+ * @param fenced - Per-line fenced flags from {@linkcode scanFences}
+ * @returns One flag per line, true inside an alpha section
+ */
+function alphaSectionLines(lines: readonly string[], fenced: readonly boolean[]): boolean[] {
+  let inAlpha = false;
+  return lines.map((line, index) => {
+    if (fenced[index] !== true && line.startsWith('## ')) {
+      inAlpha = ALPHA_SECTION_HEADING.test(line);
+    }
+    return inAlpha;
+  });
+}
+
+/** A line that is nothing but an HTML comment: `<!-- … -->`. */
+const HTML_COMMENT_LINE = /^\s*<!--.*-->\s*$/;
+
+/**
+ * Counts the words in one or more lines of Markdown prose.
+ *
+ * Every whitespace-separated token counts, with one removal: each Markdown
+ * link's target — the `](…)` following its label — is collapsed to `]` first,
+ * so a long anchor or URL, and any title carried beside it, contribute no
+ * words. Without the collapse a target holding spaces would be counted as the
+ * prose it is not.
+ *
+ * @param lines - The prose lines, in document order
+ * @returns The number of words, as both length rules count them
+ */
+function countWords(lines: readonly string[]): number {
+  return lines
+    .join('\n')
+    .replace(/\]\([^)]*\)/g, ']')
+    .split(/\s+/)
+    .filter((word) => word !== '').length;
+}
+
+/**
+ * Finds the `CHANGELOG.md` entries over {@linkcode CHANGELOG_ENTRY_WORD_LIMIT}.
+ *
+ * An entry starts at an unfenced line that begins with `- ` at column 0 and
+ * continues over the following lines that begin with two spaces. A blank line
+ * — including one holding only spaces — a heading, a fenced line, or the next
+ * `- ` line ends it, so what follows belongs to no entry and is counted
+ * nowhere. The words counted are the entry's own lines' — see
+ * {@linkcode countWords}. An entry in a `0.1.0-alpha.N` section is not checked
+ * (see {@linkcode ALPHA_SECTION_HEADING}).
+ *
+ * @param lines - The document's lines
+ * @param fenced - Per-line fenced flags from {@linkcode scanFences}
+ * @returns One entry per long entry, in document order, with the 1-based line
+ * of the entry's first line
+ */
+export function findLongChangelogEntries(
+  lines: readonly string[],
+  fenced: readonly boolean[],
+): readonly { line: number; words: number }[] {
+  const long: { line: number; words: number }[] = [];
+  const alpha = alphaSectionLines(lines, fenced);
+  for (let index = 0; index < lines.length; index++) {
+    // A fenced `- ` line is an example, not an entry.
+    if (fenced[index] === true || alpha[index] === true) continue;
+    if (!(lines[index] as string).startsWith('- ')) continue;
+    const entry: string[] = [lines[index] as string];
+    let end = index + 1;
+    while (
+      end < lines.length &&
+      fenced[end] !== true &&
+      (lines[end] as string).startsWith('  ') &&
+      (lines[end] as string).trim() !== ''
+    ) {
+      entry.push(lines[end] as string);
+      end++;
+    }
+    const words = countWords(entry);
+    if (words > CHANGELOG_ENTRY_WORD_LIMIT) {
+      long.push({ line: index + 1, words });
+    }
+  }
+  return long;
+}
+
+/**
+ * Finds the `docs/upgrading.md` steps over {@linkcode UPGRADE_STEP_WORD_LIMIT}.
+ *
+ * A step starts at an unfenced line beginning with `### ` and runs until the
+ * next unfenced line beginning with `#`, so a `##` section boundary ends it
+ * and a heading-shaped line inside a fence does not. Its prose is every line
+ * in between that is neither fenced — a fence delimiter counts as fenced, so
+ * the delimiters themselves are excluded too — nor an HTML comment line, and
+ * the step's own heading is not counted. A step in a `0.1.0-alpha.N` section
+ * is not checked (see {@linkcode ALPHA_SECTION_HEADING}).
+ *
+ * @param lines - The document's lines
+ * @param fenced - Per-line fenced flags from {@linkcode scanFences}
+ * @returns One entry per long step, in document order, with the 1-based line
+ * of the step's heading
+ */
+export function findLongUpgradeSteps(
+  lines: readonly string[],
+  fenced: readonly boolean[],
+): readonly { line: number; words: number }[] {
+  const long: { line: number; words: number }[] = [];
+  const alpha = alphaSectionLines(lines, fenced);
+  for (let index = 0; index < lines.length; index++) {
+    // A fenced `### ` line is an example, not a step.
+    if (fenced[index] === true || alpha[index] === true) continue;
+    if (!(lines[index] as string).startsWith('### ')) continue;
+    const prose: string[] = [];
+    let end = index + 1;
+    while (end < lines.length) {
+      const line = lines[end] as string;
+      // The step ends at the next unfenced heading of any level; a `#` inside
+      // a fence is source, not a boundary.
+      if (fenced[end] !== true && line.startsWith('#')) break;
+      // `fenced` is true for a delimiter as well as for a line inside a fence,
+      // so this one test excludes both, and a whole-line HTML comment is not
+      // prose either.
+      if (fenced[end] !== true && !HTML_COMMENT_LINE.test(line)) {
+        prose.push(line);
+      }
+      end++;
+    }
+    const words = countWords(prose);
+    if (words > UPGRADE_STEP_WORD_LIMIT) {
+      long.push({ line: index + 1, words });
+    }
+  }
+  return long;
+}
+
+/**
  * Runs every per-document check over one document.
  *
  * @param file - Path used in findings
@@ -690,6 +855,37 @@ export function checkDocument(file: string, source: string): readonly Finding[] 
             `renamed at each release, so a released entry cannot point at it.`,
         });
       }
+    }
+  }
+
+  // A CHANGELOG entry and an upgrade-guide step are both short by design —
+  // `docs/releasing.md`, "Writing the CHANGELOG and the upgrade guide": an
+  // entry is one or two sentences, a step is a Who line plus a code pair or a
+  // few bullets, and the reasoning belongs in the merge request description.
+  // These two files are the only ones the length rules police; the same text
+  // in any other document is prose, not a release record.
+  if (file.endsWith('CHANGELOG.md')) {
+    for (const entry of findLongChangelogEntries(lines, fenced)) {
+      findings.push({
+        file,
+        line: entry.line,
+        message:
+          `CHANGELOG entry has ${entry.words} words; the limit is ${CHANGELOG_ENTRY_WORD_LIMIT}. ` +
+          'Keep it to one or two sentences and move the detail to the merge request ' +
+          'description (docs/releasing.md, "Writing the CHANGELOG and the upgrade guide").',
+      });
+    }
+  }
+  if (file.endsWith('docs/upgrading.md')) {
+    for (const step of findLongUpgradeSteps(lines, fenced)) {
+      findings.push({
+        file,
+        line: step.line,
+        message:
+          `Upgrade step has ${step.words} words of prose; the limit is ${UPGRADE_STEP_WORD_LIMIT}. ` +
+          'Keep it to a Who line and a code pair or a few bullets, and move the detail to the merge request ' +
+          'description (docs/releasing.md, "Writing the CHANGELOG and the upgrade guide").',
+      });
     }
   }
 

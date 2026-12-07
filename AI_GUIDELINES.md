@@ -603,9 +603,10 @@ Before marking a milestone as complete, verify:
 > re-export, and its `PUBLIC_API.md` / package-README rows in the same change.
 >
 > What is **not** relaxed by prerelease is the bookkeeping, which is what makes deletion safe rather
-> than silent: a removal is a breaking change and needs its `CHANGELOG.md` entry with migration text
-> naming what a consumer does instead (§9.4's spirit), and the `PUBLIC_API.md` edit ships in the
-> same PR (§10.5). Deleting an export and saying nothing is still a defect.
+> than silent: a removal is a breaking change and needs its `CHANGELOG.md` entry and a
+> `docs/upgrading.md` step naming what a consumer does instead (§9.4's spirit), and the
+> `PUBLIC_API.md` edit ships in the same PR (§10.5). Deleting an export and saying nothing is still
+> a defect.
 >
 > Once a package reaches `v1.0.0`, §9.1–§9.4 below apply as written.
 
@@ -648,8 +649,8 @@ export function getRequired<T>(key: string): T { ... }
 - Never change the behavior of a public API without a version bump.
 - Never change the signature of a public function without a version bump.
 - Never remove a public export without a deprecation period (post-v1; in prerelease a removal needs
-  a `CHANGELOG.md` entry with migration text instead of a deprecation period — see the scope note
-  above).
+  a `CHANGELOG.md` entry and a `docs/upgrading.md` step instead of a deprecation period — see the
+  scope note above).
 - In every case, "silent" is the defect being named: the version bump and the deprecation period are
   post-v1 mechanisms for announcing a change, and prerelease replaces them with the CHANGELOG entry.
   It never removes the obligation to announce.

@@ -135,9 +135,9 @@ Check each item and note where it holds or fails:
 - **Tracking flipped in this PR** — ROADMAP.md "Progress Tracking" row is ✅ and CLAUDE.md "Current
   status" marks the milestone complete and points "Next milestone" at the following one, on this
   branch.
-- **CHANGELOG.md carries every behavior change, with migration text for each breaking one** — a
-  `packages/*/src` change that moves a released default, refuses input it used to accept, or alters
-  a response body needs an entry naming what restores the old behavior. Run
+- **CHANGELOG.md carries every behavior change, and a `docs/upgrading.md` step for each breaking
+  one** — a `packages/*/src` change that moves a released default, refuses input it used to accept,
+  or alters a response body needs an entry naming what restores the old behavior. Run
   `git diff develop...HEAD -- CHANGELOG.md`; empty output on a milestone that changed a default is a
   finding, not a detail for the PR body. This has slipped twice — M66 shipped two breaking
   configuration changes with the file untouched, M70b shipped three, and no gate saw either.
