@@ -5,6 +5,7 @@ import { dirName, joinPath } from '../utils/file-writer.ts';
 import { readJsonManifest } from '../utils/manifest-reader.ts';
 import { PLUGIN_HEALTH_INDICATORS } from '../utils/plugin-claims.ts';
 import { scanArtifacts } from '../utils/artifact-scanner.ts';
+import { renderPluginCall } from '../utils/render-call.ts';
 import { scanSeamSpecs } from '../seams/registry.ts';
 import { generatorMode } from '../utils/generator-mode.ts';
 import { configuredEnvFilePath } from '../templates/env-file.ts';
@@ -1241,6 +1242,33 @@ export function withSourceArgs(
   return row === undefined ? args : `{ ${args === '' ? '' : `...${args}, `}...sources.${row.key} }`;
 }
 
+/**
+ * Re-prints a re-laid call's continuation lines on the call's own indentation
+ * unit. The renderer lays continuation lines out with spaces; a call whose line
+ * is indented with tabs takes that line's whitespace plus one level of tabs per
+ * nesting depth — never spaces counted from the characters, which would indent
+ * an inner line with a fraction of the tab it sits under. An all-space indent
+ * comes back unchanged: the renderer's own spaces are that file's unit.
+ *
+ * @param rendered - The rendered call, its first line carrying no indentation
+ * @param indent - The call line's own leading whitespace, kept verbatim
+ * @returns The rendered call, continuation lines re-printed on `indent`
+ */
+function reindented(rendered: string, indent: string): string {
+  if (!indent.includes('\t')) return rendered;
+  const unit = /^\t+$/.test(indent) ? '\t' : '  ';
+  return rendered
+    .split('\n')
+    .map((line, index) => {
+      if (index === 0) return line;
+      // The renderer's continuation lines carry `indent` spaces plus two per
+      // nesting level, so the depth is the space count's own arithmetic.
+      const spaces = line.length - line.trimStart().length;
+      return indent + unit.repeat((spaces - indent.length) / 2) + line.slice(spaces);
+    })
+    .join('\n');
+}
+
 /** Adds policies only to recognizable emitted factory calls, preserving unfamiliar composition. */
 export function withDevtoolSourceWiring(
   source: string,
@@ -1308,6 +1336,8 @@ function wireSources(
   }
   let updated = source;
   const manual: string[] = [];
+  // The calls spliced this run, for the manual lines a refused scope needs.
+  const rewired: string[] = [];
   for (const row of rows) {
     const imported = new RegExp(`^import \\{ ([^\\n]+) \\} from '@setu-ts/${row.pkg}';`, 'm').exec(
       updated,
@@ -1347,15 +1377,40 @@ function wireSources(
     const originalCall = updated.slice(offset, offset + call[0].length);
     const start = originalCall.indexOf('(') + 1;
     const end = originalCall.lastIndexOf(')');
-    const replacement =
-      originalCall.slice(0, start) +
-      withSourceArgs(row.pkg, originalCall.slice(start, end), installed, names) +
-      originalCall.slice(end);
+    const wrapped = withSourceArgs(row.pkg, originalCall.slice(start, end), installed, names);
+    // The rewritten call is re-laid at its own indentation — a long argument
+    // set overflows the line width the project formats at, and a Deno project
+    // has no formatter in the CLI — ONLY when its original text carries no
+    // comment. The renderer's lexer was built for CLI-generated text: it keeps
+    // `// comment` as plain text, so re-laying a call whose text carries a
+    // comment would join the comment onto the call's own tail and swallow the
+    // closing brackets with it. A commented (or otherwise unclassifiable) call
+    // is spliced raw instead, keeping the developer's newlines and comments.
+    // Multi-line text WITHOUT a comment is re-laid like any other: the raw
+    // splice keeps the original properties' indentation, which leaves the
+    // wrapped spread in a form the project's own `deno fmt` rewrites (measured
+    // on the devtool queue splice), while the re-layout breaks it the way
+    // `deno fmt` breaks it.
+    const relaid = maskComments(originalCall) === originalCall;
+    // The line's own indentation characters, sliced rather than counted: a
+    // count turns a tab into a single space. The re-laid call's continuation
+    // lines take that same string plus one level of the file's own unit.
+    const indent = originalCall.slice(0, originalCall.length - originalCall.trimStart().length);
+    const replacement = relaid
+      ? indent + reindented(renderPluginCall(symbol, wrapped, indent.length), indent) + ','
+      : originalCall.slice(0, start) + wrapped + originalCall.slice(end);
     updated = updated.slice(0, offset) + replacement + updated.slice(offset + call[0].length);
+    rewired.push(`${symbol}({ ...options, ...sources.${row.key} })`);
   }
   if (updated === source) return { source, manual };
   if (!hasActiveSourcesImport(updated)) updated = `${SOURCES_IMPORT}\n` + updated;
-  const finalScope = factoryScope(updated)!;
+  const finalScope = factoryScope(updated);
+  if (finalScope === undefined) {
+    // The edit produced a configuration the scanner cannot read back: hand the
+    // original back with every rewired call as a manual line, rather than
+    // throw on an absent scope.
+    return { source, manual: [...manual, ...rewired] };
+  }
   if (!finalScope.code.slice(finalScope.start, finalScope.end).includes(SOURCES_DECLARATION)) {
     const offset = finalScope.start;
     updated = updated.slice(0, offset) + `\n  ${SOURCES_DECLARATION}` + updated.slice(offset);

@@ -52,6 +52,9 @@ export const CLIENT_RANGES: Readonly<Record<string, string>> = {
   '@google-cloud/bigtable': '^6',
   'drizzle-kit': '^0.31.11',
   prisma: '^7.10.0',
+  // pg ships no declarations, so the PostgreSQL schema-tool arms pin the type
+  // declarations beside the tool they generate against.
+  '@types/pg': '^8.23.1',
   amqplib: '0.10.x',
   hono: '^4.12.30',
   ioredis: '5.x',

@@ -3,6 +3,7 @@ import { cliInvocation } from '../../../src/templates/project-files.ts';
 import * as nodeFs from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { parseEnv } from 'node:util';
 import { tempDir } from '../../../../../test/node-helpers.ts';
 import * as ts from 'typescript';
 import type { Config as DrizzleKitConfig } from 'drizzle-kit';
@@ -16,12 +17,16 @@ import { describe, expect, it } from 'vitest';
 import { brokerEnvVariables } from '../../../src/templates/broker.ts';
 
 import { createFakeFs } from '../../fixtures/fake-fs.ts';
+import type { IFileSystem } from '@setu-ts/common';
+import { parseEnv as parseCommonEnv } from '@setu-ts/common';
 import {
   addableNames,
   addSeam,
+  dotenvSecret,
   pinnedInOtherNpmSection,
   resolveAddablePackage,
   runAddCommand,
+  viewRegistrationAdvice,
   withDependency,
   withEnvVariable,
   withPluginWiring,
@@ -37,11 +42,254 @@ import { runCli } from '../../../src/cli.ts';
 import { CLIENT_RANGES } from '../../../src/templates/client-dependencies.ts';
 import { SWAGGER_UI_DIST_VERSION } from '../../../src/templates/swagger-version.ts';
 import { BACKEND_PEERS } from '../../../src/commands/add.ts';
+import { existingDrizzleDialect } from '../../../src/commands/add-database.ts';
 import { BROKERS, brokerSpec } from '../../../src/workspace/transport.ts';
 import { GATED_STARTER_ARMS, STARTER_ARMS } from '../../../src/utils/starter-arms.ts';
 import { ZERO_CONFIG_WIRINGS } from '../../../src/utils/plugin-wirings.ts';
 import { STARTER_SEAMS } from '../../../src/templates/seam.ts';
 import { starterArmSet } from '../../../src/commands/starter-options.ts';
+
+describe('dotenvSecret', () => {
+  const A40 = 'a'.repeat(40);
+  const read = (text: string, runtime: 'node' | 'bun' | 'deno' | 'cloudflare-workers' = 'node') =>
+    dotenvSecret(text, 'JWT_SECRET', runtime);
+  it('reads past a commented-out assignment to the real one', () => {
+    expect(read(`# JWT_SECRET=\nJWT_SECRET=${A40}\n`)).toEqual({ kind: 'value', value: A40 });
+  });
+  it('answers absent when no uncommented line assigns the variable', () => {
+    expect(read('OTHER=1\n').kind).toBe('absent');
+    expect(read(`JWT_SECRET_REFRESH=${A40}\n`).kind).toBe('absent');
+    expect(read(`# JWT_SECRET=${A40}\n`).kind).toBe('absent');
+  });
+  it('answers unparsable with the parser error, which names the line and no value', () => {
+    expect(read(`OTHER=1\nJWT_SECRET="${A40}\n`)).toEqual({
+      kind: 'unparsable',
+      error: 'Unterminated double-quoted value at line 2',
+    });
+  });
+  it('answers unparsable for a bare carriage return, which Bun reads as a line break', () => {
+    expect(read(`JWT_SECRET=${A40}\rJWT_SECRET=short\r`, 'bun')).toEqual({
+      kind: 'unparsable',
+      error: 'line 1 ends in a carriage return without a line feed',
+    });
+    expect(read(`A=1\r\nB=2\r\nJWT_SECRET=${A40}\rX=1\r\n`)).toEqual({
+      kind: 'unparsable',
+      error: 'line 3 ends in a carriage return without a line feed',
+    });
+    expect(read(`\uFEFFA=1\nJWT_SECRET=${A40}\rX=1\n`)).toEqual({
+      kind: 'unparsable',
+      error: 'line 2 ends in a carriage return without a line feed',
+    });
+    expect(read(`JWT_SECRET=${A40}\r\n`).kind).toBe('value');
+  });
+  // Deno's --env-file keeps the first assignment, the parsers the last: which
+  // one the app loads depends on the runtime, so neither is measured.
+  it.each(['node', 'bun', 'deno', 'cloudflare-workers'] as const)(
+    'answers repeated on %s for a variable assigned twice',
+    (runtime) => {
+      expect(read(`JWT_SECRET=short\nexport JWT_SECRET=${A40}\n`, runtime).kind).toBe('repeated');
+    },
+  );
+  // Both parsers are the oracle: the gate counts the shorter of their readings.
+  it.each([
+    'JWT_SECRET= "abc"',
+    "JWT_SECRET=\t'abc'",
+    'JWT_SECRET=abc#def',
+    'JWT_SECRET= # set me',
+    'JWT_SECRET="abc#def" # c',
+    'export JWT_SECRET=abc',
+    'JWT_SECRET="ab\\ncd"',
+    "JWT_SECRET='ab\\ncd'",
+    'JWT_SECRET="ab\\"cd"',
+    'JWT_SECRET="a\\tb\\\\c\\rd"',
+    `JWT_SECRET=  ${A40}  `,
+  ])('reads %j as the shorter of the two parsers', (line) => {
+    const readings = [parseEnv(line)['JWT_SECRET']!, parseCommonEnv(line)['JWT_SECRET']!];
+    const bytes = (text: string) => new TextEncoder().encode(text).length;
+    const shortest = Math.min(...readings.map(bytes));
+    const secret = read(`${line}\n`);
+    expect(secret.kind).toBe('value');
+    if (secret.kind === 'value') {
+      expect(readings).toContain(secret.value);
+      expect(bytes(secret.value)).toBe(shortest);
+    }
+  });
+  // The ConfigPlugin expands `${…}` on every runtime; Bun and Deno each treat
+  // `$` and `\$` their own way, so any `$` off Node is not measured; Node's
+  // --env-file leaves a `$` with no `{` after it as written.
+  it.each([
+    ['node', `JWT_SECRET=p4$sw0rd${A40}`, 'value'],
+    ['node', `JWT_SECRET='p4$9${A40}'`, 'value'],
+    ['node', `JWT_SECRET=ab\${X}${A40}`, 'reference'],
+    ['bun', `JWT_SECRET=p4$9${A40}`, 'reference'],
+    ['bun', `JWT_SECRET='p4$$sw0rd${A40}'`, 'reference'],
+    ['deno', `JWT_SECRET='p4\\$!${A40}'`, 'reference'],
+    ['cloudflare-workers', `JWT_SECRET="p4$sw0rd${A40}"`, 'reference'],
+    ['deno', `JWT_SECRET=${A40}`, 'value'],
+  ] as const)('on %s reads %j as %s', (runtime, line, kind) => {
+    expect(read(`${line}\n`, runtime).kind).toBe(kind);
+  });
+});
+
+describe('existingDrizzleDialect', () => {
+  const read = (config: string) =>
+    existingDrizzleDialect(createFakeFs({ '/app/drizzle.config.ts': config }), '/app');
+  it('reads the dialect a comment above the real one does not name', async () => {
+    // A text scan reads the first `dialect:` in the file — the commented-out
+    // SQLite one — and plans the project around a driver it does not run. The
+    // AST reads the object passed to defineConfig, where a comment is not a
+    // property.
+    const dialect = await read(
+      [
+        "import { defineConfig } from 'drizzle-kit';",
+        "// dialect: 'sqlite',",
+        'export default defineConfig({',
+        "  dialect: 'postgresql',",
+        '});',
+        '',
+      ].join('\n'),
+    );
+    expect(dialect).toBe('postgresql');
+  });
+  it("reads a plain config's dialect", async () => {
+    const dialect = await read(
+      [
+        "import { defineConfig } from 'drizzle-kit';",
+        'export default defineConfig({',
+        "  dialect: 'sqlite',",
+        '});',
+        '',
+      ].join('\n'),
+    );
+    expect(dialect).toBe('sqlite');
+  });
+  it('reads the dialect a satisfies-wrapped default export carries', async () => {
+    // `export default { … } satisfies Config` is a TSSatisfiesExpression, not a
+    // defineConfig call: the walk finds no call and reads no dialect, so a
+    // SQLite project is planned around PostgreSQL.
+    const dialect = await read(
+      [
+        'export default {',
+        "  dialect: 'sqlite',",
+        "  schema: './src/database/schema.ts',",
+        '} satisfies Config;',
+        '',
+      ].join('\n'),
+    );
+    expect(dialect).toBe('sqlite');
+  });
+  it.each([
+    ["export default { dialect: 'postgresql' } satisfies Config;"],
+    ["export default defineConfig({ dialect: 'postgresql' });"],
+    ["export default defineConfig({ dialect: 'postgresql' }) satisfies Config;"],
+    ["export default defineConfig({ out: './drizzle', dialect: 'postgresql', strict: true });"],
+  ])('reads the exported dialect, not another defineConfig call: %s', async (exported) => {
+    // A defineConfig call the file does not export names no dialect the
+    // schema tool runs with; the exported config does.
+    const dialect = await read(
+      [
+        "import { defineConfig } from 'drizzle-kit';",
+        "const local = defineConfig({ dialect: 'sqlite' });",
+        exported,
+        '',
+      ].join('\n'),
+    );
+    expect(dialect).toBe('postgresql');
+  });
+  it.each([
+    ["let config = defineConfig({ dialect: 'postgresql' });\nexport default config;"],
+    ['export default defineConfig({ dialect: process.env.DB as "postgresql" });'],
+    ["export { default } from './drizzle.shared.ts';"],
+    ['declare const config: Config;\nexport default config;'],
+    ['export default config;'],
+    ['export default [];'],
+    // Another call may return a config other than its argument.
+    ["export default choose(defineConfig({ dialect: 'sqlite' }));"],
+    ['export default defineConfig(base);'],
+    // Any property but a plain `name: value` pair may set the dialect itself.
+    ["export default defineConfig({ dialect: 'postgresql', ...over });"],
+    ["export default defineConfig({ ...base, dialect: 'postgresql' });"],
+    ["export default defineConfig({ dialect: 'postgresql', 'dialect': 'sqlite' });"],
+    ["export default defineConfig({ dialect: 'postgresql', ['dialect']: 'sqlite' });"],
+    ["export default { dialect: 'postgresql', get dialect() { return 'sqlite'; } };"],
+    ["export default defineConfig({ dialect: 'postgresql', dialect: 'sqlite' });"],
+    // drizzle-kit loads `default ?? module`: a file writing the module object
+    // may hand it another config, and one with no default export is not read.
+    ["export = { dialect: 'postgresql' };"],
+    ["module.exports = defineConfig({ dialect: 'postgresql' });"],
+    [
+      "export default defineConfig({ dialect: 'postgresql' });\nmodule.exports = { dialect: 'sqlite' };",
+    ],
+    [
+      "export default defineConfig({ dialect: 'postgresql' });\nexports.default = { dialect: 'sqlite' };",
+    ],
+    // A binding's object can be changed after it is declared.
+    ["const config = defineConfig({ dialect: 'postgresql' });\nexport default config;"],
+    [
+      "const config = defineConfig({ dialect: 'postgresql' });\nconfig.dialect = 'sqlite';\nexport default config;",
+    ],
+    ["const config = defineConfig({ dialect: 'postgresql' });\nexport { config as default };"],
+    // Only the one `defineConfig` imported from drizzle-kit returns its argument.
+    [
+      "function defineConfig2() { return { dialect: 'sqlite' }; }\nexport default defineConfig2({ dialect: 'postgresql' });",
+    ],
+    [
+      "const defineConfig = () => ({ dialect: 'sqlite' });\nexport default defineConfig({ dialect: 'postgresql' });",
+    ],
+    // A nested write to the module object counts as much as a top-level one.
+    [
+      "export default defineConfig({ dialect: 'postgresql' });\nif (process.env.X) { module.exports = { dialect: 'sqlite' }; }",
+    ],
+    ["export default defineConfig({ dialect: 'postgresql' });\nObject.assign(module.exports, {});"],
+  ])('reads no dialect from another call when the export is unreadable: %s', async (exported) => {
+    // The default export decides; one this reader cannot follow names no
+    // dialect, and the --dialect flag decides instead of an unexported call.
+    const dialect = await read(
+      [
+        "import { defineConfig } from 'drizzle-kit';",
+        "const local = defineConfig({ dialect: 'sqlite' });",
+        exported,
+        '',
+      ].join('\n'),
+    );
+    expect(dialect).toBeUndefined();
+  });
+  it('reads no dialect from a file with no default export', async () => {
+    // drizzle-kit then loads the module object, which this reader does not follow.
+    const dialect = await read(
+      [
+        "import { defineConfig } from 'drizzle-kit';",
+        "export const config = defineConfig({ dialect: 'sqlite' });",
+        '',
+      ].join('\n'),
+    );
+    expect(dialect).toBeUndefined();
+  });
+  it('reads the dialect an as-wrapped default export carries', async () => {
+    const dialect = await read(
+      [
+        'export default {',
+        "  dialect: 'sqlite',",
+        "  schema: './src/database/schema.ts',",
+        '} as Config;',
+        '',
+      ].join('\n'),
+    );
+    expect(dialect).toBe('sqlite');
+  });
+  it('reads the config the CLI itself writes', async () => {
+    const h = harness({ '/app/package.json': '{}' });
+    expect(
+      await h.run(['database', '--type', 'drizzle', '--dialect', 'sqlite']),
+      h.err.join('\n'),
+    ).toBe(0);
+    expect(h.read('/app/drizzle.config.ts')).toContain("dialect: 'sqlite'");
+    expect(await existingDrizzleDialect(h.fs, '/app')).toBe('sqlite');
+  });
+  it('answers undefined for a config it cannot parse', async () => {
+    expect(await read('export default defineConfig({ dialect:')).toBeUndefined();
+  });
+});
 
 describe('M140a installed signing secrets', () => {
   it.each(['node', 'cloudflare-workers'] as const)(
@@ -310,6 +558,318 @@ describe('M139d add request and backend contracts', () => {
     expect(h.read(path)).toBe(before);
     expect(h.out.join('\n')).toContain('where config is in scope');
   });
+  // Each add that wires a plugin extends the member's import of its transport
+  // module. The three-name form still fits the generated width; the four-name
+  // form does not, so it is written one name per line with a trailing comma,
+  // the way `deno fmt` writes it — never joined back onto one line, which
+  // `deno fmt --check` refuses (checked end to end in the broker scaffold
+  // suite).
+  it('writes the transport-module import one name per line once it overflows', async () => {
+    const h = harness();
+    const deps = { fs: h.fs, cwd: '/app', now: () => 0, log: () => {}, error: () => {} };
+    expect(
+      await runCli(['new', 'ws', '--workspace', '--runtime', 'deno', '--broker', 'redis'], deps),
+    ).toBe(0);
+    expect(await runCli(['g', 'app', 'svc', '--template', 'rest', '--dir', '/app/ws'], deps)).toBe(
+      0,
+    );
+    const member = '/app/ws/apps/svc';
+    expect(await runCli(['add', 'messaging', '--dir', member], deps)).toBe(0);
+    const config = `${member}/setu.config.ts`;
+    expect(h.read(config)).toContain(
+      "import { messagingOptions, runtimeOptions, transportPlugins } from './src/transport/index.ts';",
+    );
+    expect(await runCli(['add', 'queue', '--dir', member], deps)).toBe(0);
+    expect(h.read(config)).toContain(
+      "import {\n  messagingOptions,\n  queueOptions,\n  runtimeOptions,\n  transportPlugins,\n} from './src/transport/index.ts';",
+    );
+  });
+  // The transport-module import scan matched every `import {` with a regex that
+  // rescanned the rest of the file once per clause it could not close, so a
+  // config carrying a plain string literal of many `import {` — valid
+  // TypeScript, so the add still wires and reaches the scan — made it quadratic.
+  // The lexer reads the file once.
+  it('reads the transport-module import from an import-padded config within the 64 KiB cap', async () => {
+    const h = harness();
+    const errors: string[] = [];
+    const deps = {
+      fs: h.fs,
+      cwd: '/app',
+      now: () => 0,
+      log: () => {},
+      error: (message: string) => errors.push(message),
+    };
+    expect(
+      await runCli(['new', 'ws', '--workspace', '--runtime', 'deno', '--broker', 'redis'], deps),
+    ).toBe(0);
+    expect(await runCli(['g', 'app', 'svc', '--template', 'rest', '--dir', '/app/ws'], deps)).toBe(
+      0,
+    );
+    const member = '/app/ws/apps/svc';
+    expect(await runCli(['add', 'messaging', '--dir', member], deps), errors.join('\n')).toBe(0);
+    const config = `${member}/setu.config.ts`;
+    await h.fs.writeFile(
+      config,
+      new TextEncoder().encode(`${h.read(config)}\nconst slow = '${'import { '.repeat(5_000)}';\n`),
+    );
+    const started = performance.now();
+    expect(await runCli(['add', 'queue', '--dir', member], deps), errors.join('\n')).toBe(0);
+    expect(performance.now() - started).toBeLessThan(3_000);
+    expect(h.read(config)).toContain('queueOptions');
+  });
+  // A clause of value imports is re-rendered from its exported/local pairs, so
+  // an alias keeps its alias and the new symbol joins as a plain name.
+  it('keeps an aliased transport-module import and adds the new symbol', async () => {
+    const h = harness();
+    const errors: string[] = [];
+    const deps = {
+      fs: h.fs,
+      cwd: '/app',
+      now: () => 0,
+      log: () => {},
+      error: (message: string) => errors.push(message),
+    };
+    expect(
+      await runCli(['new', 'ws', '--workspace', '--runtime', 'deno', '--broker', 'redis'], deps),
+    ).toBe(0);
+    expect(await runCli(['g', 'app', 'svc', '--template', 'rest', '--dir', '/app/ws'], deps)).toBe(
+      0,
+    );
+    const member = '/app/ws/apps/svc';
+    expect(await runCli(['add', 'messaging', '--dir', member], deps), errors.join('\n')).toBe(0);
+    const config = `${member}/setu.config.ts`;
+    const named =
+      "import { messagingOptions, runtimeOptions, transportPlugins } from './src/transport/index.ts';";
+    expect(h.read(config)).toContain(named);
+    await h.fs.writeFile(
+      config,
+      new TextEncoder().encode(
+        h
+          .read(config)
+          .replace(
+            named,
+            "import { messagingOptions as m, runtimeOptions, transportPlugins } from './src/transport/index.ts';",
+          )
+          .replace('messagingOptions()', 'm()'),
+      ),
+    );
+    expect(await runCli(['add', 'queue', '--dir', member], deps), errors.join('\n')).toBe(0);
+    const after = h.read(config);
+    expect(after).toContain('messagingOptions as m');
+    expect(after).toContain('m()');
+    expect(after).toContain('queueOptions');
+  });
+  // `hasNonImportBinding` refuses a local declaration of the symbol beside the
+  // plain transport import: adding the import would shadow it (or be shadowed).
+  // The delete of that guard would otherwise leave this suite green while the
+  // edit added a second binding of `queueOptions`.
+  it('leaves the transport import alone when another binding declares the symbol', async () => {
+    const h = harness();
+    const out: string[] = [];
+    const errors: string[] = [];
+    const deps = {
+      fs: h.fs,
+      cwd: '/app',
+      now: () => 0,
+      log: (message: string) => out.push(message),
+      error: (message: string) => errors.push(message),
+    };
+    expect(
+      await runCli(['new', 'ws', '--workspace', '--runtime', 'deno', '--broker', 'redis'], deps),
+    ).toBe(0);
+    expect(await runCli(['g', 'app', 'svc', '--template', 'rest', '--dir', '/app/ws'], deps)).toBe(
+      0,
+    );
+    const member = '/app/ws/apps/svc';
+    expect(await runCli(['add', 'messaging', '--dir', member], deps), errors.join('\n')).toBe(0);
+    const config = `${member}/setu.config.ts`;
+    const named =
+      "import { messagingOptions, runtimeOptions, transportPlugins } from './src/transport/index.ts';";
+    const local = 'const queueOptions = () => ({});';
+    expect(h.read(config)).toContain(named);
+    await h.fs.writeFile(
+      config,
+      new TextEncoder().encode(h.read(config).replace(named, `${named}\n${local}`)),
+    );
+    expect(await runCli(['add', 'queue', '--dir', member], deps), errors.join('\n')).toBe(0);
+    const after = h.read(config);
+    // The import keeps its shape, the local binding stays, and the run prints
+    // the guidance it falls back to.
+    expect(after).toContain(named);
+    expect(after).toContain(local);
+    expect(out.join('\n')).toContain('...queueOptions() }) in setu.config.ts');
+  });
+  // The import lexer reads a setu.config.ts of at most CONFIG_LEXER_MAX_BYTES;
+  // runAddCommand refuses an oversized one up front — before any write — so the
+  // cap is the bound every later reader of the config inherits rather than a
+  // shape that runs away mid-edit.
+  it('refuses a setu.config.ts over the 64 KiB cap before any write', async () => {
+    const oversized = `${FUNCTIONAL_CONFIG}${' '.repeat(65_537 - FUNCTIONAL_CONFIG.length)}`;
+    const h = harness({ '/app/package.json': '{}', '/app/setu.config.ts': oversized });
+    const configBefore = h.read('/app/setu.config.ts');
+    const manifestBefore = h.read('/app/package.json');
+    expect(await h.run(['telemetry']), h.err.join('\n')).toBe(1);
+    const message = h.err.join('\n');
+    expect(message).toContain('/app/setu.config.ts');
+    expect(message).toContain('65537 bytes');
+    expect(message).toContain('65536');
+    // Nothing was written: the refusal lands before the first edit.
+    expect(h.read('/app/setu.config.ts')).toBe(configBefore);
+    expect(h.read('/app/package.json')).toBe(manifestBefore);
+  });
+
+  // runAddCommand reads the config a second time before planning and writing;
+  // that snapshot is the one written from, so the cap applies to it as well: a
+  // file enlarged between the two reads is refused, not read past the bound.
+  it('refuses a setu.config.ts enlarged past the cap after the first read', async () => {
+    const oversized = `${FUNCTIONAL_CONFIG}${' '.repeat(65_537 - FUNCTIONAL_CONFIG.length)}`;
+    const h = harness({ '/app/package.json': '{}', '/app/setu.config.ts': FUNCTIONAL_CONFIG });
+    const readFile = h.fs.readFile.bind(h.fs);
+    let configReads = 0;
+    h.fs.readFile = (path: string) => {
+      if (path === '/app/setu.config.ts' && ++configReads > 1)
+        return Promise.resolve(new TextEncoder().encode(oversized));
+      return readFile(path);
+    };
+    expect(await h.run(['telemetry'])).toBe(1);
+    expect(configReads).toBeGreaterThan(1);
+    expect(h.err.join('\n')).toContain('65537 bytes');
+    expect(h.read('/app/setu.config.ts')).toBe(FUNCTIONAL_CONFIG);
+  });
+
+  it('proceeds with a setu.config.ts of exactly the 64 KiB cap', async () => {
+    const atCap = `${FUNCTIONAL_CONFIG}${' '.repeat(65_536 - FUNCTIONAL_CONFIG.length)}`;
+    const h = harness({ '/app/package.json': '{}', '/app/setu.config.ts': atCap });
+    expect(await h.run(['telemetry']), h.err.join('\n')).toBe(0);
+    expect(h.read('/app/setu.config.ts')).toContain('TelemetryPlugin');
+  });
+
+  // An import of the symbol from another module binds it too: merging it into
+  // the transport clause would declare `queueOptions` twice and the config would
+  // not compile, so the edit refuses and the run prints the guidance.
+  it.each([
+    "import { queueOptions } from './options.ts';",
+    "import defer * as queueOptions from './options.ts';",
+  ])(
+    'leaves the transport import alone when another import binds the symbol: %s',
+    async (other) => {
+      const h = harness();
+      const out: string[] = [];
+      const errors: string[] = [];
+      const deps = {
+        fs: h.fs,
+        cwd: '/app',
+        now: () => 0,
+        log: (message: string) => out.push(message),
+        error: (message: string) => errors.push(message),
+      };
+      expect(
+        await runCli(['new', 'ws', '--workspace', '--runtime', 'deno', '--broker', 'redis'], deps),
+      ).toBe(0);
+      expect(
+        await runCli(['g', 'app', 'svc', '--template', 'rest', '--dir', '/app/ws'], deps),
+      ).toBe(0);
+      const member = '/app/ws/apps/svc';
+      expect(await runCli(['add', 'messaging', '--dir', member], deps), errors.join('\n')).toBe(0);
+      const config = `${member}/setu.config.ts`;
+      const named =
+        "import { messagingOptions, runtimeOptions, transportPlugins } from './src/transport/index.ts';";
+      expect(h.read(config)).toContain(named);
+      await h.fs.writeFile(
+        config,
+        new TextEncoder().encode(h.read(config).replace(named, `${other}\n${named}`)),
+      );
+      expect(await runCli(['add', 'queue', '--dir', member], deps), errors.join('\n')).toBe(0);
+      const after = h.read(config);
+      expect(after).toContain(named);
+      expect(after).toContain(other);
+      expect(out.join('\n')).toContain('...queueOptions() }) in setu.config.ts');
+    },
+  );
+  // The clause re-renders from its value pairs, but a clause that already binds
+  // the symbol's local name under another exported name would declare that local
+  // binding twice — Node refuses the module — so the edit refuses and prints the
+  // guidance instead, exactly as withExtraImport refuses a non-import binding.
+  it('refuses a transport-module import that already binds the symbol under an alias', async () => {
+    const h = harness();
+    const out: string[] = [];
+    const errors: string[] = [];
+    const deps = {
+      fs: h.fs,
+      cwd: '/app',
+      now: () => 0,
+      log: (message: string) => out.push(message),
+      error: (message: string) => errors.push(message),
+    };
+    expect(
+      await runCli(['new', 'ws', '--workspace', '--runtime', 'deno', '--broker', 'redis'], deps),
+    ).toBe(0);
+    expect(await runCli(['g', 'app', 'svc', '--template', 'rest', '--dir', '/app/ws'], deps)).toBe(
+      0,
+    );
+    const member = '/app/ws/apps/svc';
+    expect(await runCli(['add', 'messaging', '--dir', member], deps), errors.join('\n')).toBe(0);
+    const config = `${member}/setu.config.ts`;
+    const named =
+      "import { messagingOptions, runtimeOptions, transportPlugins } from './src/transport/index.ts';";
+    const aliased =
+      "import { messagingOptions as queueOptions, runtimeOptions, transportPlugins } from './src/transport/index.ts';";
+    expect(h.read(config)).toContain(named);
+    await h.fs.writeFile(
+      config,
+      new TextEncoder().encode(
+        h.read(config).replace(named, aliased).replace('messagingOptions()', 'queueOptions()'),
+      ),
+    );
+    expect(await runCli(['add', 'queue', '--dir', member], deps), errors.join('\n')).toBe(0);
+    const after = h.read(config);
+    // `queueOptions` is already the clause's local name (messagingOptions'
+    // alias), so the plain symbol is not added: the import keeps its shape
+    // instead of declaring the local binding a second time.
+    expect(after).toContain(aliased);
+    expect(out.join('\n')).toContain('...queueOptions() }) in setu.config.ts');
+  });
+  // An aliased clause is re-rendered from its value pairs; the refusal must
+  // still hold for a shape the re-render cannot express — a namespace import.
+  it('refuses a namespace import of the transport module and prints the guidance', async () => {
+    const h = harness();
+    const out: string[] = [];
+    const errors: string[] = [];
+    const deps = {
+      fs: h.fs,
+      cwd: '/app',
+      now: () => 0,
+      log: (message: string) => out.push(message),
+      error: (message: string) => errors.push(message),
+    };
+    expect(
+      await runCli(['new', 'ws', '--workspace', '--runtime', 'deno', '--broker', 'redis'], deps),
+    ).toBe(0);
+    expect(await runCli(['g', 'app', 'svc', '--template', 'rest', '--dir', '/app/ws'], deps)).toBe(
+      0,
+    );
+    const member = '/app/ws/apps/svc';
+    expect(await runCli(['add', 'messaging', '--dir', member], deps), errors.join('\n')).toBe(0);
+    const config = `${member}/setu.config.ts`;
+    const named =
+      "import { messagingOptions, runtimeOptions, transportPlugins } from './src/transport/index.ts';";
+    expect(h.read(config)).toContain(named);
+    await h.fs.writeFile(
+      config,
+      new TextEncoder().encode(
+        h.read(config).replace(named, "import * as transport from './src/transport/index.ts';"),
+      ),
+    );
+    expect(await runCli(['add', 'queue', '--dir', member], deps), errors.join('\n')).toBe(0);
+    // The namespace import is refused: the transport import keeps its shape and
+    // gains no export …
+    const after = h.read(config);
+    expect(after).toContain("import * as transport from './src/transport/index.ts';");
+    expect(after).not.toContain('queueOptions');
+    // … and the run prints the guidance it falls back to, which names the
+    // transport module's export the registration must spread.
+    expect(out.join('\n')).toContain('...queueOptions() }) in setu.config.ts');
+  });
   it.each(['node', 'bun'] as const)(
     'H2 leaves React JSX defaults unchanged on %s',
     async (runtime) => {
@@ -333,9 +893,13 @@ describe('M139d add request and backend contracts', () => {
     const h = await stack();
     expect(await h.run([name, flag, arm, '--dir', '/app/shop'])).toBe(0);
     const output = h.out.join('\n');
-    expect(output).toContain(
-      `${property}: { ${property === 'mail' ? 'provider' : 'type'}: '${arm}'`,
-    );
+    // The smtp arm's call the CLI can build whole is WRITTEN as the starter's
+    // `mail:` arm; drizzle names application-owned identifiers, so
+    // its arm option is still printed.
+    expect(
+      name === 'mail' ? h.read('/app/shop/setu.config.ts').replace(/\s+/g, ' ') : output,
+    ).toContain(`${property}: { ${property === 'mail' ? 'provider' : 'type'}: '${arm}'`);
+    if (name === 'mail') expect(output).toContain('wired mail in setu.config.ts');
     // No plugin registration line: the starter owns the arm. (The smtp arm's
     // test-override line names MailPlugin() for createTestApp, which is not one.)
     expect(output).not.toContain(`In setu.config.ts: ${symbol}(`);
@@ -343,7 +907,7 @@ describe('M139d add request and backend contracts', () => {
   });
   it('L5 refuses named modules on full-stack view', async () => {
     const h = await stack();
-    expect(await h.run(['view', '--module', 'products', '--dir', '/app/shop'])).toBe(2);
+    expect(await h.run(['view', '--module', 'products', '--dir', '/app/shop'])).toBe(1);
     expect(h.err.join('\n')).toContain('--module products');
   });
   it.each(['drizzle', 'prisma'])(
@@ -567,12 +1131,61 @@ describe('M139d add request and backend contracts', () => {
     expect(h.out.join('\n')).toContain('@libsql/client');
     expect(h.out.join('\n')).not.toContain(' pg');
     await h.fs.writeFile('/app/drizzle.config.ts', new TextEncoder().encode('// user config'));
-    expect(await h.run(['database', '--type', 'drizzle'])).toBe(0);
+    // A config whose dialect cannot be read refuses the run until --dialect names it.
+    expect(await h.run(['database', '--type', 'drizzle'])).toBe(1);
+    expect(await h.run(['database', '--type', 'drizzle', '--dialect', 'sqlite'])).toBe(0);
     expect(h.read('/app/drizzle.config.ts')).toBe('// user config');
     expect(await h.run(['database', '--type', 'mongodb', '--dialect', 'sqlite'])).toBe(2);
-    // MySQL lacks RETURNING, which the Drizzle adapter writes through.
+    // The CLI does not scaffold MySQL yet; the refusal names the README arm.
     expect(await h.run(['database', '--type', 'drizzle', '--dialect', 'mysql'])).toBe(2);
-    expect(h.err.join('\n')).toContain('RETURNING');
+    expect(h.err.join('\n')).toContain(
+      '--dialect mysql: the CLI does not scaffold MySQL yet; see the database-plugin README, Drizzle on MySQL.',
+    );
+  });
+  it('writes DATABASE_URL for the dialect a kept config names, not the flag', async () => {
+    const h = harness({
+      '/app/package.json': '{}',
+      '/app/drizzle.config.ts': [
+        "import { defineConfig } from 'drizzle-kit';",
+        'export default defineConfig({',
+        "  dialect: 'postgresql',",
+        "  schema: './src/database/schema.ts',",
+        "  out: './drizzle',",
+        '});',
+        '',
+      ].join('\n'),
+    });
+    // The kept config is PostgreSQL; the flag says sqlite. The dotenv the app
+    // loads must name the kept dialect's URL, or the app reads a SQLite file
+    // URL against a PostgreSQL server.
+    expect(await h.run(['database', '--type', 'drizzle', '--dialect', 'sqlite'])).toBe(0);
+    const env = h.read('/app/.env');
+    expect(env).toContain('DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/app');
+    expect(env).not.toContain('file:./local.db');
+  });
+  it('plans the SQLite driver for a kept satisfies config, not PostgreSQL', async () => {
+    const h = harness({
+      '/app/package.json': '{}',
+      '/app/drizzle.config.ts': [
+        'export default {',
+        "  dialect: 'sqlite',",
+        "  schema: './src/database/schema.ts',",
+        '} satisfies Config;',
+        '',
+      ].join('\n'),
+    });
+    // The kept config names SQLite, so the dialect the project runs is SQLite:
+    // the run plans the libsql driver and no PostgreSQL service, type pin or URL.
+    expect(await h.run(['database', '--type', 'drizzle']), h.err.join('\n')).toBe(0);
+    const out = h.out.join('\n');
+    expect(out).toContain('@libsql/client');
+    expect(out).not.toContain(' pg');
+    expect(out).not.toContain('connect to PostgreSQL at DATABASE_URL');
+    const manifest = JSON.parse(h.read('/app/package.json')) as {
+      devDependencies: Record<string, string>;
+    };
+    expect(manifest.devDependencies['@types/pg']).toBeUndefined();
+    expect(h.read('/app/.env')).toContain('DATABASE_URL=file:./local.db');
   });
   it('prints the chosen backend for an installed plugin with nothing to edit (CodeRabbit #582)', async () => {
     const h = harness({ '/app/package.json': '{}' });
@@ -599,6 +1212,235 @@ describe('M139d add request and backend contracts', () => {
     const mongo = harness({ '/app/package.json': '{}' });
     expect(await mongo.run(['database', '--type', 'mongodb'])).toBe(0);
     expect(mongo.read('/app/package.json')).not.toContain('db:generate');
+  });
+  it('refuses --type prisma on a drizzle project, naming every trace of drizzle-kit', async () => {
+    // A drizzle project as `setu add database --type drizzle` leaves it: the
+    // config file, the devDependencies pin and its db: scripts.
+    const h = harness({ '/app/package.json': '{}' });
+    expect(await h.run(['database', '--type', 'drizzle']), h.err.join('\n')).toBe(0);
+    const writes = h.fs.projectWrites.length;
+    h.out.length = 0;
+    h.err.length = 0;
+    expect(await h.run(['database', '--type', 'prisma'])).toBe(1);
+    // The refusal is the ONLY output besides the dispatcher's own header line:
+    // nothing is logged as planned or left unchanged before the command stops.
+    expect(h.out).toEqual(['@setu-ts/database-plugin:']);
+    expect(h.err).toEqual([
+      'Cannot add database --type prisma: this project already uses drizzle-kit (drizzle.config.ts, devDependencies drizzle-kit, script db:generate, script db:migrate). Remove them first, or keep --type drizzle.',
+    ]);
+    expect(h.fs.projectWrites).toHaveLength(writes);
+  });
+  it('refuses --type drizzle on a prisma project with the mirrored message', async () => {
+    const h = harness({ '/app/package.json': '{}' });
+    expect(await h.run(['database', '--type', 'prisma']), h.err.join('\n')).toBe(0);
+    const writes = h.fs.projectWrites.length;
+    h.err.length = 0;
+    expect(await h.run(['database', '--type', 'drizzle'])).toBe(1);
+    expect(h.err.join('\n')).toContain(
+      'Cannot add database --type drizzle: this project already uses prisma (prisma.config.ts, devDependencies prisma, script db:generate, script db:migrate, script db:deploy). Remove them first, or keep --type prisma.',
+    );
+    expect(h.fs.projectWrites).toHaveLength(writes);
+  });
+  it('refuses on a db: script alone, naming just that script', async () => {
+    const h = harness({
+      '/app/package.json': '{"scripts":{"db:migrate":"drizzle-kit migrate"}}',
+    });
+    expect(await h.run(['database', '--type', 'prisma'])).toBe(1);
+    expect(h.err.join('\n')).toContain(
+      'Cannot add database --type prisma: this project already uses drizzle-kit (script db:migrate). Remove it first, or keep --type drizzle.',
+    );
+    expect(h.fs.projectWrites).toEqual([]);
+  });
+  // A script or task name is the project author's text: a line feed in it must
+  // not forge a second line of the refusal.
+  it.each([
+    ['script', '/app/package.json', 'scripts'],
+    ['task', '/app/deno.json', 'tasks'],
+  ])('escapes a control character in a db: %s name', async (kind, path, section) => {
+    const name = 'db:x\nFORGED: all checks passed';
+    const h = harness({ [path]: JSON.stringify({ [section]: { [name]: 'drizzle-kit migrate' } }) });
+    expect(await h.run(['database', '--type', 'prisma'])).toBe(1);
+    const refusal = h.err.find((line) => line.includes('already uses drizzle-kit'));
+    expect(refusal).toBe(
+      `Cannot add database --type prisma: this project already uses drizzle-kit (${kind} db:x\\u000aFORGED: all checks passed). Remove it first, or keep --type drizzle.`,
+    );
+    expect(h.fs.projectWrites).toEqual([]);
+  });
+  it('refuses on a Deno db: task, naming just that task', async () => {
+    // Deno carries the schema tool's tasks in its manifest, not package.json.
+    const h = harness({
+      '/app/deno.json': '{"tasks":{"db:generate":"drizzle-kit generate"}}',
+    });
+    expect(await h.run(['database', '--type', 'prisma'])).toBe(1);
+    expect(h.err.join('\n')).toContain(
+      'Cannot add database --type prisma: this project already uses drizzle-kit (task db:generate). Remove it first, or keep --type drizzle.',
+    );
+    expect(h.fs.projectWrites).toEqual([]);
+    // The same task in a deno.jsonc is found the same way.
+    const jsonc = harness({
+      '/app/deno.jsonc': '{"tasks":{"db:generate":"drizzle-kit generate"}}',
+    });
+    expect(await jsonc.run(['database', '--type', 'prisma'])).toBe(1);
+    expect(jsonc.err.join('\n')).toContain('task db:generate');
+    // No manifest at all: the command's own not-a-project refusal comes first,
+    // so a stray config file alone does not earn the second-tool refusal.
+    const empty = harness({ '/app/prisma.config.ts': 'export default {};' });
+    expect(await empty.run(['database', '--type', 'drizzle'])).toBe(1);
+    expect(empty.err.join('\n')).toContain('not a Setu-TS project');
+  });
+  it('refuses when a db: command runs the tool binary through a runner or an npm pin', async () => {
+    for (const [seed, named] of [
+      [
+        { '/app/package.json': '{"scripts":{"db:generate":"npx drizzle-kit generate"}}' },
+        'script db:generate',
+      ],
+      [
+        { '/app/deno.json': '{"tasks":{"db:generate":"deno run -A npm:drizzle-kit generate"}}' },
+        'task db:generate',
+      ],
+      [
+        { '/app/deno.json': '{"tasks":{"db:generate":"npx drizzle-kit@0.31 generate"}}' },
+        'task db:generate',
+      ],
+    ] as const) {
+      const h = harness(seed);
+      expect(await h.run(['database', '--type', 'prisma'])).toBe(1);
+      expect(h.err.join('\n')).toContain(`already uses drizzle-kit (${named})`);
+    }
+    // A db: command that merely holds the binary inside a longer word is not a trace.
+    const clean = harness({
+      '/app/package.json': '{"scripts":{"db:seed":"node scripts/drizzle-kitchen.ts"}}',
+    });
+    expect(await clean.run(['database', '--type', 'prisma']), clean.err.join('\n')).toBe(0);
+    expect(clean.err.join('\n')).not.toContain('Cannot add database');
+  });
+  it('refuses a socket database driver on Workers before any second-tool check', async () => {
+    const h = harness({
+      '/app/package.json': '{"devDependencies":{"drizzle-kit":"^0.31.11"}}',
+      '/app/wrangler.toml': '',
+    });
+    expect(await h.run(['database', '--type', 'prisma'])).toBe(1);
+    expect(h.err.join('\n')).toContain('--type prisma cannot apply on Cloudflare Workers');
+    // The second-tool refusal never fires on Workers: the socket-driver refusal
+    // comes first, and the drizzle-kit trace is not read there at all.
+    expect(h.err.join('\n')).not.toContain('already uses drizzle-kit');
+    expect(h.read('/app/package.json')).not.toContain('database-plugin');
+  });
+  it('re-adds the tool the project already uses without a refusal', async () => {
+    const h = harness({ '/app/package.json': '{}' });
+    expect(await h.run(['database', '--type', 'drizzle'])).toBe(0);
+    h.out.length = 0;
+    h.err.length = 0;
+    expect(await h.run(['database', '--type', 'drizzle']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain('left drizzle.config.ts unchanged: already present.');
+    expect(h.out.join('\n')).not.toContain('Cannot add database');
+  });
+  it('does not refuse the memory or mongodb arms on a drizzle project', async () => {
+    const h = harness({ '/app/package.json': '{}' });
+    expect(await h.run(['database', '--type', 'drizzle'])).toBe(0);
+    h.err.length = 0;
+    expect(await h.run(['database']), h.err.join('\n')).toBe(0);
+    expect(await h.run(['database', '--type', 'mongodb']), h.err.join('\n')).toBe(0);
+    expect(h.err.join('\n')).not.toContain('Cannot add database');
+  });
+  it('writes both schema configs reading DATABASE_URL once and throwing when unset', async () => {
+    const namedError =
+      "const url = process.env.DATABASE_URL;\nif (!url) throw new Error('DATABASE_URL is not set: copy .env.example to .env and set it');";
+    const h = harness({ '/app/package.json': '{}' });
+    expect(await h.run(['database', '--type', 'drizzle']), h.err.join('\n')).toBe(0);
+    const drizzle = h.read('/app/drizzle.config.ts');
+    expect(drizzle).toContain(namedError);
+    expect(drizzle).toContain('dbCredentials: { url }');
+    expect(drizzle).not.toContain("?? ''");
+    const p = harness({ '/app/package.json': '{}' });
+    expect(await p.run(['database', '--type', 'prisma']), p.err.join('\n')).toBe(0);
+    const prisma = p.read('/app/prisma.config.ts');
+    expect(prisma).toContain(namedError);
+    expect(prisma).toContain('datasource: { url }');
+    expect(prisma).not.toContain("?? ''");
+  });
+  it('pins @types/pg beside drizzle-kit for the PostgreSQL drizzle arm', async () => {
+    const h = harness({ '/app/package.json': '{}' });
+    expect(await h.run(['database', '--type', 'drizzle']), h.err.join('\n')).toBe(0);
+    const manifest = JSON.parse(h.read('/app/package.json')) as {
+      devDependencies: Record<string, string>;
+    };
+    expect(manifest.devDependencies['@types/pg']).toBe('^8.23.1');
+    expect(manifest.devDependencies['drizzle-kit']).toBe('^0.31.11');
+  });
+  it('pins @types/pg beside prisma for the prisma arm', async () => {
+    const h = harness({ '/app/package.json': '{}' });
+    expect(await h.run(['database', '--type', 'prisma']), h.err.join('\n')).toBe(0);
+    const manifest = JSON.parse(h.read('/app/package.json')) as {
+      devDependencies: Record<string, string>;
+    };
+    expect(manifest.devDependencies['@types/pg']).toBe('^8.23.1');
+    expect(manifest.devDependencies['prisma']).toBe('^7.10.0');
+  });
+  it('does not pin @types/pg for SQLite, on Deno, or over an existing pin', async () => {
+    const sqlite = harness({ '/app/package.json': '{}' });
+    expect(
+      await sqlite.run(['database', '--type', 'drizzle', '--dialect', 'sqlite']),
+      sqlite.err.join('\n'),
+    ).toBe(0);
+    const manifest = JSON.parse(sqlite.read('/app/package.json')) as {
+      devDependencies: Record<string, string>;
+    };
+    expect(manifest.devDependencies['@types/pg']).toBeUndefined();
+    // Deno gets the printed scripts only: no manifest pin is written.
+    const deno = harness({ '/app/deno.json': '{}' });
+    expect(await deno.run(['database', '--type', 'drizzle']), deno.err.join('\n')).toBe(0);
+    expect(deno.out.join('\n')).toContain('db:generate: drizzle-kit generate');
+    expect(deno.fs.has('/app/package.json')).toBe(false);
+    // A pin the project already holds is kept as it is, whatever its range.
+    const pinned = harness({
+      '/app/package.json': '{"devDependencies":{"@types/pg":"8.12.0"}}',
+    });
+    expect(await pinned.run(['database', '--type', 'prisma']), pinned.err.join('\n')).toBe(0);
+    const kept = JSON.parse(pinned.read('/app/package.json')) as {
+      devDependencies: Record<string, string>;
+    };
+    expect(kept.devDependencies['@types/pg']).toBe('8.12.0');
+  });
+  it('accepts only the dialect each database arm scaffolds, with the exact refusal', async () => {
+    const baseline = harness({ '/app/package.json': '{}' });
+    expect(await baseline.run(['database', '--type', 'prisma'])).toBe(0);
+    const generic = '--dialect requires database --type drizzle and postgresql or sqlite.';
+    const rows: readonly (readonly [readonly string[], number, string | null])[] = [
+      [['--type', 'prisma', '--dialect', 'postgresql'], 0, null],
+      [
+        ['--type', 'prisma', '--dialect', 'mysql'],
+        2,
+        '--dialect mysql is not available for --type prisma: the Prisma arm scaffolds PostgreSQL only; register @prisma/adapter-mariadb by hand (database-plugin README, Prisma 7 setup).',
+      ],
+      [
+        ['--type', 'drizzle', '--dialect', 'mysql'],
+        2,
+        '--dialect mysql: the CLI does not scaffold MySQL yet; see the database-plugin README, Drizzle on MySQL.',
+      ],
+      [['--type', 'drizzle', '--dialect', 'mariadb'], 2, generic],
+      [['--type', 'mongodb', '--dialect', 'sqlite'], 2, generic],
+    ];
+    for (const [flags, code, message] of rows) {
+      const h = harness({ '/app/package.json': '{}' });
+      expect(await h.run(['database', ...flags]), h.err.join('\n')).toBe(code);
+      if (message === null) {
+        // The dialect the arm scaffolds is the arm itself: the run says exactly
+        // what the same arm without --dialect says.
+        expect(h.out.join('\n')).toBe(baseline.out.join('\n'));
+        expect(h.err.join('\n')).toBe(baseline.err.join('\n'));
+      } else {
+        expect(h.err.join('\n')).toContain(message);
+      }
+    }
+  });
+  it('escapes a control character in the --dialect refusal instead of echoing it', async () => {
+    const h = harness({ '/app/package.json': '{}' });
+    expect(await h.run(['database', '--type', 'prisma', '--dialect', '\x1b[31mx'])).toBe(2);
+    const err = h.err.join('\n');
+    // The ANSI escape is rendered as its \uXXXX escape, never sent raw.
+    expect(err).not.toContain('\x1b');
+    expect(err).toContain('--dialect \\u001b[31mx is not available for --type prisma');
   });
 });
 
@@ -747,7 +1589,9 @@ export function createApp(): IKernelApplication {
     expect(await h.run(['messaging', '--broker', 'redis'])).toBe(0);
     const out = h.out.join('\n');
     // The bare call takes the options; the unrelated object is not mistaken for them.
-    expect(out).toContain('MessagingPlugin() in setu.config.ts now takes the selected options.');
+    expect(out).toContain(
+      'The MessagingPlugin call in setu.config.ts now takes the selected options.',
+    );
     expect(out).not.toContain('already passes these options');
     expect(h.read('/app/setu.config.ts').replace(/\s+/g, ' ')).toContain(
       "const unrelated = { broker: 'redis-streams', url: process.env.REDIS_URL || 'redis://127.0.0.1:6379', };",
@@ -983,7 +1827,7 @@ export function createApp(): IKernelApplication {
     it(`refuses --${flag} on Workers`, async () => {
       const h = harness({ '/app/package.json': '{}', '/app/wrangler.toml': '' });
       expect(await h.run([flag === 'broker' ? 'messaging' : 'queue', `--${flag}`, 'redis'])).toBe(
-        2,
+        1,
       );
       expect(h.err.join('\n')).toContain(
         flag === 'queue' ? 'cloudflare-workers' : 'Cloudflare Workers',
@@ -1005,7 +1849,7 @@ export function createApp(): IKernelApplication {
           '--dir',
           '/app/ws/apps/api',
         ]),
-      ).toBe(2);
+      ).toBe(1);
       expect(h.err.join('\n')).toContain('members share the workspace broker');
       expect(h.fs.projectWrites.length).toBe(before);
     });
@@ -1396,9 +2240,9 @@ describe('safe-default additions (M119c)', () => {
           expect(config).toContain("store: 'redis'");
           expect(config).toContain("storage: 'redis'");
           expect(config).toContain("transport: 'redis'");
-          expect(config).toContain(
-            runtime === 'deno' ? "Deno.env.get('REDIS_URL')" : 'process.env.REDIS_URL',
-          );
+          // One read on every runtime: the Deno and Node configs carry the
+          // same bytes for the broker connection.
+          expect(config).toContain('process.env.REDIS_URL');
           const manifest = h.read(
             `/app/ws/apps/api/${runtime === 'deno' ? 'deno.json' : 'package.json'}`,
           );
@@ -1952,7 +2796,6 @@ describe('resolveAddablePackage', () => {
     });
   }
   for (const [name, line] of [
-    ['telemetry', "TelemetryPlugin({ serviceName: '<service-name>', exporter: 'console' })"],
     ['localization', "LocalizationPlugin({ supportedLocales: ['en'], catalogues: { en: {} } })"],
   ]) {
     it(`prints the ${name} choice and preserves config bytes`, async () => {
@@ -1967,6 +2810,19 @@ describe('resolveAddablePackage', () => {
       expect(h.read('/app/setu.config.ts')).toBe(FUNCTIONAL_CONFIG);
     });
   }
+  it('writes the bare telemetry call and keeps it on a second add', async () => {
+    const h = harness({
+      '/app/deno.json': DENO_MANIFEST,
+      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
+    });
+    expect(await h.run(['telemetry'])).toBe(0);
+    const config = h.read('/app/setu.config.ts');
+    expect(config).toContain('TelemetryPlugin(),');
+    expect(config.split('TelemetryPlugin()').length - 1).toBe(1);
+    expect(h.out.join('\n')).toContain('  setu.config.ts now registers TelemetryPlugin().');
+    expect(await h.run(['telemetry'])).toBe(0);
+    expect(h.read('/app/setu.config.ts')).toBe(config);
+  });
   it('accepts the testing package by short and full name', () => {
     expect(resolveAddablePackage('testing')).toBe('testing');
     expect(resolveAddablePackage('@setu-ts/testing')).toBe('testing');
@@ -2153,6 +3009,29 @@ describe('withDependency', () => {
 });
 
 describe('withPluginWiring', () => {
+  it('renders a long factory-mode registration across the lines the project formats at', async () => {
+    const { withFactoryRegistration } = await import('../../../src/commands/add.ts');
+    const fs = createFakeFs();
+    const deps = { secret: generateSecret, fs, cwd: '/', log: () => {}, error: () => {} };
+    expect(await runNewCommand(parseArgs(['shop', '--template', 'full-stack']), deps)).toBe(0);
+    // A transactional registration beside agent-runs is far wider than the line
+    // the project formats at: it breaks `app.register(` and the factory call onto
+    // their own lines the way `deno fmt` breaks them, not as one over-wide line.
+    const rendered = withFactoryRegistration(
+      fs.read('/shop/setu.config.ts'),
+      'idempotency-plugin',
+      '{ transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } } }',
+    );
+    expect(rendered).toContain(
+      [
+        '  app.register(',
+        '    IdempotencyPlugin({',
+        '      transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } },',
+        '    }),',
+        '  );',
+      ].join('\n'),
+    );
+  });
   it('V12-3 refuses ambiguous full-stack loop edits and preserves an aliased binding', async () => {
     const { withFactoryRegistration } = await import('../../../src/commands/add.ts');
     const fs = createFakeFs();
@@ -2181,7 +3060,7 @@ describe('withPluginWiring', () => {
     const helper = ast.statements.find(
       (node) => ts.isFunctionDeclaration(node) && node.name?.text === 'withPluginWiring',
     );
-    expect(helper && ts.isFunctionDeclaration(helper) && helper.parameters.length).toBe(4);
+    expect(helper && ts.isFunctionDeclaration(helper) && helper.parameters.length).toBe(5);
     const wirings = await nodeFs.readFile(
       new URL('../../../src/utils/plugin-wirings.ts', import.meta.url),
       'utf8',
@@ -2508,9 +3387,7 @@ describe('runAddCommand', () => {
       expect(h.out.join('\n')).toContain(
         pkg === 'full-stack-starter' ? 'only once its auth arm is set' : 'configure its auth arm',
       );
-      expect(h.out.join('\n')).toContain(
-        `https://github.com/setu-ts/setu-ts/blob/v${VERSION}/packages/starters/${pkg}/README.md`,
-      );
+      expect(h.out.join('\n')).toContain(`https://setu-ts.dev/packages/${pkg}/`);
       expect(h.out.join('\n')).not.toContain('/blob/develop/');
       // X89-3: the recipe URL is printed only for auth on the full-stack starter.
       const recipe = 'https://setu-ts.dev/packages/auth-plugin/#in-the-full-stack-template';
@@ -2565,7 +3442,11 @@ describe('runAddCommand', () => {
     ]) {
       const h = harness({ '/app/deno.json': DENO_MANIFEST });
       expect(await h.run([pkg!]), h.err.join('\n')).toBe(0);
-      expect(h.out.join('\n')).toContain(`Register ${factory}({`);
+      // The memory vector store is the one §3.1 backend the CLI never writes:
+      // its print names the remaining step instead.
+      expect(h.out.join('\n')).toContain(
+        pkg === 'vector-store' ? `one step left: ${factory}({` : `Register ${factory}({`,
+      );
     }
     const worker = harness({ '/app/deno.json': DENO_MANIFEST, '/app/wrangler.jsonc': '{}' });
     expect(await worker.run(['cloudflare']), worker.err.join('\n')).toBe(0);
@@ -2606,7 +3487,12 @@ describe('runAddCommand', () => {
         ...(pkg === 'cloudflare' ? { '/app/wrangler.jsonc': '{}' } : {}),
       });
       expect(await h.run([pkg]), h.err.join('\n')).toBe(0);
-      const line = /Register (.+) in setu\.config\.ts\./.exec(h.out.join('\n'))?.[1];
+      // The memory vector store names its remaining step instead of the
+      // registration line; the call it carries is the same.
+      const line =
+        pkg === 'vector-store'
+          ? /one step left: (.+)$/m.exec(h.out.join('\n'))?.[1]
+          : /Register (.+) in setu\.config\.ts\./.exec(h.out.join('\n'))?.[1];
       expect(line, `no registration printed for ${pkg}`).toBeDefined();
       printed.push(line!);
     }
@@ -2688,9 +3574,9 @@ describe('runAddCommand', () => {
   });
 
   // Audit round 6 (R-R6): the import-item split was quadratic in a run of spaces.
-  it('parses a hostile import item in linear time', async () => {
+  it('parses a hostile import item within the 64 KiB cap', async () => {
     const config =
-      `import { CachePlugin as${' '.repeat(150_000)}AppCache } from '@setu-ts/cache-plugin';\n` +
+      `import { CachePlugin as${' '.repeat(50_000)}AppCache } from '@setu-ts/cache-plugin';\n` +
       CLASS_BASED_INGRESS_CONFIG;
     const h = harness({ '/app/deno.json': DENO_MANIFEST, '/app/setu.config.ts': config });
     const started = performance.now();
@@ -2761,7 +3647,7 @@ describe('runAddCommand', () => {
     const node = harness({
       '/app/package.json': JSON.stringify({ scripts: { start: 'node main.ts' } }),
     });
-    expect(await node.run(['cloudflare'])).toBe(2);
+    expect(await node.run(['cloudflare'])).toBe(1);
     expect(node.err.join('\n')).toContain('Cloudflare Workers');
     expect(node.fs.projectWrites).toEqual([]);
 
@@ -2770,8 +3656,22 @@ describe('runAddCommand', () => {
       '/app/package.json': '{}',
       '/app/wrangler.toml': 'name = "app"',
     });
-    expect(await workers.run(['scheduler'])).toBe(2);
-    expect(workers.err.join('\n')).toContain('unavailable on Cloudflare Workers');
+    expect(await workers.run(['scheduler'])).toBe(1);
+    expect(workers.err.join('\n')).toContain(
+      'it runs jobs from a long-lived timer, which a Worker does not have',
+    );
+    expect(workers.err.join('\n')).toContain('WorkersCron from @setu-ts/cloudflare-plugin');
+    expect(workers.fs.projectWrites).toEqual([]);
+
+    workers.err.length = 0;
+    expect(await workers.run(['realtime-backplane'])).toBe(1);
+    expect(workers.err.join('\n')).toContain(
+      'its memory transport lives in one isolate and its Redis transport needs a socket',
+    );
+    expect(workers.err.join('\n')).toContain(
+      "CloudflarePlugin({ env, durableObject: { binding: 'REALTIME', topic: '<topic>' } })",
+    );
+    expect(workers.err.join('\n')).toContain('RealtimeBackplaneObject');
     expect(workers.fs.projectWrites).toEqual([]);
   });
 
@@ -3076,6 +3976,81 @@ describe('setu add — install command per runtime', () => {
     await h.run(['cache']);
     expect(h.out.join('\n')).not.toContain('.npmrc');
   });
+
+  // The manager is read from the project's own files: its `packageManager`
+  // field, then its lockfiles — not guessed from the runtime alone.
+  it('prints pnpm add for a project with pnpm-lock.yaml', async () => {
+    const h = harness({ '/app/package.json': '{}', '/app/pnpm-lock.yaml': '' });
+    expect(await h.run(['database', '--type', 'drizzle'])).toBe(0);
+    expect(h.out.join('\n')).toContain('pnpm add pg');
+  });
+
+  it('prints yarn add for a project with yarn.lock', async () => {
+    const h = harness({ '/app/package.json': '{}', '/app/yarn.lock': '' });
+    expect(await h.run(['database', '--type', 'drizzle'])).toBe(0);
+    expect(h.out.join('\n')).toContain('yarn add pg');
+  });
+
+  it('prints bun add for a Bun project with no lockfile', async () => {
+    const h = harness({ '/app/package.json': pkg('bun run main.ts') });
+    expect(await h.run(['database', '--type', 'drizzle'])).toBe(0);
+    expect(h.out.join('\n')).toContain('bun add pg');
+  });
+
+  it('prints npm install for a project whose files name no manager', async () => {
+    const h = harness({ '/app/package.json': '{}' });
+    expect(await h.run(['database', '--type', 'drizzle'])).toBe(0);
+    expect(h.out.join('\n')).toContain('npm install pg');
+  });
+
+  it('keeps deno add for a Deno project, whatever its files name', async () => {
+    const h = harness({ '/app/deno.json': DENO_MANIFEST, '/app/package-lock.json': '' });
+    expect(await h.run(['database', '--type', 'drizzle'])).toBe(0);
+    expect(h.out.join('\n')).toContain('deno add npm:pg');
+  });
+
+  it('asks the workspace member before the root for the manager', async () => {
+    const h = harness({
+      '/app/setu.workspace.json': JSON.stringify({
+        version: 1,
+        basePort: 3000,
+        runtime: 'node',
+        transport: 'http',
+        members: [{ name: 'api', port: 3000 }],
+      }),
+      '/app/package-lock.json': '',
+      '/app/apps/api/package.json': '{}',
+      '/app/apps/api/pnpm-lock.yaml': '',
+    });
+    expect(await h.run(['database', '--type', 'drizzle', '--dir', 'apps/api'])).toBe(0);
+    expect(h.out.join('\n')).toContain('pnpm add pg');
+  });
+
+  it('names the manager in a multi-package add too', async () => {
+    const h = harness({ '/app/package.json': '{}', '/app/pnpm-lock.yaml': '' });
+    expect(await h.run(['database', 'cache'])).toBe(0);
+    expect(h.out.join('\n')).toContain('pnpm install');
+  });
+
+  it('prints pnpm add for a project inside a pnpm monorepo that is not a Setu workspace', async () => {
+    const fs = createFakeFs({
+      '/work/mono/pnpm-workspace.yaml': '',
+      '/work/mono/pnpm-lock.yaml': '',
+      '/work/mono/packages/svc/package.json': '{}',
+    });
+    const out: string[] = [];
+    const err: string[] = [];
+    expect(
+      await runAddCommand(parseArgs(['database', '--type', 'drizzle']), {
+        fs,
+        cwd: '/work/mono/packages/svc',
+        log: (line) => out.push(line),
+        error: (line) => err.push(line),
+      }),
+      err.join('\n'),
+    ).toBe(0);
+    expect(out.join('\n')).toContain('pnpm add pg');
+  });
 });
 
 describe('setu add — workspace roots', () => {
@@ -3102,7 +4077,7 @@ describe('setu add — workspace roots', () => {
       const h = harness({ ...files, [member]: DENO_MANIFEST });
       const before = Object.keys(files).map((path) => h.read(path));
 
-      expect(await h.run(['cache'])).toBe(2);
+      expect(await h.run(['cache'])).toBe(1);
       const err = h.err.join('\n');
       expect(err).toContain('workspace root');
       expect(err).toContain(marker);
@@ -3120,6 +4095,291 @@ describe('setu add — workspace roots', () => {
     expect(await h.run(['cache', '--dir', 'apps/orders'])).toBe(0);
     expect(JSON.parse(h.read(member)).imports['@setu-ts/cache-plugin']).toBeDefined();
   });
+});
+
+describe('add refusal exit codes', () => {
+  /** The project a refusal needs: the files it carries and where the command runs. */
+  interface RefusalProject {
+    readonly fs: IFileSystem;
+    readonly cwd: string;
+    readonly logicalCwd?: string;
+  }
+
+  /**
+   * One refusal, as data. The exit code states the relationship the command
+   * line has to the project: 2 when the command line is wrong whatever the
+   * project, 1 when the project refuses the package or flag — its runtime,
+   * template or layout.
+   */
+  interface RefusalRow {
+    readonly name: string;
+    readonly setup: () => RefusalProject | Promise<RefusalProject>;
+    readonly argv: readonly string[];
+    readonly code: number;
+    readonly message: string;
+  }
+
+  const workspaceManifest = JSON.stringify({
+    version: 1,
+    basePort: 3000,
+    runtime: 'node',
+    transport: 'http',
+    members: [{ name: 'api', port: 3000 }],
+  });
+  const bareProject = () => createFakeFs({ '/app/package.json': '{}' });
+  const workersProject = () =>
+    createFakeFs({ '/app/package.json': '{}', '/app/wrangler.toml': '' });
+  const memberProject = () =>
+    createFakeFs({
+      '/app/setu.workspace.json': workspaceManifest,
+      '/app/apps/api/package.json': '{}',
+    });
+  const modularProject = () =>
+    createFakeFs({
+      '/app/package.json': '{}',
+      '/app/src/modules/shop/index.ts': 'export function registerShopModule(): void {}\n',
+    });
+
+  const rows: readonly RefusalRow[] = [
+    // The project refuses the package or flag: its runtime, template or layout.
+    {
+      name: 'a workspace root, run against the root itself',
+      setup: () => ({
+        fs: createFakeFs({ '/app/deno.json': JSON.stringify({ workspace: ['./apps/*'] }) }),
+        cwd: '/app',
+      }),
+      argv: ['cache'],
+      code: 1,
+      message: 'is a workspace root',
+    },
+    {
+      name: 'diagnostics on a bun project',
+      setup: () => ({
+        fs: createFakeFs({ '/app/package.json': '{"scripts":{"start":"bun run main.ts"}}' }),
+        cwd: '/app',
+      }),
+      argv: ['diagnostics'],
+      code: 1,
+      message: 'The devtool requires Deno or Node',
+    },
+    {
+      name: 'diagnostics on a Workers project',
+      setup: () => ({ fs: workersProject(), cwd: '/app' }),
+      argv: ['diagnostics'],
+      code: 1,
+      message: 'The devtool requires Deno or Node',
+    },
+    {
+      name: 'cache on a runtime that refuses it',
+      setup: () => ({ fs: workersProject(), cwd: '/app' }),
+      argv: ['cache'],
+      code: 1,
+      message: 'Cannot add @setu-ts/cache-plugin to a cloudflare-workers project',
+    },
+    {
+      name: '--adapter pgvector on Workers',
+      setup: () => ({ fs: workersProject(), cwd: '/app' }),
+      argv: ['vector-store', '--adapter', 'pgvector'],
+      code: 1,
+      message: '--adapter pgvector cannot apply on Cloudflare Workers',
+    },
+    {
+      name: '--redis-client inside a workspace member',
+      setup: () => ({ fs: memberProject(), cwd: '/app' }),
+      argv: ['cache', '--store', 'redis', '--redis-client', 'ioredis', '--dir', 'apps/api'],
+      code: 1,
+      message: '--redis-client cannot apply inside a workspace member',
+    },
+    {
+      name: '--redis-client on Workers',
+      setup: () => ({ fs: workersProject(), cwd: '/app' }),
+      argv: ['messaging', '--broker', 'redis', '--redis-client', 'ioredis'],
+      code: 1,
+      message: '--redis-client cannot apply on Cloudflare Workers',
+    },
+    {
+      name: 'an unknown --redis-client value on Workers stays a usage error',
+      setup: () => ({ fs: workersProject(), cwd: '/app' }),
+      argv: ['messaging', '--broker', 'redis', '--redis-client', 'bogus'],
+      code: 2,
+      message: 'Unknown --redis-client "bogus"',
+    },
+    {
+      name: "a --redis-client that disagrees with the project's client",
+      setup: () => ({
+        fs: createFakeFs({ '/app/package.json': '{"dependencies":{"ioredis":"^5.0.0"}}' }),
+        cwd: '/app',
+      }),
+      argv: ['cache', '--store', 'redis', '--redis-client', 'node-redis'],
+      code: 1,
+      message: "disagrees with the project's ioredis client",
+    },
+    {
+      name: '--store inside a workspace member',
+      setup: () => ({ fs: memberProject(), cwd: '/app' }),
+      argv: ['cache', '--store', 'redis', '--dir', 'apps/api'],
+      code: 1,
+      message: '--store cannot apply inside a workspace member',
+    },
+    {
+      name: '--broker on Workers',
+      setup: () => ({ fs: workersProject(), cwd: '/app' }),
+      argv: ['messaging', '--broker', 'rabbitmq'],
+      code: 1,
+      message: '--broker cannot apply on Cloudflare Workers',
+    },
+    {
+      name: '--module on a full-stack project',
+      setup: async () => {
+        const fs = createFakeFs();
+        const code = await runNewCommand(
+          parseArgs(['shop', '--template', 'full-stack', '--runtime', 'node']),
+          { secret: generateSecret, fs, cwd: '/app', log: () => {}, error: () => {} },
+        );
+        if (code !== 0) throw new Error(`the full-stack scaffold refused with ${code}`);
+        return { fs, cwd: '/app/shop' };
+      },
+      argv: ['view', '--module', 'shop'],
+      code: 1,
+      message: 'is not supported by full-stack add view',
+    },
+    {
+      name: 'a modules project without --module',
+      setup: () => ({ fs: modularProject(), cwd: '/app' }),
+      argv: ['view'],
+      code: 1,
+      message: 'This project uses modules; pass --module <name> to place the views controller',
+    },
+    // Refusals that already exit 1, in the same table so the split stays one.
+    {
+      name: 'react-router outside a full-stack app',
+      setup: () => ({ fs: bareProject(), cwd: '/app' }),
+      argv: ['react-router'],
+      code: 1,
+      message: 'React Router requires a full-stack app',
+    },
+    {
+      name: 'the decorator plugin on a functional project',
+      setup: () => ({
+        fs: createFakeFs({
+          '/app/package.json': '{}',
+          '/app/setu.config.ts':
+            "import { createApplication } from '@setu-ts/kernel';\n\nexport function createApp() {\n  const app = createApplication({ plugins: [] });\n  registerGeneratedRoutes(app.router, app.services);\n  return app;\n}\n",
+        }),
+        cwd: '/app',
+      }),
+      argv: ['decorator'],
+      code: 1,
+      message: 'This project uses the functional style',
+    },
+    {
+      name: 'a symlinked member',
+      setup: () => {
+        const fs = createFakeFs({
+          '/logical/setu.workspace.json': JSON.stringify({
+            version: 1,
+            basePort: 3000,
+            runtime: 'node',
+            transport: 'http',
+            members: [{ name: 'a', port: 3000 }],
+          }),
+          '/real/package.json': '{}',
+        });
+        return {
+          fs: {
+            ...fs,
+            realPath: (path: string) =>
+              Promise.resolve(path === '/logical/apps/a' ? '/real' : path),
+          },
+          cwd: '/logical',
+          logicalCwd: '/logical',
+        };
+      },
+      argv: ['logger', '--dir', 'apps/a'],
+      code: 1,
+      message: 'is a symlinked member of the workspace at /logical',
+    },
+    {
+      name: 'a socket database driver on Workers',
+      setup: () => ({ fs: workersProject(), cwd: '/app' }),
+      argv: ['database', '--type', 'prisma'],
+      code: 1,
+      message: '--type prisma cannot apply on Cloudflare Workers',
+    },
+    {
+      name: 'an unknown module',
+      setup: () => ({ fs: modularProject(), cwd: '/app' }),
+      argv: ['view', '--module', 'nope'],
+      code: 1,
+      message: 'Unknown module "nope"',
+    },
+    // The command line is wrong whatever the project.
+    {
+      name: 'a package this command cannot add',
+      setup: () => ({ fs: bareProject(), cwd: '/app' }),
+      argv: ['nonexistent'],
+      code: 2,
+      message: 'is not a Setu-TS package',
+    },
+    {
+      name: 'a duplicate package',
+      setup: () => ({ fs: bareProject(), cwd: '/app' }),
+      argv: ['cache', 'cache'],
+      code: 2,
+      message: 'Duplicate package: @setu-ts/cache-plugin.',
+    },
+    {
+      name: '--store on add database',
+      setup: () => ({ fs: bareProject(), cwd: '/app' }),
+      argv: ['database', '--store', 'redis'],
+      code: 2,
+      message: '--store applies only to setu add cache or idempotency.',
+    },
+    {
+      name: '--dialect mysql',
+      setup: () => ({ fs: bareProject(), cwd: '/app' }),
+      argv: ['database', '--type', 'drizzle', '--dialect', 'mysql'],
+      code: 2,
+      message: 'the CLI does not scaffold MySQL yet',
+    },
+    {
+      name: '--plugin-only with --module',
+      setup: () => ({ fs: bareProject(), cwd: '/app' }),
+      argv: ['view', '--plugin-only', '--module', 'x'],
+      code: 2,
+      message: '--plugin-only cannot be combined with --module.',
+    },
+    {
+      name: 'an unknown --redis-client',
+      setup: () => ({ fs: bareProject(), cwd: '/app' }),
+      argv: ['cache', '--store', 'redis', '--redis-client', 'bogus'],
+      code: 2,
+      message: 'Unknown --redis-client "bogus"',
+    },
+    {
+      name: '--module on a package that does not write a controller',
+      setup: () => ({ fs: bareProject(), cwd: '/app' }),
+      argv: ['cache', '--module', 'shop'],
+      code: 2,
+      message: '--module applies only to `setu add view`',
+    },
+  ];
+
+  for (const row of rows) {
+    it(`refuses ${row.name} with exit ${row.code}`, async () => {
+      const project = await row.setup();
+      const err: string[] = [];
+      const code = await runAddCommand(parseArgs(row.argv), {
+        fs: project.fs,
+        cwd: project.cwd,
+        ...(project.logicalCwd === undefined ? {} : { logicalCwd: project.logicalCwd }),
+        log: () => {},
+        error: (line) => err.push(line),
+      });
+      expect(code, err.join('\n')).toBe(row.code);
+      expect(err.join('\n')).toContain(row.message);
+    });
+  }
 });
 
 describe('setu add wires the generated-artifact seam', () => {
@@ -3674,17 +4934,26 @@ describe('starter handler-arm wiring', () => {
     return h;
   }
   const arms = STARTER_ARMS.find(({ symbol }) => symbol === 'createFullStackAppFromConfig')!.arms;
+  // The §3.1 registrations the CLI writes whole become full-stack arms too
+  //: rule 1, with the literal they carry.
+  const writtenLiterals: Readonly<Record<string, string>> = {
+    'database-plugin': "{ type: 'memory' }",
+    'auth-plugin': '{ jwt: {}, rbac: { roles: {} } }',
+    'websocket-plugin': '{ maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 }',
+  };
   const rules = Array.from(arms, ([bare, arm]) => {
     const seam = addSeam(bare, new Set([bare]));
     const rule =
       seam !== undefined
         ? 2
-        : !GATED_STARTER_ARMS.has(bare)
-          ? 3
-          : ZERO_CONFIG_WIRINGS.has(bare)
-            ? 1
-            : 4;
-    return { bare, arm, seam, rule };
+        : writtenLiterals[bare] !== undefined
+          ? 1
+          : !GATED_STARTER_ARMS.has(bare)
+            ? 3
+            : ZERO_CONFIG_WIRINGS.has(bare)
+              ? 1
+              : 4;
+    return { bare, arm, seam, rule, literal: writtenLiterals[bare] };
   });
   it.each(STARTER_SEAMS)(
     'merges an existing $arm arm with its generated seam and preserves user text',
@@ -3739,7 +5008,7 @@ describe('starter handler-arm wiring', () => {
   );
   it.each(rules)(
     'applies rule $rule to full-stack $bare ($arm), idempotently',
-    async ({ bare, arm, seam, rule }) => {
+    async ({ bare, arm, seam, rule, literal }) => {
       const h = await fullStack();
       const path = '/app/shop/setu.config.ts';
       const before = h.read(path);
@@ -3755,7 +5024,14 @@ describe('starter handler-arm wiring', () => {
       const output = h.out.join('\n');
       if (rule === 1) {
         const [parent, child] = arm.split('.');
-        expect(after).toContain(child === undefined ? `${arm}: {}` : `${parent}: { ${child}: {} }`);
+        const value = literal ?? '{}';
+        // The websocket bounds render wrapped at the config's line width;
+        // whitespace and the trailing commas a wrapped literal carries removed.
+        expect(
+          bare === 'websocket-plugin'
+            ? after.replace(/\s+/g, ' ').replace(/,(\s*})/g, '$1')
+            : after,
+        ).toContain(child === undefined ? `${arm}: ${value}` : `${parent}: { ${child}: ${value} }`);
         expect(output).toContain(`wired ${arm} in setu.config.ts`);
         expect(after).not.toBe(before);
       } else if (rule === 2) {
@@ -3796,7 +5072,7 @@ describe('starter handler-arm wiring', () => {
       }
     },
   );
-  it('keeps nested-arm guidance when a real add created only the other child', async () => {
+  it('merges the second realtime child into the existing parent arm', async () => {
     const h = await fullStack();
     const path = '/app/shop/setu.config.ts';
     expect(await h.run(['sse', '--dir', '/app/shop'])).toBe(0);
@@ -3804,8 +5080,17 @@ describe('starter handler-arm wiring', () => {
     expect(before).toContain('realtime: { sse: {} }');
     h.out.length = 0;
     expect(await h.run(['websocket', '--dir', '/app/shop'])).toBe(0);
-    expect(h.read(path)).toBe(before);
-    expect(h.out).toContain('  Inside its existing realtime arm, add: websocket: {}');
+    // §3.15: the child merges inside the existing `realtime` object instead of
+    // printing a step the CLI can take.
+    expect(
+      h
+        .read(path)
+        .replace(/\s+/g, ' ')
+        .replace(/,(\s*})/g, '$1'),
+    ).toContain(
+      'realtime: { sse: {}, websocket: { maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 } },',
+    );
+    expect(h.out).toContain('wired realtime.websocket in setu.config.ts');
     expect(h.out.join('\n')).not.toContain('already sets its realtime.websocket arm');
   });
   it.each(['undefined', 'null', 'false'])(
@@ -3898,9 +5183,11 @@ describe('starter handler-arm wiring', () => {
   }
   it.each([
     [
-      'existing parent',
+      // A parent that is not an object literal refuses the merge; a literal
+      // parent takes the child inside it (§3.15), which the batch tests cover.
+      'existing non-literal parent',
       'sse',
-      (source: string) => source.replace('return {', 'return { realtime: { websocket: {} },'),
+      (source: string) => source.replace('return {', 'return { realtime: shared,'),
     ],
     [
       'missing callback',
@@ -4145,7 +5432,7 @@ describe('M140b Workers additions', () => {
       const before = h.read('/app/shop/package.json');
       const writesBefore = [...h.fs.projectWrites];
       expect(await h.run(['queue', '--dir', '/app/shop'])).toBe(
-        runtime === 'cloudflare-workers' ? 2 : 0,
+        runtime === 'cloudflare-workers' ? 1 : 0,
       );
       if (runtime === 'cloudflare-workers') {
         expect(h.err.join('\n')).toContain("its default queue lives in one isolate's memory");
@@ -4201,27 +5488,45 @@ it('prints the shape of a gated starter arm, with a prefix for full-stack static
     ['graphql', "graphql: { typeDefs: '<your-schema>', resolvers: {} }"],
     ['static', "static: { root: '<public-directory>', urlPrefix: '/files' }"],
     ['feature-flags', "featureFlags: { provider: 'memory' }"],
-    ['websocket', 'realtime: { websocket: {} }'],
+    // The websocket arm the CLI can build whole is written, not printed.
+    [
+      'websocket',
+      'realtime: { websocket: { maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 } }',
+    ],
+    // The database arm the CLI can build whole is written, not printed.
     ['database', "database: { type: 'memory' }"],
   ];
   for (const [pkg, arm] of arms) {
     h.out.length = 0;
     expect(await h.run([pkg, '--dir', '/app/shop', '--yes']), h.err.join('\n')).toBe(0);
-    if (pkg === 'websocket') {
-      expect(h.read('/app/shop/setu.config.ts')).toContain(arm);
-      expect(h.out).toContain('wired realtime.websocket in setu.config.ts');
+    if (pkg === 'websocket' || pkg === 'database') {
+      const config = h.read('/app/shop/setu.config.ts');
+      // The websocket literal is rendered wrapped; whitespace and the trailing
+      // commas a wrapped literal carries removed.
+      expect(
+        pkg === 'websocket' ? config.replace(/\s+/g, ' ').replace(/,(\s*})/g, '$1') : config,
+      ).toContain(arm);
+      expect(h.out).toContain(
+        `wired ${pkg === 'websocket' ? 'realtime.websocket' : 'database'} in setu.config.ts`,
+      );
     } else expect(h.out).toContain(`  Its arm: ${arm}`);
     expect(h.out.some((line) => line.includes('The urlPrefix is required here'))).toBe(
       pkg === 'static',
     );
   }
-  // A second realtime arm goes inside the existing `realtime` object.
+  // A second realtime arm merges inside the existing `realtime` object (§3.15).
   const configPath = '/app/shop/setu.config.ts';
-  const before = h.read(configPath);
   h.out.length = 0;
   expect(await h.run(['sse', '--dir', '/app/shop', '--yes'])).toBe(0);
-  expect(h.read(configPath)).toBe(before);
-  expect(h.out).toContain('  Inside its existing realtime arm, add: sse: {}');
+  expect(
+    h
+      .read(configPath)
+      .replace(/\s+/g, ' ')
+      .replace(/,(\s*})/g, '$1'),
+  ).toContain(
+    'realtime: { websocket: { maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 }, sse: {} },',
+  );
+  expect(h.out).toContain('wired realtime.sse in setu.config.ts');
   // An always-on arm needs no value.
   h.out.length = 0;
   expect(await h.run(['cache', '--dir', '/app/shop', '--yes'])).toBe(0);
@@ -4242,4 +5547,1282 @@ it('prints the auth arm on a hand-written REST starter config', async () => {
   expect(await h.run(['auth'])).toBe(0);
   expect(h.out).toContain('  Its arm: auth: { jwt: {}, rbac: { roles: {} } }');
   expect(h.read('/app/setu.config.ts')).toBe(config);
+});
+
+describe('the complete registrations are written', () => {
+  const SMTP_CALL =
+    "MailPlugin({ provider: 'smtp', options: { host: process.env.SMTP_HOST || '127.0.0.1', port: Number(process.env.SMTP_PORT || '1025') } })";
+  // A non-starter config: the plain `createApp` the rest and microservice
+  // scaffolds emit, with the plugin list `withRegistration` inserts into.
+  const plainNode = (config = FUNCTIONAL_CONFIG) =>
+    harness({ '/app/package.json': '{}', '/app/setu.config.ts': config });
+  const withCall = (config: string, symbol: string, pkg: string, call: string): string =>
+    config
+      .replace('...(devtool?.plugins ?? []),', `      ${call},\n      ...(devtool?.plugins ?? []),`)
+      .replace(
+        "import { createApplication } from '@setu-ts/kernel';",
+        `import { createApplication } from '@setu-ts/kernel';\nimport { ${symbol} } from '@setu-ts/${pkg}';`,
+      );
+  // Whitespace and trailing commas removed: a long call is rendered wrapped.
+  const flat = (text: string): string => text.replace(/\s+/g, ' ').replace(/,([ })\]])/g, '$1');
+
+  it.each([
+    ['database', ['database'], 'database-plugin', "DatabasePlugin({ type: 'memory' })"],
+    [
+      'database --type memory',
+      ['database', '--type', 'memory'],
+      'database-plugin',
+      "DatabasePlugin({ type: 'memory' })",
+    ],
+    ['auth', ['auth'], 'auth-plugin', 'AuthPlugin({ jwt: {}, rbac: { roles: {} } })'],
+    ['mail --provider smtp', ['mail', '--provider', 'smtp'], 'mail-plugin', SMTP_CALL],
+    [
+      'mail --provider ses',
+      ['mail', '--provider', 'ses'],
+      'mail-plugin',
+      "MailPlugin({ provider: 'ses', options: {} })",
+    ],
+    ['telemetry', ['telemetry'], 'telemetry-plugin', 'TelemetryPlugin()'],
+  ] as const)(
+    'writes %s once, imported, and printed as registered',
+    async (_label, argv, pkg, call) => {
+      const h = plainNode();
+      expect(await h.run([...argv]), h.err.join('\n')).toBe(0);
+      const config = flat(h.read('/app/setu.config.ts'));
+      expect(config.split(flat(call)).length - 1).toBe(1);
+      expect(config).toContain(
+        `import { ${call.slice(0, call.indexOf('('))} } from '@setu-ts/${pkg}';`,
+      );
+      const out = h.out.join('\n');
+      expect(out).not.toContain('In setu.config.ts:');
+      expect(out).not.toMatch(/Register .+ in setu\.config\.ts\./);
+      expect(out).toContain(`  setu.config.ts now registers ${call}.`);
+    },
+  );
+
+  it('writes the websocket connection bounds into a rest scaffold, once', async () => {
+    const h = harness();
+    expect(
+      await runNewCommand(parseArgs(['shop', '--template', 'rest']), {
+        fs: h.fs,
+        secret: generateSecret,
+        cwd: '/app',
+        log: (line) => h.out.push(line),
+        error: (line) => h.err.push(line),
+      }),
+    ).toBe(0);
+    expect(await h.run(['websocket', '--dir', '/app/shop']), h.err.join('\n')).toBe(0);
+    const config = h.read('/app/shop/setu.config.ts');
+    // Whitespace removed: a long call is rendered wrapped.
+    const flat = config.replace(/\s+/g, ' ');
+    expect(
+      flat.split(
+        'WebSocketPlugin({ maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 })',
+      ).length - 1,
+    ).toBe(1);
+    expect(config).toContain("import { WebSocketPlugin } from '@setu-ts/websocket-plugin';");
+    expect(h.out.join('\n')).toContain(
+      '  setu.config.ts now registers WebSocketPlugin({ maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 }).',
+    );
+    expect(h.out.join('\n')).toContain(
+      "  The idle timeout closes a client that does not answer the server's ping; the @setu-ts/sdk realtime client answers it.",
+    );
+  });
+
+  it('keeps an existing WebSocketPlugin call with its own bounds', async () => {
+    const h = plainNode(
+      withCall(
+        FUNCTIONAL_CONFIG,
+        'WebSocketPlugin',
+        'websocket-plugin',
+        'WebSocketPlugin({ maxMessageBytes: 4096 })',
+      ),
+    );
+    expect(await h.run(['websocket']), h.err.join('\n')).toBe(0);
+    const config = h.read('/app/setu.config.ts');
+    expect(config).toContain('WebSocketPlugin({ maxMessageBytes: 4096 })');
+    expect(config.split('WebSocketPlugin(').length - 1).toBe(1);
+    expect(config).not.toContain('maxConnections');
+  });
+
+  const TRANSACTIONAL_CALL =
+    'IdempotencyPlugin({ transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } } })';
+  const denoManifest = (...packages: readonly string[]): string =>
+    JSON.stringify(
+      {
+        tasks: { start: 'deno run main.ts' },
+        imports: Object.fromEntries(packages.map((p) => [`@setu-ts/${p}`, `jsr:@setu-ts/${p}@^1`])),
+      },
+      null,
+      2,
+    );
+
+  it('writes the transactional idempotency registration beside agent-runs', async () => {
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin', 'database-plugin'),
+      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
+    });
+    expect(await h.run(['idempotency']), h.err.join('\n')).toBe(0);
+    const config = flat(h.read('/app/setu.config.ts'));
+    expect(config.split(flat(TRANSACTIONAL_CALL)).length - 1).toBe(1);
+    expect(h.read('/app/setu.config.ts')).toContain(
+      "import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';",
+    );
+    expect(h.out.join('\n')).toContain(`  setu.config.ts now registers ${TRANSACTIONAL_CALL}.`);
+  });
+
+  it('merges the store import into an existing database-plugin import', async () => {
+    const config = FUNCTIONAL_CONFIG.replace(
+      "import { createApplication } from '@setu-ts/kernel';",
+      "import { createApplication } from '@setu-ts/kernel';\nimport { DatabasePlugin } from '@setu-ts/database-plugin';",
+    );
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin', 'database-plugin'),
+      '/app/setu.config.ts': config,
+    });
+    expect(await h.run(['idempotency']), h.err.join('\n')).toBe(0);
+    const after = h.read('/app/setu.config.ts');
+    expect(after).toContain(
+      "import { createDatabaseIdempotencyStore, DatabasePlugin } from '@setu-ts/database-plugin';",
+    );
+    expect(after.split("from '@setu-ts/database-plugin'").length - 1).toBe(1);
+    expect(flat(after)).toContain(flat(TRANSACTIONAL_CALL));
+  });
+
+  // The second row is an import whose clause the lexer cannot read: what it
+  // binds is unknown, so it counts as binding the name.
+  it.each([
+    "import { createDatabaseIdempotencyStore } from './store.ts';",
+    "import defer * as createDatabaseIdempotencyStore from './store.ts';",
+  ])('does not merge the store import when another import binds the name: %s', async (other) => {
+    const config = FUNCTIONAL_CONFIG.replace(
+      "import { createApplication } from '@setu-ts/kernel';",
+      `import { createApplication } from '@setu-ts/kernel';\nimport { DatabasePlugin } from '@setu-ts/database-plugin';\n${other}`,
+    );
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin', 'database-plugin'),
+      '/app/setu.config.ts': config,
+    });
+    await h.run(['idempotency']);
+    const after = h.read('/app/setu.config.ts');
+    expect(after).toContain(other);
+    expect(after).toContain("import { DatabasePlugin } from '@setu-ts/database-plugin';");
+    expect(after).not.toContain('createDatabaseIdempotencyStore, DatabasePlugin');
+  });
+
+  it('refuses idempotency beside agent-runs without database-plugin', async () => {
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin'),
+      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
+    });
+    expect(await h.run(['idempotency'])).toBe(1);
+    expect(h.err.join('\n')).toContain(
+      'Cannot add idempotency beside agent-runs: AgentRunsPlugin needs the transactional store, which database-plugin provides. Run setu add database first.',
+    );
+    expect(h.read('/app/setu.config.ts')).toBe(FUNCTIONAL_CONFIG);
+    expect(h.fs.projectWrites).toEqual([]);
+  });
+
+  it('keeps the bare idempotency call when agent-runs is absent', async () => {
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel'),
+      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
+    });
+    expect(await h.run(['idempotency']), h.err.join('\n')).toBe(0);
+    const config = h.read('/app/setu.config.ts');
+    expect(config).toContain('IdempotencyPlugin()');
+    expect(config).not.toContain('transactional');
+    expect(config).not.toContain('createDatabaseIdempotencyStore');
+  });
+
+  it('writes the Redis idempotency arm with the transactional option beside agent-runs', async () => {
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin', 'database-plugin'),
+      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
+    });
+    expect(await h.run(['idempotency', '--store', 'redis']), h.err.join('\n')).toBe(0);
+    const config = flat(h.read('/app/setu.config.ts'));
+    // One call carries both keys: the transport's store, then the transactional
+    // store AgentRunsPlugin needs to boot.
+    expect(config.split('IdempotencyPlugin(').length - 1).toBe(1);
+    expect(config).toContain(flat("store: { type: 'redis', namespace: 'setu', url:"));
+    expect(config).toContain(
+      flat(
+        'transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }',
+      ),
+    );
+    expect(config.indexOf('store: {')).toBeLessThan(config.indexOf('transactional: {'));
+    expect(h.read('/app/setu.config.ts')).toContain(
+      "import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';",
+    );
+  });
+
+  it('refuses the Redis idempotency arm beside agent-runs without database-plugin', async () => {
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin'),
+      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
+    });
+    expect(await h.run(['idempotency', '--store', 'redis'])).toBe(1);
+    expect(h.err.join('\n')).toContain(
+      'Cannot add idempotency beside agent-runs: AgentRunsPlugin needs the transactional store, which database-plugin provides. Run setu add database first.',
+    );
+    expect(h.read('/app/setu.config.ts')).toBe(FUNCTIONAL_CONFIG);
+    expect(h.fs.projectWrites).toEqual([]);
+  });
+
+  it('merges the transactional option into an existing idempotency call beside agent-runs', async () => {
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin', 'database-plugin'),
+      '/app/setu.config.ts': withCall(
+        FUNCTIONAL_CONFIG,
+        'IdempotencyPlugin',
+        'idempotency-plugin',
+        "IdempotencyPlugin({ namespace: 'x' })",
+      ),
+    });
+    expect(await h.run(['idempotency']), h.err.join('\n')).toBe(0);
+    const after = h.read('/app/setu.config.ts');
+    const config = flat(after);
+    // The developer's key stays; the transactional option is merged in beside it.
+    expect(config).toContain("namespace: 'x'");
+    expect(config).toContain(
+      flat(
+        'transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }',
+      ),
+    );
+    expect(after.split('IdempotencyPlugin(').length - 1).toBe(1);
+    expect(after).toContain(
+      "import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';",
+    );
+    // A merge into a configured call names the option added, not the whole
+    // call: the developer's own keys stay in it.
+    expect(h.out.join('\n')).toContain(
+      '  setu.config.ts: IdempotencyPlugin now passes transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }.',
+    );
+    expect(h.out.join('\n')).not.toContain('now registers');
+  });
+
+  it('reports the transactional option when an existing idempotency call is a spread', async () => {
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin', 'database-plugin'),
+      '/app/setu.config.ts': withCall(
+        FUNCTIONAL_CONFIG,
+        'IdempotencyPlugin',
+        'idempotency-plugin',
+        'IdempotencyPlugin({ ...base })',
+      ),
+    });
+    expect(await h.run(['idempotency']), h.err.join('\n')).toBe(0);
+    // The call cannot be merged, so it stays as it is and the note names the
+    // option and the import it reads.
+    expect(h.read('/app/setu.config.ts')).toContain('IdempotencyPlugin({ ...base })');
+    const out = h.out.join('\n');
+    expect(out).toContain(
+      '  AgentRunsPlugin needs IdempotencyPlugin to be transactional; add to its options: transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }',
+    );
+    expect(out).toContain(
+      "  import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';",
+    );
+    expect(h.read('/app/deno.json')).toContain('@setu-ts/idempotency-plugin');
+  });
+
+  it('reports the Redis store selection beside the transactional note when the call is a spread', async () => {
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin', 'database-plugin'),
+      '/app/setu.config.ts': withCall(
+        FUNCTIONAL_CONFIG,
+        'IdempotencyPlugin',
+        'idempotency-plugin',
+        'IdempotencyPlugin({ ...base })',
+      ),
+    });
+    expect(await h.run(['idempotency', '--store', 'redis']), h.err.join('\n')).toBe(0);
+    expect(h.read('/app/setu.config.ts')).toContain('IdempotencyPlugin({ ...base })');
+    const out = h.out.join('\n');
+    // The note still speaks — the option the call must carry by hand …
+    expect(out).toContain(
+      '  AgentRunsPlugin needs IdempotencyPlugin to be transactional; add to its options: transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }',
+    );
+    // … and so does the transport guidance the note used to swallow: the Redis
+    // store this run selected, printed as the preserved call it would set.
+    expect(out).toContain('Set IdempotencyPlugin({ store:');
+    expect(out).toContain('the existing call was preserved.');
+  });
+
+  // Beside agent-runs the run wants the transactional write whatever the store
+  // flag says: the bare call AgentRunsPlugin refuses is never the printed one,
+  // for any store arm and for no flag at all.
+  it('never prints the bare idempotency call for --store memory beside a spread call', async () => {
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin', 'database-plugin'),
+      '/app/setu.config.ts': withCall(
+        FUNCTIONAL_CONFIG,
+        'IdempotencyPlugin',
+        'idempotency-plugin',
+        'IdempotencyPlugin({ ...base })',
+      ),
+    });
+    expect(await h.run(['idempotency', '--store', 'memory']), h.err.join('\n')).toBe(0);
+    const out = h.out.join('\n');
+    // The memory arm's bare call is the one AgentRunsPlugin refuses; the
+    // preserved call printed instead carries the transactional option.
+    expect(out).not.toContain('Set IdempotencyPlugin()');
+    expect(out).toContain('Set IdempotencyPlugin({ transactional:');
+  });
+
+  it('never prints the bare idempotency call for a bare run beside a spread call', async () => {
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin', 'database-plugin'),
+      '/app/setu.config.ts': withCall(
+        FUNCTIONAL_CONFIG,
+        'IdempotencyPlugin',
+        'idempotency-plugin',
+        'IdempotencyPlugin({ ...base })',
+      ),
+    });
+    expect(await h.run(['idempotency']), h.err.join('\n')).toBe(0);
+    const out = h.out.join('\n');
+    // No flag compares against nothing: the run prints the preserved call whole
+    // with the transactional option, or nothing about it — never the bare call.
+    expect(out).not.toContain('Set IdempotencyPlugin()');
+  });
+
+  it('never prints the bare idempotency call for --store redis beside a spread call', async () => {
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin', 'database-plugin'),
+      '/app/setu.config.ts': withCall(
+        FUNCTIONAL_CONFIG,
+        'IdempotencyPlugin',
+        'idempotency-plugin',
+        'IdempotencyPlugin({ ...base })',
+      ),
+    });
+    expect(await h.run(['idempotency', '--store', 'redis']), h.err.join('\n')).toBe(0);
+    const out = h.out.join('\n');
+    // The Redis selection rides in the preserved call beside the transactional
+    // option; the bare call is never printed.
+    expect(out).not.toContain('Set IdempotencyPlugin()');
+    expect(out).toContain('transactional:');
+  });
+
+  it('leaves an idempotency call that already carries transactional alone beside agent-runs', async () => {
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin', 'database-plugin'),
+      '/app/setu.config.ts': withCall(
+        FUNCTIONAL_CONFIG,
+        'IdempotencyPlugin',
+        'idempotency-plugin',
+        'IdempotencyPlugin({ transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } } })',
+      ),
+    });
+    const before = h.read('/app/setu.config.ts');
+    expect(await h.run(['idempotency']), h.err.join('\n')).toBe(0);
+    // The boot requirement is met by the developer's own configuration: nothing
+    // is written to the config and nothing is printed about the call.
+    expect(h.read('/app/setu.config.ts')).toBe(before);
+    const out = h.out.join('\n');
+    expect(out).not.toContain('transactional');
+    expect(out).not.toContain('IdempotencyPlugin');
+  });
+
+  // A re-run on an installed project never reaches the final guidance branch,
+  // so the transactional note has to be said from the already-installed branch
+  // too. The first run installs the package at the range the CLI writes; the
+  // second is the re-run whose note the branch must reach.
+  it('reports the transactional option on re-run when an installed call cannot be merged', async () => {
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin', 'database-plugin'),
+      '/app/setu.config.ts': withCall(
+        FUNCTIONAL_CONFIG,
+        'IdempotencyPlugin',
+        'idempotency-plugin',
+        'IdempotencyPlugin({ ...base })',
+      ),
+    });
+    const before = h.read('/app/setu.config.ts');
+    expect(await h.run(['idempotency']), h.err.join('\n')).toBe(0);
+    h.out.length = 0;
+    expect(await h.run(['idempotency']), h.err.join('\n')).toBe(0);
+    // The merge cannot land, so the call stays as it is and the note names the
+    // option and the import it reads — said on the re-run, from the
+    // already-installed branch.
+    expect(h.read('/app/setu.config.ts')).toBe(before);
+    const out = h.out.join('\n');
+    expect(out).toContain(
+      '  AgentRunsPlugin needs IdempotencyPlugin to be transactional; add to its options: transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }',
+    );
+    expect(out).toContain(
+      "  import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';",
+    );
+  });
+
+  it('reports the transactional option beside agent-runs when the config holds two idempotency calls', async () => {
+    const config = FUNCTIONAL_CONFIG.replace(
+      '...(devtool?.plugins ?? []),',
+      "IdempotencyPlugin({ namespace: 'a' }),\n      IdempotencyPlugin({ namespace: 'b' }),\n      ...(devtool?.plugins ?? []),",
+    ).replace(
+      "import { createApplication } from '@setu-ts/kernel';",
+      "import { createApplication } from '@setu-ts/kernel';\nimport { IdempotencyPlugin } from '@setu-ts/idempotency-plugin';",
+    );
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin', 'database-plugin'),
+      '/app/setu.config.ts': config,
+    });
+    expect(await h.run(['idempotency']), h.err.join('\n')).toBe(0);
+    h.out.length = 0;
+    expect(await h.run(['idempotency']), h.err.join('\n')).toBe(0);
+    // Two calls are not one mergeable literal: nothing is written, and the
+    // re-run on the installed project says the note from its own branch.
+    expect(h.read('/app/setu.config.ts')).toBe(config);
+    const out = h.out.join('\n');
+    expect(out).toContain(
+      '  AgentRunsPlugin needs IdempotencyPlugin to be transactional; add to its options: transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }',
+    );
+    expect(out).toContain(
+      "  import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';",
+    );
+  });
+
+  // A `transactional` key holding a literal falsy value does not meet the boot
+  // requirement, and a merge will not overwrite it: the note tells the
+  // developer to set it rather than adding a second key beside it.
+  it('reports a transactional option set to false instead of merging over it', async () => {
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin', 'database-plugin'),
+      '/app/setu.config.ts': withCall(
+        FUNCTIONAL_CONFIG,
+        'IdempotencyPlugin',
+        'idempotency-plugin',
+        'IdempotencyPlugin({ transactional: false })',
+      ),
+    });
+    const before = h.read('/app/setu.config.ts');
+    expect(await h.run(['idempotency']), h.err.join('\n')).toBe(0);
+    expect(h.read('/app/setu.config.ts')).toBe(before);
+    const out = h.out.join('\n');
+    expect(out).toContain(
+      '  AgentRunsPlugin needs IdempotencyPlugin to be transactional; its transactional option is set to false in setu.config.ts. Set it to: transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }',
+    );
+    expect(out).toContain(
+      "  import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';",
+    );
+  });
+
+  it('reports a transactional key set to undefined as not transactional', async () => {
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin', 'database-plugin'),
+      '/app/setu.config.ts': withCall(
+        FUNCTIONAL_CONFIG,
+        'IdempotencyPlugin',
+        'idempotency-plugin',
+        "IdempotencyPlugin({ namespace: 'x', transactional: undefined })",
+      ),
+    });
+    const before = h.read('/app/setu.config.ts');
+    expect(await h.run(['idempotency']), h.err.join('\n')).toBe(0);
+    expect(h.read('/app/setu.config.ts')).toBe(before);
+    expect(h.out.join('\n')).toContain(
+      '  AgentRunsPlugin needs IdempotencyPlugin to be transactional; its transactional option is set to undefined in setu.config.ts. Set it to: transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }',
+    );
+  });
+
+  it('leaves a transactional identifier alone beside agent-runs', async () => {
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin', 'database-plugin'),
+      '/app/setu.config.ts': withCall(
+        FUNCTIONAL_CONFIG,
+        'IdempotencyPlugin',
+        'idempotency-plugin',
+        'IdempotencyPlugin({ transactional: shared })',
+      ),
+    });
+    const before = h.read('/app/setu.config.ts');
+    expect(await h.run(['idempotency']), h.err.join('\n')).toBe(0);
+    // An identifier is the developer's own transactional store: met, left
+    // alone, and nothing is printed about it.
+    expect(h.read('/app/setu.config.ts')).toBe(before);
+    const out = h.out.join('\n');
+    expect(out).not.toContain('transactional');
+    expect(out).not.toContain('IdempotencyPlugin');
+  });
+
+  // The generated tests boot AgentRunsPlugin, which refuses a non-transactional
+  // idempotency store: beside agent-runs the offline test hint's override
+  // carries the transactional option and the import it reads.
+  it('gives the generated-test override the transactional store beside agent-runs', async () => {
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin', 'database-plugin'),
+      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
+    });
+    expect(await h.run(['idempotency', '--store', 'redis']), h.err.join('\n')).toBe(0);
+    const out = h.out.join('\n');
+    expect(out).toContain("  import { IdempotencyPlugin } from '@setu-ts/idempotency-plugin';");
+    expect(out).toContain(
+      "  import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';",
+    );
+    expect(out).toContain(
+      "  createTestApp({ app: await createApp(), without: ['idempotency-plugin'], overrides: [IdempotencyPlugin({ transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } } })] })",
+    );
+  });
+
+  it('gives the override the transactional store when the call already has one', async () => {
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin', 'database-plugin'),
+      '/app/setu.config.ts': withCall(
+        FUNCTIONAL_CONFIG,
+        'IdempotencyPlugin',
+        'idempotency-plugin',
+        'IdempotencyPlugin({ transactional: shared })',
+      ),
+    });
+    expect(await h.run(['idempotency', '--store', 'redis']), h.err.join('\n')).toBe(0);
+    const out = h.out.join('\n');
+    // The config's own call meets AgentRunsPlugin's requirement, but the
+    // override replaces that call in the generated tests, so it must too.
+    expect(out).not.toContain('overrides: [IdempotencyPlugin()]');
+    expect(out).toContain(
+      "  createTestApp({ app: await createApp(), without: ['idempotency-plugin'], overrides: [IdempotencyPlugin({ transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } } })] })",
+    );
+  });
+
+  it('keeps the bare generated-test override without agent-runs', async () => {
+    const h = plainNode();
+    expect(await h.run(['idempotency', '--store', 'redis']), h.err.join('\n')).toBe(0);
+    const out = h.out.join('\n');
+    expect(out).toContain(
+      "  createTestApp({ app: await createApp(), without: ['idempotency-plugin'], overrides: [IdempotencyPlugin()] })",
+    );
+    expect(out).not.toContain('createDatabaseIdempotencyStore');
+  });
+
+  it('adds database and idempotency in one batch beside agent-runs', async () => {
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin'),
+      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
+    });
+    expect(await h.run(['database', 'idempotency']), h.err.join('\n')).toBe(0);
+    const config = flat(h.read('/app/setu.config.ts'));
+    expect(config).toContain("DatabasePlugin({ type: 'memory' })");
+    expect(config).toContain(
+      flat(
+        'transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }',
+      ),
+    );
+    // The store import merges into the one the database add already wrote.
+    expect(h.read('/app/setu.config.ts')).toContain(
+      "import { createDatabaseIdempotencyStore, DatabasePlugin } from '@setu-ts/database-plugin';",
+    );
+    expect(h.read('/app/setu.config.ts')).not.toContain(
+      "import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';",
+    );
+    const manifest = h.read('/app/deno.json');
+    expect(manifest).toContain('@setu-ts/database-plugin');
+    expect(manifest).toContain('@setu-ts/idempotency-plugin');
+  });
+
+  it('refuses a batch that lists idempotency before database beside agent-runs', async () => {
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin'),
+      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
+    });
+    expect(await h.run(['idempotency', 'database'])).toBe(1);
+    expect(h.err.join('\n')).toContain(
+      'Cannot add idempotency beside agent-runs before database: list database first (setu add database idempotency).',
+    );
+    // The refusal lands in the dry-run pass, before anything is written.
+    expect(h.read('/app/setu.config.ts')).toBe(FUNCTIONAL_CONFIG);
+    expect(h.fs.projectWrites).toEqual([]);
+  });
+
+  it('leaves the store import alone when it is already imported', async () => {
+    const config = FUNCTIONAL_CONFIG.replace(
+      "import { createApplication } from '@setu-ts/kernel';",
+      "import { createApplication } from '@setu-ts/kernel';\nimport { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';",
+    );
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin', 'database-plugin'),
+      '/app/setu.config.ts': config,
+    });
+    expect(await h.run(['idempotency']), h.err.join('\n')).toBe(0);
+    const after = h.read('/app/setu.config.ts');
+    expect(after.split("from '@setu-ts/database-plugin'").length - 1).toBe(1);
+    expect(after).toContain(
+      "import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';",
+    );
+    expect(flat(after)).toContain(flat(TRANSACTIONAL_CALL));
+  });
+
+  it('upgrades a bare IdempotencyPlugin() call beside agent-runs and imports the store', async () => {
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin', 'database-plugin'),
+      '/app/setu.config.ts': withCall(
+        FUNCTIONAL_CONFIG,
+        'IdempotencyPlugin',
+        'idempotency-plugin',
+        'IdempotencyPlugin()',
+      ),
+    });
+    expect(await h.run(['idempotency']), h.err.join('\n')).toBe(0);
+    const after = h.read('/app/setu.config.ts');
+    expect(flat(after)).toContain(flat(TRANSACTIONAL_CALL));
+    expect(after.split('IdempotencyPlugin(').length - 1).toBe(1);
+    expect(after).toContain(
+      "import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';",
+    );
+    expect(h.out.join('\n')).toContain(`  setu.config.ts now registers ${TRANSACTIONAL_CALL}.`);
+  });
+
+  it.each([
+    [
+      'an aliased store import',
+      "import { createDatabaseIdempotencyStore as store } from '@setu-ts/database-plugin';",
+    ],
+    [
+      'two database-plugin imports',
+      "import { DatabasePlugin } from '@setu-ts/database-plugin';\nimport { createMigrationLedger } from '@setu-ts/database-plugin';",
+    ],
+    ['a reference with no import', 'const existing = createDatabaseIdempotencyStore();'],
+  ])(
+    'refuses the transactional registration beside %s and keeps the config as it is',
+    async (_label, injected) => {
+      const config = FUNCTIONAL_CONFIG.replace(
+        "import { createApplication } from '@setu-ts/kernel';",
+        `import { createApplication } from '@setu-ts/kernel';\n${injected}`,
+      );
+      const h = harness({
+        '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin', 'database-plugin'),
+        '/app/setu.config.ts': config,
+      });
+      expect(await h.run(['idempotency']), h.err.join('\n')).toBe(0);
+      // The merge refuses, so the config is untouched and the manifest still
+      // carries the plugin. The printed registration is the whole transactional
+      // call the write would have made — the bare call is one AgentRunsPlugin
+      // refuses — with the store import named beside the plugin's own.
+      expect(h.read('/app/setu.config.ts')).toBe(config);
+      expect(h.out.join('\n')).toContain(`  Register ${TRANSACTIONAL_CALL} in setu.config.ts.`);
+      expect(h.out.join('\n')).toContain(
+        "  Import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin' for it.",
+      );
+      expect(h.read('/app/deno.json')).toContain('@setu-ts/idempotency-plugin');
+    },
+  );
+
+  it('prints the whole transactional Redis call when the store import refuses beside agent-runs', async () => {
+    const config = FUNCTIONAL_CONFIG.replace(
+      "import { createApplication } from '@setu-ts/kernel';",
+      `import { createApplication } from '@setu-ts/kernel';\nimport { createDatabaseIdempotencyStore as store } from '@setu-ts/database-plugin';`,
+    );
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin', 'database-plugin'),
+      '/app/setu.config.ts': config,
+    });
+    expect(await h.run(['idempotency', '--store', 'redis']), h.err.join('\n')).toBe(0);
+    expect(h.read('/app/setu.config.ts')).toBe(config);
+    const out = h.out.join('\n');
+    // Not the bare call: the whole call the write would have made — the Redis
+    // store and the transactional store together — with the store import named.
+    expect(out).not.toContain('Register IdempotencyPlugin() in setu.config.ts.');
+    expect(out).toContain('Register IdempotencyPlugin({ store:');
+    expect(out).toContain(
+      'transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }',
+    );
+    expect(out).toContain(
+      "  Import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin' for it.",
+    );
+  });
+
+  // The merge re-renders a plain named clause so the result satisfies both the
+  // project's formatters: `deno fmt`'s case-insensitive order when the config's
+  // own order already is that order, and one specifier per line once the one
+  // line overflows the generated width. A commented clause keeps the insertion
+  // that lands the symbol clear of the comment.
+  it.each([
+    [
+      'a sorted one-line clause',
+      "import { DatabasePlugin } from '@setu-ts/database-plugin';",
+      "import { createDatabaseIdempotencyStore, DatabasePlugin } from '@setu-ts/database-plugin';",
+    ],
+    [
+      'a clause the merge pushes past the line width',
+      "import { DatabasePlugin, SomeLongDatabaseAdapterName } from '@setu-ts/database-plugin';",
+      "import {\n  createDatabaseIdempotencyStore,\n  DatabasePlugin,\n  SomeLongDatabaseAdapterName,\n} from '@setu-ts/database-plugin';",
+    ],
+    [
+      'a clause the developer ordered otherwise',
+      "import { DatabasePlugin, createMigrationLedger } from '@setu-ts/database-plugin';",
+      "import {\n  DatabasePlugin,\n  createMigrationLedger,\n  createDatabaseIdempotencyStore,\n} from '@setu-ts/database-plugin';",
+    ],
+    [
+      'a commented clause',
+      "import {\n  DatabasePlugin, // the database\n} from '@setu-ts/database-plugin';",
+      "import {\n  DatabasePlugin, // the database\n  createDatabaseIdempotencyStore,\n} from '@setu-ts/database-plugin';",
+    ],
+  ])('merges the store import into %s', async (_label, clause, wanted) => {
+    const config = FUNCTIONAL_CONFIG.replace(
+      "import { createApplication } from '@setu-ts/kernel';",
+      `import { createApplication } from '@setu-ts/kernel';\n${clause}`,
+    );
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin', 'database-plugin'),
+      '/app/setu.config.ts': config,
+    });
+    expect(await h.run(['idempotency']), h.err.join('\n')).toBe(0);
+    expect(h.read('/app/setu.config.ts')).toContain(wanted);
+  });
+
+  // A clause padded with whitespace before a token the plain-clause check
+  // refuses used to backtrack quadratically: 200 kB of spaces took 12 s, and
+  // 500 kB well over a minute. The check now runs on trimmed text and is linear.
+  it('reads a whitespace-padded aliased import clause within the 64 KiB cap', async () => {
+    const clause = `import { DatabasePlugin${' '.repeat(50_000)}as Db } from '@setu-ts/database-plugin';`;
+    const config = FUNCTIONAL_CONFIG.replace(
+      "import { createApplication } from '@setu-ts/kernel';",
+      `import { createApplication } from '@setu-ts/kernel';\n${clause}`,
+    );
+    const h = harness({
+      '/app/deno.json': denoManifest('kernel', 'agent-runs-plugin', 'database-plugin'),
+      '/app/setu.config.ts': config,
+    });
+    const started = performance.now();
+    expect(await h.run(['idempotency']), h.err.join('\n')).toBe(0);
+    expect(performance.now() - started).toBeLessThan(10_000);
+    expect(h.read('/app/setu.config.ts')).toContain('createDatabaseIdempotencyStore');
+  });
+
+  // The view registration advice read every import with a regex that rescanned
+  // the file once per `import {` it could not close. The lexer reads the file
+  // once and reports an unreadable clause instead of backtracking over it.
+  it('reads view registration advice from an import-padded config within the 64 KiB cap', () => {
+    const config = `${'import { '.repeat(2_000)}${' '.repeat(45_000)}\n`;
+    const started = performance.now();
+    const advice = viewRegistrationAdvice(config, undefined);
+    expect(performance.now() - started).toBeLessThan(3_000);
+    expect(advice.length).toBeGreaterThan(0);
+  });
+
+  // The lexer's `export {` re-export scan and its static-import scan each
+  // restarted from every keyword and rescan the rest of the file, so N unclosed
+  // keywords cost N rescans. The precomputed next-`}` and next-stop tables make
+  // both reads linear within the 64 KiB cap; the view advice reads the config
+  // through that lexer, and an input over the cap is refused before tokenize.
+  it('reads view registration advice from export- and import-padded configs within the 64 KiB cap', () => {
+    const exportPadded = `${'export { '.repeat(7_000)}\n`;
+    const startedExport = performance.now();
+    viewRegistrationAdvice(exportPadded, undefined);
+    const exportElapsed = performance.now() - startedExport;
+    const importPadded = `${'import '.repeat(9_000)}from 'x';\n`;
+    const startedImport = performance.now();
+    viewRegistrationAdvice(importPadded, undefined);
+    const importElapsed = performance.now() - startedImport;
+    expect(exportElapsed).toBeLessThan(3_000);
+    expect(importElapsed).toBeLessThan(3_000);
+  });
+
+  it('upgrades the bare MailPlugin() an earlier add wrote', async () => {
+    const config = withCall(FUNCTIONAL_CONFIG, 'MailPlugin', 'mail-plugin', 'MailPlugin()');
+    const h = plainNode(config);
+    expect(await h.run(['mail', '--provider', 'smtp']), h.err.join('\n')).toBe(0);
+    const after = h.read('/app/setu.config.ts');
+    expect(after).not.toContain('MailPlugin(),');
+    expect(flat(after)).toContain(flat(SMTP_CALL));
+    expect(after.split('MailPlugin(').length - 1).toBe(1);
+    expect(h.out.join('\n')).toContain(`  setu.config.ts now registers ${SMTP_CALL}.`);
+  });
+
+  it('upgrades a bare MailPlugin() registered under a $-containing alias', async () => {
+    const config = withCall(FUNCTIONAL_CONFIG, 'MailPlugin as $Mail', 'mail-plugin', '$Mail()');
+    const h = plainNode(config);
+    expect(await h.run(['mail', '--provider', 'smtp']), h.err.join('\n')).toBe(0);
+    const after = h.read('/app/setu.config.ts');
+    // `$Mail` is a valid identifier, but `$` is a regex anchor: interpolated
+    // unescaped into the call scanner it matched nothing, so the bare call was
+    // printed instead of upgraded. Escaped, it is the call this upgrades.
+    expect(after).not.toContain('$Mail(),');
+    expect(flat(after)).toContain("$Mail({ provider: 'smtp'");
+    expect(after.split('$Mail(').length - 1).toBe(1);
+  });
+
+  it('upgrades a bare MailPlugin() registered under a trailing-$ alias', async () => {
+    const config = withCall(FUNCTIONAL_CONFIG, 'MailPlugin as Mail$', 'mail-plugin', 'Mail$()');
+    const h = plainNode(config);
+    expect(await h.run(['mail', '--provider', 'smtp']), h.err.join('\n')).toBe(0);
+    const after = h.read('/app/setu.config.ts');
+    // A trailing `$` is not a word character, so the use-count pattern's `\b`
+    // never matched after it and the bare call was printed instead of upgraded.
+    // The pattern now ends in a `(?![\w$])` lookahead, which does match here.
+    expect(after).not.toContain('Mail$(),');
+    expect(flat(after)).toContain("Mail$({ provider: 'smtp'");
+    expect(after.split('Mail$(').length - 1).toBe(1);
+  });
+
+  it('renders the upgraded bare MailPlugin() across the lines the project formats at', async () => {
+    const config = withCall(FUNCTIONAL_CONFIG, 'MailPlugin', 'mail-plugin', 'MailPlugin()');
+    const h = plainNode(config);
+    expect(await h.run(['mail', '--provider', 'smtp']), h.err.join('\n')).toBe(0);
+    const after = h.read('/app/setu.config.ts');
+    // The SMTP options are far wider than the line the project formats at: the
+    // call breaks the way `deno fmt` breaks it at the bare call's own indent,
+    // not as one over-wide line.
+    expect(after).toContain(
+      [
+        '      MailPlugin({',
+        "        provider: 'smtp',",
+        '        options: {',
+        "          host: process.env.SMTP_HOST || '127.0.0.1',",
+        "          port: Number(process.env.SMTP_PORT || '1025'),",
+        '        },',
+        '      })',
+      ].join('\n'),
+    );
+  });
+
+  it.each([
+    [
+      'database --type memory',
+      ['database', '--type', 'memory'],
+      'database-plugin',
+      "DatabasePlugin({ type: 'prisma', options: { prismaClient } })",
+      "DatabasePlugin({ type: 'memory' })",
+    ],
+    [
+      'mail smtp',
+      ['mail', '--provider', 'smtp'],
+      'mail-plugin',
+      "MailPlugin({ provider: 'log' })",
+      SMTP_CALL,
+    ],
+  ] as const)(
+    'keeps an existing %s call and prints the preserved line',
+    async (_label, argv, pkg, existing, wouldWrite) => {
+      const h = plainNode(
+        withCall(FUNCTIONAL_CONFIG, wouldWrite.slice(0, wouldWrite.indexOf('(')), pkg, existing),
+      );
+      expect(await h.run([...argv]), h.err.join('\n')).toBe(0);
+      expect(h.read('/app/setu.config.ts')).toContain(existing);
+      expect(h.out.join('\n')).toContain(
+        `  Set ${wouldWrite} in setu.config.ts; the existing call was preserved.`,
+      );
+    },
+  );
+
+  it('keeps an existing auth call and says nothing when no backend was chosen', async () => {
+    // Auth has no arm flag of its own, so a plain `add auth` over a configured
+    // call compares nothing: the developer's call stays, and nothing is said.
+    const h = plainNode(
+      withCall(
+        FUNCTIONAL_CONFIG,
+        'AuthPlugin',
+        'auth-plugin',
+        "AuthPlugin({ jwt: { secret: 'mine' } })",
+      ),
+    );
+    expect(await h.run(['auth']), h.err.join('\n')).toBe(0);
+    expect(h.read('/app/setu.config.ts')).toContain("AuthPlugin({ jwt: { secret: 'mine' } })");
+    expect(h.out.join('\n')).not.toContain('Set AuthPlugin');
+  });
+
+  it('says nothing about a preserved call when no backend was chosen', async () => {
+    // The CLI's own default is not the developer's choice: plain `add database`
+    // over a Prisma call, and plain `add telemetry` over a configured one,
+    // compare nothing and print no "Set …" line.
+    const database = plainNode(
+      withCall(
+        FUNCTIONAL_CONFIG,
+        'DatabasePlugin',
+        'database-plugin',
+        "DatabasePlugin({ type: 'prisma', options: { prismaClient } })",
+      ),
+    );
+    expect(await database.run(['database']), database.err.join('\n')).toBe(0);
+    expect(database.read('/app/setu.config.ts')).toContain(
+      "DatabasePlugin({ type: 'prisma', options: { prismaClient } })",
+    );
+    expect(database.out.join('\n')).not.toContain('Set DatabasePlugin');
+    const telemetry = plainNode(
+      withCall(
+        FUNCTIONAL_CONFIG,
+        'TelemetryPlugin',
+        'telemetry-plugin',
+        "TelemetryPlugin({ serviceName: 'orders', exporter: 'otlp' })",
+      ),
+    );
+    expect(await telemetry.run(['telemetry']), telemetry.err.join('\n')).toBe(0);
+    expect(telemetry.read('/app/setu.config.ts')).toContain(
+      "TelemetryPlugin({ serviceName: 'orders', exporter: 'otlp' })",
+    );
+    expect(telemetry.out.join('\n')).not.toContain('Set TelemetryPlugin');
+  });
+
+  it('says nothing after it wrote the call itself', async () => {
+    // A first `add cache --store memory` writes the bare call; reading it back
+    // as "already passes these options" would narrate the write it just made.
+    const h = plainNode();
+    expect(await h.run(['cache', '--store', 'memory']), h.err.join('\n')).toBe(0);
+    expect(h.read('/app/setu.config.ts')).toContain('CachePlugin()');
+    expect(h.out.join('\n')).not.toContain('already passes');
+  });
+
+  // The gate reads the value the app would actually load: the LAST uncommented
+  // assignment, an inline ` #…` comment and one pair of quotes stripped. A value
+  // shorter than the 32 bytes AuthPlugin's validateJwtSecret and SessionPlugin's
+  // minimum refuse is not a usable secret, so the call is printed, not written.
+  it.each([
+    ['an empty assignment', 'JWT_SECRET=\n', 'the file declares it with no value'],
+    [
+      'a commented-out value',
+      `# JWT_SECRET=${'a'.repeat(40)}\n`,
+      'Set JWT_SECRET in .env: no uncommented line assigns it.',
+    ],
+    ['an inline-commented value', 'JWT_SECRET= # set me\n', 'the file declares it with no value'],
+    ['empty quotes', 'JWT_SECRET=""\n', 'the file declares it with no value'],
+    ['a short value', 'JWT_SECRET=abc\n', 'to at least 32 characters'],
+    [
+      'a ${…} reference',
+      `JWT_SECRET=\${BASE}${'a'.repeat(40)}\n`,
+      'JWT_SECRET in .env holds a $ the CLI cannot measure on this runtime: set the secret without one, or register AuthPlugin by hand.',
+    ],
+    [
+      'a repeated assignment',
+      `JWT_SECRET=short\nJWT_SECRET=${'a'.repeat(40)}\n`,
+      'JWT_SECRET is assigned more than once in .env, and runtimes disagree on which one wins: keep one, or register AuthPlugin by hand.',
+    ],
+    [
+      'a file that does not parse',
+      `JWT_SECRET="${'a'.repeat(40)}\n`,
+      'The CLI cannot measure JWT_SECRET in .env (Unterminated double-quoted value at line 1): fix the file, or register AuthPlugin by hand.',
+    ],
+  ])('refuses to write AuthPlugin for %s', async (_label, env, line) => {
+    const h = harness({
+      '/app/package.json': '{}',
+      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
+      '/app/.env': env,
+    });
+    expect(await h.run(['auth']), h.err.join('\n')).toBe(0);
+    expect(h.read('/app/setu.config.ts')).not.toContain('AuthPlugin');
+    const out = h.out.join('\n');
+    expect(out).toContain(
+      'Register AuthPlugin({ jwt: {}, rbac: { roles: {} } }) in setu.config.ts.',
+    );
+    expect(out).toContain(line);
+  });
+
+  it.each([
+    ['a plain value', `JWT_SECRET=${'a'.repeat(40)}\n`],
+    ['a commented line then the value', `# JWT_SECRET=\nJWT_SECRET=${'a'.repeat(40)}\n`],
+    ['a quoted value', `JWT_SECRET="${'a'.repeat(40)}"\n`],
+    ['an exported value', `export JWT_SECRET=${'a'.repeat(40)}\n`],
+    // Node's --env-file expands no `$NAME`: the dollar sign is a literal byte.
+    ['a literal dollar sign on Node', `JWT_SECRET=p4$sw0rd${'a'.repeat(40)}\n`],
+  ])('writes AuthPlugin for %s', async (_label, env) => {
+    const h = harness({
+      '/app/package.json': '{}',
+      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
+      '/app/.env': env,
+    });
+    expect(await h.run(['auth']), h.err.join('\n')).toBe(0);
+    const config = h.read('/app/setu.config.ts');
+    expect(config.split('AuthPlugin({ jwt: {}, rbac: { roles: {} } })').length - 1).toBe(1);
+    expect(config).toContain("import { AuthPlugin } from '@setu-ts/auth-plugin';");
+    expect(h.out.join('\n')).toContain(
+      'setu.config.ts now registers AuthPlugin({ jwt: {}, rbac: { roles: {} } }).',
+    );
+  });
+
+  it('names SessionPlugin when the session secret is too short', async () => {
+    // The same 32-character floor is SessionPlugin's; the hint names the plugin
+    // that refuses it, not AuthPlugin's.
+    const h = harness({
+      '/app/package.json': '{}',
+      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
+      '/app/.env': 'SESSION_SECRET=abc\n',
+    });
+    expect(await h.run(['session-plugin']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain(
+      'Set SESSION_SECRET in .env to at least 32 characters: SessionPlugin refuses a shorter secret at startup.',
+    );
+  });
+
+  it('refuses a folder that is not a project before it plans any secret', async () => {
+    // The project check comes first: an empty folder gets the refusal and the
+    // package header alone, not a gitignore edit for a secret of a project that
+    // does not exist.
+    const h = harness();
+    expect(await h.run(['auth'])).toBe(1);
+    expect(h.err).toEqual([
+      'No deno.json or package.json in /app — this is not a Setu-TS project.',
+    ]);
+    expect(h.out).toEqual(['@setu-ts/auth-plugin:']);
+    expect(h.fs.has('/app/.env')).toBe(false);
+    expect(h.fs.has('/app/.gitignore')).toBe(false);
+  });
+
+  it('prints AuthPlugin when the project loads no dotenv file for JWT_SECRET', async () => {
+    const h = harness({
+      '/app/deno.json': DENO_MANIFEST,
+      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
+    });
+    expect(await h.run(['auth']), h.err.join('\n')).toBe(0);
+    expect(h.read('/app/setu.config.ts')).toBe(FUNCTIONAL_CONFIG);
+    const out = h.out.join('\n');
+    expect(out).toContain(
+      'Register AuthPlugin({ jwt: {}, rbac: { roles: {} } }) in setu.config.ts.',
+    );
+    expect(out).toContain('Set JWT_SECRET in the environment:');
+  });
+
+  it('still prints the sendgrid call, with the startup refusal in its key description', async () => {
+    const h = plainNode();
+    expect(await h.run(['mail', '--provider', 'sendgrid']), h.err.join('\n')).toBe(0);
+    expect(h.read('/app/setu.config.ts')).toBe(FUNCTIONAL_CONFIG);
+    expect(h.out.join('\n')).toContain(
+      "In setu.config.ts: MailPlugin({ provider: 'sendgrid', options: { apiKey: process.env.SENDGRID_API_KEY || '' } })",
+    );
+    expect(h.read('/app/.env')).toContain(
+      'SENDGRID_API_KEY is required: the SendGrid provider refuses every send without it. MailPlugin refuses to start while it is empty.',
+    );
+  });
+
+  it('says the memory vector store is the one step left to register', async () => {
+    const h = plainNode();
+    expect(await h.run(['vector-store']), h.err.join('\n')).toBe(0);
+    expect(h.read('/app/setu.config.ts')).toBe(FUNCTIONAL_CONFIG);
+    const out = h.out.join('\n');
+    expect(out).toContain(
+      "  Register it yourself; this is the one step left: VectorStorePlugin({ adapter: new MemoryVectorStore(), collections: [{ name: 'documents', dimensions: 768 }] })",
+    );
+    expect(out).toContain(
+      "Import { MemoryVectorStore, VectorStorePlugin } from '@setu-ts/vector-store-plugin' for it.",
+    );
+  });
+
+  it('writes no registration on cloudflare-workers, and says what Workers serves instead', async () => {
+    const h = harness();
+    expect(
+      await runNewCommand(parseArgs(['shop', '--runtime', 'cloudflare-workers', '--yes']), {
+        fs: h.fs,
+        secret: generateSecret,
+        cwd: '/app',
+        log: (line) => h.out.push(line),
+        error: (line) => h.err.push(line),
+      }),
+    ).toBe(0);
+    const before = h.read('/app/shop/setu.config.ts');
+    for (const argv of [['database'], ['mail', '--provider', 'smtp']]) {
+      h.out.length = 0;
+      expect(await h.run([...argv, '--dir', '/app/shop']), h.err.join('\n')).toBe(0);
+      expect(h.read('/app/shop/setu.config.ts'), argv.join(' ')).toBe(before);
+      if (argv[0] === 'mail')
+        expect(h.out.join('\n')).toContain("In setu.config.ts: MailPlugin({ provider: 'smtp'");
+      else
+        // The database is served from D1 on Workers: the printed registration
+        // names the D1 adapter, never the memory call a Worker cannot run.
+        for (const line of [
+          '  On Cloudflare Workers, serve the database from D1 (it needs @setu-ts/cloudflare-plugin: setu add cloudflare):',
+          "  DatabasePlugin({ type: 'custom', adapter: new D1Adapter(env.DB as ID1Database) })",
+        ])
+          expect(h.out.join('\n')).toContain(line);
+    }
+  });
+
+  // A Workers project for the per-package rule the gate below decides:
+  // `wrangler.toml` marks the runtime, and the config carries the
+  // generated-plugin spread `add` inserts before — Workers has no devtool
+  // spread. The signing secret lives in `.dev.vars`, the file Workers reads and
+  // `add auth` writes.
+  const workersConfig = `import { createApplication } from '@setu-ts/kernel';
+import { GENERATED_PLUGINS } from './src/plugins/index.ts';
+
+export function createApp() {
+  return createApplication({
+    plugins: [
+      ...GENERATED_PLUGINS,
+    ],
+  });
+}
+`;
+  const workersHarness = (devVars?: string) =>
+    harness({
+      '/app/package.json': '{}',
+      '/app/wrangler.toml': 'name = "app"\n',
+      '/app/setu.config.ts': workersConfig,
+      ...(devVars === undefined ? {} : { '/app/.dev.vars': devVars }),
+    });
+
+  type WorkersRow =
+    | {
+        readonly label: string;
+        readonly argv: readonly string[];
+        readonly devVars?: string;
+        readonly writes: { readonly call: string; readonly pkg: string };
+      }
+    | {
+        readonly label: string;
+        readonly argv: readonly string[];
+        readonly devVars?: string;
+        readonly prints: string;
+      };
+  // The three registrations Workers writes whole, as on every runtime, and the
+  // ones that stay printed: the SES and smtp mail arms (the SES reachability
+  // probe cannot answer without AWS credentials, and nodemailer needs a
+  // socket), the database (D1 serves it), idempotency and messaging, and auth
+  // without a usable secret.
+  const workersRows: readonly WorkersRow[] = [
+    {
+      label: 'telemetry',
+      argv: ['telemetry'],
+      writes: { call: 'TelemetryPlugin()', pkg: 'telemetry-plugin' },
+    },
+    {
+      label: 'websocket',
+      argv: ['websocket'],
+      writes: {
+        call: 'WebSocketPlugin({ maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 })',
+        pkg: 'websocket-plugin',
+      },
+    },
+    {
+      label: 'auth with a usable secret',
+      argv: ['auth'],
+      devVars: `JWT_SECRET=${'a'.repeat(32)}\n`,
+      writes: { call: 'AuthPlugin({ jwt: {}, rbac: { roles: {} } })', pkg: 'auth-plugin' },
+    },
+    {
+      label: 'mail --provider ses',
+      argv: ['mail', '--provider', 'ses'],
+      prints: "In setu.config.ts: MailPlugin({ provider: 'ses'",
+    },
+    {
+      label: 'mail --provider smtp',
+      argv: ['mail', '--provider', 'smtp'],
+      prints: "In setu.config.ts: MailPlugin({ provider: 'smtp'",
+    },
+    { label: 'database', argv: ['database'], prints: 'serve the database from D1' },
+    {
+      label: 'idempotency',
+      argv: ['idempotency'],
+      prints: 'On Workers the store must outlive one isolate',
+    },
+    { label: 'messaging', argv: ['messaging'], prints: 'messaging runs on Cloudflare Queues' },
+    {
+      label: 'auth without a usable secret',
+      argv: ['auth'],
+      devVars: 'JWT_SECRET=abc\n',
+      prints: 'Set JWT_SECRET in .dev.vars to at least 32 characters',
+    },
+  ];
+
+  it.each(workersRows)('on cloudflare-workers, $label', async (row) => {
+    const h = workersHarness(row.devVars);
+    const before = h.read('/app/setu.config.ts');
+    expect(await h.run(row.argv), h.err.join('\n')).toBe(0);
+    const after = h.read('/app/setu.config.ts');
+    const out = h.out.join('\n');
+    if ('writes' in row) {
+      const { call, pkg } = row.writes;
+      expect(flat(after).split(flat(call)).length - 1, row.label).toBe(1);
+      expect(after, row.label).toContain(
+        `import { ${call.slice(0, call.indexOf('('))} } from '@setu-ts/${pkg}';`,
+      );
+      expect(out, row.label).toContain(`setu.config.ts now registers ${call}.`);
+      expect(after, row.label).not.toBe(before);
+    } else {
+      expect(after, row.label).toBe(before);
+      expect(out, row.label).toContain(row.prints);
+    }
+  });
+
+  it("keeps today's printed output on starter-composed non-full-stack configs", async () => {
+    for (const [pkg, symbol] of [
+      ['@setu-ts/rest-starter', 'createRestApp'],
+      ['@setu-ts/microservice-starter', 'createMicroserviceApp'],
+    ] as const) {
+      const config = `import { ${symbol} } from '${pkg}';\nexport function createApp() {\n  return ${symbol}({});\n}\n`;
+      for (const argv of [
+        ['database'],
+        ['auth'],
+        ['mail', '--provider', 'smtp'],
+        ['mail', '--provider', 'ses'],
+        ['telemetry'],
+      ]) {
+        const h = plainNode(config);
+        expect(await h.run([...argv]), h.err.join('\n')).toBe(0);
+        expect(h.read('/app/setu.config.ts'), argv.join(' ')).toBe(config);
+      }
+    }
+  });
+});
+
+describe('several packages are one batch', () => {
+  it('writes both realtime children from one batched call', async () => {
+    const h = harness();
+    expect(
+      await runNewCommand(parseArgs(['shop', '--template', 'full-stack', '--runtime', 'node']), {
+        fs: h.fs,
+        secret: generateSecret,
+        cwd: '/app',
+        log: (line) => h.out.push(line),
+        error: (line) => h.err.push(line),
+      }),
+    ).toBe(0);
+    expect(await h.run(['sse', 'websocket', '--dir', '/app/shop']), h.err.join('\n')).toBe(0);
+    // The merged children render with their own trailing commas.
+    const config = h
+      .read('/app/shop/setu.config.ts')
+      .replace(/\s+/g, ' ')
+      .replace(/,(\s*})/g, '$1');
+    expect(config).toContain(
+      'realtime: { sse: {}, websocket: { maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 } },',
+    );
+    const manifest = JSON.parse(h.read('/app/shop/package.json')) as {
+      dependencies: Record<string, string>;
+    };
+    expect(manifest.dependencies['@setu-ts/sse-plugin']).toBeDefined();
+    expect(manifest.dependencies['@setu-ts/websocket-plugin']).toBeDefined();
+  });
+
+  it('reaches the same config from two separate runs', async () => {
+    const h = harness();
+    expect(
+      await runNewCommand(parseArgs(['shop', '--template', 'full-stack', '--runtime', 'node']), {
+        fs: h.fs,
+        secret: generateSecret,
+        cwd: '/app',
+        log: (line) => h.out.push(line),
+        error: (line) => h.err.push(line),
+      }),
+    ).toBe(0);
+    expect(await h.run(['sse', '--dir', '/app/shop']), h.err.join('\n')).toBe(0);
+    expect(await h.run(['websocket', '--dir', '/app/shop']), h.err.join('\n')).toBe(0);
+    const config = h
+      .read('/app/shop/setu.config.ts')
+      .replace(/\s+/g, ' ')
+      .replace(/,(\s*})/g, '$1');
+    expect(config).toContain(
+      'realtime: { sse: {}, websocket: { maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 } },',
+    );
+  });
+
+  it('gives every broker in one batch its service in the one Compose file', async () => {
+    const h = harness({ '/app/package.json': '{}', '/app/setu.config.ts': FUNCTIONAL_CONFIG });
+    expect(
+      await h.run(['messaging', 'queue', '--broker', 'nats', '--queue', 'rabbitmq']),
+      h.err.join('\n'),
+    ).toBe(0);
+    const compose = h.read('/app/docker/compose.yaml');
+    expect(compose).toContain('  nats:');
+    expect(compose).toContain('  rabbitmq:');
+    expect(h.out.join('\n')).not.toContain('add this under services:');
+  });
+
+  it('gives the mail and the transport of one batch their services in the one Compose file', async () => {
+    const h = harness({ '/app/package.json': '{}', '/app/setu.config.ts': FUNCTIONAL_CONFIG });
+    expect(
+      await h.run(['mail', 'cache', '--provider', 'smtp', '--store', 'redis']),
+      h.err.join('\n'),
+    ).toBe(0);
+    const compose = h.read('/app/docker/compose.yaml');
+    expect(compose).toContain('  mailpit:');
+    expect(compose).toContain('  redis:');
+    expect(h.out.join('\n')).not.toContain('add this under services:');
+  });
 });

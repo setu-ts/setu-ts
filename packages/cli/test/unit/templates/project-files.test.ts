@@ -13,6 +13,13 @@ import { MINIMAL_HOST } from '../../../src/templates/minimal.ts';
 import { VERSION } from '../../../src/version.ts';
 import { withQueueArgs } from '../../../src/templates/broker.ts';
 import { getBroker } from '../../../src/workspace/transport.ts';
+import { rpcSpec } from '../../../src/workspace/rpc.ts';
+import { withDevtool } from '../../../src/devtool/planner.ts';
+import { withWorkspaceMember } from '../../../src/workspace/member-host.ts';
+import {
+  DISCOVERY_SPECIFIER,
+  SERVICE_PORT_EXPORT,
+} from '../../../src/workspace/discovery-module.ts';
 import { workspaceProfile } from '../../../src/workspace/runtime-profile.ts';
 import { withPluginOptionSeams } from '../../../src/templates/seam.ts';
 import { JOBS_SEAM } from '../../../src/seams/jobs.ts';
@@ -233,6 +240,41 @@ describe('guidance and queue seam composition', () => {
       expect(queue).toContain('REDIS_URL');
     }
   });
+});
+
+// A workspace member generated with --devtool wraps each plugin's options in a
+// spread; the queue call's wrapped form overflows the width the project formats
+// at, and the call is laid out by the one renderer the devtool splice uses, at
+// the list's own indentation — the way `deno fmt` breaks it (the e2e checks the
+// member against the real `deno fmt`). Every broker's member reads the same
+// shape, and a call whose wrapped form fits stays on one line, byte-identical
+// to the form the raw interpolation wrote.
+it("lays a devtool member's wrapped plugin calls out the way deno fmt breaks them", () => {
+  for (const broker of ['nats', 'redis', 'rabbitmq'] as const) {
+    const member = withDevtool(
+      withWorkspaceMember(
+        resolveHost(getTemplate('microservice')!, 'deno'),
+        getBroker(broker)!,
+        rpcSpec(undefined),
+        'billing',
+        workspaceProfile('deno'),
+      ),
+      9229,
+      'deno',
+      { symbol: SERVICE_PORT_EXPORT, from: DISCOVERY_SPECIFIER },
+    );
+    const config = contentsOf([...projectFiles('billing', 'deno', member)], 'setu.config.ts');
+    expect(config, broker).toContain(
+      '      QueuePlugin({\n' +
+        '        ...{ processors: [...QUEUE_PROCESSORS], ...queueOptions() },\n' +
+        '        ...sources.queue,\n' +
+        '      }),',
+    );
+    expect(config, broker).toContain('      MessagingPlugin(messagingOptions()),');
+    expect(config, broker).toContain(
+      '      HealthPlugin({ ...{ indicators: [...HEALTH_INDICATORS] }, ...sources.health }),',
+    );
+  }
 });
 
 /**

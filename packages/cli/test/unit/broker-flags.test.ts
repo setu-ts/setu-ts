@@ -219,10 +219,9 @@ describe('a --broker scaffold', () => {
         ]),
       ).toBe(0);
       const config = h.fs.read('/work/svc/setu.config.ts');
-      const read =
-        runtime === 'deno'
-          ? "Deno.env.get('SERVICE_BUS_ADMIN_CONNECTION_STRING')"
-          : 'process.env.SERVICE_BUS_ADMIN_CONNECTION_STRING';
+      // One read on every runtime: the Deno and the Node projects render the
+      // same bytes here.
+      const read = 'process.env.SERVICE_BUS_ADMIN_CONNECTION_STRING';
       expect(config).toContain(`...(${read}\n`);
       expect(config).not.toContain(`...(${read} !==`);
       expect(config).toContain(`adminConnectionString: ${read}`);
@@ -403,6 +402,35 @@ describe('broker and queue refusals', () => {
     ).toBe(2);
     expect(h.errText()).toContain('Cloudflare Workers');
     expect(h.fs.writes).toEqual([]);
+  });
+
+  // `custom` and `messaging` are values only `setu add` handles: the custom
+  // broker prints its own registration, and the messaging backplane is wired by
+  // `add realtime-backplane --backplane messaging`. Neither enters the broker
+  // registry, so `setu new` keeps behaving exactly as it does today.
+  it('refuses --broker custom, which only setu add messaging accepts', async () => {
+    const h = harness();
+    expect(await h.run(['svc', '--template', 'microservice', '--broker', 'custom'])).toBe(2);
+    expect(h.errText()).toContain('Unknown broker "custom"');
+    expect(h.errText()).toContain('--broker accepts:');
+    expect(h.fs.writes).toEqual([]);
+  });
+
+  it('refuses --backplane on setu new, which has no such flag', async () => {
+    const h = harness();
+    const err = createRecorder();
+    expect(
+      await runCli(['new', 'svc', '--template', 'microservice', '--backplane', 'messaging'], {
+        fs: h.fs,
+        cwd: '/work',
+        now: () => 0,
+        log: () => {},
+        error: err.sink,
+      }),
+    ).toBe(2);
+    expect(err.text()).toContain('Unknown option `--backplane` for `setu new`');
+    // The dispatcher refuses before any command body runs: nothing is created.
+    expect(h.fs.has('/work/svc')).toBe(false);
   });
 
   // A workspace takes --broker for every member (M138); only --queue is refused,

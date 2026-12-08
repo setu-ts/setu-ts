@@ -24,9 +24,6 @@ import type { IVectorStoreAdapter } from '@setu-ts/common';
 import { MailPlugin } from '@setu-ts/mail-plugin';
 import type { DatabasePluginOptions } from '@setu-ts/database-plugin';
 
-/** Stands in for the Deno global a Deno project's printed mail line reads. */
-declare const Deno: { readonly env: { get(name: string): string | undefined } };
-
 /** Stands in for the Workers environment the printed line names. */
 declare const env: Record<string, unknown>;
 
@@ -56,11 +53,8 @@ declare const instance: string;
 export const PRINTED_REGISTRATIONS = [
   // prettier-ignore
   MailPlugin({ provider: 'smtp', options: { host: process.env.SMTP_HOST || '127.0.0.1', port: Number(process.env.SMTP_PORT || '1025') } }),
-  // prettier-ignore
-  MailPlugin({ provider: 'smtp', options: { host: Deno.env.get('SMTP_HOST') || '127.0.0.1', port: Number(Deno.env.get('SMTP_PORT') || '1025') } }),
   MailPlugin({ provider: 'ses', options: {} }),
   MailPlugin({ provider: 'sendgrid', options: { apiKey: process.env.SENDGRID_API_KEY || '' } }),
-  MailPlugin({ provider: 'sendgrid', options: { apiKey: Deno.env.get('SENDGRID_API_KEY') || '' } }),
   DatabasePlugin({ type: 'drizzle', options: { drizzleInstance, drizzleTables } }),
   DatabasePlugin({ type: 'prisma', options: { prismaClient } }),
   DatabasePlugin({ type: 'mongodb', options: { url: databaseUrl, collections: {} } }),

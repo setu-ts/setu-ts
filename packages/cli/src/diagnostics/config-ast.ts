@@ -76,6 +76,13 @@ export interface ConfigAst {
   readonly starterCalls: readonly StarterCallFact[];
   readonly starterOwnedPackages: ReadonlySet<string>;
   readonly workers: boolean;
+  /**
+   * Whether a `CloudflarePlugin` factory call's first argument is an object
+   * literal with a `messaging` property — the Workers messaging arm. Spread
+   * elements are skipped, so the scaffold's conditional `waitUntil` spread does
+   * not hide it.
+   */
+  readonly cloudflareMessaging: boolean;
   readonly undecidable?: ConfigUndecidable;
   readonly reexportedCreateApp?: ReexportedCreateApp;
 }
@@ -86,11 +93,19 @@ export interface ConfigParseBudget {
   readonly limitBytes: number;
 }
 
+/** The parser plugins approved for config and CLI-owned TypeScript files. */
+export const CONFIG_PARSER_PLUGINS: NonNullable<ParserOptions['plugins']> = [
+  'typescript',
+  'decorators',
+  'sourcePhaseImports',
+  'deferredImportEvaluation',
+];
+
 /** The exact parser options approved for config and CLI-owned TypeScript files. */
 export const CONFIG_PARSER_OPTIONS: ParserOptions = {
   sourceType: 'module',
   errorRecovery: false,
-  plugins: ['typescript', 'decorators', 'sourcePhaseImports', 'deferredImportEvaluation'],
+  plugins: CONFIG_PARSER_PLUGINS,
 };
 
 /** Total bytes one diagnosis may parse across the config and managed files. */
@@ -713,6 +728,25 @@ function finalizeFactoryCalls(state: WalkState): FactoryCallFact[] {
   }));
 }
 
+/**
+ * Whether a `CloudflarePlugin` factory call's first argument is an object
+ * literal with a `messaging` property.
+ *
+ * Read from the walked objects, whose entries skip spread elements: the Workers
+ * scaffold's call carries a conditional `waitUntil` spread, which a
+ * literal-entries reader refuses and this walk reads past. A computed key never
+ * reaches `properties`, so it does not count.
+ */
+function hasCloudflareMessaging(state: WalkState): boolean {
+  return state.pendingFactoryCalls.some((call) => {
+    if (call.pkg !== 'cloudflare-plugin' || call.factory !== 'CloudflarePlugin') return false;
+    const argument = call.argument;
+    if (argument === undefined || argument.type !== 'ObjectExpression') return false;
+    const fact = state.objects.get(startOf(argument));
+    return fact !== undefined && fact.properties.has('messaging');
+  });
+}
+
 function finalizeStarterCalls(state: WalkState): StarterCallFact[] {
   return state.pendingStarterCalls.map((call) => {
     const object =
@@ -776,6 +810,7 @@ function failedAst(reason: string, line: number): ConfigAst {
     starterCalls: [],
     starterOwnedPackages: new Set(),
     workers: false,
+    cloudflareMessaging: false,
     undecidable: { reason, line },
   };
 }
@@ -836,6 +871,7 @@ export async function parseConfigAst(
       starterCalls: finalizeStarterCalls(state),
       starterOwnedPackages: state.starterOwnedPackages,
       workers: state.workers,
+      cloudflareMessaging: hasCloudflareMessaging(state),
       ...(state.stop === undefined
         ? {}
         : { undecidable: { reason: state.stop.reason, line: state.stop.line } }),

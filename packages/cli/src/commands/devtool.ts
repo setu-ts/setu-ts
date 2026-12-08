@@ -34,6 +34,7 @@ import {
 import type { WriteOutcome } from '../utils/file-writer.ts';
 import { brokerSpec } from '../workspace/transport.ts';
 import { detectTargetRuntime } from '../utils/runtime-detector.ts';
+import { detectPackageManager, installCommand } from '../utils/package-manager.ts';
 import { escapeName } from '../utils/names.ts';
 
 import type { ParsedArgs } from '../args.ts';
@@ -830,7 +831,8 @@ async function enableInWorkspace(
       ` 127.0.0.1:${devtoolPort} while the member runs.`,
   );
   deps.log('Next, from the workspace root:');
-  if (manifest.runtime === 'node') deps.log('  npm install');
+  if (manifest.runtime === 'node')
+    deps.log(`  ${installCommand('node', await detectPackageManager(deps.fs, dir))}`);
   deps.log(
     `  SETU_DEVTOOL_MEMBER=${escapeName(member.name)} ${workspaceProfile(manifest.runtime).runScript('dev')}`,
   );
@@ -1021,7 +1023,10 @@ async function enableStandalone(
     `Enabled the devtool: the connector listens on 127.0.0.1:${devtoolPort} while the project runs.`,
   );
   deps.log('Next:');
-  if (runtime === 'node') deps.log('  npm install');
+  if (runtime === 'node') {
+    const manager = await detectPackageManager(deps.fs, dir);
+    deps.log(`  ${installCommand(runtime, manager)}`);
+  }
   deps.log(`  ${workspaceProfile(runtime).runScript('dev')}`);
   deps.log('The launcher supplies the session credentials through the environment.');
   await reportAgentsHint(deps, dir, runtime);

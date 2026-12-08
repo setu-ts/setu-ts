@@ -1,10 +1,99 @@
 import * as nodeFs from 'node:fs/promises';
 import { expect, it } from 'vitest';
 import { createNodeRuntimeServices } from '@setu-ts/runtime';
-import { tempDir } from '../../../../test/node-helpers.ts';
+import { denoBinary, run as runProcess, tempDir } from '../../../../test/node-helpers.ts';
 import { runCli } from '../../src/cli.ts';
 import { createCommandRunner } from '../../src/utils/run-command.ts';
 import { npmInstall, npmRun, runIn, startOverlay } from '../fixtures/node-project.ts';
+
+// The two realtime arms land their `realtime` literal at the column the parent
+// key leaves for the value, so the generated config is already in the shape
+// `deno fmt` produces — an arm written on one line past that column is rewritten
+// by the formatter and fails the project's own format check.
+it(
+  'passes deno fmt --check after the websocket and redis backplane arms land',
+  { timeout: 300_000 },
+  async () => {
+    const root = await tempDir({ prefix: 'full-stack-arm-fmt-' });
+    const runtime = createNodeRuntimeServices();
+    const output: string[] = [];
+    const cli = (args: readonly string[]) =>
+      runCli(args, {
+        fs: runtime.fs!,
+        cwd: root,
+        now: () => runtime.now(),
+        log: (line) => output.push(line),
+        error: (line) => output.push(line),
+        runCommand: createCommandRunner(),
+      });
+    try {
+      expect(
+        await cli(['new', 'shop', '--template', 'full-stack', '--runtime', 'deno']),
+        output.join('\n'),
+      ).toBe(0);
+      const project = `${root}/shop`;
+      expect(await cli(['add', 'websocket', '--dir', project]), output.join('\n')).toBe(0);
+      expect(
+        await cli(['add', 'realtime-backplane', '--backplane', 'redis', '--dir', project]),
+        output.join('\n'),
+      ).toBe(0);
+      const { code, stdout, stderr } = await runProcess(denoBinary(), {
+        args: ['fmt', '--check'],
+        cwd: project,
+        stdout: 'piped',
+        stderr: 'piped',
+      });
+      const decoder = new TextDecoder();
+      expect(code, decoder.decode(stdout) + decoder.decode(stderr)).toBe(0);
+    } finally {
+      await nodeFs.rm(root, { recursive: true }).catch(() => {});
+    }
+  },
+);
+
+// A fresh backplane insert takes the other path — with no `realtime` arm yet it
+// is written as its own option, and on Deno the CLI runs no formatter after the
+// edit — so the wrapper around the Redis literal has to expand one object per
+// line in the text the CLI writes, or the project fails its own format check.
+it(
+  'passes deno fmt --check after a fresh redis backplane arm lands with no websocket first',
+  { timeout: 300_000 },
+  async () => {
+    const root = await tempDir({ prefix: 'full-stack-backplane-fmt-' });
+    const runtime = createNodeRuntimeServices();
+    const output: string[] = [];
+    const cli = (args: readonly string[]) =>
+      runCli(args, {
+        fs: runtime.fs!,
+        cwd: root,
+        now: () => runtime.now(),
+        log: (line) => output.push(line),
+        error: (line) => output.push(line),
+        runCommand: createCommandRunner(),
+      });
+    try {
+      expect(
+        await cli(['new', 'shop', '--template', 'full-stack', '--runtime', 'deno']),
+        output.join('\n'),
+      ).toBe(0);
+      const project = `${root}/shop`;
+      expect(
+        await cli(['add', 'realtime-backplane', '--backplane', 'redis', '--dir', project]),
+        output.join('\n'),
+      ).toBe(0);
+      const { code, stdout, stderr } = await runProcess(denoBinary(), {
+        args: ['fmt', '--check'],
+        cwd: project,
+        stdout: 'piped',
+        stderr: 'piped',
+      });
+      const decoder = new TextDecoder();
+      expect(code, decoder.decode(stdout) + decoder.decode(stderr)).toBe(0);
+    } finally {
+      await nodeFs.rm(root, { recursive: true }).catch(() => {});
+    }
+  },
+);
 
 it(
   'boots a full-stack scaffold, invokes its generated handlers, and refuses a real page collision',

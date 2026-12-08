@@ -181,6 +181,13 @@ All notable changes to this project are documented here. The format follows
   line is the project's own file: `setu sync` no longer rewrites it; restore the marker as its first
   line to hand it back
   ([upgrade step](docs/upgrading.md#a-module-indexts-without-the-marker-is-yours)).
+- **BREAKING — cli** (M143e, !19) — Project-state refusals of `setu add` exit 1 instead of 2: the
+  project's runtime, template or layout refuses the package or flag. A wrong command line — for
+  example an unknown package, a duplicate, a flag on the wrong command, an unknown fixed-set value,
+  a malformed `--module` name — still exits 2.
+  ([upgrade step](docs/upgrading.md#project-refusals-of-setu-add-exit-1)).
+- **BREAKING — cli** (M143e, !19) — Generated Deno projects read `process.env`, so they need Deno
+  2.8 or newer ([upgrade step](docs/upgrading.md#deno-projects-need-deno-28)).
 
 ### Added
 
@@ -617,6 +624,40 @@ All notable changes to this project are documented here. The format follows
   instead of a hand-written scanner: a computed object key no longer makes the whole config
   `setu.W001`; a re-exported `createApp` is one `setu.W001` naming the re-export rather than
   `setu.E006`, and `setu.W006` also warns on a plugin factory whose result is discarded.
+- **cli** (M143e, !19) — `setu add` writes the complete registration: the memory database, auth when
+  the dotenv file holds one `JWT_SECRET` the CLI can measure at 32 bytes or more, mail's smtp and
+  ses arms, and a bare telemetry call. A call with the application's own arguments is kept, and the
+  full call printed.
+- **cli** (M143e, !19) — A transport's options merge into an existing call's object literal, imports
+  and all; on a full-stack project the cache, scheduler and realtime-backplane arms are written as
+  the starter's own options; several packages in one call are one batch with one Compose plan.
+- **cli** (M143e, !19) — Re-running `setu add` with a different backend keeps the existing call and
+  exits 0, printing the call to set; a second schema tool exits 1. A transport call naming no
+  backend takes the transport's options. The bare calls `add mail`, `add websocket` and — beside
+  agent-runs — `add idempotency` wrote are upgraded instead.
+- **cli** (M143e, !19) — `setu add websocket` writes the connection bounds a realtime server needs,
+  and says the idle timeout closes a client that does not answer the server's `ping`. Beside
+  agent-runs, `setu add idempotency` writes the transactional store option `AgentRunsPlugin`
+  requires to start.
+- **cli** (M143e, !19) — `setu add` refuses a `setu.config.ts` over 64 KiB before any write, and
+  upgrades a call whose import alias contains `$`.
+- **cli** (M143e, !19) — `setu check`, `setu add` and module and workspace rewiring refuse a project
+  file Babel cannot parse before esbuild reads it, and silence esbuild's warnings.
+- **cli** (M143e, !19) — `--backplane messaging` writes the realtime backplane's messaging
+  transport, and is refused when no message broker is installed or in the same call;
+  `setu add messaging --broker custom` installs the package, registers nothing, and prints the
+  custom arm's registration.
+- **cli** (M143e, !19) — On Workers, `setu add` refuses queue, scheduler, realtime-backplane, cache
+  and storage, each naming its replacement, and `--adapter pgvector` or `qdrant`; the database's
+  memory arm prints the D1 registration, a socket `--type` is refused, idempotency and messaging
+  print what to register, and `setu g migration` is refused.
+- **cli** (M143e, !19) — The PostgreSQL arms add a `postgres` Compose service on host port 5432 that
+  `DATABASE_URL` points at, and the pgvector service moves to 5433, so the vector tables never
+  appear as migration drift in the application database.
+- **cli** (M143e, !19) — A kept `drizzle.config.ts` whose dialect the CLI can read decides the
+  driver, the `@types/pg` pin, the default `DATABASE_URL` and the Compose service instead of
+  `--dialect`; one it does not scaffold exits 1 before any write, as does one it cannot read unless
+  `--dialect` names it.
 
 ### Fixed
 
@@ -751,6 +792,16 @@ All notable changes to this project are documented here. The format follows
   `setu new` refuses a file or non-empty directory target; `setu add`, `setu generate` and
   `setu sync` hold a project lock, `.setu-ts/write.lock`; `setu add telemetry` records the
   OpenTelemetry peers on Workers too; a workspace root `test` passes through `scripts/test.mjs`.
+- **cli** (M143e, !19) — `setu add database` refuses a second schema tool before any edit, naming
+  what it found; the generated configs throw a named `DATABASE_URL` error when it is unset or empty;
+  `--dialect` refusals name the real scaffolding limit, not `RETURNING`; `@types/pg` is pinned
+  beside the schema tool.
+- **cli** (M143e, !19) — Guidance links point at setu-ts.dev instead of GitHub, and the printed
+  install command follows the project's own package manager — its `packageManager` field, then
+  lockfiles, then workspace markers — leaving the commands written into generated files unchanged.
+- **cli** (M143e, !19) — The generated `setu.config.ts` and `src/` read `process.env` on every
+  runtime; generated Deno output passes `deno fmt --check`, and a gRPC member's `src/gen/` joins the
+  workspace root's fmt and lint excludes.
 
 ### Security
 

@@ -337,8 +337,9 @@ export function missingComposeName(existing: string, projectName: string): strin
  * fresh scaffold cannot complete `app.start()` with nothing listening — the
  * file exists so the flag's promise ("this project talks to redis") is true the
  * first time it boots. Local backing services only (brokers, and the Mailpit,
- * Qdrant and pgvector services `setu add` writes): the deployable image and the
- * full orchestration story are M39's, and the header says so in its own words.
+ * Qdrant, pgvector and PostgreSQL services `setu add` writes): the deployable
+ * image and the full orchestration story are M39's, and the header says so in
+ * its own words.
  *
  * @param specs - The selected transports, in flag order
  * @param projectName - The project's Compose name, rendered as the file's `name:`
@@ -365,7 +366,7 @@ export function brokerComposeFiles(
 #
 #   docker compose -f ${BROKER_COMPOSE_FILE} up -d
 #
-# Local backing services only (brokers, Mailpit, Qdrant, pgvector): they exist so
+# Local backing services only (brokers, Mailpit, Qdrant, pgvector, PostgreSQL): they exist so
 # the backends this project selected are listening at app.start(). The deployable
 # image and the orchestration objects (Kubernetes, the full stack) are separate
 # concerns this file does not own.
@@ -576,6 +577,12 @@ export function readArmFlag(
 }
 
 /**
+ * The Redis clients `--redis-client` accepts — the one list, in the order the
+ * refusal names them.
+ */
+export const REDIS_CLIENTS = ['ioredis', 'node-redis'] as const;
+
+/**
  * Validates an explicit Redis client choice before rendering any files.
  *
  * `redisSelected` names whether a Redis arm was chosen. For `setu add` it is
@@ -592,8 +599,8 @@ export function redisClientRefusal(
 ): string | undefined {
   const raw = args.flags['redis-client'];
   if (raw === undefined) return undefined;
-  if (raw !== 'ioredis' && raw !== 'node-redis')
-    return `Unknown --redis-client "${escapeName(String(raw))}". Expected ioredis | node-redis.`;
+  if (!REDIS_CLIENTS.some((client) => client === raw))
+    return `Unknown --redis-client "${escapeName(String(raw))}". Expected ${REDIS_CLIENTS.join(' | ')}.`;
   if (runtime === 'cloudflare-workers')
     return '--redis-client cannot apply on Cloudflare Workers; select deno, node or bun.';
   const selected =

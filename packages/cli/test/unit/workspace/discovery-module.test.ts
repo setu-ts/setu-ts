@@ -213,12 +213,14 @@ describe('renderDiscoveryModule', () => {
       }
     });
 
-    // Deno members read the same choice through their own reader.
+    // One read on every runtime: the Deno member renders the same bytes as the
+    // Node member and reads the same choice through the same reader.
     it('renders the same choice for Deno members', async () => {
       const source = renderDiscoveryModule(ORDERS, [ORDERS, BILLING], workspaceProfile('deno'));
-      expect(source).toContain("Deno.env.get('SETU_DISCOVERY')");
+      expect(source).toContain('process.env.SETU_DISCOVERY');
+      expect(source).toBe(renderDiscoveryModule(ORDERS, [ORDERS, BILLING]));
       const module = (await importSource(
-        `const Deno = { env: { get: (variable: string) => ({ SETU_DISCOVERY: 'dns', POD_NAMESPACE: 'acme-prod' })[variable] } };
+        `const process = { env: { SETU_DISCOVERY: 'dns', POD_NAMESPACE: 'acme-prod' } };
 ` + source.slice(source.indexOf('export const')),
       )) as {
         discoveryOptions: () => { provider: string; domainTemplate?: string };

@@ -252,12 +252,14 @@ describe('setu add choice prompts', () => {
       name: 'an unknown --dialect',
       // --type drizzle, so the dialect itself is what is refused; mail keeps a choice open.
       argv: ['add', 'mail', 'database', '--type', 'drizzle', '--dialect', 'mysql'],
-      refusal: '--dialect requires database --type drizzle',
+      refusal:
+        '--dialect mysql: the CLI does not scaffold MySQL yet; see the database-plugin README, Drizzle on MySQL.',
     },
     {
       name: '--dialect with a non-drizzle --type',
       argv: ['add', 'mail', 'database', '--type', 'prisma', '--dialect', 'sqlite'],
-      refusal: '--dialect requires database --type drizzle',
+      refusal:
+        '--dialect sqlite is not available for --type prisma: the Prisma arm scaffolds PostgreSQL only; register @prisma/adapter-mariadb by hand (database-plugin README, Prisma 7 setup).',
     },
     {
       name: 'an unknown --provider beside another package',
@@ -313,6 +315,17 @@ describe('setu add choice prompts', () => {
           values: ['log', 'smtp', 'ses', 'sendgrid'],
         },
         { question: 'Choose the type for database-plugin', values: ['drizzle'] },
+      ],
+    },
+    {
+      name: '--dialect postgresql leaves drizzle and prisma for the type',
+      argv: ['add', 'mail', 'database', '--dialect', 'postgresql'],
+      asked: [
+        {
+          question: 'Choose the provider for mail-plugin',
+          values: ['log', 'smtp', 'ses', 'sendgrid'],
+        },
+        { question: 'Choose the type for database-plugin', values: ['drizzle', 'prisma'] },
       ],
     },
   ];

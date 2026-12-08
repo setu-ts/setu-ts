@@ -199,9 +199,11 @@ describe('M113i review regressions', () => {
           log: () => {},
           error: error.sink,
         }),
-      ).toBe(2);
+      ).toBe(runtime === 'deno' || runtime === 'node' ? 2 : 1);
       // The devtool runs on Deno and Node (M126), so those get their own runner;
       // Bun and Workers get the devtool's refusal instead of a command that refuses.
+      // The redirect is a usage error (2); the runtime's refusal is the project
+      // refusing the package (1).
       expect(error.text()).toContain(
         runtime === 'deno' || runtime === 'node'
           ? `\`${invocation} devtool enable\``

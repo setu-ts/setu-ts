@@ -417,6 +417,39 @@ describe("the CLI's Workers templates build and boot on workerd", () => {
   );
 
   it(
+    'rest: setu add telemetry, websocket, mail ses and auth; the bundle boots and /health answers 200',
+    { timeout: CASE_TIMEOUT_MS, skip },
+    async () => {
+      const project = await scaffold('rest');
+      expect(await run(['add', 'telemetry'], project)).toBe(0);
+      expect(await run(['add', 'websocket'], project)).toBe(0);
+      // The SES arm prints on Workers — its reachability probe cannot answer
+      // without AWS credentials — so this installs the package with no
+      // registration; the bundle and /health below do not depend on it.
+      expect(await run(['add', 'mail', '--provider', 'ses'], project)).toBe(0);
+      // The signing secret the auth registration reads: on Workers the file is
+      // `.dev.vars`, the one `wrangler dev` loads into the Worker env, and
+      // `add auth` writes AuthPlugin only for a value 32 bytes or longer.
+      await nodeFs.writeFile(`${project}/.dev.vars`, `JWT_SECRET=${'a'.repeat(32)}\n`);
+      expect(await run(['add', 'auth'], project)).toBe(0);
+      // `setu add` pins the packages and reports the install command rather than
+      // spawning it, so the pins need their own install before the bundle.
+      const reinstall = await npmInstall(project, overlay);
+      expect(reinstall.code, reinstall.output).toBe(0);
+      const checked = await runIn(project, 'npm', ['run', 'check'], overlay);
+      expect(checked.code, checked.output).toBe(0);
+      await wranglerDryRun(project);
+      const { result, output } = await withWranglerDev(project, async (origin) => {
+        const health = await fetch(`${origin}/health`);
+        const healthBody = await health.text();
+        return { healthStatus: health.status, healthBody };
+      });
+      expect(result.healthStatus, output).toBe(200);
+      expect(result.healthBody, output).toContain('"status"');
+    },
+  );
+
+  it(
     'full-stack: pristine, wrangler dev serves SSR HTML, /health and the client entry chunk',
     {
       timeout: CASE_TIMEOUT_MS,

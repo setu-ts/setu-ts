@@ -14,7 +14,7 @@
  */
 import { maskComments, maskSourceCode, referencesIdentifier } from '../devtool/sources.ts';
 import { afterLastImport } from './import-placement.ts';
-import { lexImportSpecifiers } from './import-specifiers.ts';
+import { lexImportSpecifiers, SOURCE_LEXER_MAX_BYTES } from './import-specifiers.ts';
 
 /** The two `@Module` arrays a generated class joins. */
 export type ModuleDeclarationProperty = 'controllers' | 'providers';
@@ -178,7 +178,7 @@ export function withRelocatedDeclarationImports(
   source: string,
   files: readonly string[],
 ): string | undefined {
-  const lexed = lexImportSpecifiers(source);
+  const lexed = lexImportSpecifiers(source, SOURCE_LEXER_MAX_BYTES);
   if (lexed.kind !== 'ok') return undefined;
   const present = new Set(files);
   let edited = source;

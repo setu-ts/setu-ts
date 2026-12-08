@@ -13,9 +13,9 @@ pnpm install --frozen-lockfile
 pnpm run ci:local
 ```
 
-This runs CI's static, cli-1, cli-2, cli-3, messaging, packages and tooling shards with bounded
-concurrency, then merges CLI coverage. The runner image contains CI's Node 24, pnpm 12.11.2, Deno
-2.9.6 and Bun 1.4.0 toolchain, plus Helm 3.16.3 for the tooling render smoke, and builds
+This runs CI's static, cli-1, cli-2, cli-3, cli-4, messaging, packages and tooling shards with
+bounded concurrency, then merges CLI coverage. The runner image contains CI's Node 24, pnpm 12.11.2,
+Deno 2.9.6 and Bun 1.4.0 toolchain, plus Helm 3.16.3 for the tooling render smoke, and builds
 automatically when absent. Rebuild it with `docker build -t setu-ci-runner:local docker/ci-runner`
 after changing the Dockerfile. Commands and endpoint environments come directly from
 `.github/workflows/ci.yml`.
@@ -46,7 +46,7 @@ The 8 GiB reservation per shard comes from sampled runs on the development host:
 | packages  |           1,124 |                                         3,049 |                       3,251 |
 | tooling   |           6,136 |                                             1 |                       6,136 |
 
-The CLI row predates the three-way split. These are measurements, not guarantees: individual peaks
+The CLI row predates the split into shards. These are measurements, not guarantees: individual peaks
 need not coincide. The largest summed reservation is CLI's (6,804 MiB), and the tooling runner
 peaked at its earlier 6 GiB cap and was OOM-killed at 6,144 MiB, so tooling now gets an 8 GiB cap
 and the per-shard reservation is 8,192 MiB. Two threads per active shard is a scheduling budget, not
@@ -81,13 +81,14 @@ separate namespace per shard. Lower concurrency trades more time for less memory
 release their containers before another shard starts. `--cpus <list>` passes a Docker cpuset (for
 example `0-3,6`) to every container; choose CPUs allowed on your host. Restricting CPUs can take
 longer and does not reduce the memory reservation. `--shard` limits the work and memory needed;
-`--shard` and `--include` are repeatable. `--shard cli` expands to `cli-1`, `cli-2`, `cli-3` and
-their coverage merge. Individual `--shard cli-1` (or `cli-2`/`cli-3`) runs only that partial suite;
-selecting all three adds the merge automatically. Extras run without backends. `node-build` runs its
-own `pnpm install` and `tsc -b` against the shared worktree, so it starts only after every other job
-has finished, never beside one. `--keep` retains this run's **stopped** containers for debugging,
-releasing their RAM between shards; SIGINT/SIGTERM always cleans up. Default cleanup removes only
-containers with the invocation's unique `setu.ci.run` label, including stopped or paused containers.
+`--shard` and `--include` are repeatable. `--shard cli` expands to `cli-1`, `cli-2`, `cli-3`,
+`cli-4` and their coverage merge. Individual `--shard cli-1` (or `cli-2`/`cli-3`/`cli-4`) runs only
+that partial suite; selecting all four adds the merge automatically. Extras run without backends.
+`node-build` runs its own `pnpm install` and `tsc -b` against the shared worktree, so it starts only
+after every other job has finished, never beside one. `--keep` retains this run's **stopped**
+containers for debugging, releasing their RAM between shards; SIGINT/SIGTERM always cleans up.
+Default cleanup removes only containers with the invocation's unique `setu.ci.run` label, including
+stopped or paused containers.
 
 Logs, listener snapshots, Docker memory samples and the JSON summary are kept under
 `.tmp/local-ci/<run-id>/`. Each shard reports exit code, wall seconds, passed/skipped/ignored/failed
@@ -105,12 +106,12 @@ Each runner also mounts its own scratch directory at `/tmp`. Its files still liv
 worktree's `.tmp/local-ci/<run-id>/`, while subprocesses see short Unix socket paths and temporary
 directories outside the repository, as they do in CI.
 
-The three CLI runners mount the same invocation-specific `.tmp/local-ci/<run-id>/vitest-reports/` at
+The four CLI runners mount the same invocation-specific `.tmp/local-ci/<run-id>/vitest-reports/` at
 `.vitest-reports/`. Each writes its own `cli/blob-<i>.json`. Each CLI test runner writes its partial
 coverage to its own `coverage-node/cli/shard-<i>/`, so no shard's Vitest run empties another's. That
 directory is not a mount: Vitest removes its reports directory before a run, and a mount point
 cannot be removed (`EBUSY`). The `cli-coverage` runner starts after all shared shards finish, uses
-the same mount without backend services, requires all three blobs, and enforces the merged per-file
+the same mount without backend services, requires all four blobs, and enforces the merged per-file
 thresholds. Logs stay outside the blob directory, which must contain blobs only. A new invocation
 starts with an empty blob directory; stale host reports cannot satisfy the merge. `node-build`, when
 included, also runs alone after the shared shards.

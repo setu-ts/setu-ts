@@ -6,9 +6,12 @@
  */
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { build } from 'esbuild';
+import type { BuildOptions } from 'esbuild';
 import { createNodeRuntimeServices } from '@setu-ts/runtime';
 import { describe, expect, it } from 'vitest';
 import { createFakeFs } from '../../fixtures/fake-fs.ts';
+import { SILENCED_WARNINGS } from '../../../src/utils/esbuild-guard.ts';
 import {
   candidatePaths,
   loaderFor,
@@ -111,7 +114,7 @@ describe('readPluginReach', () => {
     ]);
   });
 
-  it('reports a module that cannot be read, and one esbuild cannot parse', async () => {
+  it('reports a module that cannot be read, and one that does not parse', async () => {
     const { fs, run } = reach({
       [CONFIG]:
         "import { a } from './src/a.ts';\nimport { b } from './src/b.ts';\nexport const all = [a, b];\n",
@@ -123,10 +126,31 @@ describe('readPluginReach', () => {
       path.endsWith('/a.ts') ? Promise.reject(new Error('EACCES')) : read(path);
     const result = await run();
     expect(result.reached).toBe(false);
-    expect(result.unresolved).toEqual([
+    expect([...result.unresolved].sort()).toEqual([
       '/ws/apps/orders/src/a.ts (unreadable)',
-      '/ws/apps/orders/src/b.ts (unreadable)',
+      '/ws/apps/orders/src/b.ts (does not parse, not read)',
     ]);
+  });
+
+  it('does not parse a json or css module the config imports', async () => {
+    const { run } = reach({
+      [CONFIG]: "import './package.json';\nimport './src/styles.css';\nexport const all = [];\n",
+      '/ws/apps/orders/package.json': '{"name":"orders"}\n',
+      '/ws/apps/orders/src/styles.css': 'body { color: red }\n',
+    });
+    await expect(run()).resolves.toEqual({ reached: false, unresolved: [] });
+  });
+
+  it('passes the silenced warning override to the bundle', async () => {
+    const { fs } = reach({ [CONFIG]: 'export {};\n' });
+    const calls: BuildOptions[] = [];
+    const result = await readPluginReach(fs, '/ws', CONFIG, PKG, SYMBOL, [], (options) => {
+      calls.push(options);
+      return build(options);
+    });
+    expect(result).toEqual({ reached: false, unresolved: [] });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.logOverride).toBe(SILENCED_WARNINGS);
   });
 
   it('reports a module reached through a linked directory, and reads nothing through it', async () => {

@@ -47,7 +47,12 @@ import { walkProjectFiles } from '../workspace/adopt.ts';
 import { artifactNames, normalizeRelative } from './artifact-path.ts';
 import { assertInsideProject, joinPath, type GeneratedFile } from './file-writer.ts';
 import type { GeneratorMode } from './generator-mode.ts';
-import { readImportSpecifiers, type ISpecifierSpan } from './import-specifiers.ts';
+import {
+  CONFIG_LEXER_MAX_BYTES,
+  readImportSpecifiers,
+  SOURCE_LEXER_MAX_BYTES,
+  type ISpecifierSpan,
+} from './import-specifiers.ts';
 import { modularRegistrationGuidance, withModularRegistration } from './modular-registration.ts';
 import { withModuleDeclarationEntry } from './module-declaration.ts';
 import { deriveNames, escapeName } from './names.ts';
@@ -372,7 +377,16 @@ export async function planModuleSwitch(input: IModuleSwitchInput): Promise<Modul
         sources.set(path, text);
     }
   }
-  const read = await readImportSpecifiers(sources);
+  // The config is lexed at its own 64 KiB cap; every other project file at 1 MiB.
+  const config = sources.get('setu.config.ts');
+  const read =
+    config !== undefined && new TextEncoder().encode(config).length > CONFIG_LEXER_MAX_BYTES
+      ? {
+          kind: 'unclassifiable' as const,
+          path: 'setu.config.ts',
+          reason: `larger than the ${CONFIG_LEXER_MAX_BYTES} bytes the import lexer reads`,
+        }
+      : await readImportSpecifiers(sources, SOURCE_LEXER_MAX_BYTES);
   if (read.kind === 'unclassifiable')
     return {
       kind: 'refused',

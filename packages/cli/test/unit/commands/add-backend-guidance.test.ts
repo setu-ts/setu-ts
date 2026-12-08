@@ -136,7 +136,7 @@ describe('setu add backend guidance', () => {
     expect(config).not.toContain('CachePlugin(),');
     expect(config.replace(/\s+/g, ' ')).toMatch(/CachePlugin\(\{ store: 'redis'/);
     expect(p.out.text()).toContain(
-      'CachePlugin() in setu.config.ts now takes the selected options.',
+      'The CachePlugin call in setu.config.ts now takes the selected options.',
     );
     expect(p.out.text()).not.toContain('the existing call was preserved');
   });
@@ -191,14 +191,33 @@ describe('setu add backend guidance', () => {
     expect(config).toContain('nodeRedisClient(');
   });
 
-  it('leaves a provider call that already has arguments, and prints the options', async () => {
+  it('merges the transport into a provider call that already has arguments', async () => {
     const p = await project();
     expect(await p.run(['add', 'cache']), p.err.text()).toBe(0);
     const config = p.read('setu.config.ts').replace('CachePlugin(),', 'CachePlugin({ ttl: 60 }),');
     await p.fs.writeFile('/work/shop/setu.config.ts', new TextEncoder().encode(config));
     expect(await p.run(['add', 'cache', '--store', 'redis']), p.err.text()).toBe(0);
-    expect(p.read('setu.config.ts')).toContain('CachePlugin({ ttl: 60 }),');
-    expect(p.out.text()).toContain('the existing call was preserved');
+    // §3.3: the plain literal takes the transport's missing properties; the
+    // developer's own `ttl` stays, so the call is merged, not replaced or
+    // preserved-with-a-printed-option.
+    expect(p.read('setu.config.ts').replace(/\s+/g, ' ')).toMatch(
+      /CachePlugin\(\{ ttl: 60, store: 'redis', options: \{ url: /,
+    );
+    expect(p.out.text()).not.toContain('the existing call was preserved');
+    expect(p.out.text()).toContain(
+      'The CachePlugin call in setu.config.ts now takes the selected options.',
+    );
+  });
+
+  it('keeps the last property of a one-line literal with no space before its brace', async () => {
+    const p = await project();
+    expect(await p.run(['add', 'cache']), p.err.text()).toBe(0);
+    const config = p.read('setu.config.ts').replace('CachePlugin(),', 'CachePlugin({ ttl: [60]}),');
+    await p.fs.writeFile('/work/shop/setu.config.ts', new TextEncoder().encode(config));
+    expect(await p.run(['add', 'cache', '--store', 'redis']), p.err.text()).toBe(0);
+    expect(p.read('setu.config.ts').replace(/\s+/g, ' ')).toMatch(
+      /CachePlugin\(\{ ttl: \[60\], store: 'redis', options: \{ url: /,
+    );
   });
 
   it('ignores the SQLite file and the Drizzle output once', async () => {
@@ -231,6 +250,158 @@ describe('setu add backend guidance', () => {
     expect(p.read('.gitignore')).toBe(before);
   });
 
+  it('gives the drizzle PostgreSQL arm a local postgres service, README section and DATABASE_URL', async () => {
+    const p = await project();
+    expect(p.read('README.md')).not.toContain(LOCAL_TRANSPORT_HEADING);
+    expect(await p.run(['add', 'database', '--type', 'drizzle']), p.err.text()).toBe(0);
+    const compose = p.read('docker/compose.yaml');
+    expect(compose).toContain('  postgres:');
+    expect(compose).toContain('image: postgres:16-alpine');
+    expect(compose).toContain("'127.0.0.1:${POSTGRES_PORT:-5432}:5432'");
+    expect(compose).toContain("test: ['CMD', 'pg_isready', '-U', 'postgres']");
+    expect(p.read('README.md')).toContain(LOCAL_TRANSPORT_HEADING);
+    expect(p.read('.env')).toContain(
+      'DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/app',
+    );
+    expect(p.out.text()).toContain(
+      "The app's database tools connect to PostgreSQL at DATABASE_URL. Start it: docker compose -f docker/compose.yaml up -d postgres",
+    );
+    expect(p.out.text()).toContain(
+      'https://setu-ts.dev/packages/database-plugin/#drizzle-pool-setup',
+    );
+  });
+
+  it('gives the prisma PostgreSQL arm the same local postgres service', async () => {
+    const p = await project();
+    expect(await p.run(['add', 'database', '--type', 'prisma']), p.err.text()).toBe(0);
+    const compose = p.read('docker/compose.yaml');
+    expect(compose).toContain('  postgres:');
+    expect(compose).toContain('image: postgres:16-alpine');
+    expect(compose).toContain("'127.0.0.1:${POSTGRES_PORT:-5432}:5432'");
+    expect(p.read('README.md')).toContain(LOCAL_TRANSPORT_HEADING);
+    expect(p.read('.env')).toContain(
+      'DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/app',
+    );
+  });
+
+  it('gives the SQLite arm no Compose file and no service', async () => {
+    const p = await project();
+    expect(
+      await p.run(['add', 'database', '--type', 'drizzle', '--dialect', 'sqlite']),
+      p.err.text(),
+    ).toBe(0);
+    expect(p.fs.has('/work/shop/docker/compose.yaml')).toBe(false);
+    expect(p.out.text()).not.toContain('up -d postgres');
+  });
+
+  it('plans one Compose file with postgres and pgvector for a database and vector-store batch', async () => {
+    const p = await project();
+    expect(
+      await p.run([
+        'add',
+        'database',
+        'vector-store',
+        '--type',
+        'drizzle',
+        '--adapter',
+        'pgvector',
+      ]),
+      p.err.text(),
+    ).toBe(0);
+    const compose = p.read('docker/compose.yaml');
+    expect(compose).toContain('  postgres:');
+    expect(compose).toContain('  pgvector:');
+    // The two services keep separate host ports: the database on 5432, the
+    // vector store on 5433, so neither binding shadows the other.
+    expect(compose).toContain("'127.0.0.1:${POSTGRES_PORT:-5432}:5432'");
+    expect(compose).toContain("'127.0.0.1:${PGVECTOR_PORT:-5433}:5432'");
+    expect(p.out.text()).not.toContain('add this under services:');
+  });
+
+  it('follows the kept config dialect: a sqlite project re-added without a dialect gets no postgres service and no @types/pg', async () => {
+    const p = await project();
+    expect(
+      await p.run(['add', 'database', '--type', 'drizzle', '--dialect', 'sqlite']),
+      p.err.text(),
+    ).toBe(0);
+    (p.out.lines as string[]).length = 0;
+    expect(await p.run(['add', 'database', '--type', 'drizzle']), p.err.text()).toBe(0);
+    // The kept config is the dialect the project runs: the run's missing flag
+    // does not turn a file database into a service one.
+    expect(p.out.text()).toContain(
+      "left drizzle.config.ts unchanged: it uses dialect 'sqlite', not 'postgresql'.",
+    );
+    expect(p.fs.has('/work/shop/docker/compose.yaml')).toBe(false);
+    const manifest = JSON.parse(p.read('package.json')) as {
+      devDependencies: Record<string, string>;
+    };
+    expect(manifest.devDependencies['@types/pg']).toBeUndefined();
+  });
+
+  it('keeps a kept sqlite config out of the batch Compose list too', async () => {
+    const p = await project();
+    expect(
+      await p.run(['add', 'database', '--type', 'drizzle', '--dialect', 'sqlite']),
+      p.err.text(),
+    ).toBe(0);
+    expect(
+      await p.run([
+        'add',
+        'database',
+        'vector-store',
+        '--type',
+        'drizzle',
+        '--adapter',
+        'pgvector',
+      ]),
+      p.err.text(),
+    ).toBe(0);
+    const compose = p.read('docker/compose.yaml');
+    expect(compose).toContain('  pgvector:');
+    expect(compose).not.toContain('  postgres:');
+    const manifest = JSON.parse(p.read('package.json')) as {
+      devDependencies: Record<string, string>;
+    };
+    expect(manifest.devDependencies['@types/pg']).toBeUndefined();
+  });
+
+  // A re-run that keeps the PostgreSQL config changes nothing, so it prints no
+  // install line, like any re-run of an installed package; the first run named
+  // pg, and the batch case below checks the install line names the kept driver.
+  it('keeps the PostgreSQL driver on a re-run whose flag asks for SQLite, and never names the SQLite client', async () => {
+    const p = await project();
+    expect(
+      await p.run(['add', 'database', '--type', 'drizzle', '--dialect', 'postgresql']),
+      p.err.text(),
+    ).toBe(0);
+    (p.out.lines as string[]).length = 0;
+    expect(
+      await p.run(['add', 'database', '--type', 'drizzle', '--dialect', 'sqlite']),
+      p.err.text(),
+    ).toBe(0);
+    const out = p.out.text();
+    expect(out).toContain('until then the postgresql driver is the one the app needs');
+    expect(out).not.toContain('@libsql/client');
+    expect(out).not.toContain('npm install');
+    expect(p.read('.env')).not.toContain('file:./local.db');
+  });
+
+  it('names the kept driver on the batch install line too', async () => {
+    const p = await project();
+    expect(
+      await p.run(['add', 'database', '--type', 'drizzle', '--dialect', 'postgresql']),
+      p.err.text(),
+    ).toBe(0);
+    (p.out.lines as string[]).length = 0;
+    expect(
+      await p.run(['add', 'database', 'cache', '--type', 'drizzle', '--dialect', 'sqlite']),
+      p.err.text(),
+    ).toBe(0);
+    const next = p.out.text().split('Next:\n')[1] ?? '';
+    expect(next).toContain('npm install pg');
+    expect(next).not.toContain('@libsql/client');
+  });
+
   it('says when an existing drizzle.config.ts is kept, and when its dialect differs', async () => {
     const p = await project();
     expect(
@@ -252,6 +423,81 @@ describe('setu add backend guidance', () => {
       "left drizzle.config.ts unchanged: it uses dialect 'sqlite', not 'postgresql'.",
     );
     expect(p.read('drizzle.config.ts')).toContain("dialect: 'sqlite'");
+  });
+
+  it.each([
+    [['add', 'database', '--type', 'drizzle']],
+    [['add', 'database', 'cache', '--type', 'drizzle']],
+    [['add', 'cache', 'database', '--type', 'drizzle']],
+  ])(
+    'refuses before any write when it cannot read the dialect of an existing drizzle.config.ts: %j',
+    async (argv) => {
+      const p = await project();
+      const config = "export default defineConfig({ dialect: 'sqlite', ...override });\n";
+      await p.fs.writeFile('/work/shop/drizzle.config.ts', new TextEncoder().encode(config));
+      const writes = p.fs.projectWrites.length;
+      const mkdirs = p.fs.projectMkdirs.length;
+      expect(await p.run(argv)).toBe(1);
+      expect(p.err.text()).toContain(
+        'drizzle.config.ts already exists, and the CLI cannot read its dialect: pass --dialect postgresql or --dialect sqlite to match it.',
+      );
+      expect(p.fs.projectWrites.slice(writes)).toEqual([]);
+      expect(p.fs.projectMkdirs.slice(mkdirs)).toEqual([]);
+      expect(p.read('drizzle.config.ts')).toBe(config);
+    },
+  );
+
+  it.each([
+    [['add', 'database', '--type', 'drizzle']],
+    [['add', 'database', '--type', 'drizzle', '--dialect', 'postgresql']],
+    [['add', 'cache', 'database', '--type', 'drizzle']],
+    [['add', 'database', 'vector-store', '--type', 'drizzle', '--adapter', 'pgvector']],
+  ])('refuses before any write a kept dialect the CLI does not scaffold: %j', async (argv) => {
+    const p = await project();
+    const config = [
+      "import { defineConfig } from 'drizzle-kit';",
+      "export default defineConfig({ dialect: 'mysql' });",
+      '',
+    ].join('\n');
+    await p.fs.writeFile('/work/shop/drizzle.config.ts', new TextEncoder().encode(config));
+    const writes = p.fs.projectWrites.length;
+    const mkdirs = p.fs.projectMkdirs.length;
+    expect(await p.run(argv)).toBe(1);
+    expect(p.err.text()).toContain(
+      "drizzle.config.ts runs dialect 'mysql', which the CLI does not scaffold (postgresql or sqlite only), so nothing was added: install @setu-ts/database-plugin and register DatabasePlugin with that dialect's Drizzle instance by hand",
+    );
+    expect(p.err.text()).toContain('packages/database-plugin/#drizzle-on-mysql).');
+    expect(p.fs.projectWrites.slice(writes)).toEqual([]);
+    expect(p.fs.projectMkdirs.slice(mkdirs)).toEqual([]);
+  });
+
+  it('links no README section for a kept dialect the README does not cover', async () => {
+    const p = await project();
+    const config = [
+      "import { defineConfig } from 'drizzle-kit';",
+      "export default defineConfig({ dialect: 'turso' });",
+      '',
+    ].join('\n');
+    await p.fs.writeFile('/work/shop/drizzle.config.ts', new TextEncoder().encode(config));
+    expect(await p.run(['add', 'database', '--type', 'drizzle'])).toBe(1);
+    expect(p.err.text()).toContain(
+      "drizzle.config.ts runs dialect 'turso', which the CLI does not scaffold (postgresql or sqlite only), so nothing was added: install @setu-ts/database-plugin and register DatabasePlugin with that dialect's Drizzle instance by hand.",
+    );
+  });
+
+  it('follows --dialect when it cannot read the dialect of an existing drizzle.config.ts', async () => {
+    const p = await project();
+    const config = "export default defineConfig({ dialect: 'sqlite', ...override });\n";
+    await p.fs.writeFile('/work/shop/drizzle.config.ts', new TextEncoder().encode(config));
+    expect(
+      await p.run(['add', 'database', '--type', 'drizzle', '--dialect', 'sqlite']),
+      p.err.text(),
+    ).toBe(0);
+    expect(p.out.text()).toContain(
+      'left drizzle.config.ts unchanged: already present; the CLI cannot read its dialect, so this run follows --dialect sqlite.',
+    );
+    expect(p.read('package.json')).not.toContain('@types/pg');
+    expect(p.read('drizzle.config.ts')).toBe(config);
   });
 
   it('reports an installed database or vector-store plugin that nothing registers', async () => {
@@ -302,6 +548,15 @@ describe('setu add backend guidance', () => {
       expect(p.read('.env')).toContain(`\n${variable}=`);
       expect(p.read('.env.example')).toContain(`\n${variable}=\n`);
       expect(p.read('docker/compose.yaml')).toContain(`  ${service}:`);
+      // The PostgreSQL database arm keeps host port 5432: pgvector's host
+      // port is 5433, and the URL the module falls back to matches it.
+      if (adapter === 'pgvector') {
+        expect(p.read('docker/compose.yaml')).toContain("'127.0.0.1:${PGVECTOR_PORT:-5433}:5432'");
+        expect(p.read('.env')).toContain(
+          'PGVECTOR_URL=postgresql://postgres:postgres@127.0.0.1:5433/app',
+        );
+        expect(module).toContain('postgresql://postgres:postgres@127.0.0.1:5433/app');
+      }
       const text = p.out.text();
       expect(text).toContain(
         "In setu.config.ts: VectorStorePlugin({ adapter: vectorStoreAdapter(), collections: [{ name: 'documents', dimensions: 768 }] })",
@@ -399,7 +654,7 @@ describe('setu add backend guidance', () => {
     ] as const) {
       (p.err.lines as string[]).length = 0;
       const manifest = p.read('package.json');
-      expect(await p.run(['add', pkg])).toBe(2);
+      expect(await p.run(['add', pkg])).toBe(1);
       expect(p.err.text()).toContain(
         `Cannot add @setu-ts/${pkg}-plugin to a cloudflare-workers project`,
       );
@@ -415,7 +670,7 @@ describe('setu add backend guidance', () => {
     const p = await project([], 'minimal', 'cloudflare-workers');
     for (const adapter of ['qdrant', 'pgvector']) {
       (p.err.lines as string[]).length = 0;
-      expect(await p.run(['add', 'vector-store', '--adapter', adapter])).toBe(2);
+      expect(await p.run(['add', 'vector-store', '--adapter', adapter])).toBe(1);
       expect(p.err.text()).toContain(`--adapter ${adapter} cannot apply on Cloudflare Workers`);
       expect(p.err.text()).toContain("VectorizeVectorStore from '@setu-ts/cloudflare-plugin'");
       expect(p.read('package.json')).not.toContain('vector-store-plugin');
@@ -423,6 +678,124 @@ describe('setu add backend guidance', () => {
     (p.out.lines as string[]).length = 0;
     expect(await p.run(['add', 'vector-store', '--adapter', 'memory']), p.err.text()).toBe(0);
     expect(p.out.text()).toContain('new VectorizeVectorStore({ index: env.DOCUMENTS_INDEX })');
+  });
+
+  it('installs idempotency on Workers without registering it, and names the Durable Object store', async () => {
+    const p = await project([], 'rest', 'cloudflare-workers');
+    const before = p.read('setu.config.ts');
+    expect(await p.run(['add', 'idempotency']), p.err.text()).toBe(0);
+    expect(p.read('package.json')).toContain('@setu-ts/idempotency-plugin');
+    expect(p.read('setu.config.ts')).toBe(before);
+    expect(p.read('setu.config.ts')).not.toContain('IdempotencyPlugin(');
+    expect(p.out.text()).toContain(
+      "  On Workers the store must outlive one isolate: export an IdempotencyObject Durable Object and register IdempotencyPlugin({ store: { type: 'custom', store: new DurableObjectIdempotencyStore(env.IDEMPOTENCY, { namespace: '<app>' }) } }) (cloudflare-plugin README, The Durable Object idempotency store).",
+    );
+  });
+
+  it('leaves a Workers microservice config byte-identical when CloudflarePlugin already serves messaging', async () => {
+    const p = await project([], 'microservice', 'cloudflare-workers');
+    const config = p.read('setu.config.ts');
+    // The scaffold's CloudflarePlugin call carries the messaging arm, past the
+    // conditional waitUntil spread.
+    expect(config).toContain('messaging:');
+    expect(await p.run(['add', 'messaging']), p.err.text()).toBe(0);
+    expect(p.read('package.json')).toContain('@setu-ts/messaging-plugin');
+    expect(p.read('setu.config.ts')).toBe(config);
+    expect(p.out.text()).toContain(
+      "  CloudflarePlugin's messaging arm already serves messaging here; nothing to register.",
+    );
+  });
+
+  it('names the Cloudflare Queues registration for messaging on a Workers rest scaffold', async () => {
+    const p = await project([], 'rest', 'cloudflare-workers');
+    const before = p.read('setu.config.ts');
+    expect(await p.run(['add', 'messaging']), p.err.text()).toBe(0);
+    expect(p.read('package.json')).toContain('@setu-ts/messaging-plugin');
+    expect(p.read('setu.config.ts')).toBe(before);
+    expect(p.out.text()).toContain(
+      "  On Workers, messaging runs on Cloudflare Queues: register CloudflarePlugin({ env, messaging: { binding: 'MESSAGES' } }) and export createMessagingHandler(app) as the queue handler (cloudflare-plugin README, Messaging).",
+    );
+  });
+
+  it('serves the database from D1 on Workers and prints the registration steps', async () => {
+    for (const argv of [['database'], ['database', '--type', 'memory']] as const) {
+      const p = await project([], 'rest', 'cloudflare-workers');
+      const before = p.read('setu.config.ts');
+      expect(await p.run(['add', ...argv]), p.err.text()).toBe(0);
+      expect(p.read('package.json')).toContain('@setu-ts/database-plugin');
+      expect(p.read('setu.config.ts')).toBe(before);
+      expect(p.read('setu.config.ts')).not.toContain('DatabasePlugin(');
+      const out = p.out.text();
+      expect(out).toContain(
+        '  On Cloudflare Workers, serve the database from D1 (it needs @setu-ts/cloudflare-plugin: setu add cloudflare):',
+      );
+      expect(out).toContain(
+        "  DatabasePlugin({ type: 'custom', adapter: new D1Adapter(env.DB as ID1Database) })",
+      );
+      expect(out).toContain("  import { DatabasePlugin } from '@setu-ts/database-plugin';");
+      expect(out).toContain(
+        "  import { D1Adapter, type ID1Database } from '@setu-ts/cloudflare-plugin';",
+      );
+      expect(out).toContain(
+        '  Uncomment the [[d1_databases]] block in wrangler.toml (binding DB), then manage tables with wrangler d1 migrations create <database> <name> and wrangler d1 migrations apply <database>.',
+      );
+    }
+  });
+
+  it('refuses a socket database driver on Workers before any edit', async () => {
+    for (const type of ['drizzle', 'mongodb'] as const) {
+      const p = await project([], 'rest', 'cloudflare-workers');
+      const before = p.read('setu.config.ts');
+      const manifest = p.read('package.json');
+      expect(await p.run(['add', 'database', '--type', type])).toBe(1);
+      expect(p.err.text()).toContain(
+        `--type ${type} cannot apply on Cloudflare Workers: its driver opens a socket connection. Serve the database from D1 instead (setu add database prints the registration).`,
+      );
+      expect(p.read('setu.config.ts')).toBe(before);
+      expect(p.read('package.json')).toBe(manifest);
+    }
+  });
+
+  it('registers the worker pool on Workers and says every run() rejects there', async () => {
+    const p = await project([], 'rest', 'cloudflare-workers');
+    expect(await p.run(['add', 'worker-pool']), p.err.text()).toBe(0);
+    expect(p.read('setu.config.ts')).toContain('WorkerPoolPlugin()');
+    expect(p.out.text()).toContain(
+      '  On Cloudflare Workers, WorkerPoolPlugin registers but every run() rejects: a Worker has no threads. The same config still deploys to Node, Deno and Bun.',
+    );
+  });
+
+  it('names the Durable Object store again when idempotency is re-added on Workers', async () => {
+    const p = await project([], 'rest', 'cloudflare-workers');
+    expect(await p.run(['add', 'idempotency']), p.err.text()).toBe(0);
+    (p.out.lines as string[]).length = 0;
+    expect(await p.run(['add', 'idempotency']), p.err.text()).toBe(0);
+    expect(p.out.text()).toContain('is already installed');
+    expect(p.out.text()).toContain(
+      "  On Workers the store must outlive one isolate: export an IdempotencyObject Durable Object and register IdempotencyPlugin({ store: { type: 'custom', store: new DurableObjectIdempotencyStore(env.IDEMPOTENCY, { namespace: '<app>' }) } }) (cloudflare-plugin README, The Durable Object idempotency store).",
+    );
+    expect(p.out.text()).not.toContain('Register IdempotencyPlugin()');
+  });
+
+  it('prints the D1 guidance again when the memory database arm is re-added on Workers', async () => {
+    const p = await project([], 'rest', 'cloudflare-workers');
+    expect(await p.run(['add', 'database', '--type', 'memory']), p.err.text()).toBe(0);
+    (p.out.lines as string[]).length = 0;
+    expect(await p.run(['add', 'database', '--type', 'memory']), p.err.text()).toBe(0);
+    expect(p.out.text()).toContain('is already installed');
+    expect(p.out.text()).toContain(
+      '  On Cloudflare Workers, serve the database from D1 (it needs @setu-ts/cloudflare-plugin: setu add cloudflare):',
+    );
+    expect(p.out.text()).not.toContain("Register DatabasePlugin({ type: 'memory' })");
+  });
+
+  it('still writes the memory database call on Node, where a driver opens a socket', async () => {
+    const p = await project();
+    expect(await p.run(['add', 'database']), p.err.text()).toBe(0);
+    expect(p.read('setu.config.ts')).toContain("DatabasePlugin({ type: 'memory' })");
+    expect(p.out.text()).toContain(
+      "  setu.config.ts now registers DatabasePlugin({ type: 'memory' }).",
+    );
   });
 
   it('names the security guard a marked MCP route needs, and prints di and sdk guidance', async () => {
@@ -542,6 +915,37 @@ describe('setu add backend guidance', () => {
     expect(fullStack.out.text()).not.toContain('createTestApp');
   });
 
+  it('writes the Mailpit README claims only when the smtp registration was written', async () => {
+    const p = await project();
+    expect(await p.run(['add', 'mail', '--provider', 'smtp']), p.err.text()).toBe(0);
+    expect(p.read('README.md')).toContain(LOCAL_TRANSPORT_HEADING);
+    expect(p.out.text()).toContain(
+      'the mail health indicator and /health stay up only while it runs.',
+    );
+  });
+
+  it('leaves the README alone and drops the health clause when smtp is not written', async () => {
+    const p = await project();
+    const config = p
+      .read('setu.config.ts')
+      .replace(
+        '...(devtool?.plugins ?? []),',
+        "MailPlugin({ provider: 'log' }),\n      ...(devtool?.plugins ?? []),",
+      );
+    await p.fs.writeFile(
+      '/work/shop/setu.config.ts',
+      new TextEncoder().encode(`import { MailPlugin } from '@setu-ts/mail-plugin';\n${config}`),
+    );
+    expect(p.read('README.md')).not.toContain(LOCAL_TRANSPORT_HEADING);
+    expect(await p.run(['add', 'mail', '--provider', 'smtp']), p.err.text()).toBe(0);
+    expect(p.read('README.md')).not.toContain(LOCAL_TRANSPORT_HEADING);
+    expect(p.read('docker/compose.yaml')).toContain('  mailpit:');
+    expect(p.out.text()).toContain('Local mail goes to Mailpit (inbox at http://localhost:8025).');
+    expect(p.out.text()).not.toContain(
+      'the mail health indicator and /health stay up only while it runs.',
+    );
+  });
+
   it('reports every printed-registration provider that nothing registers, with three exceptions', async () => {
     for (const [pkg, { symbol }] of CONFIGURED_PROVIDERS) {
       expect(await unregisteredPluginFindings(await parseConfigAst(''), new Set([pkg]))).toEqual([
@@ -568,5 +972,48 @@ describe('setu add backend guidance', () => {
     expect(
       await unregisteredPluginFindings(await parseConfigAst(''), new Set(['cache-plugin'])),
     ).toHaveLength(1);
+  });
+
+  // A custom broker is the application's own instance, so the command never
+  // inserts a MessagingPlugin: the note points at the configuration that
+  // already serves messaging, and a second registration would be refused at
+  // startup. Which line says so depends on what the configuration holds.
+  it('points a custom broker at the existing MessagingPlugin call on a microservice scaffold', async () => {
+    const p = await project([], 'microservice');
+    expect(await p.run(['add', 'messaging', '--broker', 'custom']), p.err.text()).toBe(0);
+    const text = p.out.text();
+    expect(text).toContain(
+      "  Replace the options of the existing MessagingPlugin(...) call in setu.config.ts with { broker: 'custom', instance: <your ICustomMessageBroker> }; a second MessagingPlugin is refused at startup.",
+    );
+    expect(text).toContain('#writing-a-custom-broker');
+    // The register line would suggest a second registration beside the call
+    // the scaffold already holds.
+    expect(text).not.toContain('register MessagingPlugin({ broker');
+    expect(p.read('setu.config.ts')).toContain('MessagingPlugin(),');
+  });
+
+  it('points a custom broker at the starter messaging option on a full-stack scaffold', async () => {
+    const p = await project([], 'full-stack');
+    expect(await p.run(['add', 'messaging', '--broker', 'custom']), p.err.text()).toBe(0);
+    const text = p.out.text();
+    expect(text).toContain(
+      "  Set the starter's messaging option in setu.config.ts: messaging: { broker: 'custom', instance: <your ICustomMessageBroker> }",
+    );
+    expect(text).toContain('#writing-a-custom-broker');
+    expect(text).not.toContain('register MessagingPlugin({ broker');
+    expect(text).not.toContain('Replace the options');
+    // The starter owns the registration; the config holds no MessagingPlugin
+    // call of its own to replace.
+    expect(p.read('setu.config.ts')).not.toContain('MessagingPlugin');
+  });
+
+  it('names the custom-broker registration for a rest scaffold with no messaging', async () => {
+    const p = await project();
+    expect(await p.run(['add', 'messaging', '--broker', 'custom']), p.err.text()).toBe(0);
+    const text = p.out.text();
+    expect(text).toContain(
+      "  A custom broker is your own ICustomMessageBroker instance; register MessagingPlugin({ broker: 'custom', instance: <your broker> }) in setu.config.ts.",
+    );
+    expect(text).toContain('#writing-a-custom-broker');
   });
 });

@@ -24,6 +24,7 @@ import type { GeneratedFile } from '../utils/file-writer.ts';
 import { renderDockerfile, renderDockerignore } from '../workspace/compose.ts';
 import { workspaceProfile } from '../workspace/runtime-profile.ts';
 import { renderDevtoolSources, withSourceArgs } from '../devtool/sources.ts';
+import { renderPluginCall } from '../utils/render-call.ts';
 import type {
   AppFactoryRenderContext,
   AppFactoryWiring,
@@ -584,15 +585,20 @@ ${factoryPluginLines}${middlewareLines}${setupLines}
   // `fetch` handler and is threaded through the factory.
   const onWorkers = runtime === 'cloudflare-workers';
   const pluginList = [
-    ...plugins.map(
-      (p) =>
-        `      ${p.symbol}(${
-          onWorkers
-            ? (p.workersArgs ?? pluginArgs(p))
-            : host.devtoolPort === undefined
-              ? pluginArgs(p)
-              : withSourceArgs(p.pkg, pluginArgs(p), sourceInstalled, sourceNames)
-        }),`,
+    ...plugins.map((p) =>
+      onWorkers || host.devtoolPort === undefined
+        ? `      ${p.symbol}(${onWorkers ? (p.workersArgs ?? pluginArgs(p)) : pluginArgs(p)}),`
+        : // The devtool wiring re-lays the call through the one renderer the
+          // `devtool enable` splice uses, at the list's own indentation: the
+          // wrapped spread of a broker's options overflows the width the
+          // project formats at, and the raw interpolation writes it in a form
+          // `deno fmt` rewrites. A call whose wrapped form fits comes out
+          // byte-identical to the raw one.
+          `      ${renderPluginCall(
+            p.symbol,
+            withSourceArgs(p.pkg, pluginArgs(p), sourceInstalled, sourceNames),
+            6,
+          )},`,
     ),
     ...pluginSpreads.map((spread) => `      ${spread},`),
     // The devtool composition lands LAST: the kernel resolves plugins by
@@ -720,8 +726,8 @@ function serveEntry(runtime: TargetRuntime, port?: EntryPort, serverBuild = fals
   // dial stay ONE datum (M62). A standalone project has no such map and used to
   // carry the literal `3000`, so the port could not be set without editing the
   // source (X4-10). It now reads `PORT` from the PROCESS environment, through
-  // `IRuntimeServices` rather than `Deno.env`/`process.env`, so the entry stays
-  // portable across all three socket runtimes.
+  // `IRuntimeServices`, so the entry stays portable across all three socket
+  // runtimes.
   //
   // Deliberately not the emitted `.env`: `ConfigPlugin({ envFilePath })` loads
   // that into its own store, and this expression is evaluated before any plugin
@@ -2103,7 +2109,7 @@ export const LOCAL_TRANSPORT_HEADING = '## Local transport services';
  * @param transportNotes - Each selected transport's operational note, already
  *   wrapped and joined, or the empty string
  * @param lead - The opening sentence for services that are not all transports
- *   (Mailpit, Qdrant, pgvector from `setu add`); the transport sentence otherwise
+ *   (Mailpit, Qdrant, pgvector, PostgreSQL from `setu add`); the transport sentence otherwise
  * @returns The section, starting with a newline and ending with one
  * @since 0.13.0
  */
