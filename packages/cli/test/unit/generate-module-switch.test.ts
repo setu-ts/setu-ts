@@ -396,6 +396,13 @@ describe('the first setu g module', () => {
             '  registerGeneratedRoutes(app.router);',
           ),
       ],
+      [
+        'a config over the 64 KiB import-lexer cap',
+        {},
+        ['module', 'shipment', '--adopt-controllers'],
+        'Cannot rewrite the imports of setu.config.ts: larger than the 65536 bytes the import lexer reads. Nothing was moved.',
+        (config: string) => `${config}\n// ${'x'.repeat(70_000)}\n`,
+      ],
     ];
     for (const [label, extra, argv, message, edit] of cases) {
       const h = scaffold(host('functional'), extra);

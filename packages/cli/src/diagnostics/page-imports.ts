@@ -14,8 +14,10 @@
  * side-effect `import {} from …`. The shared import lexer then reads that plain
  * JavaScript, so JSX text such as \`it's\` cannot be mistaken for a string. Each
  * finding is mapped back to the line of the specifier in the original source. A
- * file esbuild or the lexer cannot read is reported rather than passed: a misread
- * is a finding the user can silence, never a silent pass.
+ * page that does not parse (checked with Babel first, so a crafted page cannot
+ * exhaust esbuild's memory), or that esbuild or the lexer cannot read, is
+ * reported rather than passed: a misread is a finding the user can silence,
+ * never a silent pass.
  *
  * @module
  */
@@ -24,11 +26,13 @@ import { builtinModules } from 'node:module';
 import { transform } from 'esbuild';
 import type { IFileSystem } from '@setu-ts/common';
 import {
+  COMPILED_LEXER_MAX_BYTES,
   lexImportSpecifiers,
   type ISpecifierSpan,
   type LexedImports,
 } from '../utils/import-specifiers.ts';
 import { maskComments } from '../devtool/sources.ts';
+import { parsesCleanly, SILENCED_WARNINGS } from '../utils/esbuild-guard.ts';
 import { pageApiFetches, type PageApiFetch } from './page-fetch.ts';
 import { normalizeRelative } from '../utils/artifact-path.ts';
 import { joinPath, MAX_EXISTING_FILE_BYTES } from '../utils/file-writer.ts';
@@ -338,9 +342,11 @@ interface LexedPage {
  *
  * @param path - The page, for its loader
  * @param source - Its contents
- * @returns The emitted code and its imports, or `unreadable` when esbuild or the lexer refuses it
+ * @returns The emitted code and its imports, or `unreadable` when the page does not parse or esbuild
+ *   or the lexer refuses it
  */
 async function lexPage(path: string, source: string): Promise<LexedPage | 'unreadable'> {
+  if (!(await parsesCleanly(path, source))) return 'unreadable';
   let emitted: string;
   let mappings: string;
   try {
@@ -350,13 +356,14 @@ async function lexPage(path: string, source: string): Promise<LexedPage | 'unrea
       jsx: 'automatic',
       sourcemap: 'external',
       tsconfigRaw: { compilerOptions: { verbatimModuleSyntax: true } },
+      logOverride: SILENCED_WARNINGS,
     });
     emitted = result.code;
     mappings = (JSON.parse(result.map) as { mappings: string }).mappings;
   } catch {
     return 'unreadable';
   }
-  const lexed = lexImportSpecifiers(emitted);
+  const lexed = lexImportSpecifiers(emitted, COMPILED_LEXER_MAX_BYTES);
   return lexed.kind === 'ok' ? { source, emitted, mappings, lexed } : 'unreadable';
 }
 

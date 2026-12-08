@@ -1091,6 +1091,43 @@ route's behaviours and `onMessage` — remove any code that filtered the echo ou
 that sends the payload as a message no longer receives it: set a different `heartbeatPayload`, or
 pass `heartbeat: false` on that route and run its own liveness protocol.
 
+### Project refusals of `setu add` exit 1
+
+**Who:** scripts that check `setu add`'s exit code.
+
+- A run the project refuses exits 1. Among them: a workspace root run against itself; a package,
+  `--adapter`, socket database `--type` or `--redis-client` the runtime refuses; a transport flag or
+  `--redis-client` inside a workspace member; a disagreeing client; `--backplane messaging` with no
+  broker; decorators on a functional project; React Router outside full-stack; a second schema tool;
+  a refused `--module`, one the project lacks, or none where modules need one.
+- A wrong command line still exits 2, for example: an unknown package, a duplicate, a flag on the
+  wrong command, an unknown fixed-set value, a malformed `--module` name.
+- Scripts testing for 2 here test for 1, or non-zero.
+
+### `setu add` refuses a `setu.config.ts` over 64 KiB
+
+**Who:** projects whose `setu.config.ts` is larger than 65,536 bytes.
+
+- `setu add` exits 1 before writing, naming the file and its size.
+- Move code out of `setu.config.ts` into a module it imports, then run `setu add` again.
+
+### The `pgvector` Compose service moves to host port 5433
+
+**Who:** projects with the pgvector Compose service from an earlier `setu add vector-store`.
+
+- `setu add database` now writes a `postgres` service on host port 5432, which pgvector used to
+  publish through the same `POSTGRES_PORT` variable.
+- Before adding a PostgreSQL database, change the pgvector `ports` line to
+  `'127.0.0.1:${PGVECTOR_PORT:-5433}:5432'` and the port in `PGVECTOR_URL` to 5433.
+
+### Deno projects need `Deno 2.8`
+
+**Who:** Deno projects scaffolded or extended by `setu`.
+
+- Generated `setu.config.ts` and `src/` read `process.env` on every runtime, and Deno type-checks
+  `process` only from 2.8, so an older Deno cannot type-check the generated project.
+- Upgrade Deno to 2.8 or newer; no project file changes.
+
 ## 0.13.0
 
 ### `pagePolicies` and `RouteDefinition.middlewareGroups`

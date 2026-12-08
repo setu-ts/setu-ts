@@ -1,4 +1,6 @@
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { createFakeFs } from '../fixtures/fake-fs.ts';
+import { runCli } from '../../src/cli.ts';
 import {
   classifyWiring,
   strictlyCalledOutsideImports,
@@ -413,4 +415,97 @@ it('treats a required or optional waitUntil parameter as a Workers config', asyn
       'cache-plugin',
     ]),
   ).toHaveLength(1);
+});
+
+it('exempts messaging on a Workers config whose CloudflarePlugin call carries the messaging arm', async () => {
+  // The scaffold's shape: the messaging key sits past a conditional spread,
+  // which the AST walk reads past.
+  const workersConfig = (options: string): string =>
+    "import { CloudflarePlugin } from '@setu-ts/cloudflare-plugin';\n" +
+    'export function createApp(env: unknown, waitUntil?: (p: Promise<unknown>) => void) {\n' +
+    `  return createApplication({ plugins: [CloudflarePlugin({ env, ...(waitUntil ? { waitUntil } : {}), ${options} })] });\n` +
+    '}\n';
+  expect(
+    await unregistered(workersConfig("messaging: { binding: 'MESSAGES' }"), ['messaging-plugin']),
+  ).toEqual([]);
+  // The same config without the messaging key reports W006 as today.
+  expect(
+    await unregistered(workersConfig("queue: { binding: 'JOBS' }"), ['messaging-plugin']),
+  ).toHaveLength(1);
+  // A non-Workers config with that call reports W006 as today.
+  const notWorkers =
+    "import { CloudflarePlugin } from '@setu-ts/cloudflare-plugin';\n" +
+    'export function createApp() {\n' +
+    "  return createApplication({ plugins: [CloudflarePlugin({ env: {}, messaging: { binding: 'MESSAGES' } })] });\n" +
+    '}\n';
+  expect(await unregistered(notWorkers, ['messaging-plugin'])).toHaveLength(1);
+});
+
+// Auth is not in this table: W006 does not apply to auth-plugin, so a row for it
+// could never fail.
+describe('no W006 after each written registration', () => {
+  // The plain `createApp` the rest and microservice scaffolds emit.
+  const PLAIN =
+    "import { createApplication } from '@setu-ts/kernel';\n\nexport function createApp() {\n  return createApplication({\n    plugins: [\n      ...(devtool?.plugins ?? []),\n    ],\n  });\n}\n";
+
+  async function added(argv: readonly string[]): Promise<string> {
+    const fs = createFakeFs({ '/app/package.json': '{}', '/app/setu.config.ts': PLAIN });
+    expect(
+      await runCli(['add', ...argv], {
+        fs,
+        cwd: '/app',
+        now: () => 0,
+        log: () => {},
+        error: () => {},
+      }),
+    ).toBe(0);
+    return fs.read('/app/setu.config.ts');
+  }
+
+  for (const [name, argv, pkg] of [
+    ['database', ['database'], 'database-plugin'],
+    ['database --type memory', ['database', '--type', 'memory'], 'database-plugin'],
+    ['mail --provider smtp', ['mail', '--provider', 'smtp'], 'mail-plugin'],
+    ['mail --provider ses', ['mail', '--provider', 'ses'], 'mail-plugin'],
+    ['telemetry', ['telemetry'], 'telemetry-plugin'],
+  ] as const) {
+    it(`add ${name} leaves no W006 for ${pkg}`, async () => {
+      expect(await unregistered(await added(argv), [pkg])).toEqual([]);
+    });
+  }
+
+  // The per-package Workers rule writes telemetry and websocket there, so
+  // neither leaves an installed-but-uncalled plugin (W006) on a Workers
+  // config. The mail arms print on Workers instead — the SES reachability
+  // probe cannot answer without AWS credentials — and would leave one, so
+  // they are not rows here.
+  const WORKERS_PLAIN =
+    "import { createApplication } from '@setu-ts/kernel';\nimport { GENERATED_PLUGINS } from './src/plugins/index.ts';\n\nexport function createApp() {\n  return createApplication({\n    plugins: [\n      ...GENERATED_PLUGINS,\n    ],\n  });\n}\n";
+
+  async function addedOnWorkers(argv: readonly string[]): Promise<string> {
+    const fs = createFakeFs({
+      '/app/package.json': '{}',
+      '/app/wrangler.toml': 'name = "app"\n',
+      '/app/setu.config.ts': WORKERS_PLAIN,
+    });
+    expect(
+      await runCli(['add', ...argv], {
+        fs,
+        cwd: '/app',
+        now: () => 0,
+        log: () => {},
+        error: () => {},
+      }),
+    ).toBe(0);
+    return fs.read('/app/setu.config.ts');
+  }
+
+  for (const [name, argv, pkg] of [
+    ['telemetry', ['telemetry'], 'telemetry-plugin'],
+    ['websocket', ['websocket'], 'websocket-plugin'],
+  ] as const) {
+    it(`add ${name} on a Workers config leaves no W006 for ${pkg}`, async () => {
+      expect(await unregistered(await addedOnWorkers(argv), [pkg])).toEqual([]);
+    });
+  }
 });

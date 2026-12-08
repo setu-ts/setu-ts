@@ -66,10 +66,16 @@ setu new my-app --template rest --style class-based   # functional | class-based
 setu new my-app --template rest --dotenv config/.env.local
 ```
 
-`--runtime` chooses the manifest and the start command, not the code. On `deno`, `node` and `bun`
-the generated `main.ts`, `setu.config.ts` and `src/` are byte-identical, and `RuntimePlugin` detects
-the platform at startup, so a project can move between those three by swapping its manifest.
-`cloudflare-workers` differs in its entry and factory. See
+`--runtime` chooses the manifest and the start command, not the code. The generated `setu.config.ts`
+holds the same statements on `deno`, `node` and `bun`. It is byte-identical between `node` and
+`bun`, which format it with Prettier. On `deno` it keeps the line breaks the CLI renders, which
+differ wherever Prettier would rewrap them, as in the full-stack template and some `--broker` arms.
+Every environment read in it and in `src/` takes the same `process.env.X` form on all three;
+`main.ts` and `src/` are byte-identical between `node` and `bun`, while the `deno` form carries the
+same statements in `deno fmt`'s line breaks and its `main.ts` prints no `Listening on …` line,
+because Deno prints its runtime banner. `RuntimePlugin` detects the platform at startup, so a
+project can move between those three by swapping its manifest. `cloudflare-workers` differs in its
+entry and factory. See
 [Runtime targets](https://github.com/setu-ts/setu-ts/blob/main/docs/cli.md#runtime-targets) for the
 steps.
 
@@ -283,8 +289,9 @@ rolls out; or `build-<UTC timestamp>` outside git). `--registry <prefix>` names 
 - **Waiting.** `kubectl rollout status` per member, `--timeout` in kubectl's form (`300s`, `5m`;
   default `120s`). A rollout that does not finish names the member and the commands to inspect it.
 
-Exit codes are the CLI's own: `1` for a refusal or a failed tool, `2` for a usage error (including
-`deploy` on a non-kind context without `--registry`). A tool that is not installed is named.
+Exit codes are the CLI's own: `2` when the command line is wrong whatever the project — a usage
+error, including `deploy` on a non-kind context without `--registry` — and `1` when the project
+refuses the package or flag, or a tool fails. A tool that is not installed is named.
 
 ## Wiring check
 
@@ -649,7 +656,8 @@ any page. Every path a symlink gives a page directory is scanned, each resolving
 imports from where it sits, as Vite does under `resolve.preserveSymlinks`, and each path's findings
 are reported (and silenced) separately; only a link back to one of its own parent directories is
 skipped. A walk past 4,096 directories, every symlink path counted, reports the rest as `setu.E018`.
-It reads only a page's own imports, not re-exports in files outside `app/`.
+It reads only a page's own imports, not re-exports in files outside `app/`. A page Babel or esbuild
+cannot parse is also `setu.E018`.
 
 A module holds `<name>.controller.ts` (`GET /<name>`, `GET /<name>/:id`, `POST /<name>`,
 `PATCH /<name>/:id`), `<name>.service.ts` (an in-memory `Map` the JSDoc says to replace with a

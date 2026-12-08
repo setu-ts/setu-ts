@@ -29,7 +29,7 @@ const workflow = readFileSync('.github/workflows/ci.yml', 'utf8');
 
 describe('local CI plan', () => {
   it('shares blobs only within the invocation and isolates each CLI coverage writer', () => {
-    for (const shard of ['cli-1', 'cli-2', 'cli-3'] as const)
+    for (const shard of ['cli-1', 'cli-2', 'cli-3', 'cli-4'] as const)
       expect(cliReportMounts('/work/.tmp/run', '/work', shard)).toEqual([
         '-v',
         '/work/.tmp/run/vitest-reports:/work/.vitest-reports',
@@ -147,13 +147,14 @@ describe('local CI plan', () => {
     expect(started).toEqual(['static']);
   });
 
-  it('merges only after all three CLI shards finish, including failed shards', async () => {
+  it('merges only after all four CLI shards finish, including failed shards', async () => {
     const finished: string[] = [];
     const results = await scheduleShards(
-      ['cli-coverage', 'cli-1', 'cli-2', 'cli-3'],
+      ['cli-coverage', 'cli-1', 'cli-2', 'cli-3', 'cli-4'],
       3,
       async (shard) => {
-        if (shard === 'cli-coverage') expect(finished.sort()).toEqual(['cli-1', 'cli-2', 'cli-3']);
+        if (shard === 'cli-coverage')
+          expect(finished.sort()).toEqual(['cli-1', 'cli-2', 'cli-3', 'cli-4']);
         else {
           await new Promise((resolve) => setTimeout(resolve, shard === 'cli-2' ? 20 : 5));
           finished.push(shard);
@@ -221,11 +222,14 @@ describe('local CI plan', () => {
     ])
       expect(() => parseOptions(args)).toThrow();
   });
-  it('defaults to seven shards plus merge and expands the whole CLI alias', () => {
+  it('defaults to eight shards plus merge and expands the whole CLI alias', () => {
     expect(parseOptions([])).toEqual({ shards: [...SHARDS, 'cli-coverage'], keep: false });
     expect(
       parseOptions(['--shard', 'cli', '--shard', 'cli', '--include', 'compat', '--keep']),
-    ).toEqual({ shards: ['cli-1', 'cli-2', 'cli-3', 'compat', 'cli-coverage'], keep: true });
+    ).toEqual({
+      shards: ['cli-1', 'cli-2', 'cli-3', 'cli-4', 'compat', 'cli-coverage'],
+      keep: true,
+    });
     expect(parseOptions(['--include', 'compat']).shards).toEqual([
       ...SHARDS,
       'compat',
@@ -278,7 +282,7 @@ describe('local CI plan', () => {
       expect(ciEnvironment(workflow, shard)).toEqual({});
   });
 
-  it('mirrors all seven shards and optional job commands, including step environments', () => {
+  it('mirrors all eight shards and optional job commands, including step environments', () => {
     expect(shardCommands(workflow, 'static')).toEqual([
       { run: 'pnpm run fmt:check', env: {} },
       { run: 'pnpm run lint', env: {} },
@@ -290,13 +294,13 @@ describe('local CI plan', () => {
       },
       { run: 'node scripts/codemods/std-to-vitest.ts --check', env: {} },
     ]);
-    for (const [index, shard] of ['cli-1', 'cli-2', 'cli-3'].entries())
-      expect(shardCommands(workflow, shard as 'cli-1' | 'cli-2' | 'cli-3')).toEqual([
-        { run: `pnpm test:coverage --no-tooling cli --shard ${index + 1}/3`, env: {} },
+    for (const [index, shard] of ['cli-1', 'cli-2', 'cli-3', 'cli-4'].entries())
+      expect(shardCommands(workflow, shard as 'cli-1' | 'cli-2' | 'cli-3' | 'cli-4')).toEqual([
+        { run: `pnpm test:coverage --no-tooling cli --shard ${index + 1}/4`, env: {} },
       ]);
     expect(shardCommands(workflow, 'cli-coverage')).toEqual([
       {
-        run: 'for i in 1 2 3; do\n  test -f ".vitest-reports/cli/blob-$i.json"\ndone\npnpm test:coverage --no-tooling cli --merge\n',
+        run: 'for i in 1 2 3 4; do\n  test -f ".vitest-reports/cli/blob-$i.json"\ndone\npnpm test:coverage --no-tooling cli --merge\n',
         env: {},
       },
     ]);

@@ -125,6 +125,32 @@ describe('the devtool manifest merge', () => {
       expect(log.lines.at(-1)).toContain('already enabled');
     });
   }
+
+  it('names the detected package manager on the install line of a pnpm Node project', async () => {
+    const fs = createFakeFs({
+      '/ws/package.json': JSON.stringify({
+        private: true,
+        scripts: { start: 'node dist/main.js' },
+        dependencies: { '@setu-ts/common': `^${VERSION}` },
+        devDependencies: { tsx: '^4.20.0' },
+      }),
+      '/ws/setu.config.ts': CONFIG,
+      '/ws/pnpm-lock.yaml': '',
+    });
+    const log = createRecorder();
+    const err = createRecorder();
+    expect(
+      await runDevtoolCommand(parseArgs(['enable']), {
+        fs,
+        cwd: '/ws',
+        log: log.sink,
+        error: err.sink,
+      }),
+      err.text(),
+    ).toBe(0);
+    expect(log.text()).toContain('  pnpm install');
+  });
+
   for (const standalone of [false, true]) {
     it(`replaces the exact scaffold check predecessor (${standalone ? 'standalone' : 'member'}) and refuses a foreign check`, async () => {
       for (const foreign of [false, true]) {

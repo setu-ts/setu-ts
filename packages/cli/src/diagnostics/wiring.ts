@@ -169,6 +169,10 @@ export function unregisteredPluginFindings(
   for (const [pkg, { symbol }] of candidates) {
     if (pkg === 'grpc-plugin' && transportModule) continue;
     if (ast.workers && (pkg === 'cache-plugin' || pkg === 'storage-plugin')) continue;
+    // A Workers config whose CloudflarePlugin call carries the messaging arm
+    // serves messaging from Cloudflare Queues: an installed messaging-plugin
+    // has nothing left to register there.
+    if (ast.workers && ast.cloudflareMessaging && pkg === 'messaging-plugin') continue;
     if (!installed.has(pkg) || ast.starterOwnedPackages.has(pkg)) continue;
     const calls = callsFor(pkg, symbol);
     if (calls.length === 0) {

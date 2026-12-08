@@ -831,7 +831,7 @@ describe('runAppCommand', () => {
       expect(module).toContain("broker: 'redis-streams'");
       // Read from the environment with the local address as the fallback, so the
       // same generated module works on the host and inside the Compose stack.
-      expect(module).toContain(`Deno.env.get('REDIS_URL')`);
+      expect(module).toContain('process.env.REDIS_URL');
       expect(module).toContain('redis://127.0.0.1:6379');
     });
 
@@ -1059,7 +1059,7 @@ describe('runAppCommand', () => {
     it('rewrites the first member map to name it', async () => {
       const h = await twoMembers();
       const orders = h.fs.read(`/ws/apps/orders/${DISCOVERY_MODULE}`);
-      expect(orders).toContain("host: Deno.env.get('BILLING_HOST') || '127.0.0.1'");
+      expect(orders).toContain("host: process.env.BILLING_HOST || '127.0.0.1'");
       expect(orders).toContain('port: 3001,');
       expect(orders).not.toContain(`'orders':`);
     });
@@ -1067,7 +1067,7 @@ describe('runAppCommand', () => {
     it('gives the new member the first one address', async () => {
       const h = await twoMembers();
       const billing = h.fs.read(`/ws/apps/billing/${DISCOVERY_MODULE}`);
-      expect(billing).toContain("host: Deno.env.get('ORDERS_HOST') || '127.0.0.1'");
+      expect(billing).toContain("host: process.env.ORDERS_HOST || '127.0.0.1'");
       expect(billing).toContain('port: 3000,');
     });
 

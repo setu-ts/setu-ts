@@ -26,6 +26,16 @@ const LAYOUTS: readonly (readonly [string, string, string, string, number?])[] =
     `{  processors: [...QUEUE_PROCESSORS] ,  adapter: 'redis', url: ${DENO_READ}  }`,
     "QueuePlugin({\n        processors: [...QUEUE_PROCESSORS],\n        adapter: 'redis',\n        url: Deno.env.get('REDIS_URL') || 'redis://127.0.0.1:6379',\n      })",
   ],
+  // The shape the devtool splice writes for a queue call: the spread of the
+  // one-line call's options is itself an overflowing object, and it breaks one
+  // property per line exactly as `deno fmt` breaks it (checked against the
+  // real formatter below).
+  [
+    'a spread of an overflowing object breaks one property per line',
+    'QueuePlugin',
+    "{ ...{ processors: [...QUEUE_PROCESSORS], adapter: 'redis', url: process.env.REDIS_URL || 'redis://127.0.0.1:6379' }, ...sources.queue }",
+    "QueuePlugin({\n        ...{\n          processors: [...QUEUE_PROCESSORS],\n          adapter: 'redis',\n          url: process.env.REDIS_URL || 'redis://127.0.0.1:6379',\n        },\n        ...sources.queue,\n      })",
+  ],
   [
     'a nested object breaks only when it overflows',
     'SchedulerPlugin',

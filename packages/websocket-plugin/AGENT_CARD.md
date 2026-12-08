@@ -1,7 +1,7 @@
 # @setu-ts/websocket-plugin — bidirectional socket messaging
 
-**Add it:** `setu add websocket` wires `WebSocketPlugin()` in recognized functional config; Node
-gets the `ws` peer. Provides `CAPABILITIES.WEBSOCKET` (`IWebSocketService`).
+**Add it:** `setu add websocket` wires `WebSocketPlugin({ …bounds })` in recognized functional
+config; Node gets `ws`. Provides `CAPABILITIES.WEBSOCKET` (`IWebSocketService`).
 
 ## Put clients in a chat room
 

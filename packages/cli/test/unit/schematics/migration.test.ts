@@ -120,7 +120,7 @@ describe('migration schematic', () => {
 
 describe('the migration runner, per target', () => {
   /** The runner a project of `runtime` gets. */
-  const runnerFor = (runtime: 'deno' | 'node' | 'bun' | 'cloudflare-workers'): string => {
+  const runnerFor = (runtime: 'deno' | 'node' | 'bun'): string => {
     const files = generateMigration(deriveNames('add-orders'), { ...options(), runtime });
     return files.find((file) => file.path === 'src/migrations/run.ts')!.contents;
   };
@@ -157,17 +157,6 @@ describe('the migration runner, per target', () => {
       expect(runner).not.toContain('import.meta.main');
     });
   }
-
-  it('emits no entry block on Workers, where bindings belong to the caller', () => {
-    const runner = runnerFor('cloudflare-workers');
-    expect(runner).toContain('export async function runMigrations(');
-    expect(runner).toContain('wrangler d1 migrations');
-    expect(runner).not.toContain('if (import.meta');
-    expect(runner).not.toContain('setu.config.ts');
-    expect(runner).not.toContain('node:url');
-    expect(runner).not.toContain('process.');
-    expect(runner).not.toContain('Deno.');
-  });
 
   it('loads the app dynamically only inside the socket target entry guard', () => {
     for (const runtime of ['deno', 'node', 'bun'] as const) {

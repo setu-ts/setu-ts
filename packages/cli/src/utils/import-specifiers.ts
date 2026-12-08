@@ -23,6 +23,8 @@
  */
 import { build } from 'esbuild';
 
+import { parsesCleanly, SILENCED_WARNINGS } from './esbuild-guard.ts';
+
 /** One specifier string literal, located in the source. */
 export interface ISpecifierSpan {
   /** Offset of the opening quote. */
@@ -79,6 +81,33 @@ export type LexedImports =
       readonly globs: readonly IGlobCall[] | 'unreadable';
     }
   | { readonly kind: 'unclassifiable'; readonly reason: string };
+
+/**
+ * The UTF-8 byte bounds the import lexer reads an input at.
+ *
+ * `setu.config.ts` is the CLI's own file and stays small (the largest measured
+ * application's is 15 KB, the full-stack template's 7 KB), so callers that lex it keep the 64 KiB
+ * {@linkcode CONFIG_LEXER_MAX_BYTES} default. Callers that lex other project
+ * files pass {@linkcode SOURCE_LEXER_MAX_BYTES}, the CLI's 1 MiB file-read
+ * bound. An input over its bound is refused before `tokenize`, so the lexer's
+ * work is bounded by the cap no matter the shape — nested brackets and repeated
+ * keywords included.
+ */
+export const CONFIG_LEXER_MAX_BYTES: number = 64 * 1024;
+export const SOURCE_LEXER_MAX_BYTES: number = 1024 * 1024;
+/**
+ * The UTF-8 byte bound the lexer reads esbuild's compiled output at.
+ *
+ * A page's source is held to {@linkcode SOURCE_LEXER_MAX_BYTES} by a stat check
+ * before esbuild compiles it, but the about-9-times figure is for JSX (nested
+ * fragments); TypeScript enums can grow much further, without a fixed bound:
+ * esbuild inlines member values, so an enum whose members repeat a long
+ * string member compiles to 30 times its source or more. A page well under the source cap can therefore compile past it.
+ * `setu.E017` lexes that output, and reading it at the source cap would report
+ * such a page as unreadable (`setu.E018`) for a limit it never exceeded.
+ * Compiled output over this bound is still reported unreadable.
+ */
+export const COMPILED_LEXER_MAX_BYTES: number = 16 * SOURCE_LEXER_MAX_BYTES;
 
 interface IToken {
   readonly kind: 'word' | 'string' | 'template' | 'punct' | 'regex' | 'number';
@@ -339,26 +368,74 @@ function importBindings(
     : undefined;
 }
 
+/** A static import's end offset, and where the lexer's main loop resumes. */
+interface IImportEnd {
+  /** Offset just past the declaration (past its `;` when it has one). */
+  readonly end: number;
+  /** Index of the token after the declaration; the main loop continues there. */
+  readonly next: number;
+}
+
 /** Finishes a static import, including attributes and an optional semicolon. */
-function importEnd(tokens: readonly IToken[], literal: number): number | undefined {
-  let end = literal + 1;
+function importEnd(tokens: readonly IToken[], literal: number): IImportEnd | undefined {
+  let at = literal + 1;
   if (
-    tokens[end]?.kind === 'word' &&
-    (tokens[end]?.text === 'with' || tokens[end]?.text === 'assert')
+    tokens[at]?.kind === 'word' &&
+    (tokens[at]?.text === 'with' || tokens[at]?.text === 'assert')
   ) {
-    end++;
-    if (tokens[end]?.text !== '{') return undefined;
+    at++;
+    if (tokens[at]?.text !== '{') return undefined;
     let depth = 0;
     do {
-      if (tokens[end]?.kind === 'punct') {
-        if (tokens[end]?.text === '{') depth++;
-        else if (tokens[end]?.text === '}') depth--;
+      if (tokens[at]?.kind === 'punct') {
+        if (tokens[at]?.text === '{') depth++;
+        else if (tokens[at]?.text === '}') depth--;
       }
-      end++;
-    } while (depth > 0 && end < tokens.length);
+      at++;
+    } while (depth > 0 && at < tokens.length);
     if (depth !== 0) return undefined;
   }
-  return tokens[end]?.text === ';' ? tokens[end]!.end : tokens[end - 1]!.end;
+  return tokens[at]?.text === ';'
+    ? { end: tokens[at]!.end, next: at + 1 }
+    : { end: tokens[at - 1]!.end, next: at };
+}
+
+/** A readable glob call, and where the lexer's main loop resumes after it. */
+interface IGlobCallRead {
+  readonly call: IGlobCall;
+  /** Index of the token after the call's closing `)`; the main loop continues there. */
+  readonly next: number;
+}
+
+/**
+ * Whether the word at `j` loads a module: a `require(…)` or `import(…)` call,
+ * or `import.meta.glob`.
+ *
+ * A property's name and an object key are not loads: `x.import(…)` is a method
+ * call on `x`, and `{ import: '' }` is a Vite `query` option. Both are valid
+ * inside a glob's options and must not make the call unreadable.
+ *
+ * @param tokens - The file's tokens
+ * @param j - Index of the candidate word
+ * @returns Whether the word loads a module
+ */
+function loadsModule(tokens: readonly IToken[], j: number): boolean {
+  const word = tokens[j];
+  if (word?.kind !== 'word') return false;
+  const previous = tokens[j - 1];
+  if (previous?.kind === 'punct' && previous.text === '.') return false;
+  const next = tokens[j + 1];
+  if (next?.kind === 'punct' && next.text === ':') return false;
+  if (word.text === 'require') return next?.kind === 'punct' && next.text === '(';
+  if (word.text !== 'import') return false;
+  if (next?.kind === 'punct' && next.text === '(') return true;
+  return (
+    next?.kind === 'punct' &&
+    next.text === '.' &&
+    tokens[j + 2]?.text === 'meta' &&
+    tokens[j + 3]?.text === '.' &&
+    tokens[j + 4]?.text === 'glob'
+  );
 }
 
 /**
@@ -366,9 +443,10 @@ function importEnd(tokens: readonly IToken[], literal: number): number | undefin
  *
  * @param tokens - The file's tokens
  * @param i - Index of the `import` token
- * @returns The call, or undefined when it is not one the lexer can read
+ * @returns The call and the token after its closing `)`, or undefined when it
+ *   is not one the lexer can read
  */
-function readGlobCall(tokens: readonly IToken[], i: number): IGlobCall | undefined {
+function readGlobCall(tokens: readonly IToken[], i: number): IGlobCallRead | undefined {
   // Structure is read from punctuation only: a string "}" is not a brace.
   const text = (k: number): string | undefined =>
     tokens[k]?.kind === 'punct' ? tokens[k].text : undefined;
@@ -409,6 +487,9 @@ function readGlobCall(tokens: readonly IToken[], i: number): IGlobCall | undefin
       } else {
         let depth = 0;
         while (j < tokens.length) {
+          // An option value that loads a module makes the call unreadable, so
+          // the main loop reads those tokens itself instead of resuming after it.
+          if (loadsModule(tokens, j)) return undefined;
           const value = text(j);
           if (depth === 0 && (value === ',' || value === '}')) break;
           if (value === '(' || value === '[' || value === '{') depth++;
@@ -423,19 +504,56 @@ function readGlobCall(tokens: readonly IToken[], i: number): IGlobCall | undefin
     if (text(j) === ',') j++;
   }
   if (text(j) !== ')') return undefined;
-  return { start: tokens[i]!.start, patterns, ...(base === undefined ? {} : { base }) };
+  return {
+    call: { start: tokens[i]!.start, patterns, ...(base === undefined ? {} : { base }) },
+    next: j + 1,
+  };
 }
 
 /**
  * Reads the import specifiers of one file with the lexer alone.
  *
+ * The source is measured once, before `tokenize`: over `maxBytes` UTF-8 bytes
+ * the file is refused unclassifiable, so the lexer's work is bounded by the cap
+ * no matter the shape. `setu.config.ts` callers keep the {@linkcode
+ * CONFIG_LEXER_MAX_BYTES} default; callers reading other project files pass
+ * {@linkcode SOURCE_LEXER_MAX_BYTES}. A readable glob call or a static import
+ * resumes the main loop after the block it read, so a chain of nested blocks is
+ * read once rather than once per token inside it.
+ *
  * @param source - TypeScript source
+ * @param maxBytes - The UTF-8 byte bound the source is read at (default: the
+ *   config bound)
  * @returns Every specifier span, or why the file cannot be classified
  */
-export function lexImportSpecifiers(source: string): LexedImports {
+export function lexImportSpecifiers(
+  source: string,
+  maxBytes: number = CONFIG_LEXER_MAX_BYTES,
+): LexedImports {
+  if (source.length > maxBytes || new TextEncoder().encode(source).length > maxBytes)
+    return {
+      kind: 'unclassifiable',
+      reason: `larger than the ${maxBytes} bytes the import lexer reads`,
+    };
   const tokens = tokenize(source);
   if (tokens === undefined)
     return { kind: 'unclassifiable', reason: 'an unterminated literal or comment' };
+  // nextClose[k] is the index of the first `}` at or after token k, or
+  // tokens.length when there is none; nextStop[k] the first string token or
+  // `;`, `=` or `(` at or after k, or tokens.length. One backward pass fills
+  // both, so the two scans that search forward from a keyword — the `export {`
+  // clause and the static-import specifier — read a table instead of rescanning
+  // to the end of the file once per unclosed keyword.
+  const nextClose = new Array<number>(tokens.length + 1).fill(tokens.length);
+  const nextStop = new Array<number>(tokens.length + 1).fill(tokens.length);
+  for (let k = tokens.length - 1; k >= 0; k--) {
+    const token = tokens[k]!;
+    nextClose[k] = token.text === '}' ? k : nextClose[k + 1]!;
+    nextStop[k] =
+      token.kind === 'string' || token.text === ';' || token.text === '=' || token.text === '('
+        ? k
+        : nextStop[k + 1]!;
+  }
   const spans: ISpecifierSpan[] = [];
   const globs: IGlobCall[] = [];
   let globsReadable = true;
@@ -453,7 +571,7 @@ export function lexImportSpecifiers(source: string): LexedImports {
     // `x.import`, `x.require` and `import.meta` are not module loads.
     if (previous?.kind === 'punct' && previous.text === '.') continue;
     const next = tokens[i + 1];
-    if (token.text === 'require' && next?.text === '(') {
+    if (token.text === 'require' && loadsModule(tokens, i)) {
       const argument = tokens[i + 2];
       if (argument?.kind !== 'string' || argument.text.startsWith('.'))
         return { kind: 'unclassifiable', reason: 'a require() call' };
@@ -463,18 +581,23 @@ export function lexImportSpecifiers(source: string): LexedImports {
     // `{ import: 'default' }` is an object key, not a declaration.
     if (next?.kind === 'punct' && next.text === ':') continue;
     if (token.text === 'import' && next?.kind === 'punct' && next.text === '.') {
-      if (
-        tokens[i + 2]?.text === 'meta' &&
-        tokens[i + 3]?.text === '.' &&
-        tokens[i + 4]?.text === 'glob'
-      ) {
-        const call = readGlobCall(tokens, i);
-        if (call === undefined) globsReadable = false;
-        else globs.push(call);
+      // Once one glob call is unreadable the result reports every glob as
+      // unreadable, so later calls are not read: an unbalanced option value
+      // scans to the end of the file, and reading each one would be quadratic.
+      if (globsReadable && loadsModule(tokens, i)) {
+        const read = readGlobCall(tokens, i);
+        if (read === undefined) globsReadable = false;
+        else {
+          globs.push(read.call);
+          // `readGlobCall` refuses an option value that loads a module, so a
+          // readable call's tokens cannot add a span: resuming after its `)`
+          // stops the next `import` in a chain re-reading it.
+          i = read.next - 1;
+        }
       }
       continue;
     }
-    if (token.text === 'import' && next?.text === '(') {
+    if (token.text === 'import' && loadsModule(tokens, i)) {
       const argument = tokens[i + 2];
       const close = tokens[i + 3];
       if (argument?.kind !== 'string' || close?.text !== ')')
@@ -491,13 +614,16 @@ export function lexImportSpecifiers(source: string): LexedImports {
         declarationKind: 'import',
         declaration: {
           start: token.start,
-          end,
+          end: end.end,
           bindings: [],
           named: [],
           valuePairs: [],
           namespaces: [],
         },
       });
+      // An attributes block cannot hold another import, so resuming after the
+      // declaration avoids re-reading every nested block in a chain.
+      i = end.next - 1;
       continue;
     }
     const typeOnly = next?.kind === 'word' && next.text === 'type';
@@ -506,7 +632,7 @@ export function lexImportSpecifiers(source: string): LexedImports {
       let j = i + 1 + (typeOnly ? 1 : 0);
       const head = tokens[j];
       if (head?.text === '{') {
-        while (j < tokens.length && tokens[j]!.text !== '}') j++;
+        j = nextClose[j]!;
         j++;
       } else if (head?.text === '*') {
         j++;
@@ -517,12 +643,7 @@ export function lexImportSpecifiers(source: string): LexedImports {
       continue;
     }
     // A static import: the specifier is the first string, after `from`.
-    let j = i + 1;
-    while (j < tokens.length && tokens[j]!.kind !== 'string') {
-      const text = tokens[j]!.text;
-      if (text === ';' || text === '=' || text === '(') break;
-      j++;
-    }
+    const j = nextStop[i + 1]!;
     const literal = tokens[j];
     if (literal?.kind !== 'string' || tokens[j - 1]?.text !== 'from')
       return { kind: 'unclassifiable', reason: 'an import declaration it cannot read' };
@@ -538,11 +659,14 @@ export function lexImportSpecifiers(source: string): LexedImports {
         : {
             declaration: {
               start: token.start,
-              end,
+              end: end.end,
               ...clause,
             },
           }),
     });
+    // As with a side-effect import: the attributes block cannot hold another
+    // import, so the main loop resumes after the whole declaration.
+    i = end.next - 1;
   }
   return { kind: 'ok', spans, globs: globsReadable ? globs : 'unreadable' };
 }
@@ -554,19 +678,22 @@ export function lexImportSpecifiers(source: string): LexedImports {
  *
  * @param source - The TypeScript source to read
  * @param specifier - The exact module specifier to select
+ * @param maxBytes - The UTF-8 byte bound the source is read at (default: the
+ *   config bound)
  * @returns The exported/local pairs and namespace bindings, or `undefined` when
  *   the file or a matching import clause cannot be classified
  */
 export function readValueImports(
   source: string,
   specifier: string,
+  maxBytes: number = CONFIG_LEXER_MAX_BYTES,
 ):
   | {
       readonly pairs: readonly (readonly [string, string])[];
       readonly namespaces: readonly string[];
     }
   | undefined {
-  const parsed = lexImportSpecifiers(source);
+  const parsed = lexImportSpecifiers(source, maxBytes);
   if (parsed.kind !== 'ok') return undefined;
   const pairs: (readonly [string, string])[] = [];
   const namespaces: string[] = [];
@@ -586,79 +713,163 @@ function multiset(values: readonly string[]): string {
   return JSON.stringify([...values].sort());
 }
 
-/** The offset after a balanced punctuation group in the lexer's token stream. */
-function groupEnd(tokens: readonly IToken[], start: number): number | undefined {
-  const closes: string[] = [];
-  for (let at = start; at < tokens.length; at++) {
-    const token = tokens[at]!;
-    if (token.kind !== 'punct') continue;
-    const close =
-      token.text === '(' ? ')' : token.text === '[' ? ']' : token.text === '{' ? '}' : undefined;
-    if (close !== undefined) closes.push(close);
-    else if ([')', ']', '}'].includes(token.text) && closes.pop() !== token.text) return undefined;
-    if (closes.length === 0) return at + 1;
-  }
-  return undefined;
-}
-
 /**
  * Conservatively checks for bindings that could shadow a reused module import.
  * Any matching declaration anywhere in the file refuses reuse; destructuring and
  * parameter patterns also refuse on a name mention rather than guessing its scope.
+ *
+ * The source is measured before `tokenize`: over `maxBytes` UTF-8 bytes the
+ * answer is `undefined` (cannot tell), which callers already treat as a refusal,
+ * so the walk is bounded by the cap no matter the shape. Every table the walk
+ * reads is filled in one pass:
+ *
+ * - `groupClose` matches bracket groups once instead of rescanning a group from
+ *   every `(` the walk meets, which nested brackets made quadratic;
+ * - `mentionCount` turns a group's name test into two array lookups;
+ * - `nextStop` jumps from a declarator to the token that ends its initializer;
+ * - `walkResult` memoizes a declarator walk from each first head, so the main
+ *   loop's keyword branch reads one entry instead of re-walking the declarators
+ *   an earlier `const`/`let`/`var`/`using` already crossed — the repeated-keyword
+ *   and nested-destructuring shapes were quadratic in that rescan.
+ *
  * @param source - TypeScript source
  * @param names - Imported local names to protect
+ * @param maxBytes - The UTF-8 byte bound the source is read at (default: the
+ *   config bound)
  * @returns Whether a possible non-import binding exists, or undefined for unreadable groups
  */
-export function hasNonImportBinding(source: string, names: readonly string[]): boolean | undefined {
+export function hasNonImportBinding(
+  source: string,
+  names: readonly string[],
+  maxBytes: number = CONFIG_LEXER_MAX_BYTES,
+): boolean | undefined {
+  if (source.length > maxBytes || new TextEncoder().encode(source).length > maxBytes)
+    return undefined;
   const tokens = tokenize(source);
   if (tokens === undefined) return undefined;
+  const protectedNames = new Set(names);
+  // mentionCount[k] is the number of word tokens in tokens[0..k) that name a
+  // protected binding, so `mentions(start, end)` is two lookups. Slicing the
+  // tokens for every nested group was quadratic.
+  const mentionCount = new Uint32Array(tokens.length + 1);
+  for (let k = 0; k < tokens.length; k++) {
+    const token = tokens[k]!;
+    mentionCount[k + 1] =
+      mentionCount[k]! + (token.kind === 'word' && protectedNames.has(token.text) ? 1 : 0);
+  }
   const mentions = (start: number, end: number): boolean =>
-    tokens.slice(start, end).some((token) => token.kind === 'word' && names.includes(token.text));
+    mentionCount[end]! - mentionCount[start]! > 0;
+  // groupClose[p] is the offset after the bracket closing the group opened at p,
+  // or undefined when that group never closes or holds a closer that does not
+  // match its opener — exactly what the old groupEnd returned when it rescanned
+  // the group from p. One stack pass fills the table: an open pushes, a matching
+  // close records the offset and pops, and a closer that mismatches its opener
+  // (or meets an already-broken group) leaves the top and every group enclosing
+  // it undefined, since each of them meets that same closer. `brokenDepth` is
+  // how many of the bottom opens that mismatch broke, so marking them is one
+  // assignment rather than a scan of the whole stack (which repeated mismatches
+  // made quadratic). A group opened above the broken ones is clean again.
+  const groupClose: (number | undefined)[] = new Array(tokens.length).fill(undefined);
+  {
+    const opens: number[] = [];
+    const kinds: string[] = [];
+    let brokenDepth = 0;
+    for (let q = 0; q < tokens.length; q++) {
+      const token = tokens[q]!;
+      if (token.kind !== 'punct') continue;
+      const close =
+        token.text === '(' ? ')' : token.text === '[' ? ']' : token.text === '{' ? '}' : undefined;
+      if (close !== undefined) {
+        opens.push(q);
+        kinds.push(close);
+      } else if (token.text === ')' || token.text === ']' || token.text === '}') {
+        // An unmatched closer breaks no open group: any group enclosing it closed
+        // before here, so no table entry depends on it.
+        if (opens.length === 0) continue;
+        const last = opens.length - 1;
+        if (kinds[last] !== token.text || last < brokenDepth) {
+          opens.pop();
+          kinds.pop();
+          // Every group still open encloses the broken one, so all are broken.
+          brokenDepth = opens.length;
+        } else {
+          groupClose[opens[last]!] = q + 1;
+          opens.pop();
+          kinds.pop();
+        }
+      }
+    }
+  }
+  // nextStop[p] is the index of the first token at or after p that ends a
+  // declarator's type or initializer — `,`, `;`, `)`, `}`, or the words
+  // `in`/`of` — with every bracket group it meets skipped to just past its
+  // close. UNCLOSED means the first such group never closes, where the walk
+  // answers undefined.
+  const UNCLOSED = -1;
+  const nextStop = new Int32Array(tokens.length + 1);
+  nextStop[tokens.length] = tokens.length;
+  for (let p = tokens.length - 1; p >= 0; p--) {
+    const token = tokens[p]!;
+    nextStop[p] =
+      (token.kind === 'punct' &&
+        (token.text === ',' || token.text === ';' || token.text === ')' || token.text === '}')) ||
+      (token.kind === 'word' && (token.text === 'in' || token.text === 'of'))
+        ? p
+        : token.kind === 'punct' && (token.text === '(' || token.text === '[' || token.text === '{')
+          ? groupClose[p] === undefined
+            ? UNCLOSED
+            : nextStop[groupClose[p]!]!
+          : nextStop[p + 1]!;
+  }
+  // walkResult[p] is the outcome of the declarator walk whose first head is
+  // token p: a protected name is bound or mentioned, a group required by the
+  // walk is unreadable, or the walk finds neither. Each entry reads only later
+  // entries (its next stop and the head after the following comma), so one
+  // backward pass answers every keyword's walk in constant time.
+  const NONE = 0;
+  const BOUND = 1;
+  const UNREADABLE = 2;
+  const walkResult = new Uint8Array(tokens.length + 1);
+  for (let p = tokens.length - 1; p >= 0; p--) {
+    const head = tokens[p]!;
+    let afterHead = p + 1;
+    let result: number = NONE;
+    if (head.kind === 'word') {
+      if (protectedNames.has(head.text)) result = BOUND;
+    } else if (head.kind === 'punct' && (head.text === '{' || head.text === '[')) {
+      const end = groupClose[p];
+      if (end === undefined) result = UNREADABLE;
+      else if (mentions(p, end)) result = BOUND;
+      if (end !== undefined) afterHead = end;
+    } else {
+      continue;
+    }
+    if (result === NONE) {
+      const stop = nextStop[afterHead]!;
+      if (stop === UNCLOSED) result = UNREADABLE;
+      else if (stop < tokens.length && tokens[stop]!.text === ',') result = walkResult[stop + 1]!;
+    }
+    walkResult[p] = result;
+  }
   for (let at = 0; at < tokens.length; at++) {
     const token = tokens[at]!;
     if (token.kind === 'word') {
       if (['function', 'class', 'enum', 'namespace'].includes(token.text)) {
         const name = tokens[at + (tokens[at + 1]?.text === '*' ? 2 : 1)];
-        if (name?.kind === 'word' && names.includes(name.text)) return true;
+        if (name?.kind === 'word' && protectedNames.has(name.text)) return true;
       }
       if (
-        names.includes(token.text) &&
+        protectedNames.has(token.text) &&
         tokens[at + 1]?.text === '=' &&
         tokens[at + 2]?.text === '>'
       )
         return true;
       if (!['const', 'let', 'var', 'using'].includes(token.text)) continue;
-      let binding = at + 1;
-      while (binding < tokens.length) {
-        const head = tokens[binding]!;
-        if (head.kind === 'word') {
-          if (names.includes(head.text)) return true;
-          binding++;
-        } else if (head.kind === 'punct' && (head.text === '{' || head.text === '[')) {
-          const end = groupEnd(tokens, binding);
-          if (end === undefined) return undefined;
-          if (mentions(binding, end)) return true;
-          binding = end;
-        } else break;
-        // Skip the type and initializer, following only commas between declarators.
-        while (binding < tokens.length) {
-          const next = tokens[binding]!;
-          if (next.kind === 'punct' && ['(', '[', '{'].includes(next.text)) {
-            const end = groupEnd(tokens, binding);
-            if (end === undefined) return undefined;
-            binding = end;
-          } else if (
-            (next.kind === 'punct' && [',', ';', ')', '}'].includes(next.text)) ||
-            (next.kind === 'word' && ['in', 'of'].includes(next.text))
-          )
-            break;
-          else binding++;
-        }
-        if (tokens[binding]?.text !== ',') break;
-        binding++;
-      }
+      const declarators = walkResult[at + 1]!;
+      if (declarators === BOUND) return true;
+      if (declarators === UNREADABLE) return undefined;
     } else if (token.kind === 'punct' && token.text === '(') {
-      const end = groupEnd(tokens, at);
+      const end = groupClose[at];
       if (end === undefined) return undefined;
       const after = tokens[end];
       if (
@@ -679,21 +890,23 @@ export function hasNonImportBinding(source: string, names: readonly string[]): b
  * disagree on.
  *
  * @param files - Absolute path → source, `.ts` or `.tsx`
+ * @param maxBytes - The UTF-8 byte bound each source is read at (default: the
+ *   config bound)
  * @returns Each file's spans, or the first file that cannot be classified
  */
 export async function readImportSpecifiers(
   files: ReadonlyMap<string, string>,
+  maxBytes: number = CONFIG_LEXER_MAX_BYTES,
 ): Promise<
   | { readonly kind: 'ok'; readonly spans: ReadonlyMap<string, readonly ISpecifierSpan[]> }
   | { readonly kind: 'unclassifiable'; readonly path: string; readonly reason: string }
 > {
   const spans = new Map<string, readonly ISpecifierSpan[]>();
   for (const [path, source] of files) {
-    const lexed = lexImportSpecifiers(source);
+    const lexed = lexImportSpecifiers(source, maxBytes);
     if (lexed.kind === 'unclassifiable') return { ...lexed, path };
     const records = await esbuildImports(path, source);
-    if (records === undefined)
-      return { kind: 'unclassifiable', path, reason: 'esbuild cannot parse it' };
+    if (records === undefined) return { kind: 'unclassifiable', path, reason: 'it does not parse' };
     const value = lexed.spans.filter((entry) => !entry.typeOnly);
     if (
       multiset(value.filter((entry) => entry.kind === 'static').map((entry) => entry.value)) !==
@@ -716,7 +929,7 @@ export async function readImportSpecifiers(
  *
  * @param path - The file's path, which picks the `ts` or `tsx` loader
  * @param source - The file's text
- * @returns Static and dynamic specifiers, or undefined when esbuild cannot parse it
+ * @returns Static and dynamic specifiers, or undefined when the file does not parse
  */
 async function esbuildImports(
   path: string,
@@ -724,6 +937,7 @@ async function esbuildImports(
 ): Promise<
   { readonly static: readonly string[]; readonly dynamic: readonly string[] } | undefined
 > {
+  if (!(await parsesCleanly(path, source))) return undefined;
   try {
     const result = await build({
       stdin: { contents: source, loader: path.endsWith('.tsx') ? 'tsx' : 'ts', sourcefile: path },
@@ -734,6 +948,7 @@ async function esbuildImports(
       platform: 'neutral',
       jsx: 'preserve',
       logLevel: 'silent',
+      logOverride: SILENCED_WARNINGS,
       tsconfigRaw: { compilerOptions: { verbatimModuleSyntax: true } },
       plugins: [
         {

@@ -162,14 +162,16 @@ describe('the broker registry', () => {
     // unreachable from inside a container, where loopback is the container itself.
     it('reads its connection value from the environment, with the local fallback', () => {
       const redis = brokerSpec('redis').connection;
-      expect(renderConnection(redis!, workspaceProfile('deno'))).toBe(
-        `Deno.env.get('REDIS_URL') ||\n          'redis://127.0.0.1:6379'`,
-      );
+      // One read on every runtime, on ONE line: Deno and Node render the same
+      // bytes, and the form Prettier keeps is the form `deno fmt` keeps.
+      const read = `process.env.REDIS_URL || 'redis://127.0.0.1:6379'`;
+      expect(renderConnection(redis!, workspaceProfile('deno'))).toBe(read);
+      expect(renderConnection(redis!, workspaceProfile('node'))).toBe(read);
       // `--transport-url` replaces the FALLBACK, not the variable: an override
       // still has to lose to the environment inside a deployed stack.
       expect(
         renderConnection(redis!, workspaceProfile('deno'), 'redis://elsewhere:6379'),
-      ).toContain(`Deno.env.get('REDIS_URL')`);
+      ).toContain('process.env.REDIS_URL');
       expect(
         renderConnection(redis!, workspaceProfile('deno'), 'redis://elsewhere:6379'),
       ).toContain('redis://elsewhere:6379');

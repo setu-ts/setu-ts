@@ -3,7 +3,11 @@ import { scanPageImports, type PageImportReason } from './page-imports.ts';
 import type { IFileSystem } from '@setu-ts/common';
 import type { ArtifactScanAll, UnreadableArtifact } from '../utils/artifact-scanner.ts';
 import { DuplicateArtifactNameError, scanArtifacts } from '../utils/artifact-scanner.ts';
-import { lexImportSpecifiers } from '../utils/import-specifiers.ts';
+import {
+  CONFIG_LEXER_MAX_BYTES,
+  lexImportSpecifiers,
+  SOURCE_LEXER_MAX_BYTES,
+} from '../utils/import-specifiers.ts';
 import { normalizeRelative } from '../utils/artifact-path.ts';
 import { scanModuleArtifacts, scanModules } from '../utils/module-scanner.ts';
 import { generatorMode, type GeneratorMode } from '../utils/generator-mode.ts';
@@ -738,8 +742,13 @@ async function unresolvedImports(
     ]),
   ];
   const findings: Finding[] = [];
-  const check = async (path: string, source: string, only?: RegExp): Promise<void> => {
-    const lexed = lexImportSpecifiers(source);
+  const check = async (
+    path: string,
+    source: string,
+    only?: RegExp,
+    maxBytes: number = CONFIG_LEXER_MAX_BYTES,
+  ): Promise<void> => {
+    const lexed = lexImportSpecifiers(source, maxBytes);
     if (lexed.kind !== 'ok') return;
     const base = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
     for (const span of lexed.spans) {
@@ -754,7 +763,7 @@ async function unresolvedImports(
   };
   for (const path of files) {
     const read = await readBarrel(fs, dir, joinPath(dir, path));
-    if (read.kind === 'source') await check(path, read.source);
+    if (read.kind === 'source') await check(path, read.source, undefined, SOURCE_LEXER_MAX_BYTES);
   }
   // Only the registration lines: the barrels under src/ the CLI wires in.
   if (config !== '') await check('setu.config.ts', config, /^\.\/src\/.*\/index\.ts$/);

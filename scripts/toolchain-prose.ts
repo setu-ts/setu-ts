@@ -259,7 +259,7 @@ export const TOOLCHAIN_PROSE_RULES: ToolchainProseRules = {
       reason: 'Commands emitted for or exercised against supported Deno projects.',
     },
     {
-      path: 'packages/cli/test/e2e/scaffold-runs-e2e.test.ts',
+      path: 'packages/cli/test/e2e/scaffold-runs-cases.ts',
       category: 'deno-target',
       reason: 'Commands emitted for or exercised against supported Deno projects.',
     },

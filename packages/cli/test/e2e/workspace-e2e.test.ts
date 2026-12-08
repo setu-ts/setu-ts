@@ -333,6 +333,32 @@ try {
     expect(linted.code, linted.output).toBe(0);
   });
 
+  // A member generated with --devtool wraps each plugin's options in a spread,
+  // and the queue call's wrapped form overflows the width the project formats
+  // at — the raw interpolation wrote it in a form `deno fmt` rewrites. The call
+  // is laid out by the one renderer the devtool splice uses, at the list's own
+  // indentation, so the member passes its workspace's own format check.
+  it('passes deno fmt --check on a member generated with --devtool, for nats and redis', async () => {
+    for (const broker of ['nats', 'redis'] as const) {
+      const name = `devtool-${broker}`;
+      expect(await run(['new', name, '--workspace', '--runtime', 'deno', '--broker', broker])).toBe(
+        0,
+      );
+      const ws = `${root}/${name}`;
+      expect(
+        await run(['g', 'app', 'billing', '--template', 'microservice', '--devtool', '--dir', ws]),
+      ).toBe(0);
+      const { code, stdout, stderr } = await runProcess(denoBinary(), {
+        args: ['fmt', '--check'],
+        cwd: ws,
+        stdout: 'piped',
+        stderr: 'piped',
+      });
+      const decoder = new TextDecoder();
+      expect(code, `${broker}: ${decoder.decode(stdout)}${decoder.decode(stderr)}`).toBe(0);
+    }
+  });
+
   // M138: a switch regenerates CLI-owned files only, so a workspace that was
   // formatted, linted and type-checked before `setu workspace broker` and
   // `setu workspace rpc` must still be after both — on the module, the configs
@@ -546,9 +572,9 @@ try {
     const ws = await twoMembers();
     const orders = await nodeFs.readFile(`${ws}/apps/orders/${DISCOVERY_MODULE}`, 'utf8');
     const billing = await nodeFs.readFile(`${ws}/apps/billing/${DISCOVERY_MODULE}`, 'utf8');
-    expect(orders).toContain("host: Deno.env.get('BILLING_HOST') || '127.0.0.1'");
+    expect(orders).toContain("host: process.env.BILLING_HOST || '127.0.0.1'");
     expect(orders).toContain(`port: ${base + 1},`);
-    expect(billing).toContain("host: Deno.env.get('ORDERS_HOST') || '127.0.0.1'");
+    expect(billing).toContain("host: process.env.ORDERS_HOST || '127.0.0.1'");
     expect(billing).toContain(`port: ${base},`);
   });
 

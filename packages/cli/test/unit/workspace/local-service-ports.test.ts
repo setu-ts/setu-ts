@@ -1,13 +1,16 @@
 /**
  * Every local backing service the CLI writes into Compose publishes on loopback
  * only, and every host default that reaches one names `127.0.0.1`: the brokers,
- * Mailpit and the vector stores, iterated from their specs, never listed by hand.
+ * Mailpit, the vector stores and the PostgreSQL database, iterated from their
+ * specs, never listed by hand.
  *
  * @module
  */
 import { describe, expect, it } from 'vitest';
 import { MAIL_ENV, MAILPIT_BACKING } from '../../../src/commands/add.ts';
+import { databaseConfig } from '../../../src/commands/add-database.ts';
 import {
+  POSTGRES_COMPOSE,
   VECTOR_STORE_COMPOSE,
   VECTOR_STORE_CONNECTION,
 } from '../../../src/templates/vector-store-module.ts';
@@ -22,6 +25,7 @@ const backings = [
   ...Object.values(VECTOR_STORE_COMPOSE).map(
     (backing) => [`vector store ${backing.name}`, backing.compose.services] as const,
   ),
+  ['postgres', POSTGRES_COMPOSE.compose.services] as const,
 ];
 
 /** Every list entry under a `ports:` key of a Compose services fragment. */
@@ -70,6 +74,11 @@ describe('local backing services', () => {
     };
     for (const name of BROKERS) collect(brokerSpec(name));
     collect(VECTOR_STORE_CONNECTION);
+    // The PostgreSQL database's host-side default is the URL the .env pair gets.
+    for (const arm of ['drizzle', 'prisma'] as const) {
+      const config = databaseConfig(arm, 'postgresql');
+      if (config !== undefined) defaults.push(config.localUrl);
+    }
     // A bare host is not address-shaped, so Mailpit's SMTP_HOST is pinned outright.
     expect(MAIL_ENV['smtp']!.find((entry) => entry.name === 'SMTP_HOST')!.develop).toBe(
       '127.0.0.1',

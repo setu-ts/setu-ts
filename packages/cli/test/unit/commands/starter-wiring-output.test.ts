@@ -5,6 +5,7 @@ import { runNewCommand } from '../../../src/commands/new.ts';
 import { runAddCommand } from '../../../src/commands/add.ts';
 import { parseArgs } from '../../../src/args.ts';
 import { createFakeFs } from '../../fixtures/fake-fs.ts';
+import { siteUrl } from '../../../src/utils/repository-links.ts';
 
 const LAST_IMPORT = "import { GENERATED_PLUGINS } from './src/plugins/index.ts';";
 const CONFIG_PATH = '/app/shop/setu.config.ts';
@@ -14,16 +15,27 @@ const REDIS_ARM = `        queue: {
           url: config.get<string>('REDIS_URL') || 'redis://127.0.0.1:6379',
         },`;
 
-async function scaffold() {
+async function scaffold(runtime: 'node' | 'deno' = 'node') {
   const fs = createFakeFs();
-  const deps = { secret: generateSecret, fs, cwd: '/app', log: () => {}, error: () => {} };
+  const out: string[] = [];
+  const deps = {
+    secret: generateSecret,
+    fs,
+    cwd: '/app',
+    log: (line: string) => out.push(line),
+    error: (line: string) => out.push(line),
+  };
   expect(
-    await runNewCommand(parseArgs(['shop', '--template', 'full-stack', '--runtime', 'node']), deps),
+    await runNewCommand(
+      parseArgs(['shop', '--template', 'full-stack', '--runtime', runtime]),
+      deps,
+    ),
   ).toBe(0);
   const base = fs.read(CONFIG_PATH);
   return {
     fs,
     base,
+    out,
     add: (args: readonly string[]) =>
       runAddCommand(parseArgs([...args, '--dir', '/app/shop']), deps),
   };
@@ -169,4 +181,295 @@ it('inserts after a last side-effect import and preserves its end-of-line commen
     .replace(tail, `${tail}\nimport { EVENT_HANDLERS } from './src/events/index.ts';`)
     .replace('      return {\n', '      return {\n        events: { handlers: EVENT_HANDLERS },\n');
   assertConfig(h.fs.read(CONFIG_PATH), wanted);
+});
+
+it('writes the complete registrations as full-stack arms', async () => {
+  for (const [name, argv, literal, arm] of [
+    [
+      'mail smtp',
+      ['mail', '--provider', 'smtp'],
+      "{ provider: 'smtp', options: { host: process.env.SMTP_HOST || '127.0.0.1', port: Number(process.env.SMTP_PORT || '1025') } }",
+      'mail',
+    ],
+    ['mail ses', ['mail', '--provider', 'ses'], "{ provider: 'ses', options: {} }", 'mail'],
+    ['database', ['database'], "{ type: 'memory' }", 'database'],
+    ['auth', ['auth'], '{ jwt: {}, rbac: { roles: {} } }', 'auth'],
+  ] as const) {
+    const h = await scaffold();
+    expect(await h.add(argv), h.out.join('\n')).toBe(0);
+    const config = h.fs.read(CONFIG_PATH);
+    // Whitespace and the trailing commas a wrapped literal carries removed.
+    const flat = config.replace(/\s+/g, ' ').replace(/,(\s*})/g, '$1');
+    expect(flat.split(`${arm}: ${literal.replace(/\s+/g, ' ')},`).length - 1, name).toBe(1);
+    expect(h.out.join('\n'), name).toContain(`wired ${arm} in setu.config.ts`);
+    // The auth row keeps its X89-3 recipe, whose signIn line reads "Its arm:";
+    // the other rows carry no arm guidance at all.
+    if (name !== 'auth') expect(h.out.join('\n'), name).not.toContain('Its arm:');
+  }
+});
+
+it('renders the SMTP mail arm across the lines the project formats at', async () => {
+  const h = await scaffold();
+  expect(await h.add(['mail', '--provider', 'smtp']), h.out.join('\n')).toBe(0);
+  // The smtp options are far wider than the line the project formats at: the
+  // arm breaks the way `deno fmt` breaks it — one property per line at the
+  // arm's own indent — not as one over-wide line.
+  expect(h.fs.read(CONFIG_PATH)).toContain(
+    [
+      '        mail: {',
+      "          provider: 'smtp',",
+      '          options: {',
+      "            host: process.env.SMTP_HOST || '127.0.0.1',",
+      "            port: Number(process.env.SMTP_PORT || '1025'),",
+      '          },',
+      '        },',
+    ].join('\n'),
+  );
+});
+
+it('writes the websocket connection bounds as the realtime arm', async () => {
+  const h = await scaffold();
+  expect(await h.add(['websocket']), h.out.join('\n')).toBe(0);
+  // Whitespace and the trailing commas a wrapped literal carries removed.
+  const flat = h.fs
+    .read(CONFIG_PATH)
+    .replace(/\s+/g, ' ')
+    .replace(/,(\s*})/g, '$1');
+  expect(flat).toContain(
+    'realtime: { websocket: { maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 } },',
+  );
+  expect(h.out.join('\n')).toContain('wired realtime.websocket in setu.config.ts');
+  expect(h.out.join('\n')).toContain(
+    "  The idle timeout closes a client that does not answer the server's ping; the @setu-ts/sdk realtime client answers it.",
+  );
+});
+
+// On Deno, where the CLI runs no formatter after the edit, so the layout is the CLI's own.
+it('breaks the long websocket arm at the column the parent key leaves, the way deno fmt does', async () => {
+  const h = await scaffold('deno');
+  expect(await h.add(['websocket']), h.out.join('\n')).toBe(0);
+  // The one-line form overflows the 100-column budget at the column `realtime: `
+  // leaves for the value, so the literal breaks one object per line, the way
+  // `deno fmt` breaks it.
+  expect(h.fs.read(CONFIG_PATH)).toContain(
+    '        realtime: {\n' +
+      '          websocket: { maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 },\n' +
+      '        },',
+  );
+});
+
+it('breaks the Redis backplane arm one object per line the way deno fmt does', async () => {
+  const h = await scaffold('deno');
+  expect(await h.add(['realtime-backplane', '--backplane', 'redis']), h.out.join('\n')).toBe(0);
+  // The Redis arm's literal overflows the budget at the column `realtime: `
+  // leaves, so each object breaks onto its own lines, as `deno fmt` breaks it.
+  expect(h.fs.read(CONFIG_PATH)).toContain(
+    '        realtime: {\n' +
+      '          backplane: {\n' +
+      "            transport: 'redis',\n" +
+      "            url: config.get<string>('REDIS_URL') || 'redis://127.0.0.1:6379',\n" +
+      '          },\n' +
+      '        },',
+  );
+});
+
+it('breaks the Redis backplane arm one object per line on Node too', async () => {
+  const h = await scaffold();
+  expect(await h.add(['realtime-backplane', '--backplane', 'redis']), h.out.join('\n')).toBe(0);
+  // The Node runtime formats the edit after the write; the arm breaks one object
+  // per line, the same layout the Deno runtime keeps as the CLI writes it.
+  expect(h.fs.read(CONFIG_PATH)).toContain(
+    '        realtime: {\n' +
+      '          backplane: {\n' +
+      "            transport: 'redis',\n" +
+      "            url: config.get<string>('REDIS_URL') || 'redis://127.0.0.1:6379',\n" +
+      '          },\n' +
+      '        },',
+  );
+});
+
+it('merges the websocket bounds inside an existing realtime arm', async () => {
+  const h = await scaffold();
+  expect(await h.add(['sse']), h.out.join('\n')).toBe(0);
+  expect(h.fs.read(CONFIG_PATH)).toContain('realtime: { sse: {} },');
+  expect(await h.add(['websocket']), h.out.join('\n')).toBe(0);
+  const flat = h.fs
+    .read(CONFIG_PATH)
+    .replace(/\s+/g, ' ')
+    .replace(/,(\s*})/g, '$1');
+  expect(flat).toContain(
+    'realtime: { sse: {}, websocket: { maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 } },',
+  );
+  expect(h.out.join('\n')).toContain('wired realtime.websocket in setu.config.ts');
+});
+
+it('writes the messaging backplane as the realtime arm on full-stack', async () => {
+  const h = await scaffold();
+  // The backplane's messaging transport runs on the project's broker, so the
+  // broker plugin is installed first.
+  expect(await h.add(['messaging']), h.out.join('\n')).toBe(0);
+  expect(await h.add(['realtime-backplane', '--backplane', 'messaging']), h.out.join('\n')).toBe(0);
+  const flat = h.fs
+    .read(CONFIG_PATH)
+    .replace(/\s+/g, ' ')
+    .replace(/,(\s*})/g, '$1');
+  expect(flat).toContain("realtime: { backplane: { transport: 'messaging' } },");
+  expect(h.out.join('\n')).toContain('wired realtime.backplane in setu.config.ts');
+});
+
+it('writes the messaging backplane on a fresh full-stack project with no broker installed first', async () => {
+  const h = await scaffold();
+  // The full-stack starter registers MessagingPlugin on every project — the
+  // microservice tier's always-on set — so the backplane's messaging transport
+  // has a broker from the first run, without `add messaging` beforehand.
+  expect(await h.add(['realtime-backplane', '--backplane', 'messaging']), h.out.join('\n')).toBe(0);
+  const flat = h.fs
+    .read(CONFIG_PATH)
+    .replace(/\s+/g, ' ')
+    .replace(/,(\s*})/g, '$1');
+  expect(flat).toContain("realtime: { backplane: { transport: 'messaging' } },");
+  expect(h.out.join('\n')).toContain('wired realtime.backplane in setu.config.ts');
+});
+
+it('writes the transport arms a Redis flag selects on full-stack', async () => {
+  for (const [plugin, flag, arm, option] of [
+    ['cache', '--store', 'cache', "store: 'redis'"],
+    ['scheduler', '--lock', 'scheduler', "distributedLock: { enabled: true, storage: 'redis'"],
+    ['realtime-backplane', '--backplane', 'realtime.backplane', "transport: 'redis'"],
+  ] as const) {
+    const h = await scaffold();
+    expect(await h.add([plugin, flag, 'redis']), h.out.join('\n')).toBe(0);
+    const config = h.fs.read(CONFIG_PATH).replace(/\s+/g, ' ');
+    // §3.21: the arm is written with the transport's options, not only REDIS_URL.
+    expect(config, plugin).toContain(option);
+    expect(config, plugin).toMatch(new RegExp(`${arm.split('.')[0]}: \\{`));
+    expect(h.out.join('\n'), plugin).toContain(`wired ${arm} in setu.config.ts`);
+    expect(h.fs.read('/app/shop/.env'), plugin).toContain('REDIS_URL=');
+  }
+});
+
+it('reports a preserved transport option it cannot merge', async () => {
+  const h = await scaffold();
+  // A hand-written cache arm holding another store: the merge refuses, and the
+  // option is printed exactly as it would be set (the messaging block's words).
+  const source = h.base.replace(
+    '      return {\n',
+    "      return {\n        cache: { store: 'memory' },\n",
+  );
+  await h.fs.writeFile(CONFIG_PATH, new TextEncoder().encode(source));
+  expect(await h.add(['cache', '--store', 'redis']), h.out.join('\n')).toBe(0);
+  expect(h.fs.read(CONFIG_PATH)).toBe(source);
+  const out = h.out.join('\n').replace(/\s+/g, ' ');
+  expect(out).toContain('The existing cache option was preserved; to use this transport, set:');
+  expect(out).toContain("cache: { store: 'redis', options: { url: config.get<string>('REDIS_URL')");
+});
+
+it('prints the transport option when the starter shape cannot be edited', async () => {
+  const h = await scaffold();
+  // A template substitution makes the callback unclassifiable: no arm edit lands.
+  const source = h.base.replace('return {', 'const note = `${config}`; return {');
+  await h.fs.writeFile(CONFIG_PATH, new TextEncoder().encode(source));
+  expect(await h.add(['cache', '--store', 'redis']), h.out.join('\n')).toBe(0);
+  expect(h.fs.read(CONFIG_PATH)).toBe(source);
+  // The starter's transport literal renders wrapped; the line is compared flat.
+  expect(h.out.join('\n').replace(/\s+/g, ' ')).toContain(
+    "In setu.config.ts: cache: { store: 'redis', options: { url: config.get<string>('REDIS_URL')",
+  );
+});
+
+it('adds the backplane inside an existing realtime arm', async () => {
+  const h = await scaffold();
+  expect(await h.add(['sse']), h.out.join('\n')).toBe(0);
+  expect(h.fs.read(CONFIG_PATH)).toContain('realtime: { sse: {} },');
+  expect(await h.add(['realtime-backplane', '--backplane', 'redis']), h.out.join('\n')).toBe(0);
+  // §3.15: the child merges inside the existing `realtime` object.
+  expect(
+    h.fs
+      .read(CONFIG_PATH)
+      .replace(/\s+/g, ' ')
+      .replace(/,(\s*})/g, '$1'),
+  ).toContain('realtime: { sse: {}, backplane: { transport:');
+  expect(h.out.join('\n')).toContain('wired realtime.backplane in setu.config.ts');
+});
+
+it('leaves the backplane arm it wrote as it is on a second run', async () => {
+  const h = await scaffold();
+  expect(await h.add(['realtime-backplane', '--backplane', 'redis']), h.out.join('\n')).toBe(0);
+  const written = h.fs.read(CONFIG_PATH);
+  h.out.length = 0;
+  expect(await h.add(['realtime-backplane', '--backplane', 'redis']), h.out.join('\n')).toBe(0);
+  expect(h.fs.read(CONFIG_PATH)).toBe(written);
+  // The dotted arm is read inside its parent, so the second run reports the
+  // options it already holds instead of printing the arm as absent.
+  const out = h.out.join('\n');
+  expect(out).not.toContain('In setu.config.ts: realtime.backplane:');
+  expect(out).toContain('setu.config.ts already sets these realtime.backplane options.');
+});
+
+it('reports the backplane inside a non-literal realtime parent', async () => {
+  const h = await scaffold();
+  // A `realtime` that is not an object literal: the child cannot be merged into
+  // it, and a dotted `realtime.backplane:` line would name a parent the config
+  // does not have as an object. The note points at the child inside the existing
+  // parent instead, the way the gated-arm branch does.
+  const source = h.base.replace('      return {\n', '      return {\n        realtime: shared,\n');
+  await h.fs.writeFile(CONFIG_PATH, new TextEncoder().encode(source));
+  h.out.length = 0;
+  expect(await h.add(['realtime-backplane', '--backplane', 'redis']), h.out.join('\n')).toBe(0);
+  expect(h.fs.read(CONFIG_PATH)).toBe(source);
+  const out = h.out.join('\n');
+  expect(out).not.toContain('realtime.backplane:');
+  expect(out).toContain('Inside its existing realtime arm, add: backplane:');
+});
+
+it('prints the whole nested arm when the parent arm is unset', async () => {
+  const h = await scaffold();
+  // A `realtime` arm set to nothing: the child cannot be merged into it and the
+  // arm is not "set", so the note gives the whole nested literal to add rather
+  // than a dotted line for a parent that is not an object.
+  const source = h.base.replace(
+    '      return {\n',
+    '      return {\n        realtime: undefined,\n',
+  );
+  await h.fs.writeFile(CONFIG_PATH, new TextEncoder().encode(source));
+  h.out.length = 0;
+  expect(await h.add(['realtime-backplane', '--backplane', 'redis']), h.out.join('\n')).toBe(0);
+  expect(h.fs.read(CONFIG_PATH)).toBe(source);
+  const out = h.out.join('\n');
+  expect(out).not.toContain('realtime.backplane:');
+  expect(out).toContain('In setu.config.ts: realtime: { backplane:');
+});
+
+it('keeps the full-stack password sign-in recipe after writing the auth arm', async () => {
+  const h = await scaffold();
+  expect(await h.add(['auth']), h.out.join('\n')).toBe(0);
+  expect(h.fs.read(CONFIG_PATH)).toContain('auth: { jwt: {}, rbac: { roles: {} } },');
+  const out = h.out.join('\n');
+  expect(out).toContain(
+    `  The full-stack password sign-in recipe: ${siteUrl('packages/auth-plugin/#in-the-full-stack-template')}`,
+  );
+  expect(out).toContain(
+    '  Its arm: auth: { signIn: { providers: [] }, local: { verify: (email, password, request) => <your credential check> } }',
+  );
+});
+
+it('leaves an existing mail, database or auth arm as it is', async () => {
+  for (const [argv, arm, existing] of [
+    [['database'], 'database', "database: { type: 'prisma', options: { prismaClient } },"],
+    [['auth'], 'auth', 'auth: { signIn: { providers: [] } },'],
+  ] as const) {
+    const h = await scaffold();
+    const source = h.base.replace('      return {\n', `      return {\n        ${existing}\n`);
+    await h.fs.writeFile(CONFIG_PATH, new TextEncoder().encode(source));
+    expect(await h.add(argv), h.out.join('\n')).toBe(0);
+    expect(h.fs.read(CONFIG_PATH)).toBe(source);
+    expect(h.out.join('\n')).toContain(`already sets its ${arm} arm; it was left as it is.`);
+  }
+  const h = await scaffold();
+  expect(await h.add(['mail', '--provider', 'smtp']), h.out.join('\n')).toBe(0);
+  const written = h.fs.read(CONFIG_PATH);
+  h.out.length = 0;
+  expect(await h.add(['mail', '--provider', 'smtp']), h.out.join('\n')).toBe(0);
+  expect(h.fs.read(CONFIG_PATH)).toBe(written);
+  expect(h.out.join('\n')).toContain('already sets its mail arm; it was left as it is.');
 });

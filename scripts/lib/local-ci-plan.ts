@@ -1,16 +1,13 @@
 import { parse } from 'yaml';
 import { stripVTControlCharacters } from 'node:util';
 
+/**
+ * The CLI member's Vitest shards. Vitest shards by whole file, so the slowest single file sets the
+ * floor of a shard's time; the scaffold gate is split across files for that reason.
+ */
+export const CLI_SHARDS = ['cli-1', 'cli-2', 'cli-3', 'cli-4'] as const;
 /** The required CI matrix shards. */
-export const SHARDS = [
-  'static',
-  'cli-1',
-  'cli-2',
-  'cli-3',
-  'messaging',
-  'packages',
-  'tooling',
-] as const;
+export const SHARDS = ['static', ...CLI_SHARDS, 'messaging', 'packages', 'tooling'] as const;
 /** A required shard or an explicitly requested extra job. */
 export type Shard =
   (typeof SHARDS)[number] | 'cli-coverage' | 'deno-lane' | 'compat' | 'node-build';
@@ -31,8 +28,8 @@ export const SHARD_BUDGET_BYTES = 8 * 1024 ** 3;
 const SHARD_BUDGET_GIB = SHARD_BUDGET_BYTES / 1024 ** 3;
 
 /**
- * Deferred jobs run alone after the shared shards. CLI coverage consumes all three
- * completed blobs. `node-build` rewrites the worktree's shared install via
+ * Deferred jobs run alone after the shared shards. CLI coverage consumes every CLI
+ * shard's completed blob. `node-build` rewrites the worktree's shared install via
  * `scripts/check-node-build.ts`, which runs `pnpm install --frozen-lockfile` and `tsc -b`,
  * which the workflow-step filter cannot see; run beside a test shard, it deleted vitest under
  * that shard mid-run. These run one at a time, after every shared shard has finished.
@@ -189,7 +186,7 @@ export function parseOptions(args: readonly string[]): ILocalOptions {
     } else if (flag === '--shard' || flag === '--include') {
       const value = args[++i];
       if (flag === '--shard' && value === 'cli') {
-        options.shards.push('cli-1', 'cli-2', 'cli-3');
+        options.shards.push(...CLI_SHARDS);
         continue;
       }
       const allowed: readonly string[] =
@@ -201,7 +198,7 @@ export function parseOptions(args: readonly string[]): ILocalOptions {
   }
   if (options.shards.length === 0) options.shards.push(...SHARDS);
   options.shards = [...new Set([...options.shards, ...extras])];
-  if (['cli-1', 'cli-2', 'cli-3'].every((shard) => options.shards.includes(shard as Shard)))
+  if (CLI_SHARDS.every((shard) => options.shards.includes(shard)))
     options.shards.push('cli-coverage');
   return options;
 }

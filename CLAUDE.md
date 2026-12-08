@@ -976,6 +976,11 @@ here.
   an awaited flag guard limited to 400–599, refused out-of-range resilience timeouts and bulkheads,
   a monotonic default secrets clock, the KV TTL rule, and redaction of the form the serializer
   writes; 9 gap-hunt rows, security-audited) — complete (MR !17).
+- **Milestone 143e** (`packages/cli` — `add` wiring that is incomplete: complete registrations
+  written, transports merged into an existing call, starter options on full-stack, re-runs that
+  write nothing, Workers refusals and written auth/telemetry/websocket, a `postgres` Compose
+  service, `process.env` on every runtime with a Deno 2.8 floor, project refusals exiting 1, and
+  four `scaffold-runs` e2e shards; 23 V13/V12 rows) — complete (MR !19).
 - **Next milestone** — Milestone 143, the `v0.13.0` smoke closeout: 248 rows in eighteen letters
   (M143a–M143r) cut into eight lanes that can be built in parallel sessions, all shipping in
   `0.14.0`; the first wave (M143a, b, c, i, o, p, q and r) is complete. The 2026-12-04 plugin gap
@@ -1007,7 +1012,7 @@ hands back the complete Node, Deno-lane, and root coverage reports.
 
 - **Never run the CLI member unsharded.** `pnpm test:coverage packages/cli` (or a `pnpm test` that
   includes `cli`) runs it in one process: 40+ minutes, with timeouts and wrong-directory failures
-  under load that read as regressions. Run it as `pnpm run ci:local --shard cli` (three shards plus
+  under load that read as regressions. Run it as `pnpm run ci:local --shard cli` (four shards plus
   the merged coverage). For the other members, `pnpm test:coverage <members…>` is fine.
 - **Fix rounds run only the shards they touch** (`--shard cli`, `--shard packages`,
   `--shard tooling`, …), not the whole `ci:local`; a single test file runs as
@@ -1027,10 +1032,11 @@ invisible to a type-checker by construction: a scaffolded project could not `den
 (no `minimumDependencyAge`, and `setu new` pins the CLI's own just-published version); a stock
 `--template rest` project answered **500 on `/health`** because its generated `start` task never
 requested `--allow-sys`; and a fresh scaffold failed `deno fmt --check` on 62 of 74 files the CLI
-itself had just written. `packages/cli/test/e2e/scaffold-runs-e2e.test.ts` is the gate — it formats,
-lints, installs, type-checks and BOOTS each template, then requests the endpoints the project
-advertises. Its boot deliberately does not use `-A`: a permission the generated task forgot to ask
-for is unobservable under a blanket grant.
+itself had just written. The `packages/cli/test/e2e/scaffold-runs*-e2e.test.ts` files (four parts of
+one gate, sharing `scaffold-runs-cases.ts`) are the gate — they format, lint, install, type-check
+and BOOT each template, then request the endpoints the project advertises. Their boot deliberately
+does not use `-A`: a permission the generated task forgot to ask for is unobservable under a blanket
+grant.
 
 **A milestone that adds or changes a package ALSO runs the publish gates — the four above cannot see
 a publish-blocking defect.** `release:publish --dry-run` runs for every change to a package;

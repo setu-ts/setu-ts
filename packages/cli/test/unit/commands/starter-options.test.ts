@@ -394,4 +394,14 @@ describe('withStarterArmEntry', () => {
     for (const literal of ['x', '{', '{} trailing', '{ ...options }', '{ x: 1, x: 2 }', '/regex/'])
       expect(starterLiteralEntries(literal)).toBeUndefined();
   });
+  it('refuses a parent arm that is not an object literal', () => {
+    const source = config.replace('return {', 'return {\n        realtime: shared,');
+    expect(withStarterArmEntry(source, 'realtime', 'sse', '{}')).toBeUndefined();
+    expect(withStarterArmEntry(source, 'realtime', 'backplane', '{}')).toBeUndefined();
+  });
+  it('refuses an existing child of an existing parent arm', () => {
+    const source = config.replace('return {', 'return {\n        realtime: { sse: {} },');
+    expect(withStarterArmEntry(source, 'realtime', 'sse', '{}')).toBeUndefined();
+    expect(withStarterArmEntry(source, 'realtime', 'websocket', '{}')).toContain('websocket: {}');
+  });
 });

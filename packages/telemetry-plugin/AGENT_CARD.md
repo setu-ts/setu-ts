@@ -1,9 +1,10 @@
 # @setu-ts/telemetry-plugin — trace requests and application work
 
-**Add it:** `setu add telemetry` adds it with the OTLP exporter and, on Node, the loader hook and
-the instrumentation for the project's Redis client, and prints the registration for
-`setu.config.ts`. `TelemetryPlugin` provides `CAPABILITIES.TELEMETRY` (`ITelemetryService`); without
-an exporter it registers a no-op service.
+**Add it:** `setu add telemetry` adds it with the OTLP exporter (not on Workers) and, on Node, the
+loader hook and the instrumentation for the project's Redis client, and writes `TelemetryPlugin()`
+into a recognized `setu.config.ts`, otherwise printing a console-exporter call. `TelemetryPlugin`
+provides `CAPABILITIES.TELEMETRY` (`ITelemetryService`); without an exporter it registers a no-op
+service.
 
 ## Export sampled request traces
 

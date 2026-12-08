@@ -30,6 +30,7 @@
 import type { IFileSystem } from '@setu-ts/common';
 
 import type { TargetRuntime } from '../constants.ts';
+import { GENERATED_LINE_WIDTH } from '../templates/root-settings.ts';
 
 /** The root manifest shape a workspace is defined by. */
 export type WorkspaceManifestKind = 'deno' | 'npm';
@@ -71,10 +72,16 @@ export interface WorkspaceRuntimeProfile {
   /**
    * Renders an environment read with a fallback, as SOURCE for a generated file.
    *
-   * The one thing a generated module cannot express portably: `Deno.env.get(x)`
-   * is a syntax error's worth of wrong on Node, and `process.env` is undeclared on
-   * Deno without types. Two renderers read this — a transport's connection value
-   * and each sibling's host in the discovery map.
+   * One form on every runtime — `process.env.X || fallback`: Deno 2.8+ type-checks
+   * `process` (its Node types are built in), so the Node form is the portable one
+   * and the environment reads in a generated file are the same text on Deno, Node
+   * and Bun. The read
+   * sits on ONE line whenever it fits the generated width budget — the form
+   * Prettier keeps on npm targets and `deno fmt` keeps on Deno alike; only a
+   * read too long for any generated line keeps the wrapped form `deno fmt`
+   * prints for an overflowing chain. A transport's connection value, each
+   * sibling's host in the discovery map, the vector-store adapter module and
+   * the registrations `setu add` prints all read this.
    *
    * @param variable - The environment variable to read
    * @param fallback - The value to use when it is unset
@@ -99,11 +106,10 @@ export interface WorkspaceRuntimeProfile {
   /**
    * Renders an environment READ with no fallback, as SOURCE for a generated file.
    *
-   * The one thing a generated module cannot express portably: `Deno.env.get(x)`
-   * is a syntax error's worth of wrong on Node, and `process.env` is undeclared on
-   * Deno without types. A caller decides what an unset read means — this renders
-   * only the read, because a generated file must never invent a value the operator
-   * did not choose.
+   * The same one form every runtime uses — the discovery arm reads `process.env`
+   * on Deno too, because Deno 2.8+ type-checks it. A caller decides what an unset
+   * read means — this renders only the read, because a generated file must never
+   * invent a value the operator did not choose.
    *
    * @param variable - The environment variable to read
    * @returns The expression, as source
@@ -144,62 +150,54 @@ export interface WorkspaceRuntimeProfile {
 }
 
 /**
- * Renders a Deno environment read.
+ * The budget a one-line environment read must fit inside to be written on one
+ * line: `GENERATED_LINE_WIDTH` minus the tightest line a generated file gives a
+ * read — the Kafka arm's `brokers: [...]` element, at column ten — minus the
+ * element's trailing comma.
  *
- * @param variable - The environment variable
- * @param fallback - The value when unset
- * @returns The expression, as source
+ * A read over the budget keeps the wrapped form `deno fmt` itself prints for an
+ * overflowing chain (measured on the Service Bus emulator connection: the
+ * one-line form fails `deno fmt --check`, and no generated layout breaks a
+ * chain inside a returned literal), so the read is one line everywhere the
+ * file can carry it — the form Prettier keeps on npm targets and `deno fmt`
+ * keeps on Deno alike, which is what keeps each environment read the same text
+ * across the toolchains.
  */
-function denoEnvRead(variable: string, fallback: string): string {
-  return `Deno.env.get('${variable}') ||\n          ${stringLiteral(fallback)}`;
-}
+const ONE_LINE_ENV_READ_BUDGET = GENERATED_LINE_WIDTH - 11;
 
 /**
- * Renders a Node/Bun environment read.
+ * Renders an environment read — the one form every runtime uses, because Deno
+ * 2.8+ type-checks `process` (its Node types are built in).
  *
  * `process.env.X` rather than `process.env['X']`: every variable this renders is
  * a generated SCREAMING_SNAKE name, so the dot form is always valid, and it is
- * what a reader of the generated file expects to see.
+ * what a reader of the generated file expects to see. The read sits on ONE line
+ * whenever it fits the budget above; the enclosing call is broken by
+ * `renderPluginCall` or the module's own layout when the read does not fit.
  *
  * @param variable - The environment variable
  * @param fallback - The value when unset
  * @returns The expression, as source
  */
 function nodeEnvRead(variable: string, fallback: string): string {
-  return `process.env.${variable} ||\n          ${stringLiteral(fallback)}`;
+  const read = `process.env.${variable}`;
+  const literal = stringLiteral(fallback);
+  const single = `${read} || ${literal}`;
+  return single.length <= ONE_LINE_ENV_READ_BUDGET ? single : `${read} ||\n          ${literal}`;
 }
 
 /**
- * Renders a Deno conditional environment spread.
+ * Renders a conditional environment spread — the one form every runtime uses,
+ * because Deno 2.8+ type-checks `process` (its Node types are built in).
  *
- * The value read carries `!`: `Deno.env.get` answers `string | null`, and the
- * guard narrows the FIRST call only — TypeScript does not remember a second
- * call of the same function, so without the assertion the spread property is
- * `string | null` and the optional option property rejects it (measured,
- * M143d). The `?` and `:` lines sit two columns past the spread, which is where
- * `deno fmt` keeps the ternary's continuations at the nesting these generated
- * files use.
- *
- * @param variable - The environment variable
- * @param property - The option property the value is passed under
- * @returns The spread, as source
- */
-function denoEnvConditionalSpread(variable: string, property: string): string {
-  return (
-    `...(Deno.env.get('${variable}')` +
-    `\n          ? { ${property}: Deno.env.get('${variable}')! }` +
-    '\n          : {}' +
-    ')'
-  );
-}
-
-/**
- * Renders a Node/Bun conditional environment spread.
- *
- * No assertion here: `process.env` reads answer `string | undefined`, and a
- * generated Node or Bun project checks without `exactOptionalPropertyTypes`,
- * where the optional option property accepts the union as-is — while the
- * generated ESLint (typescript-eslint recommended) refuses a `!` outright.
+ * No assertion here: `process.env` reads answer `string | undefined`, and the
+ * generated projects check without `exactOptionalPropertyTypes` — Deno's default
+ * compiler options included — where the optional option property accepts the
+ * union as-is; the spread of the conditional keeps the property optional even
+ * under it (measured, deno 2.9.6). The generated ESLint (typescript-eslint
+ * recommended) refuses a `!` outright. The `?` and `:` lines sit two columns
+ * past the spread, which is where `deno fmt` keeps the ternary's continuations
+ * at the nesting these generated files use.
  *
  * @param variable - The environment variable
  * @param property - The option property the value is passed under
@@ -215,19 +213,7 @@ function nodeEnvConditionalSpread(variable: string, property: string): string {
 }
 
 /**
- * Renders a Deno environment read with no fallback.
- *
- * The caller applies the fallback and its meaning; this renders only the read.
- *
- * @param variable - The environment variable to read
- * @returns The expression, as source
- */
-function denoEnvGet(variable: string): string {
-  return `Deno.env.get('${variable}')`;
-}
-
-/**
- * Renders a Node/Bun environment read with no fallback.
+ * Renders an environment read with no fallback.
  *
  * @param variable - The environment variable to read
  * @returns The expression, as source
@@ -299,9 +285,11 @@ const PROFILES: Readonly<Record<TargetRuntime, WorkspaceRuntimeProfile>> = {
     rootManifestFile: 'deno.json',
     globKey: 'workspace',
     memberGlob: (directory) => `./${directory}/*`,
-    envRead: denoEnvRead,
-    envConditionalSpread: denoEnvConditionalSpread,
-    envGet: denoEnvGet,
+    // One environment read on every runtime — Deno 2.8+ type-checks `process`,
+    // so the Node renderers are the portable ones (see their docs).
+    envRead: nodeEnvRead,
+    envConditionalSpread: nodeEnvConditionalSpread,
+    envGet: nodeEnvGet,
     install: 'deno install',
     // The scoped `--allow-env` names exactly the three devtool variables the
     // runner forwards per child (see DEVTOOL_ENV_NAMES); passing `env` to

@@ -36,6 +36,8 @@ import { RealtimeBackplanePlugin } from '@setu-ts/realtime-backplane-plugin';
 import { createFakeFs, createRecorder } from '../fixtures/fake-fs.ts';
 import { agentFacts } from '../fixtures/agent-facts.ts';
 import { options } from './schematics/_shared.ts';
+import { importSource, tempDir } from '../../../../test/node-helpers.ts';
+import { rm } from 'node:fs/promises';
 
 const names = deriveNames('order-created');
 const text = (files: readonly { path: string; contents: string }[], path: string): string => {
@@ -230,6 +232,33 @@ describe('generated code and guidance', () => {
     expect(h.out.text()).toContain(
       'Set DATABASE_URL (local default postgresql://postgres:postgres@127.0.0.1:5432/app) in the environment that runs db:generate/db:migrate.',
     );
+  });
+
+  it('evaluates the written Prisma config: an unset DATABASE_URL is the named error', async () => {
+    const h = harness();
+    expect(await h.run(['new', 'api'])).toBe(0);
+    expect(await h.run(['add', 'database', '--type', 'prisma'], '/work/api'), h.err.text()).toBe(0);
+    const config = h.fs.read('/work/api/prisma.config.ts');
+    // The config loads .env relative to the working directory it runs in, so
+    // an empty temporary directory is a project with no .env and no
+    // environment: what it exports is exactly what the environment holds.
+    const directory = await tempDir({ prefix: 'prisma-config-' });
+    const previous = { cwd: process.cwd(), url: process.env.DATABASE_URL };
+    process.chdir(directory);
+    try {
+      delete process.env.DATABASE_URL;
+      await expect(importSource(config)).rejects.toThrow(
+        'DATABASE_URL is not set: copy .env.example to .env and set it',
+      );
+      process.env.DATABASE_URL = 'postgresql://x';
+      const loaded = (await importSource(config)) as { default: { datasource: { url: string } } };
+      expect(loaded.default.datasource.url).toBe('postgresql://x');
+    } finally {
+      process.chdir(previous.cwd);
+      if (previous.url === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = previous.url;
+      await rm(directory, { recursive: true });
+    }
   });
 
   it('reports each independent development transport and survives Prettier', async () => {

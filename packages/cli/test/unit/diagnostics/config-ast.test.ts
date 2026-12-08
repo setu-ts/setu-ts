@@ -562,3 +562,44 @@ it('loads the parser from the CLI install, never from a project-local @babel/par
     await rm(project, { recursive: true, force: true });
   }
 });
+
+it('records the CloudflarePlugin messaging arm past a conditional spread', async () => {
+  // The Workers scaffold's shape: `{ env, ...(waitUntil ? { waitUntil } : {}),
+  // messaging: { … }, queue: { … } }` — a literal-entries reader refuses the
+  // spread; the AST walk skips it and still finds the key.
+  const scaffold =
+    "import { CloudflarePlugin } from '@setu-ts/cloudflare-plugin';\n" +
+    'export function createApp(env: unknown, waitUntil?: (p: Promise<unknown>) => void) {\n' +
+    '  return createApplication({\n' +
+    '    plugins: [\n' +
+    '      CloudflarePlugin({\n' +
+    '        env,\n' +
+    '        ...(waitUntil ? { waitUntil } : {}),\n' +
+    "        messaging: { binding: 'MESSAGES', rpc: { binding: 'REPLY_INBOX' } },\n" +
+    "        queue: { binding: 'JOBS' },\n" +
+    '      }),\n' +
+    '    ],\n' +
+    '  });\n' +
+    '}\n';
+  expect((await parseConfigAst(scaffold)).cloudflareMessaging).toBe(true);
+  // Without the key, and with the key behind a computed property or a spread
+  // only, the fact is false: the exemption is decided by a literal property.
+  const without = scaffold.replace(
+    "        messaging: { binding: 'MESSAGES', rpc: { binding: 'REPLY_INBOX' } },\n",
+    '',
+  );
+  expect((await parseConfigAst(without)).cloudflareMessaging).toBe(false);
+  const computed = scaffold.replace(
+    "        messaging: { binding: 'MESSAGES', rpc: { binding: 'REPLY_INBOX' } },\n",
+    "        ['messaging']: { binding: 'MESSAGES' },\n",
+  );
+  expect((await parseConfigAst(computed)).cloudflareMessaging).toBe(false);
+  // Another package's factory with the same key is not CloudflarePlugin's arm.
+  const other = scaffold
+    .replace(
+      "import { CloudflarePlugin } from '@setu-ts/cloudflare-plugin';",
+      "import { QueuePlugin } from '@setu-ts/queue-plugin';",
+    )
+    .replace('CloudflarePlugin(', 'QueuePlugin(');
+  expect((await parseConfigAst(other)).cloudflareMessaging).toBe(false);
+});

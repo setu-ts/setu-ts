@@ -22,7 +22,7 @@
  * `npm:`/`jsr:`) stay external unread, and every other import the bundle does not
  * read is reported: a relative or absolute import that names no readable file or
  * leaves the workspace, a module reached through any symbolic link (even one that
- * stays inside), a module esbuild cannot parse, a URL import, a framework package
+ * stays inside), a module that does not parse, a URL import, a framework package
  * that can register the plugin, and any other package (by name or through
  * `npm:`/`jsr:`) or alias. A check that finds no reference cannot rule one
  * out in any of them.
@@ -41,6 +41,7 @@ import {
   readExistingText,
   resolveDir,
 } from '../utils/file-writer.ts';
+import { parsesCleanly, SILENCED_WARNINGS } from '../utils/esbuild-guard.ts';
 
 const BUILTINS = new Set(builtinModules);
 
@@ -256,7 +257,14 @@ export async function readPluginReach(
           unresolved.push(`${args.path} (unreadable)`);
           return { contents: '', loader: 'empty' };
         }
-        return { contents, loader: loaderFor(args.path), resolveDir: dirName(args.path) };
+        const loader = loaderFor(args.path);
+        const parsesAsSource =
+          loader === 'ts' || loader === 'tsx' || loader === 'js' || loader === 'jsx';
+        if (parsesAsSource && !(await parsesCleanly(args.path, contents))) {
+          unresolved.push(`${args.path} (does not parse, not read)`);
+          return { contents: '', loader: 'empty' };
+        }
+        return { contents, loader, resolveDir: dirName(args.path) };
       });
     },
   };
@@ -271,6 +279,7 @@ export async function readPluginReach(
         platform: 'node',
         format: 'esm',
         logLevel: 'silent',
+        logOverride: SILENCED_WARNINGS,
         write: false,
       });
       output = (result.outputFiles ?? []).map((file) => file.text).join('\n');

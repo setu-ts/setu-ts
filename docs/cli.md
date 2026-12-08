@@ -200,11 +200,17 @@ Every target takes the framework from npm: `package.json` names `@setu-ts/*` at 
 command named when it is missing. An npm-target project is formatted with Prettier and linted with
 ESLint, and carries `check`, `lint`, `format` and `format:check` scripts.
 
-**`--runtime` picks the packaging, not the code.** For `deno`, `node` and `bun`, the generated
-`main.ts`, `setu.config.ts` and `src/` are byte-identical: `main.ts` reaches no `Deno` or `process`
-API, only `createRuntimeServices()`, and `RuntimePlugin` detects the platform when the app starts.
-Only the manifest and the start command differ, so moving a project between those three is a
-manifest change:
+**`--runtime` picks the packaging, not the code.** The generated `setu.config.ts` holds the same
+statements on `deno`, `node` and `bun`. It is byte-identical between `node` and `bun`, which format
+it with Prettier. On `deno` it keeps the line breaks the CLI renders, which differ wherever Prettier
+would rewrap them, as in the full-stack template and some `--broker` arms. Every environment read in
+it and in `src/` is written in the same Node form on all three. `main.ts` and `src/` are
+byte-identical between `node` and `bun`; the `deno` form carries the same statements in `deno fmt`'s
+line breaks, and its `main.ts` prints no `Listening on http://localhost:<port>/` line, because Deno
+prints its runtime banner. `main.ts` reaches no `Deno` or `process` API, only
+`createRuntimeServices()`, and `RuntimePlugin` detects the platform when the app starts. Past those
+line breaks and that one log line, only the manifest and the start command differ, so moving a
+project between those three is a manifest change:
 
 - **Node → Bun:** keep `package.json`, set its scripts to `NODE_ENV=production bun run main.ts` and
   `bun test`, and replace the `tsx` and `@types/node` dev dependencies with `@types/bun`. A
@@ -334,7 +340,7 @@ A standalone project keeps one Redis client. `setu add` reads it from what the p
 a configuration importing the generated `nodeRedisClient` helper is on node-redis, a project
 depending on `ioredis` is on ioredis. A project with neither has not chosen yet, so its first Redis
 `setu add` takes `--redis-client` (ioredis when omitted). A `--redis-client` that disagrees with a
-client already in use is refused (exit 2, naming both), so a project never ends up with two Redis
+client already in use is refused (exit 1, naming both), so a project never ends up with two Redis
 drivers.
 
 ```bash
@@ -530,10 +536,11 @@ collections are the application's. See [Retrieval (vector search)](./retrieval.m
 Class-based `generate job` requires queue; functional projects keep the standalone job recipe.
 Generated guards use `requirePermission` from auth-plugin. The permission is evaluated by the
 authorization service `AuthPlugin` registers only when given an `rbac` option, which is why
-`setu add auth` prints `AuthPlugin({ jwt: {}, rbac: { roles: {} } })`; without it, every
-authenticated request to a guarded route answers `501` and the handler never runs. With `jwt: {}`,
-`JWT_SECRET` is resolved from a secrets provider, then configuration, then the environment, and a
-value shorter than 32 bytes is refused.
+`setu add auth` writes `AuthPlugin({ jwt: {}, rbac: { roles: {} } })` (it prints the call instead
+unless the dotenv file holds a single `JWT_SECRET` assignment it can measure at 32 bytes or more);
+without it, every authenticated request to a guarded route answers `501` and the handler never runs.
+With `jwt: {}`, `JWT_SECRET` is resolved from a secrets provider, then configuration, then the
+environment, and a value shorter than 32 bytes is refused.
 
 `setu add auth` and `setu add session` write a random 64-hex `JWT_SECRET` or `SESSION_SECRET` into
 the project's env file, append that file to `.gitignore` (printing a `git rm --cached` hint when it
@@ -723,9 +730,9 @@ because `g module invoices` already wrote `invoices.schemas.ts`.
 
 `zod` is declared by every template that installs `validation-plugin`, and `setu add validation`
 adds it on every runtime. In a project scaffolded earlier that has no `zod`, `g module` and
-`g schema` still write the files and print the install command for the detected runtime —
-`npm install zod@^4`, `bun add zod@^4` or `deno add npm:zod@^4` — rather than reporting success over
-an import that cannot resolve.
+`g schema` still write the files and print the install command the project's package manager names —
+`npm install zod@^4.6.6`, `pnpm add zod@^4.6.6`, `yarn add zod@^4.6.6`, `bun add zod@^4.6.6` or, on
+Deno, `deno add npm:zod@^4.6.6` — rather than reporting success over an import that cannot resolve.
 
 ### Generated tests
 
@@ -1158,44 +1165,97 @@ Run `npx @setu-ts/cli@<version> agents` to update AGENTS.md. Check freshness wit
 The command named is the project's pinned CLI invocation for its runtime: on Bun it is
 `bunx @setu-ts/cli@<version>`, and on Deno it is `deno run -A --no-lock npm:@setu-ts/cli@<version>`.
 
+`setu add` reads a `setu.config.ts` of at most 64 KiB (65,536 bytes). A larger one is refused before
+any write, with exit 1 and a message naming the file and its size; move code out of it into a module
+it imports. Each package of a `setu add a b` checks the config as it stands then, so if adding `a`
+grows the config past the cap, `a` stays added and the command stops at `b` with exit 1. A
+`setu g module` that switches a flat project to modules refuses such a config too, with exit 1,
+before moving anything, when the config names `controllers`, `services` or a file it moves.
+
 `setu add mail database --provider smtp --type drizzle --dialect postgresql` validates every name,
 alias, runtime and applicable flag before writing, then adds packages in order. An I/O failure stops
 at that package and lists the packages already added and those not attempted. There is one install
-command and one brief reminder. A flag must apply to at least one listed package; `--dry-run`
-previews each against the current disk.
+command and one brief reminder. The install command names the project's package manager, not just
+its runtime: the `packageManager` field first, then the first lockfile present — pnpm, yarn, bun,
+npm in that order — then a workspace marker (`pnpm-workspace.yaml` or `.yarnrc.yml`), checked in
+each folder from the project upward to the first folder holding `.git`, the nearest folder that
+answers winning, with npm as the fallback and Bun on a Bun runtime; a Deno project keeps the
+`deno add` and `deno install` commands. Commands written into generated files — Dockerfiles and
+scripts — do not change. A flag must apply to at least one listed package; `--dry-run` previews each
+against the current disk.
 
 Backend choices are `--provider log|smtp|ses|sendgrid` for mail,
 `--type memory|drizzle|prisma|mongodb|dynamodb|cosmos|bigtable` for database, and
 `--adapter memory|pgvector|qdrant` for vector-store. `--dialect postgresql|sqlite` follows
 `--type drizzle`. Transport backends are `--broker` for messaging, `--queue` for queue,
 `--store memory|redis` for cache and idempotency, `--lock memory|redis` for scheduler and
-`--backplane memory|redis` for realtime-backplane. At a terminal, every one of these left out is
-asked, default first, and a flag two listed packages share is asked once; `--dialect` is asked only
-after Drizzle is chosen. A workspace member and a Workers project are not asked for a transport
-backend, because the command refuses one there. A given flag that works with only one value narrows
-the question to it: `--dialect` offers only `--type drizzle`, and `--redis-client` offers only
-`redis` backends. Before asking, the command dry-runs the request with the flags given and each
-question's default, and asks nothing when it would refuse that, so a question is never followed by a
-refusal no answer could avoid. `--yes` or a non-terminal takes the defaults: `log` for mail,
-`postgresql` for the dialect and `memory` for everything else. Only plugin peers are recorded.
+`--backplane memory|redis|messaging` for realtime-backplane. At a terminal, every one of these left
+out is asked, default first, and a flag two listed packages share is asked once; `--dialect` is
+asked only after Drizzle is chosen. A workspace member and a Workers project are not asked for a
+transport backend, because the command refuses one there. A given flag that works with only one
+value narrows the question to it: `--dialect` offers only `--type drizzle`, and `--redis-client`
+offers only `redis` backends. Before asking, the command dry-runs the request with the flags given
+and each question's default, and asks nothing when it would refuse that, so a question is never
+followed by a refusal no answer could avoid. `--yes` or a non-terminal takes the defaults: `log` for
+mail, `postgresql` for the dialect and `memory` for everything else. Only plugin peers are recorded.
 App-owned clients such as `pg`, `@prisma/client` and `@prisma/adapter-pg` appear in the install
-guidance. Backend configuration remains application-owned; only mail's default `MailPlugin()` is
-inserted. The printed `smtp` and `sendgrid` calls read `SMTP_HOST` and `SMTP_PORT`, or
-`SENDGRID_API_KEY`, which `add` writes to the dotenv file and its example (on Workers it writes
-nothing, so supply the value as a Workers var or secret); `ses` passes `{}`, since the AWS SDK reads
-`AWS_REGION` and credentials from its own default chain. `smtp` also gets a local Mailpit in
-`docker/compose.yaml` (`SMTP_PORT=1025`, inbox at `http://localhost:8025`) and the `createTestApp`
-override that keeps generated tests offline. The `qdrant` and `pgvector` vector-store adapters get a
-CLI-written `src/vector-store.ts` that builds the adapter on its application-owned client, so
-`setu.config.ts` keeps only framework and relative imports and stays readable to `setu check`;
-`QDRANT_URL` or `PGVECTOR_URL` in the dotenv pair (pgvector's own variable, so an application
-database on `DATABASE_URL` is left alone); a Compose service; and the printed call
+guidance. Backend configuration remains application-owned, but `add` writes the complete call
+wherever it can build one: `DatabasePlugin({ type: 'memory' })`,
+`AuthPlugin({ jwt: {}, rbac: { roles: {} } })` — only when the dotenv file holds a single
+`JWT_SECRET` assignment of at least 32 bytes as both `@setu-ts/common`'s and Node's dotenv parsers
+read it, with no `${` and, off Node, no `$` at all, since Bun and Deno expand `$` their own way, in
+a file with no line ending in a bare carriage return; it is printed with the reason otherwise —
+`MailPlugin` for the `smtp` and `ses` providers, and a bare `TelemetryPlugin()`. The written `smtp`
+call reads `SMTP_HOST` and `SMTP_PORT`; `ses` passes `{}`, since the AWS SDK reads `AWS_REGION` and
+credentials from its own default chain; `sendgrid` stays printed, reading `SENDGRID_API_KEY`, which
+`add` writes to the dotenv file and its example (on Workers it writes nothing, so supply the value
+as a Workers var or secret). A transport's options merge into an existing call's object literal —
+the imports the merged text reads go in with them — and a spread, a non-literal or a conflicting key
+keeps the call and prints the merged literal; on a full-stack project the cache, scheduler and
+realtime-backplane transport arms are written as the starter's own options. Several packages in one
+call are wired in one batch: one Compose plan carries every selected backing service. Re-running
+`setu add` with a different backend than the existing call already names leaves that call unchanged
+and exits 0 — other files the new backend needs may still be written (a transport's variables go
+only into a dotenv file `setu.config.ts` already loads; a missing one is named, not created), and a
+database `--type` of the other schema tool is refused (exit 1) as below — printing the call to set,
+or saying `setu.config.ts` already passes those options; a transport call that names no backend
+takes the transport's options by the merge above, and any other call with the application's own
+arguments is kept and the full call printed, except the transactional option beside agent-runs,
+merged as below. The bare calls `add mail`, `add websocket` and — beside agent-runs —
+`add idempotency` wrote earlier are the exception, upgraded to the call this run writes.
+`setu add websocket` writes
+`WebSocketPlugin({ maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 })`, and says
+the idle timeout closes a client that does not answer the server's `ping`. Beside `AgentRunsPlugin`,
+`setu add idempotency` writes the transactional option that plugin requires at startup —
+`transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }` — merged
+into the call beside the `store` the `--store` flag selects, with the
+`createDatabaseIdempotencyStore` import it reads. `--backplane messaging` writes
+`RealtimeBackplanePlugin({ transport: 'messaging' })` and is refused (exit 1) when no message broker
+is installed or in the same call; `setu add messaging --broker custom` installs the package,
+registers nothing, and prints the custom-arm registration with its docs link. `smtp` also gets a
+local Mailpit in `docker/compose.yaml` (`SMTP_PORT=1025`, inbox at `http://localhost:8025`) and the
+`createTestApp` override that keeps generated tests offline. The `qdrant` and `pgvector`
+vector-store adapters get a CLI-written `src/vector-store.ts` that builds the adapter on its
+application-owned client, so `setu.config.ts` keeps only framework and relative imports and stays
+readable to `setu check`; `QDRANT_URL` or `PGVECTOR_URL` in the dotenv pair (pgvector's own
+variable, so an application database on `DATABASE_URL` is left alone); a Compose service —
+pgvector's on host port 5433 (`${PGVECTOR_PORT:-5433}`), leaving 5432 to the `postgres` service
+`add database` writes; and the printed call
 `VectorStorePlugin({ adapter: vectorStoreAdapter(), … })` with its imports. Every printed
-registration names its imports. Mailpit, Qdrant and pgvector also get the README's "Local transport
-services" section, as a broker does. On Cloudflare Workers, zero-config providers are inserted like
-elsewhere, but `setu add cache` and `setu add storage` are refused, because their in-memory stores
-would live in one isolate: the refusal names `CloudflarePlugin`'s KV and R2 arms
-(`setu add cloudflare`) instead. The vector-store adapter is not asked on Workers, and
+registration names its imports. Mailpit, Qdrant, pgvector and the `postgres` service also get the
+README's "Local transport services" section, as a broker does. On Cloudflare Workers,
+`setu add queue`, `scheduler`, `realtime-backplane`, `cache` and `storage` are refused — each
+refusal names the Workers replacement: `CloudflarePlugin`'s queue export, `WorkersCron` through a
+`scheduled` export and `[triggers] crons`, the Durable Object backplane arm, the KV cache arm and
+the R2 storage arm. `setu add database` prints the D1 registration — the adapter, its imports, the
+commented `[[d1_databases]]` block in `wrangler.toml` and `wrangler d1 migrations` — and a socket
+`--type` is refused; `setu add idempotency` and `setu add messaging` install the package and print
+what to register, the Durable Object idempotency store and `CloudflarePlugin`'s messaging arm. The
+`smtp`, `ses` and `sendgrid` mail arms print there too: `smtp` needs a socket the isolate cannot
+hold open, `sendgrid` prints on every runtime because its empty `SENDGRID_API_KEY` stops the app at
+registration, and `ses`'s reachability probe cannot answer without AWS credentials, so writing it
+would report the application unhealthy on `/health`. `setu g migration` is refused there, naming
+`wrangler d1 migrations create` and `apply`. The vector-store adapter is not asked on Workers, and
 `--adapter qdrant` or `pgvector` is refused there in favour of `VectorizeVectorStore`. In a
 generated minimal, `rest` or class-based Workers config, `setu add cloudflare` inserts
 `CloudflarePlugin({ env, ...(waitUntil ? { waitUntil } : {}) })` and renames the factory's unread
@@ -1204,8 +1264,11 @@ generated minimal, `rest` or class-based Workers config, `setu add cloudflare` i
 `generate` and `setu check` to class-based rules; start a class-based `rest` or `microservice`
 project with `--style class-based` (full-stack has no class-based variant). A SQLite database file
 is added to `.gitignore` and `.dockerignore`, and Drizzle's `drizzle/` output to `.prettierignore`.
-An existing `drizzle.config.ts` is left as it is, and `add` says so, naming its dialect when it
-differs from the one chosen.
+An existing `drizzle.config.ts` is left as it is, and `add` says so. A dialect it can read, not the
+flag, decides the driver and the Compose service, and `add` names it when it differs from the one
+chosen. When it cannot read the dialect, `add` exits 1 before writing anything unless
+`--dialect postgresql` or `--dialect sqlite` names it, and then follows the flag. A kept dialect it
+does not scaffold, such as `mysql`, exits 1 the same way, whatever the flag.
 
 `setu add view --plugin-only` installs and wires the view capability and compatible JSX settings
 without examples, controllers, Tailwind or StaticPlugin. It cannot be combined with `--module`. This
@@ -1217,10 +1280,20 @@ a full-stack starter does not own are registered above the managed plugin loop; 
 plugins are configured through their starter option.
 
 On Node and Bun, `add database --type drizzle` adds `db:generate` / `db:migrate`, drizzle-kit and a
-create-only `drizzle.config.ts` (`--dialect postgresql|sqlite`, default postgresql; the Drizzle
-adapter writes through `RETURNING`, which MySQL lacks). `--type prisma` adds `db:generate`,
-`db:migrate`, `db:deploy`, Prisma 7 and `prisma.config.ts`. Existing scripts and configs are
-preserved. Create the schema at `src/database/schema.ts` or `prisma/schema.prisma` yourself; see the
+create-only `drizzle.config.ts` (`--dialect postgresql|sqlite`, default postgresql). `--type prisma`
+adds `db:generate`, `db:migrate`, `db:deploy`, Prisma 7 and `prisma.config.ts`. Both configs read
+`DATABASE_URL` once and throw `DATABASE_URL is not set: copy .env.example to .env and set it` when
+it is unset or empty, for every command, `db:generate` included, so a CI job that only generates
+sets it too. The PostgreSQL arms add a `postgres` Compose service on host port 5432
+(`${POSTGRES_PORT:-5432}`) that `DATABASE_URL` points at, and pin `@types/pg` at `^8.23.1` beside
+the schema tool. A second schema tool is refused before any edit — exit 1, naming every trace found
+— while re-adding the tool the project already uses exits 0, reporting the schema config and any
+kept script as left unchanged. `--type prisma --dialect` with anything but `postgresql` is refused
+(exit 2): the Prisma arm scaffolds PostgreSQL only, and another dialect is registered by hand,
+`@prisma/adapter-mariadb` per the database-plugin README's Prisma 7 setup;
+`--type drizzle --dialect mysql` is refused (exit 2): the CLI does not scaffold MySQL yet. Existing
+scripts and configs are preserved. Create the schema at `src/database/schema.ts` or
+`prisma/schema.prisma` yourself; see the
 [database setup](../packages/database-plugin/README.md#prisma-7-setup). Deno prints the commands;
 Workers adds no schema scripts. Schema migrations are separate from `setu g migration` data
 migrations in `src/migrations/run.ts`.
@@ -1284,14 +1357,14 @@ anything) prints `No CLI-owned seams in <dir>; nothing to check.` and exits `0`.
 | `setu.E015` | error    | A CLI-managed file — a controllers, services or modules barrel, a module's `index.ts` or class-based `.module.ts`, or a registration import in `setu.config.ts` — imports a relative specifier that does not exist; run `setu sync` to rewrite it from the files present, or restore the file                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `setu.E016` | error    | Two files in one family share a base name and would bind one symbol; rename one of them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `setu.E017` | error    | A page under `app/` (except React Router `.server` files and `.server/` directories) imports `~kernel/*` or `src/` code by value (only `import type`, `*.token.ts` modules, and modules under `src/shared/` are allowed; `x.token` and `x.token.js` count only when they resolve to `x.token.ts`), so kernel code would reach the browser bundle; or a module under `src/shared/` a page reaches imports something other than another `src/shared/` module, a `.json` file under `src/shared/`, a type, an npm package that is not a Node builtin, or `@setu-ts/localization-plugin/format` (a `node:`/`bun:`/`npm:`/`jsr:`/`deno:` specifier, any other `@setu-ts/*`, a dynamic import, a glob), or a shared import resolves to no file                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `setu.E018` | error    | A page under `app/` cannot be parsed or read safely (over 1 MiB, too deep, a symlink leaving `app/`, or past 4,096 directories walked, each symlink path counted), so its kernel imports cannot be checked; a `.server` module confirmed inside `app/` is skipped, not reported. Also a shared module past the 512th, or one a symlink places outside `src/shared/`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `setu.E018` | error    | A page under `app/` cannot be parsed or read safely (Babel or esbuild cannot parse it, over 1 MiB, compiled output over 16 MiB, too deep, a symlink leaving `app/`, or past 4,096 directories walked, each symlink path counted), so its kernel imports cannot be checked; a `.server` module confirmed inside `app/` is skipped, not reported. Also a shared module past the 512th, or one a symlink places outside `src/shared/`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `setu.E019` | error    | `setu.config.ts` registers by hand a plugin its starter already registers (an always-composed option, or a gated one it sets), which fails at startup with "Duplicate plugin name"; configure it through the named option. A second instance with its own `name`, and options or a registration the check cannot read, are not reported                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `setu.W001` | warning  | `setu.config.ts` could not be classified (one warning names the construct, line and affected symbols), or it re-exports `createApp` from another module (the warning names the module, and `setu.W006` and `setu.E019` are not checked for it)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `setu.W002` | warning  | There is no `setu.config.ts`, so nothing can be checked for wiring                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `setu.W003` | warning  | `setu.config.ts` calls `registerGeneratedRoutes(app.router)` without `app.services`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `setu.W004` | warning  | A `.setu-ts/check.json` entry matched no finding                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `setu.W005` | warning  | A plain-function service is not re-exported from `src/services/index.ts` because it lacks `describe<Name>`; or a file in `src/controllers/` or a module directory exports `register<Name>Routes` but is not a `.controller.ts` file and nothing uses it, so no barrel lists it. The finding names the `.controller.ts` file to rename it to, also the export rename when the registrar's name does not map back from that file (some all-capitals runs, such as `HTTP` in `registerHTTPRoutes`; a capital after a lowercase letter or a digit starts a word, so `registerOrdersV2Routes` maps from `orders-v2.controller.ts` and `registerOrders2FaRoutes` from `orders2-fa.controller.ts`, as written), and asks for a split when the file exports several registrars, whether declared with `export` or listed in an `export { … }`. Only a registrar the file plainly defines counts (a function declaration, or a `const` holding a function or arrow expression, exported where it is defined or by name; never a class, which the barrel cannot call); any other `register…Routes` export is left alone, a file that names another route file (a `.controller.ts` file, or a file that exports a `register…Routes` name, under `src/controllers/` or a scanned module directory) through any import that runs, `export … from`, `export *` or a string-literal `import()`, is an aggregator and is not reported; a type-only import does not count, and a file that `setu.config.ts` or any scanned file (a `.ts` file other than a test, directly in `src/controllers/` or a module directory) reaches the same ways counts as used. When `setu.config.ts` or a file in a scanned directory cannot be read, W005 reports nothing. So a registrar defined indirectly, an aggregator, or one reached only through a re-export chain that nothing lists is not reported: known gaps, chosen over advice that would register routes twice. A file named with another generated family's suffix (`.service.ts` and the like) is not judged here |
-| `setu.W006` | warning  | An installed plugin has no call in `setu.config.ts`: a zero-config provider, or one whose registration `setu add` prints (database, vector store, telemetry, session and others; not `auth-plugin`, whose helpers work without the plugin). On a starter-composed config, a package the starter registers only when its arm is set (`graphql`, `static`, `realtime.websocket` and the like) is reported when that arm is unset. A workspace member's transport module counts for `GrpcPlugin`, and a Workers config is not asked for `CachePlugin` or `StoragePlugin`. Silence it when another module registers the plugin. It also warns on a factory call whose result is discarded: a bare `ViewPlugin();`, or a `const` holding one that nothing reads.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `setu.W006` | warning  | An installed plugin has no call in `setu.config.ts`: a zero-config provider, or one whose registration `setu add` prints (the database's Drizzle and Prisma arms, vector store, session and others; not `auth-plugin`, whose helpers work without the plugin). On a starter-composed config, a package the starter registers only when its arm is set (`graphql`, `static`, `realtime.websocket` and the like) is reported when that arm is unset. A workspace member's transport module counts for `GrpcPlugin`, and a Workers config is not asked for `CachePlugin` or `StoragePlugin`, nor for `MessagingPlugin` when its `CloudflarePlugin` call already carries the messaging arm. Silence it when another module registers the plugin. It also warns on a factory call whose result is discarded: a bare `ViewPlugin();`, or a `const` holding one that nothing reads.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `setu.W007` | warning  | A module under `app/` (except React Router `.server` files and `.server/` directories) calls `fetch` with a string or template literal starting `/api/` (bare, or through `window`, `globalThis` or `self`). A page writes through its action and reads through its loader; silence it for a page that calls an API it also publishes on purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
 Barrels are compared as **sets of names**, read from their import and export declarations, so a
@@ -1344,18 +1417,20 @@ manifest's render.
 `setu.config.ts` or a scanned file that is a link, or sits under one, is reported unreadable without
 being opened, so a pull request cannot make it quote a file elsewhere on the machine), and its
 parsers (`@babel/parser`, esbuild and the CLI's own import lexer, all from the CLI's own install)
-are linear in the size of what they read — at most 1 MiB per file. `@babel/parser` reads at most 16
-MiB per project (each workspace member has its own allowance) across `setu.config.ts`, each
-CLI-owned file it compares together with its render, and the controller files it scans for unlisted
-registrars. The import lexer reads the imports of `setu.config.ts`, the CLI-owned barrels and every
-module's `index.ts` (and class-based `.module.ts`). esbuild reads only pages, over at most 4096 page
-directories, and at most 512 `src/shared/` modules — so it is safe as a CI step on a pull request
-from anyone — with one condition. On a pull request you have not reviewed, the project's own `check`
-script, and the CLI version its lockfile resolves, are the author's to change, and so is its
-`.npmrc`, which npm reads from the project it runs in and which can point `@setu-ts` at a registry
-the author controls. Run a CLI your CI pins, from a working directory outside the checkout and
-before the checkout's dependencies are installed, pass the checkout with `--dir`, and use `--strict`
-so a configuration the check cannot classify fails rather than warns:
+read at most 1 MiB of source per file (the import lexer reads `setu.config.ts` at up to 64 KiB and a
+page's compiled output at up to 16 MiB). `@babel/parser` reads at most 16 MiB per project (each
+workspace member has its own allowance) across `setu.config.ts`, each CLI-owned file it compares
+together with its render, and the controller files it scans for unlisted registrars. The import
+lexer reads the imports of `setu.config.ts`, the CLI-owned barrels, every module's `index.ts` (and
+class-based `.module.ts`) and each page's compiled output. esbuild reads only pages, over at most
+4096 page directories, and at most 512 `src/shared/` modules. So `setu check` is safe as a CI step
+on a pull request from anyone, with a time and memory limit on the step (a crafted file can still
+make a parser slow or memory-heavy), on one condition. On a pull request you have not reviewed, the
+project's own `check` script, and the CLI version its lockfile resolves, are the author's to change,
+and so is its `.npmrc`, which npm reads from the project it runs in and which can point `@setu-ts`
+at a registry the author controls. Run a CLI your CI pins, from a working directory outside the
+checkout and before the checkout's dependencies are installed, pass the checkout with `--dir`, and
+use `--strict` so a configuration the check cannot classify fails rather than warns:
 
 ```bash
 cd "$RUNNER_TEMP" && npx --yes @setu-ts/cli@<version> check --strict --dir "$CHECKOUT"
@@ -1502,12 +1577,12 @@ refused rather than resolved by load order.
 
 ## Exit codes
 
-| Code  | Meaning                                                                                                                                                                                                                                                                                  |
-| ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`   | Success, including `--help` and `--version`.                                                                                                                                                                                                                                             |
-| `1`   | Runtime error: a gated schematic's plugin is absent, a target file exists, a write failed, the application failed to load or start, or a handler threw.                                                                                                                                  |
-| `2`   | Usage error: unknown command or schematic, missing argument, unknown `--runtime`, an option the command does not recognize, a name that cannot form an identifier (empty after normalization, or digit-leading), or a workspace member name ending `-pods` or longer than 58 characters. |
-| `130` | Interrupted or cancelled; built-in writes are rolled back, or plugin application shutdown was attempted. Incomplete recovery is reported.                                                                                                                                                |
+| Code  | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`   | Success, including `--help` and `--version`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `1`   | The project refuses the package or flag — its runtime, template or layout — or a tool failed: a gated schematic's plugin is absent, a target file exists, a write failed, the application failed to load or start, or a handler threw. For `setu add` these project-state refusals exit 1 rather than 2.                                                                                                                                                                                                                |
+| `2`   | The command line is wrong, whatever the project; for example: an unknown command or schematic, missing argument, unknown `--runtime`, an option the command does not recognize, an unknown package, a duplicate, a flag on the wrong command, an unknown value of a fixed-set flag, a `--dialect` the `--type` does not take, a malformed `--module` name, a name that cannot form an identifier (empty after normalization, or digit-leading), or a workspace member name ending `-pods` or longer than 58 characters. |
+| `130` | Interrupted or cancelled; built-in writes are rolled back, or plugin application shutdown was attempted. Incomplete recovery is reported.                                                                                                                                                                                                                                                                                                                                                                               |
 
 Rollback covers SIGINT (Ctrl+C) and caught errors only. SIGTERM, SIGKILL (`kill -9`) and power loss
 end the command without rollback. Re-running `setu adopt` converges; an interrupted `new` or

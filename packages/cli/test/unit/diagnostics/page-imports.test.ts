@@ -24,6 +24,8 @@ import {
   type PageImportReason,
 } from '../../../src/diagnostics/page-imports.ts';
 import { createFakeFs } from '../../fixtures/fake-fs.ts';
+import { SOURCE_LEXER_MAX_BYTES } from '../../../src/utils/import-specifiers.ts';
+import { SILENCED_WARNINGS } from '../../../src/utils/esbuild-guard.ts';
 
 // Pass-through, so a test can count how often a scan runs esbuild.
 vi.mock('esbuild', async (importOriginal) => {
@@ -303,6 +305,32 @@ describe('scanPageSource', () => {
     expect(await scanPageSource(PAGE, "import { x } from '~kernel/a.ts")).toBe('unreadable');
   });
 
+  it('passes the silenced warning override to the page transform', async () => {
+    const spy = vi.mocked(transform);
+    spy.mockClear();
+    expect(await scanPageSource(PAGE, 'export default () => <div />;\n')).toEqual([]);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]?.[1]?.logOverride).toBe(SILENCED_WARNINGS);
+  });
+
+  it('reads 64 KiB of duplicate JSX attributes on one line without a finding', async () => {
+    const prefix = 'export default () => <a';
+    const suffix = ' />;';
+    const budget = 64 * 1024 - prefix.length - suffix.length;
+    const source = `${prefix}${' b'.repeat(Math.floor(budget / 2))}${suffix}`;
+    const started = performance.now();
+    expect(await scanPageSource(PAGE, source)).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(3_000);
+  });
+
+  it('reports 64 KiB of duplicate declarations as unreadable before esbuild', async () => {
+    const line = 'let a;\n';
+    const source = line.repeat(Math.floor((64 * 1024) / line.length));
+    const started = performance.now();
+    expect(await scanPageSource(PAGE, source)).toBe('unreadable');
+    expect(performance.now() - started).toBeLessThan(3_000);
+  });
+
   it('reports a glob whose pattern it cannot read instead of passing it', async () => {
     const source = "const pattern = '/src/**';\nconst m = import.meta.glob(pattern);";
     expect(await scanPageSource(PAGE, source)).toBe('unreadable');
@@ -522,6 +550,30 @@ describe('scanPageImports bounds', () => {
     const scan = await scanPageImports(fs, '/p');
     expect(scan).toEqual({ violations: [], fetches: [], unreadable: ['app/routes/big.tsx'] });
     expect(opened).toEqual([]);
+  });
+
+  // esbuild's compiled output is already 2.3x its source for ordinary JSX here,
+  // so a page under the source cap compiles past it. The compiled output has its
+  // own cap: reading it at the source cap reported a readable page as unreadable
+  // (E018) for a limit its source never exceeded.
+  it('reads a page whose compiled output is over 1 MiB but whose source is not', async () => {
+    const rows = Array.from({ length: 22_000 }, (_, i) => `      <li>{${i}}</li>`).join('\n');
+    const source = `export default function Page() {\n  return (\n    <ul>\n${rows}\n    </ul>\n  );\n}\n`;
+    const bytes = (text: string): number => new TextEncoder().encode(text).length;
+    expect(bytes(source)).toBeLessThan(SOURCE_LEXER_MAX_BYTES);
+    const emitted = (
+      await transform(source, {
+        loader: 'tsx',
+        format: 'esm',
+        jsx: 'automatic',
+        sourcemap: 'external',
+        tsconfigRaw: { compilerOptions: { verbatimModuleSyntax: true } },
+      })
+    ).code;
+    expect(bytes(emitted)).toBeGreaterThan(SOURCE_LEXER_MAX_BYTES);
+    const scan = await scanPageImports(createFakeFs({ [`/p/${PAGE}`]: source }), '/p');
+    expect(scan.unreadable).toEqual([]);
+    expect(scan.violations).toEqual([]);
   });
 
   it('ends a directory loop at the depth bound and reports where it stopped', async () => {

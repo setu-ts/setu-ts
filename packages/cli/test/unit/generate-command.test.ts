@@ -742,6 +742,35 @@ describe('runGenerateCommand', () => {
     expect(h.fs.projectWrites).toEqual([]);
   });
 
+  it('refuses a migration on a cloudflare-workers project, naming wrangler', async () => {
+    const h = harness({
+      '/app/wrangler.toml': 'name = "app"',
+      '/app/package.json': JSON.stringify({
+        scripts: { start: 'wrangler dev' },
+        dependencies: { '@setu-ts/database-plugin': '^1', '@setu-ts/common': '^1' },
+      }),
+    });
+    expect(await h.run(['migration', 'add-users'])).toBe(1);
+    expect(h.err.text()).toContain(
+      'setu g migration is not available on a cloudflare-workers project: D1 tables are managed by wrangler. Run wrangler d1 migrations create <database> <name>, then wrangler d1 migrations apply <database>.',
+    );
+    expect(h.fs.projectWrites).toEqual([]);
+    expect(h.fs.has('/app/src/migrations/index.ts')).toBe(false);
+  });
+
+  it('writes the migration unchanged on Node, readiness note included', async () => {
+    const h = bareHarness({
+      '/app/package.json': JSON.stringify({
+        scripts: { start: 'node main.ts' },
+        dependencies: { '@setu-ts/database-plugin': '^1', '@setu-ts/common': '^1' },
+      }),
+    });
+    expect(await h.run(['migration', 'add-users'])).toBe(0);
+    expect(h.out.text()).toContain('readiness: { migrations: MIGRATION_NAMES }');
+    expect(h.out.text()).toContain('./src/migrations/index.ts');
+    expect(h.fs.projectWrites.some((path) => path.endsWith('/src/migrations/run.ts'))).toBe(true);
+  });
+
   it('uses the injected clock for the migration filename', async () => {
     const h = harness({ '/app/deno.json': DENO_MANIFEST('database-plugin', 'common') });
     expect(await h.run(['migration', 'add-orders'])).toBe(0);
@@ -755,7 +784,7 @@ describe('runGenerateCommand', () => {
     expect(h.out.text()).toContain('readiness: { migrations: MIGRATION_NAMES }');
     expect(h.out.text()).toContain('./src/migrations/index.ts');
     expect(h.out.text()).toContain(
-      `setu_migrations table: https://github.com/setu-ts/setu-ts/blob/v${VERSION}/packages/database-plugin/README.md#migrations-and-readiness`,
+      'setu_migrations table: https://setu-ts.dev/packages/database-plugin/#migrations-and-readiness',
     );
     expect(h.out.text()).not.toContain('/tree/develop/');
   });
@@ -765,6 +794,37 @@ describe('runGenerateCommand', () => {
     expect(await h.run(['service', 'billing'])).toBe(0);
     expect(await h.run(['migration', 'orders', '--dry-run'])).toBe(0);
     expect(h.out.text()).not.toContain('readiness:');
+  });
+
+  // The Zod line is an install line like every other: it names the manager the
+  // project's own files pick, not one guessed from the runtime alone.
+  const validationProject = JSON.stringify({
+    scripts: { start: 'node main.ts' },
+    dependencies: { '@setu-ts/validation-plugin': '^0.9' },
+  });
+
+  it('names pnpm on the Zod install line for a project with pnpm-lock.yaml', async () => {
+    const h = bareHarness({
+      '/app/package.json': validationProject,
+      '/app/pnpm-lock.yaml': '',
+    });
+    expect(await h.run(['module', 'invoice'])).toBe(0);
+    expect(h.out.text()).toContain('Install Zod: pnpm add zod@^4.6.6');
+  });
+
+  it('names npm on the Zod install line for a project with package-lock.json', async () => {
+    const h = bareHarness({
+      '/app/package.json': validationProject,
+      '/app/package-lock.json': '',
+    });
+    expect(await h.run(['module', 'invoice'])).toBe(0);
+    expect(h.out.text()).toContain('Install Zod: npm install zod@^4.6.6');
+  });
+
+  it('keeps deno add on the Zod install line for a Deno project', async () => {
+    const h = harness({ '/app/deno.json': DENO_MANIFEST('validation-plugin') });
+    expect(await h.run(['module', 'invoice'])).toBe(0);
+    expect(h.out.text()).toContain('Install Zod: deno add npm:zod@^4.6.6');
   });
 });
 

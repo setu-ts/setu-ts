@@ -191,6 +191,28 @@ describe('workspaceRootFiles', () => {
     );
   });
 
+  // A member's gRPC output is neither formattable nor lintable, and a member's
+  // own deno.json cannot carry the excludes, so the ROOT names every member's
+  // generated directory (the glob form measured against a real `deno fmt
+  // --check` and `deno lint`: a badly formatted file under it is not reported).
+  it('excludes the members generated directories from fmt and lint', () => {
+    const manifest = JSON.parse(contentsOf('deno.json')) as {
+      fmt?: { exclude?: string[] };
+      lint?: { exclude?: string[] };
+    };
+    expect(manifest.fmt?.exclude).toEqual(['apps/*/src/gen']);
+    expect(manifest.lint?.exclude).toEqual(['apps/*/src/gen']);
+    // The npm workspace root carries neither: Prettier formats an npm
+    // workspace, and its tooling names its own ignores.
+    const npmRoot = JSON.parse(
+      workspaceRootFiles('acme', 3000, HTTP, workspaceProfile('node')).find(
+        (file) => file.path === 'package.json',
+      )!.contents,
+    ) as Record<string, unknown>;
+    expect(npmRoot).not.toHaveProperty('fmt');
+    expect(npmRoot).not.toHaveProperty('lint');
+  });
+
   // Framework pins belong to members: `setu generate` detects installed plugins
   // by reading ONE directory's manifest and never walks up, so pins living only
   // here would make every gated schematic refuse inside a member.

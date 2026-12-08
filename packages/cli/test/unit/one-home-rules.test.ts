@@ -152,7 +152,7 @@ describe('setu add view placement', () => {
       [
         true,
         ['add', 'view'],
-        2,
+        1,
         'This project uses modules; pass --module <name> to place the views controller (existing: shop).',
       ],
       [

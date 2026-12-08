@@ -419,7 +419,7 @@ describe('release workflow wiring', () => {
     const release = await readFile('.github/workflows/release.yml', 'utf8');
     for (const workflow of [ci, release]) {
       const conditions = blobUploads(workflow);
-      expect(conditions).toHaveLength(3);
+      expect(conditions).toHaveLength(4);
       for (const condition of conditions) expect(condition).toMatch(/^always\(\) && /);
       expect(jobBlock(workflow, 'cli-coverage')).toMatch(/^ {4}if: always\(\)/m);
     }

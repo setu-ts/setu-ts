@@ -669,11 +669,12 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
  * Renders a transport's connection value as source: an environment read with the
  * local value as its fallback.
  *
- * `Deno.env.get` rather than a configuration lookup, deliberately: plugin
+ * `process.env` rather than a configuration lookup, deliberately: plugin
  * arguments are evaluated when `createApp()` builds the plugin list, which is
  * BEFORE `ConfigPlugin` has registered anything, so nothing else can supply a
- * value at that point. A member's generated `start` task already carries
- * `--allow-env`.
+ * value at that point. The read is the profile's one environment read — the
+ * same `process.env` form on Node, Bun and Deno. A member's generated `start`
+ * task already carries `--allow-env`.
  *
  * @param connection - The transport's connection declaration
  * @param override - The workspace's `transportUrl`, when it set one

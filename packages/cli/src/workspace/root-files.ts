@@ -19,6 +19,7 @@ import {
   WORKSPACE_VERSION,
 } from './manifest.ts';
 import { rootManifestSettings } from '../templates/root-settings.ts';
+import { PROTO_OUT_DIR } from './proto-toolchain.ts';
 import { LIBS_GLOB, BUNFIG_FILE, BUN_WORKSPACE_CONFIG } from './library.ts';
 import { workspaceProfile, type WorkspaceRuntimeProfile } from './runtime-profile.ts';
 import { workspaceDevRunner } from './dev-runner.ts';
@@ -219,8 +220,12 @@ export function workspaceRootFiles(
                 deploy: cliCommand(profile.runtime, 'workspace deploy'),
               },
               // Root-only, and inherited by every member: a member declaring them
-              // is redundant at best and refused at worst.
-              ...rootManifestSettings(),
+              // is redundant at best and refused at worst. The members' gRPC
+              // output joins the fmt and lint excludes — it is neither
+              // formattable nor lintable — and the root settings are where the
+              // CLI keeps them, inherited by every member (`deno fmt --check`
+              // and `deno lint` skip it under this glob).
+              ...rootManifestSettings([`${MEMBERS_DIR}/*/${PROTO_OUT_DIR}`]),
               // So the Node `setu` CLI can import a member's `setu.config.ts`:
               // `deno install` links every member's npm packages, and each
               // library declaring a `package.json`, into this `node_modules`

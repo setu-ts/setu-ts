@@ -222,7 +222,8 @@ entry file rather than an adapter package: see
 
 ### Prerequisites
 
-- Deno 2.x
+- Deno 2.x; 2.8 or newer for a project the `setu` CLI scaffolds or extends, which reads its
+  environment through Node's `process` global
 
 ### Setup
 

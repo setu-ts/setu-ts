@@ -37,6 +37,12 @@ describe('CLIENT_RANGES', () => {
         expect(CLIENT_RANGES[peer], `${pkg}: ${peer}`).toBe(manifest.peerDependencies[peer]);
     }
   });
+  it('pins the PostgreSQL type declarations at the framework range', () => {
+    // The pg client ships no declarations, so the schema tool's generated
+    // types and the app's own pg imports need @types/pg beside it.
+    expect(CLIENT_RANGES['@types/pg']).toBe('^8.23.1');
+    expect(CLIENT_RANGES['@types/pg']).toBe(EXTERNAL_RANGES['@types/pg']);
+  });
   // A project installs the client the plugin will `import()`; a range outside
   // the plugin's own peer range is a version the plugin was never built against.
   it('uses framework ranges except reviewed OpenTelemetry bounds and the Swagger integrity pin', () => {

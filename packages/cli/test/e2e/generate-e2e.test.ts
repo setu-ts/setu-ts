@@ -51,12 +51,17 @@ describe('setu end-to-end on a real filesystem', () => {
     await useWorkspacePackages(project);
     const configPath = `${project}/setu.config.ts`;
     const config = await nodeFs.readFile(configPath, 'utf8');
+    // `setu add websocket` writes the connection bounds itself; the probe below
+    // removes the written call to prove the route refuses to boot without it.
+    const written =
+      '      WebSocketPlugin({ maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 }),\n';
+    expect(config.split(written.trim()).length - 1).toBe(1);
     await nodeFs.writeFile(
       `${project}/probe.ts`,
       "import { createApp } from './setu.config.ts';\nawait (await createApp()).start();\n",
     );
     try {
-      await nodeFs.writeFile(configPath, config.replace('      WebSocketPlugin(),\n', ''));
+      await nodeFs.writeFile(configPath, config.replace(written, ''));
       const broken = await runProcess(denoBinary(), {
         args: ['run', '-A', '--node-modules-dir=none', 'probe.ts'],
         cwd: project,
@@ -402,17 +407,12 @@ await app.stop();
     expect(await run(['new', '--runtime', 'deno', 'svc'])).toBe(0);
     const project = `${root}/svc`;
     expect(await run(['add', 'database', '--dir', project])).toBe(0);
-    // Database selection is application-owned; `add database` installs only.
+    // `setu add database` writes the memory registration itself; the generated
+    // runner applies it as it stands.
     const configPath = `${project}/setu.config.ts`;
     const config = await nodeFs.readFile(configPath, 'utf8');
-    await nodeFs.writeFile(
-      configPath,
-      "import { DatabasePlugin } from '@setu-ts/database-plugin';\n" +
-        config.replace(
-          '      ...GENERATED_PLUGINS,',
-          '      DatabasePlugin(),\n      ...GENERATED_PLUGINS,',
-        ),
-    );
+    expect(config.split("DatabasePlugin({ type: 'memory' })").length - 1).toBe(1);
+    expect(config).toContain("import { DatabasePlugin } from '@setu-ts/database-plugin';");
     expect(await run(['g', 'migration', 'add-users', '--dir', project])).toBe(0);
     expect(await run(['g', 'migration', 'add-orders', '--dir', project])).toBe(0);
 

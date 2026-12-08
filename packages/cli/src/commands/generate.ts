@@ -81,7 +81,8 @@ import {
 import { serviceSeamToken } from '../seams/services.ts';
 import type { AdoptedArtifact } from '../utils/artifact-scanner.ts';
 import { findNameConflict } from '../utils/name-conflicts.ts';
-import { repositoryFileUrl } from '../utils/repository-links.ts';
+import { siteUrl } from '../utils/repository-links.ts';
+import { detectPackageManager, installCommand } from '../utils/package-manager.ts';
 import { readMigrationNames } from '../utils/migration-scanner.ts';
 import { interruptionMessage } from '../utils/interruption.ts';
 
@@ -431,6 +432,16 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
   } catch (cause) {
     if (!(cause instanceof RuntimeMarkerUnreadableError)) throw cause;
     deps.error(cause.message);
+    return EXIT_ERROR;
+  }
+  // D1 tables are managed by wrangler, and the generated runner boots the
+  // application in a standalone process that has no Workers bindings. Refused
+  // before the schematic runs, so nothing is written and the wrangler commands
+  // are the whole answer.
+  if (schematicName === 'migration' && runtime === 'cloudflare-workers') {
+    deps.error(
+      `${PROGRAM_NAME} g migration is not available on a cloudflare-workers project: D1 tables are managed by wrangler. Run wrangler d1 migrations create <database> <name>, then wrangler d1 migrations apply <database>.`,
+    );
     return EXIT_ERROR;
   }
   const module = typeof moduleFlag === 'string' ? deriveNames(moduleFlag).kebab : undefined;
@@ -896,7 +907,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     await reportAgentsHint(deps, dir, runtime);
     if (schematicName === 'migration' && customName === undefined) {
       deps.log(
-        `Add readiness: { migrations: MIGRATION_NAMES } from ./src/migrations/index.ts to DatabasePlugin(...) and create the setu_migrations table: ${repositoryFileUrl('packages/database-plugin/README.md#migrations-and-readiness')}`,
+        `Add readiness: { migrations: MIGRATION_NAMES } from ./src/migrations/index.ts to DatabasePlugin(...) and create the setu_migrations table: ${siteUrl('packages/database-plugin/#migrations-and-readiness')}`,
       );
     }
     if (installed.has('validation-plugin') && ['module', 'schema'].includes(schematicName)) {
@@ -910,10 +921,10 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
             hasZod = true;
         }
       }
-      if (!hasZod)
-        deps.log(
-          `Install Zod: ${runtime === 'deno' ? 'deno add npm:zod@^4.6.6' : runtime === 'bun' ? 'bun add zod@^4.6.6' : 'npm install zod@^4.6.6'}`,
-        );
+      if (!hasZod) {
+        const manager = await detectPackageManager(deps.fs, dir);
+        deps.log(`Install Zod: ${installCommand(runtime, manager, ['zod@^4.6.6'])}`);
+      }
     }
     // After the write, so a refused or failed run never reports a claim it did not
     // make. Reported once — the next scan finds the file in the barrel — because the
