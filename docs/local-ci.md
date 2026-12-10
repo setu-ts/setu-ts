@@ -90,11 +90,17 @@ containers for debugging, releasing their RAM between shards; SIGINT/SIGTERM alw
 Default cleanup removes only containers with the invocation's unique `setu.ci.run` label, including
 stopped or paused containers.
 
-Logs, listener snapshots, Docker memory samples and the JSON summary are kept under
-`.tmp/local-ci/<run-id>/`. Each shard reports exit code, wall seconds, passed/skipped/ignored/failed
-test counts and sampled peak memory, including its backends. The summary parses Vitest's final test
-totals per member, including app tests emitted by the static shard. Compare skipped totals against
-the same source revision's green CI logs. Failed shards do not cancel the others.
+Logs, listener snapshots, Docker memory samples and the JSON summary are written under
+`.tmp/local-ci/<run-id>/`, beside each shard's scratch caches (`tmp/`, `home/`, `deno/`, `bun/`),
+which run to gigabytes. Once its containers are gone the run releases that directory: a passed or
+interrupted run removes it entirely; a failed run removes the caches and `vitest-reports/` and keeps
+only `<shard>.log`, `summary.json` and `docker-stats.jsonl`, whose path it prints. `--keep` retains
+a completed run's whole directory as it retains its containers; an interrupt removes both. Delete a
+kept directory by hand when you are done with it. Each shard reports exit code, wall seconds,
+passed/skipped/ignored/failed test counts and sampled peak memory, including its backends. The
+summary parses Vitest's final test totals per member, including app tests emitted by the static
+shard. Compare skipped totals against the same source revision's green CI logs. Failed shards do not
+cancel the others.
 
 The worktree and its installed dependencies are bind-mounted at the same absolute path; Git's common
 directory is mounted read-only for local history checks. Coverage remains under the normal

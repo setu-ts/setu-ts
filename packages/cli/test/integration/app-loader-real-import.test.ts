@@ -7,7 +7,7 @@ import * as nodeFs from 'node:fs/promises';
  * @module
  */
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { createNodeRuntimeServices } from '@setu-ts/runtime';
 import type { IFileSystem } from '@setu-ts/common';
 import { configModuleExists, loadApp } from '../../src/app-loader.ts';
@@ -106,6 +106,7 @@ describe('app loader — real import()', () => {
   // invoked. A loader reading the repository's tsconfig would miss `~/`.
   it('loads a decorated config that imports through its own tsconfig path alias', async () => {
     const project = await tempDir({ prefix: 'setu-app-ts-' });
+    onTestFinished(() => nodeFs.rm(project, { recursive: true, force: true }));
     await nodeFs.mkdir(`${project}/src`, { recursive: true });
     await nodeFs.writeFile(
       `${project}/tsconfig.json`,

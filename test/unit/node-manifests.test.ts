@@ -573,10 +573,12 @@ describe('generateWorkspace — rendered files', () => {
   it('carries the formatter and linter at the root, with their scripts', () => {
     const root = JSON.parse(renderRootPackageJson());
     expect(root.scripts).toMatchObject({
-      format: 'prettier --write .',
-      'format:check': 'prettier --check .',
+      format: "prettier --write . '!**/.tmp'",
+      'format:check': "prettier --check . '!**/.tmp'",
       lint: 'eslint .',
     });
+    expect(root.scripts.fmt).toMatch(/^pnpm exec prettier --write \. '!\*\*\/\.tmp' && /);
+    expect(root.scripts['fmt:check']).toMatch(/^pnpm exec prettier --check \. '!\*\*\/\.tmp' && /);
     expect(root.devDependencies).toMatchObject({
       prettier: '3.9.10',
       eslint: '10.12.0',

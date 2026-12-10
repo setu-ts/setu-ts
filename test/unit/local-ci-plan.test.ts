@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { parse } from 'yaml';
 import {
   assertUniquePorts,
@@ -23,7 +25,11 @@ import {
   NORMAL_GATES,
   SHARDS,
   shardCommands,
+  finishRunDirectory,
+  isRunEvidence,
+  runOutcome,
 } from '../../scripts/lib/local-ci-plan.ts';
+import { tempDir } from '../node-helpers.ts';
 
 const workflow = readFileSync('.github/workflows/ci.yml', 'utf8');
 
@@ -431,5 +437,85 @@ describe('local CI plan', () => {
     ] as const)
       expect(memoryBytes(`1.5${unit} / 6GiB`)).toBe(1.5 * factor);
     expect(() => memoryBytes('bad')).toThrow('Invalid docker memory sample');
+  });
+});
+
+describe('local CI scratch directory', () => {
+  const roots: string[] = [];
+  afterEach(async () => {
+    for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
+  });
+
+  /** A run directory shaped like a real one: evidence at the top, gigabyte caches per shard. */
+  async function runDirectory(): Promise<{ parent: string; directory: string }> {
+    const parent = await tempDir({ prefix: 'local-ci-' });
+    roots.push(parent);
+    const directory = resolve(parent, 'a1b2c3d4');
+    for (const cache of ['tmp', 'home/.cache', 'deno/npm', 'bun'])
+      await mkdir(resolve(directory, 'tooling', cache), { recursive: true });
+    await writeFile(resolve(directory, 'tooling', 'deno/npm/blob'), 'cache');
+    await mkdir(resolve(directory, 'vitest-reports/cli'), { recursive: true });
+    await writeFile(resolve(directory, 'vitest-reports/cli/blob-1.json'), '{}');
+    for (const name of ['tooling.log', 'static.log', 'summary.json', 'docker-stats.jsonl'])
+      await writeFile(resolve(directory, name), name);
+    return { parent, directory };
+  }
+
+  it('removes the whole run directory after a passed run', async () => {
+    const { parent, directory } = await runDirectory();
+    expect(await finishRunDirectory(directory, 'passed', false)).toBeUndefined();
+    expect(await readdir(parent)).toEqual([]);
+  });
+
+  it('removes the whole run directory after an interrupted run, even with --keep', async () => {
+    for (const keep of [false, true]) {
+      const { parent, directory } = await runDirectory();
+      expect(await finishRunDirectory(directory, 'interrupted', keep)).toBeUndefined();
+      expect(await readdir(parent)).toEqual([]);
+    }
+  });
+
+  it('keeps only the logs, summary and memory samples of a failed run', async () => {
+    const { directory } = await runDirectory();
+    expect(await finishRunDirectory(directory, 'failed', false)).toBe(directory);
+    expect((await readdir(directory)).sort()).toEqual([
+      'docker-stats.jsonl',
+      'static.log',
+      'summary.json',
+      'tooling.log',
+    ]);
+  });
+
+  it('removes a failed run that produced no evidence', async () => {
+    const { parent, directory } = await runDirectory();
+    for (const name of ['tooling.log', 'static.log', 'summary.json', 'docker-stats.jsonl'])
+      await rm(resolve(directory, name));
+    // A directory named like evidence is not evidence.
+    await mkdir(resolve(directory, 'cli.log'));
+    expect(await finishRunDirectory(directory, 'failed', false)).toBeUndefined();
+    expect(await readdir(parent)).toEqual([]);
+  });
+
+  it('retains everything of a completed run under --keep', async () => {
+    for (const outcome of ['passed', 'failed'] as const) {
+      const { directory } = await runDirectory();
+      expect(await finishRunDirectory(directory, outcome, true)).toBe(directory);
+      expect((await stat(resolve(directory, 'tooling', 'deno/npm/blob'))).isFile()).toBe(true);
+      expect((await readdir(directory)).sort()).toContain('vitest-reports');
+    }
+  });
+
+  it('names the evidence files exactly', () => {
+    for (const name of ['cli-1.log', 'summary.json', 'docker-stats.jsonl'])
+      expect(isRunEvidence(name)).toBe(true);
+    for (const name of ['tmp', 'home', 'vitest-reports', 'summary.json.bak', 'log'])
+      expect(isRunEvidence(name)).toBe(false);
+  });
+
+  it('lets an interrupt outrank the exit status, and treats any non-zero status as a failure', () => {
+    expect(runOutcome(true, 0)).toBe('interrupted');
+    expect(runOutcome(true, 1)).toBe('interrupted');
+    expect(runOutcome(false, 0)).toBe('passed');
+    for (const code of [1, 130, null, undefined]) expect(runOutcome(false, code)).toBe('failed');
   });
 });

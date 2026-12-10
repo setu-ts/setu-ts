@@ -16,12 +16,14 @@ import {
   cliReportMounts,
   containerArgs,
   containerName,
+  finishRunDirectory,
   shardLabel,
   chooseParallelism,
   memoryBytes,
   parseOptions,
   parseSummary,
   preflight,
+  runOutcome,
   runnerMemory,
   scheduleShards,
   SHARD_BUDGET_BYTES,
@@ -337,6 +339,23 @@ async function main(): Promise<void> {
     if (samplingError !== undefined) {
       console.error(samplingError);
       process.exitCode = 1;
+    }
+    // Containers are gone, so nothing writes here any more. A leftover directory is the leak this
+    // removal exists to stop, so failing to remove it fails the run.
+    try {
+      const kept = await finishRunDirectory(
+        directory,
+        runOutcome(interrupted, process.exitCode),
+        options.keep,
+      );
+      console.log(
+        kept === undefined
+          ? `Removed ${directory}`
+          : `Kept ${kept}${options.keep ? '' : ' (failed run: logs and summary only)'}`,
+      );
+    } catch (error) {
+      console.error(`Could not remove ${directory}; delete it by hand: ${String(error)}`);
+      process.exitCode = interrupted ? 130 : 1;
     }
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);

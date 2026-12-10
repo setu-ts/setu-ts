@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { createServer } from 'node:net';
 import {
   chmodSync,
@@ -73,9 +73,20 @@ describe('Node test host helpers', () => {
 });
 
 describe('the test port allocator', () => {
+  const directories: string[] = [];
+  afterEach(async () => {
+    for (const directory of directories.splice(0))
+      await rm(directory, { recursive: true, force: true });
+  });
+  /** A claims directory removed after each test. */
+  async function claimsDirectory(): Promise<string> {
+    const directory = await tempDir({ prefix: 'ports-' });
+    directories.push(directory);
+    return directory;
+  }
   /** A five-port range over its own claims directory; the search always starts at 100. */
   async function allocator(overrides: Partial<PortAllocatorOptions> = {}) {
-    const directory = await tempDir({ prefix: 'ports-' });
+    const directory = await claimsDirectory();
     const options: PortAllocatorOptions = {
       directory,
       first: 100,
@@ -123,7 +134,7 @@ describe('the test port allocator', () => {
     expect(readFileSync(join(directory, '100'), 'utf8')).toBe('4242');
   });
   it('never removes a claim that became live before the takeover checked it again', async () => {
-    const directory = await tempDir({ prefix: 'ports-' });
+    const directory = await claimsDirectory();
     let asked = 0;
     const ports = createPortAllocator({
       directory,
@@ -162,7 +173,7 @@ describe('the test port allocator', () => {
     expect(claimed(directory)).toEqual(['100']);
   });
   it('skips a stale claim that is gone by the time it is taken over', async () => {
-    const directory = await tempDir({ prefix: 'ports-' });
+    const directory = await claimsDirectory();
     const ports = createPortAllocator({
       directory,
       first: 100,
@@ -211,7 +222,7 @@ describe('the test port allocator', () => {
   it('asks the operating system whether the claiming process still exists', async () => {
     const ended = spawnProcess(process.execPath, { args: ['-e', ''] });
     await ended.status;
-    const directory = await tempDir({ prefix: 'ports-' });
+    const directory = await claimsDirectory();
     // Process 1 always exists; the child above no longer does.
     writeSync(join(directory, '100'), '1');
     writeSync(join(directory, '101'), String(ended.pid));
@@ -244,7 +255,7 @@ describe('the test port allocator', () => {
     const address = occupant.address();
     if (!address || typeof address === 'string') throw new Error('missing address');
     try {
-      const directory = await tempDir({ prefix: 'ports-' });
+      const directory = await claimsDirectory();
       const ports = createPortAllocator({ directory, first: address.port, last: address.port });
       const refusal = await ports.port().catch((error: unknown) => error);
       expect(refusal).toMatchObject({
