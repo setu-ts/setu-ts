@@ -17,16 +17,19 @@ on npm versus Deno.
 
 Authentication, authorization diagnostics and authorization policies register on every boot. JWT
 registers only when the `jwt` option is set, RBAC authorization only when the optional `rbac`
-configuration is supplied, and the auth-session service only when `signIn` is set:
+configuration is supplied, the auth-session service only when `signIn` is set, and signed values and
+account flows only when `signedValues` and `accounts` are set:
 
-| Service                   | Token                                    | Interface                         | Registered           |
-| ------------------------- | ---------------------------------------- | --------------------------------- | -------------------- |
-| JWT sign/verify/decode    | `CAPABILITIES.JWT`                       | `IJwtService`                     | When `jwt` is set    |
-| Authentication            | `CAPABILITIES.AUTH`                      | `IAuthService`                    | Always               |
-| Authorization diagnostics | `CAPABILITIES.AUTHORIZATION_DIAGNOSTICS` | `IAuthorizationDiagnosticsSource` | Always               |
-| Authorization (RBAC)      | `CAPABILITIES.AUTHORIZATION`             | `IAuthorizationService`           | When `rbac` is set   |
-| Authorization policies    | `CAPABILITIES.AUTHORIZATION_POLICIES`    | `IAuthorizationPolicyService`     | Always               |
-| Auth session              | `CAPABILITIES.AUTH_SESSION`              | `IAuthSessionService`             | When `signIn` is set |
+| Service                   | Token                                    | Interface                         | Registered                 |
+| ------------------------- | ---------------------------------------- | --------------------------------- | -------------------------- |
+| JWT sign/verify/decode    | `CAPABILITIES.JWT`                       | `IJwtService`                     | When `jwt` is set          |
+| Authentication            | `CAPABILITIES.AUTH`                      | `IAuthService`                    | Always                     |
+| Authorization diagnostics | `CAPABILITIES.AUTHORIZATION_DIAGNOSTICS` | `IAuthorizationDiagnosticsSource` | Always                     |
+| Authorization (RBAC)      | `CAPABILITIES.AUTHORIZATION`             | `IAuthorizationService`           | When `rbac` is set         |
+| Authorization policies    | `CAPABILITIES.AUTHORIZATION_POLICIES`    | `IAuthorizationPolicyService`     | Always                     |
+| Auth session              | `CAPABILITIES.AUTH_SESSION`              | `IAuthSessionService`             | When `signIn` is set       |
+| Signed values             | `CAPABILITIES.SIGNED_VALUES`             | `ISignedValues`                   | When `signedValues` is set |
+| Account flows             | `CAPABILITIES.ACCOUNT_FLOWS`             | `IAccountFlows`                   | When `accounts` is set     |
 
 The authentication capability is named `CAPABILITIES.AUTH` (value `'authentication'`) — there is no
 `CAPABILITIES.AUTHENTICATION` member.
@@ -1030,7 +1033,8 @@ app.router.get('/account', (ctx) =>
   come back in the type the session stored (`'1'` and `1` differ). An app that needs the original
   object keeps its own reference to it by `id`. The principal given to `IAuthSessionService.signIn`
   is stored as JSON, so give it a plain object.
-- **Ending every session of one user** is `signIn.sessionStamp` — see below.
+- **Ending every session of one user** is `signIn.sessionStamp` (else `accounts.sessionStamp`) — see
+  below.
 - **`IAuthSessionService.current(ctx)` reads the stored snapshot without re-checking it.** Use
   `ctx.request.user` for authorization. A reader fault or `refreshPrincipal` refusal can leave the
   snapshot present while this request is anonymous; a definite stamp mismatch deletes the auth
@@ -1168,6 +1172,26 @@ export function requireUser({ context }: { context: Context }, next: () => Promi
 remove `getSession` from the login route's imports: React Router refuses to build a route that keeps
 an import from a `.server.ts` module no loader or action uses.
 
+### Remember me
+
+`signIn(ctx, principal, { methods, remember })` chooses the session cookie's lifetime: `true` keeps
+the user signed in across browser restarts for `SessionPlugin`'s `rememberMaxAge`, `false` ends the
+session when the browser closes (a cookie without `Max-Age`; the server still ends it after
+`maxAge`). Omitted, the cookie stays as it was. `remember: true` without `rememberMaxAge` throws
+`TypeError` before the session is written.
+
+```typescript
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IRequestContext } from '@setu-ts/common';
+
+declare const ctx: IRequestContext;
+declare const form: { remember: boolean };
+
+await ctx.services
+  .get(CAPABILITIES.AUTH_SESSION)
+  .signIn(ctx, { id: 'alice' }, { methods: ['pwd'], remember: form.remember });
+```
+
 ### Signing out
 
 `app/routes/_app/logout.tsx` — the action:
@@ -1302,7 +1326,9 @@ app.router.post('/account/password', {
 });
 ```
 
-Two account flows are recipes rather than features:
+Password reset and email verification are features: see
+[Password reset and email verification](#password-reset-and-email-verification). Two related flows
+are recipes rather than features:
 
 - **Forced password reset.** Have `refreshPrincipal` add a claim such as `mustResetPassword: true`
   and register a middleware that refuses every route but the reset page while the claim is set.
@@ -1315,6 +1341,185 @@ Listing a user's sessions with their IP address and device needs a server-side s
 
 Not provided: the implicit and hybrid flows, the device flow, dynamic client registration, front-
 and back-channel logout, and account linking — `toPrincipal` decides what an identity maps to.
+
+## Signed values and signed links
+
+`AuthPlugin({ signedValues: {} })` registers `ISignedValues` under `CAPABILITIES.SIGNED_VALUES`. It
+signs a JSON value for a named purpose with an expiry; a value signed for one purpose never verifies
+for another. The token is `sv1.<kid>.<payload>.<mac>`, which no JWT verifier parses, so it is never
+accepted as an access token. Values are signed, not encrypted: whoever holds one can read it.
+
+Do not sign purpose tokens (a reset link, an invitation) with the JWT service: `JwtStrategy` accepts
+any JWT it can verify whose `type` is not `'refresh'` as a Bearer credential.
+
+The signing secret is `signedValues.secret` when set; otherwise it is read under `secretName`
+(default `SIGNING_SECRET`) from the secrets manager, then configuration, then the environment, in
+that order. It is at least 32 bytes and must differ from the JWT secret. For rotation, pass `secret`
+an array, or store a comma-separated value under `secretName`; the first entry signs (a literal
+`secret` string is one secret, commas included).
+
+```typescript
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IRequestContext } from '@setu-ts/common';
+
+declare const ctx: IRequestContext;
+
+const signed = ctx.services.get(CAPABILITIES.SIGNED_VALUES);
+const token = await signed.sign('team-invite', { team: 't1' }, { expiresIn: '2d' });
+const result = await signed.verify<{ team: string }>('team-invite', token);
+if (result.ok) console.log(result.value.team, new Date(result.expiresAt));
+else console.log(result.reason); // 'malformed' | 'invalid' | 'expired'
+```
+
+`bind` ties a value to text it does not carry: `verify` succeeds only with the same text, so binding
+state that must still hold at redemption (a version, an address) refuses the value while it differs.
+Restoring the old text makes the value verify again until it expires, so bind a version the
+application never reuses to end a value for good.
+
+**Signed links.** `signUrl` signs a route: the normalized path (`/a/../b` and `/b` are one path) and
+every query parameter, in order. Any other change, an added parameter included, refuses it. A raw
+space, control character or `#` in the target is refused: percent-encode it. `requireSignedUrl()`
+answers `403 Invalid Signature` for an altered, unsigned or expired link and does not run the
+handler. Pass `origin` to `signUrl` and `absolute: true` to the guard to bind the host too; relative
+links stay valid behind a proxy that rewrites the host. The HTTP method is signed too: a link is for
+`GET` unless you pass `method` (a `HEAD` request is checked as `GET`; signing a link for `HEAD` is
+refused), so a download link can never reach a `DELETE` route behind the same guard. Sign one link
+per method: a page whose form posts back to its own signed URL needs a second link signed for
+`POST`. Under multi-tenancy pass `tenant` to `signUrl`: the guard binds the request's resolved
+tenant, so a link signed for one tenant, or for none, is refused for any other.
+
+```typescript
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IRouterApi } from '@setu-ts/common';
+import { requireAuth, requireSignedUrl } from '@setu-ts/auth-plugin';
+
+declare const downloads: { canRead(userId: string, id: string): Promise<boolean> };
+
+export function registerDownloads(router: IRouterApi): void {
+  router.get('/downloads/:id', {
+    middleware: [requireSignedUrl()],
+    handler: (ctx) => ctx.response.json({ id: ctx.params['id'] }),
+  });
+  // The link grants access on its own, so sign only for a caller who may read the file.
+  router.post('/downloads/:id/link', {
+    middleware: [requireAuth()],
+    handler: async (ctx) => {
+      const id = ctx.params['id']!;
+      if (!(await downloads.canRead(ctx.request.user!.id, id))) return ctx.response.status(404).json({});
+      const signed = ctx.services.get(CAPABILITIES.SIGNED_VALUES);
+      const url = await signed.signUrl(`/downloads/${id}`, { expiresIn: '10m' });
+      return ctx.response.json({ url });
+    },
+  });
+}
+```
+
+## Password reset and email verification
+
+`AuthPlugin({ accounts })` registers `IAccountFlows` under `CAPABILITIES.ACCOUNT_FLOWS`. It needs
+`signedValues`, a registered mailer (`MailPlugin`) once a flow is configured, and your user records
+as an `AccountDirectory`. The application owns the routes and pages.
+
+```typescript
+import { AuthPlugin } from '@setu-ts/auth-plugin';
+import type { AccountDirectory } from '@setu-ts/auth-plugin';
+
+declare const directory: AccountDirectory;
+declare const users: { stamp(id: string): Promise<string | null> };
+
+AuthPlugin({
+  signIn: { providers: [], sessionStamp: (principal) => users.stamp(principal.id) },
+  signedValues: {},
+  accounts: {
+    directory,
+    passwordReset: { link: (token) => `https://app.example/password/reset?token=${token}` },
+    emailVerification: { link: (token) => `https://app.example/email/verify?token=${token}` },
+  },
+});
+```
+
+- **`link`** must return an absolute `http://` or `https://` URL with no space or control character:
+  a mail reader has no base for a relative one. Anything else throws `AccountFlowConfigurationError`
+  before a mail is sent (for a reset, logged at `warn`, since the reset answered already).
+- **The directory** returns `{ id, email, emailVerified, passwordHash }` from `findByEmail` and
+  `findById`, stores a `PasswordHasher` hash in `setPasswordHash` (conditionally, below), and
+  records a verified address in `markEmailVerified`, which writes only while the account still has
+  that address and returns whether it wrote. `findById` is called with the id read from a token
+  before its signature is checked, so treat it as caller-chosen input: look it up as a value, never
+  build a query from it.
+- **`requestPasswordReset(email)`** rejects a value that is not a plausible address (`RangeError`);
+  for any other it resolves at once, whether or not an account has the address; the lookup and the
+  mail run afterwards, so neither the answer nor its timing reveals an account. A delivery failure
+  is logged at `warn` without the address. Stopping the application waits up to 5 s for deliveries
+  in progress. On Workers, where the application never stops, a delivery outlives the response only
+  through `runtime.waitUntil`: pass `waitUntil` to `RuntimePlugin` in the Worker entry.
+- **`resetPassword(token, newPassword)`** answers `reset`, `invalid` or `expired`, and rejects an
+  empty or over-1024-character password with `RangeError`. The token is bound to the account's email
+  and current password hash, so once redeemed it is `invalid`, as is a token for an address the
+  account no longer has. `setPasswordHash(id, hash, { expectedHash, expectedEmail })` must write
+  only while both still match and answer whether it wrote
+  (`UPDATE … WHERE password_hash = ? AND email = ?`, or `updateVersioned`); of two redemptions
+  racing each other, the one whose write is refused answers `invalid`, as does one whose address
+  changed while the new password was being hashed.
+- **Sessions end on reset.** `resetPassword` reads the session stamp (`accounts.sessionStamp`, else
+  `signIn.sessionStamp`) before and after storing the hash and throws
+  `AccountFlowConfigurationError` when it did not change: derive the stamp from the password hash or
+  a version `setPasswordHash` bumps. There is one effective stamp: cookie sessions check
+  `signIn.sessionStamp`, else `accounts.sessionStamp`, so a reset ends them when `signIn` is
+  configured, and setting the two to different functions throws at construction. Pass the same
+  function as `RefreshTokenService`'s `sessionStamp` so a reset ends refresh-token families too.
+  Access tokens already issued live until they expire; `accessTokenRevocationStore` revokes them by
+  id.
+- **`sendEmailVerification(userId)`** answers `sent`, `already-verified` or `unknown-account`, and
+  propagates a mailer failure. **`verifyEmail(token)`** answers `verified`, `already-verified`,
+  `invalid` or `expired`; `markEmailVerified(id, email)` writes only while the account still has
+  that email and returns whether it wrote, and a refused write answers `invalid`.
+- **Lifetimes** default to `'1h'` for reset and `'24h'` for verification (`expiresIn`). A flow's
+  `mail.template` renders through the mailer with `{ link, expiresAt }` (`expiresAt` is an ISO-8601
+  string); without one a plain-text and HTML body is sent.
+
+```typescript
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IRouterApi } from '@setu-ts/common';
+
+export function registerPasswordRoutes(router: IRouterApi): void {
+  router.post('/password/forgot', async (ctx) => {
+    const body = await ctx.request.json<unknown>();
+    const email = (body as { email?: unknown } | null)?.email;
+    if (typeof email !== 'string') return ctx.response.status(400).json({ error: 'email' });
+    try {
+      await ctx.services.get(CAPABILITIES.ACCOUNT_FLOWS).requestPasswordReset(email);
+    } catch (error) {
+      if (error instanceof RangeError) return ctx.response.status(400).json({ error: 'email' });
+      throw error;
+    }
+    return ctx.response.status(202).json({ ok: true });
+  });
+  router.post('/password/reset', async (ctx) => {
+    const body = (await ctx.request.json<unknown>()) as { token?: unknown; password?: unknown } | null;
+    const token = body?.token;
+    const password = body?.password;
+    if (typeof token !== 'string' || typeof password !== 'string') {
+      return ctx.response.status(400).json({ error: 'body' });
+    }
+    try {
+      const outcome = await ctx.services
+        .get(CAPABILITIES.ACCOUNT_FLOWS)
+        .resetPassword(token, password);
+      return outcome.status === 'reset'
+        ? ctx.response.json({ ok: true })
+        : ctx.response.status(400).json({ error: outcome.status });
+    } catch (error) {
+      if (error instanceof RangeError) return ctx.response.status(400).json({ error: 'password' });
+      throw error;
+    }
+  });
+}
+```
+
+Three related flows stay recipes: **lockout** is `rateLimitMiddleware` keyed on the submitted
+address on the sign-in and reset routes; **password strength** is your own check before
+`resetPassword`; **issued API tokens** are `apiKey.validate` over hashed tokens you store.
 
 ## SAML 2.0 single sign-on
 
@@ -1812,6 +2017,15 @@ make `rotate(jti, successor)` and `revokeFamily(jti)` linearizable per family; t
 `save()` and `rotate()`. Sweeps remove only expired records; unexpired revoked records remain
 available for rotation reuse detection. No background timer is required.
 
+`sessionStamp` (`RefreshTokenOptions.sessionStamp` — pass the same function you give
+`signIn.sessionStamp`) records a digest of the user's stamp when a pair is issued; a refresh after
+the stamp changed refuses and revokes the whole family, as a `null` from `resolvePrincipal` does. A
+reader that throws propagates from `refresh()` and revokes nothing. Enabling it on a running service
+ends families issued before, for users whose stamp is not `null`. A custom `RefreshTokenStore` must
+keep the record's `stamp` field: a store that drops it makes every refresh of a user with a stamp
+refuse. A password reset through `IAccountFlows` changes the stamp, so it also ends refresh tokens
+issued by a `RefreshTokenService` given `sessionStamp`; one without it keeps refreshing.
+
 ```typescript
 import {
   AuthPlugin,
@@ -1838,6 +2052,7 @@ const runtime = app.services.get<IRuntimeServices>('runtime');
 
 declare const users: {
   findById(id: string): Promise<{ id: string; disabled: boolean; roles: string[] } | null>;
+  stamp(id: string): Promise<string | null>;
 };
 
 const refresh = new RefreshTokenService({
@@ -1851,6 +2066,7 @@ const refresh = new RefreshTokenService({
     return user === null || user.disabled ? null : { ...stored, roles: user.roles };
   },
   accessTokenRevocationStore: accessTokenRevocations,
+  sessionStamp: (principal) => users.stamp(principal.id), // ends the family on a password reset
 });
 
 const pair = await refresh.issue(principal); // { accessToken, refreshToken }
@@ -1858,18 +2074,19 @@ const next = await refresh.refresh(pair.refreshToken); // new pair; old token no
 await refresh.revoke(next!.refreshToken); // logout
 ```
 
-| Option                       | Type                          | Default     | Description                                                                                     |
-| ---------------------------- | ----------------------------- | ----------- | ----------------------------------------------------------------------------------------------- |
-| `jwt`                        | `IJwtService`                 | -           | Signs/verifies both tokens.                                                                     |
-| `store`                      | `RefreshTokenStore`           | -           | Rotation/revocation backend.                                                                    |
-| `runtime`                    | `IRuntimeServices`            | -           | `randomBytes` (jti) + `now()` (expiry).                                                         |
-| `accessToken.expiresIn`      | `string`                      | jwt default | Access-token lifetime.                                                                          |
-| `accessToken.audience`       | `string`                      | -           | `aud` on both tokens; enforced on verify.                                                       |
-| `accessToken.issuer`         | `string`                      | -           | `iss` on both tokens; enforced on verify.                                                       |
-| `refreshTokenExpiresIn`      | `string`                      | `'7d'`      | Refresh-token lifetime (JWT `exp` AND record).                                                  |
-| `resolvePrincipal`           | `RefreshPrincipal`            | -           | Required. Re-reads the user at each refresh; decides the roles, permissions and claims to mint. |
-| `refreshTokenFamilyMaxAge`   | `string`                      | `'30d'`     | Absolute lifetime of one sign-in's token family; fixed at `issue()`.                            |
-| `accessTokenRevocationStore` | `IAccessTokenRevocationStore` | -           | Shared access-token invalidation store; requires `accessToken.expiresIn`.                       |
+| Option                       | Type                          | Default     | Description                                                                                                                                                |
+| ---------------------------- | ----------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `jwt`                        | `IJwtService`                 | -           | Signs/verifies both tokens.                                                                                                                                |
+| `store`                      | `RefreshTokenStore`           | -           | Rotation/revocation backend.                                                                                                                               |
+| `runtime`                    | `IRuntimeServices`            | -           | `randomBytes` (jti) + `now()` (expiry).                                                                                                                    |
+| `accessToken.expiresIn`      | `string`                      | jwt default | Access-token lifetime.                                                                                                                                     |
+| `accessToken.audience`       | `string`                      | -           | `aud` on both tokens; enforced on verify.                                                                                                                  |
+| `accessToken.issuer`         | `string`                      | -           | `iss` on both tokens; enforced on verify.                                                                                                                  |
+| `refreshTokenExpiresIn`      | `string`                      | `'7d'`      | Refresh-token lifetime (JWT `exp` AND record).                                                                                                             |
+| `resolvePrincipal`           | `RefreshPrincipal`            | -           | Required. Re-reads the user at each refresh; decides the roles, permissions and claims to mint.                                                            |
+| `refreshTokenFamilyMaxAge`   | `string`                      | `'30d'`     | Absolute lifetime of one sign-in's token family; fixed at `issue()`.                                                                                       |
+| `accessTokenRevocationStore` | `IAccessTokenRevocationStore` | -           | Shared access-token invalidation store; requires `accessToken.expiresIn`.                                                                                  |
+| `sessionStamp`               | `SessionStamp`                | -           | Since 0.14.0. Records the stamp's digest at `issue()`; a refresh after it changed revokes the family. A custom store must keep `RefreshTokenRecord.stamp`. |
 
 Every `refresh()` re-reads the user through `resolvePrincipal` with the principal the presented
 token was minted for, and mints its roles, permissions and claims — so the new access token carries
@@ -2180,8 +2397,10 @@ MIT
 | `requireScopedPermission`           | function  |
 | `requireScopedRole`                 | function  |
 | `requireScopes`                     | function  |
+| `requireSignedUrl`                  | function  |
 | `respondQuotaExceeded`              | function  |
 | `safeReturnTo`                      | function  |
+| `AccountFlowConfigurationError`     | class     |
 | `AuthenticationUnavailableError`    | class     |
 | `AuthorizationDeniedError`          | class     |
 | `AuthPluginConfigurationError`      | class     |
@@ -2207,6 +2426,11 @@ MIT
 | `DEFAULT_MAX_PENDING_SAML_REQUESTS` | const     |
 | `DEFAULT_RATE_LIMIT_EXCLUDED_PATHS` | const     |
 | `DEFAULT_RATE_LIMIT_KEY_PREFIX`     | const     |
+| `AccountDirectory`                  | interface |
+| `AccountFlowOptions`                | interface |
+| `AccountFlowsOptions`               | interface |
+| `AccountMailOptions`                | interface |
+| `AccountRecord`                     | interface |
 | `ApiKeyOptions`                     | interface |
 | `AuthMiddlewareOption`              | interface |
 | `AuthorizationDiagnosticsOptions`   | interface |
@@ -2246,6 +2470,7 @@ MIT
 | `RefreshTokenRecord`                | interface |
 | `RefreshTokenStore`                 | interface |
 | `RequireAuthOptions`                | interface |
+| `RequireSignedUrlOptions`           | interface |
 | `ReserveAttemptResult`              | interface |
 | `ResourceServerOptions`             | interface |
 | `RoleDefinition`                    | interface |
@@ -2257,6 +2482,7 @@ MIT
 | `ScopedRbacOptions`                 | interface |
 | `ScopedRoleLimit`                   | interface |
 | `SessionAuthOptions`                | interface |
+| `SignedValuesOptions`               | interface |
 | `SignInConfig`                      | interface |
 | `SignInProviderBase`                | interface |
 | `StaticGrant`                       | interface |

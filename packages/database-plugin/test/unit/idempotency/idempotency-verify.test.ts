@@ -16,11 +16,23 @@ import { MemoryAdapter } from '../../../src/index.ts';
 import { DatabaseService } from '../../../src/services/database-service.ts';
 import { allRows, ENTITY, memoryService, storeOver } from '../../fixtures/idempotency-store.ts';
 
-/** The error the real `mongodb` driver raises inside a transaction on a standalone server. */
+/** The 7.x driver's rewrapped refusal inside a transaction on a standalone server. */
 function mongoStandaloneError(): Error {
-  const error = new Error('Transaction numbers are only allowed on a replica set member or mongos');
+  const error = new Error(
+    'This MongoDB deployment does not support retryable writes. Please add retryWrites=false to your connection string.',
+  );
   error.name = 'MongoServerError';
-  Object.assign(error, { code: 20, codeName: 'IllegalOperation' });
+  Object.assign(error, {
+    originalError: {
+      code: 20,
+      codeName: 'IllegalOperation',
+      errorResponse: {
+        errmsg: 'Transaction numbers are only allowed on a replica set member or mongos',
+        code: 20,
+        codeName: 'IllegalOperation',
+      },
+    },
+  });
   return error;
 }
 

@@ -96,14 +96,18 @@ describe('functional hosts and generated test tasks', () => {
       const source = contentsOf(files, file);
       expect(source).toContain('TRUSTED_PROXIES');
       expect(source).toContain('0.0.0.0/0');
-      expect(source).toMatch(/single IPv6 addresses|IPv6 proxies as single addresses/);
+      expect(source).toMatch(/IPv4 or IPv6 addresses or CIDRs/);
       expect(source).toContain('forwarded');
       expect(source).toContain('400');
     }
     expect(contentsOf(files, 'README.md')).toContain('## Behind a TLS proxy');
-    // Audit L1: `::/0` is compared literally and trusts nothing, so no file may claim it trusts all.
+    // M147: an IPv6 CIDR now matches its range, so `::/0` trusts every IPv6
+    // client exactly as `0.0.0.0/0` trusts every IPv4 one, and the IPv4-mapped
+    // `::ffff:0:0/96` normalizes to `0.0.0.0/0`: every file warns about all
+    // three.
     for (const file of ['.env', '.env.example', 'README.md']) {
-      expect(contentsOf(files, file)).not.toContain('::/0');
+      expect(contentsOf(files, file)).toContain('::/0');
+      expect(contentsOf(files, file)).toContain('::ffff:0:0/96');
     }
   });
   for (const target of ['node', 'deno', 'bun', 'cloudflare-workers'] as const) {

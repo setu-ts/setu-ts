@@ -1,7 +1,9 @@
 /** Node-only handle-based I/O, installed at the CLI executable's process boundary. */
 import { constants } from 'node:fs';
+import { Buffer } from 'node:buffer';
 import { randomBytes } from 'node:crypto';
-import { access, lstat, open, rename, unlink } from 'node:fs/promises';
+import { access, link, lstat, open, rename, unlink } from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import type { IFileSystem } from '@setu-ts/common';
 import { type ICliFileSystem, RegularFileWriteError } from './file-writer.ts';
@@ -64,6 +66,89 @@ export function regularFileWriteFlags(flags: {
   );
 }
 
+/** The most UTF-8 bytes of the target's name a temp name keeps. */
+const TEMP_STEM_BYTES = 64;
+
+/**
+ * The temp name a same-directory write uses: hidden, prefixed with (at most the
+ * first 64 bytes of) the target's name and uniquely suffixed, so a stray temp is
+ * recognisable, two temps cannot collide, and the name stays within the 255-byte
+ * limit of common filesystems for any target name that fits itself.
+ *
+ * @param path - The target the temp sits beside
+ * @returns The temp's path
+ */
+export function tempNameFor(path: string): string {
+  return join(
+    dirname(path),
+    `.${utf8Prefix(basename(path), TEMP_STEM_BYTES)}.setu-${randomBytes(16).toString('hex')}.tmp`,
+  );
+}
+
+/**
+ * The longest prefix of `text` that fits in `maxBytes` of UTF-8, cut only
+ * between code points.
+ *
+ * @param text - The text
+ * @param maxBytes - The byte budget
+ * @returns The prefix
+ */
+function utf8Prefix(text: string, maxBytes: number): string {
+  let bytes = 0;
+  let end = 0;
+  for (const char of text) {
+    const size = Buffer.byteLength(char, 'utf8');
+    if (bytes + size > maxBytes) break;
+    bytes += size;
+    end += char.length;
+  }
+  return text.slice(0, end);
+}
+
+/**
+ * Opens the temp exclusively (the O_CREAT|O_EXCL write flags), mapping a
+ * directory refusal onto the target's name.
+ *
+ * @param temp - The temp path
+ * @param path - The target the temp serves, the one named in any refusal
+ * @param mode - The temp's permission bits
+ * @returns The open handle
+ * @throws The mapped permission refusal, or the original error
+ */
+function openTempExclusive(temp: string, path: string, mode: number): Promise<FileHandle> {
+  return open(temp, regularFileWriteFlags(constants), mode).catch((cause: unknown) => {
+    // The temp name is ours, not the developer's: naming it in a refusal is
+    // noise, and it must never be mistaken for the target. The raw errno is
+    // kept as the cause for anyone diagnosing it.
+    if (
+      cause instanceof Error &&
+      'code' in cause &&
+      (cause.code === 'EACCES' || cause.code === 'EPERM')
+    )
+      throw new Error(`${path}: permission denied creating a file in ${dirname(path)}`, {
+        cause,
+      });
+    throw cause;
+  });
+}
+
+/**
+ * Writes every byte, or fails: a write that makes no progress is a failure.
+ *
+ * @param handle - The open temp
+ * @param path - The target named in a no-progress failure
+ * @param bytes - The bytes to write
+ * @throws The no-progress error
+ */
+async function writeEveryByte(handle: FileHandle, path: string, bytes: Uint8Array): Promise<void> {
+  let written = 0;
+  while (written < bytes.length) {
+    const { bytesWritten } = await handle.write(bytes, written, bytes.length - written, written);
+    if (bytesWritten === 0) throw new Error(`${path}: write made no progress`);
+    written += bytesWritten;
+  }
+}
+
 /**
  * Snapshots read-only, then replaces the directory entry with a fresh same-directory inode.
  * An existing target's temp is created owner-only (0o600), so its private bytes are never
@@ -73,7 +158,8 @@ export function regularFileWriteFlags(flags: {
  * attributes are not carried over. A new target's temp uses 0o666 minus the umask, or 0o600
  * when `options.secret` marks it as holding a generated secret.
  * Cleanup covers handled failures only: a process killed between temp creation and rename
- * can leave a .<name>.setu-<hex>.tmp file in the target directory.
+ * can leave a .<name>.setu-<hex>.tmp file in the target directory, where <name> is at most
+ * the first 64 bytes of the target's name.
  * @param path - Target whose parent chain the caller has checked.
  * @param bytes - Replacement bytes.
  * @param maxExistingBytes - Maximum prior content to retain for undo.
@@ -136,47 +222,21 @@ export async function writeRegularFile(
       throw new Error(`${path}: not writable`, { cause });
     });
   }
-  const temp = join(
-    dirname(path),
-    `.${basename(path)}.setu-${randomBytes(16).toString('hex')}.tmp`,
-  );
+  const temp = tempNameFor(path);
   let created = false;
   // rename is the only step that can alter the target; earlier failures leave it untouched.
   let renameStarted = false;
   // Thrown before rename, so the target is untouched: no undo is attempted.
   let ownerRefusal: Error | undefined;
   try {
-    const output = await open(
+    const output = await openTempExclusive(
       temp,
-      regularFileWriteFlags(constants),
+      path,
       existing === undefined && options?.secret !== true ? 0o666 : 0o600,
-    ).catch((cause: unknown) => {
-      // The temp name is ours, not the developer's: naming it in a refusal is
-      // noise, and it must never be mistaken for the target. The raw errno is
-      // kept as the cause for anyone diagnosing it.
-      if (
-        cause instanceof Error &&
-        'code' in cause &&
-        (cause.code === 'EACCES' || cause.code === 'EPERM')
-      )
-        throw new Error(`${path}: permission denied creating a file in ${dirname(path)}`, {
-          cause,
-        });
-      throw cause;
-    });
+    );
     created = true;
     try {
-      let written = 0;
-      while (written < bytes.length) {
-        const { bytesWritten } = await output.write(
-          bytes,
-          written,
-          bytes.length - written,
-          written,
-        );
-        if (bytesWritten === 0) throw new Error(`${path}: write made no progress`);
-        written += bytesWritten;
-      }
+      await writeEveryByte(output, path, bytes);
       if (existing !== undefined) {
         const tempStat = await output.stat();
         if (tempStat.uid !== existing.uid || tempStat.gid !== existing.gid) {
@@ -205,6 +265,136 @@ export async function writeRegularFile(
   }
 }
 
+/**
+ * Creates `path` with `bytes` only if nothing exists there, atomically: the
+ * temp is written and closed, then hard-linked into place. link(2) fails with
+ * EEXIST rather than replace anything, so a file, a directory or a link at the
+ * path keeps its place, untouched, and `false` is the answer. On a filesystem
+ * without hard links (link answers EPERM, ENOTSUP, EOPNOTSUPP or ENOSYS) the
+ * target is instead created in place with O_EXCL, which still never replaces
+ * anything. The temp is removed afterwards, with one immediate retry; a temp
+ * that still cannot be removed is left: a second link to the file after a
+ * successful link, an orphan otherwise. Any other failure propagates.
+ *
+ * @param path - Target whose parent chain the caller has checked.
+ * @param bytes - Contents of the file this call creates.
+ * @param options - `secret` creates the file owner-only (0o600).
+ * @returns Whether this call created `path`.
+ * @throws Any failure other than the existing target's EEXIST.
+ */
+export async function createNewFile(
+  path: string,
+  bytes: Uint8Array,
+  options?: { readonly secret?: boolean },
+): Promise<boolean> {
+  const mode = options?.secret === true ? 0o600 : 0o666;
+  const temp = tempNameFor(path);
+  let linked: LinkOutcome;
+  let opened = false;
+  try {
+    const output = await openTempExclusive(temp, path, mode);
+    opened = true;
+    try {
+      await writeEveryByte(output, path, bytes);
+    } finally {
+      await output.close();
+    }
+    linked = await linkNoReplace(temp, path);
+  } catch (cause) {
+    // Only a temp this call created is removed: an open refused with EEXIST
+    // means the name belongs to someone else.
+    if (opened) await removeTemp(temp).catch(() => undefined);
+    throw cause;
+  }
+  // Once the link has answered, the target's state is decided: a temp a scanner
+  // still holds must not turn a created file into a failure nothing rolls back.
+  // One immediate retry; a temp still left after it is a second link to a
+  // created file, or an orphan nothing points at after EEXIST or without hard links.
+  await removeTemp(temp).catch(() => removeTemp(temp).catch(() => undefined));
+  if (linked === 'unsupported') return await createExclusiveInPlace(path, bytes, mode);
+  return linked === 'linked';
+}
+
+/** What link(2) answered: placed, the path already exists, or no hard links on this filesystem. */
+type LinkOutcome = 'linked' | 'exists' | 'unsupported';
+
+/** link(2) error codes that mean the filesystem makes no hard links (vfat, some network mounts). */
+const NO_HARD_LINKS = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS']);
+
+/**
+ * Hard-links the temp into place.
+ *
+ * @param temp - The written, closed temp
+ * @param path - The target
+ * @returns The outcome
+ * @throws Any other link failure
+ */
+async function linkNoReplace(temp: string, path: string): Promise<LinkOutcome> {
+  try {
+    await link(temp, path);
+    return 'linked';
+  } catch (cause) {
+    const code = cause instanceof Error && 'code' in cause ? cause.code : undefined;
+    if (code === 'EEXIST') return 'exists';
+    if (typeof code === 'string' && NO_HARD_LINKS.has(code)) return 'unsupported';
+    throw cause;
+  }
+}
+
+/**
+ * The fallback where hard links are unavailable: the target itself opened with
+ * O_CREAT|O_EXCL|O_NOFOLLOW, which still never replaces anything, though a
+ * reader may see the file before its last byte. A failed write removes it.
+ *
+ * @param path - The target
+ * @param bytes - Its contents
+ * @param mode - Its permission bits
+ * @returns Whether this call created `path`
+ */
+async function createExclusiveInPlace(
+  path: string,
+  bytes: Uint8Array,
+  mode: number,
+): Promise<boolean> {
+  let output: FileHandle;
+  try {
+    output = await openTempExclusive(path, path, mode);
+  } catch (cause) {
+    if (cause instanceof Error && 'code' in cause && cause.code === 'EEXIST') return false;
+    throw cause;
+  }
+  try {
+    try {
+      await writeEveryByte(output, path, bytes);
+    } finally {
+      await output.close();
+    }
+  } catch (cause) {
+    // removeTemp treats an already-missing file as removed.
+    await removeTemp(path).catch((cleanup: unknown) => {
+      // A partial file left behind would read as "already exists" next time.
+      throw new Error(
+        `${path}: the write failed and the partial file could not be removed; delete it and run the command again`,
+        { cause: new AggregateError([cause, cleanup]) },
+      );
+    });
+    throw cause;
+  }
+  return true;
+}
+
+/**
+ * Removes a temp; its absence (it was never created) is the expected no-op.
+ *
+ * @param temp - The temp path
+ */
+async function removeTemp(temp: string): Promise<void> {
+  await unlink(temp).catch((cleanup: unknown) => {
+    if (cleanup instanceof Error && 'code' in cleanup && cleanup.code === 'ENOENT') return;
+    throw cleanup;
+  });
+}
+
 /** Keeps adapter methods bound to their original receiver when adding the CLI capability. */
 export function withRegularFileReads(fs: IFileSystem): ICliFileSystem {
   return {
@@ -219,6 +409,7 @@ export function withRegularFileReads(fs: IFileSystem): ICliFileSystem {
     ...(fs.readStream === undefined ? {} : { readStream: fs.readStream.bind(fs) }),
     readRegularFile,
     writeRegularFile,
+    createNewFile,
     canWrite: async (path: string) => {
       // The writer always creates a temp file beside the target and renames it
       // over, so the directory must be writable even when the target is.

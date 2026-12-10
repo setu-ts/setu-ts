@@ -7,6 +7,7 @@
 import type {
   DeadlineOptions,
   IConfig,
+  IFileSystem,
   ILogger,
   IPlugin,
   IPluginContext,
@@ -28,6 +29,7 @@ import type {
   SecretsProviderOptions,
   SecretsProviderType,
 } from '../interfaces/index.ts';
+import type { CredentialsFileOptions } from '../interfaces/index.ts';
 import { SecretsService } from '../services/secrets-service.ts';
 import { createSecretsFieldKeyring, validateFieldKeysOption } from '../services/field-keyring.ts';
 import { EnvProvider } from '../providers/env-provider.ts';
@@ -35,6 +37,10 @@ import { AwsKmsProvider } from '../providers/aws-kms.ts';
 import { GcpSecretManagerProvider } from '../providers/gcp-secret-manager.ts';
 import { AzureKeyVaultProvider } from '../providers/azure-key-vault.ts';
 import { HashiCorpVaultProvider } from '../providers/vault.ts';
+import {
+  CredentialsFileProvider,
+  validateCredentialsFileOptions,
+} from '../providers/credentials-file.ts';
 import { VERSION } from '../version.ts';
 
 /** Plugin name — matches the package name without the scope. */
@@ -53,6 +59,7 @@ const DEFAULT_PROVIDER: SecretsProviderType = 'env';
  *   AWS, GCP and Azure providers
  * @param config - Config fallback for the env provider (strings only); pass it
  *   only when the fallback is enabled
+ * @param files - The file system and Web Crypto, for the credentials-file provider
  * @returns The provider adapter
  * @throws {Error} If the provider type is unsupported
  */
@@ -62,8 +69,20 @@ export function createProvider(
   env: Readonly<Record<string, string | undefined>>,
   timing?: DeadlineOptions['timing'],
   config?: IConfig,
+  files?: { readonly fs: IFileSystem | undefined; readonly subtle: SubtleCrypto },
 ): SecretProvider {
   switch (type) {
+    case 'credentials-file':
+      if (files === undefined) {
+        throw new Error(
+          'The credentials-file provider needs the runtime file system and Web Crypto.',
+        );
+      }
+      return new CredentialsFileProvider(options.credentialsFile as CredentialsFileOptions, {
+        env,
+        fs: files.fs,
+        subtle: files.subtle,
+      });
     case 'aws-kms':
       return new AwsKmsProvider({
         region: options.region,
@@ -154,6 +173,10 @@ export function SecretsPlugin(options?: SecretsPluginOptions): IPlugin {
   const useConfigFallback = providerType === 'env' && configFallbackOption !== false;
   const fieldKeys = options?.fieldKeys;
   if (fieldKeys !== undefined) validateFieldKeysOption(fieldKeys);
+  // Validated here so a bad file option fails construction, not start.
+  if (providerType === 'credentials-file') {
+    validateCredentialsFileOptions(providerOptions.credentialsFile);
+  }
 
   return {
     name: PLUGIN_NAME,
@@ -176,6 +199,7 @@ export function SecretsPlugin(options?: SecretsPluginOptions): IPlugin {
         ctx.runtime.env,
         resolveProbeTiming(ctx.runtime),
         config,
+        { fs: ctx.runtime.fs, subtle: ctx.runtime.subtle },
       );
       await provider.connect();
 

@@ -24,6 +24,7 @@ import {
 import { runBuildCommand } from './commands/build.ts';
 import { runCheckCommand } from './commands/check.ts';
 import { runClientCommand } from './commands/client.ts';
+import { runCredentialsCommand } from './commands/credentials.ts';
 import { runSyncCommand } from './commands/sync.ts';
 import { runGenerateCommand } from './commands/generate.ts';
 import { runAddCommand } from './commands/add.ts';
@@ -68,7 +69,11 @@ export interface CliDependencies {
    * @since 0.13.0
    */
   readonly secret?: () => string;
-  /** The filesystem all reads and writes go through. */
+  /**
+   * The filesystem all reads and writes go through. `setu credentials init` also needs
+   * `createNewFile` (an exclusive create, which the `setu` command's own file system has) and
+   * refuses without it.
+   */
   readonly fs: IFileSystem;
   /** The working directory commands resolve relative paths against (absolute). */
   readonly cwd: string;
@@ -137,6 +142,7 @@ function printHelp(log: (message: string) => void): void {
   log(`  build                          Bundle a Node service for production`);
   log(`  check                          Check CLI-owned wiring (read-only)`);
   log(`  client                         Generate or check the typed API client`);
+  log(`  credentials init               Create an encrypted credentials file and its key`);
   log(`  sync                           Regenerate CLI-managed project and workspace files`);
   log(`  agents                         Write or check this project's AGENTS.md brief`);
   log(`  adopt                          Convert this project into a workspace`);
@@ -321,6 +327,9 @@ export async function runCli(argv: readonly string[], rawDeps: CliDependencies):
 
       case 'client':
         return await runClientCommand(rest, deps);
+
+      case 'credentials':
+        return await runCredentialsCommand(rest, deps);
 
       case 'sync':
         return await runSyncCommand(rest, deps);

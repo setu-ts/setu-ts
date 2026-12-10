@@ -355,15 +355,16 @@ export function toDriverId(
  * Tests whether a repository id is a 24-hex string the driver can construct an
  * `ObjectId` from.
  *
- * The `typeof value === 'string'` half is load-bearing rather than defensive:
- * the real driver's `ObjectId.isValid` returns `true` for **any number**
- * (measured on `mongodb@6.21.0` — `isValid(5)`, `isValid(0)` and
- * `isValid(1234567890)` are all `true`), while `new ObjectId('5')` throws
- * `BSONError: input must be a 24 character hex string, 12 byte Uint8Array, or
- * an integer`. `IDataSource.findById`/`update`/`delete` accept an `EntityKey`,
- * whose scalar arms are `string` and `number`, so a collection keyed by
- * application-assigned numbers reached that throw on every entry point under
- * the default `'auto'` mapping.
+ * The `typeof value === 'string'` half keeps the conversion to strings: the
+ * driver's `isValid` also answers `true` for a 12-byte `Uint8Array` and an
+ * existing `ObjectId`. On `mongodb@7.10.0` it answers `false` for every number
+ * (`isValid(5)`, `isValid(0)` and `isValid(1234567890)`), so a numeric
+ * application key passes through unchanged; the 6.x driver answered `true` for
+ * every number while `new ObjectId('5')` threw `BSONError: input must be a 24
+ * character hex string, 12 byte Uint8Array, or an integer`. `IDataSource
+ * .findById`/`update`/`delete` accept an `EntityKey`, whose scalar arms are
+ * `string` and `number`, so the guard keeps a numeric key from reaching a
+ * constructor that cannot take one.
  *
  * @param value - The repository id value
  * @param objectIdCtor - The driver `ObjectId` constructor

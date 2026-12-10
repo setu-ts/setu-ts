@@ -239,7 +239,7 @@ and set `maxBodyBytes` to the same value: a higher one admits an undeclared body
 | `trustProxy?`         | `boolean`                      | `false`           | Read IP from proxy header                                                    |
 | `ipHeader?`           | `string`                       | `X-Forwarded-For` | Proxy header name                                                            |
 | `forwardedHeader?`    | `'x-forwarded' \| 'forwarded'` | `'x-forwarded'`   | Read exactly one header family; `'forwarded'` conflicts with `ipHeader`      |
-| `trustedProxies?`     | `readonly string[]`            | —                 | Proxy addresses or IPv4 CIDR blocks; resolves rightmost-untrusted            |
+| `trustedProxies?`     | `readonly string[]`            | —                 | Proxy addresses or IPv4 or IPv6 CIDR blocks; resolves rightmost-untrusted    |
 | `proxyHops?`          | `number`                       | —                 | The nth entry from the right, when proxies have no fixed address             |
 | `trustForwardedHost?` | `boolean`                      | `false`           | Believe the rightmost `X-Forwarded-Host` (proxy must write it); since 0.13.0 |
 
@@ -250,7 +250,7 @@ environment variable resolves `undefined` for every caller, which silently degra
 keyed on the client IP to one shared bucket. A `trustedProxies` entry whose CIDR width is not plain
 digits is refused the same way: `Number('')` is `0`, so `'10.0.0.1/'` would otherwise compile to a
 `/0` matcher that trusts every IPv4 address. Omit the slash to compare an entry literally, which is
-already how a bare address and an IPv6 CIDR are handled.
+already how a bare address is handled.
 
 Node, Deno and Bun populate `IRequest.ip` with the **socket peer**, which behind a proxy is the
 proxy. Without `trustProxy`, that peer is published as `CLIENT_IP_STATE_KEY`. With `trustedProxies`,
@@ -258,10 +258,12 @@ the peer is appended to the chain before walking right to left: a direct client 
 identity by forging `X-Forwarded-For`. Every published address is normalized: an IPv4-mapped peer or
 hop such as `::ffff:10.1.2.3` (or its hexadecimal spelling `::ffff:a01:203`) becomes `10.1.2.3`, and
 an IPv6 address is published in canonical lowercase compressed form (`2001:DB8:0::1` becomes
-`2001:db8::1`). Native IPv6 proxies must be listed literally; a literal is normalized the same way
-before comparison. IPv6 CIDR expansion is not supported. `proxyHops` and the leftmost default keep
-their header-only selection and do not check the peer; prefer `trustedProxies` for stable proxy
-addresses.
+`2001:db8::1`). Native IPv6 proxies are listed literally or as IPv6 CIDRs, which match their whole
+range; a literal is normalized the same way before comparison. An IPv4-mapped CIDR such as
+`::ffff:10.0.0.0/104` matches IPv4 candidates on the first `width − 96` bits of their 32; the full
+IPv4-mapped range `::ffff:0:0/96` normalizes to `0.0.0.0/0`, so listing it trusts every IPv4 client.
+`proxyHops` and the leftmost default keep their header-only selection and do not check the peer;
+prefer `trustedProxies` for stable proxy addresses.
 
 Every examined `X-Forwarded-For` or custom `ipHeader` entry must be an IP address. Numeric ports are
 stripped from IPv4 and bracketed IPv6 entries; an unbracketed IPv6 entry never carries a port. An
@@ -310,6 +312,36 @@ Workers and plain `adapter.fetch()` calls have no socket peer. On Cloudflare Wor
 It vouches for the client address only: the public origin there comes from the request URL, which
 Workers already receives as the public one. Build security-sensitive links, such as password resets,
 from a configured base URL.
+
+#### IP allow and deny lists belong at the edge
+
+The plugin resolves the client address; it does not block addresses. Put allow and deny lists in the
+proxy, load balancer, WAF or firewall in front of the application, where a refused request never
+reaches it. For the rare route that must check an address itself, compare `CLIENT_IP_STATE_KEY` in a
+route middleware. It is only as trustworthy as its resolution. On Node, Deno and Bun, use it without
+`trustProxy` (the socket peer) or with `trustedProxies`, which walks from the socket peer; in
+leftmost or `proxyHops` mode the client writes the header the address comes from. A request with no
+socket peer — Cloudflare Workers, or an in-process `adapter.fetch()` — gives `trustedProxies`
+nothing to anchor to, so it reads the header as written: on Workers use the setup above,
+`ipHeader: 'CF-Connecting-IP'`, a header Cloudflare overwrites, and never `X-Forwarded-For`.
+Addresses are normalized (an IPv4-mapped address reads as dotted IPv4; IPv6 is lowercase and
+compressed), so compare against that form:
+
+```typescript
+import { CLIENT_IP_STATE_KEY } from '@setu-ts/common';
+import type { MiddlewareFunction } from '@setu-ts/common';
+
+const OFFICE = new Set(['203.0.113.7', '2001:db8::7']);
+
+export const officeOnly: MiddlewareFunction = async (ctx, next) => {
+  const ip = ctx.state.get(CLIENT_IP_STATE_KEY);
+  if (typeof ip !== 'string' || !OFFICE.has(ip)) {
+    ctx.response.status(403).json({ error: 'Forbidden' });
+    return;
+  }
+  await next();
+};
+```
 
 ### SecurityHeadersOptions
 

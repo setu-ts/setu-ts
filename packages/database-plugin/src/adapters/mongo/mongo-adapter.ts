@@ -228,12 +228,15 @@ export class MongoAdapter implements IDatabaseAdapter {
    * Opens a driver session and calls `startTransaction()`.
    *
    * A deployment without a replica set does NOT fail here on the real
-   * `mongodb` driver: measured against a standalone `mongo:8` (M107),
-   * `startTransaction()` resolves, and the refusal surfaces at the FIRST
-   * operation inside the transaction — a read and a write alike — as the
-   * driver's own, unwrapped `MongoServerError` with `code: 20` and
-   * `codeName: 'IllegalOperation'` ("Transaction numbers are only allowed on a
-   * replica set member or mongos"). It never fails at `connect()`. The
+   * `mongodb` driver: measured on `mongodb@7.10.0` against a standalone
+   * `mongo:7`, `startTransaction()` resolves, and the refusal surfaces at the
+   * FIRST operation inside the transaction — a read and a write alike. On the
+   * write path the driver rewraps the server's refusal in a retryable-writes
+   * `MongoServerError` ("This MongoDB deployment does not support retryable
+   * writes…"); the server's `code: 20`, `codeName: 'IllegalOperation'`
+   * ("Transaction numbers are only allowed on a replica set member or mongos")
+   * is under `originalError`, not on the outer error. A first read can still
+   * surface the server error directly. It never fails at `connect()`. The
    * {@linkcode MongoTransactionUnavailableError} wrapping below applies only
    * to a driver whose `startTransaction()` itself throws, which the real
    * driver does not.

@@ -57,7 +57,8 @@ export class TransactionalStoreUnavailableError extends Error {
    *   the idempotency record cannot be made to share the business partition.
    * - `'bigtable-unsupported'` — Bigtable allows one row per transaction.
    * - `'mongodb-standalone'` — the server refused a transaction (code `20`,
-   *   `IllegalOperation`): MongoDB transactions need a replica set.
+   *   `IllegalOperation`; directly on 6.x, or under `originalError` when the
+   *   7.x driver rewraps it): MongoDB transactions need a replica set.
    * - `'entity-unavailable'` — anything else: the idempotency entity is
    *   missing or unreadable.
    */

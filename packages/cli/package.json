@@ -53,6 +53,7 @@
     "@babel/parser": "^7.29.14",
     "@setu-ts/common": "workspace:^",
     "@setu-ts/runtime": "workspace:^",
+    "@setu-ts/secrets-plugin": "workspace:^",
     "esbuild": "~0.28.0",
     "prettier": "^3.9.10",
     "tsx": "^4.23.0"

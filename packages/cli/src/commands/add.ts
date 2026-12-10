@@ -18,7 +18,12 @@ import { ZERO_CONFIG_WIRINGS } from '../utils/plugin-wirings.ts';
 
 import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
 import { devtoolRuntimeRefusal } from '../devtool/planner.ts';
-import { parseConfigAst } from '../diagnostics/config-ast.ts';
+import {
+  parseConfigAst,
+  type AuthSignedValuesState,
+  type FactSource,
+  type SessionOptionsFact,
+} from '../diagnostics/config-ast.ts';
 import {
   existingDrizzleDialect,
   otherSchemaToolRefusal,
@@ -61,6 +66,15 @@ import {
   writeFiles,
 } from '../utils/file-writer.ts';
 import { isMissingPath } from '../utils/filesystem-errors.ts';
+import {
+  assignedEnvValue,
+  planAddEnvVariable,
+  planIgnoreEntries,
+  planMemberEnvFileRecord,
+  planSecretEnvFileGuards,
+  readProjectText,
+  withEnvVariable,
+} from '../utils/env-planning.ts';
 import { frameworkSpecifier } from '../templates/framework-specifier.ts';
 import { generateSecret } from '../templates/secret.ts';
 import { operatorSecretFiles } from '../workspace/operator-secrets.ts';
@@ -117,6 +131,7 @@ import { renderPluginCall } from '../utils/render-call.ts';
 import {
   installSearchDirs,
   unknownWorkspaceRedisClient,
+  workspaceManifestRefusal,
   workspaceMemberOf,
 } from '../app-loader.ts';
 import {
@@ -130,7 +145,6 @@ import {
   type WorkspaceMember,
 } from '../workspace/manifest.ts';
 import { memberTransportModule } from '../workspace/rewire.ts';
-import { COMPOSE_FILE, DOCKERIGNORE, workspaceContainerFiles } from '../workspace/compose.ts';
 import { renderTransportSection, replaceTransportSection } from '../workspace/root-files.ts';
 import { applyTransportChange } from './workspace.ts';
 import { TRANSPORT_EXPORTS, TRANSPORT_SPECIFIER } from '../workspace/transport-module.ts';
@@ -472,17 +486,30 @@ export function addSeam(bare: string, installed: ReadonlySet<string>): AddSeam |
 }
 
 /** The concrete registration to show when configuration belongs to the application. */
-function registrationLine(bare: string): string | undefined {
+function registrationLine(
+  bare: string,
+  signedValues = false,
+  rememberSeconds?: number,
+): string | undefined {
   const zero = ZERO_CONFIG_WIRINGS.get(bare);
   if (zero !== undefined) return `${zero.symbol}()`;
   if (bare === 'mcp-plugin') return 'McpPlugin({})';
   if (bare === 'di-plugin') return 'DiPlugin()';
   // `rbac` is what registers the authorization service a generated guard asks;
-  // without it every permission check answers 501.
+  // without it every permission check answers 501. `signedValues` joins the call
+  // only when this run left the dotenv file holding both signing secrets usable
+  // and different.
   if (bare === 'auth-plugin') {
-    return 'AuthPlugin({ jwt: {}, rbac: { roles: {} } })';
+    return signedValues
+      ? 'AuthPlugin({ jwt: {}, rbac: { roles: {} }, signedValues: {} })'
+      : 'AuthPlugin({ jwt: {}, rbac: { roles: {} } })';
   }
-  if (bare === 'session-plugin') return 'SessionPlugin()';
+  // `--remember` gives the printed call the lifetime the written call carries,
+  // so a project the CLI never writes still sees it.
+  if (bare === 'session-plugin')
+    return rememberSeconds === undefined
+      ? 'SessionPlugin()'
+      : `SessionPlugin({ rememberMaxAge: ${rememberSeconds} })`;
   if (bare === 'telemetry-plugin') {
     return "TelemetryPlugin({ serviceName: '<service-name>', exporter: 'console' })";
   }
@@ -729,14 +756,23 @@ function withBareCallSeam(source: string, bare: string, seam: AddSeam): string |
  * @param source - The config source
  * @param bare - Bare package name of the provider
  * @param seam - The merged options and the barrel imports they read
+ * @param symbol - The provider's factory export, when it is not in
+ *   {@linkcode ZERO_CONFIG_WIRINGS}: `auth-plugin` is a configured provider, and
+ *   `signedValues` merges into its call the same way a transport merges into a
+ *   zero-config one.
  * @returns The rewritten source, or `undefined` when the call cannot be merged
  */
-function withCallArgumentEntries(source: string, bare: string, seam: AddSeam): string | undefined {
+function withCallArgumentEntries(
+  source: string,
+  bare: string,
+  seam: AddSeam,
+  symbol?: string,
+): string | undefined {
   const plan = barrelImportPlan(source, seam.imports, true);
   if (plan === undefined) return undefined;
-  const provider = ZERO_CONFIG_WIRINGS.get(bare);
-  if (provider === undefined) return undefined;
-  const binding = providerBinding(source, bare, provider.symbol);
+  const factory = symbol ?? ZERO_CONFIG_WIRINGS.get(bare)?.symbol;
+  if (factory === undefined) return undefined;
+  const binding = providerBinding(source, bare, factory);
   const scope = factoryScope(source);
   if (binding === undefined || scope === undefined) return undefined;
   const body = scope.code.slice(scope.start, scope.end);
@@ -910,21 +946,97 @@ function printNodeRedisImportNote(
 /**
  * The X89-3 full-stack password sign-in recipe: the starter's own login writes
  * `userEmail`, so a password-only sign-in needs the recipe, not the starter
- * README. Printed beside the guidance and beside the arm this run wrote.
+ * README. Printed beside the guidance and beside the arm this run wrote. When
+ * `--signed-values` was given and no registration sets it, the recipe's arm
+ * carries `signedValues: {}` too, so every run names where to set it.
  *
  * @param log - Where guidance goes
+ * @param signedValues - Whether this run was given `--signed-values`, so the
+ *   recipe's arm carries `signedValues: {}` as well
  */
-function printAuthSignInRecipe(log: (line: string) => void): void {
+function printAuthSignInRecipe(log: (line: string) => void, signedValues = false): void {
   log(
     `  The full-stack password sign-in recipe: ${siteUrl(
       'packages/auth-plugin/#in-the-full-stack-template',
     )}`,
   );
   log(
-    '  Its arm: auth: { signIn: { providers: [] }, local: { verify: (email, password, request) => <your credential check> } }',
+    signedValues
+      ? '  Its arm: auth: { signIn: { providers: [] }, local: { verify: (email, password, request) => <your credential check> }, signedValues: {} }'
+      : '  Its arm: auth: { signIn: { providers: [] }, local: { verify: (email, password, request) => <your credential check> } }',
   );
   log(
     '  JWT_SECRET (written to the dotenv file) is read only when the arm also configures jwt; that recipe does not.',
+  );
+}
+
+/**
+ * The one line a `signedValues` merge prints when the configuration's
+ * registration cannot be confirmed under the direct-only rule: the parser-held
+ * registration the command does not count says to check it by hand.
+ */
+const SIGNED_VALUES_UNCONFIRMED_LINE =
+  '  Could not confirm signedValues in setu.config.ts; check the AuthPlugin registration.';
+
+/**
+ * Prints the one line a refused `signedValues` merge gets: the unconfirmed
+ * registration, or the call to set, beside the starter's arm only when the fact
+ * read that arm.
+ *
+ * @param config - The configuration as it stands after this run's edits
+ * @param signedValues - The config AST's state for the auth registration
+ * @param source - Which registration the fact read: the starter's arm, a direct
+ *   `AuthPlugin` call, or `unconfirmed` when the registration is not written
+ *   directly. A direct call gets the direct-call wording even beside a starter,
+ *   because naming the starter's arm there would register the plugin a second
+ *   time.
+ * @param log - Where guidance goes
+ */
+function printSignedValuesRefusal(
+  config: string | undefined,
+  signedValues: AuthSignedValuesState,
+  source: FactSource,
+  log: (line: string) => void,
+): void {
+  if (config === undefined || signedValues === 'set') return;
+  if (source === 'unconfirmed' || signedValues === 'unknown') {
+    log(SIGNED_VALUES_UNCONFIRMED_LINE);
+    return;
+  }
+  const arm = source === 'call' ? undefined : composingStarter(config)?.arms.get('auth-plugin');
+  // An existing registration keeps its other keys (`signIn`, `local`, `apiKey`,
+  // …): the key to add is named, never a whole replacement value that would drop
+  // them. Only a starter with no registration at all is shown a whole arm.
+  if (arm !== undefined) {
+    log(
+      source === 'arm'
+        ? `  signedValues: {} was not merged into the AuthPlugin call: its starter owns the ${arm} arm. ` +
+            `Inside its existing ${arm} arm, add: signedValues: {}`
+        : `  signedValues: {} was not merged into the AuthPlugin call: its starter owns the ${arm} arm. ` +
+            `The call to set: ${arm}: { jwt: {}, rbac: { roles: {} }, signedValues: {} }.`,
+    );
+    return;
+  }
+  log(
+    source === 'call'
+      ? "  signedValues: {} was not merged into the AuthPlugin call: the CLI could not rewrite this call. Add signedValues: {} to the existing AuthPlugin call's options in setu.config.ts."
+      : '  signedValues: {} was not merged into the AuthPlugin call: the CLI could not rewrite this call. ' +
+          'The call to set: AuthPlugin({ jwt: {}, rbac: { roles: {} }, signedValues: {} }).',
+  );
+}
+
+/**
+ * The account-flows recipe: the command never generates an
+ * `accounts` option, because the directory is the application's own user table.
+ * Printed for every `setu add auth`, with or without `--signed-values`.
+ *
+ * @param log - Where guidance goes
+ */
+function printAccountFlowsRecipe(log: (line: string) => void): void {
+  log(
+    `  Password reset and email verification need an AccountDirectory over your own user table: ${siteUrl(
+      'packages/auth-plugin/#password-reset-and-email-verification',
+    )}`,
   );
 }
 
@@ -1001,6 +1113,24 @@ function printWorkersIdempotencyNote(log: (line: string) => void): void {
  * @param transactionalCall - The whole transactional call a refused write beside
  *   agent-runs would have made; printed instead of the bare registration, which
  *   AgentRunsPlugin refuses
+ * @param signedValues - Whether this run left the dotenv file holding both of
+ *   AuthPlugin's signing secrets usable and different, so the printed call
+ *   carries `signedValues: {}` too
+ * @param rememberSeconds - The remember-me lifetime `--remember` chose, so a
+ *   printed session call carries it exactly as a written one does
+ * @param sessionOptions - The session options fact read from the configuration
+ *   as it was read, so an existing session arm is told the key to add inside it
+ *   rather than a whole-arm value that would drop its other keys
+ * @param optionSource - Where the config AST found this auth or session
+ *   plugin's registration: a direct call (`call`), or a call it cannot read
+ *   (`unconfirmed` with an `AuthPlugin`/`SessionPlugin` call written), is the
+ *   registration already, so the starter's arm is never named beside it. An
+ *   `unconfirmed` reading with no call is the starter's arm and keeps the arm
+ *   guidance, without `signedValues` or `rememberMaxAge` in it: the arm could
+ *   not be read, so its could-not-confirm line already covers them
+ * @param optionCallWritten - Whether the parser found an `AuthPlugin` or
+ *   `SessionPlugin` factory call (renamed imports included), or could not
+ *   decide, so a call may exist
  */
 function printWiringNote(
   source: string | undefined,
@@ -1010,6 +1140,11 @@ function printWiringNote(
   transportArgs?: string,
   armArgs?: string,
   transactionalCall?: string,
+  signedValues = false,
+  rememberSeconds?: number,
+  sessionOptions?: SessionOptionsFact,
+  optionSource?: FactSource,
+  optionCallWritten = false,
 ): void {
   if (bare === 'mcp-plugin') {
     log(
@@ -1025,6 +1160,27 @@ function printWiringNote(
     const arm = starter.arms.get(bare);
     if (arm !== undefined) {
       const fullStack = starter.symbol === 'createFullStackAppFromConfig';
+      // A direct call beside the starter is the registration: naming the arm
+      // too would register the plugin a second time and fail at boot.
+      if (
+        (bare === 'auth-plugin' || bare === 'session-plugin') &&
+        (optionSource === 'call' || (optionSource === 'unconfirmed' && optionCallWritten))
+      ) {
+        const symbol = bare === 'auth-plugin' ? 'AuthPlugin' : 'SessionPlugin';
+        log(
+          optionSource === 'call'
+            ? `  setu.config.ts registers ${symbol} directly beside ${starter.symbol}; it was left as it is.`
+            : `  Could not confirm the ${symbol} registration in setu.config.ts; it was left as it is, and ${starter.symbol}'s ${arm} arm is not named beside it.`,
+        );
+        return;
+      }
+      // An arm the CLI could not read already got its could-not-confirm line for
+      // `--signed-values` / `--remember`: the arm guidance below never repeats it
+      // or prints a replacement value carrying those keys.
+      if ((bare === 'auth-plugin' || bare === 'session-plugin') && optionSource === 'unconfirmed') {
+        signedValues = false;
+        rememberSeconds = undefined;
+      }
       if (bare === 'messaging-plugin' || bare === 'queue-plugin') {
         const key = bare === 'messaging-plugin' ? 'messaging' : 'queue';
         const flag = key === 'messaging' ? 'broker' : 'queue';
@@ -1086,12 +1242,24 @@ function printWiringNote(
         return;
       }
       if (
-        fullStack &&
+        (fullStack || bare === 'session-plugin') &&
         source !== undefined &&
-        starterArmSet(source, arm, true) === true &&
+        // An auth or session arm written as `undefined`, `null` or `false`
+        // registers nothing, so it is not "already set" for these two plugins.
+        starterArmSet(source, arm, bare !== 'session-plugin' && bare !== 'auth-plugin') === true &&
         (seam === undefined || starterReferencesSeam(source, arm, seam))
       ) {
         log(`  setu.config.ts already sets its ${arm} arm; it was left as it is.`);
+        // The lifetime `--remember` chose still has to reach the arm: the arm is
+        // the developer's, so the key to add inside it is named, never written
+        // into it and never printed as a whole-arm value that would drop the
+        // arm's other keys. Every starter's session arm is treated the same.
+        if (
+          bare === 'session-plugin' &&
+          rememberSeconds !== undefined &&
+          sessionOptions !== undefined
+        )
+          printSessionRememberGuidance(sessionOptions, rememberSeconds, true, log);
         return;
       }
       log(
@@ -1113,8 +1281,11 @@ function printWiringNote(
       // registration printed elsewhere gives the arm's shape. Full-stack's auth arm
       // gets the password sign-in recipe below instead.
       const line =
-        seam === undefined && GATED_STARTER_ARMS.has(bare) && !(bare === 'auth-plugin' && fullStack)
-          ? registrationLine(bare)
+        seam === undefined &&
+        (GATED_STARTER_ARMS.has(bare) ||
+          (bare === 'session-plugin' && rememberSeconds !== undefined)) &&
+        !(bare === 'auth-plugin' && fullStack)
+          ? registrationLine(bare, signedValues, rememberSeconds)
           : undefined;
       if (line !== undefined) {
         // `static` is a full-stack arm only, where React Router already serves GET /*.
@@ -1140,9 +1311,10 @@ function printWiringNote(
       }
       log(`  See ${siteUrl(`packages/${starter.pkg}/`)}`);
       // X89-3: the full-stack template's own login writes `userEmail`, so a
-      // password-only sign-in needs the recipe, not the starter README.
+      // password-only sign-in needs the recipe, not the starter README. The arm
+      // carries `signedValues: {}` when this run was given `--signed-values`.
       if (bare === 'auth-plugin' && starter.pkg === 'full-stack-starter')
-        printAuthSignInRecipe(log);
+        printAuthSignInRecipe(log, signedValues);
       log(
         '  Once that arm is configured, registering a second instance with app.register fails' +
           ' with a duplicate plugin name.',
@@ -1150,7 +1322,7 @@ function printWiringNote(
       return;
     }
   }
-  const registration = registrationLine(bare);
+  const registration = registrationLine(bare, signedValues, rememberSeconds);
   const factory = registration?.slice(0, registration.indexOf('('));
   // Guidance is suppressed only by a real call in code. Inserting refuses on any
   // possible use (fail closed); guidance must not ALSO go quiet then, or a mention
@@ -1632,6 +1804,10 @@ const WRITTEN_PROVIDERS: ReadonlyMap<string, string> = new Map([
   ['database-plugin', 'DatabasePlugin'],
   ['auth-plugin', 'AuthPlugin'],
   ['telemetry-plugin', 'TelemetryPlugin'],
+  // `setu add session --remember <seconds>` writes the call, so the
+  // writer must accept its arguments. A plain `add session` passes none and
+  // keeps printing the registration, exactly as before.
+  ['session-plugin', 'SessionPlugin'],
 ]);
 
 /** One extra import merged into a configuration, and the new import lines the merge added. */
@@ -1934,6 +2110,8 @@ function withUpgradedCall(
  * @param bare - Bare package name of the provider
  * @param seam - The merged options and the barrel imports they read
  * @param extraImports - The imports the merged text reads, when any
+ * @param symbol - The provider's factory export, for a configured provider that
+ *   {@linkcode ZERO_CONFIG_WIRINGS} does not list (`auth-plugin`)
  * @returns The edited configuration, or `undefined` when no call could be
  *   merged or the imports cannot be merged
  */
@@ -1942,12 +2120,13 @@ function withCallImportsBefore(
   bare: string,
   seam: AddSeam,
   extraImports: readonly LocalImport[] | undefined,
+  symbol?: string,
 ): string | undefined {
   const merged = mergeConfigImports(source, extraImports);
   if (merged === undefined) return undefined;
   const edited =
     withBareCallSeam(merged.source, bare, seam) ??
-    withCallArgumentEntries(merged.source, bare, seam);
+    withCallArgumentEntries(merged.source, bare, seam, symbol);
   if (edited === undefined) return undefined;
   return merged.lines.length === 0
     ? edited
@@ -2971,6 +3150,11 @@ interface AddChoice {
   readonly defaultOnWorkers?: boolean;
   /** What the help text says it selects, when not the package names. */
   readonly subject?: string;
+  /**
+   * A plain flag: the help text shows no value list, and the command line
+   * refuses any value for it. The terminal still asks the yes/no question.
+   */
+  readonly boolean?: true;
 }
 
 /**
@@ -3009,6 +3193,15 @@ export const ADD_CHOICES: readonly AddChoice[] = [
     values: () => armFlagValues(flag),
     standaloneOnly: true,
   })),
+  {
+    // `--signed-values` is a plain flag the terminal asks as yes/no, and
+    // `--yes` takes the documented default (no) without asking.
+    flag: 'signed-values',
+    packages: ['auth-plugin'],
+    values: () => ['no', 'yes'],
+    subject: 'signed password-reset and verification links',
+    boolean: true,
+  },
 ];
 
 /** The flags one package's request carries: package-specific flags only where they apply. */
@@ -3130,8 +3323,20 @@ async function askOpenChoices(
     return flags;
   }
   const open = openChoices(flags, packages, standalone, workers);
+  // Session's remember-me lifetime is a number rather than a value
+  // from the table, so it is asked beside the table's own questions. Only
+  // lifetimes the project's own `maxAge` allows are offered, so no answer is
+  // followed by a refusal the answer could have avoided.
+  const rememberValues =
+    packages.includes('session-plugin') && flags.remember === undefined && !workers
+      ? await rememberOfferings(deps, dir)
+      : [];
   // Nothing to ask: skip the dry run, which would plan every package twice.
-  if (open.length === 0) return flags;
+  if (open.length === 0 && rememberValues.length === 0) return flags;
+  // A plain flag is stored as the boolean the command reads, so the dry run
+  // judges the answer the command would really see; a value list keeps the value.
+  const stored = (choice: (typeof open)[number]['choice'], value: string): string | boolean =>
+    choice.boolean === true ? value === 'yes' : value;
   // Every combination of offered values, in offering order, so the first is the
   // one Enter would pick at every prompt. Past the cap only that first one is
   // dry-run (and nothing is narrowed), so a wide batch still gets its questions.
@@ -3151,7 +3356,7 @@ async function askOpenChoices(
       return;
     }
     for (const value of offeredValues(choice, combination))
-      expand(position + 1, { ...combination, [choice.flag]: value });
+      expand(position + 1, { ...combination, [choice.flag]: stored(choice, value) });
   };
   expand(0, { ...flags });
   const tried = exceededLimit ? combinations.slice(0, 1) : combinations;
@@ -3187,7 +3392,8 @@ async function askOpenChoices(
     );
     const values = offeredValues(choice, flags).filter(
       (value) =>
-        exceededLimit || reachable.some((combination) => combination[choice.flag] === value),
+        exceededLimit ||
+        reachable.some((combination) => combination[choice.flag] === stored(choice, value)),
     );
     if (values.length === 0) continue;
     const answer = await ask.select(
@@ -3196,11 +3402,69 @@ async function askOpenChoices(
     );
     if (answer.kind === 'cancelled') return undefined;
     if (answer.kind === 'answer') {
-      flags[choice.flag] = answer.value;
+      flags[choice.flag] = stored(choice, answer.value);
       answered.push(choice.flag);
     }
   }
+  if (rememberValues.length > 0) {
+    const answer = await ask.select(
+      'Choose the remember lifetime for session-plugin (seconds)',
+      rememberValues.map((value) => ({
+        value,
+        label: value === 'unset' ? 'leave it unset' : `${value} (${rememberLabel(value)})`,
+      })),
+    );
+    if (answer.kind === 'cancelled') return undefined;
+    // `unset` leaves the flag off: `--yes` takes the same default.
+    if (answer.kind === 'answer' && answer.value !== 'unset') flags.remember = answer.value;
+  }
   return flags;
+}
+
+/** The remember-me lifetimes the terminal offers, the default (`unset`) first. */
+const REMEMBER_PRESETS: readonly { readonly seconds: number; readonly label: string }[] = [
+  { seconds: 86_400, label: '1 day' },
+  { seconds: 604_800, label: '7 days' },
+  { seconds: 2_592_000, label: '30 days' },
+];
+
+/** The words beside one offered lifetime. */
+function rememberLabel(seconds: string): string {
+  return REMEMBER_PRESETS.find((preset) => String(preset.seconds) === seconds)?.label ?? seconds;
+}
+
+/**
+ * The remember-me lifetimes the terminal offers for `--remember`, `unset` first.
+ *
+ * The prompter answers one of a fixed list, so the list is the common
+ * remember-me lifetimes at or above a `maxAge` the CLI can read from the
+ * project's own configuration — the presets of 7200 or more when it cannot —;
+ * `unset` keeps the plugin's behaviour, and the command line still takes any
+ * positive whole number of seconds. A project whose `maxAge` outlasts every
+ * offered lifetime is not asked at all — the flag is the way to set it there.
+ *
+ * @param deps - Filesystem and output sinks
+ * @param dir - The project directory
+ * @returns The offered values, empty when none applies
+ */
+async function rememberOfferings(
+  deps: AddCommandDependencies,
+  dir: string,
+): Promise<readonly string[]> {
+  let config: string | undefined;
+  try {
+    config = await readExistingText(deps.fs, joinPath(dir, CONFIG_MODULE));
+  } catch {
+    // A project whose configuration cannot be read keeps the plugin's default.
+  }
+  // A `maxAge` the CLI cannot read offers the plugin's default floor: the CLI
+  // cannot prove a higher one, and the interactive list only narrows what
+  // `--remember` accepts on the command line.
+  const reading =
+    config === undefined ? undefined : (await parseConfigAst(config)).sessionOptions.maxAge;
+  const maxAge = reading?.kind === 'seconds' ? reading.seconds : SESSION_DEFAULT_MAX_AGE_SECONDS;
+  const allowed = REMEMBER_PRESETS.filter((preset) => preset.seconds >= maxAge);
+  return allowed.length === 0 ? [] : ['unset', ...allowed.map((preset) => String(preset.seconds))];
 }
 
 /**
@@ -3240,7 +3504,140 @@ const ADD_FLAG_PACKAGES: Readonly<Record<string, readonly string[]>> = {
   type: ['database-plugin'],
   adapter: ['vector-store-plugin'],
   dialect: ['database-plugin'],
+  // The two account-flow choices, one package each.
+  'signed-values': ['auth-plugin'],
+  remember: ['session-plugin'],
 };
+
+/**
+ * The refusal a flag earns beside a package it does not belong to.
+ *
+ * One wording for both readers of {@linkcode ADD_FLAG_PACKAGES}: the batch
+ * dispatcher, which judges the complete request before any write, and `addOne`
+ * itself, which a single-package request reaches without that pass.
+ *
+ * @param flag - The flag name, without dashes
+ * @param applicable - The packages it applies to
+ * @returns The message for the error sink
+ */
+function packageFlagRefusal(flag: string, applicable: readonly string[]): string {
+  return `--${flag} applies only to setu add ${applicable.map((pkg) => pkg.replace(/-plugin$/, '')).join(' or ')}.`;
+}
+
+/**
+ * The `maxAge` SessionPlugin falls back to when its call sets none, in seconds —
+ * the same default `packages/session-plugin/src/options.ts` resolves.
+ */
+const SESSION_DEFAULT_MAX_AGE_SECONDS = 7200;
+
+/**
+ * The refusal `--remember` earns for a value that is not a positive whole number
+ * of seconds, or `undefined` when it is one.
+ *
+ * The flag is valued, so a bare `--remember` reaches a writer as the boolean
+ * `true` (the dispatcher's gate answers that one first) and names the flag rather
+ * than guess a lifetime. A negative, fractional or zero value is the same
+ * refusal: the plugin requires a positive number of seconds.
+ *
+ * @param value - The raw `--remember` flag value
+ * @returns The message for the error sink, or `undefined`
+ */
+function rememberRefusal(value: string | boolean | readonly string[]): string | undefined {
+  const text = typeof value === 'string' ? value : '';
+  const seconds = /^\d+$/.test(text) ? Number(text) : Number.NaN;
+  if (!Number.isSafeInteger(seconds) || seconds <= 0)
+    return `--remember needs a positive whole number of seconds; got ${text === '' ? '(nothing)' : escapeName(text)}.`;
+  return undefined;
+}
+
+/**
+ * Whether a starter composes the app and its `session` arm is set: the arm is
+ * the developer's own session registration. An arm written as `undefined`,
+ * `null` or `false` registers nothing and is not set.
+ *
+ * @param source - The configuration text, when it has one
+ * @returns True when a composing starter's `session` arm is present
+ */
+function starterSessionArmSet(source: string | undefined): boolean {
+  if (source === undefined) return false;
+  const arm = composingStarter(source)?.arms.get('session-plugin');
+  return arm !== undefined && starterArmSet(source, arm) === true;
+}
+
+/**
+ * Names a `maxAge` the CLI could not read: the run refuses nothing on it, since
+ * SessionPlugin checks the pair at boot.
+ *
+ * @param log - The line sink
+ */
+function printMaxAgeUnconfirmed(log: (line: string) => void): void {
+  log(
+    '  Could not confirm maxAge; rememberMaxAge must be at least maxAge, and SessionPlugin checks it at boot.',
+  );
+}
+
+/**
+ * The line `--remember` prints when the configuration's session registration
+ * cannot be confirmed under the direct-only rule.
+ *
+ * @param rememberSeconds - The remember-me lifetime `--remember` chose
+ * @param log - Where guidance goes
+ */
+function printSessionRememberUnconfirmed(
+  rememberSeconds: number,
+  log: (line: string) => void,
+): void {
+  log(
+    `  Could not confirm rememberMaxAge in setu.config.ts; check the SessionPlugin registration, and if it does not set rememberMaxAge, add: rememberMaxAge: ${rememberSeconds}.`,
+  );
+}
+
+/**
+ * The line `--remember` prints beside an existing session registration — a
+ * starter's `session` arm or a standalone `SessionPlugin` call — that keeps its
+ * own options: the key to add inside it, never a whole-arm or whole-call value
+ * that would drop the registration's other keys. A value equal to the requested
+ * lifetime is left unmentioned; a different one is named and kept; a key written
+ * with a value the CLI cannot read is named and kept too, never told to add a
+ * duplicate key. A registration the direct-only rule cannot confirm gets the one
+ * could-not-confirm line. Shared by the write path, the no-edit re-run and the
+ * wiring note, so the lines cannot drift.
+ *
+ * @param options - The session options fact read from the configuration
+ * @param rememberSeconds - The remember-me lifetime `--remember` chose
+ * @param inStarterArm - Whether the registration is a starter's `session` arm
+ * @param log - Where guidance goes
+ */
+function printSessionRememberGuidance(
+  options: SessionOptionsFact,
+  rememberSeconds: number,
+  inStarterArm: boolean,
+  log: (line: string) => void,
+): void {
+  if (options.source === 'unconfirmed') {
+    printSessionRememberUnconfirmed(rememberSeconds, log);
+    return;
+  }
+  const current = options.rememberMaxAge;
+  if (current.kind === 'seconds' && current.seconds === rememberSeconds) return;
+  if (current.kind === 'seconds') {
+    log(
+      `  rememberMaxAge is already ${current.seconds} in setu.config.ts; --remember ${rememberSeconds} was not applied. Change it there.`,
+    );
+    return;
+  }
+  if (current.kind === 'present') {
+    log(
+      `  rememberMaxAge is already set in setu.config.ts and the CLI could not read it; --remember ${rememberSeconds} was not applied. Change it there.`,
+    );
+    return;
+  }
+  log(
+    inStarterArm
+      ? `  Inside its existing session arm, add: rememberMaxAge: ${rememberSeconds}`
+      : `  Add rememberMaxAge: ${rememberSeconds} to the existing SessionPlugin call's options in setu.config.ts.`,
+  );
+}
 
 /**
  * Adds a framework package to the project's manifest. For zero-configuration
@@ -3306,9 +3703,7 @@ export async function runAddCommand(
         deps.error('--module applies only to `setu add view`, which writes a controller.');
         return EXIT_USAGE;
       }
-      deps.error(
-        `--${flag} applies only to setu add ${applicable.map((pkg) => pkg.replace(/-plugin$/, '')).join(' or ')}.`,
-      );
+      deps.error(packageFlagRefusal(flag, applicable));
       return EXIT_USAGE;
     }
   }
@@ -3553,6 +3948,37 @@ async function addOne(
   }
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
   const specifier = `@setu-ts/${bare}`;
+
+  // A single-package request reaches this function without the batch
+  // dispatcher's allowlist pass, so the two account-flow flags are judged here
+  // too — the same wording, and before any write.
+  for (const flag of ['signed-values', 'remember'] as const) {
+    const applicable = ADD_FLAG_PACKAGES[flag]!;
+    if (args.flags[flag] !== undefined && !applicable.includes(bare)) {
+      deps.error(packageFlagRefusal(flag, applicable));
+      return EXIT_USAGE;
+    }
+  }
+  // `--signed-values` is a plain flag: the help shows no value list, and a
+  // value — `--signed-values=maybe` — is refused here naming the flag rather
+  // than read as a package or silently taken for the default.
+  if (
+    args.flags['signed-values'] !== undefined &&
+    typeof args.flags['signed-values'] !== 'boolean'
+  ) {
+    deps.error('Option --signed-values takes no value; write the flag alone.');
+    return EXIT_USAGE;
+  }
+  // `--remember` is a number of seconds. The dispatcher's gate answers the flag
+  // left bare; every other malformed value is refused here, naming the flag.
+  const rememberProblem =
+    args.flags.remember === undefined ? undefined : rememberRefusal(args.flags.remember);
+  if (rememberProblem !== undefined) {
+    deps.error(rememberProblem);
+    return EXIT_USAGE;
+  }
+  const rememberSeconds =
+    typeof args.flags.remember === 'string' ? Number(args.flags.remember) : undefined;
 
   const workspaceMarker = await findWorkspaceMarker(deps.fs, dir);
   if (workspaceMarker !== undefined) {
@@ -4066,6 +4492,65 @@ async function addOne(
   // from this snapshot, so the cap applies to it too: a file enlarged since the
   // first read is refused rather than read past the bound.
   if (configOverCap(configText, configPath, deps)) return EXIT_ERROR;
+  // The option facts this run's `--signed-values` and `--remember` decisions
+  // read, parsed once from the configuration as it was read, before any edit.
+  // Only a registration written directly — the starter's arm, a `plugins` list
+  // element or an `app.register` argument — is read; anything else is
+  // `unconfirmed`, and the configuration is left as it is; the could-not-confirm
+  // line is printed unless an earlier refusal (an unusable signing secret) ends
+  // the guidance first. The refusal below and every guidance line reuses these facts.
+  const signedValuesRequested = bare === 'auth-plugin' && args.flags['signed-values'] === true;
+  // Read for every auth and session run, flags or not: the wiring note below
+  // asks the same facts whether the registration is a direct call.
+  const optionFacts =
+    (bare === 'auth-plugin' || bare === 'session-plugin') && configText !== undefined
+      ? await parseConfigAst(configText)
+      : undefined;
+  // Where the config AST found an auth or session registration: a direct call
+  // or one it cannot read means the wiring note never names the starter's arm.
+  const optionRegistration: FactSource | undefined =
+    bare === 'session-plugin'
+      ? optionFacts?.sessionOptions.source
+      : bare === 'auth-plugin'
+        ? optionFacts?.authSignedValuesSource
+        : undefined;
+  // Whether the parser saw an AuthPlugin or SessionPlugin factory call, renamed
+  // imports included, or stopped before it could tell: a call may exist then.
+  const optionCallWritten =
+    optionFacts !== undefined &&
+    (optionFacts.undecidable !== undefined ||
+      optionFacts.factoryCalls.some((call) => call.pkg === bare));
+  const sessionOptions: SessionOptionsFact | undefined =
+    rememberSeconds !== undefined ? optionFacts?.sessionOptions : undefined;
+  // A registration the config AST cannot confirm is never written to: a helper
+  // or a binding may register the plugin already, and a second registration
+  // fails at boot with a duplicate plugin name.
+  const registrationUnconfirmed =
+    (signedValuesRequested && optionFacts?.authSignedValuesSource === 'unconfirmed') ||
+    (rememberSeconds !== undefined && sessionOptions?.source === 'unconfirmed');
+  // A remember-me lifetime shorter than the session's own `maxAge`
+  // is refused by SessionPlugin at construction, so the command refuses it here
+  // — before any write — naming both numbers. The project's own configuration
+  // decides the floor, not the flag's default. A `maxAge` the CLI cannot read is
+  // not a floor it can prove: the run is not refused, it records that the
+  // relationship is unconfirmed and names that once the configuration is written.
+  let maxAgeUnconfirmed = false;
+  if (rememberSeconds !== undefined) {
+    const reading = sessionOptions?.maxAge;
+    if (reading?.kind === 'unknown' || reading?.kind === 'present') {
+      maxAgeUnconfirmed = true;
+    } else {
+      const floor = reading?.kind === 'seconds' ? reading.seconds : SESSION_DEFAULT_MAX_AGE_SECONDS;
+      if (rememberSeconds < floor) {
+        deps.error(
+          `--remember ${rememberSeconds} is shorter than the session maxAge ${floor}: ` +
+            'SessionPlugin refuses rememberMaxAge below maxAge (both in seconds). ' +
+            `Pass --remember of at least ${floor}, or lower maxAge.`,
+        );
+        return EXIT_ERROR;
+      }
+    }
+  }
   // Beside agent-runs, AgentRunsPlugin refuses to start unless the idempotency
   // store is transactional, and the transactional store lives in
   // database-plugin. Its package being absent is refused before any file is
@@ -4130,8 +4615,27 @@ async function addOne(
   // generated, or one the file already held. The ignore-file handling and the
   // workspace record follow the planning below, with the other env planning.
   let secretUsable = false;
+  // `--signed-values` plans SIGNING_SECRET beside the package's own
+  // signing secret, through the same planner and the same generator. The written
+  // call carries `signedValues: {}` only when both secrets are usable and differ;
+  // `signedValuesProblem` says why it does not, in the run's own words.
+  let signedValuesUsable = false;
+  let signedValuesProblem: string | undefined;
+  // Whether the dotenv file holds SIGNING_SECRET once this run planned it: the
+  // workspace record names it independently of JWT_SECRET.
+  let signingInFile = false;
   if (bare === 'session-plugin' || bare === 'auth-plugin') {
+    // A member whose manifest above cannot be read is not a standalone project.
+    // Planning the secret there would write it into a custom dotenv file, record
+    // nothing, and leave the root `.dockerignore` without the path — so an image
+    // would copy the key. Refuse before anything is planned or written.
+    const manifestRefusal = await workspaceManifestRefusal(deps.fs, dir);
+    if (manifestRefusal !== undefined) {
+      deps.error(manifestRefusal);
+      return EXIT_ERROR;
+    }
     const variableName = bare === 'auth-plugin' ? 'JWT_SECRET' : 'SESSION_SECRET';
+    const refuses = bare === 'auth-plugin' ? 'AuthPlugin' : 'SessionPlugin';
     const variable: EnvVariable = {
       name: variableName,
       description: 'Use a random signing secret of at least 32 characters.',
@@ -4139,15 +4643,15 @@ async function addOne(
     };
     const declaration = configText === undefined ? undefined : envFileDeclaration(configText);
     const envEdits: GeneratedFile[] = [];
-    const env = await planAddEnvVariable(
-      deps,
-      dir,
-      runtime,
-      configText,
-      envEdits,
-      variable,
-      deps.secret ?? generateSecret,
-    );
+    // The JWT secret this run generated, when it generated one: a generated
+    // SIGNING_SECRET is drawn until it differs from it, because AuthPlugin
+    // refuses a signing secret equal to the JWT secret.
+    let generatedJwt: string | undefined;
+    const env = await planAddEnvVariable(deps, dir, runtime, configText, envEdits, variable, () => {
+      const value = (deps.secret ?? generateSecret)();
+      generatedJwt = value;
+      return value;
+    });
     if (!env.ok) return EXIT_ERROR;
     const { envFile } = env;
     if (envFile !== undefined) {
@@ -4162,70 +4666,121 @@ async function addOne(
       const secret = dotenvSecret(existing ?? '', variableName, runtime);
       const secretBytes =
         secret.kind === 'value' ? new TextEncoder().encode(secret.value).length : 0;
-      secretUsable =
-        envEdits.some((edit) => edit.path === joinPath(dir, envFile)) || secretBytes >= 32;
-      if (!secretUsable) {
-        const refuses = bare === 'auth-plugin' ? 'AuthPlugin' : 'SessionPlugin';
-        const file = escapeName(envFile);
-        const byHand = `or register ${refuses} by hand.`;
-        deps.log(
-          secret.kind === 'reference'
-            ? `${variableName} in ${file} holds a $ the CLI cannot measure on this runtime: set the secret without one, ${byHand}`
-            : secret.kind === 'repeated'
-              ? `${variableName} is assigned more than once in ${file}, and runtimes disagree on which one wins: keep one, ${byHand}`
-              : secret.kind === 'unparsable'
-                ? `The CLI cannot measure ${variableName} in ${file} (${secret.error}): fix the file, ${byHand}`
-                : secret.kind === 'absent'
-                  ? `Set ${variableName} in ${file}: no uncommented line assigns it.`
-                  : secretBytes > 0
-                    ? `Set ${variableName} in ${file} to at least 32 characters: ${refuses} refuses a shorter secret at startup.`
-                    : `Set ${variableName} in ${file}: the file declares it with no value.`,
-        );
-      }
-      // The dotenv file is where the signing secret lives, so it is listed in
-      // .gitignore exactly as `config/master.key` is listed for an
-      // encrypted-credentials setup: an exact entry, appended when absent. No
-      // pattern is evaluated; next to an existing `.env*` rule the entry is
-      // merely redundant. Whether Git already TRACKS the file is not something a
-      // CLI that does not run Git can know, so that case gets a hint.
-      const ignorePath = joinPath(dir, '.gitignore');
-      const ignore = await readProjectText(deps, ignorePath, '.gitignore');
-      if (ignore === null) return EXIT_ERROR;
-      if (!listedLast(ignore ?? '', [envFile, `/${envFile}`])) {
-        const base =
-          ignore === undefined || ignore === '' || ignore.endsWith('\n')
-            ? (ignore ?? '')
-            : `${ignore}\n`;
-        edits.push({ path: ignorePath, contents: `${base}${envFile}\n` });
-        deps.log(`Added ${escapeName(envFile)} to .gitignore: it holds ${variableName}.`);
-        if (existing !== undefined)
-          deps.log(
-            `If Git already tracks ${escapeName(envFile)}, run \`git rm --cached ${escapeName(envFile)}\`: an ignore ` +
-              'rule does not untrack a file.',
+      secretUsable = env.added || secretBytes >= 32;
+      if (!secretUsable)
+        deps.log(secretAdvice(secret, variableName, envFile, refuses, secretBytes));
+      if (signedValuesRequested) {
+        const signingName = 'SIGNING_SECRET';
+        // The JWT secret's effective value: the one this run generated and wrote,
+        // else the one the file already holds when its length could be measured.
+        const jwtValue = env.added
+          ? generatedJwt
+          : secret.kind === 'value'
+            ? secret.value
+            : undefined;
+        let signingValue: string | undefined = '';
+        if (assignedEnvValue(existing ?? '', signingName) === undefined) {
+          signingValue = undefined;
+          for (let draw = 0; draw < SIGNING_SECRET_DRAWS && signingValue === undefined; draw++) {
+            const value = (deps.secret ?? generateSecret)();
+            if (value !== jwtValue) signingValue = value;
+          }
+        }
+        if (signingValue === undefined) {
+          // A generator that answers the same value every time cannot produce a
+          // distinct secret; nothing is written and the reason is said.
+          signedValuesProblem =
+            `SIGNING_SECRET could not be generated different from ${variableName}: ` +
+            `${refuses} refuses a signing secret equal to the JWT secret. Set it by hand in ${escapeName(envFile)}.`;
+        } else {
+          // Planned into the SAME edit list as the JWT row: both rows land in one
+          // file, and a second list for the same path would write over the first.
+          const signing = await planAddEnvVariable(
+            deps,
+            dir,
+            runtime,
+            configText,
+            envEdits,
+            {
+              name: signingName,
+              description:
+                'Use a random signing secret of at least 32 characters, different from JWT_SECRET.',
+              generated: 'secret',
+            },
+            signingValue,
           );
+          if (!signing.ok) return EXIT_ERROR;
+          signingInFile =
+            signing.added || assignedEnvValue(existing ?? '', signingName) !== undefined;
+          // Measured the same way as the JWT secret: the text this run leaves
+          // behind when it wrote the row, else what the file already held.
+          const text = signing.added
+            ? (envEdits.find((edit) => edit.path === joinPath(dir, envFile))?.contents ??
+              existing ??
+              '')
+            : (existing ?? '');
+          const signingSecret = dotenvSecret(text, signingName, runtime);
+          const signingEffective =
+            signingSecret.kind === 'value'
+              ? signingSecret.value
+              : signing.added
+                ? signingValue
+                : undefined;
+          // AuthPlugin splits the value on commas into a rotation list and
+          // refuses the whole registration on one bad entry, so every entry is
+          // measured; the line names the entry's position, never its value.
+          const entries =
+            signingEffective === undefined
+              ? []
+              : signingEffective
+                  .split(',')
+                  .map((part) => part.trim())
+                  .filter((part) => part !== '');
+          const bytesOf = (value: string): number => new TextEncoder().encode(value).length;
+          const shortEntry = entries.findIndex((entry) => bytesOf(entry) < 32);
+          const equalEntry =
+            jwtValue === undefined ? -1 : entries.findIndex((entry) => entry === jwtValue);
+          const signingBytes = signingSecret.kind === 'value' ? bytesOf(signingSecret.value) : 0;
+          const signingUsable = signing.added || signingBytes >= 32;
+          if (shortEntry !== -1 || equalEntry !== -1)
+            signedValuesProblem =
+              shortEntry !== -1
+                ? `SIGNING_SECRET entry ${shortEntry} in ${escapeName(envFile)} is shorter than 32 bytes: every entry of the rotation must be at least 32 bytes, so signedValues was not added. Change it, then run this again.`
+                : `SIGNING_SECRET entry ${equalEntry} in ${escapeName(envFile)} equals ${variableName}: a signing secret must differ from it, so signedValues was not added. Change one of them, then run this again.`;
+          else if (!signingUsable) {
+            deps.log(secretAdvice(signingSecret, signingName, envFile, refuses, signingBytes));
+            signedValuesProblem = `SIGNING_SECRET in ${escapeName(envFile)} does not hold a secret ${refuses} can load, so signedValues was not added.`;
+          } else if (!secretUsable)
+            signedValuesProblem = `${variableName} in ${escapeName(envFile)} does not hold a secret ${refuses} can load, so signedValues was not added.`;
+          else signedValuesUsable = true;
+        }
       }
-      // A Bun or Deno image copies the source tree, so the project's own
-      // .dockerignore (when it has one) must list the file too. The generated
-      // one already excludes `.env` and `.env.*` through its `**/` rules.
-      const dockerPath = joinPath(dir, '.dockerignore');
-      const docker = await readProjectText(deps, dockerPath, '.dockerignore');
-      if (docker === null) return EXIT_ERROR;
-      const covering =
-        envFile === '.env' ? ['**/.env'] : envFile.startsWith('.env.') ? ['**/.env.*'] : [];
-      if (docker !== undefined && !listedLast(docker, [envFile, `/${envFile}`, ...covering])) {
-        const base = docker === '' || docker.endsWith('\n') ? docker : `${docker}\n`;
-        edits.push({ path: dockerPath, contents: `${base}${envFile}\n` });
-        deps.log(`Added ${escapeName(envFile)} to .dockerignore: images must not copy it.`);
-      }
+      // The dotenv file is where the signing secret lives, so it gets every
+      // safeguard the shared planner owes one: the .gitignore entry with its
+      // line and the untrack hint, and the .dockerignore row keeping an image
+      // from copying it.
+      const guards = await planSecretEnvFileGuards(
+        deps,
+        dir,
+        edits,
+        envFile,
+        variableName,
+        existing !== undefined,
+      );
+      if (!guards.ok) return EXIT_ERROR;
+      // A dry run writes nothing, so it must never claim it added an entry; the
+      // planned "would create"/"would update" lines below carry the plan.
+      if (args.flags['dry-run'] !== true) for (const notice of guards.notices) deps.log(notice);
       edits.push(...envEdits);
     } else {
-      deps.log(
-        declaration?.kind === 'absent'
-          ? `Set ${variableName} in the environment: this project's config declares no dotenv file, ` +
-              "and its Deno start task loads none (ConfigPlugin({ envFilePath: '.env', envFileOptional: true }) adds one)."
-          : `Set ${variableName} where the app reads configuration; its dotenv path could not be determined.`,
-      );
+      deps.log(secretEnvironmentLine(declaration, variableName));
+      if (signedValuesRequested) {
+        deps.log(secretEnvironmentLine(declaration, 'SIGNING_SECRET'));
+        signedValuesProblem =
+          "This project's config declares no dotenv file, so signedValues was not added.";
+      }
     }
+    if (signedValuesProblem !== undefined) deps.log(signedValuesProblem);
     const workspace = await workspaceMemberOf(deps.fs, dir);
     if (workspace !== undefined) {
       reportWorkspaceWarnings(workspace.warnings);
@@ -4238,17 +4793,17 @@ async function addOne(
         envFile !== undefined && !isCoveredDotenvName(envFile.split('/').at(-1) ?? '')
           ? envFile
           : undefined;
+      // Every name this run put into the dotenv file is recorded, independently
+      // of the others: `--signed-values` adds SIGNING_SECRET beside
+      // JWT_SECRET, and a member that already carries one must still gain the
+      // other rather than skip the record because one name is present.
+      const recorded = [variableName, ...(signingInFile ? ['SIGNING_SECRET'] : [])];
+      const missing = recorded.filter((name) => !secrets.includes(name));
       const next: WorkspaceManifest = {
         ...manifest,
         members: manifest.members.map((entry) =>
           entry.name === member.name
-            ? {
-                ...entry,
-                generatedSecrets: [...new Set([...secrets, variableName])],
-                ...(memberEnvFile === undefined
-                  ? {}
-                  : { envFilePaths: [...new Set([...(entry.envFilePaths ?? []), memberEnvFile])] }),
-              }
+            ? { ...entry, generatedSecrets: [...new Set([...secrets, ...recorded])] }
             : entry,
         ),
       };
@@ -4260,19 +4815,19 @@ async function addOne(
         return EXIT_ERROR;
       }
       writeRoot = root;
-      if (!secrets.includes(variableName)) {
+      if (missing.length > 0) {
         try {
           const operator = await operatorSecretFiles(
             deps.fs,
             root,
             member.name,
-            [variableName],
+            missing,
             deps.secret,
           );
           if (operator.files.length > 0) {
             edits.push(...operator.files);
             deps.log(
-              `Operator secrets for ${member.name}: ${variableName} (k8s/secrets/${member.name}/.env).`,
+              `Operator secrets for ${member.name}: ${operator.appended.join(', ')} (k8s/secrets/${member.name}/.env).`,
             );
           }
         } catch (cause) {
@@ -4282,23 +4837,22 @@ async function addOne(
           return EXIT_ERROR;
         }
       }
-      if (
-        !secrets.includes(variableName) ||
-        (memberEnvFile !== undefined && !(member.envFilePaths ?? []).includes(memberEnvFile))
-      )
-        edits.push({
-          path: joinPath(root, WORKSPACE_MANIFEST),
-          contents: renderWorkspaceManifest(next),
-        });
+      // One planner records the custom dotenv path and regenerates the root
+      // Compose and `.dockerignore` files, as `setu credentials init` does; it is
+      // handed the manifest this run already extended, so its manifest edit
+      // carries both the generated secrets and the path in a single write.
+      const envPlan = await planMemberEnvFileRecord(deps, workspace, memberEnvFile, next);
+      if (!envPlan.ok) return EXIT_ERROR;
+      if (missing.length > 0 || envPlan.recorded)
+        edits.push(
+          envPlan.manifestEdit ?? {
+            path: joinPath(root, WORKSPACE_MANIFEST),
+            contents: renderWorkspaceManifest(envPlan.manifest),
+          },
+        );
+      edits.push(...envPlan.files);
       const broker = brokerSpec(next.broker, next.redisClient);
       const profile = workspaceProfile(next.runtime);
-      for (const file of workspaceContainerFiles(next, broker, profile)) {
-        if (file.path !== COMPOSE_FILE && file.path !== DOCKERIGNORE) continue;
-        const path = joinPath(root, file.path);
-        const previous = await readProjectText(deps, path, file.path);
-        if (previous === null) return EXIT_ERROR;
-        if (previous !== file.contents) edits.push({ path, contents: file.contents });
-      }
       const path = joinPath(root, 'README.md');
       const readme = await readProjectText(deps, path, 'README.md');
       if (readme === null) return EXIT_ERROR;
@@ -4314,6 +4868,9 @@ async function addOne(
       } else if (result.contents !== readme) edits.push({ path, contents: result.contents });
     }
   }
+  // The account directory is the application's user table, so the
+  // recipe is printed and the `accounts` option is never generated.
+  if (bare === 'auth-plugin') printAccountFlowsRecipe(deps.log);
 
   // The complete registration this run can write for a backend it can build
   // whole: the call inserted into a non-starter config, the option value a
@@ -4332,8 +4889,24 @@ async function addOne(
           ? seam === undefined
             ? TRANSACTIONAL_IDEMPOTENCY_CALL
             : `IdempotencyPlugin(${seam.args})`
-          : backendCallRegistration(bare, backendArm, runtime);
+          : // `signedValues: {}` joins the call only when the dotenv
+            // file holds both secrets usable and different; otherwise the call is
+            // exactly the one this command has always written. `--remember` gives
+            // SessionPlugin the lifetime it would otherwise not carry.
+            bare === 'auth-plugin' && signedValuesUsable
+            ? 'AuthPlugin({ jwt: {}, rbac: { roles: {} }, signedValues: {} })'
+            : bare === 'session-plugin' && rememberSeconds !== undefined
+              ? `SessionPlugin({ rememberMaxAge: ${rememberSeconds} })`
+              : backendCallRegistration(bare, backendArm, runtime);
   const writtenArgs = writtenCall === undefined ? undefined : callArgumentText(writtenCall);
+  // The option `signedValues: {}` merges into an existing
+  // AuthPlugin call's object literal through the same merge a transport option
+  // uses (M143e), so a configured call keeps the developer's own keys. A re-run
+  // finds the key already there with the same value and the merge writes nothing.
+  const signedValuesSeam: AddSeam | undefined =
+    bare === 'auth-plugin' && signedValuesUsable
+      ? { args: '{ signedValues: {} }', imports: [], files: [] }
+      : undefined;
   // The starter arm value (§3.1, §3.21): only the providers whose arm exists
   // and whose registration is not bare.
   const armLiteral = writtenArgs !== undefined && ARM_WRITABLE.has(bare) ? writtenArgs : undefined;
@@ -4349,6 +4922,9 @@ async function addOne(
   let configRetargeted = false;
   // Set when the run gave the CLI's own bare provider call the chosen options.
   let rewroteBareCall: string | undefined;
+  // Set when `signedValues: {}` merged into a configured AuthPlugin call rather
+  // than a whole new registration being written.
+  let signedValuesMerged = false;
   try {
     if (configText !== undefined) {
       const config = configText;
@@ -4356,8 +4932,24 @@ async function addOne(
       // configuration's imports mean something its text does not say: no
       // automatic wiring then.
       configRetargeted = await frameworkImportsRetargeted(deps.fs, dir);
+      // A starter owns its auth arm, so the option rides the arm's literal
+      // instead; every other configuration merges it into the call it has.
+      // A starter owns its auth arm and a retargeted import map or an
+      // unconfirmed registration withholds every edit, so the merge is only
+      // attempted where this command may write the configuration at all.
+      const signedValuesEdit =
+        signedValuesSeam === undefined ||
+        configRetargeted ||
+        registrationUnconfirmed ||
+        composingStarter(config) !== undefined
+          ? undefined
+          : withCallImportsBefore(config, bare, signedValuesSeam, undefined, 'AuthPlugin');
       const wired =
         configRetargeted ||
+        // An unconfirmed registration is not written to: the plugin may already
+        // be registered somewhere the CLI cannot follow, and a second
+        // registration fails at boot with a duplicate plugin name.
+        registrationUnconfirmed ||
         // A custom broker is the application's own broker instance: the command
         // installs the package and prints the registration, never inserts one.
         (bare === 'messaging-plugin' && customBroker) ||
@@ -4381,7 +4973,8 @@ async function addOne(
                 ? transportArgs === undefined
                   ? withFactoryRegistration(config, bare, writtenArgs, extraConfigImports)
                   : undefined
-                : (withPluginWiring(
+                : (signedValuesEdit ??
+                  withPluginWiring(
                     config,
                     bare,
                     seam,
@@ -4430,6 +5023,11 @@ async function addOne(
         transport?.clients.includes('redis')
           ? withNodeRedisImport(config, viaModule)
           : viaModule;
+      // Set only where the merged edit is the one kept: a branch of the chain
+      // above that refuses the edit writes nothing, and must not be reported as
+      // a merge.
+      if (signedValuesEdit !== undefined && imported === signedValuesEdit)
+        signedValuesMerged = true;
       if (imported !== undefined) edits.push({ path: configPath, contents: imported });
       configSource = imported ?? config;
     }
@@ -4453,6 +5051,39 @@ async function addOne(
   // still wires it, and that import must resolve. A re-add that edits nothing
   // writes nothing.
   const configWired = edits.some((edit) => edit.path === configPath);
+  // Whether the option reached the configuration this run wrote: the merge into
+  // the developer's call, the whole call this run inserted, or a starter arm this
+  // run wrote carrying it. Read off the text this run produced or left, never by
+  // re-parsing the developer's configuration.
+  const signedValuesLanded =
+    signedValuesMerged ||
+    (configWired && configSource !== undefined && configSource.includes('signedValues: {}'));
+  // The fact is read from the text this run produced or left, after the edits.
+  // It is parsed only when a refusal is still possible.
+  const signedValuesAst =
+    signedValuesRequested &&
+    signedValuesUsable &&
+    !signedValuesLanded &&
+    !configRetargeted &&
+    configSource !== undefined
+      ? await parseConfigAst(configSource)
+      : undefined;
+  const signedValuesFact: AuthSignedValuesState = signedValuesAst?.authSignedValues ?? 'absent';
+  const signedValuesSource: FactSource = signedValuesAst?.authSignedValuesSource ?? 'none';
+  // A merge the CLI could not make leaves SIGNING_SECRET written and the option
+  // nowhere: one line names why and the call to set, as the kept-argument paths
+  // do. A retargeted import map withholds every edit by design, so it stays quiet.
+  // The fact's source decides whether there is a registration to name: the
+  // starter's arm, a direct call, or `unconfirmed`. With no registration there
+  // is nothing to refuse.
+  const signedValuesRefused =
+    signedValuesRequested &&
+    signedValuesUsable &&
+    !signedValuesLanded &&
+    !configRetargeted &&
+    configSource !== undefined &&
+    signedValuesFact !== 'set' &&
+    signedValuesSource !== 'none';
   // The node-redis arm's call needs the project-local helper whether this run wired
   // it or prints it as guidance (as the barrels above are written for guidance that
   // names them); an existing file is the user's.
@@ -4785,6 +5416,7 @@ async function addOne(
               ignore,
               [file, `${file}-*`],
               'it is the local SQLite database',
+              args.flags['dry-run'] === true,
             ))
           )
             return EXIT_ERROR;
@@ -4801,6 +5433,7 @@ async function addOne(
           '.prettierignore',
           ['drizzle/'],
           'drizzle-kit writes the migrations there',
+          args.flags['dry-run'] === true,
         ))
       )
         return EXIT_ERROR;
@@ -4996,6 +5629,27 @@ async function addOne(
   if (edits.length === 0 && alreadyPresent) {
     deps.log(`${specifier} is already installed in ${escapeName(dir)}.`);
     for (const line of seamGapLines(configSource, bare, seam)) deps.log(line);
+    // A merge this run could not make is reported here as everywhere else: the
+    // secrets are on disk and the option is nowhere.
+    if (signedValuesRefused)
+      printSignedValuesRefusal(configSource, signedValuesFact, signedValuesSource, deps.log);
+    // A re-run of `--remember` against a session call the fact read directly —
+    // a standalone call, or one beside a starter whose gated arm is unset —
+    // makes no edit, so the key to add inside it is named here as on the write
+    // path; the call's own value decides between silence, the add line and the
+    // kept-value line. A registration the direct-only rule cannot confirm prints
+    // the one could-not-confirm line. A starter's `session` arm (source `arm`) is
+    // guided by the wiring note below, for every starter that composes the app.
+    if (
+      bare === 'session-plugin' &&
+      rememberSeconds !== undefined &&
+      sessionOptions !== undefined &&
+      configSource !== undefined &&
+      (sessionOptions.source === 'call' || sessionOptions.source === 'unconfirmed')
+    )
+      printSessionRememberGuidance(sessionOptions, rememberSeconds, false, deps.log);
+    if (bare === 'session-plugin' && rememberSeconds !== undefined && maxAgeUnconfirmed)
+      printMaxAgeUnconfirmed(deps.log);
     // A backend chosen for an installed plugin still needs its registration.
     const backendLine = backendRegistration(bare, backendArm, runtime);
     if (backendLine !== undefined)
@@ -5017,6 +5671,22 @@ async function addOne(
       transactionalWrite &&
       configSource !== undefined &&
       factoryCallsProvider(configSource, 'idempotency-plugin', 'IdempotencyPlugin');
+    // The wiring note names the starter's arm. For the two options the config
+    // AST pins to a registration, the fact's source decides whether the arm is
+    // it: a direct call (`call`) is the registration and the guidance above
+    // already spoke for it, so the note's arm wording would name a second one;
+    // a call the CLI cannot read is not one the arm wording may name either.
+    // Those two get their line from the later printWiringNote call, on the first
+    // run only. An unconfirmed reading with no call is the starter's own arm,
+    // which keeps the arm guidance.
+    const wiringFactSource: FactSource | undefined =
+      bare === 'session-plugin'
+        ? optionFacts?.sessionOptions.source
+        : bare === 'auth-plugin'
+          ? optionFacts?.authSignedValuesSource
+          : undefined;
+    const wiringArmRead =
+      wiringFactSource !== 'call' && !(wiringFactSource === 'unconfirmed' && optionCallWritten);
     if (
       transactionalNote ||
       bare === 'messaging-plugin' ||
@@ -5024,14 +5694,44 @@ async function addOne(
       (bare === 'idempotency-plugin' && runtime === 'cloudflare-workers') ||
       (configSource !== undefined &&
         composingStarter(configSource)?.symbol === 'createFullStackAppFromConfig' &&
-        composingStarter(configSource)?.arms.has(bare) === true) ||
+        composingStarter(configSource)?.arms.has(bare) === true &&
+        wiringArmRead) ||
+      // A session run against a starter's set `session` arm is guided by the
+      // wiring note here too, not only for full-stack: the arm is the
+      // developer's, and the note names the key to add inside it when
+      // `--remember` chose a lifetime. A direct call, readable or not, means the
+      // arm is not the registration; its line comes from the later
+      // printWiringNote call on the first run, and a re-run prints none.
+      (bare === 'session-plugin' && starterSessionArmSet(configSource) && wiringArmRead) ||
+      // A `--signed-values` run against a starter whose auth arm is unset and has
+      // no direct call (source `none`) registers nothing, so every run names the
+      // arm to set — the re-run repeats it the way `--remember` repeats the
+      // session arm. A source of `call` or a set arm is guided above instead.
+      (configSource !== undefined &&
+        bare === 'auth-plugin' &&
+        signedValuesRequested &&
+        wiringFactSource === 'none' &&
+        composingStarter(configSource) !== undefined) ||
       (backendLine === undefined && armGiven)
     ) {
       if (transactionalNote) {
         printTransactionalNote(transactionalState, deps.log);
         // The note replaces the call, not the whole guidance: the store this run
         // selected is still reported beside the option the call must carry.
-        printWiringNote(configSource, bare, deps.log, seam, transportArgs, armArgs, writtenCall);
+        printWiringNote(
+          configSource,
+          bare,
+          deps.log,
+          seam,
+          transportArgs,
+          armArgs,
+          writtenCall,
+          signedValuesUsable,
+          rememberSeconds,
+          sessionOptions,
+          optionRegistration,
+          optionCallWritten,
+        );
       } else if (customBroker) printMessagingCustomNote(configSource, deps.log);
       else if (bare === 'messaging-plugin' && runtime === 'cloudflare-workers')
         printWorkersMessagingNote(cloudflareMessaging, deps.log);
@@ -5048,6 +5748,11 @@ async function addOne(
           transportArgs,
           armArgs,
           transactionalWrite ? writtenCall : undefined,
+          signedValuesUsable,
+          rememberSeconds,
+          sessionOptions,
+          optionRegistration,
+          optionCallWritten,
         );
       printNodeRedisImportNote(configSource, transport?.clients ?? [], deps.log);
     }
@@ -5056,7 +5761,18 @@ async function addOne(
   }
 
   if (args.flags['dry-run'] === true) {
-    for (const edit of edits) deps.log(`would update ${escapeName(edit.path)}`);
+    for (const edit of edits) {
+      // The plan names what the real run would do: a file that is absent is
+      // created, never "updated".
+      let verb = 'would update';
+      try {
+        await deps.fs.stat(edit.path);
+      } catch (cause) {
+        if (!isMissingPath(cause)) throw cause;
+        verb = 'would create';
+      }
+      deps.log(`${verb} ${escapeName(edit.path)}`);
+    }
     return EXIT_OK;
   }
 
@@ -5133,23 +5849,47 @@ async function addOne(
       : undefined;
   if (wiredArm !== undefined) deps.log(`wired ${wiredArm} in setu.config.ts`);
   // The full-stack password sign-in recipe follows the arm it configures (X89-3).
+  // The arm carries `signedValues: {}` when this run was given `--signed-values`.
   if (
     wiredArm === 'auth' &&
     configSource !== undefined &&
     composingStarter(configSource)?.pkg === 'full-stack-starter'
   )
-    printAuthSignInRecipe(deps.log);
+    printAuthSignInRecipe(deps.log, signedValuesUsable);
   const backendLine = backendRegistration(bare, backendArm, runtime);
   // Whether the configuration already calls the provider: an existing call turns
   // the §3.20 comparison into the report, and the printed registration is not
   // also needed for it.
-  const printedRegistration = registrationLine(bare);
+  const printedRegistration = registrationLine(bare, signedValuesUsable, rememberSeconds);
   const printedFactory = printedRegistration?.slice(0, printedRegistration.indexOf('('));
   const existingCall =
     configSource !== undefined &&
     printedFactory !== undefined &&
     factoryCallsProvider(configSource, bare, printedFactory);
-  if (writtenCall !== undefined && configWired && wiredArm === undefined) {
+  if (signedValuesMerged) {
+    // The option merged into a call the developer owns, so the line
+    // names the option added — the call's own keys stay exactly as they were.
+    deps.log('  setu.config.ts: AuthPlugin now passes signedValues: {}.');
+  } else if (signedValuesRefused) {
+    // SIGNING_SECRET is written but the option could not merge: one line names
+    // why and the call to set, as the kept-argument paths do.
+    printSignedValuesRefusal(configSource, signedValuesFact, signedValuesSource, deps.log);
+  } else if (
+    bare === 'session-plugin' &&
+    rememberSeconds !== undefined &&
+    // The call THIS run did not write: `configSource` already carries the edit,
+    // so the question is asked of the configuration as it was read. A
+    // registration the direct-only rule cannot confirm prints its one line.
+    configText !== undefined &&
+    sessionOptions !== undefined &&
+    (sessionOptions.source === 'call' || sessionOptions.source === 'unconfirmed')
+  ) {
+    // An existing SessionPlugin call keeps the app's own
+    // rememberMaxAge; the key to add inside it is printed, never a whole-call
+    // replacement that would drop the call's other keys. A value already equal
+    // to `--remember` is left unmentioned; a different one is named and kept.
+    printSessionRememberGuidance(sessionOptions, rememberSeconds, false, deps.log);
+  } else if (writtenCall !== undefined && configWired && wiredArm === undefined) {
     // The §3.1 registration this run wrote: named once, never printed as
     // guidance it would repeat. A merge into a configured call names the
     // option added, not the whole call: the developer's own keys stay in it.
@@ -5170,7 +5910,20 @@ async function addOne(
     existingCall &&
     (transportArgs !== undefined || armArgs !== undefined)
   )
-    printWiringNote(configSource, bare, deps.log, seam, transportArgs, armArgs);
+    printWiringNote(
+      configSource,
+      bare,
+      deps.log,
+      seam,
+      transportArgs,
+      armArgs,
+      undefined,
+      signedValuesUsable,
+      rememberSeconds,
+      sessionOptions,
+      optionRegistration,
+      optionCallWritten,
+    );
   else if (backendLine !== undefined && wiredArm === undefined)
     for (const guidance of backendGuidance(backendLine, configSource, bare)) deps.log(guidance);
   else if (rewroteBareCall !== undefined && configWired)
@@ -5187,7 +5940,20 @@ async function addOne(
       printTransactionalNote(transactionalState, deps.log);
       // The note replaces the call, not the whole guidance: the store this run
       // selected is still reported beside the option the call must carry.
-      printWiringNote(configSource, bare, deps.log, seam, transportArgs, armArgs, writtenCall);
+      printWiringNote(
+        configSource,
+        bare,
+        deps.log,
+        seam,
+        transportArgs,
+        armArgs,
+        writtenCall,
+        signedValuesUsable,
+        rememberSeconds,
+        sessionOptions,
+        optionRegistration,
+        optionCallWritten,
+      );
     } else if (customBroker) printMessagingCustomNote(configSource, deps.log);
     else if (bare === 'messaging-plugin' && runtime === 'cloudflare-workers')
       printWorkersMessagingNote(cloudflareMessaging, deps.log);
@@ -5204,8 +5970,18 @@ async function addOne(
         transportArgs,
         armArgs,
         transactionalWrite ? writtenCall : undefined,
+        signedValuesUsable,
+        rememberSeconds,
+        sessionOptions,
+        optionRegistration,
+        optionCallWritten,
       );
   }
+  // A `maxAge` the CLI could not read is not a floor it can prove: the run wrote
+  // as usual and names the unconfirmed relationship once, so the developer knows
+  // SessionPlugin still checks it at boot.
+  if (bare === 'session-plugin' && rememberSeconds !== undefined && maxAgeUnconfirmed)
+    printMaxAgeUnconfirmed(deps.log);
   // The bounds this run wrote for a realtime server: why the idle timeout
   // exists, said only when the registration was actually written.
   if (bare === 'websocket-plugin' && writtenCall !== undefined && configWired)
@@ -5261,32 +6037,6 @@ async function addOne(
   return EXIT_OK;
 }
 
-/**
- * The value a dotenv file assigns to a variable, or `undefined` when it does
- * not assign it.
- *
- * A line scan, not a regular expression built from the name: nothing here can
- * backtrack, whatever a developer's file holds. A leading BOM is ignored, a
- * commented-out assignment is read past, an `export` prefix is stripped, and
- * the first assignment wins. An assignment with no value answers the empty
- * string.
- *
- * @param text - The current file contents
- * @param name - The variable to look for
- * @returns The assigned value, or `undefined` when unassigned
- */
-function assignedEnvValue(text: string, name: string): string | undefined {
-  for (const line of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
-    let rest = line.trimStart();
-    if (rest.startsWith('#')) rest = rest.slice(1).trimStart();
-    if (/^export[ \t]/.test(rest)) rest = rest.slice('export'.length).trimStart();
-    if (rest.startsWith(name) && rest.slice(name.length).trimStart().startsWith('=')) {
-      return rest.slice(rest.indexOf('=') + 1).trim();
-    }
-  }
-  return undefined;
-}
-
 /** What a dotenv file holds for a signing secret, and whether its length can be known. */
 export type DotenvSecret =
   /** No uncommented line assigns the variable. */
@@ -5321,8 +6071,9 @@ export type DotenvSecret =
  *   and `\$` escapes their own way, and the CLI does not model either. On Node
  *   a `$` with no `{` after it is literal and counts in full.
  *
- * Distinct from {@linkcode assignedEnvValue}, whose raw first-match scan is what
- * `withEnvVariable` decides "already assigned" with and stays exactly as it is.
+ * Distinct from `assignedEnvValue` in `utils/env-planning.ts`, whose raw
+ * first-match scan is what `withEnvVariable` decides "already assigned" with and
+ * stays exactly as it is.
  *
  * @param text - The current file contents
  * @param name - The variable to look for
@@ -5367,150 +6118,67 @@ export function dotenvSecret(text: string, name: string, runtime: TargetRuntime)
 }
 
 /**
- * Appends a connection variable's dotenv row to an existing file, unless the file
- * already assigns it.
+ * The line a run prints when a dotenv file does not hold a secret the signing
+ * plugin can load: the variable, the file, and what the plugin refuses.
  *
- * Mirrors what `setu new --broker` writes (the description comment, then
- * `NAME=value`) and never touches an existing assignment, commented or not — so a
- * value the developer changed survives and a re-add writes nothing.
+ * One wording for every signing secret — `JWT_SECRET`, `SESSION_SECRET` and
+ * `SIGNING_SECRET` alike — because the developer's question is the same each
+ * time: which value, in which file, and why the call was not written.
  *
- * @param text - The current file contents
- * @param variables - The connection variable row (empty for an arm without one)
- * @param value - The value to write: the local default, or empty for the example
- * @returns The new contents, or undefined when there is nothing to add
+ * @param secret - What the file holds for the variable
+ * @param variableName - The variable the line names
+ * @param envFile - The dotenv file, relative to the project directory
+ * @param refuses - The plugin that refuses the value at startup
+ * @param bytes - The value's length in UTF-8 bytes, when it could be measured
+ * @returns The message for the log sink
  */
-export function withEnvVariable(
-  text: string,
-  variables: readonly EnvVariable[],
-  value: string,
-): string | undefined {
-  const variable = variables[0];
-  if (variable === undefined) return undefined;
-  if (assignedEnvValue(text, variable.name) !== undefined) return undefined;
-  const newline = text.includes('\r\n') ? '\r\n' : '\n';
-  const separator = text === '' || text.endsWith('\n') ? '' : newline;
-  return `${text}${separator}${newline}# ${variable.description}${newline}${variable.name}=${value}${newline}`;
+function secretAdvice(
+  secret: DotenvSecret,
+  variableName: string,
+  envFile: string,
+  refuses: string,
+  bytes: number,
+): string {
+  const file = escapeName(envFile);
+  const byHand = `or register ${refuses} by hand.`;
+  return secret.kind === 'reference'
+    ? `${variableName} in ${file} holds a $ the CLI cannot measure on this runtime: set the secret without one, ${byHand}`
+    : secret.kind === 'repeated'
+      ? `${variableName} is assigned more than once in ${file}, and runtimes disagree on which one wins: keep one, ${byHand}`
+      : secret.kind === 'unparsable'
+        ? `The CLI cannot measure ${variableName} in ${file} (${secret.error}): fix the file, ${byHand}`
+        : secret.kind === 'absent'
+          ? `Set ${variableName} in ${file}: no uncommented line assigns it.`
+          : bytes > 0
+            ? `Set ${variableName} in ${file} to at least 32 characters: ${refuses} refuses a shorter secret at startup.`
+            : `Set ${variableName} in ${file}: the file declares it with no value.`;
 }
 
 /**
- * Whether an ignore file (`.gitignore` or `.dockerignore`) already lists a file
- * so that it wins. Both apply the LAST matching rule, so the file is listed
- * when one of its exact entries appears after the last negation that could
- * match it. No pattern is evaluated: any `!` line counts as possibly matching,
- * except one ending in the literal `.example`, which can only match a
- * `.example` file and so never the env file (`readEnvFilePath` refuses an env
- * path ending in `.example`). When this is false, an exact entry
- * appended at the end ignores the file whatever precedes it.
+ * The line a run prints for a signing secret when the project loads no dotenv
+ * file at all: where to set it instead, and why the CLI could not write it.
+ *
+ * @param declaration - What the configuration declares, when it could be read
+ * @param variableName - The variable the line names
+ * @returns The message for the log sink
  */
-function listedLast(text: string, entries: readonly string[]): boolean {
-  const lines = text.split('\n').map((line) => line.trim());
-  let entry = -1;
-  let negation = -1;
-  lines.forEach((line, index) => {
-    if (entries.includes(line)) entry = index;
-    else if (line.startsWith('!') && !/\.example$/i.test(line)) negation = index;
-  });
-  return entry > negation;
+function secretEnvironmentLine(
+  declaration: ReturnType<typeof envFileDeclaration> | undefined,
+  variableName: string,
+): string {
+  return declaration?.kind === 'absent'
+    ? `Set ${variableName} in the environment: this project's config declares no dotenv file, ` +
+        "and its Deno start task loads none (ConfigPlugin({ envFilePath: '.env', envFileOptional: true }) adds one)."
+    : `Set ${variableName} where the app reads configuration; its dotenv path could not be determined.`;
 }
 
 /**
- * Appends entries to one of the project's ignore files, unless each is already listed.
- *
- * Exact entries only, as for the signing-secret file above: no pattern is
- * evaluated. A file the project does not have is left absent rather than
- * created, except `.gitignore`. An edit already planned for the file this run
- * is the text extended.
- *
- * @returns `false` after reporting an unreadable file, otherwise `true`
+ * How many times a generated `SIGNING_SECRET` is drawn while it still equals the
+ * JWT secret. AuthPlugin refuses a signing secret equal to the JWT one, so a
+ * draw that matches is drawn again; the bound is for a generator that answers the
+ * same value every time, which no distinct secret can satisfy.
  */
-async function planIgnoreEntries(
-  deps: AddCommandDependencies,
-  dir: string,
-  edits: { path: string; contents: string; secret?: boolean }[],
-  file: '.gitignore' | '.dockerignore' | '.prettierignore',
-  entries: readonly string[],
-  reason: string,
-): Promise<boolean> {
-  const path = joinPath(dir, file);
-  const read = await readProjectText(deps, path, file);
-  if (read === null) return false;
-  const pending = edits.find((edit) => edit.path === path);
-  const current = pending?.contents ?? read;
-  if (current === undefined && file !== '.gitignore') return true;
-  const missing = entries.filter((entry) => !listedLast(current ?? '', [entry, `/${entry}`]));
-  if (missing.length === 0) return true;
-  const base =
-    current === undefined || current === '' || current.endsWith('\n')
-      ? (current ?? '')
-      : `${current}\n`;
-  const contents = `${base}${missing.join('\n')}\n`;
-  if (pending === undefined) edits.push({ path, contents });
-  else edits.splice(edits.indexOf(pending), 1, { path, contents });
-  deps.log(`Added ${missing.join(', ')} to ${file}: ${reason}.`);
-  return true;
-}
-
-/** Plans the local/example pair through the same dotenv resolution for every add arm. */
-async function planAddEnvVariable(
-  deps: AddCommandDependencies,
-  dir: string,
-  runtime: TargetRuntime,
-  config: string | undefined,
-  edits: GeneratedFile[],
-  variable: EnvVariable,
-  value: string | (() => string),
-): Promise<{ readonly ok: true; readonly envFile?: string } | { readonly ok: false }> {
-  const declaration = config === undefined ? undefined : envFileDeclaration(config);
-  const envFile =
-    runtime === 'cloudflare-workers'
-      ? '.dev.vars'
-      : declaration?.kind === 'paths'
-        ? declaration.paths.at(-1)
-        : declaration === undefined || (declaration.kind === 'absent' && runtime !== 'deno')
-          ? '.env'
-          : undefined;
-  if (envFile === undefined) return { ok: true };
-  const local = typeof value === 'function' ? value() : value;
-  for (const [file, localValue] of [
-    [envFile, local],
-    [`${envFile}.example`, ''],
-  ] as const) {
-    const path = joinPath(dir, file);
-    const text = await readProjectText(deps, path, file);
-    if (text === null) return { ok: false };
-    // An edit this run already planned for the file is the text to extend, so a
-    // second variable (SMTP_PORT after SMTP_HOST) does not replace the first.
-    const pending = edits.findIndex((edit) => edit.path === path);
-    const base = pending >= 0 ? edits[pending]!.contents : (text ?? '');
-    const contents = withEnvVariable(base, [variable], localValue);
-    // The local file holds the value, so it is created owner-only (M140c);
-    // the committed example is not.
-    if (contents !== undefined) {
-      const edit = { path, contents, ...(file === envFile ? { secret: true } : {}) };
-      if (pending >= 0) edits.splice(pending, 1, edit);
-      else edits.push(edit);
-    }
-  }
-  return { ok: true, envFile };
-}
-
-/**
- * An existing project file's text, `undefined` when it is absent, or `null` after
- * reporting why it cannot be used (unreadable, not UTF-8, over 1 MiB), so the
- * command fails with its error code before anything is written.
- */
-async function readProjectText(
-  deps: AddCommandDependencies,
-  path: string,
-  name: string,
-): Promise<string | undefined | null> {
-  try {
-    return await readExistingText(deps.fs, path);
-  } catch (cause) {
-    deps.error(`Cannot read ${escapeName(name)}: ${escapeName(String(cause))}`);
-    return null;
-  }
-}
+const SIGNING_SECRET_DRAWS = 8;
 
 /**
  * Reports why a directory is a workspace root, or `undefined` when it is not.
@@ -5597,8 +6265,16 @@ function printAddHelp(log: (message: string) => void): void {
       choice.subject ?? choice.packages.map((pkg) => pkg.replace(/-plugin$/, '')).join(' and ');
     const after =
       choice.after === undefined ? '' : ` (with --${choice.after.flag} ${choice.after.value})`;
-    log(`--${choice.flag} ${choice.values().join('|')} selects ${targets}${after}.`);
+    // A plain flag shows no value list: it takes no value on the command line.
+    log(
+      choice.boolean === true
+        ? `--${choice.flag} selects ${targets}${after}.`
+        : `--${choice.flag} ${choice.values().join('|')} selects ${targets}${after}.`,
+    );
   }
+  log('--remember <seconds> gives SessionPlugin a remember-me lifetime: any positive whole');
+  log('number of seconds, at least the session maxAge (7200 unless the call sets one). The');
+  log('prompt offers unset, 1 day, 7 days and 30 days; --yes leaves it unset.');
   log('In a terminal, each of these that is left out is asked, default first; a workspace member');
   log('and a Workers project are not asked for a transport backend, nor Workers for the');
   log('vector-store adapter (only memory applies there). A given --dialect sqlite offers only');

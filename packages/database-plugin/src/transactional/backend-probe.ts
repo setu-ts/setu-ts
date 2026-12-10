@@ -78,8 +78,14 @@ export function isBigtableBackend(service: IDatabaseService): boolean {
  * Whether one error is the server's measured standalone-MongoDB refusal: code
  * `20`, `codeName: 'IllegalOperation'`.
  *
- * Read guarded, since a cause is foreign — a `code` getter that throws is a
- * refusal of another kind, not a replica-set one.
+ * The 6.x driver put those on the thrown error itself. On `mongodb@7.10.0` a
+ * write first operation is refused by the driver's own retryable-writes error,
+ * whose `code` and `codeName` are absent: the server's code `20` is under
+ * `originalError`. A first operation that does not trigger retryable writes
+ * can still surface the server error directly, so both shapes count.
+ *
+ * Read guarded, since a cause is foreign — a `code` or `originalError` getter
+ * that throws is a refusal of another kind, not a replica-set one.
  *
  * @internal
  * @param member - One error from a bounded cause chain
@@ -87,8 +93,14 @@ export function isBigtableBackend(service: IDatabaseService): boolean {
  */
 export function isMongoReplicaSetRefusal(member: object): boolean {
   try {
-    const candidate = member as { code?: unknown; codeName?: unknown };
-    return candidate.code === MONGO_ILLEGAL_OPERATION && candidate.codeName === 'IllegalOperation';
+    const candidate = member as { code?: unknown; codeName?: unknown; originalError?: unknown };
+    if (candidate.code === MONGO_ILLEGAL_OPERATION && candidate.codeName === 'IllegalOperation') {
+      return true;
+    }
+    const original = candidate.originalError;
+    if (typeof original !== 'object' || original === null) return false;
+    const server = original as { code?: unknown; codeName?: unknown };
+    return server.code === MONGO_ILLEGAL_OPERATION && server.codeName === 'IllegalOperation';
   } catch {
     return false;
   }

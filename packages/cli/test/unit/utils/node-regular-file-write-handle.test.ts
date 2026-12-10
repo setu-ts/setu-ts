@@ -293,7 +293,10 @@ describe('writeFiles handle-error recovery', () => {
   it.each([undefined, 'original'])(
     'does not roll back a failure that left the target untouched (prior %j)',
     async (prior) => {
-      const fs = createFakeFs(prior === undefined ? {} : { '/project/target': prior });
+      const fs = createFakeFs(
+        // The project root exists, as a real one does: only the target is absent.
+        prior === undefined ? { '/project/package.json': '{}' } : { '/project/target': prior },
+      );
       let calls = 0;
       const cause = new Error('temp write failed');
       const capable = {

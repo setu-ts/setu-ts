@@ -5,7 +5,9 @@
  */
 
 import type { IJwtService, IPrincipal, IRuntimeServices } from '@setu-ts/common';
-import type { RefreshPrincipal } from '../interfaces/index.ts';
+import type { RefreshPrincipal, SessionStamp } from '../interfaces/index.ts';
+import { digestSessionStamp } from '../sign-in/session-stamp.ts';
+import { constantTimeEquals } from '../mfa/totp-codes.ts';
 import { decodeBase64Url, encodeBase64Url } from '../utils/base64url.ts';
 import { parseDuration } from '../utils/duration.ts';
 import type { RefreshTokenRecord, RefreshTokenStore } from '../stores/refresh-token-store.ts';
@@ -90,6 +92,20 @@ export interface RefreshTokenOptions {
    * bounded.
    */
   readonly accessTokenRevocationStore?: IAccessTokenRevocationStore;
+  /**
+   * The session stamp (the same function as `signIn.sessionStamp` or
+   * `accounts.sessionStamp`). `issue()` records a digest of the principal's
+   * stamp; `refresh()` reads it again for the principal `resolvePrincipal`
+   * returned and, when it differs, refuses and revokes the whole family as a
+   * `null` principal does — so a password reset that changes the stamp ends
+   * every refresh-token family of that user. A reader that throws propagates
+   * from `refresh()` and revokes nothing. Omitted, nothing is recorded or
+   * compared. Enabling it on a running service ends families issued before,
+   * for users whose stamp is not `null`.
+   *
+   * @since 0.14.0
+   */
+  readonly sessionStamp?: SessionStamp;
 }
 
 /**
@@ -126,6 +142,7 @@ export class RefreshTokenService {
   private readonly resolvePrincipal: RefreshPrincipal;
   private readonly accessTokenRevocationStore: IAccessTokenRevocationStore | undefined;
   private readonly accessTokenExpiresInMs: number | undefined;
+  private readonly sessionStamp: SessionStamp | undefined;
 
   /**
    * @param options - Service options; `resolvePrincipal` is required
@@ -143,6 +160,10 @@ export class RefreshTokenService {
       );
     }
     this.resolvePrincipal = options.resolvePrincipal;
+    if (options.sessionStamp !== undefined && typeof options.sessionStamp !== 'function') {
+      throw new TypeError('RefreshTokenService: sessionStamp must be a function');
+    }
+    this.sessionStamp = options.sessionStamp;
     this.jwt = options.jwt;
     this.store = options.store;
     this.runtime = options.runtime;
@@ -169,21 +190,25 @@ export class RefreshTokenService {
   /**
    * Issue a new access + refresh token pair for the given principal.
    */
-  issue(principal: IPrincipal): Promise<TokenPair> {
+  async issue(principal: IPrincipal): Promise<TokenPair> {
     const familyId = encodeBase64Url(this.runtime.randomBytes(16));
-    const familyExpiresAt = this.runtime.now() + this.refreshTokenFamilyMaxAgeMs;
-    return this.issueForFamily(principal, familyId, familyExpiresAt);
-  }
-
-  /** Issue a token pair in a known refresh-token family. */
-  private async issueForFamily(
-    principal: IPrincipal,
-    familyId: string,
-    familyExpiresAt: number,
-  ): Promise<TokenPair> {
-    const issued = await this.createPair(principal, familyId, familyExpiresAt);
+    // The stamp is read first, and the family starts at the clock after it: a
+    // slow reader cannot eat into the family's lifetime before its first pair.
+    const stamp = await this.readStamp(principal);
+    const issuedAt = this.runtime.now();
+    const familyExpiresAt = issuedAt + this.refreshTokenFamilyMaxAgeMs;
+    const issued = await this.createPair(principal, familyId, familyExpiresAt, issuedAt, stamp);
     await this.store.save(issued.record);
     return issued.pair;
+  }
+
+  /** The principal's stamp digest, or `undefined` when no stamp is configured. */
+  private async readStamp(principal: IPrincipal): Promise<string | null | undefined> {
+    if (this.sessionStamp === undefined) return undefined;
+    return await digestSessionStamp(
+      { read: this.sessionStamp, subtle: this.runtime.subtle },
+      principal,
+    );
   }
 
   /** Create a pair and its refresh-store record without persisting either. */
@@ -192,6 +217,7 @@ export class RefreshTokenService {
     familyId: string,
     familyExpiresAt: number,
     now: number = this.runtime.now(),
+    stamp?: string | null,
   ): Promise<{ readonly pair: TokenPair; readonly record: RefreshTokenRecord }> {
     const refreshTokenJti = encodeBase64Url(this.runtime.randomBytes(16));
     const accessTokenJti = encodeBase64Url(this.runtime.randomBytes(16));
@@ -255,6 +281,7 @@ export class RefreshTokenService {
       revoked: false,
       familyId,
       accessTokenJti,
+      ...(stamp === undefined ? {} : { stamp }),
       ...(this.accessTokenExpiresInMs === undefined
         ? {}
         : {
@@ -322,12 +349,28 @@ export class RefreshTokenService {
       await this.revokeFamilyAccessTokens(payload.jti);
       return null;
     }
+    const minted = keepIssuance(resolved, record.principal);
+    // The reader gets the resolver's own object, as the sign-in re-read does, so it may recognise
+    // the principal `resolvePrincipal` loaded; `minted` still decides what the tokens carry. A
+    // reader fault propagates before anything is revoked, as a resolver throw does.
+    const stamp = await this.readStamp(resolved);
+    // The reader may be slow too: the family end is checked once more against
+    // the clock after it, and the pair is issued at that clock.
+    const stampedAt = this.runtime.now();
+    if (
+      (stamp !== undefined && !stampsMatch(stamp, record.stamp ?? null)) ||
+      familyExpiresAt - stampedAt < MIN_REMAINING_MS
+    ) {
+      await this.revokeFamilyAccessTokens(payload.jti);
+      return null;
+    }
 
     const issued = await this.createPair(
-      keepIssuance(resolved, record.principal),
+      minted,
       record.familyId ?? record.jti,
       familyExpiresAt,
-      resolvedAt,
+      stampedAt,
+      stamp,
     );
     const rotation = await this.store.rotate(payload.jti, issued.record);
     if (!rotation.rotated) {
@@ -470,4 +513,10 @@ function accessTokenRevocationExpiry(token: string, fallback: number): number {
     // The signer returned an opaque token; retain the conservative fallback.
   }
   return fallback;
+}
+
+/** Compares two stamp digests; two `null`s match, a `null` and a digest do not. */
+function stampsMatch(current: string | null, recorded: string | null): boolean {
+  if (current === null || recorded === null) return current === recorded;
+  return constantTimeEquals(current, recorded);
 }

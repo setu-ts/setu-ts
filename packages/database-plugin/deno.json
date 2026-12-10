@@ -46,7 +46,7 @@
     "drizzle-orm/pg-proxy": "npm:drizzle-orm@0.45.2/pg-proxy",
     "drizzle-orm/sqlite-core": "npm:drizzle-orm@0.45.2/sqlite-core",
     "drizzle-orm/sqlite-proxy": "npm:drizzle-orm@0.45.2/sqlite-proxy",
-    "mongodb": "npm:mongodb@^6.21.0",
+    "mongodb": "npm:mongodb@^7.8.0",
     "mysql2/promise": "npm:mysql2@^3.24.4/promise",
     "pg": "npm:pg@^8.0.0",
     "vitest": "npm:vitest@5.0.3"

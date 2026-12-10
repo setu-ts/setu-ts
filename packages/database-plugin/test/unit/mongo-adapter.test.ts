@@ -128,7 +128,7 @@ describe('MongoAdapter — lifecycle against an injected client', () => {
 });
 
 describe('MongoAdapter — lazy connect (guarded on a live server)', () => {
-  // The lazy path performs the real `import('npm:mongodb@^6.21.0')` and then
+  // The lazy path performs the real `import('npm:mongodb@^7.8.0')` and then
   // `client.connect()`. Against no server the connection is refused, so this
   // guards the inject-or-lazy branch of connect() without a fixture: a live
   // server is required to drive the success branch, and the absence of one

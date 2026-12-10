@@ -544,7 +544,63 @@ environment, and a value shorter than 32 bytes is refused.
 
 `setu add auth` and `setu add session` write a random 64-hex `JWT_SECRET` or `SESSION_SECRET` into
 the project's env file, append that file to `.gitignore` (printing a `git rm --cached` hint when it
-was already there), and append a custom env path to an existing `.dockerignore`.
+was already there), and append a custom env path to an existing `.dockerignore`. For a project at or
+under `apps/<name>`, a `setu.workspace.json` above it that cannot be read or is invalid refuses the
+command (exit 1, nothing written) rather than treating it as a standalone project; a project
+elsewhere under that manifest keeps the standalone behaviour.
+
+`setu add auth --signed-values` also plans `SIGNING_SECRET` through the same writer, beside
+`JWT_SECRET` and never equal to it (a generated one is drawn again while it matches). It is a plain
+flag: the help shows no value, and `--signed-values=yes` is refused with exit 2 naming the flag. The
+written call gains `signedValues: {}` only when the env file holds both secrets at the 32-byte floor
+the plugin refuses below — a value already holding a comma-separated rotation is measured entry by
+entry, and a bad entry stops it by position, never by value — otherwise the call is written or
+printed exactly as it always was, with one line naming the variable that stopped it. Into a
+configured `AuthPlugin({ … })` call the option merges beside the developer's own keys, and a re-run
+adds it once and never twice; a call that already sets `signedValues` is left as it is, with nothing
+printed; a call the merge cannot reach — a bare call, or a call written with a trailing `as` — is
+told why, and the key to add: an existing call or a starter's readable `auth` arm is told to add
+`signedValues: {}` inside it, never given a whole replacement value that would drop its other keys.
+A direct `AuthPlugin` or `SessionPlugin` call beside a starter — a renamed import included — is the
+registration, and the starter's arm is never named: a plain first `setu add auth` or
+`setu add session` says so in one line, or that it could not be confirmed, and a plain re-run says
+nothing about it; a run with `--signed-values` or `--remember` prints its own line on every run
+instead. The CLI reads a registration only when it is written directly and inline: the starter's
+`auth` arm, an element of a `plugins: [ … ]` list, or the argument of `app.register( … )`. A call
+reached through a helper, a variable or `const` binding, a spread or a factory, or with a computed
+key, beside more than one registration, or in a configuration that cannot be parsed, is not read:
+the configuration is left as it is, and one line says
+`Could not confirm signedValues in setu.config.ts; check the AuthPlugin registration.` A starter
+`auth` arm the CLI can read keeps the arm wording. Starter options or an arm the CLI cannot read,
+with no `AuthPlugin` call written, keep the plain arm guidance, and a `--signed-values` run also
+prints the could-not-confirm line, never an arm value carrying `signedValues`. With no registration
+at all, every run — a re-run included — names the starter's `auth` arm or the call to add, with
+`signedValues: {}` in it, the sign-in recipe's arm too. `accounts` is never generated: every
+`setu add auth` prints the
+[password-reset and email-verification](https://setu-ts.dev/packages/auth-plugin/#password-reset-and-email-verification)
+recipe, because the directory is the application's user table.
+
+`setu add session --remember <seconds>` writes `SessionPlugin({ rememberMaxAge: <seconds> })`: a
+positive whole number of seconds, refused with exit 2 otherwise, and refused with exit 1 before any
+write when it is shorter than the session's own `maxAge` (7200 unless the call or a starter's
+`session` arm sets one), naming both numbers. A `maxAge` the CLI cannot read — an expression, a
+constant, or a registration the direct-only rule above leaves unconfirmed — is not refused: the run
+prints "Could not confirm maxAge", because SessionPlugin checks the pair at boot. A readable
+registration that already calls `SessionPlugin` keeps its own `rememberMaxAge`: one at the requested
+lifetime gets no line, a different value or one the CLI cannot read as a number is named and left,
+and the property to add is named only when the key is absent. The same direct-only rule as for
+`--signed-values` decides what is read: a registration behind a helper, a binding, a spread or a
+factory, beside more than one registration, or in a configuration that cannot be parsed is not
+written to, and one line says
+`Could not confirm rememberMaxAge in setu.config.ts; check the SessionPlugin registration, and if it does not set rememberMaxAge, add: rememberMaxAge: <seconds>.`
+A starter `session` arm the CLI can read is told, inside the arm, to add `rememberMaxAge: <seconds>`
+(or that it is already set); an arm written as `undefined`, `null` or `false` counts as not set; one
+it cannot read gets the could-not-confirm line. Every printed registration — on Workers, without a
+configuration, or beside a starter arm — carries the lifetime too. Both flags are offered by the
+interactive prompt — `--signed-values` as yes/no, `--remember` as `unset` plus the presets of one,
+seven and thirty days at or above a `maxAge` it can read (all three otherwise; with a `maxAge` above
+thirty days none qualifies and the question is not asked, so pass `--remember`) — and `--yes` takes
+their defaults (no, unset) without asking.
 
 `new --devtool`, `app --devtool` and `devtool enable` write the CLI-managed
 `src/devtool/diagnostics.ts` policy. `add` refreshes it only when it already exists. Recognized
@@ -1585,6 +1641,53 @@ setu commands          # list what this project's plugins provide
 
 Built-in verbs match first and never boot the project. Two plugins claiming one command name is
 refused rather than resolved by load order.
+
+## Encrypted credentials (`setu credentials init`)
+
+```bash
+setu credentials init                                    # creates config/credentials.json
+setu credentials init --file secrets/app.json --key-name APP_CREDENTIALS_KEY
+setu credentials init --dir apps/api --dry-run
+```
+
+`setu credentials init` creates the encrypted credentials file
+`SecretsPlugin({ provider: 'credentials-file' })` reads: one AES-256-GCM envelope over an empty
+object, at `--file` (default `config/credentials.json`) inside the project `--dir` selects. The key
+is 32 random bytes, base64url, generated in this process. It is written into the project's dotenv
+file — the one `setu add auth` writes `JWT_SECRET` into: `.dev.vars` on Cloudflare Workers, the
+configuration's `envFilePath` when it declares one, `.env` otherwise — a new file created owner-only
+(0600), an existing one keeping its mode, with an empty `<key-name>=` row in the committed example
+beside it (`.env.example`, `.dev.vars.example`, or `config/secrets.env.example` for
+`envFilePath: 'config/secrets.env'`), the file listed in `.gitignore` and, when the project has one,
+in `.dockerignore`. In a workspace member whose configuration names a custom dotenv file — one the
+generated `.env`/`.env.*` rules do not cover — the path is recorded in `setu.workspace.json`, so the
+managed root `.dockerignore` lists `apps/<member>/<path>`. For a project at or under `apps/<name>`,
+a `setu.workspace.json` above it that cannot be read or is invalid is refused rather than treated as
+a standalone project; a project elsewhere under that manifest keeps the standalone behaviour. The
+run then prints no key: one line says where it went and reminds you to set it in your production
+secret store too, followed by the `SecretsPlugin` registration line for the file (with `--dir` and a
+relative `--file`, a line saying the path is relative to that directory, where the application must
+start), which names `keyName` only for a non-default variable. A project that loads no dotenv file —
+a Deno one whose configuration declares no `envFilePath` — keeps the printed key: the run prints it
+once on its own line, only when it created the file, then names the variable to store it as —
+`SETU_CREDENTIALS_KEY` unless `--key-name` says otherwise — and export it before starting the app.
+
+A dotenv file that already assigns the variable, commented out included, is refused with exit 1
+naming the file and the variable: this command writes a new key and never replaces one. An existing
+target is refused with exit 1 and never overwritten; values are changed with the editing script in
+the secrets-plugin README, which reads the key from your shell — after `setu credentials init` the
+key is in the dotenv file, so load it from there first (`node --env-file=.env script.ts` on Node
+22.18 or newer, which runs TypeScript directly; add `--experimental-strip-types` on 22.9 to 22.17;
+`--env-file=.dev.vars` on Workers) — or, if its key is lost, its values cannot be recovered without
+the key: delete the sealed file, remove the old key line (`SETU_CREDENTIALS_KEY`, or the
+`--key-name` you chose) from the dotenv file (commenting it out is refused the same way), and run
+`setu credentials init` again with the same `--file`, `--dir` and `--key-name`. `--file` must stay
+inside the project, links are refused, and outside a project (no `package.json`, `deno.json` or
+`deno.jsonc`) the command exits 1 and writes nothing. At a workspace root it exits 1 too: run it in
+a member, or pass `--dir <member>`. `--dry-run` prints the write plan — the sealed file and, when
+the project loads one, only the dotenv rows, ignore-file entries and workspace manifest or root
+container-file updates the real run would change (a committed example that already assigns the
+variable is not in it) — generates no key and writes nothing.
 
 ## Exit codes
 

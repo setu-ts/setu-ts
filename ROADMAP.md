@@ -18417,7 +18417,6 @@ not a recorded decision, and not reachable through an existing public API in a f
   `IStorage.getSignedUrl`, for stored objects.
 - **No remember-me.** The session `maxAge` applies to the whole plugin and every session cookie
   carries `Max-Age`.
-- **No IP allow or deny list.** `ipSecurityMiddleware` resolves the client address only.
 - **No encrypted credentials file.** The secret providers are `env`, `aws-kms`, `gcp`, `azure` and
   `vault`, and the provider port is not exported.
 
@@ -18430,26 +18429,25 @@ not a recorded decision, and not reachable through an existing public API in a f
 3. **Email verification** on the same service.
 4. **Signed URLs for application routes**, with an expiry and a guard that verifies them.
 5. **Remember-me:** a sign-in chooses a persistent session or a browser-session cookie.
-6. **IP allow and deny lists** for IPv4 and IPv6 ranges, applied to the address the trusted-proxy
-   resolution yields.
-7. **An encrypted credentials file** as a secrets provider.
+6. **An encrypted credentials file** as a secrets provider.
 
 **Not in scope.** Account lockout, password strength rules and issued API tokens (each reachable
 today and documented as a recipe instead); admin impersonation and listing a user's sessions (M124,
-"named, not taken").
+"named, not taken"); IP allow and deny lists, cut by the maintainer on 2026-12-07 after two review
+rounds: blocking addresses belongs to the proxy, WAF or firewall in front of the application, and
+`http-security-plugin`'s README shows a route-level check on `CLIENT_IP_STATE_KEY` for the rare
+case.
 
 **Gate:** a reset or verification token refused as a Bearer token and on a second redemption; expiry
-by an injected clock; remember-me cookie lifetimes on both arms; IPv4 and IPv6 ranges behind a
-trusted proxy; the committed-tree security audit; every changed file at the 90% per-file bar; both
-publish gates.
+by an injected clock; remember-me cookie lifetimes on both arms; the committed-tree security audit;
+every changed file at the 90% per-file bar; both publish gates.
 
 **Deliverables:**
 
-- [ ] The signed-value service, password reset, email verification and signed route URLs
-- [ ] Remember-me in `session-plugin`
-- [ ] IP allow and deny lists in `http-security-plugin`
-- [ ] The encrypted credentials file provider in `secrets-plugin`
-- [ ] READMEs, agent cards, `PUBLIC_API.md` and `CHANGELOG.md`
+- [x] The signed-value service, password reset, email verification and signed route URLs
+- [x] Remember-me in `session-plugin`
+- [x] The encrypted credentials file provider in `secrets-plugin`
+- [x] READMEs, agent cards, `PUBLIC_API.md` and `CHANGELOG.md`
 - [x] **ROADMAP.md** — this section and the Progress Tracking row `147`
 
 ---
@@ -18916,7 +18914,7 @@ acknowledgement over a real socket; every changed file at the 90% per-file bar; 
 | 144       | ⬜     | cli + website + docs — agent guidance: a repair section per `setu check` finding, `--json`, corrections in the brief, `llms.txt`                                                                                                                                                          |
 | 146       | ✅     | common + static-plugin + react-router-plugin + http-security-plugin + openapi + graphql + cli + database + secrets — cached public files, a nonce-based CSP, field-level encryption                                                                                                       |
 | 145       | ✅     | scheduler-plugin + common + decorator-plugin — scheduler ergonomics: per-job IANA time zones with a stated daylight-saving rule, `CRON_PRESETS`, `@Delay`, README led by decorators and `jobs`; the `data-retention` example                                                              |
-| 147       | ⬜     | auth + session + http-security + secrets — account flows and signed tokens                                                                                                                                                                                                                |
+| 147       | ✅     | auth + session + http-security + secrets — account flows and signed tokens                                                                                                                                                                                                                |
 | 148       | ⬜     | database + audit + cache + multi-tenancy — transactions, audit, caching and tenancy                                                                                                                                                                                                       |
 | 149       | ⬜     | queue + messaging + worker-pool + notification + storage + mail — background work and app services                                                                                                                                                                                        |
 | 150       | ⬜     | kernel + decorator + openapi + websocket + grpc + resilience + metrics + telemetry — HTTP, protocols and observability                                                                                                                                                                    |

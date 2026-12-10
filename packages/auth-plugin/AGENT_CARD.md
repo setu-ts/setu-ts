@@ -39,18 +39,18 @@ if (principal === null) {
 
 ## Behaviour and options
 
-- Passive auth runs at 300; add guards. Missing principal: 401; denied permission: 403; no
-  RBAC: 501. A scoped guard answers 503 when a grant source fails (rejects, throws, exceeds
-  `sourceTimeoutMs` or `maxGrantsPerPrincipal`), not 403 — and `requirePolicy('scoped-rbac', …)`
-  answers 503 only when its target carries `context`.
-- API-key `validate`: null for a bad key; a throw answers 503.
-- API-key, JWT and issuer headers refuse Cookie; use session auth for cookies.
+- Passive auth runs at 300; add guards. No principal: 401; denied: 403; no RBAC: 501. A failing
+  scoped grant source (throws, or exceeds `sourceTimeoutMs`/`maxGrantsPerPrincipal`) answers 503;
+  `requirePolicy('scoped-rbac', …)` only when its target carries `context`.
+- API-key `validate`: null = bad key; throw → 503.
+- API-key, JWT and issuer headers refuse Cookie.
 - JWT_SECRET: option → secrets → config → environment. HS256 needs ≥32 bytes; missing/short keys
   throw `AuthPluginConfigurationError`; RS256 skips lookup.
-- Sign-in/MFA clear CSRF. `signIn.sessionStamp` revokes sessions. JWTs need non-empty `sub`; scoped
-  tokens fail RBAC guards. `tenantClaim` binds tokens to tenants.
-- `requireAuth({ credentials: 'header' })` restricts credential kind; `signInPage` redirects browser
+- Sign-in/MFA clear CSRF. `signIn.sessionStamp` (else `accounts.sessionStamp`) revokes sessions.
+  JWTs need non-empty `sub`; scoped tokens fail RBAC guards. `tenantClaim` binds tokens to tenants.
+- `requireAuth({ credentials: 'header' })` limits credential kind; `signInPage` redirects browser
   navigations with `returnTo`. APIs keep 401.
 - `requireScopes` is ALL-of; `definePolicy`/`requirePolicy` for policies; `scopedRbac` scopes.
 - `createQuota({ message })` sets the 429 detail; `quota.usage(key)` reads budgets.
 - `RefreshTokenService` needs `resolvePrincipal` (re-reads the user; `null` refuses).
+- Links: `signedValues`/`requireSignedUrl`, not JWTs; `accounts`: reset/verify.

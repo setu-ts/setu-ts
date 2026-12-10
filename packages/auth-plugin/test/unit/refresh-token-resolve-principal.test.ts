@@ -270,6 +270,66 @@ describe('RefreshTokenService — resolvePrincipal', () => {
     await expect(service.refresh(first.refreshToken)).resolves.toBeNull();
   });
 
+  it('re-checks the family end after a slow session-stamp read', async () => {
+    const runtime = createFakeRuntime(0);
+    const jwt = new JwtService(runtime, {
+      algorithm: 'HS256',
+      secret: 'test-secret-at-least-32-characters',
+    });
+    let issuing = true;
+    const service = new RefreshTokenService({
+      jwt,
+      store: new MemoryRefreshTokenStore(runtime),
+      runtime,
+      accessToken: { expiresIn: '15m' },
+      accessTokenRevocationStore: new MemoryAccessTokenRevocationStore(runtime),
+      resolvePrincipal: (stored) => stored,
+      // The reader takes three seconds once the pair has been issued.
+      sessionStamp: () => {
+        if (!issuing) runtime.setNow(runtime.now() + 3_000);
+        return 's1';
+      },
+      refreshTokenFamilyMaxAge: '10s',
+      refreshTokenExpiresIn: '20s',
+    });
+    const first = await service.issue({ id: 'u1' });
+    issuing = false;
+    // Refreshed at 0 s the read ends at 3 s, well inside the family: a pair.
+    const second = await service.refresh(first.refreshToken);
+    expect(second).not.toBeNull();
+    // Refreshed at 8 s the read ends at 11 s, past the family end: nothing.
+    runtime.setNow(8_000);
+    await expect(service.refresh(second!.refreshToken)).resolves.toBeNull();
+  });
+
+  it('starts a new family after a slow session-stamp read, not before it', async () => {
+    const runtime = createFakeRuntime(0);
+    const jwt = new JwtService(runtime, {
+      algorithm: 'HS256',
+      secret: 'test-secret-at-least-32-characters',
+    });
+    const service = new RefreshTokenService({
+      jwt,
+      store: new MemoryRefreshTokenStore(runtime),
+      runtime,
+      accessToken: { expiresIn: '15m' },
+      accessTokenRevocationStore: new MemoryAccessTokenRevocationStore(runtime),
+      resolvePrincipal: (stored) => stored,
+      // Each read takes 8.5 s of a 10 s family.
+      sessionStamp: () => {
+        runtime.setNow(runtime.now() + 8_500);
+        return 's1';
+      },
+      refreshTokenFamilyMaxAge: '10s',
+      refreshTokenExpiresIn: '20s',
+    });
+    const first = await service.issue({ id: 'u1' });
+    // The family began when the first read ended (8.5 s); its refresh read
+    // ends at 17 s, inside the family that runs to 18.5 s (from 0 s it would
+    // have ended at 10 s).
+    await expect(service.refresh(first.refreshToken)).resolves.not.toBeNull();
+  });
+
   it('awaits an asynchronous resolver', async () => {
     const { jwt, service } = setup((stored) => Promise.resolve({ ...stored, roles: ['viewer'] }));
     const first = await service.issue({ id: 'u1', roles: ['admin'] });

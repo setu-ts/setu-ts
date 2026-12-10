@@ -48,7 +48,7 @@
     "amqplib": "npm:amqplib@0.10.x",
     "ioredis": "npm:ioredis@5.x",
     "kafkajs": "npm:kafkajs@2.x",
-    "mongodb": "npm:mongodb@^6.21.0",
+    "mongodb": "npm:mongodb@^7.8.0",
     "nats": "npm:nats@2.x",
     "nats/lib/jetstream/jsutil.js": "npm:nats@2.x/lib/jetstream/jsutil.js",
     "redis": "npm:redis@6.x",

@@ -652,6 +652,7 @@ package fits the plugin architecture.
 | `HealthIndicatorOptions`              | interface |
 | `HealthReport`                        | interface |
 | `HttpStatusHint`                      | interface |
+| `IAccountFlows`                       | interface |
 | `IAdapterTransaction`                 | interface |
 | `IAgentRunService`                    | interface |
 | `IAgentRunStore`                      | interface |
@@ -768,6 +769,7 @@ package fits the plugin architecture.
 | `ISession`                            | interface |
 | `ISessionService`                     | interface |
 | `ISessionStore`                       | interface |
+| `ISignedValues`                       | interface |
 | `ISpan`                               | interface |
 | `ISseConnection`                      | interface |
 | `ISseService`                         | interface |
@@ -888,6 +890,8 @@ package fits the plugin architecture.
 | `ServiceInstance`                     | interface |
 | `SignedUrlOptions`                    | interface |
 | `SignInOptions`                       | interface |
+| `SignUrlOptions`                      | interface |
+| `SignValueOptions`                    | interface |
 | `Some`                                | interface |
 | `SpanContext`                         | interface |
 | `SpanOptions`                         | interface |
@@ -921,6 +925,8 @@ package fits the plugin architecture.
 | `VectorQuery`                         | interface |
 | `VectorRecord`                        | interface |
 | `VectorReplaceOptions`                | interface |
+| `VerifyUrlOptions`                    | interface |
+| `VerifyValueOptions`                  | interface |
 | `WebSocketCloseEvent`                 | interface |
 | `WebSocketConnectionContext`          | interface |
 | `WebSocketEventSink`                  | interface |
@@ -970,6 +976,8 @@ package fits the plugin architecture.
 | `DiagnosticsInspectorState`           | type      |
 | `DiagnosticsNodeKind`                 | type      |
 | `DiagnosticsSnapshotState`            | type      |
+| `EmailVerificationOutcome`            | type      |
+| `EmailVerificationSendOutcome`        | type      |
 | `EntityKey`                           | type      |
 | `EventDiagnosticsCoverage`            | type      |
 | `EventDiagnosticsState`               | type      |
@@ -1024,6 +1032,7 @@ package fits the plugin architecture.
 | `OutboundHttpStatusClass`             | type      |
 | `OutboxStatus`                        | type      |
 | `OutboxTransition`                    | type      |
+| `PasswordResetOutcome`                | type      |
 | `PathPattern`                         | type      |
 | `PluginPriority`                      | type      |
 | `PolicyAbility`                       | type      |
@@ -1069,7 +1078,9 @@ package fits the plugin architecture.
 | `ServiceScope`                        | type      |
 | `ServiceToken`                        | type      |
 | `SessionData`                         | type      |
+| `SessionPersistence`                  | type      |
 | `SessionView`                         | type      |
+| `SignedValueResult`                   | type      |
 | `SignInOutcome`                       | type      |
 | `SpanAttributeValue`                  | type      |
 | `SpanKind`                            | type      |

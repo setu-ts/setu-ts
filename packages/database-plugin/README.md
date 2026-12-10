@@ -1287,10 +1287,11 @@ directly for native commands (`aggregate`, `runCommand`), exactly as it does for
 **Transactions** use a driver session. They require a replica set, and the refusal is late — never
 at `connect()` — so a standalone `mongod` remains a valid deployment for an application that never
 opens one. On the real driver it surfaces at the first operation inside the transaction, not at
-`beginTransaction()`: `startTransaction()` resolves, and that operation rejects with the driver's
-own `MongoServerError` (`code: 20`, `codeName: 'IllegalOperation'`), unwrapped (measured, M107).
-`MongoTransactionUnavailableError` wraps only a `startTransaction()` that itself throws, which the
-real driver does not.
+`beginTransaction()`: `startTransaction()` resolves, and that operation rejects with a
+retryable-writes `MongoServerError` whose `originalError` carries the server's `code: 20` and
+`codeName: 'IllegalOperation'` — a first read can surface the server error directly (measured on
+`mongodb@7.10.0`). `MongoTransactionUnavailableError` wraps only a `startTransaction()` that itself
+throws, which the real driver does not.
 
 ## The Azure Cosmos DB backend
 
@@ -1304,10 +1305,10 @@ Cosmos DB's **MongoDB API** is a different wire protocol and is served by the `'
 pointed at a Cosmos connection string, not by this one. That route is documented rather than tested,
 and the reason is a **version floor rather than a dead image**: the emulator's MongoDB endpoint
 (`AZURE_COSMOS_EMULATOR_ENABLE_MONGODB_ENDPOINT`) tops out at API version **4.0**, which reports
-wire version 7, while the `mongodb` driver this package pins requires wire version 8 (MongoDB 4.2).
+wire version 7, while the `mongodb` driver this package pins requires wire version 9 (MongoDB 4.4).
 Measured: the endpoint completes a handshake and then refuses with
-`reports maximum wire version 7, but this version of the Node.js Driver requires at least 8`. A live
-Azure Cosmos for MongoDB account offers server versions above that floor, so the route is
+`reports maximum wire version 7, but this version of the Node.js Driver requires at least 9 (MongoDB 4.4)`.
+A live Azure Cosmos for MongoDB account offers server versions above that floor, so the route is
 **unverified against a live account** rather than known to fail.
 
 ```typescript

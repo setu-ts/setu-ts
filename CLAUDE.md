@@ -981,6 +981,12 @@ here.
   write nothing, Workers refusals and written auth/telemetry/websocket, a `postgres` Compose
   service, `process.env` on every runtime with a Deno 2.8 floor, project refusals exiting 1, and
   four `scaffold-runs` e2e shards; 23 V13/V12 rows) — complete (MR !19).
+- **Milestone 147** (`auth-plugin` + `session-plugin` + `secrets-plugin` + additive `common` —
+  account flows and signed tokens: an `ISignedValues` service with per-purpose keys, signed route
+  links bound to method, tenant and origin behind `requireSignedUrl()`, single-use password reset
+  and email verification through `IAccountFlows`, refresh families revoked on a session-stamp
+  change, opt-in remember-me, and a read-only AES-256-GCM credentials file; IP lists left to the
+  edge, security-audited) — complete (MR !21).
 - **Next milestone** — Milestone 143, the `v0.13.0` smoke closeout: 248 rows in eighteen letters
   (M143a–M143r) cut into eight lanes that can be built in parallel sessions, all shipping in
   `0.14.0`; the first wave (M143a, b, c, i, o, p, q and r) is complete. The 2026-12-04 plugin gap

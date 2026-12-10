@@ -76,6 +76,9 @@ export const VALUE_FLAGS: ReadonlySet<string> = new Set([
   'input',
   'factory',
   'type-name',
+  // `setu credentials init` (M147).
+  'file',
+  'key-name',
   'dir',
   'runtime',
   'module',
@@ -92,6 +95,8 @@ export const VALUE_FLAGS: ReadonlySet<string> = new Set([
   'redis-client',
   'broker',
   'queue',
+  // `setu add session --remember`: the remember-me lifetime, in seconds.
+  'remember',
   // Redis arm flags (M131a X88-1), named after each plugin's own option.
   'store',
   'lock',

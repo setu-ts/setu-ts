@@ -26,6 +26,20 @@ export interface ICliFileSystem extends IFileSystem {
     maxExistingBytes: number,
     options?: { readonly secret?: boolean },
   ): Promise<{ before: Uint8Array | undefined }>;
+  /**
+   * Creates `path` with `bytes` only if nothing exists there, atomically: a temp file beside it is
+   * written and closed, then hard-linked into place, which fails rather than replace anything
+   * (POSIX link(2) EEXIST). Without hard links it falls back to an O_EXCL create in place, which
+   * still never replaces anything but is not atomic: a reader may see the file before its last
+   * byte, and a failed write removes it. Returns false,
+   * leaving the existing entry untouched, when the path exists (a file, a directory or a link).
+   * `secret` creates it owner-only (0600).
+   */
+  createNewFile?(
+    path: string,
+    bytes: Uint8Array,
+    options?: { readonly secret?: boolean },
+  ): Promise<boolean>;
   /** POSIX identity; absent on platforms without getuid and on legacy test filesystems. */
   readonly invokingUid?: number;
   /**
@@ -640,15 +654,17 @@ async function restoreFile(fs: ICliFileSystem, undo: FileUndo): Promise<void> {
     }
     return;
   }
+  // A write refused before any mutation leaves the target exactly as it was.
+  // Rewriting it would fail on a read-only file and report a rollback failure
+  // for a rollback with nothing left to do — the "rollback incomplete: …/.dockerignore:
+  // not writable" a refused credentials run used to print.
+  const current = await previousBytes(fs, undo.path);
+  if (current?.length === before.length && current.every((byte, index) => byte === before[index]))
+    return;
   if (fs.writeRegularFile !== undefined) {
     await fs.writeRegularFile(undo.path, before, MAX_EXISTING_FILE_BYTES);
     return;
   }
-  const current = await previousBytes(fs, undo.path);
-  // A read-only file can reject without changing anything. Do not turn that
-  // into a spurious rollback failure by trying to rewrite the intact bytes.
-  if (current?.length === before.length && current.every((byte, index) => byte === before[index]))
-    return;
   await fs.writeFile(undo.path, before);
 }
 
@@ -722,7 +738,23 @@ export async function writeFiles(
       await ensureDirectory(fs, dirName(file.path), directories, known, options.signal);
       const bytes = file.bytes ?? encoder.encode(file.contents);
       let before: Uint8Array | undefined;
-      if (fs.writeRegularFile !== undefined) {
+      if (file.createOnly === true && fs.createNewFile !== undefined) {
+        // An exclusive create, not a check-then-write: the kernel publishes the
+        // bytes only where nothing exists, so a file that appeared since the
+        // keepCreateOnly check above is kept, never replaced. `false` leaves
+        // nothing of ours to roll back.
+        const created = await fs.createNewFile(
+          file.path,
+          bytes,
+          file.secret === true ? { secret: true } : undefined,
+        );
+        if (!created) {
+          outcomes.push({ path: file.path, outcome: 'unchanged' });
+          continue;
+        }
+        // A later failure in the batch removes this file: its undo bytes are absent.
+        attempted.push({ path: file.path, before: undefined });
+      } else if (fs.writeRegularFile !== undefined) {
         try {
           ({ before } =
             file.secret === true
@@ -787,7 +819,7 @@ export async function writeFiles(
  * @returns The operation's result after its final interruption check
  */
 export async function withFileTransaction<T>(
-  fs: IFileSystem,
+  fs: ICliFileSystem,
   operation: (journaled: IFileSystem) => Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
@@ -795,10 +827,14 @@ export async function withFileTransaction<T>(
   const created: string[] = [];
   const removed: string[] = [];
   const known = new Set<string>();
+  // Bound once: the journaled method closes over it, and an adapter may
+  // implement the capability on a prototype and rely on `this`.
+  const createNewFile = fs.createNewFile?.bind(fs);
+  const writeRegularFile = fs.writeRegularFile?.bind(fs);
   const remember = async (path: string): Promise<void> => {
     if (!files.has(path)) files.set(path, { path, before: await previousBytes(fs, path) });
   };
-  const journaled: IFileSystem = {
+  const journaled: ICliFileSystem = {
     // Adapters may implement their methods on a prototype and rely on `this`.
     readFile: fs.readFile.bind(fs),
     stat: fs.stat.bind(fs),
@@ -811,6 +847,44 @@ export async function withFileTransaction<T>(
       await fs.writeFile(path, data);
       throwIfInterrupted(signal);
     },
+    // Without this the writer's batch would fall back to plain `writeFile`
+    // inside the transaction and drop the `secret` option: the dotenv file a
+    // transaction writes would keep the process umask instead of 0600. The
+    // undo is journalled exactly as `writeFile`'s is.
+    ...(writeRegularFile === undefined
+      ? {}
+      : {
+          async writeRegularFile(
+            path: string,
+            bytes: Uint8Array,
+            maxExistingBytes: number,
+            options?: { readonly secret?: boolean },
+          ): Promise<{ before: Uint8Array | undefined }> {
+            throwIfInterrupted(signal);
+            await remember(path);
+            const written = await writeRegularFile(path, bytes, maxExistingBytes, options);
+            throwIfInterrupted(signal);
+            return written;
+          },
+        }),
+    ...(createNewFile === undefined
+      ? {}
+      : {
+          async createNewFile(
+            path: string,
+            bytes: Uint8Array,
+            options?: { readonly secret?: boolean },
+          ): Promise<boolean> {
+            throwIfInterrupted(signal);
+            const made = await createNewFile(path, bytes, options);
+            // A file this call created rolls back by removal: its undo bytes
+            // are absent, exactly as `remember` records a brand-new file. On
+            // `false` the entry at the path is someone else's: record nothing.
+            if (made && !files.has(path)) files.set(path, { path, before: undefined });
+            throwIfInterrupted(signal);
+            return made;
+          },
+        }),
     async mkdir(path, options) {
       throwIfInterrupted(signal);
       if (options?.recursive === true) {

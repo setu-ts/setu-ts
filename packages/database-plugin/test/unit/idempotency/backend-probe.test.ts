@@ -22,9 +22,30 @@ import {
 import { IDEMPOTENCY_RECORD_KIND } from '@setu-ts/common';
 import { allRows, ENTITY, memoryService } from '../../fixtures/idempotency-store.ts';
 
-/** The error the real `mongodb` driver raises inside a transaction on a standalone server. */
+/** The 7.x driver's rewrapped refusal inside a transaction on a standalone server. */
 function mongoStandaloneError(): Error {
+  const error = new Error(
+    'This MongoDB deployment does not support retryable writes. Please add retryWrites=false to your connection string.',
+  );
+  error.name = 'MongoServerError';
+  Object.assign(error, {
+    originalError: {
+      code: MONGO_ILLEGAL_OPERATION,
+      codeName: 'IllegalOperation',
+      errorResponse: {
+        errmsg: 'Transaction numbers are only allowed on a replica set member or mongos',
+        code: MONGO_ILLEGAL_OPERATION,
+        codeName: 'IllegalOperation',
+      },
+    },
+  });
+  return error;
+}
+
+/** The 6.x driver's refusal, with the server code on the thrown error itself. */
+function mongoStandaloneError6x(): Error {
   const error = new Error('Transaction numbers are only allowed on a replica set member or mongos');
+  error.name = 'MongoServerError';
   Object.assign(error, { code: MONGO_ILLEGAL_OPERATION, codeName: 'IllegalOperation' });
   return error;
 }
@@ -75,16 +96,40 @@ describe('backend-probe adapter checks (M109b §3.6)', () => {
 });
 
 describe('isMongoReplicaSetRefusal (M109b §3.6)', () => {
-  it('accepts only code 20 with codeName IllegalOperation', () => {
+  it('accepts only code 20 with codeName IllegalOperation, in either driver shape', () => {
     expect(isMongoReplicaSetRefusal(mongoStandaloneError())).toBe(true);
+    expect(isMongoReplicaSetRefusal(mongoStandaloneError6x())).toBe(true);
     expect(isMongoReplicaSetRefusal(Object.assign(new Error('x'), { code: 20 }))).toBe(false);
     expect(isMongoReplicaSetRefusal({ code: 20, codeName: 'Other' })).toBe(false);
     expect(isMongoReplicaSetRefusal({})).toBe(false);
   });
 
+  it('accepts the rewrapped shape but not another originalError code', () => {
+    expect(isMongoReplicaSetRefusal(mongoStandaloneError())).toBe(true);
+    const wrongCode = Object.assign(new Error('retryable'), {
+      originalError: { code: 21, codeName: 'IllegalOperation' },
+    });
+    expect(isMongoReplicaSetRefusal(wrongCode)).toBe(false);
+    const wrongName = Object.assign(new Error('retryable'), {
+      originalError: { code: 20, codeName: 'Other' },
+    });
+    expect(isMongoReplicaSetRefusal(wrongName)).toBe(false);
+  });
+
   it('treats a throwing code getter as not the refusal', () => {
     const hostile = new Error('hostile');
     Object.defineProperty(hostile, 'code', {
+      get() {
+        throw new Error('getter');
+      },
+    });
+    expect(isMongoReplicaSetRefusal(hostile)).toBe(false);
+  });
+
+  it('accepts the rewrapped shape but treats a throwing originalError getter as not the refusal', () => {
+    expect(isMongoReplicaSetRefusal(mongoStandaloneError())).toBe(true);
+    const hostile = new Error('hostile');
+    Object.defineProperty(hostile, 'originalError', {
       get() {
         throw new Error('getter');
       },

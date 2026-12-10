@@ -85,6 +85,13 @@ export type SessionView = {
 };
 
 /**
+ * The cookie lifetime a session chose through {@linkcode ISession.setPersistence}.
+ *
+ * @since 0.14.0
+ */
+export type SessionPersistence = 'remember' | 'browser';
+
+/**
  * Per-request session handle.
  *
  * Obtained from {@linkcode ISessionService.from} (or the plugin's `getSession`
@@ -168,6 +175,27 @@ export interface ISession {
    * the client to drop the cookie.
    */
   destroy(): void;
+  /**
+   * Chooses the cookie lifetime for the rest of this session (remember-me).
+   *
+   * - `'remember'` — a persistent cookie whose lifetime, and the session's, is
+   *   the plugin's `rememberMaxAge`.
+   * - `'browser'` — a cookie without `Max-Age`, dropped when the browser
+   *   closes; the session still ends after `maxAge` on the server.
+   *
+   * An implementation may give the session a new id when it saves the choice
+   * (the session plugin does, so on its store strategy an earlier-loaded
+   * concurrent request that keeps its id cannot commit the old lifetime over
+   * it). A session that
+   * never calls it keeps the plugin's default cookie. Optional:
+   * an `ISession` implementation without remember-me omits it, and
+   * `auth-plugin`'s `signIn({ remember })` then refuses by name.
+   *
+   * @param mode - The lifetime to use
+   * @throws {TypeError} For `'remember'` when the plugin has no `rememberMaxAge`
+   * @since 0.14.0
+   */
+  setPersistence?(mode: SessionPersistence): void;
   /**
    * Returns a plain snapshot of the current data.
    *

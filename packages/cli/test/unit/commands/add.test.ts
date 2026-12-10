@@ -28,9 +28,9 @@ import {
   runAddCommand,
   viewRegistrationAdvice,
   withDependency,
-  withEnvVariable,
   withPluginWiring,
 } from '../../../src/commands/add.ts';
+import { withEnvVariable } from '../../../src/utils/env-planning.ts';
 import { VERSION } from '../../../src/constants.ts';
 import { parseArgs } from '../../../src/args.ts';
 import { runNewCommand } from '../../../src/commands/new.ts';
@@ -48,6 +48,7 @@ import { GATED_STARTER_ARMS, STARTER_ARMS } from '../../../src/utils/starter-arm
 import { ZERO_CONFIG_WIRINGS } from '../../../src/utils/plugin-wirings.ts';
 import { STARTER_SEAMS } from '../../../src/templates/seam.ts';
 import { starterArmSet } from '../../../src/commands/starter-options.ts';
+import type { Prompter } from '../../../src/prompt.ts';
 
 describe('dotenvSecret', () => {
   const A40 = 'a'.repeat(40);
@@ -416,6 +417,118 @@ describe('M140a installed signing secrets', () => {
     expect(h.out.join('\n')).toContain(
       'README.md has no `<!-- setu:transport -->` … `<!-- /setu:transport -->` markers around a transport section, so it was left as it is.',
     );
+  });
+
+  it('records a custom dotenv name on the member so the root .dockerignore lists it', async () => {
+    const h = harness();
+    const deps = {
+      fs: h.fs,
+      cwd: '/app',
+      now: () => 0,
+      secret: generateSecret,
+      log: (line: string) => h.out.push(line),
+      error: (line: string) => h.err.push(line),
+    };
+    expect(await runCli(['new', 'ws', '--workspace'], deps), h.err.join('\n')).toBe(0);
+    expect(
+      await runCli(['g', 'app', 'api', '--template', 'rest', '--dir', '/app/ws'], deps),
+      h.err.join('\n'),
+    ).toBe(0);
+    // The developer renamed the dotenv file without regenerating the workspace:
+    // the manifest does not know the name yet.
+    const configPath = '/app/ws/apps/api/setu.config.ts';
+    const config = h.read(configPath);
+    expect(config).toContain("envFilePath: '.env'");
+    await h.fs.writeFile(
+      configPath,
+      new TextEncoder().encode(config.replace("envFilePath: '.env'", "envFilePath: 'secrets.env'")),
+    );
+    expect(await runCli(['add', 'auth', '--dir', '/app/ws/apps/api'], deps), h.err.join('\n')).toBe(
+      0,
+    );
+    const manifest = JSON.parse(h.read('/app/ws/setu.workspace.json')) as {
+      members: Array<{ name: string; envFilePaths?: readonly string[] }>;
+    };
+    expect(manifest.members[0]!.envFilePaths).toEqual(['secrets.env']);
+    expect(h.read('/app/ws/.dockerignore')).toContain('apps/api/secrets.env');
+  });
+
+  it('refuses auth when the workspace manifest above cannot be read', async () => {
+    const h = harness();
+    const deps = {
+      fs: h.fs,
+      cwd: '/app',
+      now: () => 0,
+      secret: generateSecret,
+      log: (line: string) => h.out.push(line),
+      error: (line: string) => h.err.push(line),
+    };
+    expect(await runCli(['new', 'ws', '--workspace'], deps), h.err.join('\n')).toBe(0);
+    expect(
+      await runCli(['g', 'app', 'api', '--template', 'rest', '--dir', '/app/ws'], deps),
+      h.err.join('\n'),
+    ).toBe(0);
+    const configPath = '/app/ws/apps/api/setu.config.ts';
+    const config = h.read(configPath);
+    await h.fs.writeFile(
+      configPath,
+      new TextEncoder().encode(config.replace("envFilePath: '.env'", "envFilePath: 'secrets.env'")),
+    );
+    // The reader rejects this path, so the member lookup sees no workspace and
+    // the old run would have written the key as if this were a standalone app.
+    const manifestPath = '/app/ws/setu.workspace.json';
+    const manifest = JSON.parse(h.read(manifestPath)) as {
+      members: Array<Record<string, unknown>>;
+    };
+    manifest.members[0]!['envFilePaths'] = ['../../outside.env'];
+    await h.fs.writeFile(
+      manifestPath,
+      new TextEncoder().encode(`${JSON.stringify(manifest, null, 2)}\n`),
+    );
+    const broken = h.read(manifestPath);
+    const writes = h.fs.projectWrites.length;
+
+    expect(await runCli(['add', 'auth', '--dir', '/app/ws/apps/api'], deps)).toBe(1);
+    expect(h.err.join('\n')).toContain('setu.workspace.json');
+    expect(h.err.join('\n')).toContain('is not a valid workspace manifest');
+    expect(h.fs.projectWrites.length).toBe(writes);
+    expect(h.read(manifestPath)).toBe(broken);
+    expect(h.fs.has('/app/ws/apps/api/secrets.env')).toBe(false);
+    expect(h.fs.has('/app/ws/k8s/secrets/api/.env')).toBe(false);
+  });
+
+  it('still adds a package that writes no secret beside an unreadable manifest', async () => {
+    const h = harness();
+    const deps = {
+      fs: h.fs,
+      cwd: '/app',
+      now: () => 0,
+      secret: generateSecret,
+      log: (line: string) => h.out.push(line),
+      error: (line: string) => h.err.push(line),
+    };
+    expect(await runCli(['new', 'ws', '--workspace'], deps), h.err.join('\n')).toBe(0);
+    expect(
+      await runCli(['g', 'app', 'api', '--template', 'rest', '--dir', '/app/ws'], deps),
+      h.err.join('\n'),
+    ).toBe(0);
+    const manifestPath = '/app/ws/setu.workspace.json';
+    const manifest = JSON.parse(h.read(manifestPath)) as {
+      members: Array<Record<string, unknown>>;
+    };
+    manifest.members[0]!['envFilePaths'] = ['../../outside.env'];
+    await h.fs.writeFile(
+      manifestPath,
+      new TextEncoder().encode(`${JSON.stringify(manifest, null, 2)}\n`),
+    );
+    const writes = h.fs.projectWrites.length;
+
+    expect(
+      await runCli(['add', 'telemetry', '--dir', '/app/ws/apps/api'], deps),
+      h.err.join('\n'),
+    ).toBe(0);
+    expect(h.err.join('\n')).not.toContain('Cannot write a secret');
+    expect(h.fs.projectWrites.length).toBeGreaterThan(writes);
   });
 
   it.each(['dry', 'existing', 'link'])(
@@ -3774,6 +3887,16 @@ describe('runAddCommand', () => {
     expect(h.out.join('\n')).toContain('would update');
   });
 
+  it('never claims it added anything in a dry run, and calls an absent file would create', async () => {
+    const h = harness({ '/app/deno.json': DENO_MANIFEST });
+    expect(await h.run(['auth', '--dry-run'])).toBe(0);
+    expect(h.out.join('\n')).not.toContain('Added ');
+    expect(h.out).toContain('would create /app/.env');
+    expect(h.out).toContain('would create /app/.env.example');
+    expect(h.out).toContain('would create /app/.gitignore');
+    expect(h.out).not.toContain('would update /app/.env');
+  });
+
   it('refuses an unknown name and lists what it accepts', async () => {
     const h = harness({ '/app/deno.json': DENO_MANIFEST });
     expect(await h.run(['authh'])).toBe(2);
@@ -4823,6 +4946,10 @@ describe('setu add view styling (M123)', () => {
       'src/views/home.tsx',
       'src/views/styles.css',
       'src/controllers/views.controller.ts',
+    ]) {
+      expect(h.out).toContain(`would create /app/shop/${path}`);
+    }
+    for (const path of [
       'src/controllers/index.ts',
       'tsconfig.json',
       'setu.config.ts',
@@ -5073,6 +5200,13 @@ describe('starter handler-arm wiring', () => {
       expect(h.fs.projectWrites.length).toBe(writes);
       if (rule === 1 || rule === 2) {
         expect(h.out.filter((line) => line.startsWith('  '))).toEqual([
+          // The account-flows recipe follows every `add auth`,
+          // whether or not this run wrote the arm.
+          ...(bare === 'auth-plugin'
+            ? [
+                '  Password reset and email verification need an AccountDirectory over your own user table: https://setu-ts.dev/packages/auth-plugin/#password-reset-and-email-verification',
+              ]
+            : []),
           bare === 'queue-plugin'
             ? '  setu.config.ts already sets its own queue option; it was left as it is.'
             : `  setu.config.ts already sets its ${arm} arm; it was left as it is.`,
@@ -6832,5 +6966,1665 @@ describe('several packages are one batch', () => {
     expect(compose).toContain('  mailpit:');
     expect(compose).toContain('  redis:');
     expect(h.out.join('\n')).not.toContain('add this under services:');
+  });
+});
+
+/**
+ * The two account-flow choices `setu add` offers — `--signed-values`
+ * beside auth and `--remember <seconds>` beside session — and the recipe line
+ * that names the account directory the command never generates.
+ *
+ * @module
+ */
+describe('account-flow choices', () => {
+  const JWT = 'j'.repeat(64);
+  const SIGNING = 's'.repeat(64);
+  const RECIPE =
+    '  Password reset and email verification need an AccountDirectory over your own user table: https://setu-ts.dev/packages/auth-plugin/#password-reset-and-email-verification';
+
+  /**
+   * A project with the functional config and a generator that answers in turn, so
+   * a run that draws two secrets gets two distinct ones.
+   */
+  const project = (
+    options: {
+      readonly files?: Readonly<Record<string, string>>;
+      readonly secrets?: readonly string[];
+      readonly ask?: Prompter;
+    } = {},
+  ) => {
+    const fs = createFakeFs({
+      '/app/package.json': '{}',
+      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
+      ...options.files,
+    });
+    const out: string[] = [];
+    const err: string[] = [];
+    const secrets = options.secrets ?? [JWT, SIGNING];
+    let drawn = 0;
+    const deps = {
+      fs,
+      cwd: '/app',
+      log: (line: string) => out.push(line),
+      error: (line: string) => err.push(line),
+      secret: () => secrets[drawn++ % secrets.length]!,
+      ...(options.ask === undefined ? {} : { ask: options.ask }),
+    };
+    return {
+      fs,
+      out,
+      err,
+      deps,
+      read: (path: string) => fs.read(path),
+      run: (argv: readonly string[]) => runAddCommand(parseArgs(argv), deps),
+    };
+  };
+
+  /** A non-starter config carrying one provider call, as a hand-written one does. */
+  const withCall = (symbol: string, pkg: string, call: string): string =>
+    FUNCTIONAL_CONFIG.replace(
+      '...(devtool?.plugins ?? []),',
+      `      ${call},\n      ...(devtool?.plugins ?? []),`,
+    ).replace(
+      "import { createApplication } from '@setu-ts/kernel';",
+      `import { createApplication } from '@setu-ts/kernel';\nimport { ${symbol} } from '@setu-ts/${pkg}';`,
+    );
+
+  describe('the registration the config AST names decides the guidance', () => {
+    const authImport = "import { AuthPlugin } from '@setu-ts/auth-plugin';\n";
+    const sessionImport = "import { SessionPlugin } from '@setu-ts/session-plugin';\n";
+    // Arm wording a direct call must never carry: naming the starter's arm for a
+    // call registration would point at a second one.
+    const armWords = ['Its arm', 'Inside its existing session arm', 'its starter owns'];
+    // A functional config with one provider call inside the factory.
+    const factoryCall = (call: string): string =>
+      FUNCTIONAL_CONFIG.replace(
+        '...(devtool?.plugins ?? []),',
+        `      ${call},\n      ...(devtool?.plugins ?? []),`,
+      ).replace(
+        "import { createApplication } from '@setu-ts/kernel';",
+        `import { createApplication } from '@setu-ts/kernel';\n${call.includes('AuthPlugin') ? authImport : sessionImport}`,
+      );
+    // A functional config whose one provider call lives at module level, bound to
+    // a const passed in `plugins`.
+    const moduleCall = (call: string, imp: string): string =>
+      `import { createApplication } from '@setu-ts/kernel';\n${imp}\nconst made = ${call};\n\nexport function createApp() {\n  return createApplication({\n    plugins: [made, ...(devtool?.plugins ?? [])],\n  });\n}\n`;
+    // A starter config with the given options and an optional registered call.
+    const starterConfig = (
+      starterSymbol: string,
+      starterPkg: string,
+      options: string,
+      imp: string,
+      call: string | undefined,
+    ): string =>
+      `import { ${starterSymbol} } from '@setu-ts/${starterPkg}';\n${imp}\nexport function createApp() {\n  const app = ${starterSymbol}(${options});\n${call === undefined ? '' : `  app.register(${call});\n`}  return app;\n}\n`;
+
+    interface Case {
+      readonly name: string;
+      readonly command: readonly string[];
+      readonly config: string;
+      readonly rerun: boolean;
+      readonly expectedCalls: number;
+      readonly contains: readonly string[];
+      readonly notContains: readonly string[];
+    }
+    const authCmd = ['auth', '--signed-values'] as const;
+    const sessionCmd = ['session', '--remember', '86400'] as const;
+
+    const cases: readonly Case[] = [
+      // — no starter (createApp) —
+      {
+        name: 'no starter, object call: the option merges into the call',
+        command: authCmd,
+        config: factoryCall('AuthPlugin({ jwt: {} })'),
+        rerun: false,
+        expectedCalls: 1,
+        contains: ['setu.config.ts: AuthPlugin now passes signedValues: {}.'],
+        notContains: ['was not merged', 'Could not confirm', ...armWords],
+      },
+      {
+        name: 'no starter, bare call: runs on defaults, could not be rewritten',
+        command: authCmd,
+        config: factoryCall('AuthPlugin()'),
+        rerun: false,
+        expectedCalls: 1,
+        contains: [
+          'signedValues: {} was not merged into the AuthPlugin call: the CLI could not rewrite this call.',
+        ],
+        notContains: ['its arguments are not an object literal', 'Could not confirm', ...armWords],
+      },
+      {
+        name: 'no starter, variable call: the registration is unconfirmed',
+        command: authCmd,
+        config: factoryCall('AuthPlugin(options)'),
+        rerun: false,
+        expectedCalls: 1,
+        contains: ['Could not confirm signedValues in setu.config.ts; check'],
+        notContains: ['was not merged', 'its arguments are not an object literal', ...armWords],
+      },
+      {
+        name: 'no starter, spread argument: the registration is unconfirmed',
+        command: authCmd,
+        config: factoryCall('AuthPlugin(...args)'),
+        rerun: false,
+        expectedCalls: 1,
+        contains: ['Could not confirm signedValues in setu.config.ts; check'],
+        notContains: ['was not merged', ...armWords],
+      },
+      {
+        name: 'no starter, spread call: the registration is unconfirmed',
+        command: authCmd,
+        config: factoryCall('AuthPlugin({ ...shared, jwt: {} })'),
+        rerun: false,
+        expectedCalls: 1,
+        contains: ['Could not confirm signedValues in setu.config.ts; check'],
+        notContains: ['was not merged', "in the starter's auth option", ...armWords],
+      },
+      {
+        name: 'no starter, module-level call: the registration is unconfirmed',
+        command: authCmd,
+        config: moduleCall('AuthPlugin({ jwt: {} })', authImport),
+        rerun: true,
+        expectedCalls: 1,
+        contains: ['Could not confirm signedValues in setu.config.ts; check'],
+        notContains: ['was not merged', ...armWords],
+      },
+      // — rest starter (createRestApp) —
+      {
+        name: 'rest starter, unreadable options and no call: the registration is unconfirmed',
+        command: authCmd,
+        config: starterConfig('createRestApp', 'rest-starter', '{ ...shared }', '', undefined),
+        rerun: false,
+        expectedCalls: 0,
+        contains: ['Could not confirm signedValues in setu.config.ts; check'],
+        notContains: ['in the AuthPlugin call', 'was not merged', ...armWords],
+      },
+      {
+        name: 'rest starter, unreadable options and one call: the registration is unconfirmed',
+        command: authCmd,
+        config: starterConfig(
+          'createRestApp',
+          'rest-starter',
+          '{ ...shared }',
+          authImport,
+          'AuthPlugin({ jwt: {} })',
+        ),
+        rerun: false,
+        expectedCalls: 1,
+        contains: ['Could not confirm signedValues in setu.config.ts; check'],
+        notContains: ['was not merged', "in the starter's auth option", ...armWords],
+      },
+      {
+        name: 'two registrations: the registration is unconfirmed',
+        command: authCmd,
+        config: factoryCall('AuthPlugin({ jwt: {} })').replace(
+          '...(devtool?.plugins ?? []),',
+          'AuthPlugin({ rbac: {} }),\n      ...(devtool?.plugins ?? []),',
+        ),
+        rerun: false,
+        expectedCalls: 2,
+        contains: ['Could not confirm signedValues in setu.config.ts; check'],
+        notContains: ['was not merged', ...armWords],
+      },
+      {
+        name: 'rest starter, set arm: the starter owns the arm',
+        command: authCmd,
+        config: starterConfig(
+          'createRestApp',
+          'rest-starter',
+          '{ auth: { jwt: {} } }',
+          '',
+          undefined,
+        ),
+        rerun: false,
+        expectedCalls: 1,
+        contains: ['its starter owns the auth arm.'],
+        notContains: ['in the AuthPlugin call'],
+      },
+      {
+        name: 'rest starter, unset arm and no call: the re-run repeats the arm with signedValues',
+        command: authCmd,
+        config: starterConfig('createRestApp', 'rest-starter', '{ logger: {} }', '', undefined),
+        rerun: true,
+        expectedCalls: 0,
+        contains: [
+          'owns this plugin; configure its auth arm',
+          'Its arm: auth: { jwt: {}, rbac: { roles: {} }, signedValues: {} }',
+        ],
+        notContains: ['was not merged'],
+      },
+      // — full-stack starter (createFullStackAppFromConfig) —
+      {
+        name: 'full-stack starter, unset arm and a call: the re-run keeps only the call wording',
+        command: authCmd,
+        config: starterConfig(
+          'createFullStackAppFromConfig',
+          'full-stack-starter',
+          '{ logger: {} }',
+          authImport,
+          'AuthPlugin({ jwt: {} })',
+        ),
+        rerun: true,
+        expectedCalls: 1,
+        contains: [
+          'signedValues: {} was not merged into the AuthPlugin call: the CLI could not rewrite this call.',
+        ],
+        notContains: [...armWords, 'registers this plugin only once'],
+      },
+      {
+        name: 'full-stack starter, a call only an unused helper returns: the registration is unconfirmed',
+        command: authCmd,
+        config: `import { createFullStackAppFromConfig } from '@setu-ts/full-stack-starter';
+import { AuthPlugin } from '@setu-ts/auth-plugin';
+export function createApp() {
+  return createFullStackAppFromConfig({ logger: {} });
+}
+export function legacy() {
+  return AuthPlugin({ jwt: {} });
+}
+`,
+        rerun: false,
+        expectedCalls: 1,
+        contains: ['Could not confirm signedValues in setu.config.ts; check'],
+        notContains: ['was not merged into the AuthPlugin call', 'registers this plugin only once'],
+      },
+      // — session, no starter —
+      {
+        name: 'session, object call: the key to add is named in the call',
+        command: sessionCmd,
+        config: factoryCall('SessionPlugin({ maxAge: 3600 })'),
+        rerun: false,
+        expectedCalls: 1,
+        contains: [
+          "Add rememberMaxAge: 86400 to the existing SessionPlugin call's options in setu.config.ts.",
+        ],
+        notContains: ['Could not confirm rememberMaxAge', ...armWords],
+      },
+      {
+        name: 'session, bare call: runs on defaults, the key to add is named',
+        command: sessionCmd,
+        config: factoryCall('SessionPlugin()'),
+        rerun: false,
+        expectedCalls: 1,
+        contains: [
+          "Add rememberMaxAge: 86400 to the existing SessionPlugin call's options in setu.config.ts.",
+        ],
+        notContains: ['Could not confirm', ...armWords],
+      },
+      {
+        name: 'session, module-level call: the registration is unconfirmed',
+        command: sessionCmd,
+        config: moduleCall('SessionPlugin({ maxAge: 3600 })', sessionImport),
+        rerun: false,
+        expectedCalls: 1,
+        contains: ['Could not confirm rememberMaxAge in setu.config.ts; check'],
+        notContains: ["to the existing SessionPlugin call's options", ...armWords],
+      },
+      // — session, rest starter —
+      {
+        name: 'session, rest starter, unreadable options and a call: the registration is unconfirmed',
+        command: sessionCmd,
+        config: starterConfig(
+          'createRestApp',
+          'rest-starter',
+          '{ ...shared }',
+          sessionImport,
+          'SessionPlugin({ maxAge: 3600 })',
+        ),
+        rerun: true,
+        expectedCalls: 1,
+        contains: ['Could not confirm rememberMaxAge in setu.config.ts; check'],
+        notContains: ["to the existing SessionPlugin call's options", ...armWords],
+      },
+      {
+        name: 'session, rest starter, set arm: the key is named inside the arm',
+        command: sessionCmd,
+        config: starterConfig(
+          'createRestApp',
+          'rest-starter',
+          '{ session: { maxAge: 3600 } }',
+          '',
+          undefined,
+        ),
+        rerun: false,
+        expectedCalls: 1,
+        contains: ['Inside its existing session arm, add: rememberMaxAge: 86400'],
+        notContains: ["in the existing SessionPlugin call's options"],
+      },
+      // — session, full-stack starter —
+      {
+        name: 'session, full-stack starter, unset arm and a call: the re-run keeps only the call wording',
+        command: sessionCmd,
+        config: starterConfig(
+          'createFullStackAppFromConfig',
+          'full-stack-starter',
+          '{ logger: {} }',
+          sessionImport,
+          'SessionPlugin({ maxAge: 3600 })',
+        ),
+        rerun: true,
+        expectedCalls: 1,
+        contains: [
+          "Add rememberMaxAge: 86400 to the existing SessionPlugin call's options in setu.config.ts.",
+        ],
+        notContains: ['Could not confirm rememberMaxAge', 'Its arm: session', ...armWords],
+      },
+      {
+        name: 'session, full-stack starter, set arm: the key is named inside the arm',
+        command: sessionCmd,
+        config: starterConfig(
+          'createFullStackAppFromConfig',
+          'full-stack-starter',
+          '{ session: { maxAge: 3600 } }',
+          '',
+          undefined,
+        ),
+        rerun: false,
+        expectedCalls: 1,
+        contains: ['Inside its existing session arm, add: rememberMaxAge: 86400'],
+        notContains: ["in the existing SessionPlugin call's options"],
+      },
+      {
+        name: 'a config the CLI cannot parse: could not confirm, never silent',
+        command: authCmd,
+        config: `import { createApplication } from '@setu-ts/kernel';
+import { AuthPlugin } from '@setu-ts/auth-plugin';
+export function createApp() {
+  return createApplication({ plugins: [AuthPlugin(options)] });
+}
+const broken = ;
+`,
+        rerun: false,
+        expectedCalls: 1,
+        contains: [
+          'Could not confirm signedValues in setu.config.ts; check the AuthPlugin registration.',
+        ],
+        notContains: ['was not merged', ...armWords],
+      },
+      {
+        name: 'a config the CLI cannot parse: session could not confirm, never silent',
+        command: sessionCmd,
+        config: `import { createApplication } from '@setu-ts/kernel';
+import { SessionPlugin } from '@setu-ts/session-plugin';
+export function createApp() {
+  return createApplication({ plugins: [SessionPlugin(options)] });
+}
+const broken = ;
+`,
+        rerun: false,
+        expectedCalls: 1,
+        contains: ['Could not confirm rememberMaxAge in setu.config.ts; check'],
+        notContains: ["to the existing SessionPlugin call's options", ...armWords],
+      },
+      // An arm written as `undefined` registers nothing: it is not "already set".
+      ...(
+        [
+          ['createFullStackAppFromConfig', 'full-stack-starter'],
+          ['createRestApp', 'rest-starter'],
+        ] as const
+      ).map(([symbol, pkg]): Case => ({
+        name: `session, ${pkg}, arm written as undefined: not already set`,
+        command: sessionCmd,
+        config: starterConfig(symbol, pkg, '{ session: undefined }', '', undefined),
+        rerun: false,
+        expectedCalls: 0,
+        contains: ['rememberMaxAge: 86400'],
+        notContains: ['already sets its session arm', 'Inside its existing session arm'],
+      })),
+      // A direct call beside a starter — readable or not, with the arm unset or
+      // written as `undefined` — is the registration: one line says so and the
+      // starter's arm is never named, on the first run and on a re-run.
+      ...(
+        [
+          ['session', 'SessionPlugin', 'SessionPlugin({ maxAge: 3600 })', sessionImport, true],
+          ['auth', 'AuthPlugin', 'AuthPlugin({ jwt: {} })', authImport, true],
+          ['session', 'SessionPlugin', 'SessionPlugin(opts)', sessionImport, false],
+          ['auth', 'AuthPlugin', 'AuthPlugin(opts)', authImport, false],
+          ['auth', 'AuthPlugin', 'AuthPlugin({ ...base, jwt: {} })', authImport, false],
+        ] as const
+      ).flatMap(([arm, symbol, call, imp, readable]) =>
+        (
+          [
+            ['createFullStackAppFromConfig', 'full-stack-starter', `{ ${arm}: undefined }`],
+            ['createRestApp', 'rest-starter', '{ logger: {} }'],
+          ] as const
+        ).flatMap(([starterSymbol, starterPkg, options]) =>
+          [false, true].map((rerun): Case => ({
+            name: `${arm}, ${starterPkg}, ${call} beside it${rerun ? ', re-run' : ''}: the arm is not named`,
+            command: [arm],
+            config: starterConfig(starterSymbol, starterPkg, options, imp, call),
+            rerun,
+            expectedCalls: 1,
+            // The first run names the registration; a re-run has nothing left to say
+            // about it, and must still never name the arm.
+            contains: rerun
+              ? []
+              : [
+                  readable
+                    ? `setu.config.ts registers ${symbol} directly beside ${starterSymbol}; it was left as it is.`
+                    : `Could not confirm the ${symbol} registration in setu.config.ts; it was left as it is`,
+                ],
+            notContains: [
+              'registers this plugin only once',
+              'owns this plugin',
+              `${arm}: {`,
+              ...armWords,
+            ],
+          })),
+        ),
+      ),
+      // A renamed import is still a call the parser sees: it is the registration,
+      // never told to set the arm, on the first run and on a re-run.
+      ...[false, true].map((rerun): Case => ({
+        name: `auth, rest starter, a renamed AuthPlugin import beside it${rerun ? ', re-run' : ''}: the arm is not named`,
+        command: ['auth'],
+        config: starterConfig(
+          'createRestApp',
+          'rest-starter',
+          '{ logger: {} }',
+          "import { AuthPlugin as Auth } from '@setu-ts/auth-plugin';\n",
+          'Auth(opts)',
+        ),
+        rerun,
+        expectedCalls: 0,
+        contains: rerun ? [] : ['Could not confirm the AuthPlugin registration'],
+        notContains: ['owns this plugin', 'auth: {', ...armWords],
+      })),
+      // A comment naming the factory is not a call: unreadable options with no
+      // call keep the starter's arm guidance.
+      {
+        name: 'auth, full-stack options in a variable, a comment naming AuthPlugin(: the arm guidance stays',
+        command: ['auth'],
+        config: starterConfig(
+          'createFullStackAppFromConfig',
+          'full-stack-starter',
+          'options',
+          '// AuthPlugin(options) is registered by the starter.\n',
+          undefined,
+        ),
+        rerun: false,
+        // The row's text count includes the comment's `AuthPlugin(`.
+        expectedCalls: 1,
+        contains: ['registers this plugin only once its auth arm is set'],
+        notContains: ['Could not confirm the AuthPlugin registration', 'directly beside'],
+      },
+      // An arm the CLI cannot read already got its could-not-confirm line: a
+      // re-run never prints a replacement arm carrying the flag's key.
+      {
+        name: 'auth --signed-values, full-stack options in a variable, re-run: no replacement arm',
+        command: authCmd,
+        config: starterConfig(
+          'createFullStackAppFromConfig',
+          'full-stack-starter',
+          'options',
+          '',
+          undefined,
+        ),
+        rerun: true,
+        expectedCalls: 0,
+        contains: ['Could not confirm signedValues in setu.config.ts'],
+        notContains: ['signedValues: {} }'],
+      },
+      // With no AuthPlugin or SessionPlugin call written, an unconfirmed reading
+      // is the starter's own arm: it keeps the arm guidance and never reads as a
+      // call beside the starter.
+      {
+        name: 'auth, full-stack starter options in a variable, no call: the arm guidance stays',
+        command: ['auth'],
+        config: starterConfig(
+          'createFullStackAppFromConfig',
+          'full-stack-starter',
+          'options',
+          '',
+          undefined,
+        ),
+        rerun: false,
+        expectedCalls: 0,
+        contains: ['registers this plugin only once its auth arm is set'],
+        notContains: ['Could not confirm the AuthPlugin registration', 'directly beside'],
+      },
+      ...(
+        [
+          ['auth', 'createFullStackAppFromConfig', 'full-stack-starter', 'AuthPlugin'],
+          ['session', 'createRestApp', 'rest-starter', 'SessionPlugin'],
+        ] as const
+      ).map(([arm, starterSymbol, starterPkg, symbol]): Case => ({
+        name: `${arm}, ${starterPkg}, arm written as a variable: it is the registration`,
+        command: [arm],
+        config: starterConfig(
+          starterSymbol,
+          starterPkg,
+          `{ ${arm}: ${arm}Options }`,
+          '',
+          undefined,
+        ),
+        rerun: false,
+        expectedCalls: 0,
+        contains: [`already sets its ${arm} arm`],
+        notContains: [`Could not confirm the ${symbol} registration`, 'directly beside'],
+      })),
+      {
+        name: 'auth, full-stack starter, arm written as undefined: signedValues is named',
+        command: authCmd,
+        config: starterConfig(
+          'createFullStackAppFromConfig',
+          'full-stack-starter',
+          '{ auth: undefined }',
+          '',
+          undefined,
+        ),
+        rerun: false,
+        expectedCalls: 0,
+        contains: ['signedValues: {}'],
+        notContains: ['already sets its auth arm'],
+      },
+    ];
+
+    it.each(cases)('$name', async (c) => {
+      const plugin = c.command[0] === 'auth' ? 'AuthPlugin' : 'SessionPlugin';
+      const h = project({
+        files: { '/app/setu.config.ts': c.config, '/app/.env': `JWT_SECRET=${JWT}\n` },
+      });
+      expect(await h.run(c.command), `${c.name}: ${h.err.join('\n')}`).toBe(0);
+      let output = h.out.join('\n');
+      if (c.rerun) {
+        const printed = h.out.length;
+        expect(await h.run(c.command), `${c.name} re-run: ${h.err.join('\n')}`).toBe(0);
+        output = h.out.slice(printed).join('\n');
+      }
+      for (const line of c.contains) expect(output, `${c.name}: missing ${line}`).toContain(line);
+      for (const line of c.notContains)
+        expect(output, `${c.name}: unexpected ${line}`).not.toContain(line);
+      // A registration the direct-only rule cannot confirm gets its one line and
+      // no write: the configuration is byte-identical to what it started as.
+      if (c.contains.some((line) => line.trimStart().startsWith('Could not confirm')))
+        expect(h.read('/app/setu.config.ts'), `${c.name}: config changed`).toBe(c.config);
+      // The CLI never advises a second registration beside the one the config has.
+      expect(h.out.join('\n'), c.name).not.toContain(`Register ${plugin}(`);
+      // setu.config.ts keeps exactly the registrations it had: the CLI added
+      // none. A starter arm written into the options is a registration too, so
+      // the count includes it — an arm beside a direct call would be two.
+      const config = h.read('/app/setu.config.ts');
+      const armKey = c.command[0] === 'auth' ? 'auth' : 'session';
+      const calls =
+        (config.match(/AuthPlugin\(/g) ?? []).length +
+        (config.match(/SessionPlugin\(/g) ?? []).length +
+        (config.match(new RegExp(`\\b${armKey}:\\s*\\{`, 'g')) ?? []).length;
+      expect(calls, c.name).toBe(c.expectedCalls);
+    });
+  });
+
+  it('names an unreadable session arm once on a --remember re-run', async () => {
+    const config = `import { createRestApp } from '@setu-ts/rest-starter';
+export function createApp() {
+  return createRestApp({ session: sessionOptions });
+}
+`;
+    const h = project({ files: { '/app/setu.config.ts': config } });
+    expect(await h.run(['session', '--remember', '86400']), h.err.join('\n')).toBe(0);
+    const printed = h.out.length;
+    expect(await h.run(['session', '--remember', '86400']), h.err.join('\n')).toBe(0);
+    const rerun = h.out.slice(printed).join('\n');
+    expect(rerun.split('Could not confirm rememberMaxAge').length - 1).toBe(1);
+    expect(h.read('/app/setu.config.ts')).toBe(config);
+  });
+
+  it('writes signedValues and SIGNING_SECRET beside JWT_SECRET', async () => {
+    const h = project();
+    expect(await h.run(['auth', '--signed-values']), h.err.join('\n')).toBe(0);
+    const config = h.read('/app/setu.config.ts');
+    expect(config).toContain('AuthPlugin({ jwt: {}, rbac: { roles: {} }, signedValues: {} })');
+    const env = h.read('/app/.env');
+    expect(env).toContain(`JWT_SECRET=${JWT}`);
+    expect(env).toContain(`SIGNING_SECRET=${SIGNING}`);
+    // Never equal: AuthPlugin refuses a signing secret equal to the JWT one.
+    expect(env).not.toContain(`SIGNING_SECRET=${JWT}`);
+    expect(h.read('/app/.env.example')).toContain('SIGNING_SECRET=\n');
+    expect(h.out.join('\n')).toContain('setu.config.ts now registers AuthPlugin({');
+  });
+
+  it('adds signedValues once and never twice', async () => {
+    const h = project();
+    expect(await h.run(['auth', '--signed-values']), h.err.join('\n')).toBe(0);
+    const config = h.read('/app/setu.config.ts');
+    const writes = h.fs.projectWrites.length;
+    const printed = h.out.length;
+    expect(await h.run(['auth', '--signed-values'])).toBe(0);
+    expect(h.read('/app/setu.config.ts')).toBe(config);
+    // The option is already there: no merge to claim, and no refusal either.
+    const rerun = h.out.slice(printed).join('\n');
+    expect(rerun).not.toContain('was not merged');
+    expect(rerun).not.toContain('now passes signedValues');
+    expect(h.read('/app/.env').split('SIGNING_SECRET=').length - 1).toBe(1);
+    expect(h.fs.projectWrites.length).toBe(writes);
+  });
+
+  it('prints no refusal on a starter arm that sets signedValues, and never merges into a spread call', async () => {
+    const starter = project({
+      files: {
+        '/app/setu.config.ts': `import { createFullStackAppFromConfig } from '@setu-ts/full-stack-starter';
+
+export function createApp() {
+  return createFullStackAppFromConfig({
+    auth: { jwt: {}, rbac: { roles: {} }, signedValues: {} },
+  });
+}
+`,
+        '/app/.env': `JWT_SECRET=${JWT}\n`,
+      },
+    });
+    expect(await starter.run(['auth', '--signed-values']), starter.err.join('\n')).toBe(0);
+    expect(starter.out.join('\n')).not.toContain('was not merged');
+    const spreadConfig = withCall(
+      'AuthPlugin',
+      'auth-plugin',
+      'AuthPlugin({ ...shared, signedValues: {} })',
+    );
+    const spread = project({
+      files: {
+        '/app/setu.config.ts': spreadConfig,
+        '/app/.env': `JWT_SECRET=${JWT}\n`,
+      },
+    });
+    expect(await spread.run(['auth', '--signed-values']), spread.err.join('\n')).toBe(0);
+    // The spread is unconfirmed, so the call is left exactly as it was.
+    expect(spread.out.join('\n')).not.toContain('was not merged');
+    expect(spread.out.join('\n')).toContain(
+      'Could not confirm signedValues in setu.config.ts; check the AuthPlugin registration.',
+    );
+    expect(spread.read('/app/setu.config.ts')).toBe(spreadConfig);
+    // A nested signedValues is not the call's own key: the refusal still names the spread.
+    const nested = project({
+      files: {
+        '/app/setu.config.ts': withCall(
+          'AuthPlugin',
+          'auth-plugin',
+          "AuthPlugin({ ...shared, jwt: { signedValues: 'x' } })",
+        ),
+        '/app/.env': `JWT_SECRET=${JWT}\n`,
+      },
+    });
+    expect(await nested.run(['auth', '--signed-values']), nested.err.join('\n')).toBe(0);
+    expect(nested.out.join('\n')).toContain(
+      'Could not confirm signedValues in setu.config.ts; check the AuthPlugin registration.',
+    );
+    expect(nested.out.join('\n')).not.toContain('was not merged');
+  });
+
+  it('recognises signedValues in shorthand, quoted and method entries it cannot split', async () => {
+    for (const call of [
+      'AuthPlugin({ jwt: {}, signedValues })',
+      "AuthPlugin({ 'signedValues': {} })",
+      'AuthPlugin({ "signedValues": {} })',
+      'AuthPlugin({ signedValues() { return {}; } })',
+      'AuthPlugin({ async signedValues() { return {}; } })',
+      'AuthPlugin({ get signedValues() { return {}; } })',
+    ]) {
+      const h = project({
+        files: {
+          '/app/setu.config.ts': withCall('AuthPlugin', 'auth-plugin', call),
+          '/app/.env': `JWT_SECRET=${JWT}\n`,
+        },
+      });
+      expect(await h.run(['auth', '--signed-values']), `${call}: ${h.err.join('\n')}`).toBe(0);
+      expect(h.out.join('\n'), call).not.toContain('was not merged');
+      expect(h.out.join('\n'), call).not.toContain('Could not confirm signedValues');
+    }
+  });
+
+  it('says it cannot confirm a spread whose top-level key cannot be read', async () => {
+    const h = project({
+      files: {
+        '/app/setu.config.ts': withCall('AuthPlugin', 'auth-plugin', 'AuthPlugin({ ...base })'),
+        '/app/.env': `JWT_SECRET=${JWT}\n`,
+      },
+    });
+    expect(await h.run(['auth', '--signed-values']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain(
+      'Could not confirm signedValues in setu.config.ts; check the AuthPlugin registration.',
+    );
+    expect(h.out.join('\n')).not.toContain('was not merged');
+  });
+
+  it('merges signedValues into a configured AuthPlugin call, keeping its keys', async () => {
+    const h = project({
+      files: {
+        '/app/setu.config.ts': withCall(
+          'AuthPlugin',
+          'auth-plugin',
+          "AuthPlugin({ jwt: { secret: 'mine' } })",
+        ),
+        '/app/.env': `JWT_SECRET=${JWT}\n`,
+      },
+    });
+    expect(await h.run(['auth', '--signed-values']), h.err.join('\n')).toBe(0);
+    const config = h.read('/app/setu.config.ts');
+    expect(config).toContain("jwt: { secret: 'mine' }");
+    expect(config).toContain('signedValues: {}');
+    expect(config.split('signedValues: {}').length - 1).toBe(1);
+    expect(h.out.join('\n')).toContain('setu.config.ts: AuthPlugin now passes signedValues: {}.');
+  });
+
+  it('writes no signedValues when the two secrets are equal, and says they must differ', async () => {
+    const h = project({
+      files: { '/app/.env': `JWT_SECRET=${JWT}\nSIGNING_SECRET=${JWT}\n` },
+    });
+    expect(await h.run(['auth', '--signed-values']), h.err.join('\n')).toBe(0);
+    const config = h.read('/app/setu.config.ts');
+    expect(config).toContain('AuthPlugin({ jwt: {}, rbac: { roles: {} } })');
+    expect(config).not.toContain('signedValues');
+    // Named by position, never by value: the entry that fails is entry 0.
+    expect(h.out.join('\n')).toContain('SIGNING_SECRET entry 0 in .env equals JWT_SECRET');
+    expect(h.out.join('\n')).toContain('must differ');
+  });
+
+  it('writes no signedValues when SIGNING_SECRET is too short, naming the variable', async () => {
+    const h = project({
+      files: { '/app/.env': `JWT_SECRET=${'a'.repeat(40)}\nSIGNING_SECRET=short\n` },
+    });
+    expect(await h.run(['auth', '--signed-values']), h.err.join('\n')).toBe(0);
+    const config = h.read('/app/setu.config.ts');
+    expect(config).toContain('AuthPlugin({ jwt: {}, rbac: { roles: {} } })');
+    expect(config).not.toContain('signedValues');
+    const out = h.out.join('\n');
+    expect(out).toContain('SIGNING_SECRET entry 0 in .env is shorter than 32 bytes');
+    expect(out).toContain('signedValues was not added');
+  });
+
+  it('writes both secrets and the call into .dev.vars on Cloudflare Workers', async () => {
+    const h = project({ files: { '/app/wrangler.toml': '' } });
+    expect(await h.run(['auth', '--signed-values']), h.err.join('\n')).toBe(0);
+    expect(h.read('/app/setu.config.ts')).toContain(
+      'AuthPlugin({ jwt: {}, rbac: { roles: {} }, signedValues: {} })',
+    );
+    const vars = h.read('/app/.dev.vars');
+    expect(vars).toContain(`JWT_SECRET=${JWT}`);
+    expect(vars).toContain(`SIGNING_SECRET=${SIGNING}`);
+    expect(h.fs.has('/app/.dev.vars.example')).toBe(true);
+  });
+
+  it('refuses --signed-values beside a package it does not belong to', async () => {
+    for (const argv of [
+      ['session', '--signed-values'],
+      ['session', 'cache', '--signed-values'],
+    ]) {
+      const h = project();
+      expect(await h.run(argv), argv.join(' ')).toBe(2);
+      expect(h.err.join('\n')).toContain('--signed-values applies only to setu add auth.');
+      expect(h.fs.projectWrites).toEqual([]);
+    }
+  });
+
+  it('prints the account-flows recipe with and without --signed-values, and never writes accounts', async () => {
+    for (const argv of [['auth'], ['auth', '--signed-values']]) {
+      const h = project();
+      expect(await h.run(argv), h.err.join('\n')).toBe(0);
+      expect(h.out).toContain(RECIPE);
+      expect(h.read('/app/setu.config.ts')).not.toContain('accounts');
+    }
+  });
+
+  it('writes rememberMaxAge for --remember', async () => {
+    const h = project();
+    expect(await h.run(['session', '--remember', '604800']), h.err.join('\n')).toBe(0);
+    expect(h.read('/app/setu.config.ts')).toContain('SessionPlugin({ rememberMaxAge: 604800 })');
+    expect(h.out.join('\n')).toContain(
+      'setu.config.ts now registers SessionPlugin({ rememberMaxAge: 604800 }).',
+    );
+  });
+
+  it.each([
+    ['an empty value', ['session', '--remember=']],
+    ['a non-numeric value', ['session', '--remember', 'abc']],
+    ['zero', ['session', '--remember=0']],
+    ['a negative value', ['session', '--remember=-5']],
+    ['a fractional value', ['session', '--remember=1.5']],
+    ['a missing value', ['session', '--remember']],
+  ])('refuses --remember with %s', async (_label, argv) => {
+    const h = project();
+    expect(await h.run(argv), argv.join(' ')).toBe(2);
+    expect(h.err.join('\n')).toContain('--remember');
+    expect(h.fs.projectWrites).toEqual([]);
+  });
+
+  it('refuses --remember beside a package it does not belong to', async () => {
+    const h = project();
+    expect(await h.run(['auth', '--remember', '604800'])).toBe(2);
+    expect(h.err.join('\n')).toContain('--remember applies only to setu add session.');
+    expect(h.fs.projectWrites).toEqual([]);
+  });
+
+  it('refuses a remember lifetime below the session maxAge, naming both numbers', async () => {
+    const h = project({
+      files: {
+        '/app/setu.config.ts': withCall(
+          'SessionPlugin',
+          'session-plugin',
+          'SessionPlugin({ maxAge: 86400 })',
+        ),
+      },
+    });
+    expect(await h.run(['session', '--remember', '3600'])).toBe(1);
+    expect(h.err.join('\n')).toContain('3600');
+    expect(h.err.join('\n')).toContain('86400');
+    expect(h.err.join('\n')).toContain('Pass --remember of at least 86400, or lower maxAge.');
+    expect(h.fs.projectWrites).toEqual([]);
+  });
+
+  it('reads a maxAge written with numeric separators', async () => {
+    const h = project({
+      files: {
+        '/app/setu.config.ts': withCall(
+          'SessionPlugin',
+          'session-plugin',
+          'SessionPlugin({ maxAge: 1_800 })',
+        ),
+      },
+    });
+    expect(await h.run(['session', '--remember', '3600']), h.err.join('\n')).toBe(0);
+    expect(h.read('/app/setu.config.ts')).toContain('maxAge: 1_800');
+    expect(h.out.join('\n')).not.toContain('Could not confirm maxAge');
+    expect(h.err.join('\n')).not.toContain('shorter than');
+  });
+
+  it('refuses a remember lifetime below a separator-written maxAge, naming the parsed number', async () => {
+    const h = project({
+      files: {
+        '/app/setu.config.ts': withCall(
+          'SessionPlugin',
+          'session-plugin',
+          'SessionPlugin({ maxAge: 18_000 })',
+        ),
+      },
+    });
+    expect(await h.run(['session', '--remember', '3600'])).toBe(1);
+    expect(h.err.join('\n')).toContain('3600');
+    expect(h.err.join('\n')).toContain('18000');
+    expect(h.err.join('\n')).not.toContain('7200');
+    expect(h.fs.projectWrites).toEqual([]);
+  });
+
+  it('writes a --remember against an unreadable maxAge and says it could not confirm it', async () => {
+    const h = project({
+      files: {
+        '/app/setu.config.ts': withCall(
+          'SessionPlugin',
+          'session-plugin',
+          'SessionPlugin({ maxAge: 60 * 60 })',
+        ),
+      },
+    });
+    expect(await h.run(['session', '--remember', '3600']), h.err.join('\n')).toBe(0);
+    expect(h.read('/app/setu.config.ts')).toContain('maxAge: 60 * 60');
+    expect(h.out.join('\n')).toContain(
+      'Could not confirm maxAge; rememberMaxAge must be at least maxAge, and SessionPlugin checks it at boot.',
+    );
+    expect(h.out.join('\n')).toContain(
+      "  Add rememberMaxAge: 3600 to the existing SessionPlugin call's options in setu.config.ts.",
+    );
+  });
+
+  it('keeps an existing SessionPlugin call and names the property to add', async () => {
+    const h = project({
+      files: {
+        '/app/setu.config.ts': withCall(
+          'SessionPlugin',
+          'session-plugin',
+          'SessionPlugin({ maxAge: 3600 })',
+        ),
+      },
+    });
+    expect(await h.run(['session', '--remember', '604800']), h.err.join('\n')).toBe(0);
+    expect(h.read('/app/setu.config.ts')).toContain('SessionPlugin({ maxAge: 3600 })');
+    expect(h.read('/app/setu.config.ts')).not.toContain('rememberMaxAge');
+    expect(h.out.join('\n')).toContain(
+      "  Add rememberMaxAge: 604800 to the existing SessionPlugin call's options in setu.config.ts.",
+    );
+  });
+
+  it('names the rememberMaxAge property on a re-run that makes no edits', async () => {
+    const h = project();
+    // The first run installs the package and the secret but leaves a bare
+    // session to guidance; a hand-written call without rememberMaxAge is what a
+    // re-run then finds, so the property to add is named without any edit.
+    expect(await h.run(['session']), h.err.join('\n')).toBe(0);
+    await h.fs.writeFile(
+      '/app/setu.config.ts',
+      new TextEncoder().encode(
+        withCall('SessionPlugin', 'session-plugin', 'SessionPlugin({ maxAge: 3600 })'),
+      ),
+    );
+    h.out.length = 0;
+    expect(await h.run(['session', '--remember', '604800']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain('is already installed');
+    expect(h.out.join('\n')).toContain(
+      "  Add rememberMaxAge: 604800 to the existing SessionPlugin call's options in setu.config.ts.",
+    );
+  });
+
+  it('stays quiet on a re-run whose session call already sets rememberMaxAge', async () => {
+    const h = project();
+    expect(await h.run(['session', '--remember', '604800']), h.err.join('\n')).toBe(0);
+    h.out.length = 0;
+    expect(await h.run(['session', '--remember', '604800']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain('is already installed');
+    expect(h.out.join('\n')).not.toContain('Add rememberMaxAge');
+  });
+
+  it('says nothing to add when the existing call already sets rememberMaxAge', async () => {
+    const h = project({
+      files: {
+        '/app/setu.config.ts': withCall(
+          'SessionPlugin',
+          'session-plugin',
+          'SessionPlugin({ maxAge: 3600, rememberMaxAge: 604800 })',
+        ),
+      },
+    });
+    expect(await h.run(['session', '--remember', '604800']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).not.toContain('Add rememberMaxAge');
+  });
+
+  it('names an unreadable maxAge on a re-run that makes no edits too', async () => {
+    const h = project({
+      files: {
+        '/app/setu.config.ts': withCall(
+          'SessionPlugin',
+          'session-plugin',
+          'SessionPlugin({ maxAge: 60 * 60 })',
+        ),
+      },
+    });
+    expect(await h.run(['session', '--remember', '3600']), h.err.join('\n')).toBe(0);
+    h.out.length = 0;
+    expect(await h.run(['session', '--remember', '3600']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain('is already installed');
+    expect(h.out.join('\n')).toContain('Could not confirm maxAge');
+  });
+
+  it('reads a maxAge only when the session call is readable', async () => {
+    const h = project({
+      files: {
+        '/app/setu.config.ts': withCall(
+          'SessionPlugin',
+          'session-plugin',
+          'SessionPlugin({ ...base, maxAge: 1800 })',
+        ),
+      },
+    });
+    expect(await h.run(['session', '--remember', '3600']), h.err.join('\n')).toBe(0);
+    // The spread makes the registration unconfirmed, so no key is read and the
+    // configuration is left exactly as it was.
+    expect(h.read('/app/setu.config.ts')).toContain('maxAge: 1800');
+    expect(h.err.join('\n')).not.toContain('shorter than');
+    expect(h.out.join('\n')).toContain('Could not confirm maxAge');
+  });
+
+  it('does not write a --remember beside a session call whose options are a variable', async () => {
+    const config = withCall('SessionPlugin', 'session-plugin', 'SessionPlugin(sessionOptions)');
+    const h = project({ files: { '/app/setu.config.ts': config } });
+    expect(await h.run(['session', '--remember', '3600']), h.err.join('\n')).toBe(0);
+    expect(h.read('/app/setu.config.ts')).toBe(config);
+    expect(h.out.join('\n')).toContain(
+      'Could not confirm maxAge; rememberMaxAge must be at least maxAge, and SessionPlugin checks it at boot.',
+    );
+    expect(h.out.join('\n')).toContain(
+      'Could not confirm rememberMaxAge in setu.config.ts; check the SessionPlugin registration, and if it does not set rememberMaxAge, add: rememberMaxAge: 3600.',
+    );
+    expect(h.out.join('\n')).not.toContain('Add rememberMaxAge');
+  });
+
+  it('does not read an identifier maxAge as the number it is named after', async () => {
+    const h = project({
+      files: {
+        '/app/setu.config.ts': withCall(
+          'SessionPlugin',
+          'session-plugin',
+          'SessionPlugin({ maxAge: _7200 })',
+        ),
+      },
+    });
+    expect(await h.run(['session', '--remember', '3600']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain('Could not confirm maxAge');
+    expect(h.err.join('\n')).not.toContain('shorter than');
+  });
+
+  it('names the key inside a rest starter session arm, writing run and re-run', async () => {
+    const config = `import { createRestApp } from '@setu-ts/rest-starter';
+
+export function createApp() {
+  return createRestApp({
+    session: { secret: process.env.SESSION_SECRET },
+  });
+}
+`;
+    const h = project({ files: { '/app/setu.config.ts': config } });
+    expect(await h.run(['session', '--remember', '86400']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain(
+      'Inside its existing session arm, add: rememberMaxAge: 86400',
+    );
+    expect(h.out.join('\n')).not.toContain('session: { rememberMaxAge');
+    expect(h.read('/app/setu.config.ts')).toContain('session: { secret:');
+    h.out.length = 0;
+    expect(await h.run(['session', '--remember', '86400']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain('is already installed');
+    expect(h.out.join('\n')).toContain(
+      'Inside its existing session arm, add: rememberMaxAge: 86400',
+    );
+    expect(h.out.join('\n')).not.toContain('session: { rememberMaxAge');
+  });
+
+  it('names the key inside a microservice starter session arm, writing run and re-run', async () => {
+    const config = `import { createMicroserviceApp } from '@setu-ts/microservice-starter';
+
+export function createApp() {
+  return createMicroserviceApp({
+    session: { secret: process.env.SESSION_SECRET },
+  });
+}
+`;
+    const h = project({ files: { '/app/setu.config.ts': config } });
+    expect(await h.run(['session', '--remember', '86400']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain(
+      'Inside its existing session arm, add: rememberMaxAge: 86400',
+    );
+    expect(h.out.join('\n')).not.toContain('session: { rememberMaxAge');
+    expect(h.read('/app/setu.config.ts')).toContain('session: { secret:');
+    h.out.length = 0;
+    expect(await h.run(['session', '--remember', '86400']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain('is already installed');
+    expect(h.out.join('\n')).toContain(
+      'Inside its existing session arm, add: rememberMaxAge: 86400',
+    );
+    expect(h.out.join('\n')).not.toContain('session: { rememberMaxAge');
+  });
+
+  it('names an existing rememberMaxAge the run was not asked to change', async () => {
+    const h = project({
+      files: {
+        '/app/setu.config.ts': withCall(
+          'SessionPlugin',
+          'session-plugin',
+          'SessionPlugin({ maxAge: 60 * 60, rememberMaxAge: 1800 })',
+        ),
+      },
+    });
+    expect(await h.run(['session', '--remember', '86400']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain(
+      'rememberMaxAge is already 1800 in setu.config.ts; --remember 86400 was not applied. Change it there.',
+    );
+    expect(h.out.join('\n')).toContain('Could not confirm maxAge');
+    expect(h.out.join('\n')).not.toContain('Add rememberMaxAge');
+  });
+
+  it('stays quiet on a starter arm that already sets the requested rememberMaxAge', async () => {
+    const h = project({
+      files: {
+        '/app/setu.config.ts': `import { createFullStackAppFromConfig } from '@setu-ts/full-stack-starter';
+
+export function createApp() {
+  return createFullStackAppFromConfig({
+    session: { rememberMaxAge: 86400 },
+  });
+}
+`,
+      },
+    });
+    expect(await h.run(['session', '--remember', '86400']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain('already sets its session arm');
+    expect(h.out.join('\n')).not.toContain('Inside its existing session arm, add');
+    expect(h.out.join('\n')).not.toContain('was not applied');
+  });
+
+  it('names a differing rememberMaxAge on a starter arm and leaves it', async () => {
+    const h = project({
+      files: {
+        '/app/setu.config.ts': `import { createFullStackAppFromConfig } from '@setu-ts/full-stack-starter';
+
+export function createApp() {
+  return createFullStackAppFromConfig({
+    session: { rememberMaxAge: 3600 },
+  });
+}
+`,
+      },
+    });
+    expect(await h.run(['session', '--remember', '86400']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain(
+      'rememberMaxAge is already 3600 in setu.config.ts; --remember 86400 was not applied. Change it there.',
+    );
+    expect(h.read('/app/setu.config.ts')).toContain('rememberMaxAge: 3600');
+  });
+
+  it('says it could not confirm a starter arm whose options are a variable', async () => {
+    const h = project({
+      files: {
+        '/app/setu.config.ts': `import { createFullStackAppFromConfig } from '@setu-ts/full-stack-starter';
+
+export function createApp() {
+  return createFullStackAppFromConfig({
+    session: sessionOptions,
+  });
+}
+`,
+      },
+    });
+    expect(await h.run(['session', '--remember', '86400']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain(
+      'Could not confirm rememberMaxAge in setu.config.ts; check the SessionPlugin registration, and if it does not set rememberMaxAge, add: rememberMaxAge: 86400.',
+    );
+    expect(h.out.join('\n')).not.toContain('Inside its existing session arm, add');
+  });
+
+  it('names a rememberMaxAge written as an expression and leaves it', async () => {
+    const h = project({
+      files: {
+        '/app/setu.config.ts': withCall(
+          'SessionPlugin',
+          'session-plugin',
+          'SessionPlugin({ rememberMaxAge: 60 * 60 })',
+        ),
+      },
+    });
+    expect(await h.run(['session', '--remember', '86400']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain(
+      'rememberMaxAge is already set in setu.config.ts and the CLI could not read it; --remember 86400 was not applied. Change it there.',
+    );
+    expect(h.out.join('\n')).not.toContain('Add rememberMaxAge');
+  });
+
+  it('names a rememberMaxAge written as a constant and leaves it', async () => {
+    const h = project({
+      files: {
+        '/app/setu.config.ts': withCall(
+          'SessionPlugin',
+          'session-plugin',
+          'SessionPlugin({ secret: SESSION_SECRET, rememberMaxAge: REMEMBER })',
+        ),
+      },
+    });
+    expect(await h.run(['session', '--remember', '7200']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain(
+      'rememberMaxAge is already set in setu.config.ts and the CLI could not read it; --remember 7200 was not applied. Change it there.',
+    );
+    expect(h.out.join('\n')).not.toContain('Add rememberMaxAge');
+  });
+
+  it('names a rememberMaxAge the CLI cannot read on a starter arm', async () => {
+    const h = project({
+      files: {
+        '/app/setu.config.ts': `import { createFullStackAppFromConfig } from '@setu-ts/full-stack-starter';
+
+export function createApp() {
+  return createFullStackAppFromConfig({
+    session: { rememberMaxAge: 60 * 60 },
+  });
+}
+`,
+      },
+    });
+    expect(await h.run(['session', '--remember', '86400']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain(
+      'rememberMaxAge is already set in setu.config.ts and the CLI could not read it; --remember 86400 was not applied. Change it there.',
+    );
+    expect(h.out.join('\n')).not.toContain('Inside its existing session arm, add');
+  });
+
+  it('says it could not confirm a call whose options are behind a spread', async () => {
+    const h = project({
+      files: {
+        '/app/setu.config.ts': withCall(
+          'SessionPlugin',
+          'session-plugin',
+          'SessionPlugin({ ...base })',
+        ),
+      },
+    });
+    expect(await h.run(['session', '--remember', '86400']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain('Could not confirm maxAge');
+    expect(h.out.join('\n')).toContain(
+      'Could not confirm rememberMaxAge in setu.config.ts; check the SessionPlugin registration, and if it does not set rememberMaxAge, add: rememberMaxAge: 86400.',
+    );
+    expect(h.out.join('\n')).not.toContain('Add rememberMaxAge');
+  });
+
+  it('says it could not confirm a starter arm whose options are behind a spread', async () => {
+    const h = project({
+      files: {
+        '/app/setu.config.ts': `import { createFullStackAppFromConfig } from '@setu-ts/full-stack-starter';
+
+export function createApp() {
+  return createFullStackAppFromConfig({
+    session: { ...base },
+  });
+}
+`,
+      },
+    });
+    expect(await h.run(['session', '--remember', '86400']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain(
+      'Could not confirm rememberMaxAge in setu.config.ts; check the SessionPlugin registration, and if it does not set rememberMaxAge, add: rememberMaxAge: 86400.',
+    );
+    expect(h.out.join('\n')).not.toContain('Inside its existing session arm, add');
+  });
+
+  it('does not read a maxAge written before a spread as the floor', async () => {
+    const h = project({
+      files: {
+        '/app/setu.config.ts': withCall(
+          'SessionPlugin',
+          'session-plugin',
+          'SessionPlugin({ maxAge: 1800, ...base })',
+        ),
+      },
+    });
+    expect(await h.run(['session', '--remember', '3600']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain('Could not confirm maxAge');
+    expect(h.err.join('\n')).not.toContain('shorter than');
+  });
+
+  it('refuses a remember lifetime below a direct SessionPlugin call beside a starter', async () => {
+    const h = project({
+      files: {
+        '/app/setu.config.ts': `import { createRestApp } from '@setu-ts/rest-starter';
+import { SessionPlugin } from '@setu-ts/session-plugin';
+
+const app = createRestApp({ logger: {} });
+app.register(SessionPlugin({ maxAge: 86400 }));
+
+export function createApp() {
+  return app;
+}
+`,
+      },
+    });
+    expect(await h.run(['session', '--remember', '7200']), h.err.join('\n')).toBe(1);
+    expect(h.err.join('\n')).toContain('86400');
+    expect(h.fs.projectWrites).toEqual([]);
+  });
+
+  it('leaves a signedValues set on a direct AuthPlugin call beside a starter alone', async () => {
+    const h = project({
+      files: {
+        '/app/setu.config.ts': `import { createRestApp } from '@setu-ts/rest-starter';
+import { AuthPlugin } from '@setu-ts/auth-plugin';
+
+const app = createRestApp({ logger: {} });
+app.register(AuthPlugin({ jwt: {}, signedValues: {} }));
+
+export function createApp() {
+  return app;
+}
+`,
+      },
+    });
+    expect(await h.run(['auth', '--signed-values']), h.err.join('\n')).toBe(0);
+    // The direct call already sets signedValues, so the run leaves it alone:
+    // no "not merged" refusal that an unset arm would otherwise print.
+    expect(h.out.join('\n')).not.toContain('was not merged into the AuthPlugin call');
+    expect(h.out.join('\n')).not.toContain('Could not confirm signedValues');
+  });
+
+  it('points --signed-values guidance at the direct AuthPlugin call beside a starter, not its arm', async () => {
+    const config = `import { createRestApp } from '@setu-ts/rest-starter';
+import { AuthPlugin } from '@setu-ts/auth-plugin';
+
+const app = createRestApp({ logger: {} });
+app.register(AuthPlugin({ jwt: {} }));
+
+export function createApp() {
+  return app;
+}
+`;
+    const h = project({ files: { '/app/setu.config.ts': config } });
+    expect(await h.run(['auth', '--signed-values']), h.err.join('\n')).toBe(0);
+    // The arm is gated and unset, so the direct call is the registration the
+    // fact read: the guidance names that call, never the starter's arm, which
+    // would register the plugin a second time and fail at boot.
+    const out = h.out.join('\n');
+    expect(out).toContain(
+      "signedValues: {} was not merged into the AuthPlugin call: the CLI could not rewrite this call. Add signedValues: {} to the existing AuthPlugin call's options in setu.config.ts.",
+    );
+    expect(out).not.toContain('The call to set');
+    expect(out).not.toContain('its starter owns');
+    expect(out).not.toContain('auth: {');
+    // The configuration keeps the one registration it had: no arm beside it.
+    expect(h.read('/app/setu.config.ts')).toBe(config);
+  });
+
+  it('reports an unreadable direct AuthPlugin call beside a starter as unconfirmed, not the starter arm', async () => {
+    const config = `import { createRestApp } from '@setu-ts/rest-starter';
+import { AuthPlugin } from '@setu-ts/auth-plugin';
+
+const app = createRestApp({ logger: {} });
+app.register(AuthPlugin({ ...base }));
+
+export function createApp() {
+  return app;
+}
+`;
+    const h = project({ files: { '/app/setu.config.ts': config } });
+    expect(await h.run(['auth', '--signed-values']), h.err.join('\n')).toBe(0);
+    // A spread leaves the direct call's options unreadable, so the registration
+    // is unconfirmed: one line names the file, never the starter's arm.
+    const out = h.out.join('\n');
+    expect(out).toContain(
+      'Could not confirm signedValues in setu.config.ts; check the AuthPlugin registration.',
+    );
+    expect(out).not.toContain("the starter's auth option");
+    expect(out).not.toContain('auth: {');
+    expect(h.read('/app/setu.config.ts')).toBe(config);
+  });
+
+  it('names the rememberMaxAge key in the direct SessionPlugin call beside a starter, not its arm', async () => {
+    const config = `import { createRestApp } from '@setu-ts/rest-starter';
+import { SessionPlugin } from '@setu-ts/session-plugin';
+
+const app = createRestApp({ logger: {} });
+app.register(SessionPlugin({ maxAge: 3600 }));
+
+export function createApp() {
+  return app;
+}
+`;
+    const h = project({ files: { '/app/setu.config.ts': config } });
+    expect(await h.run(['session', '--remember', '86400']), h.err.join('\n')).toBe(0);
+    // The arm is gated and unset, so the direct call decides: the key to add is
+    // named inside that call, never as a new starter arm that would drop the
+    // call's maxAge and register the plugin twice.
+    const out = h.out.join('\n');
+    expect(out).toContain(
+      "Add rememberMaxAge: 86400 to the existing SessionPlugin call's options in setu.config.ts.",
+    );
+    expect(out).not.toContain('owns this plugin');
+    expect(out).not.toContain('Its arm: session:');
+    expect(h.read('/app/setu.config.ts')).toBe(config);
+  });
+
+  it('offers the remember lifetime in the prompt, and --yes leaves it unset', async () => {
+    const asked: string[] = [];
+    const ask: Prompter = {
+      select: (question) => {
+        asked.push(question);
+        return Promise.resolve({ kind: 'answer', value: '604800' });
+      },
+    };
+    const h = project({ ask });
+    expect(await h.run(['session']), h.err.join('\n')).toBe(0);
+    expect(asked).toContain('Choose the remember lifetime for session-plugin (seconds)');
+    expect(h.read('/app/setu.config.ts')).toContain('SessionPlugin({ rememberMaxAge: 604800 })');
+    const quiet = project({ ask: { select: () => Promise.reject(new Error('must not ask')) } });
+    expect(await runAddCommand(parseArgs(['session', '--yes']), quiet.deps)).toBe(0);
+    expect(quiet.read('/app/setu.config.ts')).not.toContain('rememberMaxAge');
+  });
+
+  it('records SIGNING_SECRET on the member and its operator file, independently of JWT_SECRET', async () => {
+    const h = harness();
+    // A generator that answers differently every call: a constant one would
+    // draw a signing secret equal to the JWT secret the first run recorded.
+    let calls = 0;
+    const deps = {
+      fs: h.fs,
+      cwd: '/app',
+      now: () => 0,
+      log: (line: string) => h.out.push(line),
+      error: (line: string) => h.err.push(line),
+      secret: () => `${++calls}`.padStart(64, '1'),
+    };
+    expect(await runCli(['new', 'ws', '--workspace'], deps)).toBe(0);
+    expect(
+      await runCli(['g', 'app', 'api', '--template', 'rest', '--dir', '/app/ws'], deps),
+      h.err.join('\n'),
+    ).toBe(0);
+    const member = { ...deps, cwd: '/app/ws/apps/api' };
+    expect(await runCli(['add', 'auth'], member), h.err.join('\n')).toBe(0);
+    const operator = '/app/ws/k8s/secrets/api/.env';
+    expect(h.read(operator)).toContain('JWT_SECRET=');
+    expect(h.read(operator)).not.toContain('SIGNING_SECRET=');
+    // JWT_SECRET is already recorded here: SIGNING_SECRET must still land.
+    expect(await runCli(['add', 'auth', '--signed-values'], member), h.err.join('\n')).toBe(0);
+    expect(h.read(operator)).toContain('SIGNING_SECRET=');
+    // The line names what was appended to the operator file, nothing more.
+    expect(h.out).toContain('Operator secrets for api: SIGNING_SECRET (k8s/secrets/api/.env).');
+    const manifest = JSON.parse(h.read('/app/ws/setu.workspace.json')) as {
+      members: { name: string; generatedSecrets?: readonly string[] }[];
+    };
+    const api = manifest.members.find((entry) => entry.name === 'api')!;
+    expect(api.generatedSecrets).toContain('JWT_SECRET');
+    expect(api.generatedSecrets).toContain('SIGNING_SECRET');
+    expect(h.read('/app/ws/apps/api/.env')).toContain('SIGNING_SECRET=');
+  });
+
+  it('does not claim the merge when a retargeted import map leaves the config alone', async () => {
+    const config = withCall('AuthPlugin', 'auth-plugin', 'AuthPlugin({ jwt: {} })');
+    const h = project({
+      files: {
+        // A `start` script keeps the runtime Node, so the dotenv file is planned
+        // and both secrets usable: only the retargeted map withholds the edit.
+        '/app/package.json': JSON.stringify({
+          scripts: { start: 'tsx main.ts' },
+          imports: { '@setu-ts/auth-plugin': './custom-auth.ts' },
+        }),
+        '/app/setu.config.ts': config,
+        '/app/.env': `JWT_SECRET=${JWT}\n`,
+      },
+    });
+    expect(await h.run(['auth', '--signed-values']), h.err.join('\n')).toBe(0);
+    expect(h.read('/app/setu.config.ts')).toBe(config);
+    expect(h.out.join('\n')).not.toContain('now passes signedValues');
+    expect(h.out.join('\n')).not.toContain('was not merged');
+  });
+
+  it('names why a signedValues merge was refused, and the call to set', async () => {
+    const line = '  signedValues: {} was not merged into the AuthPlugin call';
+    const unconfirmed =
+      '  Could not confirm signedValues in setu.config.ts; check the AuthPlugin registration.';
+    const literal = project({
+      files: {
+        '/app/setu.config.ts': withCall('AuthPlugin', 'auth-plugin', 'AuthPlugin(options)'),
+        '/app/.env': `JWT_SECRET=${JWT}\n`,
+      },
+    });
+    expect(await literal.run(['auth', '--signed-values']), literal.err.join('\n')).toBe(0);
+    expect(literal.read('/app/setu.config.ts')).toContain('AuthPlugin(options)');
+    expect(literal.out.join('\n')).toContain(unconfirmed);
+    expect(literal.out.join('\n')).not.toContain(line);
+    expect(literal.read('/app/.env')).toContain('SIGNING_SECRET=');
+
+    const conflicting = project({
+      files: {
+        '/app/setu.config.ts': withCall(
+          'AuthPlugin',
+          'auth-plugin',
+          "AuthPlugin({ signedValues: { secret: 'mine' } })",
+        ),
+        '/app/.env': `JWT_SECRET=${JWT}\n`,
+      },
+    });
+    expect(await conflicting.run(['auth', '--signed-values']), conflicting.err.join('\n')).toBe(0);
+    expect(conflicting.read('/app/setu.config.ts')).toContain("signedValues: { secret: 'mine' }");
+    // The application's own signedValues is the state the flag asks for: no refusal.
+    expect(conflicting.out.join('\n')).not.toContain(line);
+
+    const spread = project({
+      files: {
+        '/app/setu.config.ts': withCall(
+          'AuthPlugin',
+          'auth-plugin',
+          'AuthPlugin({ ...shared, jwt: {} })',
+        ),
+        '/app/.env': `JWT_SECRET=${JWT}\n`,
+      },
+    });
+    expect(await spread.run(['auth', '--signed-values']), spread.err.join('\n')).toBe(0);
+    expect(spread.out.join('\n')).toContain(unconfirmed);
+    expect(spread.out.join('\n')).not.toContain(line);
+
+    // A literal the AST can prove free of the key keeps its named refusal: the
+    // merge code cannot rewrite a trailing `as`, and the line says so.
+    const asConst = project({
+      files: {
+        '/app/setu.config.ts': withCall(
+          'AuthPlugin',
+          'auth-plugin',
+          'AuthPlugin({ jwt: {} } as const)',
+        ),
+        '/app/.env': `JWT_SECRET=${JWT}\n`,
+      },
+    });
+    expect(await asConst.run(['auth', '--signed-values']), asConst.err.join('\n')).toBe(0);
+    expect(asConst.out.join('\n')).toContain(
+      `${line}: the CLI could not rewrite this call. Add signedValues: {} to the existing AuthPlugin call's options in setu.config.ts.`,
+    );
+    expect(asConst.out.join('\n')).not.toContain('Could not confirm signedValues');
+
+    const shaped = project({
+      files: {
+        '/app/setu.config.ts': withCall(
+          'AuthPlugin',
+          'auth-plugin',
+          'AuthPlugin({ jwt: {} }), AuthPlugin({ jwt: {} })',
+        ),
+        '/app/.env': `JWT_SECRET=${JWT}\n`,
+      },
+    });
+    expect(await shaped.run(['auth', '--signed-values']), shaped.err.join('\n')).toBe(0);
+    expect(shaped.out.join('\n')).toContain(unconfirmed);
+    expect(shaped.out.join('\n')).not.toContain(
+      'the configuration calls AuthPlugin more than once',
+    );
+
+    const starter = project({
+      files: {
+        '/app/setu.config.ts': `import { createFullStackAppFromConfig } from '@setu-ts/full-stack-starter';
+
+export function createApp() {
+  return createFullStackAppFromConfig({
+    auth: { jwt: {}, signIn: { providers: [] }, apiKey: {} },
+  });
+}
+`,
+      },
+    });
+    expect(await starter.run(['auth', '--signed-values']), starter.err.join('\n')).toBe(0);
+    // The arm's other keys stay: the key to add is named inside the arm, never a
+    // whole replacement arm that would drop `signIn` and `apiKey`.
+    expect(starter.out.join('\n')).toContain(
+      `${line}: its starter owns the auth arm. Inside its existing auth arm, add: signedValues: {}`,
+    );
+    expect(starter.out.join('\n')).not.toContain('The call to set: auth:');
+  });
+
+  it('names the file when the starter options object cannot be read', async () => {
+    const unconfirmed =
+      '  Could not confirm signedValues in setu.config.ts; check the AuthPlugin registration.';
+    const h = project({
+      files: {
+        '/app/setu.config.ts': `import { createFullStackAppFromConfig } from '@setu-ts/full-stack-starter';
+
+export function createApp() {
+  return createFullStackAppFromConfig({ ...shared });
+}
+`,
+        '/app/.env': `JWT_SECRET=${JWT}\n`,
+      },
+    });
+    expect(await h.run(['auth', '--signed-values']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain(unconfirmed);
+    expect(h.out.join('\n')).not.toContain('was not merged');
+    expect(h.out.join('\n')).not.toContain("in the starter's auth option");
+  });
+
+  it('prints rememberMaxAge wherever the session registration is printed', async () => {
+    const workers = project({ files: { '/app/wrangler.toml': 'name = "edge"\n' } });
+    expect(await workers.run(['session', '--remember', '86400']), workers.err.join('\n')).toBe(0);
+    expect(workers.out.join('\n')).toContain(
+      'Register SessionPlugin({ rememberMaxAge: 86400 }) in setu.config.ts.',
+    );
+    const bare = harness({ '/app/package.json': '{}' });
+    expect(await bare.run(['session', '--remember', '86400']), bare.err.join('\n')).toBe(0);
+    expect(bare.out.join('\n')).toContain(
+      'Register SessionPlugin({ rememberMaxAge: 86400 }) in setu.config.ts.',
+    );
+    const starter = project({
+      files: {
+        '/app/setu.config.ts': `import { createFullStackAppFromConfig } from '@setu-ts/full-stack-starter';
+
+export function createApp() {
+  return createFullStackAppFromConfig({
+    session: {},
+  });
+}
+`,
+      },
+    });
+    expect(await starter.run(['session', '--remember', '86400']), starter.err.join('\n')).toBe(0);
+    expect(starter.out.join('\n')).toContain('rememberMaxAge: 86400');
+    expect(starter.read('/app/setu.config.ts')).toContain('session: {}');
+  });
+
+  it('reads the remember floor from a starter session arm, not the plugin default', async () => {
+    const config = `import { createFullStackAppFromConfig } from '@setu-ts/full-stack-starter';
+
+export function createApp() {
+  return createFullStackAppFromConfig({
+    session: { maxAge: 86400 },
+  });
+}
+`;
+    for (const seconds of ['8000', '3600']) {
+      const h = project({ files: { '/app/setu.config.ts': config } });
+      expect(await h.run(['session', '--remember', seconds])).toBe(1);
+      expect(h.err.join('\n')).toContain('86400');
+      expect(h.err.join('\n')).not.toContain('7200');
+      expect(h.fs.projectWrites).toEqual([]);
+    }
+  });
+
+  it('takes --signed-values as a plain flag, refuses a value for it, and still asks yes/no', async () => {
+    for (const argv of [
+      ['auth', '--signed-values=maybe'],
+      ['auth', '--signed-values=yes'],
+    ]) {
+      const h = project();
+      expect(await h.run(argv), argv.join(' ')).toBe(2);
+      expect(h.err.join('\n')).toContain('--signed-values');
+      expect(h.fs.projectWrites).toEqual([]);
+    }
+    const help = project();
+    expect(await help.run(['--help'])).toBe(0);
+    const text = help.out.join('\n');
+    expect(text).not.toContain('--signed-values no|yes');
+    expect(text).toContain('--signed-values ');
+    const asked: string[] = [];
+    const h = project({
+      ask: {
+        select: (question) => {
+          asked.push(question);
+          return Promise.resolve({ kind: 'answer', value: 'yes' });
+        },
+      },
+    });
+    expect(await h.run(['auth']), h.err.join('\n')).toBe(0);
+    expect(asked).toContain('Choose the signed-values for auth-plugin');
+    expect(h.read('/app/setu.config.ts')).toContain('signedValues: {}');
+    expect(h.read('/app/.env')).toContain('SIGNING_SECRET=');
+  });
+
+  it('refuses a rotation entry that is short or equal to JWT_SECRET, naming its position', async () => {
+    const short = project({
+      files: { '/app/.env': `JWT_SECRET=${JWT}\nSIGNING_SECRET=${'s'.repeat(40)},short\n` },
+    });
+    expect(await short.run(['auth', '--signed-values']), short.err.join('\n')).toBe(0);
+    expect(short.read('/app/setu.config.ts')).not.toContain('signedValues');
+    const out = short.out.join('\n');
+    expect(out).toContain('SIGNING_SECRET entry 1 in .env is shorter than 32 bytes');
+    expect(out).not.toContain('=short');
+    const equal = project({
+      files: { '/app/.env': `JWT_SECRET=${JWT}\nSIGNING_SECRET=${'s'.repeat(40)},${JWT}\n` },
+    });
+    expect(await equal.run(['auth', '--signed-values']), equal.err.join('\n')).toBe(0);
+    expect(equal.read('/app/setu.config.ts')).not.toContain('signedValues');
+    expect(equal.out.join('\n')).toContain('SIGNING_SECRET entry 1 in .env equals JWT_SECRET');
   });
 });

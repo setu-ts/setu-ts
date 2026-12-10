@@ -79,10 +79,12 @@ describe('setu add choice prompts', () => {
     });
   }
 
-  it('lists memory (or log) first, so Enter keeps the documented default', () => {
+  it('lists memory (or log, or no) first, so Enter keeps the documented default', () => {
     for (const choice of ADD_CHOICES) {
       const first = choice.values()[0];
-      expect(['memory', 'log', 'postgresql']).toContain(first);
+      // `--signed-values` is a yes/no choice whose documented
+      // default is `no`, so Enter leaves `signedValues` off.
+      expect(['memory', 'log', 'postgresql', 'no']).toContain(first);
     }
   });
 
@@ -412,7 +414,12 @@ describe('setu add choice prompts', () => {
     expect(await runCli(['add', '--help'], run.deps)).toBe(0);
     const help = run.out.join('\n');
     for (const choice of ADD_CHOICES)
-      expect(help).toContain(`--${choice.flag} ${choice.values().join('|')} selects`);
+      expect(help).toContain(
+        choice.boolean === true
+          ? // A plain flag shows no value list: `--signed-values` takes none.
+            `--${choice.flag} selects`
+          : `--${choice.flag} ${choice.values().join('|')} selects`,
+      );
     expect(help).toContain('--yes, -y takes');
   });
 });

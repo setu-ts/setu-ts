@@ -30,6 +30,13 @@ export type { SecretsServiceOptions } from './services/secrets-service.ts';
 
 /** Environment-variable provider (default). */
 export { ReadOnlySecretProviderError, SecretProviderUnavailableError } from './errors.ts';
+export { CredentialsFileError } from './errors.ts';
+export type { CredentialsFileErrorReason } from './errors.ts';
+export {
+  generateCredentialsKey,
+  openCredentials,
+  sealCredentials,
+} from './services/credentials-envelope.ts';
 export { EnvProvider } from './providers/env-provider.ts';
 
 /** AWS Secrets Manager (KMS-backed) provider. */
@@ -68,6 +75,7 @@ export type { SecretsProviderType } from './interfaces/index.ts';
 
 /** Provider-specific options. */
 export type { SecretsProviderOptions } from './interfaces/index.ts';
+export type { CredentialsFileOptions } from './interfaces/index.ts';
 
 /** Structural shape of an injected AWS Secrets Manager client facade. */
 export type { IAwsSecretsClient } from './interfaces/index.ts';

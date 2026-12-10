@@ -46,7 +46,7 @@ export const CLIENT_RANGES: Readonly<Record<string, string>> = {
   nodemailer: '^10',
   '@aws-sdk/client-sesv2': '^3',
   'drizzle-orm': '0.45.2',
-  mongodb: '^6.21.0',
+  mongodb: '^7.8.0',
   '@aws-sdk/client-dynamodb': '^3',
   '@azure/cosmos': '^4',
   '@google-cloud/bigtable': '^6',

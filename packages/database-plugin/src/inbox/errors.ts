@@ -57,7 +57,8 @@ export class InboxStoreUnavailableError extends Error {
    *   the inbox row cannot be made to share the business partition.
    * - `'bigtable-unsupported'` — Bigtable allows one row per transaction.
    * - `'mongodb-standalone'` — the server refused a transaction (code `20`,
-   *   `IllegalOperation`): MongoDB transactions need a replica set.
+   *   `IllegalOperation`; directly on 6.x, or under `originalError` when the
+   *   7.x driver rewraps it): MongoDB transactions need a replica set.
    * - `'transaction-scope'` — the startup probe's second row in one
    *   transaction was refused (a custom adapter with a one-row bound).
    * - `'entity-unavailable'` — anything else: the inbox entity is missing or

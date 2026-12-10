@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — database-plugin, idempotency-plugin, messaging-plugin** (M147, !21) — The MongoDB
+  driver range is `mongodb` `^7.8.0` (GHSA-qmhq-mh7j-xr7c); the 7.x driver needs Node 20.19 or newer
+  and MongoDB server 4.4 or newer ([upgrade step](docs/upgrading.md#mongodb-ranges-move-to-780)).
 - **BREAKING — common, kernel** (M143s, !16) — `IPluginContext.options` is removed; read options in
   the plugin factory ([upgrade step](docs/upgrading.md#iplugincontextoptions-is-removed)).
 - **BREAKING — graphql-plugin** (M143u, !15) — `GraphqlPlugin({ apq: { ttlSeconds } })` refuses a
@@ -191,6 +194,32 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **auth-plugin, common** (M147, !21) — `AuthPlugin({ signedValues })` registers `ISignedValues`:
+  purpose-bound signed values no JWT verifier parses, and signed route URLs checked by
+  `requireSignedUrl` (`RequireSignedUrlOptions`, `SignedValuesOptions`, `SignValueOptions`,
+  `VerifyValueOptions`, `SignUrlOptions`, `VerifyUrlOptions`, `SignedValueResult`).
+- **auth-plugin, common** (M147, !21) — `AuthPlugin({ accounts })` registers `IAccountFlows`:
+  password reset and email verification mailed as single-use links over an `AccountDirectory`
+  (`AccountRecord`, `AccountFlowsOptions`, `AccountFlowOptions`, `AccountMailOptions`,
+  `PasswordResetOutcome`, `EmailVerificationOutcome`, `EmailVerificationSendOutcome`,
+  `AccountFlowConfigurationError`).
+- **auth-plugin** (M147, !21) — `RefreshTokenOptions.sessionStamp` revokes a refresh-token family
+  once the user's session stamp changes, so a password reset ends refresh tokens too.
+- **session-plugin, auth-plugin, common** (M147, !21) — Remember-me: `ISession.setPersistence`
+  (`SessionPersistence`) chooses a persistent cookie (`rememberMaxAge`) or a browser-session cookie,
+  and `signIn({ remember })` chooses for it.
+- **secrets-plugin** (M147, !21) — `provider: 'credentials-file'` reads an AES-256-GCM encrypted
+  credentials file (`CredentialsFileOptions`), with `generateCredentialsKey`, `sealCredentials`,
+  `openCredentials` and `CredentialsFileError` (`CredentialsFileErrorReason`).
+- **cli** (M147, !21) — `setu credentials init` writes its key into the project's dotenv file (new
+  files owner-only, gitignored, empty example row), printed only for a project loading none.
+  `setu add auth --signed-values` writes `signedValues: {}` with a distinct `SIGNING_SECRET`;
+  `setu add session --remember <seconds>` writes `rememberMaxAge` or names an unreadable `maxAge`;
+  `setu add auth` prints the password-reset recipe.
+- **cli** (M147, !21) — With an unreadable `setu.workspace.json` above a project at or under
+  `apps/<name>`, `setu add auth`, `setu add session` and `setu credentials init` exit 1 before
+  writing; `setu add --dry-run` prints no "Added …" lines and says "would create" for files that do
+  not exist.
 - **cli** (M143e follow-ups, !20) — `setu check --no-silence` ignores the checkout's
   `.setu-ts/check.json`, invalid file included, so a CI run on an unreviewed pull request cannot be
   silenced by it; `--no-silence=<value>` is refused with exit 2.
@@ -627,6 +656,8 @@ All notable changes to this project are documented here. The format follows
   instead of a hand-written scanner: a computed object key no longer makes the whole config
   `setu.W001`; a re-exported `createApp` is one `setu.W001` naming the re-export rather than
   `setu.E006`, and `setu.W006` also warns on a plugin factory whose result is discarded.
+- **http-security-plugin** (M147, !21) — `trustedProxies` matches IPv6 CIDR ranges; an IPv6 CIDR
+  used to match nothing.
 - **cli** (M143e, !19) — `setu add` writes the complete registration: the memory database, auth when
   the dotenv file holds one `JWT_SECRET` the CLI can measure at 32 bytes or more, mail's smtp and
   ses arms, and a bare telemetry call. A call with the application's own arguments is kept, and the
@@ -664,6 +695,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **cli** (M147, !21) — A file name of 213 to 255 bytes can be written: the temporary file beside it
+  no longer exceeds the 255-byte name limit.
 - **cli** (M143e follow-ups, !20) — The generated `prisma.config.ts` passes an unset or empty
   `DATABASE_URL` as missing, so Prisma names the command it refuses.
 - **cli** (M143e follow-ups, !20) — Corrected guidance for preserved dotted starter options, Prisma

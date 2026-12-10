@@ -126,12 +126,13 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     // One more since M129: the `setu client` shell fence.
     // Two more since M131d: the `setu workspace build` and `deploy` shell fences.
     // One more since M138: the `setu workspace broker` / `rpc` shell fence.
-    total: 27,
+    // One more since the credentials file: the `setu credentials init` shell fence.
+    total: 28,
     ts: 1,
     compile: 1,
     external: 0,
     pseudocode: 0,
-    skipped: 26,
+    skipped: 27,
   },
   'docs/plugin-architecture.md': {
     total: 17,
@@ -329,12 +330,13 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // Scheduler time zones: +1 skipped shell fence in examples.md (data-retention).
   // M143l: docs/pages.md gains the PagePolicy intent example and the invite form
   // (+2 compiling).
-  total: 375,
+  // Credentials file: +1 skipped shell fence in docs/cli.md (`setu credentials init`).
+  total: 376,
   ts: 275,
   compile: 242,
   external: 33,
   pseudocode: 0,
-  skipped: 100,
+  skipped: 101,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {
