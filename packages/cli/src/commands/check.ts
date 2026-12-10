@@ -14,7 +14,7 @@ import {
   readWorkspaceManifest,
   WORKSPACE_MANIFEST,
 } from '../workspace/manifest.ts';
-import { EXIT_ERROR, EXIT_OK } from '../constants.ts';
+import { EXIT_ERROR, EXIT_OK, EXIT_USAGE } from '../constants.ts';
 import { escapeName } from '../utils/names.ts';
 import { isMissingPath } from '../utils/filesystem-errors.ts';
 import { detectPlugins } from '../utils/plugin-detector.ts';
@@ -150,10 +150,16 @@ export async function forEachProject(
 /** Runs setu check without loading application code or writing any file. */
 export async function runCheckCommand(args: ParsedArgs, deps: ICheckDependencies): Promise<number> {
   if (args.flags.help === true || args.flags.h === true) {
-    deps.log('Usage: setu check [--dir <path>] [--strict]');
+    deps.log('Usage: setu check [--dir <path>] [--strict] [--no-silence]');
     deps.log('  --dir <path>  Check this project or workspace instead of the CWD');
     deps.log('  --strict      Treat warnings as errors');
+    deps.log('  --no-silence  Ignore .setu-ts/check.json');
     return EXIT_OK;
+  }
+  // A value would otherwise read as "off" and keep the silences a CI run means to ignore.
+  if (args.flags['no-silence'] !== undefined && args.flags['no-silence'] !== true) {
+    deps.error('--no-silence takes no value: pass it bare, as setu check --no-silence.');
+    return EXIT_USAGE;
   }
   return await forEachProject(
     resolveDir(deps.cwd, stringFlag(args.flags, 'dir')),
@@ -161,7 +167,10 @@ export async function runCheckCommand(args: ParsedArgs, deps: ICheckDependencies
     async (dir, deps) => {
       const installed = await detectPlugins(deps.fs, dir);
       const diagnosis = await diagnoseProject(deps.fs, dir, installed);
-      const result = await readSilence(deps.fs, dir, diagnosis.findings);
+      const result =
+        args.flags['no-silence'] === true
+          ? { findings: diagnosis.findings, silenced: 0 }
+          : await readSilence(deps.fs, dir, diagnosis.findings);
       if (!diagnosis.hasSeams && result.findings.length === 0)
         deps.log(`No CLI-owned seams in ${escapeName(dir)}; nothing to check.`);
       const counts = renderCheckFindings(result.findings, deps.error, args.flags.strict === true);

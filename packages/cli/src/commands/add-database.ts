@@ -24,13 +24,23 @@ const SCHEMA_TOOLS: Readonly<
   prisma: { tool: 'prisma', config: 'prisma.config.ts' },
 };
 
+/** Manifest sections that can pin a package. */
+const DEPENDENCY_FIELDS = [
+  'dependencies',
+  'devDependencies',
+  'optionalDependencies',
+  'peerDependencies',
+] as const;
+
 /**
  * Whether a command runs the schema tool's binary: one whitespace-delimited
  * token equal to the binary, optionally prefixed with Deno's `npm:` and
  * optionally carrying an `@version` suffix — `drizzle-kit generate`,
  * `npx drizzle-kit generate`, `deno run -A npm:drizzle-kit generate`,
  * `npx drizzle-kit@0.31 generate`. A longer word that merely contains the
- * binary is not a run.
+ * binary is not a run. A word that merely mentions the binary (`echo prisma`)
+ * counts too: a refusal that names the script beats a second schema tool
+ * scaffolded silently.
  */
 function runsBinary(command: string, binary: string): boolean {
   return command.split(/\s+/).some((token) => {
@@ -56,7 +66,7 @@ function dbCommandNames(map: Record<string, unknown>, binary: string): readonly 
 /**
  * The refusal `setu add database --type <arm>` earns when the project already
  * holds the OTHER schema tool, or `undefined` when it holds none of it: the
- * other tool's config file in the project, its package pinned in either npm
+ * other tool's config file in the project, its package pinned in any npm
  * dependency field, or a `db:` script (npm) or `db:` task (Deno) whose command
  * runs its binary (see {@linkcode runsBinary}). The refusal names every trace
  * found, so the developer can remove them all.
@@ -88,7 +98,7 @@ export async function otherSchemaToolRefusal(
     found.push(other.config);
   if (npm.kind === 'ok' && typeof npm.value === 'object' && npm.value !== null) {
     const parsed = npm.value as Record<string, unknown>;
-    for (const field of ['dependencies', 'devDependencies'] as const) {
+    for (const field of DEPENDENCY_FIELDS) {
       const value = parsed[field];
       if (value !== null && typeof value === 'object' && Object.hasOwn(value, other.tool))
         found.push(`${field} ${other.tool}`);
@@ -306,8 +316,8 @@ export function withDatabaseScripts(
   }
   const tool = type === 'drizzle' ? 'drizzle-kit' : 'prisma';
   const pinned = (name: string): boolean =>
-    ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'].some((key) => {
-      const value = parsed[key];
+    DEPENDENCY_FIELDS.some((field) => {
+      const value = parsed[field];
       return value !== null && typeof value === 'object' && Object.hasOwn(value, name);
     });
   // pg ships no declarations: the PostgreSQL arms pin @types/pg beside the
@@ -326,7 +336,14 @@ export function withDatabaseScripts(
   return changed ? JSON.stringify({ ...parsed, scripts: next }, null, 2) + '\n' : undefined;
 }
 
-/** Create-only config the chosen schema tool reads; schemas belong to the application. */
+/**
+ * Create-only config the chosen schema tool reads; schemas belong to the application.
+ *
+ * Each config reads `DATABASE_URL` and leaves the check to the tool: with no URL, Prisma 7 and
+ * drizzle-kit 0.31 run the commands that never connect and refuse the ones that do
+ * (Prisma names the command, drizzle-kit the missing `url`).
+ * `add-database-tools.test.ts` runs both installed tools to keep that true.
+ */
 export function databaseConfig(
   type: string,
   dialect: string,
@@ -346,11 +363,6 @@ for (const file of ${JSON.stringify(envFiles)}) {
   if (existsSync(file)) process.loadEnvFile(file);
 }
 `;
-  // The variable is read once, and an unset or empty value is the named error
-  // rather than an empty connection string the tool would fail on later.
-  const readUrl = `const url = process.env.DATABASE_URL;
-if (!url) throw new Error('DATABASE_URL is not set: copy .env.example to .env and set it');
-`;
   if (type === 'drizzle')
     return {
       path: 'drizzle.config.ts',
@@ -361,7 +373,9 @@ if (!url) throw new Error('DATABASE_URL is not set: copy .env.example to .env an
           : 'postgresql://postgres:postgres@127.0.0.1:5432/app',
       contents: `import { defineConfig } from 'drizzle-kit';
 ${loadEnv}
-${readUrl}
+// Unset in a fresh checkout: copy .env.example to .env. generate and check never connect;
+// drizzle-kit refuses a command that does when the URL is empty.
+const url = process.env.DATABASE_URL ?? '';
 export default defineConfig({
   dialect: '${dialect}',
   schema: './src/database/schema.ts',
@@ -376,7 +390,9 @@ export default defineConfig({
       schema: 'prisma/schema.prisma',
       localUrl: 'postgresql://postgres:postgres@127.0.0.1:5432/app',
       contents: `${loadEnv}
-${readUrl}
+// Unset in a fresh checkout: copy .env.example to .env. Prisma itself refuses a command that
+// connects (\`migrate deploy\`, \`db push\`, \`generate --sql\`) when the URL is missing.
+const url = process.env.DATABASE_URL || undefined;
 export default {
   schema: './prisma/schema.prisma',
   migrations: { path: './prisma/migrations' },

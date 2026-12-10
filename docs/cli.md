@@ -1193,11 +1193,13 @@ Backend choices are `--provider log|smtp|ses|sendgrid` for mail,
 out is asked, default first, and a flag two listed packages share is asked once; `--dialect` is
 asked only after Drizzle is chosen. A workspace member and a Workers project are not asked for a
 transport backend, because the command refuses one there. A given flag that works with only one
-value narrows the question to it: `--dialect` offers only `--type drizzle`, and `--redis-client`
-offers only `redis` backends. Before asking, the command dry-runs the request with the flags given
-and each question's default, and asks nothing when it would refuse that, so a question is never
-followed by a refusal no answer could avoid. `--yes` or a non-terminal takes the defaults: `log` for
-mail, `postgresql` for the dialect and `memory` for everything else. Only plugin peers are recorded.
+value narrows the question to it: `--dialect sqlite` offers only `--type drizzle`, and
+`--redis-client` offers only `redis` backends. Before asking, the command dry-runs every combination
+of the offered answers, asks nothing when none would succeed, and offers each question only the
+answers some succeeding combination holds, so a question is never followed by a refusal no answer
+could avoid. Past 32 combinations only the defaults are dry-run: nothing is asked when they would be
+refused, and no question is narrowed. `--yes` or a non-terminal takes the defaults: `log` for mail,
+`postgresql` for the dialect and `memory` for everything else. Only plugin peers are recorded.
 App-owned clients such as `pg`, `@prisma/client` and `@prisma/adapter-pg` appear in the install
 guidance. Backend configuration remains application-owned, but `add` writes the complete call
 wherever it can build one: `DatabasePlugin({ type: 'memory' })`,
@@ -1282,15 +1284,20 @@ plugins are configured through their starter option.
 On Node and Bun, `add database --type drizzle` adds `db:generate` / `db:migrate`, drizzle-kit and a
 create-only `drizzle.config.ts` (`--dialect postgresql|sqlite`, default postgresql). `--type prisma`
 adds `db:generate`, `db:migrate`, `db:deploy`, Prisma 7 and `prisma.config.ts`. Both configs read
-`DATABASE_URL` once and throw `DATABASE_URL is not set: copy .env.example to .env and set it` when
-it is unset or empty, for every command, `db:generate` included, so a CI job that only generates
-sets it too. The PostgreSQL arms add a `postgres` Compose service on host port 5432
-(`${POSTGRES_PORT:-5432}`) that `DATABASE_URL` points at, and pin `@types/pg` at `^8.23.1` beside
-the schema tool. A second schema tool is refused before any edit — exit 1, naming every trace found
-— while re-adding the tool the project already uses exits 0, reporting the schema config and any
-kept script as left unchanged. `--type prisma --dialect` with anything but `postgresql` is refused
-(exit 2): the Prisma arm scaffolds PostgreSQL only, and another dialect is registered by hand,
-`@prisma/adapter-mariadb` per the database-plugin README's Prisma 7 setup;
+`DATABASE_URL` from `.env` and leave the check to the tool: with no URL, the commands that never
+connect run (`generate`, `validate` and `format` for Prisma; `generate` and `check` for Drizzle), so
+a CI job that only generates need not set it, and the tool refuses a command that connects (Prisma
+names the command, drizzle-kit the missing `url`; Prisma's `generate --sql` connects). The
+PostgreSQL arms add a `postgres` Compose service on host port 5432 (`${POSTGRES_PORT:-5432}`) that
+`DATABASE_URL` points at, and pin `@types/pg` at `^8.23.1` beside the schema tool. A second schema
+tool is refused before any edit — exit 1, naming every trace found (its config file, its package in
+any dependency field, a `db:` script or task whose command names its binary as a
+whitespace-separated word, so `echo prisma` counts too) — while re-adding the tool the project
+already uses exits 0, reporting the schema config and any kept script as left unchanged.
+`--type prisma --dialect` with anything but `postgresql` is refused (exit 2): the Prisma arm
+scaffolds PostgreSQL only, and another dialect is registered by hand per the database-plugin
+README's Prisma 7 setup (the refusal names `@prisma/adapter-mariadb` for `mysql` and
+`@prisma/adapter-better-sqlite3` (`@prisma/adapter-libsql` on Bun) for `sqlite`);
 `--type drizzle --dialect mysql` is refused (exit 2): the CLI does not scaffold MySQL yet. Existing
 scripts and configs are preserved. Create the schema at `src/database/schema.ts` or
 `prisma/schema.prisma` yourself; see the
@@ -1313,6 +1320,7 @@ and a test sees it only for the routes it requests. `setu check` is the read-onl
 ```bash
 setu check                       # this project, or every member from a workspace root
 setu check --strict              # warnings fail too
+setu check --no-silence          # ignore .setu-ts/check.json
 setu check --dir apps/orders
 setu sync                        # rewrite managed barrels; at a workspace root also regenerate workspace files
 setu sync --dry-run              # print every managed file it would write
@@ -1426,14 +1434,14 @@ class-based `.module.ts`) and each page's compiled output. esbuild reads only pa
 4096 page directories, and at most 512 `src/shared/` modules. So `setu check` is safe as a CI step
 on a pull request from anyone, with a time and memory limit on the step (a crafted file can still
 make a parser slow or memory-heavy), on one condition. On a pull request you have not reviewed, the
-project's own `check` script, and the CLI version its lockfile resolves, are the author's to change,
-and so is its `.npmrc`, which npm reads from the project it runs in and which can point `@setu-ts`
-at a registry the author controls. Run a CLI your CI pins, from a working directory outside the
-checkout and before the checkout's dependencies are installed, pass the checkout with `--dir`, and
-use `--strict` so a configuration the check cannot classify fails rather than warns:
+project's own `check` script, the CLI version its lockfile resolves, and `.npmrc` are the author's
+to change; `.npmrc` can point `@setu-ts` at a registry the author controls. The author can also
+change `.setu-ts/check.json` to silence findings. Run a CLI your CI pins, from a working directory
+outside the checkout and before its dependencies are installed, pass the checkout with `--dir`, and
+use `--strict --no-silence` so silences are ignored and an unclassifiable configuration fails:
 
 ```bash
-cd "$RUNNER_TEMP" && npx --yes @setu-ts/cli@<version> check --strict --dir "$CHECKOUT"
+cd "$RUNNER_TEMP" && npx --yes @setu-ts/cli@<version> check --strict --no-silence --dir "$CHECKOUT"
 ```
 
 `RUNNER_TEMP` is any directory outside the checkout; `CHECKOUT` is the checkout's absolute path.
@@ -1461,7 +1469,10 @@ path: the artifact for `E001`, `E002` and `E005`, the barrel for `E003`, `E004` 
 Silenced findings do not print or fail the run; the summary counts them. If the file is invalid —
 bad JSON, a key other than `silence`, an unknown id, a malformed path — the run reports `setu.E011`
 and silences nothing, so a typo cannot switch the gate off. `E011` and `W004` cannot be silenced. In
-a workspace, each member reads its own file.
+a workspace, each member reads its own file. Use `setu check --strict --no-silence` in CI for an
+unreviewed checkout: it ignores the file entirely, including invalid-file diagnostics, so a finding
+the checkout silences still fails the run. The flag takes no value: `--no-silence=true` is refused
+with exit 2, so no spelling of it can keep the silences.
 
 ### Generated projects run it
 

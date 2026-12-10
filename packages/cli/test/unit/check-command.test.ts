@@ -41,6 +41,69 @@ it('V12-59 renders W006, fails only in strict mode, and supports silencing', asy
   expect(silent.log.text()).toContain('1 silenced');
 });
 
+it('ignores valid and invalid silence files with --no-silence and documents the flag', async () => {
+  const seed = {
+    '/app/package.json': JSON.stringify({ dependencies: { '@setu-ts/mcp-plugin': '^0.12.0' } }),
+    '/app/setu.config.ts': 'export function createApp() {}',
+    '/app/.setu-ts/check.json': JSON.stringify({ silence: ['setu.W006'] }),
+  };
+  const silenced = harness(seed);
+  expect(await silenced.run(['check', '--strict'])).toBe(0);
+  const unsilenced = harness(seed);
+  expect(await unsilenced.run(['check', '--strict', '--no-silence'])).toBe(1);
+  expect(unsilenced.err.text()).toContain('setu.W006');
+  expect(unsilenced.log.text()).toContain('0 silenced');
+
+  const invalid = harness({ ...seed, '/app/.setu-ts/check.json': '{' });
+  expect(await invalid.run(['check', '--no-silence'])).toBe(0);
+  expect(invalid.err.text()).not.toContain('setu.E011');
+
+  const help = harness();
+  expect(await help.run(['check', '--help'])).toBe(0);
+  expect(help.log.text()).toContain('--no-silence');
+});
+
+it.each(['--no-silence=true', '--no-silence=1', '--no-silence=false'])(
+  'refuses %s with exit 2 rather than keeping the silences',
+  async (flag) => {
+    const h = harness({
+      '/app/package.json': JSON.stringify({ dependencies: { '@setu-ts/mcp-plugin': '^0.12.0' } }),
+      '/app/setu.config.ts': 'export function createApp() {}',
+      '/app/.setu-ts/check.json': JSON.stringify({ silence: ['setu.W006'] }),
+    });
+    expect(await h.run(['check', '--strict', flag])).toBe(2);
+    expect(h.err.text()).toContain('--no-silence takes no value');
+    expect(h.log.text()).not.toContain('silenced');
+  },
+);
+
+it('applies --no-silence to every workspace member', async () => {
+  const member = {
+    '/app/apps/api/package.json': JSON.stringify({
+      dependencies: { '@setu-ts/mcp-plugin': '^0.12.0' },
+    }),
+    '/app/apps/api/setu.config.ts': 'export function createApp() {}',
+    '/app/apps/api/.setu-ts/check.json': JSON.stringify({ silence: ['setu.W006'] }),
+  };
+  const workspace = {
+    '/app/setu.workspace.json': JSON.stringify({
+      version: 1,
+      runtime: 'node',
+      basePort: 3000,
+      transport: 'http',
+      members: [{ name: 'api', port: 3000 }],
+    }),
+    ...member,
+  };
+  const h = harness(workspace);
+  expect(await h.run(['check', '--strict'])).toBe(0);
+  expect(h.log.text()).toContain('1 silenced');
+  const unsilenced = harness(workspace);
+  expect(await unsilenced.run(['check', '--strict', '--no-silence'])).toBe(1);
+  expect(unsilenced.err.text()).toContain('setu.W006');
+  expect(unsilenced.log.text()).toContain('0 silenced');
+});
+
 it('fails E019 and silences it by bare id or config path', async () => {
   const seed = {
     '/app/package.json': JSON.stringify({

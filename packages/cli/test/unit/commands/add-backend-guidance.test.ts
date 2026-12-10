@@ -940,10 +940,43 @@ describe('setu add backend guidance', () => {
     expect(await p.run(['add', 'mail', '--provider', 'smtp']), p.err.text()).toBe(0);
     expect(p.read('README.md')).not.toContain(LOCAL_TRANSPORT_HEADING);
     expect(p.read('docker/compose.yaml')).toContain('  mailpit:');
-    expect(p.out.text()).toContain('Local mail goes to Mailpit (inbox at http://localhost:8025).');
+    expect(p.out.text()).toContain(
+      'Mailpit (inbox at http://localhost:8025) receives mail once the existing MailPlugin call uses the smtp provider; the existing call was left as it is.',
+    );
+    expect(p.out.text()).not.toContain(
+      'Local mail goes to Mailpit (inbox at http://localhost:8025).',
+    );
     expect(p.out.text()).not.toContain(
       'the mail health indicator and /health stay up only while it runs.',
     );
+  });
+
+  it("names the full-stack starter's kept mail option, not a missing MailPlugin call", async () => {
+    const p = await project([], 'full-stack');
+    const config = p.read('setu.config.ts');
+    // The starter's options are the object the config callback returns.
+    expect(config.match(/return \{/g)).toHaveLength(1);
+    await p.fs.writeFile(
+      '/work/shop/setu.config.ts',
+      new TextEncoder().encode(
+        config.replace('return {', "return {\n        mail: { provider: 'log' },"),
+      ),
+    );
+    expect(await p.run(['add', 'mail', '--provider', 'smtp']), p.err.text()).toBe(0);
+    expect(p.out.text()).toContain(
+      "once the starter's existing mail option uses the smtp provider",
+    );
+    expect(p.out.text()).not.toContain('once MailPlugin is registered');
+  });
+
+  it('names no existing MailPlugin call when the configuration has none to keep', async () => {
+    const p = await project();
+    await p.fs.rm('/work/shop/setu.config.ts');
+    expect(await p.run(['add', 'mail', '--provider', 'smtp']), p.err.text()).toBe(0);
+    expect(p.out.text()).toContain(
+      'Mailpit (inbox at http://localhost:8025) receives mail once MailPlugin is registered with the smtp provider.',
+    );
+    expect(p.out.text()).not.toContain('the existing MailPlugin call');
   });
 
   it('reports every printed-registration provider that nothing registers, with three exceptions', async () => {

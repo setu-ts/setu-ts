@@ -464,8 +464,8 @@ export interface ProbeOutcome {
   readonly statuses: Readonly<Record<string, number>>;
   /** The body of each requested path. */
   readonly bodies: Readonly<Record<string, string>>;
-  /** The response headers of each requested path, where the probe kept them. */
-  readonly headers?: Readonly<Record<string, Headers>>;
+  /** The response headers of each requested path. */
+  readonly headers: Readonly<Record<string, Headers>>;
   /** Everything the process wrote, for a failure message. */
   readonly output: string;
 }

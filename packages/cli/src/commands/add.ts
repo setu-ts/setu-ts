@@ -1074,8 +1074,14 @@ function printWiringNote(
         ) {
           log(`  setu.config.ts already sets these ${arm} options.`);
         } else {
-          log(`  The existing ${arm} option was preserved; to use this transport, set:`);
-          log(`  ${arm}: ${transportArgs},`);
+          const [parent, child] = arm.split('.');
+          if (child !== undefined && parent !== undefined) {
+            log(`  Inside its existing ${parent} arm, replace ${child}:`);
+            log(`  ${child}: ${transportArgs},`);
+          } else {
+            log(`  The existing ${arm} option was preserved; to use this transport, set:`);
+            log(`  ${arm}: ${transportArgs},`);
+          }
         }
         return;
       }
@@ -2895,10 +2901,17 @@ function dialectRefusal(
 ): string | undefined {
   const generic = `--dialect requires database --type drizzle and ${Object.keys(DRIZZLE_DIALECTS).join(' or ')}.`;
   if (typeof flag !== 'string') return generic;
-  if (arm === 'prisma')
-    return flag === 'postgresql'
-      ? undefined
-      : `--dialect ${escapeName(flag)} is not available for --type prisma: the Prisma arm scaffolds PostgreSQL only; register @prisma/adapter-mariadb by hand (database-plugin README, Prisma 7 setup).`;
+  if (arm === 'prisma') {
+    if (flag === 'postgresql') return undefined;
+    // Each dialect Prisma 7 serves through a driver adapter names its adapter.
+    const adapter =
+      flag === 'mysql'
+        ? '@prisma/adapter-mariadb'
+        : flag === 'sqlite'
+          ? '@prisma/adapter-better-sqlite3 (@prisma/adapter-libsql on Bun)'
+          : undefined;
+    return `--dialect ${escapeName(flag)} is not available for --type prisma: the Prisma arm scaffolds PostgreSQL only; ${adapter === undefined ? 'see the database-plugin README, Prisma 7 setup.' : `register ${adapter} by hand (database-plugin README, Prisma 7 setup).`}`;
+  }
   if (arm !== 'drizzle') return generic;
   if (flag === 'mysql')
     return '--dialect mysql: the CLI does not scaffold MySQL yet; see the database-plugin README, Drizzle on MySQL.';
@@ -3073,6 +3086,9 @@ function openChoices(
   return open;
 }
 
+/** The most answer combinations {@linkcode askOpenChoices} dry-runs; past it, only the first. */
+const MAX_PREFLIGHT_COMBINATIONS = 32;
+
 /**
  * Asks, in a terminal, for every choice the selected packages leave open.
  *
@@ -3081,13 +3097,17 @@ function openChoices(
  * take the workspace broker) or on Workers (no wiring), and the vector-store
  * adapter is not asked on Workers, which refuses all but `memory`. A flag several packages
  * share (`--store`) is asked once, naming each. A given flag that works with only
- * one value of an open choice narrows what is offered: `--dialect` offers only
+ * one value of an open choice narrows what is offered: `--dialect sqlite` offers only
  * `--type drizzle`, and `--redis-client` offers only `redis` backends.
  *
- * Before asking, every package is dry-run silently with the flags given plus the
- * first value each open choice offers. When the command would refuse that,
- * nothing is asked and the real run reports the refusal, so a question is never
- * followed by a refusal no answer could avoid.
+ * Before asking, every combination of the offered values is dry-run silently,
+ * up to {@linkcode MAX_PREFLIGHT_COMBINATIONS}. Nothing is asked when none of
+ * them succeeds, so the real run reports the refusal and a question is never
+ * followed by a refusal no answer could avoid. Each question offers only the
+ * values a successful combination holds, given the answers already made: in a
+ * Prisma project, `--dialect postgresql` offers `--type prisma` alone. Past the
+ * cap only the first combination (every first value, as Enter would pick) is
+ * dry-run: nothing is asked when it fails, and nothing is narrowed.
  *
  * @returns The flags with the answers added, or `undefined` when the user cancelled
  */
@@ -3112,35 +3132,73 @@ async function askOpenChoices(
   const open = openChoices(flags, packages, standalone, workers);
   // Nothing to ask: skip the dry run, which would plan every package twice.
   if (open.length === 0) return flags;
-  // The dry run takes each open choice's first offered value, as Enter would.
-  const tentative = { ...flags };
-  for (const { choice } of open) {
-    if (choice.after !== undefined && tentative[choice.after.flag] !== choice.after.value) continue;
-    tentative[choice.flag] = offeredValues(choice, tentative)[0]!;
-  }
+  // Every combination of offered values, in offering order, so the first is the
+  // one Enter would pick at every prompt. Past the cap only that first one is
+  // dry-run (and nothing is narrowed), so a wide batch still gets its questions.
+  type Flags = Record<string, string | boolean | readonly string[]>;
+  const combinations: Flags[] = [];
+  let exceededLimit = false;
+  const expand = (position: number, combination: Flags): void => {
+    if (exceededLimit) return;
+    if (position === open.length) {
+      if (combinations.length === MAX_PREFLIGHT_COMBINATIONS) exceededLimit = true;
+      else combinations.push(combination);
+      return;
+    }
+    const { choice } = open[position]!;
+    if (choice.after !== undefined && combination[choice.after.flag] !== choice.after.value) {
+      expand(position + 1, combination);
+      return;
+    }
+    for (const value of offeredValues(choice, combination))
+      expand(position + 1, { ...combination, [choice.flag]: value });
+  };
+  expand(0, { ...flags });
+  const tried = exceededLimit ? combinations.slice(0, 1) : combinations;
   const quiet: AddCommandDependencies = { ...deps, log: () => {}, error: () => {} };
   delete (quiet as { ask?: unknown }).ask;
-  for (const bare of packages) {
-    const preflight = await addOne(
-      { positionals: [bare], flags: { ...flagsFor(tentative, bare), 'dry-run': true } },
-      quiet,
-      false,
-      undefined,
-      undefined,
-      packages,
-    );
-    if (preflight !== EXIT_OK) return flags;
+  const clean: Flags[] = [];
+  for (const combination of tried) {
+    let succeeds = true;
+    for (const bare of packages) {
+      const preflight = await addOne(
+        { positionals: [bare], flags: { ...flagsFor(combination, bare), 'dry-run': true } },
+        quiet,
+        false,
+        undefined,
+        undefined,
+        packages,
+      );
+      if (preflight !== EXIT_OK) {
+        succeeds = false;
+        break;
+      }
+    }
+    if (succeeds) clean.push(combination);
   }
+  if (clean.length === 0) return flags;
+  const answered: string[] = [];
   for (const { choice, listed } of open) {
     // Judged again on the real answers: `--dialect` is asked only if drizzle was chosen.
     if (choice.after !== undefined && flags[choice.after.flag] !== choice.after.value) continue;
-    const values = offeredValues(choice, flags);
+    // Only values some clean combination holds, given the answers already made.
+    const reachable = clean.filter((combination) =>
+      answered.every((flag) => combination[flag] === flags[flag]),
+    );
+    const values = offeredValues(choice, flags).filter(
+      (value) =>
+        exceededLimit || reachable.some((combination) => combination[choice.flag] === value),
+    );
+    if (values.length === 0) continue;
     const answer = await ask.select(
       `Choose the ${choice.flag} for ${listed.join(' and ')}`,
       values.map((value) => ({ value, label: value })),
     );
     if (answer.kind === 'cancelled') return undefined;
-    if (answer.kind === 'answer') flags[choice.flag] = answer.value;
+    if (answer.kind === 'answer') {
+      flags[choice.flag] = answer.value;
+      answered.push(choice.flag);
+    }
   }
   return flags;
 }
@@ -4580,7 +4638,13 @@ async function addOne(
           MAILPIT_BACKING,
           configWired
             ? 'Local mail goes to Mailpit (inbox at http://localhost:8025); the mail health indicator and /health stay up only while it runs.'
-            : 'Local mail goes to Mailpit (inbox at http://localhost:8025).',
+            : configSource !== undefined &&
+                starterArmSet(configSource, 'mail', true) === true &&
+                composingStarter(configSource) !== undefined
+              ? "Mailpit (inbox at http://localhost:8025) receives mail once the starter's existing mail option uses the smtp provider; the option was left as it is."
+              : configSource !== undefined && factoryCallsProvider(configSource, bare, 'MailPlugin')
+                ? 'Mailpit (inbox at http://localhost:8025) receives mail once the existing MailPlugin call uses the smtp provider; the existing call was left as it is.'
+                : 'Mailpit (inbox at http://localhost:8025) receives mail once MailPlugin is registered with the smtp provider.',
           configWired,
           batchBackings,
         ))
@@ -5537,9 +5601,9 @@ function printAddHelp(log: (message: string) => void): void {
   }
   log('In a terminal, each of these that is left out is asked, default first; a workspace member');
   log('and a Workers project are not asked for a transport backend, nor Workers for the');
-  log('vector-store adapter (only memory applies there). A given --dialect offers only');
-  log('--type drizzle, and a given --redis-client only redis backends. Nothing is asked when the');
-  log('flags given would be refused. --yes, -y takes every default without prompting.');
+  log('vector-store adapter (only memory applies there). A given --dialect sqlite offers only');
+  log('--type drizzle, and a given --redis-client only redis backends. Nothing is asked when no');
+  log('answer would let the command succeed. --yes, -y takes every default without prompting.');
   log('');
   log('Adds a Setu-TS package to this project, pinned to the version of the CLI');
   log("that added it — so a project's framework packages stay on one version.");

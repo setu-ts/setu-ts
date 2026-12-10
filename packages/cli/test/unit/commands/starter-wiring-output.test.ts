@@ -364,6 +364,20 @@ it('reports a preserved transport option it cannot merge', async () => {
   expect(out).toContain("cache: { store: 'redis', options: { url: config.get<string>('REDIS_URL')");
 });
 
+it('describes a preserved dotted transport child inside its existing parent arm', async () => {
+  const h = await scaffold();
+  const source = h.base.replace(
+    '      return {\n',
+    "      return {\n        realtime: { backplane: { transport: 'memory' } },\n",
+  );
+  await h.fs.writeFile(CONFIG_PATH, new TextEncoder().encode(source));
+  expect(await h.add(['realtime-backplane', '--backplane', 'redis']), h.out.join('\n')).toBe(0);
+  const out = h.out.join('\n');
+  expect(out).toContain('Inside its existing realtime arm, replace backplane:');
+  expect(out).toContain('backplane: {');
+  expect(out).not.toContain('realtime.backplane:');
+});
+
 it('prints the transport option when the starter shape cannot be edited', async () => {
   const h = await scaffold();
   // A template substitution makes the callback unclassifiable: no arm edit lands.
