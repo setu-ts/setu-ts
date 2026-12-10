@@ -164,3 +164,26 @@ export class QuotaStoreUnavailableError extends Error {
     });
   }
 }
+
+/**
+ * Thrown when the account flows are configured in a way that would break
+ * their guarantees: at `AuthPlugin()` construction (a missing `signedValues`, session stamp
+ * or `link`), when a flow that was not configured is called, or when a
+ * password reset stored the new hash but the session stamp did not change, so
+ * the user's sessions would have stayed signed in.
+ *
+ * @since 0.14.0
+ */
+export class AccountFlowConfigurationError extends Error {
+  /** Stable discriminant for consumers that cannot use `instanceof` across realms. */
+  override readonly name = 'AccountFlowConfigurationError';
+
+  /**
+   * Creates an account-flow configuration error.
+   *
+   * @param message - What is misconfigured and how to correct it
+   */
+  constructor(message: string) {
+    super(message);
+  }
+}

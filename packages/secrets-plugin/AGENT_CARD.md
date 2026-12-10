@@ -46,8 +46,8 @@ export const secrets = SecretsPlugin({
 
 ## Other options
 
-- `provider` also selects `'aws-kms'`, `'gcp'`, `'azure'` or `'vault'`; cloud providers lazy-load
-  SDKs.
+- `provider` also selects `'aws-kms'`, `'gcp'`, `'azure'`, `'vault'` (SDKs lazy-load) or
+  `'credentials-file'` (encrypted file; key from the environment).
 - Cloud `options.client` injects the provider's facade and bypasses its SDK import.
 - Vault stores the KV v2 `value` field. `requestTimeoutMs` (5000 ms) bounds every remote arm; an
   outage, including Vault HTTP 5xx, is `SecretProviderUnavailableError` (503). Azure also needs

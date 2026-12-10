@@ -603,3 +603,334 @@ it('records the CloudflarePlugin messaging arm past a conditional spread', async
     .replace('CloudflarePlugin(', 'QueuePlugin(');
   expect((await parseConfigAst(other)).cloudflareMessaging).toBe(false);
 });
+
+it('answers the auth signedValues state from a direct AuthPlugin call', async () => {
+  const call = (argument: string): string =>
+    "import { AuthPlugin } from '@setu-ts/auth-plugin';\n" +
+    `const app = { plugins: [AuthPlugin(${argument})] };\n`;
+
+  for (const [argument, state, source] of [
+    ['{ signedValues: {} }', 'set', 'call'],
+    ["{ 'signedValues': {} }", 'set', 'call'],
+    ['{ jwt: {}, signedValues }', 'set', 'call'],
+    ['{ jwt: {}, signedValues() { return {}; } }', 'set', 'call'],
+    ['{ jwt: {}, *signedValues() { yield 1; } }', 'set', 'call'],
+    ['{ jwt: {}, async signedValues() { return {}; } }', 'set', 'call'],
+    ['{ jwt: {}, get signedValues() { return {}; } }', 'set', 'call'],
+    ['{ jwt: {} }', 'absent', 'call'],
+    ['{ jwt: {} } as const', 'absent', 'call'],
+    ['{ jwt: {} } satisfies X', 'absent', 'call'],
+    ['{ jwt: {} }!', 'absent', 'call'],
+    ['({ jwt: {} })', 'absent', 'call'],
+    ['{ jwt: {}, foo() {} }', 'absent', 'call'],
+    ['{ jwt: { signedValues: {} } }', 'absent', 'call'],
+    // A bare call runs the plugin on its defaults, so the option reads absent.
+    ['', 'absent', 'call'],
+    // A spread, a computed key or an argument that is not an object literal
+    // means the registration cannot be read: the CLI never guesses.
+    ['{ ...base, signedValues: {} }', 'unknown', 'unconfirmed'],
+    ['{ ...base }', 'unknown', 'unconfirmed'],
+    ['{ [k]: {} }', 'unknown', 'unconfirmed'],
+    ['options', 'unknown', 'unconfirmed'],
+    ['...args', 'unknown', 'unconfirmed'],
+  ] as const) {
+    const fact = await parseConfigAst(call(argument));
+    expect(fact.authSignedValues, argument).toBe(state);
+    expect(fact.authSignedValuesSource, argument).toBe(source);
+  }
+});
+
+it('keeps unrelated source shapes out of the auth signedValues fact', async () => {
+  const source =
+    "import { AuthPlugin } from '@setu-ts/auth-plugin';\n" +
+    'const text = `hello`;\n' +
+    'const made = make<A, signedValues, B>();\n' +
+    'const app = { plugins: [AuthPlugin({ jwt: {} })] };\n';
+  const fact = await parseConfigAst(source);
+  expect(fact.authSignedValues).toBe('absent');
+  expect(fact.authSignedValuesSource).toBe('call');
+});
+
+it('answers unconfirmed for two direct AuthPlugin calls and none for no registration', async () => {
+  const two =
+    "import { AuthPlugin } from '@setu-ts/auth-plugin';\n" +
+    'const app = { plugins: [AuthPlugin({ jwt: {} }), AuthPlugin({ signedValues: {} })] };\n';
+  const twoFact = await parseConfigAst(two);
+  expect(twoFact.authSignedValues).toBe('unknown');
+  expect(twoFact.authSignedValuesSource).toBe('unconfirmed');
+  const none = await parseConfigAst('const value = 1;\n');
+  expect(none.authSignedValues).toBe('absent');
+  expect(none.authSignedValuesSource).toBe('none');
+});
+
+it('reads the auth signedValues state from the starter auth arm', async () => {
+  const starter = (options: string): string =>
+    "import { createFullStackAppFromConfig } from '@setu-ts/full-stack-starter';\n" +
+    `createFullStackAppFromConfig(${options});\n`;
+
+  for (const [options, state, source] of [
+    ['{ auth: { jwt: {}, signedValues: {} } }', 'set', 'arm'],
+    ["{ auth: { 'signedValues': {} } }", 'set', 'arm'],
+    ['{ auth: { jwt: {} } }', 'absent', 'arm'],
+    ['{ auth: { jwt: {} } as const }', 'absent', 'arm'],
+    // A spread or a non-literal arm means the registration cannot be read.
+    ['{ auth: { ...shared } }', 'unknown', 'unconfirmed'],
+    ['{ auth: authOptions }', 'unknown', 'unconfirmed'],
+    ['{ ...shared }', 'unknown', 'unconfirmed'],
+    ['options', 'unknown', 'unconfirmed'],
+  ] as const) {
+    const fact = await parseConfigAst(starter(options));
+    expect(fact.authSignedValues, options).toBe(state);
+    expect(fact.authSignedValuesSource, options).toBe(source);
+  }
+});
+
+it('reads a starter arm set to undefined as unset, so a direct call beside it is read', async () => {
+  const fact = await parseConfigAst(
+    "import { createRestApp } from '@setu-ts/rest-starter';\n" +
+      "import { AuthPlugin } from '@setu-ts/auth-plugin';\n" +
+      'const app = createRestApp({ auth: undefined });\n' +
+      'app.register(AuthPlugin({ jwt: {} }));\n',
+  );
+  expect(fact.authSignedValues).toBe('absent');
+  expect(fact.authSignedValuesSource).toBe('call');
+});
+
+it('counts a registration only where it is written directly', async () => {
+  const importLine = "import { AuthPlugin } from '@setu-ts/auth-plugin';\n";
+  // A bare direct call runs the plugin on its defaults: the option reads absent
+  // and the source names the call.
+  const bare = await parseConfigAst(`${importLine}const app = { plugins: [AuthPlugin()] };\n`);
+  expect(bare.authSignedValues).toBe('absent');
+  expect(bare.authSignedValuesSource).toBe('call');
+  // `app.register(...)` is a direct registration site too.
+  const registered = await parseConfigAst(
+    `${importLine}const app = { register(_plugin: unknown): void {} };\n` +
+      'app.register(AuthPlugin({ signedValues: {} }));\n',
+  );
+  expect(registered.authSignedValues).toBe('set');
+  expect(registered.authSignedValuesSource).toBe('call');
+  // A `const` binding and a helper are not read: the plugin is registered
+  // somewhere the CLI cannot follow, so the answer is unconfirmed.
+  const bound = await parseConfigAst(
+    `${importLine}const auth = AuthPlugin({ signedValues: {} });\n` +
+      'const app = { plugins: [auth] };\n',
+  );
+  expect(bound.authSignedValues).toBe('unknown');
+  expect(bound.authSignedValuesSource).toBe('unconfirmed');
+  const helper = await parseConfigAst(
+    `${importLine}export function legacy() {\n  return AuthPlugin({ signedValues: {} });\n}\n`,
+  );
+  expect(helper.authSignedValues).toBe('unknown');
+  expect(helper.authSignedValuesSource).toBe('unconfirmed');
+});
+
+it('answers unconfirmed for a spread starter and a const-bound session call', async () => {
+  const auth =
+    "import { createRestApp } from '@setu-ts/rest-starter';\n" +
+    "import { AuthPlugin } from '@setu-ts/auth-plugin';\n" +
+    'const app = createRestApp({ ...shared });\n' +
+    'app.register(AuthPlugin({ jwt: {} }));\n';
+  const authFact = await parseConfigAst(auth);
+  expect(authFact.authSignedValuesSource).toBe('unconfirmed');
+  expect(authFact.authSignedValues).toBe('unknown');
+
+  const unused =
+    "import { SessionPlugin } from '@setu-ts/session-plugin';\n" +
+    'const session = SessionPlugin({ maxAge: 1800 });\n';
+  const unusedFact = await parseConfigAst(unused);
+  expect(unusedFact.sessionOptions.source).toBe('unconfirmed');
+  expect(unusedFact.sessionOptions.rememberMaxAge).toEqual({ kind: 'unknown' });
+});
+
+it('answers unknown when the parse fails', async () => {
+  expect((await parseConfigAst('const = ;')).authSignedValues).toBe('unknown');
+  expect((await parseConfigAst('const = ;')).authSignedValuesSource).toBe('unconfirmed');
+  expect((await parseConfigAst('const = ;')).sessionOptions).toEqual({
+    maxAge: { kind: 'unknown' },
+    rememberMaxAge: { kind: 'unknown' },
+    source: 'unconfirmed',
+  });
+  expect(
+    (await parseConfigAst('const value = 1;', { usedBytes: 0, limitBytes: 1 })).authSignedValues,
+  ).toBe('unknown');
+  expect(
+    (await parseConfigAst('const value = 1;', { usedBytes: 0, limitBytes: 1 })).sessionOptions,
+  ).toEqual({
+    maxAge: { kind: 'unknown' },
+    rememberMaxAge: { kind: 'unknown' },
+    source: 'unconfirmed',
+  });
+});
+
+it('reads the session numbers from a direct SessionPlugin call', async () => {
+  const call = (argument: string): string =>
+    "import { SessionPlugin } from '@setu-ts/session-plugin';\n" +
+    `const app = { plugins: [SessionPlugin(${argument})] };\n`;
+
+  for (const [argument, expected] of [
+    [
+      '{ maxAge: 1800, rememberMaxAge: 3600 }',
+      {
+        maxAge: { kind: 'seconds', seconds: 1800 },
+        rememberMaxAge: { kind: 'seconds', seconds: 3600 },
+      },
+    ],
+    [
+      '{ maxAge: 1_800 }',
+      { maxAge: { kind: 'seconds', seconds: 1800 }, rememberMaxAge: { kind: 'absent' } },
+    ],
+    [
+      '{ maxAge: 0x10 }',
+      { maxAge: { kind: 'seconds', seconds: 16 }, rememberMaxAge: { kind: 'absent' } },
+    ],
+    [
+      '{ maxAge: 1800 as number }',
+      { maxAge: { kind: 'seconds', seconds: 1800 }, rememberMaxAge: { kind: 'absent' } },
+    ],
+    // A key present with a value that is not a positive integer literal.
+    ['{ maxAge: 60 * 60 }', { maxAge: { kind: 'present' }, rememberMaxAge: { kind: 'absent' } }],
+    ['{ maxAge: _7200 }', { maxAge: { kind: 'present' }, rememberMaxAge: { kind: 'absent' } }],
+    ['{ maxAge: 0 }', { maxAge: { kind: 'present' }, rememberMaxAge: { kind: 'absent' } }],
+    ['{ maxAge: 1.5 }', { maxAge: { kind: 'present' }, rememberMaxAge: { kind: 'absent' } }],
+    [
+      '{ maxAge: 9007199254740992 }',
+      { maxAge: { kind: 'present' }, rememberMaxAge: { kind: 'absent' } },
+    ],
+    [
+      '{ rememberMaxAge: REMEMBER }',
+      { maxAge: { kind: 'absent' }, rememberMaxAge: { kind: 'present' } },
+    ],
+    [
+      '{ secret: process.env.SESSION_SECRET }',
+      { maxAge: { kind: 'absent' }, rememberMaxAge: { kind: 'absent' } },
+    ],
+    ['{}', { maxAge: { kind: 'absent' }, rememberMaxAge: { kind: 'absent' } }],
+  ] as const) {
+    const fact = await parseConfigAst(call(argument));
+    expect(fact.sessionOptions, argument).toEqual({ ...expected, source: 'call' });
+  }
+
+  // A spread, a computed key or an argument that is not an object literal means
+  // the registration cannot be read: every key is unknown and the source says so.
+  for (const argument of [
+    '{ ...base }',
+    '{ ...base, maxAge: 1800 }',
+    '{ maxAge: 1800, ...base }',
+    '{ [key]: 1 }',
+    "{ rememberMaxAge: 86400, ['rememberMaxAge']: 60 }",
+    '{ maxAge: 1800, [k]: 1 }',
+    'sessionOptions',
+    'getSessionOptions()',
+    '...args',
+  ]) {
+    const fact = await parseConfigAst(call(argument));
+    expect(fact.sessionOptions, argument).toEqual({
+      maxAge: { kind: 'unknown' },
+      rememberMaxAge: { kind: 'unknown' },
+      source: 'unconfirmed',
+    });
+  }
+});
+
+it('answers unconfirmed for two direct SessionPlugin calls and absent for none or a bare call', async () => {
+  const two =
+    "import { SessionPlugin } from '@setu-ts/session-plugin';\n" +
+    'const app = { plugins: [SessionPlugin({ maxAge: 1800 }), SessionPlugin({ rememberMaxAge: 3600 })] };\n';
+  expect((await parseConfigAst(two)).sessionOptions).toEqual({
+    maxAge: { kind: 'unknown' },
+    rememberMaxAge: { kind: 'unknown' },
+    source: 'unconfirmed',
+  });
+  expect((await parseConfigAst('const value = 1;\n')).sessionOptions).toEqual({
+    maxAge: { kind: 'absent' },
+    rememberMaxAge: { kind: 'absent' },
+    source: 'none',
+  });
+  const bare =
+    "import { SessionPlugin } from '@setu-ts/session-plugin';\n" +
+    'const app = { plugins: [SessionPlugin()] };\n';
+  expect((await parseConfigAst(bare)).sessionOptions).toEqual({
+    maxAge: { kind: 'absent' },
+    rememberMaxAge: { kind: 'absent' },
+    source: 'call',
+  });
+});
+
+it('reads the session numbers from the starter session arm', async () => {
+  const starter = (symbol: string, pkg: string, options: string): string =>
+    `import { ${symbol} } from '@setu-ts/${pkg}';\n${symbol}(${options});\n`;
+
+  for (const [source, expected] of [
+    [
+      starter(
+        'createFullStackAppFromConfig',
+        'full-stack-starter',
+        '{ session: { maxAge: 86400, rememberMaxAge: 604800 } }',
+      ),
+      {
+        maxAge: { kind: 'seconds', seconds: 86400 },
+        rememberMaxAge: { kind: 'seconds', seconds: 604800 },
+        source: 'arm',
+      },
+    ],
+    [
+      starter('createRestApp', 'rest-starter', '{ session: { ...base, maxAge: 1800 } }'),
+      {
+        maxAge: { kind: 'unknown' },
+        rememberMaxAge: { kind: 'unknown' },
+        source: 'unconfirmed',
+      },
+    ],
+    [
+      starter('createMicroserviceApp', 'microservice-starter', '{ session: sessionOptions }'),
+      { maxAge: { kind: 'unknown' }, rememberMaxAge: { kind: 'unknown' }, source: 'unconfirmed' },
+    ],
+    [
+      starter('createFullStackAppFromConfig', 'full-stack-starter', '{ session: {} }'),
+      { maxAge: { kind: 'absent' }, rememberMaxAge: { kind: 'absent' }, source: 'arm' },
+    ],
+    // A starter without the arm decides nothing: the session keys are not set,
+    // and with no direct call beside it there is no registration to read.
+    [
+      starter('createFullStackAppFromConfig', 'full-stack-starter', '{ auth: {} }'),
+      { maxAge: { kind: 'absent' }, rememberMaxAge: { kind: 'absent' }, source: 'none' },
+    ],
+    [
+      starter('createFullStackAppFromConfig', 'full-stack-starter', '{ ...shared }'),
+      { maxAge: { kind: 'unknown' }, rememberMaxAge: { kind: 'unknown' }, source: 'unconfirmed' },
+    ],
+    [
+      starter('createFullStackAppFromConfig', 'full-stack-starter', 'options'),
+      { maxAge: { kind: 'unknown' }, rememberMaxAge: { kind: 'unknown' }, source: 'unconfirmed' },
+    ],
+  ] as const)
+    expect((await parseConfigAst(source)).sessionOptions, source).toEqual(expected);
+});
+
+it('reads a direct SessionPlugin call when the starter session arm is unset', async () => {
+  const source =
+    "import { createRestApp } from '@setu-ts/rest-starter';\n" +
+    "import { SessionPlugin } from '@setu-ts/session-plugin';\n" +
+    'const app = createRestApp({ logger: {} });\n' +
+    'app.register(SessionPlugin({ maxAge: 86400 }));\n' +
+    'export function createApp() {\n  return app;\n}\n';
+  // The session arm is gated and unset, so the starter registers nothing: the
+  // direct call beside it is the registration that counts, and the fact says so.
+  expect((await parseConfigAst(source)).sessionOptions).toEqual({
+    maxAge: { kind: 'seconds', seconds: 86400 },
+    rememberMaxAge: { kind: 'absent' },
+    source: 'call',
+  });
+});
+
+it('reads a direct AuthPlugin call when the starter auth arm is unset', async () => {
+  const source =
+    "import { createRestApp } from '@setu-ts/rest-starter';\n" +
+    "import { AuthPlugin } from '@setu-ts/auth-plugin';\n" +
+    'const app = createRestApp({ logger: {} });\n' +
+    'app.register(AuthPlugin({ jwt: {}, signedValues: {} }));\n' +
+    'export function createApp() {\n  return app;\n}\n';
+  expect((await parseConfigAst(source)).authSignedValues).toBe('set');
+  expect((await parseConfigAst(source)).authSignedValuesSource).toBe('call');
+});

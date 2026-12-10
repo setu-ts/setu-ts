@@ -41,6 +41,15 @@ export interface SignInOptions {
    * the principal itself carried.
    */
   readonly methods: readonly AuthMethod[];
+  /**
+   * The cookie lifetime this sign-in chooses: `true` keeps the user signed in
+   * across browser restarts (`ISession.setPersistence('remember')`), `false`
+   * ends the session when the browser closes (`'browser'`). Omitted, the
+   * session keeps its current cookie.
+   *
+   * @since 0.14.0
+   */
+  readonly remember?: boolean;
 }
 
 /**

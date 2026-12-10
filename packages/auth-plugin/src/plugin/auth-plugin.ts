@@ -69,6 +69,11 @@ import { GrantResolutionError } from '../scoped/errors.ts';
 import type { LoadedSamlProvider } from '../saml/routes.ts';
 import { jwtAlgorithm, resolveJwtSecret } from '../secret/jwt-secret.ts';
 import { VERSION } from '../version.ts';
+import { SignedValuesService } from '../signing/signed-values.ts';
+import { resolveSigningSecrets } from '../signing/signing-secret.ts';
+import { resolveAccountFlows } from '../accounts/config.ts';
+import { AccountFlowsService } from '../accounts/account-flows.ts';
+import { PasswordHasher } from '../services/password-hasher.ts';
 
 const AUTH_MIDDLEWARE_PRIORITY = 300;
 
@@ -174,6 +179,40 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
           compiledSignIn !== null,
           confineScopedTokens,
         );
+  // Account flows (M147): validated at construction, like sign-in.
+  if (
+    options.signedValues !== undefined &&
+    (typeof options.signedValues !== 'object' || options.signedValues === null)
+  ) {
+    throw new AuthPluginConfigurationError('auth-plugin: signedValues must be an object.');
+  }
+  const accountFlows = resolveAccountFlows(options);
+  const sendsMail =
+    accountFlows !== undefined &&
+    (accountFlows.passwordReset !== undefined || accountFlows.emailVerification !== undefined);
+
+  /** Registers the signed-value service and, when configured, the account flows. */
+  function registerSigning(
+    ctx: IPluginContext,
+    runtime: IRuntimeServices,
+    secrets: readonly string[],
+  ): void {
+    const signer = new SignedValuesService(runtime, secrets);
+    ctx.services.register(CAPABILITIES.SIGNED_VALUES, signer);
+    if (accountFlows === undefined || options.accounts === undefined) return;
+    const flows = new AccountFlowsService({
+      flows: accountFlows,
+      directory: options.accounts.directory,
+      signer,
+      hasher: new PasswordHasher(runtime),
+      services: ctx.services,
+      runtime,
+    });
+    ctx.services.register(CAPABILITIES.ACCOUNT_FLOWS, flows);
+    // Detached reset deliveries get a bounded chance to finish while traffic drains.
+    ctx.lifecycle.onStopping(() => flows.drain());
+  }
+
   if (options.http !== undefined && compiledIssuers.length === 0 && compiledSignIn === null) {
     throw new AuthPluginConfigurationError(
       'auth-plugin: http is only read for issuers and signIn; configure one or drop http',
@@ -402,11 +441,13 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
 
       const mfa = compiledSignIn.mfa;
       // One check object serves the service (records) and the strategy
-      // (compares), so both digest the stamp the same way.
+      // (compares), so both digest the stamp the same way. Cookie sessions use
+      // the one effective stamp: signIn's, else the accounts one, so a password
+      // reset that changes it always ends them (resolveAccountFlows refuses two
+      // different readers).
+      const stampReader = compiledSignIn.sessionStamp ?? accountFlows?.sessionStamp ?? null;
       const sessionStamp =
-        compiledSignIn.sessionStamp === null
-          ? null
-          : { read: compiledSignIn.sessionStamp, subtle: runtime.subtle };
+        stampReader === null ? null : { read: stampReader, subtle: runtime.subtle };
       const authSessionService = new AuthSessionService({
         sessionService,
         now: () => runtime.now(),
@@ -737,7 +778,11 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
       // M100c: one owner of "who is signed in", resolved by applications'
       // password logins and by every later federation milestone.
       ...(compiledSignIn === null ? [] : [CAPABILITIES.AUTH_SESSION]),
+      // M147: present only when configured, so existing applications provide nothing new.
+      ...(options.signedValues === undefined ? [] : [CAPABILITIES.SIGNED_VALUES]),
+      ...(accountFlows === undefined ? [] : [CAPABILITIES.ACCOUNT_FLOWS]),
     ],
+    ...(sendsMail ? { dependencies: [CAPABILITIES.MAIL] } : {}),
     // The session strategy reads the session service, but only when
     // `options.session` is configured — the edge orders SessionPlugin before
     // AuthPlugin within the shared NORMAL priority band.
@@ -745,12 +790,25 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
     priority: PLUGIN_PRIORITY.NORMAL,
 
     register(ctx: IPluginContext): void | Promise<void> {
-      if (options.jwt === undefined) return registerServices(ctx);
+      if (options.jwt === undefined && options.signedValues === undefined) {
+        return registerServices(ctx);
+      }
       const runtime = ctx.services.get(CAPABILITIES.RUNTIME);
-      const secret = resolveJwtSecret(options.jwt, ctx.services, runtime.env);
-      return secret instanceof Promise
-        ? secret.then((resolved) => registerServices(ctx, resolved))
-        : registerServices(ctx, secret);
+      const secret =
+        options.jwt === undefined
+          ? undefined
+          : resolveJwtSecret(options.jwt, ctx.services, runtime.env);
+      const withJwt = (resolved: string | Uint8Array | undefined): void | Promise<void> => {
+        const signedValues = options.signedValues;
+        if (signedValues === undefined) return registerServices(ctx, resolved);
+        const signing = resolveSigningSecrets(signedValues, ctx.services, runtime.env, resolved);
+        const withSigning = (secrets: readonly string[]): void | Promise<void> => {
+          registerSigning(ctx, runtime, secrets);
+          return registerServices(ctx, resolved);
+        };
+        return signing instanceof Promise ? signing.then(withSigning) : withSigning(signing);
+      };
+      return secret instanceof Promise ? secret.then(withJwt) : withJwt(secret);
     },
   };
 }

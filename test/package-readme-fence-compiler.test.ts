@@ -92,11 +92,13 @@ const READMES: Readonly<Record<string, number>> = {
   // M131d: +4 for the full-stack password sign-in recipe (the arm, the account module's
   // request-bound service, the login action, and the requireUser guard).
   // M140e: +1 for the sign-out route action.
-  'packages/auth-plugin/README.md': 33,
+  // M147: +5 for signed values, signed links, the accounts option, the reset routes and remember-me.
+  'packages/auth-plugin/README.md': 38,
   'packages/static-plugin/README.md': 3,
   // M94c: +1 for the escaping Hono-template `raw(csrfTokenField(ctx))` example.
   // M101c: +1 for the Tenant binding opt-out example.
-  'packages/session-plugin/README.md': 12,
+  // M147: +1 for the remember-me example.
+  'packages/session-plugin/README.md': 13,
   'packages/audit-plugin/README.md': 5,
   // M101h: +1 for the Redaction policy-shape example.
   // M117: +1 for the node-redis example; `redis` resolves through the snippet tsconfig to the
@@ -147,7 +149,8 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/feature-flags-plugin/README.md': 2,
   // M98d: +1 for the opt-in health-observations example.
   'packages/health-plugin/README.md': 3,
-  'packages/http-security-plugin/README.md': 4,
+  // M147: +1 for the edge-of-network client address check.
+  'packages/http-security-plugin/README.md': 5,
   // M109a: the new package's README is born gated — the usage example and the
   // derived-key forwarding example.
   'packages/idempotency-plugin/README.md': 3,
@@ -181,7 +184,8 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/notification-plugin/README.md': 3,
   // M143l: +1 for the `documents` + `swagger` (urls/primaryName/persistAuthorization) example.
   'packages/openapi-plugin/README.md': 8,
-  'packages/secrets-plugin/README.md': 7,
+  // M147: +2 for the credentials-file option and the editing script.
+  'packages/secrets-plugin/README.md': 9,
   'packages/service-discovery-plugin/README.md': 6,
 };
 

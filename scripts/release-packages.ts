@@ -63,7 +63,7 @@ export const PUBLISHED_PACKAGES: readonly string[] = [
   'packages/websocket-plugin',
   'packages/worker-pool-plugin',
 
-  // Tier 5 — tooling. Depends on `common` and `runtime`.
+  // Tier 5 — tooling. Depends on `common`, `runtime` and `secrets-plugin`.
   'packages/cli',
   // Depends on `cli`: `npm create @setu-ts` runs `setu new`.
   'packages/create',

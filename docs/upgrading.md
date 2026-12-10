@@ -12,6 +12,15 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### MongoDB ranges move to `^7.8.0`
+
+**Who:** applications using `DatabasePlugin({ type: 'mongodb' })`, or the MongoDB idempotency or
+inbox/outbox stores (`@setu-ts/database-plugin`, `@setu-ts/idempotency-plugin`,
+`@setu-ts/messaging-plugin`).
+
+Install `mongodb@^7.8.0`. The 7.x driver requires Node.js 20.19 or newer and MongoDB server 4.4
+(wire version 9) or newer.
+
 ### `IPluginContext.options` is removed
 
 **Who:** plugins that read `ctx.options`, and tests that build an `IPluginContext` by hand
@@ -1091,6 +1100,14 @@ route's behaviours and `onMessage` — remove any code that filtered the echo ou
 that sends the payload as a message no longer receives it: set a different `heartbeatPayload`, or
 pass `heartbeat: false` on that route and run its own liveness protocol.
 
+### An IPv6 CIDR in `trustedProxies` now matches its range
+
+**Who:** apps listing an IPv6 CIDR in `trustedProxies` (`@setu-ts/http-security-plugin`).
+
+- What changes: those proxies' forwarded headers are now trusted — an entry such as
+  `2001:db8:1::/48` used to match nothing, and now matches every address in the range.
+- Action: remove any entry you did not mean to trust.
+
 ### Project refusals of `setu add` exit 1
 
 **Who:** scripts that check `setu add`'s exit code.
@@ -1120,7 +1137,7 @@ pass `heartbeat: false` on that route and run its own liveness protocol.
 - Before adding a PostgreSQL database, change the pgvector `ports` line to
   `'127.0.0.1:${PGVECTOR_PORT:-5433}:5432'` and the port in `PGVECTOR_URL` to 5433.
 
-### Deno projects need `Deno 2.8`
+### Deno projects need Deno `2.8`
 
 **Who:** Deno projects scaffolded or extended by `setu`.
 

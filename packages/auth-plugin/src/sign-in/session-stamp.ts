@@ -18,7 +18,7 @@ import { encodeBase64Url } from '../utils/base64url.ts';
 
 /** The session-stamp reader and the digest primitive it is recorded with. */
 export interface SessionStampCheck {
-  /** The application's reader (`signIn.sessionStamp`). */
+  /** The application's reader (`signIn.sessionStamp`, else `accounts.sessionStamp`). */
   readonly read: SessionStamp;
   /** Web Crypto, from `runtime.subtle`. */
   readonly subtle: SubtleCrypto;
@@ -48,7 +48,7 @@ export async function digestSessionStamp(
   }
   if (typeof value !== 'string') {
     throw new TypeError(
-      `auth-plugin: signIn.sessionStamp must return a string or null, got ${typeof value}`,
+      `auth-plugin: the session stamp (signIn.sessionStamp or accounts.sessionStamp) must return a string or null, got ${typeof value}`,
     );
   }
   const digest = await check.subtle.digest('SHA-256', encoder.encode(value));

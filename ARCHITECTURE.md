@@ -2505,6 +2505,9 @@ Authentication is handled by the `AuthPlugin`, which provides:
 - **JWT** — Sign and verify tokens.
 - **API Key** — Validate API keys via custom function.
 - **Local** — Username/password authentication.
+- **Signed values** — Purpose-bound, expiring tokens and signed route URLs (`ISignedValues`, M147),
+  in a format no JWT verifier parses, behind password reset and email verification
+  (`IAccountFlows`).
 - **Refresh Token** — Issue new access tokens via the app-instantiated `RefreshTokenService`
   (**M16b**, shipped) — a service with rotation + revocation over a pluggable store, not an
   `IAuthStrategy` (a refresh token arrives in the request body, not as a passive header).
@@ -2619,6 +2622,8 @@ The `SecretsPlugin` provides secret management:
 - **Azure Key Vault** — Retrieve secrets from Azure.
 - **HashiCorp Vault** — Retrieve secrets from Vault.
 - **Environment** — Retrieve secrets from environment variables (development).
+- **Encrypted credentials file** — Decrypt one AES-256-GCM file at start with a key from the
+  environment (M147).
 
 ### Plugin Responsibilities
 

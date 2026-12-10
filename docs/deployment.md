@@ -71,11 +71,11 @@ app.register(SessionPlugin({ secret, cookie: { secure: 'auto' } }));
 
 List only your actual proxies. With `trustedProxies`, the walk starts at the peer: an unlisted
 direct caller's forged headers cannot choose its client IP or public origin. The header-only path is
-retained when no peer is available. IPv4 CIDR is supported; list native IPv6 proxies literally.
-`proxyHops` and the leftmost default retain header-only selection and never check the peer; use
-`trustedProxies` when proxy addresses are stable; only `trustedProxies` mode with a trusted socket
-peer publishes a forwarded origin. Configure the proxy to overwrite `X-Forwarded-Proto` rather than
-pass a client's copy through, and restrict direct access to the application where possible.
+retained when no peer is available. IPv4 and IPv6 CIDRs are supported. `proxyHops` and the leftmost
+default retain header-only selection and never check the peer; use `trustedProxies` when proxy
+addresses are stable; only `trustedProxies` mode with a trusted socket peer publishes a forwarded
+origin. Configure the proxy to overwrite `X-Forwarded-Proto` rather than pass a client's copy
+through, and restrict direct access to the application where possible.
 
 The public **host** is the `Host` header the proxy sent unless you set
 `ipSecurity: { trustForwardedHost: true }` (since 0.13.0). Set it only when the proxy next to the
@@ -130,10 +130,11 @@ behind a TLS-terminating proxy that makes **every React Router action answer 400
 Router's own origin check compares the browser's `https` origin with the internal `http` URL
 (V10-41). A `setu new --template full-stack` project reads `TRUST_FORWARDED_HOST` (empty/`false` by
 default; `true` only for proxies that overwrite the host) and `TRUSTED_PROXIES` (a comma-separated
-CIDR list of your proxies) and registers IP security from it; empty leaves it off. Set it to your
-proxies only — IPv4 addresses or CIDRs, IPv6 proxies as single addresses (an IPv6 CIDR is compared
-literally and matches nothing). Never `0.0.0.0/0`: it trusts every IPv4 client's forwarded headers,
-so any client could choose its own address and origin.
+list of your proxies) and registers IP security from it; empty leaves it off. Set it to your proxies
+only — IPv4 or IPv6 addresses or CIDRs. Never `0.0.0.0/0`: it trusts every IPv4 client's forwarded
+headers, so any client could choose its own address and origin; `::/0` is just as wrong: it trusts
+every IPv6 client; `::ffff:0:0/96`, the whole IPv4-mapped range, is just as wrong: it trusts every
+IPv4 client.
 
 `csrf: {}` implicitly trusts the URL origin, that published public origin, and, when the browser
 sends `Sec-Fetch-Site: same-origin`, the validated leftmost `X-Forwarded-Proto`/`X-Forwarded-Host`

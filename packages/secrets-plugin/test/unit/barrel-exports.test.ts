@@ -15,6 +15,10 @@ describe('secrets-plugin barrel exports', () => {
       'GcpSecretManagerProvider',
       'AzureKeyVaultProvider',
       'HashiCorpVaultProvider',
+      'CredentialsFileError',
+      'generateCredentialsKey',
+      'sealCredentials',
+      'openCredentials',
     ] as const;
     for (const name of expected) {
       expect(typeof (api as Record<string, unknown>)[name]).toBe('function');

@@ -16,12 +16,14 @@ import { escapeName } from './utils/names.ts';
 import { memberPath } from './utils/member-path.ts';
 import {
   MEMBERS_DIR,
+  manifestProblemDetail,
   readWorkspaceManifest,
   WORKSPACE_MANIFEST,
   type WorkspaceManifest,
   type WorkspaceMember,
 } from './workspace/manifest.ts';
 import { importModule, type ModuleLoader } from './schematics/custom.ts';
+import { isMissingPath } from './utils/filesystem-errors.ts';
 import type { IFileSystem } from '@setu-ts/common';
 
 /**
@@ -280,6 +282,77 @@ export async function unknownWorkspaceRedisClient(
       : undefined;
   }
   return undefined;
+}
+
+/**
+ * Why the workspace manifest above `dir` cannot be used, if there is one.
+ *
+ * {@linkcode workspaceMemberOf} reads an unreadable manifest as "not a member",
+ * which is right for loading and for commands that write nothing into the
+ * workspace. A command that writes a generated secret is different: falling back
+ * to standalone behaviour for a project at or under `apps/<name>` writes the key
+ * into a custom dotenv file, records nothing in the manifest, and leaves the root
+ * `.dockerignore` without the path — so the image copies the whole member tree,
+ * key included. Refuse before that fallback instead. A project elsewhere — the
+ * workspace root, `apps` itself, or a path outside `apps/` — is not that member,
+ * so it keeps the standalone behaviour it had before workspace support.
+ *
+ * The first manifest found wins, as it does for the member lookup: a malformed
+ * one stops the walk rather than being skipped for a further ancestor.
+ *
+ * @param fs - The filesystem
+ * @param dir - The project directory (absolute)
+ * @returns The refusal for a project at or under `apps/<name>`, or `undefined` otherwise
+ */
+export async function workspaceManifestRefusal(
+  fs: IFileSystem,
+  dir: string,
+): Promise<string | undefined> {
+  const project = memberPath(dir);
+  // A project at or below apps/<name> sits in the member tree whose recorded root
+  // `.dockerignore` path would otherwise be missed, so a manifest the CLI cannot
+  // rule out is refused there; a project elsewhere keeps the standalone behaviour.
+  const underApps = (root: string): boolean => {
+    const apps = memberPath(joinPath(root, MEMBERS_DIR));
+    const member = project.startsWith(`${apps}/`) ? project.slice(apps.length + 1) : '';
+    return member !== '';
+  };
+  for (let current: string | undefined = dir; current !== undefined; current = parentDir(current)) {
+    const path = joinPath(current, WORKSPACE_MANIFEST);
+    // A failed lookup is not a missing manifest: only a confirmed absence skips
+    // this candidate, while any other stat error — a symlink loop (ELOOP), an I/O
+    // fault — is a manifest the CLI cannot rule out and must refuse under
+    // apps/<name> rather than fall back to standalone on a guess.
+    try {
+      await fs.stat(path);
+    } catch (cause) {
+      // A candidate that is not the project's workspace root (one inside the
+      // member's own tree) cannot be ruled in or out: keep walking to the root.
+      if (isMissingPath(cause) || !underApps(current)) continue;
+      return `Cannot write a secret: ${escapeName(path)} cannot be read (${statErrorCode(cause)}).`;
+    }
+    const read = await readWorkspaceManifest(fs, current);
+    if (read.ok) return undefined;
+    if (!underApps(current)) return undefined;
+    const detail = manifestProblemDetail(read.problem);
+    return detail === undefined
+      ? `Cannot write a secret: ${escapeName(path)} is not a valid workspace manifest.`
+      : `Cannot write a secret: ${escapeName(path)} cannot be used. ${detail}`;
+  }
+  return undefined;
+}
+
+/**
+ * The `code` a failed `stat` carries, for a refusal that names why the manifest
+ * could not be read. An error without a code reads as a generic I/O fault.
+ *
+ * @param cause - The error `stat` rejected with
+ * @returns The error code, or `EIO` when none is present
+ */
+function statErrorCode(cause: unknown): string {
+  return cause instanceof Error && 'code' in cause && typeof cause.code === 'string'
+    ? cause.code
+    : 'EIO';
 }
 
 /**

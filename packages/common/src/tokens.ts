@@ -159,6 +159,10 @@ export const CAPABILITIES = {
   SECRETS: 'secrets' as StandardCapabilityToken<'secrets'>,
   /** Field-level encryption keys (`IFieldKeyring`). @since 0.14.0 */
   FIELD_KEYRING: 'field-keyring' as StandardCapabilityToken<'field-keyring'>,
+  /** Purpose-bound signed values and signed URLs (`ISignedValues`). @since 0.14.0 */
+  SIGNED_VALUES: 'signed-values' as StandardCapabilityToken<'signed-values'>,
+  /** Password reset and email verification (`IAccountFlows`). @since 0.14.0 */
+  ACCOUNT_FLOWS: 'account-flows' as StandardCapabilityToken<'account-flows'>,
   /** Audit trail logging. */
   AUDIT: 'audit' as StandardCapabilityToken<'audit'>,
   /** Resilience patterns (circuit breaker, retry, timeout, bulkhead). */

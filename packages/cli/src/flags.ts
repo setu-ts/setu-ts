@@ -45,6 +45,7 @@ export const BUILT_IN_COMMANDS: ReadonlySet<string> = new Set([
   'build',
   'check',
   'client',
+  'credentials',
   'sync',
   'agents',
   'devtool',
@@ -243,6 +244,9 @@ const ADD: ICommandFlagSpec = spec('add', [
   'backplane',
   'redis-client',
   'module',
+  // The two account-flow choices.
+  'signed-values',
+  'remember',
 ]);
 
 /** Opt-in agent brief creation and read-only freshness checking. */
@@ -268,6 +272,13 @@ const CLIENT: ICommandFlagSpec = spec(
   ['output', 'input', 'factory', 'type-name', 'dir', 'config', 'dry-run', 'check'],
   [],
   { fixed: 1, taken: 0, noun: 'no arguments' },
+);
+/** `setu credentials init`: the subcommand word plus the file's flags. */
+const CREDENTIALS: ICommandFlagSpec = spec(
+  'credentials init',
+  ['file', 'key-name', 'dir', 'dry-run'],
+  [],
+  { fixed: 2, taken: 0, noun: 'no arguments' },
 );
 const SYNC: ICommandFlagSpec = spec('sync', ['dir', 'dry-run'], [], {
   fixed: 1,
@@ -408,6 +419,8 @@ export function commandFlagsFor(
       return CHECK;
     case 'client':
       return CLIENT;
+    case 'credentials':
+      return CREDENTIALS;
     case 'sync':
       return SYNC;
     case 'agents':

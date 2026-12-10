@@ -33,6 +33,50 @@ export interface ReexportedCreateApp {
   readonly line: number;
 }
 
+/** Whether a configuration's auth registration sets a `signedValues` key. */
+export type AuthSignedValuesState = 'set' | 'absent' | 'unknown';
+
+/**
+ * Which registration a fact was read from, under the CLI's direct-only rule.
+ *
+ * A registration is counted only when it is written directly, inline, in the
+ * configuration: the starter's `auth`/`session` arm (an object literal in the
+ * starter call), an element of a `plugins: [ … ]` list, or the argument of
+ * `app.register( … )`. `'arm'` and `'call'` name those two sites. `'none'` means
+ * the configuration holds no registration text for the plugin at all. Any other
+ * registration — reached through a helper, a variable or `const` binding, a
+ * spread or a factory, or written with a computed key — or more than one
+ * registration, or a configuration that cannot be parsed, leaves the CLI unable
+ * to tell what is registered: it reads `'unconfirmed'`, and the run leaves
+ * `setu.config.ts` unchanged.
+ */
+export type FactSource = 'arm' | 'call' | 'none' | 'unconfirmed';
+
+/**
+ * The value of one numeric session option (`maxAge`, `rememberMaxAge`): the
+ * seconds a positive integer literal names, `absent` when the registration
+ * does not set the key and the object cannot hide it behind a spread, `present`
+ * when the key is written but its value is not such a literal, or `unknown`
+ * when the CLI cannot tell what the registration sets at all — its options hold
+ * a spread or a computed key, live in a variable, or the configuration cannot be
+ * parsed.
+ */
+export type SessionNumber =
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'seconds'; readonly seconds: number }
+  | { readonly kind: 'present' }
+  | { readonly kind: 'unknown' };
+
+/**
+ * The two numeric options of one session registration, read per key, and the
+ * registration they were read from.
+ */
+export interface SessionOptionsFact {
+  readonly maxAge: SessionNumber;
+  readonly rememberMaxAge: SessionNumber;
+  readonly source: FactSource;
+}
+
 /** The statically visible name of a plugin instance. */
 export type PluginNameFact =
   | { readonly kind: 'absent' }
@@ -83,6 +127,40 @@ export interface ConfigAst {
    * not hide it.
    */
   readonly cloudflareMessaging: boolean;
+  /**
+   * Whether the configuration's auth registration already sets `signedValues`.
+   * Only a direct, inline registration is read: the starter's `auth` arm (an
+   * object literal in the starter call), an element of a `plugins: [ … ]` list,
+   * or the argument of `app.register( … )`. A registration reached any other way
+   * — a helper, a variable or `const` binding, a spread, a factory, a computed
+   * key — more than one registration, or a failed parse reads `'unknown'` and
+   * {@link authSignedValuesSource} says `'unconfirmed'`. A bare call runs the
+   * plugin on its defaults, so it reads `'absent'`.
+   */
+  readonly authSignedValues: AuthSignedValuesState;
+  /**
+   * Which registration {@link authSignedValues} was read from: the starter's
+   * `auth` arm, a direct `AuthPlugin` call in a plugin list or `app.register`,
+   * `none` when the configuration holds no registration text at all, or
+   * `unconfirmed` when a registration exists outside those sites, more than one
+   * exists, or the configuration could not be parsed.
+   */
+  readonly authSignedValuesSource: FactSource;
+  /**
+   * The `maxAge` and `rememberMaxAge` of the configuration's session
+   * registration, read under the same direct-only rule as
+   * {@link authSignedValues}: the starter's `session` arm, an element of a
+   * `plugins: [ … ]` list, or the argument of `app.register( … )`. Per key, a
+   * positive integer literal — separators and wrappers included, which Babel
+   * already reads — is the seconds it names, a key present with any other value
+   * reads `present`, and an absent key of a readable object reads `absent`. A
+   * registration reached any other way, more than one registration, a spread or
+   * computed key, an options value that is not an object literal, or a failed
+   * parse reads every key `unknown` with source `'unconfirmed'`. No registration
+   * text — and a direct call with no argument, which runs the plugin on its
+   * defaults — reads both keys `absent`.
+   */
+  readonly sessionOptions: SessionOptionsFact;
   readonly undecidable?: ConfigUndecidable;
   readonly reexportedCreateApp?: ReexportedCreateApp;
 }
@@ -179,6 +257,8 @@ interface PendingFactoryCall {
   readonly line: number;
   readonly argument: AstNode | undefined;
   readonly binding: string | undefined;
+  /** Whether the call is written inline in a `plugins` list or `app.register`. */
+  readonly direct: boolean;
   registered: boolean;
   discarded: boolean;
 }
@@ -205,6 +285,8 @@ interface WalkState {
   readonly constBindings: Set<string>;
   readonly registerIdentifiers: Set<string>;
   readonly registeredArrays: Set<number>;
+  /** Arrays written as a `plugins: [ … ]` value, whose elements register. */
+  readonly pluginsArrays: Set<number>;
   readonly objects: Map<number, ObjectFact>;
   readonly functionReturns: Map<number, FunctionReturns>;
   readonly pendingFactoryCalls: PendingFactoryCall[];
@@ -263,6 +345,8 @@ function objectFact(node: AstNode): ObjectFact {
   let complete = true;
   for (const entry of nodeList(node.properties)) {
     if (entry.type === 'SpreadElement' || entry.computed === true) {
+      // A spread or a computed key can supply or override any key, so the
+      // object's keys cannot be read as the whole argument.
       complete = false;
       continue;
     }
@@ -277,6 +361,14 @@ function objectFact(node: AstNode): ObjectFact {
     );
   }
   return { complete, properties };
+}
+
+/** An object fact for a starter call with no argument: complete, holding no key. */
+function emptyObjectFact(): ObjectFact {
+  return {
+    complete: true,
+    properties: new Map<string, AstNode>(),
+  };
 }
 
 function importedFactory(callee: unknown, state: WalkState): ImportedFactory | undefined {
@@ -432,8 +524,19 @@ function inspectNode(node: AstNode, context: WalkContext, state: WalkState): voi
       if (binding !== undefined) state.constBindings.add(binding);
     }
   }
-  if (node.type === 'ArrayExpression' && isRegisterArgument(context))
-    state.registeredArrays.add(startOf(node));
+  if (node.type === 'ArrayExpression') {
+    if (isRegisterArgument(context)) state.registeredArrays.add(startOf(node));
+    // A `plugins: [ … ]` list is the configuration's plugin list: a provider
+    // call written inline as one of its elements is a direct registration.
+    if (
+      context.parent?.type === 'ObjectProperty' &&
+      context.key === 'value' &&
+      context.parent.computed !== true &&
+      (identifierName(context.parent.key) === 'plugins' ||
+        stringValue(context.parent.key) === 'plugins')
+    )
+      state.pluginsArrays.add(startOf(node));
+  }
   if (node.type === 'ReturnStatement' && context.functionRoot !== undefined) {
     const root = startOf(context.functionRoot);
     const returns = state.functionReturns.get(root) ?? { count: 0, object: undefined };
@@ -489,11 +592,15 @@ function inspectNode(node: AstNode, context: WalkContext, state: WalkState): voi
         const inRegisteredArray =
           context.parent?.type === 'ArrayExpression' &&
           state.registeredArrays.has(startOf(context.parent));
+        const inPluginsArray =
+          context.parent?.type === 'ArrayExpression' &&
+          state.pluginsArrays.has(startOf(context.parent));
         state.pendingFactoryCalls.push({
           ...factory,
           line: lineOf(node),
           argument,
           binding,
+          direct: isRegisterArgument(context) || inRegisteredArray || inPluginsArray,
           registered: isRegisterArgument(context) || inRegisteredArray,
           discarded: context.parent?.type === 'ExpressionStatement' && context.key === 'expression',
         });
@@ -664,6 +771,238 @@ function nameFromObjectFact(object: ObjectFact | undefined): PluginNameFact {
   return literal === undefined ? { kind: 'opaque' } : { kind: 'literal', value: literal };
 }
 
+/** Wrappers that leave a value as it is: `x as T`, `x satisfies T`, `x!`, `(x)`, `<T>x`. */
+const VALUE_WRAPPERS: ReadonlySet<string> = new Set([
+  'TSAsExpression',
+  'TSSatisfiesExpression',
+  'TSNonNullExpression',
+  'TSTypeAssertion',
+  'ParenthesizedExpression',
+]);
+
+/**
+ * The expression a type or non-null wrapper annotates, unwrapped to the
+ * innermost expression.
+ *
+ * @param node - The node to unwrap
+ * @returns The innermost expression, or `undefined` when a wrapper holds no node
+ */
+function unwrapValue(node: AstNode | undefined): AstNode | undefined {
+  let current = node;
+  while (isNode(current) && VALUE_WRAPPERS.has(current.type)) {
+    const inner = current.expression;
+    if (!isNode(inner)) return undefined;
+    current = inner;
+  }
+  return current;
+}
+
+/**
+ * The `signedValues` state of a readable object literal: `'set'` when the key is
+ * written, `'absent'` when it is not. `undefined` when the value is not a
+ * complete object literal — a spread or computed key may supply the key, so the
+ * registration cannot be read.
+ *
+ * @param node - The value expected to be the object
+ * @param state - The walk facts
+ * @returns The state, or `undefined` for an object that cannot be read
+ */
+function readableSignedValues(
+  node: AstNode | undefined,
+  state: WalkState,
+): AuthSignedValuesState | undefined {
+  const value = unwrapValue(node);
+  if (value === undefined || value.type !== 'ObjectExpression') return undefined;
+  const fact = state.objects.get(startOf(value));
+  if (fact === undefined || !fact.complete) return undefined;
+  return fact.properties.has('signedValues') ? 'set' : 'absent';
+}
+
+/** The starter arm a fact reads, under the direct-only rule. */
+type StarterArmReading<T> =
+  | { readonly kind: 'unset' }
+  | { readonly kind: 'unreadable' }
+  | { readonly kind: 'read'; readonly value: T };
+
+/**
+ * The starter's arm for one plugin, when the configuration writes it directly:
+ * the starter call's options must be a readable object literal and the arm's
+ * value a readable object literal. An arm the options do not set, or set to
+ * `undefined`, `null` or `false` (the starter registers nothing then), is `unset`; an
+ * options object behind a spread or a variable, an arm value that is not a
+ * readable object, and an arm holding a spread or computed key are `unreadable`,
+ * because the arm's registration cannot be confirmed.
+ *
+ * @param state - The walk facts
+ * @param pkg - The plugin package whose arm is read
+ * @param read - Reads the arm's value; `undefined` when it cannot be
+ * @returns The arm reading
+ */
+function starterArmRegistration<T>(
+  state: WalkState,
+  pkg: string,
+  read: (value: AstNode) => T | undefined,
+): StarterArmReading<T> {
+  for (const call of state.pendingStarterCalls) {
+    const starter = STARTER_ARMS.find(({ symbol }) => symbol === call.symbol);
+    const arm = starter?.arms.get(pkg);
+    if (arm === undefined) continue;
+    const options =
+      call.argument === undefined ? emptyObjectFact() : starterOptionsObject(call.argument, state);
+    if (options === undefined || !options.complete) return { kind: 'unreadable' };
+    const [parent, child] = arm.split('.');
+    let value = options.properties.get(parent!);
+    if (child !== undefined) {
+      const parentObject =
+        value?.type === 'ObjectExpression' ? state.objects.get(startOf(value)) : undefined;
+      if (parentObject === undefined || !parentObject.complete) return { kind: 'unreadable' };
+      value = parentObject.properties.get(child);
+    }
+    // The arm is gated: unset, the starter registers nothing, so there is no
+    // registration to read here.
+    if (value === undefined || isUnsetValue(value)) return { kind: 'unset' };
+    const readValue = read(value);
+    return readValue === undefined ? { kind: 'unreadable' } : { kind: 'read', value: readValue };
+  }
+  return { kind: 'unset' };
+}
+
+/**
+ * Whether every registration of one plugin is readable under the direct-only
+ * rule: every call must be direct, the starter arm must be unset or readable,
+ * and there may be at most one registration (the arm counts as one). Any other
+ * call — a helper, a binding, a factory — reads `false`, because the
+ * configuration registers the plugin somewhere the CLI cannot follow.
+ *
+ * @param calls - Every call of the plugin
+ * @param arm - The starter arm reading
+ * @returns Whether the registrations are readable
+ */
+function directOnly<T>(calls: readonly PendingFactoryCall[], arm: StarterArmReading<T>): boolean {
+  if (arm.kind === 'unreadable') return false;
+  if (calls.some((call) => !call.direct)) return false;
+  return calls.length + (arm.kind === 'read' ? 1 : 0) <= 1;
+}
+
+/** The `AuthPlugin` calls a configuration holds. */
+function authCalls(state: WalkState): PendingFactoryCall[] {
+  return state.pendingFactoryCalls.filter(
+    (call) => call.pkg === 'auth-plugin' && call.factory === 'AuthPlugin',
+  );
+}
+
+/**
+ * The configuration's `signedValues` state, read under the direct-only rule.
+ *
+ * @param state - The walk facts
+ * @returns The state and the registration it was read from
+ */
+function authSignedValuesFact(state: WalkState): {
+  state: AuthSignedValuesState;
+  source: FactSource;
+} {
+  const calls = authCalls(state);
+  const arm = starterArmRegistration(state, 'auth-plugin', (value) =>
+    readableSignedValues(value, state),
+  );
+  if (!directOnly(calls, arm)) return { state: 'unknown', source: 'unconfirmed' };
+  if (calls.length === 1) {
+    // The guard leaves exactly one direct call: a bare one runs the plugin on its
+    // defaults and reads absent; any other argument must be a readable object
+    // literal, or the registration cannot be confirmed.
+    const argument = calls[0]!.argument;
+    if (argument === undefined) return { state: 'absent', source: 'call' };
+    const signedValues = readableSignedValues(argument, state);
+    return signedValues === undefined
+      ? { state: 'unknown', source: 'unconfirmed' }
+      : { state: signedValues, source: 'call' };
+  }
+  if (arm.kind === 'read') return { state: arm.value, source: 'arm' };
+  return { state: 'absent', source: 'none' };
+}
+
+/** Both session numbers `unknown`: the answer when the registration cannot be read. */
+function unknownSessionOptions(source: FactSource): SessionOptionsFact {
+  return { maxAge: { kind: 'unknown' }, rememberMaxAge: { kind: 'unknown' }, source };
+}
+
+/** Both session numbers `absent`: no session registration sets either key. */
+function absentSessionOptions(source: FactSource): SessionOptionsFact {
+  return { maxAge: { kind: 'absent' }, rememberMaxAge: { kind: 'absent' }, source };
+}
+
+/**
+ * One numeric session option of a readable object fact: a positive integer
+ * literal is the seconds it names; a key present with any other value reads
+ * `present`; an absent key reads `absent`.
+ */
+function sessionNumber(fact: ObjectFact, key: string): SessionNumber {
+  const value = fact.properties.get(key);
+  if (value === undefined) return { kind: 'absent' };
+  const inner = unwrapValue(value);
+  if (!isNode(inner) || inner.type !== 'NumericLiteral' || typeof inner.value !== 'number')
+    return { kind: 'present' };
+  const seconds = inner.value;
+  if (Number.isSafeInteger(seconds) && seconds > 0) return { kind: 'seconds', seconds };
+  return { kind: 'present' };
+}
+
+/**
+ * The `maxAge` and `rememberMaxAge` of a readable session object literal, or
+ * `undefined` when the value is not a complete object literal.
+ *
+ * @param value - The value expected to be the object
+ * @param state - The walk facts
+ * @returns The two numbers, or undefined
+ */
+function readableSessionOptions(
+  value: AstNode,
+  state: WalkState,
+): Pick<SessionOptionsFact, 'maxAge' | 'rememberMaxAge'> | undefined {
+  const inner = unwrapValue(value);
+  if (inner === undefined || inner.type !== 'ObjectExpression') return undefined;
+  const fact = state.objects.get(startOf(inner));
+  if (fact === undefined || !fact.complete) return undefined;
+  return {
+    maxAge: sessionNumber(fact, 'maxAge'),
+    rememberMaxAge: sessionNumber(fact, 'rememberMaxAge'),
+  };
+}
+
+/** The `SessionPlugin` calls a configuration holds. */
+function sessionCalls(state: WalkState): PendingFactoryCall[] {
+  return state.pendingFactoryCalls.filter(
+    (call) => call.pkg === 'session-plugin' && call.factory === 'SessionPlugin',
+  );
+}
+
+/**
+ * The configuration's session options, read under the direct-only rule.
+ *
+ * @param state - The walk facts
+ * @returns The two numbers and the registration they were read from
+ */
+function sessionOptionsFact(state: WalkState): SessionOptionsFact {
+  const calls = sessionCalls(state);
+  const arm = starterArmRegistration(state, 'session-plugin', (value) =>
+    readableSessionOptions(value, state),
+  );
+  if (!directOnly(calls, arm)) return unknownSessionOptions('unconfirmed');
+  if (calls.length === 1) {
+    // The guard leaves exactly one direct call: a bare one runs the plugin on its
+    // defaults, so both keys read absent; any other argument must be a readable
+    // object literal, or the registration cannot be confirmed.
+    const argument = calls[0]!.argument;
+    if (argument === undefined) return absentSessionOptions('call');
+    const numbers = readableSessionOptions(argument, state);
+    return numbers === undefined
+      ? unknownSessionOptions('unconfirmed')
+      : { ...numbers, source: 'call' };
+  }
+  if (arm.kind === 'read') return { ...arm.value, source: 'arm' };
+  return absentSessionOptions('none');
+}
+
 function starterOptionsObject(argument: AstNode, state: WalkState): ObjectFact | undefined {
   if (argument.type === 'ObjectExpression') return state.objects.get(startOf(argument));
   if (
@@ -750,9 +1089,7 @@ function hasCloudflareMessaging(state: WalkState): boolean {
 function finalizeStarterCalls(state: WalkState): StarterCallFact[] {
   return state.pendingStarterCalls.map((call) => {
     const object =
-      call.argument === undefined
-        ? { complete: true, properties: new Map<string, AstNode>() }
-        : starterOptionsObject(call.argument, state);
+      call.argument === undefined ? emptyObjectFact() : starterOptionsObject(call.argument, state);
     const options = object?.complete === true ? object : undefined;
     const starter = STARTER_ARMS.find(({ symbol }) => symbol === call.symbol)!;
     return {
@@ -811,6 +1148,9 @@ function failedAst(reason: string, line: number): ConfigAst {
     starterOwnedPackages: new Set(),
     workers: false,
     cloudflareMessaging: false,
+    authSignedValues: 'unknown',
+    authSignedValuesSource: 'unconfirmed',
+    sessionOptions: unknownSessionOptions('unconfirmed'),
     undecidable: { reason, line },
   };
 }
@@ -849,6 +1189,7 @@ export async function parseConfigAst(
     constBindings: new Set(),
     registerIdentifiers: new Set(),
     registeredArrays: new Set(),
+    pluginsArrays: new Set(),
     objects: new Map(),
     functionReturns: new Map(),
     pendingFactoryCalls: [],
@@ -863,6 +1204,7 @@ export async function parseConfigAst(
     if (!isNode(program)) throw new Error('Babel returned no program AST');
     walkNode(program, ROOT_CONTEXT, state);
     const reexportedCreateApp = findReexportedCreateApp(program);
+    const authSignedValues = authSignedValuesFact(state);
     return {
       references: state.references,
       calls: state.calls,
@@ -872,6 +1214,9 @@ export async function parseConfigAst(
       starterOwnedPackages: state.starterOwnedPackages,
       workers: state.workers,
       cloudflareMessaging: hasCloudflareMessaging(state),
+      authSignedValues: authSignedValues.state,
+      authSignedValuesSource: authSignedValues.source,
+      sessionOptions: sessionOptionsFact(state),
       ...(state.stop === undefined
         ? {}
         : { undecidable: { reason: state.stop.reason, line: state.stop.line } }),

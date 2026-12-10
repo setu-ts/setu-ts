@@ -83,6 +83,19 @@ export { requirePermission } from './guards/index.ts';
 export { requireAnyRole } from './guards/index.ts';
 export { requireAllPermissions } from './guards/index.ts';
 export { requireMfa } from './guards/index.ts';
+
+// Signed values, signed route URLs and account flows (M147)
+export { requireSignedUrl } from './guards/signed-url-guard.ts';
+export type { RequireSignedUrlOptions } from './guards/signed-url-guard.ts';
+export { AccountFlowConfigurationError } from './errors.ts';
+export type {
+  AccountDirectory,
+  AccountFlowOptions,
+  AccountFlowsOptions,
+  AccountMailOptions,
+  AccountRecord,
+  SignedValuesOptions,
+} from './interfaces/index.ts';
 export { publicRoute } from './guards/index.ts';
 
 // Authorization policies (M110a)

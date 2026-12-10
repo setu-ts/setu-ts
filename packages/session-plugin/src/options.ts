@@ -150,6 +150,17 @@ export interface SessionPluginOptions {
   /** Absolute session lifetime in seconds. Default `7200` (2 hours). */
   readonly maxAge?: number;
   /**
+   * The lifetime, in seconds, of a session that chose remember-me
+   * (`ISession.setPersistence('remember')`, or `signIn({ remember: true })`):
+   * its cookie's `Max-Age` and its server-side expiry. At least `maxAge`. No
+   * default: without it `'remember'` throws, and every lifetime, sign-out
+   * marker and stale-commit window stays exactly as `maxAge` sets it.
+   * `'browser'` (a cookie without `Max-Age`) needs no option.
+   *
+   * @since 0.14.0
+   */
+  readonly rememberMaxAge?: number;
+  /**
    * Re-issue the cookie on every response, extending the expiry so an active
    * user is not logged out mid-session. Default `false`, which commits only
    * when the session actually changed.
@@ -224,6 +235,10 @@ export interface ResolvedSessionConfig {
   readonly cookieHttpOnly: boolean;
   readonly maxAgeSeconds: number;
   readonly maxAgeMs: number;
+  /** The remember-me lifetime in milliseconds, when `rememberMaxAge` is set. */
+  readonly rememberMaxAgeMs?: number;
+  /** The longest lifetime any session can have: sign-out markers live this long. */
+  readonly longestLifetimeMs: number;
   readonly rolling: boolean;
   readonly idleTimeoutMs?: number;
   readonly maxCookieBytes: number;
@@ -251,6 +266,14 @@ export function resolveSessionConfig(options: SessionPluginOptions = {}): Resolv
 
   if (options.idleTimeoutMs !== undefined) {
     requirePositive(options.idleTimeoutMs, 'idleTimeoutMs');
+  }
+  if (options.rememberMaxAge !== undefined) {
+    requirePositive(options.rememberMaxAge, 'rememberMaxAge');
+    if (options.rememberMaxAge < maxAgeSeconds) {
+      throw new TypeError(
+        "SessionPlugin option 'rememberMaxAge' must be at least 'maxAge' (both in seconds).",
+      );
+    }
   }
 
   const cookie = options.cookie ?? {};
@@ -292,6 +315,7 @@ export function resolveSessionConfig(options: SessionPluginOptions = {}): Resolv
     cookieHttpOnly: cookie.httpOnly ?? true,
     maxAgeSeconds,
     maxAgeMs: maxAgeSeconds * 1000,
+    longestLifetimeMs: (options.rememberMaxAge ?? maxAgeSeconds) * 1000,
     rolling: options.rolling ?? false,
     maxCookieBytes,
     tenantBinding: options.tenantBinding ?? true,
@@ -303,6 +327,9 @@ export function resolveSessionConfig(options: SessionPluginOptions = {}): Resolv
     ...base,
     ...(cookie.domain === undefined ? {} : { cookieDomain: cookie.domain }),
     ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
+    ...(options.rememberMaxAge === undefined
+      ? {}
+      : { rememberMaxAgeMs: options.rememberMaxAge * 1000 }),
   };
 }
 

@@ -154,7 +154,7 @@ The default middleware priority order:
 | 40       | Tenant resolution                   | `MultiTenancyPlugin`                                |
 | 45       | Locale resolution                   | `LocalizationPlugin`                                |
 | 100      | Request logging                     | `LoggerPlugin`                                      |
-| 120      | IP allow/deny lists                 | `HttpSecurityPlugin`                                |
+| 120      | Client address resolution           | `HttpSecurityPlugin`                                |
 | 125      | CORS                                | `HttpSecurityPlugin`                                |
 | 180      | Request size limit                  | `HttpSecurityPlugin`                                |
 | 260      | Session load and commit             | `SessionPlugin`                                     |

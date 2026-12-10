@@ -199,11 +199,24 @@ export class SessionService implements ISessionService {
     if (raw !== undefined && raw !== '') {
       const restored = await this.#restore(raw, now);
       if (restored !== null) {
-        return restored;
+        return this.#withRemember(restored);
       }
     }
 
-    return createSession(now, this.#config.maxAgeMs, this.#deps.uuid);
+    return this.#withRemember(createSession(now, this.#config.maxAgeMs, this.#deps.uuid));
+  }
+
+  /** Lets a session choose remember-me when `rememberMaxAge` is configured. */
+  #withRemember(session: Session): Session {
+    if (this.#config.rememberMaxAgeMs !== undefined) session.allowRemember();
+    return session;
+  }
+
+  /** The lifetime a session's chosen persistence gives it. */
+  #lifetimeOf(session: Session): number {
+    return session.persistence === 'remember'
+      ? (this.#config.rememberMaxAgeMs ?? this.#config.maxAgeMs)
+      : this.#config.maxAgeMs;
   }
 
   /**
@@ -294,6 +307,10 @@ export class SessionService implements ISessionService {
       return 'written';
     }
 
+    // A lifetime chosen in this request moves the session to a new id, which fences an
+    // earlier-loaded request's commit of the old lifetime (M147).
+    session.rotateForPersistence();
+
     const rolling = this.#config.rolling;
     // An idle timeout has to be refreshed by activity to mean anything, and
     // `seen` only advances when this method commits. Without this, a user making
@@ -319,9 +336,13 @@ export class SessionService implements ISessionService {
     }
 
     const now = this.#deps.now();
-    // A marker lives at least `maxAgeMs` from its sign-out, which came after this request loaded the
-    // session. A commit later than that could no longer see one, so it is refused outright.
-    if (source !== null && now - (this.#loadedAt.get(session) ?? now) >= this.#config.maxAgeMs) {
+    // A marker lives at least the longest session lifetime from its sign-out, which came after this
+    // request loaded the session. A commit later than that could no longer see one, so it is refused
+    // outright. That lifetime is `maxAge` unless `rememberMaxAge` is set.
+    if (
+      source !== null &&
+      now - (this.#loadedAt.get(session) ?? now) >= this.#config.longestLifetimeMs
+    ) {
       // A regeneration is still a revocation of the old id (an auth-session stamp relies on it),
       // and so is a sign-out that cleared every application key.
       if (session.wasRegenerated) {
@@ -341,8 +362,10 @@ export class SessionService implements ISessionService {
     }
 
     session.touch(now);
-    if (rolling) {
-      session.extend(now + this.#config.maxAgeMs);
+    // A lifetime chosen in this request (remember-me) starts now; `rolling` extends by the lifetime
+    // the session chose, or by `maxAge` for one that never chose.
+    if (rolling || session.persistenceChanged) {
+      session.extend(now + this.#lifetimeOf(session));
     }
 
     // The payload to persist. In `'changes'` mode a commit to the row this
@@ -383,7 +406,13 @@ export class SessionService implements ISessionService {
         ? snapshot
         : cookieHeld
           ? { ...snapshot, held: 'cookie' as const }
-          : { id: snapshot.id, data: {}, exp: snapshot.exp, seen: snapshot.seen };
+          : {
+              id: snapshot.id,
+              data: {},
+              exp: snapshot.exp,
+              seen: snapshot.seen,
+              ...(snapshot.life === undefined ? {} : { life: snapshot.life }),
+            };
 
     const sealed = await seal(
       this.#deps.subtle,
@@ -391,7 +420,12 @@ export class SessionService implements ISessionService {
       JSON.stringify(payload),
       this.#deps.randomBytes,
     );
-    const header = this.#cookie(ctx, sealed, Math.ceil(ttlMs / 1000));
+    // A browser-session cookie carries no Max-Age; the server still ends it at `exp`.
+    const header = this.#cookie(
+      ctx,
+      sealed,
+      snapshot.life === 'browser' ? undefined : Math.ceil(ttlMs / 1000),
+    );
 
     // Checked BEFORE the store write, so a rejected commit leaves no trace. The
     // reverse order persisted a row for a session whose cookie was never sent,
@@ -545,7 +579,7 @@ export class SessionService implements ISessionService {
     followChain = true,
   ): Promise<void> {
     const store = this.#store!;
-    const ttlMs = this.#config.maxAgeMs + MARKER_TTL_MARGIN_MS;
+    const ttlMs = this.#config.longestLifetimeMs + MARKER_TTL_MARGIN_MS;
     visited.add(id);
     let fault: { readonly error: unknown } | undefined;
     if (successor !== undefined) {
@@ -618,11 +652,11 @@ export class SessionService implements ISessionService {
       await this.#store!.destroy(written).catch(() => false);
       throw error;
     }
-    // The read above saw every marker still alive when it ran. A marker lives at least `maxAgeMs`
-    // past the load, so only a fence that finishes within that window has covered the write: a
-    // commit that stalled past it (after its first age check) is refused too.
+    // The read above saw every marker still alive when it ran. A marker lives at least the longest
+    // session lifetime past the load, so only a fence that finishes within that window has covered
+    // the write: a commit that stalled past it (after its first age check) is refused too.
     const now = this.#deps.now();
-    const stale = now - (this.#loadedAt.get(session) ?? now) >= this.#config.maxAgeMs;
+    const stale = now - (this.#loadedAt.get(session) ?? now) >= this.#config.longestLifetimeMs;
     if (marked || (stale && session.wasRegenerated)) {
       await this.#store!.destroy(written);
     } else if (stale) {
@@ -647,10 +681,10 @@ export class SessionService implements ISessionService {
   }
 
   /** Builds the `Set-Cookie` header value for a value and remaining lifetime. */
-  #cookie(ctx: IRequestContext, value: string, maxAge: number): string {
+  #cookie(ctx: IRequestContext, value: string, maxAge: number | undefined): string {
     const c = this.#config;
     return serializeCookie(c.cookieName, value, {
-      maxAge,
+      ...(maxAge === undefined ? {} : { maxAge }),
       path: c.cookiePath,
       sameSite: c.cookieSameSite,
       secure:

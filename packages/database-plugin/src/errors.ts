@@ -358,10 +358,13 @@ export class UnsupportedQueryFeatureError extends Error {
  * `startTransaction()` itself throws.
  *
  * The real `mongodb` driver does not throw there on a standalone `mongod`:
- * measured (M107), `startTransaction()` resolves and the refusal surfaces at
- * the first operation inside the transaction, as the driver's own unwrapped
- * `MongoServerError` (`code: 20`, `codeName: 'IllegalOperation'`). So on the
- * real driver a deployment without a replica set does NOT produce this error;
+ * measured on `mongodb@7.10.0`, `startTransaction()` resolves and the refusal
+ * surfaces at the first operation inside the transaction. On the write path
+ * the driver rewraps the server's refusal in a retryable-writes
+ * `MongoServerError`, with the server's `code: 20`,
+ * `codeName: 'IllegalOperation'` under `originalError`; a first read can still
+ * surface the server error directly. So on the real driver a deployment without a replica
+ * set does NOT produce this error;
  * it wraps only a throwing `startTransaction()`. Either way the refusal is
  * late — never at `connect()`, where probing would cost a round trip on every
  * boot and refuse a working configuration for an application that never opens

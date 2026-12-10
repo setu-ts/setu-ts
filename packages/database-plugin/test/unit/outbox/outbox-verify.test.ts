@@ -21,15 +21,28 @@ import { OutboxStoreUnavailableError } from '../../../src/outbox/errors.ts';
 import { ENTITY, memoryService, record, recordingService } from '../../fixtures/outbox-store.ts';
 
 /**
- * The error the real `mongodb` driver raises inside a transaction on a
- * standalone server — measured through `DatabaseService.transaction`
- * (M107): a `MongoServerError`, unwrapped, `code: 20`,
- * `codeName: 'IllegalOperation'`.
+ * The 7.x driver's rewrapped write refusal inside a transaction on a
+ * standalone server: a retryable-writes `MongoServerError` whose
+ * `originalError` carries the server's `code: 20` and
+ * `codeName: 'IllegalOperation'`. The outbox probe's real path can still
+ * surface the server error directly; both shapes are accepted.
  */
 function mongoStandaloneError(): Error {
-  const error = new Error('Transaction numbers are only allowed on a replica set member or mongos');
+  const error = new Error(
+    'This MongoDB deployment does not support retryable writes. Please add retryWrites=false to your connection string.',
+  );
   error.name = 'MongoServerError';
-  Object.assign(error, { code: 20, codeName: 'IllegalOperation' });
+  Object.assign(error, {
+    originalError: {
+      code: 20,
+      codeName: 'IllegalOperation',
+      errorResponse: {
+        errmsg: 'Transaction numbers are only allowed on a replica set member or mongos',
+        code: 20,
+        codeName: 'IllegalOperation',
+      },
+    },
+  });
   return error;
 }
 

@@ -12,7 +12,7 @@
  *
  * @module
  */
-import type { ISession, SessionData } from '@setu-ts/common';
+import type { ISession, SessionData, SessionPersistence } from '@setu-ts/common';
 import { SESSION_TENANT_BINDING_KEY } from '@setu-ts/common';
 import { CSRF_SESSION_KEY } from '../csrf/token.ts';
 
@@ -47,6 +47,13 @@ export interface SessionSnapshot {
    * exists for it. Absent otherwise.
    */
   readonly held?: 'cookie';
+  /**
+   * The cookie lifetime chosen through `setPersistence` (remember-me). Absent
+   * for a session that never chose, which keeps the plugin's default cookie.
+   *
+   * @since 0.14.0
+   */
+  readonly life?: SessionPersistence;
 }
 
 /**
@@ -65,6 +72,10 @@ export class Session implements ISession {
   #regenerated = false;
   #destroyed = false;
   #previousId: string | null = null;
+  #persistence: SessionPersistence | undefined;
+  #persistenceChanged = false;
+  #rotateOnCommit = false;
+  #canRemember = false;
   // The keys this request set or deleted, and whether it cleared the payload, so a store commit can
   // apply only this request's changes to the current row (`storeCommit: 'changes'`).
   readonly #changed = new Set<string>();
@@ -97,6 +108,7 @@ export class Session implements ISession {
     this.#data = { ...snapshot.data };
     this.#exp = snapshot.exp;
     this.#seen = snapshot.seen;
+    this.#persistence = snapshot.life;
     this.#isNew = isNew;
     this.#storeHeld = storeHeld;
     this.#uuid = uuid;
@@ -180,14 +192,15 @@ export class Session implements ISession {
     return this.#destroyed;
   }
 
-  /** Whether {@linkcode Session.regenerate} was called. */
+  /** Whether the id changed: `regenerate()`, or the commit-time rotation of a lifetime choice. */
   get wasRegenerated(): boolean {
     return this.#regenerated;
   }
 
   /**
-   * The id this session held before the first `regenerate()`, so the middleware
-   * can delete the superseded store entry. `null` when never regenerated.
+   * The id this session held before its first id change (`regenerate()` or the commit-time
+   * rotation of a lifetime choice), so the middleware can delete the superseded store entry.
+   * `null` when the id never changed.
    */
   get previousId(): string | null {
     return this.#previousId;
@@ -253,7 +266,65 @@ export class Session implements ISession {
     this.#data = {};
     this.#dirty = true;
     this.#cleared = true;
+    // A sign-out by clear() must not hand a chosen lifetime to the next sign-in on this session:
+    // forget it, and let the commit restart the lifetime at maxAge. A session that never chose
+    // keeps its expiry exactly as before.
+    if (this.#persistence !== undefined) {
+      this.#persistence = undefined;
+      this.#persistenceChanged = true;
+    }
     this.#noteWrite(undefined);
+  }
+
+  /**
+   * Chooses the cookie lifetime (remember-me); the commit applies it. The commit also gives the
+   * session a new id (keeping its data and CSRF token), so on the store strategy a request that loaded the session earlier and keeps its id cannot
+   * commit the old lifetime over this choice: its commit is refused as superseded (one that
+   * regenerates writes its own new id and is not refused). A request that throws commits nothing, so the old id stays signed in.
+   *
+   * @param mode - `'remember'` or `'browser'`
+   * @throws {TypeError} For another value, or `'remember'` without `rememberMaxAge`
+   */
+  setPersistence(mode: SessionPersistence): void {
+    if (mode !== 'remember' && mode !== 'browser') {
+      throw new TypeError("session-plugin: setPersistence takes 'remember' or 'browser'.");
+    }
+    if (mode === 'remember' && !this.#canRemember) {
+      throw new TypeError(
+        "session-plugin: setPersistence('remember') needs SessionPlugin({ rememberMaxAge }).",
+      );
+    }
+    this.#persistence = mode;
+    this.#persistenceChanged = true;
+    this.#rotateOnCommit = true;
+    this.#dirty = true;
+    this.#noteWrite(undefined);
+  }
+
+  /**
+   * Gives a session that chose its lifetime in this request a new id, as `regenerate()` does but
+   * keeping the CSRF token; called by the commit, so a request that throws revokes nothing.
+   */
+  rotateForPersistence(): void {
+    if (!this.#rotateOnCommit || this.#regenerated) return;
+    this.#previousId = this.#id;
+    this.#id = this.#uuid();
+    this.#regenerated = true;
+  }
+
+  /** Lets this session choose `'remember'`; called by the service when `rememberMaxAge` is set. */
+  allowRemember(): void {
+    this.#canRemember = true;
+  }
+
+  /** The chosen cookie lifetime, or `undefined` for the default cookie. */
+  get persistence(): SessionPersistence | undefined {
+    return this.#persistence;
+  }
+
+  /** Whether `setPersistence` was called in this request, so the commit restarts the lifetime. */
+  get persistenceChanged(): boolean {
+    return this.#persistenceChanged;
   }
 
   regenerate(): void {
@@ -316,7 +387,13 @@ export class Session implements ISession {
 
   /** The snapshot to serialize into the cookie. */
   snapshot(): SessionSnapshot {
-    return { id: this.#id, data: this.#copy(), exp: this.#exp, seen: this.#seen };
+    return {
+      id: this.#id,
+      data: this.#copy(),
+      exp: this.#exp,
+      seen: this.#seen,
+      ...(this.#persistence === undefined ? {} : { life: this.#persistence }),
+    };
   }
 
   // A JSON round-trip rather than a spread, so the copy is genuinely detached at every depth.
@@ -423,7 +500,7 @@ export function parseSnapshot(json: string): SessionSnapshot | null {
   }
 
   const candidate = parsed as Record<string, unknown>;
-  const { id, exp, seen, data, held } = candidate;
+  const { id, exp, seen, data, held, life } = candidate;
 
   if (typeof id !== 'string' || id === '') {
     return null;
@@ -441,6 +518,9 @@ export function parseSnapshot(json: string): SessionSnapshot | null {
   if (held !== undefined && held !== 'cookie') {
     return null;
   }
+  if (life !== undefined && life !== 'remember' && life !== 'browser') {
+    return null;
+  }
 
   return {
     id,
@@ -448,5 +528,6 @@ export function parseSnapshot(json: string): SessionSnapshot | null {
     exp: exp as number,
     seen: seen as number,
     ...(held === 'cookie' ? { held } : {}),
+    ...(life === undefined ? {} : { life }),
   };
 }

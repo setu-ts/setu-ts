@@ -14,10 +14,36 @@
  * - `'gcp'` — GCP Secret Manager.
  * - `'azure'` — Azure Key Vault.
  * - `'vault'` — HashiCorp Vault (KV v2, over `fetch`).
+ * - `'credentials-file'` — an encrypted credentials file (`options.credentialsFile`), read once
+ *   at start; read-only.
  *
  * @since 0.1.0
  */
-export type SecretsProviderType = 'env' | 'aws-kms' | 'gcp' | 'azure' | 'vault';
+export type SecretsProviderType =
+  | 'env'
+  | 'aws-kms'
+  | 'gcp'
+  | 'azure'
+  | 'vault'
+  /** An encrypted credentials file (`options.credentialsFile`), since 0.14.0. */
+  | 'credentials-file';
+
+/**
+ * Where the `credentials-file` provider finds its file and key.
+ *
+ * @since 0.14.0
+ */
+export interface CredentialsFileOptions {
+  /** The file, read once at start through `runtime.fs`. Exactly one of `path` and `contents`. */
+  readonly path?: string;
+  /**
+   * The file's content, for runtimes without a file system (Cloudflare
+   * Workers: import the file as text). Exactly one of `path` and `contents`.
+   */
+  readonly contents?: string;
+  /** The environment variable holding the key. Default `'SETU_CREDENTIALS_KEY'`. */
+  readonly keyName?: string;
+}
 
 /**
  * Structural shape of an AWS Secrets Manager facade. The plugin never
@@ -196,6 +222,13 @@ export interface SecretsProviderOptions {
    * @since 0.9.0
    */
   requestTimeoutMs?: number;
+  /**
+   * (`credentials-file`) The encrypted file and the variable holding its key.
+   * Required for that provider.
+   *
+   * @since 0.14.0
+   */
+  credentialsFile?: CredentialsFileOptions;
 }
 
 /**

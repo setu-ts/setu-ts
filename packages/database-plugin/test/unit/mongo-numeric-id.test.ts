@@ -3,17 +3,17 @@
  *
  * `IDataSource.findById`/`update`/`delete` accept `string | number`
  * (`common/src/services/database.ts:141`), and a collection keyed by
- * application-assigned numbers is an ordinary Mongo schema. Under the default
- * `'auto'` mapping the adapter converted through `ObjectId.isValid`, which the
- * REAL driver answers `true` for on **any** number (measured on
- * `mongodb@6.21.0`: `isValid(5)`, `isValid(0)` and `isValid(1234567890)`)
- * while `new ObjectId('5')` throws `BSONError: input must be a 24 character
- * hex string, 12 byte Uint8Array, or an integer`. Every entry point that
- * touched a numeric id therefore threw against a real server.
+ * application-assigned numbers is an ordinary Mongo schema. The 6.x driver
+ * answered `ObjectId.isValid` `true` for every number while `new ObjectId('5')`
+ * threw `BSONError: input must be a 24 character hex string, 12 byte
+ * Uint8Array, or an integer`; on `mongodb@7.10.0` it answers `false` for every
+ * number (`isValid(5)`, `isValid(0)` and `isValid(1234567890)`) but still
+ * `true` for a 12-byte `Uint8Array` and an existing `ObjectId`. The mapping's
+ * `typeof value === 'string'` guard keeps conversion to 24-hex strings, so a
+ * numeric key passes through on both drivers.
  *
- * The suite could not see it because the fixture's `isValid` answered `false`
- * for a number — the contract-violating double this repo keeps re-finding. The
- * fixture now mirrors the driver, so these cases fail without the mapping fix.
+ * The fixture mirrors the installed driver's numeric answer, so these cases
+ * exercise the pass-through rather than a fixture-only divergence.
  *
  * @module
  */
@@ -41,6 +41,24 @@ describe('numeric primary keys under the default "auto" mapping', () => {
     expect(toDriverId(7, 'auto', fakeObjectIdCtor)).toBe(7);
     expect(toDriverId(0, 'auto', fakeObjectIdCtor)).toBe(0);
     expect(toDriverId(1234567890, 'auto', fakeObjectIdCtor)).toBe(1234567890);
+  });
+
+  it('keeps the string guard when a 6.x-style isValid accepts numbers', () => {
+    const sixLikeObjectIdCtor = Object.assign(
+      function sixLikeObjectIdCtor(): never {
+        throw new Error('an ObjectId must not be constructed from a number');
+      },
+      {
+        isValid(value: unknown): boolean {
+          return (
+            typeof value === 'number' || (typeof value === 'string' && /^[0-9a-f]{24}$/.test(value))
+          );
+        },
+      },
+    ) as unknown as NonNullable<Parameters<typeof toDriverId>[2]>;
+    expect(toDriverId(7, 'auto', sixLikeObjectIdCtor)).toBe(7);
+    expect(toDriverId(0, 'auto', sixLikeObjectIdCtor)).toBe(0);
+    expect(toDriverId(1234567890, 'auto', sixLikeObjectIdCtor)).toBe(1234567890);
   });
 
   it('still converts a 24-hex string under "auto"', () => {

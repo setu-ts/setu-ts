@@ -47,6 +47,8 @@ import type { IResilienceService } from './services/resilience.ts';
 import type { IScheduler } from './services/scheduler.ts';
 import type { ISecretManager } from './services/secrets.ts';
 import type { IFieldKeyring } from './services/field-keys.ts';
+import type { ISignedValues } from './services/signed-values.ts';
+import type { IAccountFlows } from './services/account-flows.ts';
 import type { IServiceDiscovery } from './services/service-discovery.ts';
 import type { ISessionService } from './services/session.ts';
 import type { ISseService } from './services/sse.ts';
@@ -117,6 +119,10 @@ export interface CapabilityServices {
   secrets: ISecretManager;
   /** Contract for `field-keyring`. @since 0.14.0 */
   'field-keyring': IFieldKeyring;
+  /** Contract for `signed-values`. @since 0.14.0 */
+  'signed-values': ISignedValues;
+  /** Contract for `account-flows`. @since 0.14.0 */
+  'account-flows': IAccountFlows;
   /** Contract for `audit`. @since 0.13.0 */
   audit: IAuditLogger;
   /** Contract for `resilience`. @since 0.13.0 */

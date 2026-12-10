@@ -42,18 +42,20 @@ export function registerCartFormRoutes(router: IRouterApi): void {
 - Cookies encrypt by default; `mode: 'sign'` exposes payloads. `maxAge`: 7200 seconds; optional
   `idleTimeoutMs`: milliseconds. Defaults: secure, httpOnly, sameSite lax; local HTTP needs
   `cookie: { secure: false }`.
-- Missing keys return `undefined`; nested mutations need another `set`.
+- Missing keys are `undefined`; nested mutations need another `set`.
 - `csrf: {}` checks unsafe methods: `_csrf` field or `x-csrf-token` header.
 - `csrf.exemptBearer` defaults true: authenticated header credentials with a new session skip CSRF
-  and commit no cookie, even on excluded paths. Restored sessions/non-Bearer Authorization prevent
-  exemption. Bearer/API-key-to-cookie exchanges need false; see README.
+  and commit no cookie, even on excluded paths; not for restored sessions or non-Bearer
+  Authorization. Token-to-cookie exchanges need false.
 - Secrets: option → secrets manager → config → env; ≥32 characters. Arrays rotate (index 0 seals).
 
 ## Other options
 
-- `store: 'memory'`, `'cache'` or an `ISessionStore` enables server-side payload storage.
-- `regenerate` rotates the session id and clears the form-CSRF token; fetch a fresh token after
-  sign-in or MFA promotion. Other data, tenant binding included, stays. `destroy` logs out.
+- `store: 'memory'`, `'cache'` or an `ISessionStore` enables server-side storage.
+- `regenerate` rotates the id and clears the form-CSRF token; refetch it after sign-in or MFA. Other
+  data (tenant binding too) stays. `destroy` logs out.
+- Remember-me: `rememberMaxAge`, `setPersistence('remember' | 'browser')`; its commit changes the id
+  (CSRF token kept).
 - `rolling` renews expiry; `tenantBinding` defaults to true and refuses tenant mismatches (403).
-- Per-visitor responses get private, no-store and Vary: Cookie; how a handler's own Cache-Control
-  combines with that depends on order (README, Caching). New visitors' public-page forms fail CSRF.
+- Per-visitor responses get private, no-store and Vary: Cookie; a handler's own Cache-Control
+  combines by middleware order (README, Caching). New visitors' public-page forms fail CSRF.

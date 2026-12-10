@@ -493,6 +493,20 @@ export type {
 export type { ISecretManager } from './services/secrets.ts';
 export { assertFieldKeyIds, createFieldKeyring } from './services/field-keys.ts';
 export type { FieldKeyMaterial, IFieldKeyring } from './services/field-keys.ts';
+export type {
+  ISignedValues,
+  SignedValueResult,
+  SignUrlOptions,
+  SignValueOptions,
+  VerifyUrlOptions,
+  VerifyValueOptions,
+} from './services/signed-values.ts';
+export type {
+  EmailVerificationOutcome,
+  EmailVerificationSendOutcome,
+  IAccountFlows,
+  PasswordResetOutcome,
+} from './services/account-flows.ts';
 export type { AuditEntry, IAuditLogger } from './services/audit.ts';
 export type {
   BackoffStrategy,
@@ -818,6 +832,7 @@ export type {
   ISessionService,
   ISessionStore,
   SessionData,
+  SessionPersistence,
   SessionView,
 } from './services/session.ts';
 

@@ -89,7 +89,7 @@
     "amqplib": "0.10.x",
     "ioredis": "5.x",
     "kafkajs": "2.x",
-    "mongodb": "^6.21.0",
+    "mongodb": "^7.8.0",
     "nats": "2.x",
     "redis": "6.x",
     "typescript": "6.0.3",

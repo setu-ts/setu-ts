@@ -87,7 +87,7 @@ export const EXTERNAL_RANGES: Readonly<Record<string, string>> = {
   ioredis: '5.x',
   redis: '6.x',
   kafkajs: '2.x',
-  mongodb: '^6.21.0',
+  mongodb: '^7.8.0',
   nats: '2.x',
   nodemailer: '^10',
   pino: '10.x',

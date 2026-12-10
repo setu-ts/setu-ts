@@ -249,8 +249,9 @@ const FULL_STACK_SEAMS = seamsFor(new Set<string>()).filter(
  *
  * Registers no plugins of its own: `appFactory` supplies the whole set, and
  * the starter adds the error-handler middleware itself, so `middleware` is
- * empty rather than duplicating it. A non-empty TRUSTED_PROXIES CIDR list
- * enables forwarded identity and public-origin trust for TLS proxy deployments.
+ * empty rather than duplicating it. A non-empty TRUSTED_PROXIES list of IPv4
+ * or IPv6 addresses or CIDRs enables forwarded identity and public-origin
+ * trust for TLS proxy deployments.
  */
 export const FULL_STACK_TEMPLATE: TemplateDefinition = {
   name: 'full-stack',
@@ -327,10 +328,11 @@ their forwarded client IP and protocol headers. The public host stays the Host h
 sends; if your proxy rewrites Host and writes X-Forwarded-Host itself, also set
 TRUST_FORWARDED_HOST=true (keep it off behind a proxy that passes a
 client's X-Forwarded-Host through), as the deployment guide describes:
-${siteUrl('docs/deployment/')}. Leave TRUSTED_PROXIES empty for direct access. List IPv4
-proxies as addresses or CIDRs, and IPv6 proxies as single addresses: an IPv6 CIDR is compared
-literally and matches nothing. Never use 0.0.0.0/0, which trusts every IPv4 client's forwarded
-headers, so any client can choose its own address and origin.
+${siteUrl('docs/deployment/')}. Leave TRUSTED_PROXIES empty for direct access. List proxies as
+IPv4 or IPv6 addresses or CIDRs. Never use 0.0.0.0/0, which trusts every IPv4 client's forwarded
+headers, so any client can choose its own address and origin. ::/0 is just as wrong: it trusts
+every IPv6 client. ::ffff:0:0/96, an IPv4-mapped range, is just as wrong: it trusts every IPv4
+client.
 `),
     envFilePath: '.env',
     // `fullStackArgs` emits `config.getOrThrow<string>('SESSION_SECRET')`, so
@@ -339,7 +341,7 @@ headers, so any client can choose its own address and origin.
       {
         name: 'TRUSTED_PROXIES',
         description:
-          'Your proxies (IPv4 CIDRs or single IPv6 addresses), comma-separated; trusts their forwarded client IP and protocol (behind a TLS-terminating proxy, actions otherwise answer 400); the forwarded host also needs TRUST_FORWARDED_HOST=true. Never 0.0.0.0/0: it trusts every client.',
+          'Your proxies (IPv4 or IPv6 addresses or CIDRs), comma-separated; trusts their forwarded client IP and protocol (behind a TLS-terminating proxy, actions otherwise answer 400); the forwarded host also needs TRUST_FORWARDED_HOST=true. Never 0.0.0.0/0: it trusts every IPv4 client. ::/0 is just as wrong: it trusts every IPv6 client. ::ffff:0:0/96, an IPv4-mapped range, is just as wrong: it trusts every IPv4 client.',
         develop: '',
       },
       {

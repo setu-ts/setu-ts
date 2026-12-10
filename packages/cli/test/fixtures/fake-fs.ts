@@ -1,16 +1,23 @@
 /**
- * An in-memory `IFileSystem` plus a recording wrapper, so command tests can
+ * An in-memory `ICliFileSystem` plus a recording wrapper, so command tests can
  * exercise every read/write branch without touching disk.
  *
  * @module
  */
 
-import type { IFileSystem, StatResult } from '@setu-ts/common';
+import type { StatResult } from '@setu-ts/common';
+import type { ICliFileSystem } from '../../src/utils/file-writer.ts';
 
 /**
  * An in-memory filesystem that also records the mutating calls made against it.
  */
-export interface FakeFs extends IFileSystem {
+export interface FakeFs extends ICliFileSystem {
+  /** The fixture always offers the exclusive create, so callers need no guard. */
+  createNewFile(
+    path: string,
+    bytes: Uint8Array,
+    options?: { readonly secret?: boolean },
+  ): Promise<boolean>;
   /** Paths passed to `writeFile`, in call order. */
   readonly writes: readonly string[];
   /** Project output writes, excluding the transient lock-owner file. Full calls remain in writes. */
@@ -106,6 +113,17 @@ export function createFakeFs(seed: Readonly<Record<string, string>> = {}): FakeF
       return Promise.resolve();
     },
 
+    createNewFile(path, bytes) {
+      // An exclusive create: a stored file, a directory or an implied directory
+      // at the path keeps its place — `false`, exactly as link(2) answers
+      // EEXIST — and only an absent path is stored and counted as a write.
+      if (exists(path)) return Promise.resolve(false);
+      writes.push(path);
+      if (!path.endsWith('/.setu-ts/write.lock/owner.json')) projectWrites.push(path);
+      store.set(path, bytes);
+      return Promise.resolve(true);
+    },
+
     stat(path): Promise<StatResult> {
       const bytes = store.get(path);
       if (bytes !== undefined) {
@@ -162,6 +180,18 @@ export function createFakeFs(seed: Readonly<Record<string, string>> = {}): FakeF
     },
 
     rm(path, options) {
+      // Like node:fs, a non-recursive removal refuses a directory that holds entries.
+      if (
+        options?.recursive !== true &&
+        // Implied directories (parents of stored files) count too.
+        [...store.keys(), ...dirs].some((key) => key.startsWith(`${path}/`))
+      ) {
+        return Promise.reject(
+          Object.assign(new Error(`ENOTEMPTY: directory not empty, rmdir '${path}'`), {
+            code: 'ENOTEMPTY',
+          }),
+        );
+      }
       store.delete(path);
       dirs.delete(path);
       if (options?.recursive === true) {

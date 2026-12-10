@@ -5,13 +5,14 @@ a pluggable provider with a read-through cache.
 
 Providers:
 
-| Provider                   | `provider` id | Backend                                     | Dependency                                                     |
-| -------------------------- | ------------- | ------------------------------------------- | -------------------------------------------------------------- |
-| `EnvProvider` (default)    | `env`         | Environment, then optional config snapshot  | none (every runtime, incl. Cloudflare Workers)                 |
-| `AwsKmsProvider`           | `aws-kms`     | AWS Secrets Manager (KMS-backed encryption) | lazy `@aws-sdk/client-secrets-manager` (or inject)             |
-| `GcpSecretManagerProvider` | `gcp`         | GCP Secret Manager                          | lazy `@google-cloud/secret-manager` (or inject)                |
-| `AzureKeyVaultProvider`    | `azure`       | Azure Key Vault                             | lazy `@azure/keyvault-secrets` + `@azure/identity` (or inject) |
-| `HashiCorpVaultProvider`   | `vault`       | HashiCorp Vault KV v2 over `fetch`          | none (zero-dependency, Workers-compatible)                     |
+| Provider                   | `provider` id      | Backend                                     | Dependency                                                     |
+| -------------------------- | ------------------ | ------------------------------------------- | -------------------------------------------------------------- |
+| `EnvProvider` (default)    | `env`              | Environment, then optional config snapshot  | none (every runtime, incl. Cloudflare Workers)                 |
+| `AwsKmsProvider`           | `aws-kms`          | AWS Secrets Manager (KMS-backed encryption) | lazy `@aws-sdk/client-secrets-manager` (or inject)             |
+| `GcpSecretManagerProvider` | `gcp`              | GCP Secret Manager                          | lazy `@google-cloud/secret-manager` (or inject)                |
+| `AzureKeyVaultProvider`    | `azure`            | Azure Key Vault                             | lazy `@azure/keyvault-secrets` + `@azure/identity` (or inject) |
+| `HashiCorpVaultProvider`   | `vault`            | HashiCorp Vault KV v2 over `fetch`          | none (zero-dependency, Workers-compatible)                     |
+| `CredentialsFileProvider`  | `credentials-file` | One AES-256-GCM encrypted file, read-only   | none (Web Crypto; Workers through `contents`)                  |
 
 No cloud SDK is a hard dependency: a provider either receives an injected client facade through
 options, or lazily imports the SDK at `connect()` time (AI_GUIDELINES §12.2). Secrets are never
@@ -23,7 +24,8 @@ logged.
 import { SecretsPlugin } from '@setu-ts/secrets-plugin';
 ```
 
-Install the SDK only for the provider you choose. `env` and `vault` need nothing.
+Install the SDK only for the provider you choose. `env`, `vault` and `credentials-file` need
+nothing.
 
 | `provider` | Install                                                      |
 | ---------- | ------------------------------------------------------------ |
@@ -222,26 +224,86 @@ cloud-provider outages; 4xx handling is unchanged (404 reads return null).
 
 ## Options
 
-| Option                                               | Provider                           | Description                                                                                                                     |
-| ---------------------------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `provider`                                           | —                                  | `'env'` (default), `'aws-kms'`, `'gcp'`, `'azure'`, `'vault'`.                                                                  |
-| `options.cacheTtl`                                   | all                                | Read-cache TTL in seconds; `0` disables. Default `300`.                                                                         |
-| `options.prefix`                                     | `env`                              | Prefix prepended to the derived env key.                                                                                        |
-| `options.region` / `accessKeyId` / `secretAccessKey` | `aws-kms`                          | AWS client config (ignored when `client` injected).                                                                             |
-| `options.endpoint`                                   | `aws-kms`                          | LocalStack / emulator / private endpoint for the lazy client (ignored when `client` injected).                                  |
-| `options.projectId`                                  | `gcp`                              | GCP project id for resource paths.                                                                                              |
-| `options.endpoint`                                   | `gcp`                              | Private/regional endpoint for the lazy client as `host` or `host:port`, no scheme; TLS only (ignored when `client` injected).   |
-| `options.vaultUrl`                                   | `azure`                            | Key Vault URL.                                                                                                                  |
-| `options.address` / `token` / `mount`                | `vault`                            | Vault server address, token, and KV mount.                                                                                      |
-| `options.client`                                     | `aws-kms`/`gcp`/`azure`            | Injected client facade (bypasses lazy import).                                                                                  |
-| `options.http`                                       | `vault`                            | Injected `fetch`-shaped function (defaults to global `fetch`).                                                                  |
-| `options.requestTimeoutMs`                           | `vault`, `aws-kms`, `gcp`, `azure` | Bound on one backend call in ms; `0` disables. Default `5000`. An outage rejects with `SecretProviderUnavailableError` (`503`). |
-| `options.disableChallengeResourceVerification`       | `azure`                            | Turn off the SDK's challenge-domain check; emulator or test vault only. Default `false`.                                        |
-| `fieldKeys`                                          | all                                | Field-encryption keys held as secrets; also provides `CAPABILITIES.FIELD_KEYRING` (see below). Since 0.14.0.                    |
+| Option                                               | Provider                           | Description                                                                                                                                                   |
+| ---------------------------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `provider`                                           | —                                  | `'env'` (default), `'aws-kms'`, `'gcp'`, `'azure'`, `'vault'`, `'credentials-file'`.                                                                          |
+| `options.cacheTtl`                                   | all                                | Read-cache TTL in seconds; `0` disables. Default `300`.                                                                                                       |
+| `options.prefix`                                     | `env`                              | Prefix prepended to the derived env key.                                                                                                                      |
+| `options.region` / `accessKeyId` / `secretAccessKey` | `aws-kms`                          | AWS client config (ignored when `client` injected).                                                                                                           |
+| `options.endpoint`                                   | `aws-kms`                          | LocalStack / emulator / private endpoint for the lazy client (ignored when `client` injected).                                                                |
+| `options.projectId`                                  | `gcp`                              | GCP project id for resource paths.                                                                                                                            |
+| `options.endpoint`                                   | `gcp`                              | Private/regional endpoint for the lazy client as `host` or `host:port`, no scheme; TLS only (ignored when `client` injected).                                 |
+| `options.vaultUrl`                                   | `azure`                            | Key Vault URL.                                                                                                                                                |
+| `options.address` / `token` / `mount`                | `vault`                            | Vault server address, token, and KV mount.                                                                                                                    |
+| `options.client`                                     | `aws-kms`/`gcp`/`azure`            | Injected client facade (bypasses lazy import).                                                                                                                |
+| `options.http`                                       | `vault`                            | Injected `fetch`-shaped function (defaults to global `fetch`).                                                                                                |
+| `options.requestTimeoutMs`                           | `vault`, `aws-kms`, `gcp`, `azure` | Bound on one backend call in ms; `0` disables. Default `5000`. An outage rejects with `SecretProviderUnavailableError` (`503`).                               |
+| `options.credentialsFile`                            | `credentials-file`                 | `{ path?, contents?, keyName? }`: exactly one of `path` (read with `runtime.fs`) and `contents` (Workers); key from `keyName`, default `SETU_CREDENTIALS_KEY` |
+| `options.disableChallengeResourceVerification`       | `azure`                            | Turn off the SDK's challenge-domain check; emulator or test vault only. Default `false`.                                                                      |
+| `fieldKeys`                                          | all                                | Field-encryption keys held as secrets; also provides `CAPABILITIES.FIELD_KEYRING` (see below). Since 0.14.0.                                                  |
 
 A directly built `SecretsService` timestamps its read cache with `performance.now()` by default, so
 `cacheTtlSeconds` expires entries there too; `SecretsPlugin` passes the runtime's monotonic clock
 when one is available.
+
+## Encrypted credentials file
+
+`provider: 'credentials-file'` keeps secrets in one encrypted file you can commit, opened at start
+with a key you do not commit. The file is a JSON envelope
+`{ "v": 1, "alg": "A256GCM", "iv", "ct" }`: AES-256-GCM over a JSON object of string values. The key
+is 32 random bytes, base64url, read from `SETU_CREDENTIALS_KEY` (`credentialsFile.keyName`); keep it
+in the deployment's secret store, since it is the only way to open the file.
+
+```typescript
+import { SecretsPlugin } from '@setu-ts/secrets-plugin';
+
+SecretsPlugin({
+  provider: 'credentials-file',
+  options: { credentialsFile: { path: 'config/credentials.json' } },
+});
+```
+
+The file is read once with `runtime.fs` and decrypted in `register()`. A missing or wrong key, an
+unreadable, altered or foreign file, or a non-string value throws `CredentialsFileError` (its
+`reason` is `key`, `file`, `format`, `decrypt` or `value`) naming the cause and the file, never a
+key or value, so the application does not start. On Cloudflare Workers, which have no file system,
+import the file as text and pass it as `contents`. The provider is read-only: `rotate` rejects with
+`ReadOnlySecretProviderError` (`501`).
+
+Create the key once with `generateCredentialsKey` and keep it in your secret store.
+`setu credentials init` creates the key and an empty file in one step: it writes the key into the
+project's dotenv file — `.dev.vars` on Cloudflare Workers, otherwise `.env`, or the `envFilePath`
+the configuration declares — a new file created owner-only, and prints the key only when the project
+loads no dotenv file. To create or edit the file, run a script with the helpers that reads the key
+from your shell; after `setu credentials init` the key is in that dotenv file, so load it into the
+environment first (`node --env-file=.env script.ts` on Node 22.18 or newer; add
+`--experimental-strip-types` on 22.9 to 22.17; `--env-file=.dev.vars` on Workers); never write the
+key into the repository:
+
+```typescript
+import { readFile, writeFile } from 'node:fs/promises';
+import { generateCredentialsKey, openCredentials, sealCredentials } from '@setu-ts/secrets-plugin';
+
+const randomBytes = (n: number): Uint8Array => crypto.getRandomValues(new Uint8Array(n));
+if (process.argv.includes('--new-key')) {
+  // Run once with --new-key, store the printed key in your secret store, then export it.
+  console.log(generateCredentialsKey({ randomBytes }));
+  process.exit(0);
+}
+const path = 'config/credentials.json';
+// Create the key once with `generateCredentialsKey({ randomBytes })`, store it in your secret
+// store, and export it before running this script; without it the file cannot be opened again.
+const key = process.env['SETU_CREDENTIALS_KEY'];
+if (key === undefined || key === '') throw new Error('Set SETU_CREDENTIALS_KEY first.');
+// Only a missing file starts empty: a wrong key must fail, not overwrite the file.
+const text = await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
+  if (error.code === 'ENOENT') return null;
+  throw error;
+});
+const current = text === null ? {} : await openCredentials(crypto.subtle, key, text);
+const next = { ...current, STRIPE_KEY: 'sk_live_…' };
+await writeFile(path, await sealCredentials(crypto.subtle, key, next, randomBytes));
+```
 
 ## Field-encryption keys
 
@@ -286,13 +348,14 @@ export const secrets = SecretsPlugin({
 - `IAwsSecretsClient`, `IGcpSecretsClient`, `IAzureSecretsClient`, `IVaultHttp` — structural
   injection types.
 
-`EnvProvider` is read-only: `rotate()` (and provider `set`) rejects with
-`ReadOnlySecretProviderError`, because environment variables cannot be mutated at runtime. The error
-is branded `501 Not Implemented` (X20-2): nothing is wrong with the caller — the configured provider
-cannot store or rotate secrets, permanently — so an application running `errorHandler` answers the
-write attempt with a `501` in its configured format instead of a masked `500`. Both public write
-paths inherit the refusal from the one `set` throw site, because `SecretsService.rotate()` delegates
-to `provider.set()`.
+`EnvProvider` and `CredentialsFileProvider` are read-only: `rotate()` (and provider `set`) rejects
+with `ReadOnlySecretProviderError`, because environment variables cannot be mutated at runtime and
+the credentials file changes only through its editing script. The error is branded
+`501 Not Implemented` (X20-2): nothing is wrong with the caller — the configured provider cannot
+store or rotate secrets, permanently — so an application running `errorHandler` answers the write
+attempt with a `501` in its configured format instead of a masked `500`. Both public write paths
+inherit the refusal from the one `set` throw site, because `SecretsService.rotate()` delegates to
+`provider.set()`.
 
 ### What `set()` means per provider
 
@@ -320,9 +383,13 @@ through the provider's own client facade, which bypasses the plugin's write path
 
 | Export                            | Kind      |
 | --------------------------------- | --------- |
+| `generateCredentialsKey`          | function  |
+| `openCredentials`                 | function  |
+| `sealCredentials`                 | function  |
 | `SecretsPlugin`                   | function  |
 | `AwsKmsProvider`                  | class     |
 | `AzureKeyVaultProvider`           | class     |
+| `CredentialsFileError`            | class     |
 | `EnvProvider`                     | class     |
 | `GcpSecretManagerProvider`        | class     |
 | `HashiCorpVaultProvider`          | class     |
@@ -331,6 +398,7 @@ through the provider's own client facade, which bypasses the plugin's write path
 | `SecretsService`                  | class     |
 | `AwsKmsProviderOptions`           | interface |
 | `AzureKeyVaultProviderOptions`    | interface |
+| `CredentialsFileOptions`          | interface |
 | `GcpSecretManagerProviderOptions` | interface |
 | `HashiCorpVaultProviderOptions`   | interface |
 | `IAwsSecretsClient`               | interface |
@@ -341,6 +409,7 @@ through the provider's own client facade, which bypasses the plugin's write path
 | `SecretsPluginOptions`            | interface |
 | `SecretsProviderOptions`          | interface |
 | `SecretsServiceOptions`           | interface |
+| `CredentialsFileErrorReason`      | type      |
 | `IVaultHttp`                      | type      |
 | `SecretsProviderType`             | type      |
 

@@ -18,6 +18,7 @@ describe('resolveSessionConfig', () => {
       cookieHttpOnly: true,
       maxAgeSeconds: 7200,
       maxAgeMs: 7_200_000,
+      longestLifetimeMs: 7_200_000,
       rolling: false,
       maxCookieBytes: 4096,
       tenantBinding: true,

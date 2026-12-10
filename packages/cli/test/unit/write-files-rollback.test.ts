@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { IFileSystem } from '@setu-ts/common';
 import { createFakeFs } from '../fixtures/fake-fs.ts';
-import { findExisting, withFileTransaction, writeFiles } from '../../src/utils/file-writer.ts';
+import {
+  findExisting,
+  withFileTransaction,
+  writeFiles,
+  type ICliFileSystem,
+} from '../../src/utils/file-writer.ts';
 import { InterruptedError } from '../../src/utils/interruption.ts';
 
 describe('relocation interruption journal', () => {
@@ -252,6 +257,125 @@ describe('writeFiles rollback', () => {
       /disk full[\s\S]*managed[\s\S]*restore denied[\s\S]*left[\s\S]*unlink denied/,
     );
     expect(fs.has('removed')).toBe(false);
+  });
+});
+
+describe('create-only exclusive create', () => {
+  it('creates a create-only file through createNewFile, threading the secret flag', async () => {
+    const fs = createFakeFs();
+    const seen: { readonly path: string; readonly secret: boolean | undefined }[] = [];
+    const createNewFile = fs.createNewFile.bind(fs);
+    const wrapped: ICliFileSystem = {
+      ...fs,
+      createNewFile(path, bytes, options) {
+        seen.push({ path, secret: options?.secret });
+        return createNewFile(path, bytes, options);
+      },
+    };
+    const outcomes = await writeFiles(
+      wrapped,
+      [
+        { path: 'new.ts', contents: 'new', createOnly: true },
+        { path: 'secret.env', contents: 'S=1\n', createOnly: true, secret: true },
+      ],
+      { root: '/' },
+    );
+    expect(outcomes).toEqual([
+      { path: 'new.ts', outcome: 'created' },
+      { path: 'secret.env', outcome: 'created' },
+    ]);
+    expect(seen).toEqual([
+      { path: 'new.ts', secret: undefined },
+      { path: 'secret.env', secret: true },
+    ]);
+    expect(fs.read('new.ts')).toBe('new');
+    expect(fs.read('secret.env')).toBe('S=1\n');
+  });
+
+  it("reports unchanged and keeps the other writer's bytes when createNewFile refuses", async () => {
+    const fs = createFakeFs();
+    const theirs = new TextEncoder().encode('the other writer');
+    const wrapped: ICliFileSystem = {
+      ...fs,
+      async createNewFile(path, bytes, options) {
+        if (path === 'race.ts') {
+          // Another writer creates the target after the pre-check and before
+          // this exclusive create: it must be kept, never replaced.
+          await fs.writeFile(path, theirs);
+          return false;
+        }
+        return fs.createNewFile(path, bytes, options);
+      },
+    };
+    const outcomes = await writeFiles(
+      wrapped,
+      [{ path: 'race.ts', contents: 'ours', createOnly: true }],
+      { root: '/' },
+    );
+    expect(outcomes).toEqual([{ path: 'race.ts', outcome: 'unchanged' }]);
+    expect(fs.read('race.ts')).toBe('the other writer');
+  });
+
+  it('removes a file created through createNewFile when a later write in the batch fails', async () => {
+    const fs = createFakeFs();
+    const created: string[] = [];
+    const createNewFile = fs.createNewFile.bind(fs);
+    const wrapped: ICliFileSystem = {
+      ...fs,
+      async createNewFile(path, bytes, options) {
+        const result = await createNewFile(path, bytes, options);
+        if (result) created.push(path);
+        return result;
+      },
+      writeFile(path, data) {
+        if (path === 'second.ts') return Promise.reject(new Error('disk full'));
+        return fs.writeFile(path, data);
+      },
+    };
+    await expect(
+      writeFiles(
+        wrapped,
+        [
+          { path: 'first.ts', contents: 'first', createOnly: true },
+          { path: 'second.ts', contents: 'second' },
+        ],
+        { root: '/' },
+      ),
+    ).rejects.toThrow('disk full');
+    expect(created).toEqual(['first.ts']);
+    expect(fs.has('first.ts')).toBe(false);
+  });
+
+  it('removes a file created through createNewFile when the transaction fails', async () => {
+    const fs = createFakeFs();
+    const created: string[] = [];
+    const createNewFile = fs.createNewFile.bind(fs);
+    const backing: ICliFileSystem = {
+      ...fs,
+      async createNewFile(path, bytes, options) {
+        const result = await createNewFile(path, bytes, options);
+        if (result) created.push(path);
+        return result;
+      },
+      writeFile(path, data) {
+        if (path === 'second.ts') return Promise.reject(new Error('disk full'));
+        return fs.writeFile(path, data);
+      },
+    };
+    await expect(
+      withFileTransaction(backing, (journal) =>
+        writeFiles(
+          journal,
+          [
+            { path: 'first.ts', contents: 'first', createOnly: true },
+            { path: 'second.ts', contents: 'second' },
+          ],
+          { root: '/' },
+        ),
+      ),
+    ).rejects.toThrow('disk full');
+    expect(created).toEqual(['first.ts']);
+    expect(fs.has('first.ts')).toBe(false);
   });
 });
 

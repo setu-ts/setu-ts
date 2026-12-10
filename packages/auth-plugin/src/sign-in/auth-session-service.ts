@@ -25,6 +25,7 @@ import type {
 } from '@setu-ts/common';
 import { readGrant } from '../scoped/model.ts';
 import type { RefreshPrincipal } from '../interfaces/index.ts';
+import { AuthPluginConfigurationError } from '../errors.ts';
 import { digestSessionStamp, sessionStampMatches } from './session-stamp.ts';
 import type { SessionStampCheck } from './session-stamp.ts';
 
@@ -106,7 +107,8 @@ export interface AuthSessionRecord {
   readonly at: number;
   /**
    * The SHA-256 digest of the session stamp read at sign-in, or `null` when
-   * the user had none. Written only when `signIn.sessionStamp` is configured;
+   * the user had none. Written only when a session stamp is configured
+   * (`signIn.sessionStamp`, else `accounts.sessionStamp`);
    * a record without it parses as `null`.
    */
   readonly stamp?: string | null;
@@ -380,7 +382,7 @@ export interface AuthSessionServiceDeps {
     readonly resolveAll: (principal: IPrincipal) => Promise<readonly ScopedGrant[]>;
   };
   /**
-   * The session stamp (`signIn.sessionStamp`). When present, `signIn` reads and
+   * The session stamp (`signIn.sessionStamp`, else `accounts.sessionStamp`). When present, `signIn` reads and
    * digests the principal's stamp BEFORE writing anything and records the
    * digest; a rejection rejects `signIn` and records nothing.
    */
@@ -439,9 +441,11 @@ export class AuthSessionService implements IAuthSessionService {
    *
    * @param ctx - The request context whose session signs in
    * @param principal - The identity to record
-   * @param options - The methods that authenticated it
+   * @param options - The methods that authenticated it, and the optional remember-me choice
    * @returns `{ status: 'signed-in' }` or `{ status: 'second-factor-required' }`
    * @throws {Error} If the session middleware did not run for this request
+   * @throws {AuthPluginConfigurationError} For `remember` when the session cannot set persistence
+   * @throws {TypeError} For a non-boolean `remember`, or `remember: true` without `rememberMaxAge`
    */
   async signIn(
     ctx: IRequestContext,
@@ -462,6 +466,27 @@ export class AuthSessionService implements IAuthSessionService {
       this.#sessionStamp === undefined
         ? undefined
         : await digestSessionStamp(this.#sessionStamp, principal);
+    // Remember-me is validated before any write, so a refusal records nothing; the
+    // mode lives in the session and survives the regeneration below and a
+    // pending second factor's promotion.
+    if (options?.remember !== undefined) {
+      if (typeof options.remember !== 'boolean') {
+        throw new TypeError('auth-plugin: signIn options.remember must be a boolean.');
+      }
+      if (typeof session.setPersistence !== 'function') {
+        throw new AuthPluginConfigurationError(
+          'auth-plugin: signIn({ remember }) needs a session with setPersistence ' +
+            '(SessionPlugin from 0.14.0); the registered session service has none.',
+        );
+      }
+    }
+    // Applied just before the writes below, after the MFA policy ran, so a throwing policy leaves
+    // the cookie as it was.
+    const persist = (): void => {
+      if (options?.remember !== undefined) {
+        session.setPersistence?.(options.remember ? 'remember' : 'browser');
+      }
+    };
 
     // Check the MFA policy: when it answers `true` and the methods hold no
     // second factor, hold the principal back in a pending record.
@@ -470,6 +495,7 @@ export class AuthSessionService implements IAuthSessionService {
       if (!hasSecondFactor) {
         const required = await this.#mfa.required(principal, methods);
         if (required) {
+          persist();
           const pending: PendingSignIn = { principal, methods, at: this.#now() };
           session.set(PENDING_MFA_SESSION_KEY, {
             ...pending,
@@ -489,6 +515,7 @@ export class AuthSessionService implements IAuthSessionService {
       }
     }
 
+    persist();
     const record: AuthSessionRecord = {
       principal,
       methods,

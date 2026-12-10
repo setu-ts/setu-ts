@@ -40,6 +40,14 @@ export interface RefreshTokenRecord {
   readonly accessTokenJti?: string;
   /** Absolute expiry timestamp for the paired access token. */
   readonly accessTokenExpiresAt?: number;
+  /**
+   * The session-stamp digest recorded at issue when
+   * `RefreshTokenOptions.sessionStamp` is set (`null` for a `null` stamp);
+   * absent otherwise. A store keeps it as written.
+   *
+   * @since 0.14.0
+   */
+  readonly stamp?: string | null;
 }
 
 /** Result of atomically rotating one refresh token into its successor. */

@@ -138,11 +138,13 @@ set or deleted (or its whole payload after `clear()`), and writes that. A key a 
 wrote survives, and a key it deleted stays deleted; a missing row refuses the commit. It is not a
 transaction: concurrent changes to one key keep the last writer's, and two commits that interleave
 between one's read and its write can still lose a key (one store round trip, where a whole-payload
-commit loses it for the whole request). `storeCommit: 'snapshot'` writes the request's whole
-payload, for an application whose keys must change together. The cookie strategy always writes the
-whole payload, so overlapping requests that each change it keep only the last response's cookie.
-Keep state that must be updated concurrently out of the session (for example, in a database with an
-explicit concurrency strategy).
+commit loses it for the whole request). A commit that moves the session to a new id (`regenerate()`,
+or `setPersistence`) writes its whole payload and refuses later commits that keep the old id, so a
+key a concurrent request wrote there is not carried over. `storeCommit: 'snapshot'` writes the
+request's whole payload, for an application whose keys must change together. The cookie strategy
+always writes the whole payload, so overlapping requests that each change it keep only the last
+response's cookie. Keep state that must be updated concurrently out of the session (for example, in
+a database with an explicit concurrency strategy).
 
 ```typescript
 SessionPlugin({ secret, store: 'memory' }); // single process, dev
@@ -231,6 +233,36 @@ SessionPlugin({ secret, maxAge: 3600, rolling: true, idleTimeoutMs: 900_000 });
   refreshes it, a read-only one included, so setting it re-issues the cookie on every response (and
   rewrites the stored entry on the store strategy) to advance the activity stamp. It does not extend
   absolute expiry — that is `rolling`'s job, and the two compose.
+
+### Remember me
+
+A session can choose its cookie lifetime with `session.setPersistence(mode)`, which `auth-plugin`'s
+`signIn({ remember })` calls for you:
+
+- `'remember'` — a persistent cookie: its `Max-Age` and the session's server-side expiry are
+  `rememberMaxAge` (seconds, at least `maxAge`). Without `rememberMaxAge` it throws `TypeError`.
+- `'browser'` — a cookie without `Max-Age`, which the browser drops when it closes; the server still
+  ends the session after `maxAge`.
+
+The choice is sealed into the payload, survives `regenerate()`, and `rolling` extends by the chosen
+lifetime. The commit that saves a choice also gives the session a new id, keeping its data and CSRF
+token. On the store strategy that refuses the commit of a request that loaded the session earlier
+and keeps its id, so it cannot restore the old lifetime (an earlier request that regenerates writes
+its own new id and is not refused); on the cookie strategy the last response's cookie wins, as for
+any payload. A request that throws saves nothing and keeps the old id. A session that never chooses
+keeps the `maxAge` cookie. `clear()` forgets the choice, so the next sign-in on that session starts
+again from `maxAge`. With `rememberMaxAge` set, sign-out markers live that long (one store row per
+sign-out or regeneration), so a sign-out still reaches every request on a remembered session.
+
+```typescript
+import { SessionPlugin, getSession } from '@setu-ts/session-plugin';
+import type { IRequestContext } from '@setu-ts/common';
+
+declare const ctx: IRequestContext;
+
+SessionPlugin({ secret: 's'.repeat(32), maxAge: 7200, rememberMaxAge: 30 * 24 * 3600 });
+getSession(ctx).setPersistence!('remember'); // SessionPlugin implements the optional member
+```
 
 ## Session fixation
 
@@ -574,6 +606,7 @@ must run at a priority **above** 260, or `getSession` throws `SessionMiddlewareM
 | `mode`                   | `'encrypt'`      | `'sign'` exposes its payload                                                                                                                                                                                                                                                               |
 | `store`                  | —                | `'memory'`, `'cache'`, or an `ISessionStore`                                                                                                                                                                                                                                               |
 | `maxAge`                 | `7200`           | Seconds; also the cookie's `Max-Age`                                                                                                                                                                                                                                                       |
+| `rememberMaxAge`         | —                | Seconds, at least `maxAge`: lifetime and `Max-Age` of a session that chose `'remember'`; without it `'remember'` throws                                                                                                                                                                    |
 | `rolling`                | `false`          | Re-issue on every response                                                                                                                                                                                                                                                                 |
 | `idleTimeoutMs`          | —                | No-request expiry; any request refreshes it, so it commits every response                                                                                                                                                                                                                  |
 | `maxCookieBytes`         | `4096`           | Throws `SessionTooLargeError` rather than dropping silently                                                                                                                                                                                                                                |
