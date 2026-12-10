@@ -147,6 +147,12 @@ const DENO_INSTALL_ATTEMPTS = 3;
 /** The pause between retry attempts, so a momentary registry blip can clear. */
 const DENO_INSTALL_RETRY_DELAY_MS = 2_000;
 
+/** Two Deno retry series at 3 x 300 s, four retry waits, and two minutes to boot and assert. */
+const FULL_STACK_DENO_TIMEOUT_MS =
+  2 * DENO_INSTALL_ATTEMPTS * DENO_RUN_TIMEOUT_MS +
+  (DENO_INSTALL_ATTEMPTS - 1) * 2 * DENO_INSTALL_RETRY_DELAY_MS +
+  120_000;
+
 /**
  * A `deno install` failure that is a transient network condition rather than a
  * deterministic one: the registry connection is dropped or reset mid-download,
@@ -1135,8 +1141,12 @@ await app.stop();
                 target === 'deno'
                   ? await denoRun(project, ['fmt', '--check'])
                   : await runIn(project, process.execPath, [
-                      new URL('../../../../node_modules/prettier/bin/prettier.cjs', import.meta.url)
-                        .pathname,
+                      fileURLToPath(
+                        new URL(
+                          '../../../../node_modules/prettier/bin/prettier.cjs',
+                          import.meta.url,
+                        ),
+                      ),
                       '--check',
                       '.',
                     ]);
@@ -1470,7 +1480,7 @@ try {
       for (const template of BOOTABLE) {
         it(
           `holds for --template ${template}`,
-          { timeout: template === 'full-stack' ? 900_000 : 30_000 },
+          { timeout: template === 'full-stack' ? FULL_STACK_DENO_TIMEOUT_MS : 30_000 },
           async () => {
             expect(await run(['new', '--runtime', 'deno', 'shop', '--template', template])).toBe(0);
             const project = `${root}/shop`;
@@ -1798,6 +1808,9 @@ try {
         const result = await bootWithGeneratedPermissions(project, ['/boom']);
 
         expect(result.statuses['/boom'], result.output).toBe(401);
+        expect(result.headers['/boom']?.get('content-type')).toMatch(
+          /^application\/problem\+json(\s*;|$)/,
+        );
         const body = JSON.parse(result.bodies['/boom']) as Record<string, unknown>;
         // Field by field, absences included: `message` is the pre-M56 default
         // format's field and must NOT appear beside Problem Details members.

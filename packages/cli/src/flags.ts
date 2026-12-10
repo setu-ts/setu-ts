@@ -258,7 +258,7 @@ const BUILD: ICommandFlagSpec = spec('build', ['dir', 'dry-run'], [], {
   noun: 'no arguments',
 });
 
-const CHECK: ICommandFlagSpec = spec('check', ['dir', 'strict'], [], {
+const CHECK: ICommandFlagSpec = spec('check', ['dir', 'strict', 'no-silence'], [], {
   fixed: 1,
   taken: 0,
   noun: 'no arguments',

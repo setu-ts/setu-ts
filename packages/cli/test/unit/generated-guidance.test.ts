@@ -234,7 +234,7 @@ describe('generated code and guidance', () => {
     );
   });
 
-  it('evaluates the written Prisma config: an unset DATABASE_URL is the named error', async () => {
+  it('evaluates the written Prisma config: an unset DATABASE_URL is left for Prisma to refuse', async () => {
     const h = harness();
     expect(await h.run(['new', 'api'])).toBe(0);
     expect(await h.run(['add', 'database', '--type', 'prisma'], '/work/api'), h.err.text()).toBe(0);
@@ -247,9 +247,12 @@ describe('generated code and guidance', () => {
     process.chdir(directory);
     try {
       delete process.env.DATABASE_URL;
-      await expect(importSource(config)).rejects.toThrow(
-        'DATABASE_URL is not set: copy .env.example to .env and set it',
-      );
+      const unset = (await importSource(config)) as { default: { datasource: { url?: string } } };
+      expect(unset.default.datasource.url).toBeUndefined();
+      // An empty value is missing too, so Prisma's own refusal names the command.
+      process.env.DATABASE_URL = '';
+      const empty = (await importSource(config)) as { default: { datasource: { url?: string } } };
+      expect(empty.default.datasource.url).toBeUndefined();
       process.env.DATABASE_URL = 'postgresql://x';
       const loaded = (await importSource(config)) as { default: { datasource: { url: string } } };
       expect(loaded.default.datasource.url).toBe('postgresql://x');

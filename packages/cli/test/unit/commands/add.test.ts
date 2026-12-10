@@ -1343,21 +1343,19 @@ describe('M139d add request and backend contracts', () => {
     expect(await h.run(['database', '--type', 'mongodb']), h.err.join('\n')).toBe(0);
     expect(h.err.join('\n')).not.toContain('Cannot add database');
   });
-  it('writes both schema configs reading DATABASE_URL once and throwing when unset', async () => {
-    const namedError =
-      "const url = process.env.DATABASE_URL;\nif (!url) throw new Error('DATABASE_URL is not set: copy .env.example to .env and set it');";
+  it('writes both schema configs reading DATABASE_URL and leaving its check to the tool', async () => {
     const h = harness({ '/app/package.json': '{}' });
     expect(await h.run(['database', '--type', 'drizzle']), h.err.join('\n')).toBe(0);
     const drizzle = h.read('/app/drizzle.config.ts');
-    expect(drizzle).toContain(namedError);
+    expect(drizzle).toContain("const url = process.env.DATABASE_URL ?? '';");
     expect(drizzle).toContain('dbCredentials: { url }');
-    expect(drizzle).not.toContain("?? ''");
+    expect(drizzle).not.toContain('throw new Error');
     const p = harness({ '/app/package.json': '{}' });
     expect(await p.run(['database', '--type', 'prisma']), p.err.join('\n')).toBe(0);
     const prisma = p.read('/app/prisma.config.ts');
-    expect(prisma).toContain(namedError);
+    expect(prisma).toContain('const url = process.env.DATABASE_URL || undefined;');
     expect(prisma).toContain('datasource: { url }');
-    expect(prisma).not.toContain("?? ''");
+    expect(prisma).not.toContain('throw new Error');
   });
   it('pins @types/pg beside drizzle-kit for the PostgreSQL drizzle arm', async () => {
     const h = harness({ '/app/package.json': '{}' });
@@ -1412,6 +1410,16 @@ describe('M139d add request and backend contracts', () => {
         ['--type', 'prisma', '--dialect', 'mysql'],
         2,
         '--dialect mysql is not available for --type prisma: the Prisma arm scaffolds PostgreSQL only; register @prisma/adapter-mariadb by hand (database-plugin README, Prisma 7 setup).',
+      ],
+      [
+        ['--type', 'prisma', '--dialect', 'sqlite'],
+        2,
+        '--dialect sqlite is not available for --type prisma: the Prisma arm scaffolds PostgreSQL only; register @prisma/adapter-better-sqlite3 (@prisma/adapter-libsql on Bun) by hand (database-plugin README, Prisma 7 setup).',
+      ],
+      [
+        ['--type', 'prisma', '--dialect', 'oracle'],
+        2,
+        '--dialect oracle is not available for --type prisma: the Prisma arm scaffolds PostgreSQL only; see the database-plugin README, Prisma 7 setup.',
       ],
       [
         ['--type', 'drizzle', '--dialect', 'mysql'],

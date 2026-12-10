@@ -259,7 +259,7 @@ describe('setu add choice prompts', () => {
       name: '--dialect with a non-drizzle --type',
       argv: ['add', 'mail', 'database', '--type', 'prisma', '--dialect', 'sqlite'],
       refusal:
-        '--dialect sqlite is not available for --type prisma: the Prisma arm scaffolds PostgreSQL only; register @prisma/adapter-mariadb by hand (database-plugin README, Prisma 7 setup).',
+        '--dialect sqlite is not available for --type prisma: the Prisma arm scaffolds PostgreSQL only; register @prisma/adapter-better-sqlite3 (@prisma/adapter-libsql on Bun) by hand (database-plugin README, Prisma 7 setup).',
     },
     {
       name: 'an unknown --provider beside another package',
@@ -337,6 +337,60 @@ describe('setu add choice prompts', () => {
       expect(prompt.asked).toEqual(asked);
     });
   }
+
+  it('preflights every offered type and only offers Prisma when Drizzle conflicts', async () => {
+    const prompt = recorder(({ values }) => ({ kind: 'answer', value: values[0]! }));
+    const run = deps(
+      createFakeFs({ '/app/package.json': '{"devDependencies":{"prisma":"^7.0.0"}}' }),
+      prompt.ask,
+    );
+    expect(
+      await runCli(['add', 'mail', 'database', '--dialect', 'postgresql'], run.deps),
+      run.err.join('\n'),
+    ).toBe(0);
+    expect(prompt.asked).toContainEqual({
+      question: 'Choose the type for database-plugin',
+      values: ['prisma'],
+    });
+  });
+
+  it('dry-runs only the default answers, narrowing nothing, past 32 combinations', async () => {
+    const prompt = recorder(({ values }) => ({ kind: 'answer', value: values[0]! }));
+    const fs = createFakeFs({
+      '/app/package.json': '{"devDependencies":{"drizzle-kit":"^0.31.0"}}',
+    });
+    let reads = 0;
+    const readFile = fs.readFile.bind(fs);
+    fs.readFile = (path) => {
+      if (path === '/app/package.json') reads++;
+      return readFile(path);
+    };
+    const run = deps(fs, prompt.ask);
+    await runCli(
+      ['add', 'mail', 'cache', 'queue', 'storage', 'database', '--dialect', 'postgresql'],
+      run.deps,
+    );
+    // Over the cap: Prisma stays offered although it conflicts, and the dry runs stay few.
+    expect(prompt.asked).toContainEqual({
+      question: 'Choose the type for database-plugin',
+      values: ['drizzle', 'prisma'],
+    });
+    expect(reads).toBeLessThan(200);
+  });
+
+  it('asks nothing when every offered database arm conflicts with an existing config', async () => {
+    const prompt = recorder();
+    const run = deps(
+      createFakeFs({
+        '/app/package.json': '{}',
+        '/app/prisma.config.ts': 'export default {};',
+        '/app/drizzle.config.ts': 'export default {};',
+      }),
+      prompt.ask,
+    );
+    await runCli(['add', 'database', '--dialect', 'postgresql'], run.deps);
+    expect(prompt.asked).toEqual([]);
+  });
 
   it('asks nothing for a --redis-client in a workspace member, which the command refuses', async () => {
     const fs = createFakeFs();

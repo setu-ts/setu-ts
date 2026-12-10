@@ -8,7 +8,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { createFakeFs } from '../../fixtures/fake-fs.ts';
-import { detectPackageManager } from '../../../src/utils/package-manager.ts';
+import { detectPackageManager, installCommand } from '../../../src/utils/package-manager.ts';
 
 const detect = (files: Readonly<Record<string, string>>, dir: string) =>
   detectPackageManager(createFakeFs(files), dir);
@@ -26,6 +26,13 @@ describe('detectPackageManager', () => {
         expect(await detect({ [`/app/${lockfile}`]: '' }, '/app')).toBe(manager);
       });
     }
+
+    it('prefers npm-shrinkwrap.json over Bun runtime fallback, including the install command', async () => {
+      const files = { '/app/npm-shrinkwrap.json': '' };
+      const manager = await detect(files, '/app');
+      expect(manager).toBe('npm');
+      expect(installCommand('bun', manager)).toBe('npm install');
+    });
 
     it('asks the lockfiles in order, the first one present answering', async () => {
       expect(

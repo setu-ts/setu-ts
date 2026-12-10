@@ -186,11 +186,14 @@ All notable changes to this project are documented here. The format follows
   example an unknown package, a duplicate, a flag on the wrong command, an unknown fixed-set value,
   a malformed `--module` name — still exits 2.
   ([upgrade step](docs/upgrading.md#project-refusals-of-setu-add-exit-1)).
-- **BREAKING — cli** (M143e, !19) — Generated Deno projects read `process.env`, so they need Deno
-  2.8 or newer ([upgrade step](docs/upgrading.md#deno-projects-need-deno-28)).
+- **BREAKING — cli** (M143e, !19) — Deno 2.8 or newer is required: generated Deno projects read
+  `process.env` ([upgrade step](docs/upgrading.md#deno-projects-need-deno-28)).
 
 ### Added
 
+- **cli** (M143e follow-ups, !20) — `setu check --no-silence` ignores the checkout's
+  `.setu-ts/check.json`, invalid file included, so a CI run on an unreviewed pull request cannot be
+  silenced by it; `--no-silence=<value>` is refused with exit 2.
 - **common, kernel** (M143s, !16) — `IRequestContext.route` holds the matched route's registered
   pattern, group prefix included; it is `undefined` before routing and on a 404.
 - **common, view-plugin, decorator-plugin** (M143s, !16) — `resolveViewEngine(services)` is the one
@@ -661,6 +664,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **cli** (M143e follow-ups, !20) — The generated `prisma.config.ts` passes an unset or empty
+  `DATABASE_URL` as missing, so Prisma names the command it refuses.
+- **cli** (M143e follow-ups, !20) — Corrected guidance for preserved dotted starter options, Prisma
+  adapter refusals, and Mailpit when the existing mail provider remains unchanged.
+- **cli** (M143e follow-ups, !20) — Detects `npm-shrinkwrap.json` as npm. `setu add database`
+  refuses an existing schema tool pinned in optional or peer dependencies, and its prompt offers
+  only answers that can succeed when there are at most 32 answer combinations to try.
 - **kernel, testing** (M143s, !16) — A streamed response that throws gets the same 500 from
   `app.fetch()` and `inject()` as over HTTP.
 - **microservice-starter, full-stack-starter** (M143s, !16) — `createMicroserviceApp`,
@@ -793,9 +803,8 @@ All notable changes to this project are documented here. The format follows
   `setu sync` hold a project lock, `.setu-ts/write.lock`; `setu add telemetry` records the
   OpenTelemetry peers on Workers too; a workspace root `test` passes through `scripts/test.mjs`.
 - **cli** (M143e, !19) — `setu add database` refuses a second schema tool before any edit, naming
-  what it found; the generated configs throw a named `DATABASE_URL` error when it is unset or empty;
-  `--dialect` refusals name the real scaffolding limit, not `RETURNING`; `@types/pg` is pinned
-  beside the schema tool.
+  what it found; `--dialect` refusals name the real scaffolding limit, not `RETURNING`; `@types/pg`
+  is pinned beside the schema tool.
 - **cli** (M143e, !19) — Guidance links point at setu-ts.dev instead of GitHub, and the printed
   install command follows the project's own package manager — its `packageManager` field, then
   lockfiles, then workspace markers — leaving the commands written into generated files unchanged.

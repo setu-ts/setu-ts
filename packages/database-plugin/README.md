@@ -996,7 +996,9 @@ prerequisites are easy to miss, and none of them is this package's to supply:
 
 1. **A driver adapter is required.** Prisma 7 removed the Rust query engine, so `new PrismaClient()`
    with no argument does not compile — install the adapter for your connector (`@prisma/adapter-pg`,
-   `@prisma/adapter-mariadb`, …) and pass it as `adapter`.
+   `@prisma/adapter-mariadb`, `@prisma/adapter-better-sqlite3`, …) and pass it as `adapter`. On Bun,
+   SQLite takes `@prisma/adapter-libsql`: Bun does not support the native driver `better-sqlite3`
+   needs (Prisma's SQLite quickstart).
 2. **`schema.prisma` may no longer carry `url`.** Prisma 7 answers
    `P1012: The datasource property 'url' is no longer supported in schema files`; the connection
    string moves to a `prisma.config.ts`.

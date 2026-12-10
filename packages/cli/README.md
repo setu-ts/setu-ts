@@ -296,10 +296,11 @@ refuses the package or flag, or a tool fails. A tool that is not installed is na
 ## Wiring check
 
 ```bash
-setu check            # exit 1 when a seam artifact, barrel or config is not wired; writes nothing
-setu check --strict   # warnings fail too
-setu sync             # rewrite managed barrels; at a workspace root also regenerate workspace files
-setu sync --dry-run   # print every managed file it would write
+setu check              # exit 1 when a seam artifact, barrel or config is not wired; writes nothing
+setu check --strict     # warnings fail too
+setu check --no-silence # ignore .setu-ts/check.json
+setu sync               # rewrite managed barrels; at a workspace root also regenerate workspace files
+setu sync --dry-run     # print every managed file it would write
 ```
 
 `setu check` reads the project and never loads or starts it. It reports an artifact its barrel does

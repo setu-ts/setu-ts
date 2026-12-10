@@ -36,13 +36,15 @@ const MANAGERS: readonly PackageManager[] = ['npm', 'pnpm', 'yarn', 'bun'];
  * The lockfiles a folder is asked for, in order: the first one present
  * answers. The order is Angular CLI's `PACKAGE_MANAGER_PRECEDENCE`
  * (`packages/angular/cli/src/package-managers/package-manager-descriptor.ts`):
- * pnpm, then yarn, then bun, then the npm-family locks.
+ * pnpm, then yarn, then bun, then npm's shrinkwrap and lock files. npm gives
+ * `npm-shrinkwrap.json` precedence over `package-lock.json` within the family.
  */
 const LOCKFILES: readonly (readonly [string, PackageManager])[] = [
   ['pnpm-lock.yaml', 'pnpm'],
   ['yarn.lock', 'yarn'],
   ['bun.lock', 'bun'],
   ['bun.lockb', 'bun'],
+  ['npm-shrinkwrap.json', 'npm'],
   ['package-lock.json', 'npm'],
 ];
 
