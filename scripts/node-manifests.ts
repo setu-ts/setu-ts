@@ -593,16 +593,20 @@ export function renderRootPackageJson(): string {
         'release:archive-old-scope': 'node scripts/archive-old-scope.ts',
         'release:set-metadata': 'node scripts/set-jsr-metadata.ts',
         lint: 'eslint .',
-        fmt: 'pnpm exec prettier --write . && deno fmt --no-config --line-width=100 --single-quote packages/sdk/test/fixtures/generated-client.ts packages/sdk/test/fixtures/inline-shapes-client.ts packages/sdk/test/fixtures/name-collision-client.ts packages/sdk/test/fixtures/params-client.ts packages/sdk/test/fixtures/redirect-client.ts',
+        // `'!**/.tmp'` keeps Prettier out of every `.tmp`, the root's and any nested one (a
+        // worktree's under `.claude/worktrees/`). Its CLI lists every file under `.` before it
+        // applies .gitignore or .prettierignore, and only a negated CLI pattern prunes a directory
+        // from that listing; a large `.tmp/local-ci` once exhausted its heap.
+        fmt: "pnpm exec prettier --write . '!**/.tmp' && deno fmt --no-config --line-width=100 --single-quote packages/sdk/test/fixtures/generated-client.ts packages/sdk/test/fixtures/inline-shapes-client.ts packages/sdk/test/fixtures/name-collision-client.ts packages/sdk/test/fixtures/params-client.ts packages/sdk/test/fixtures/redirect-client.ts",
         'fmt:check':
-          'pnpm exec prettier --check . && deno fmt --no-config --line-width=100 --single-quote --check packages/sdk/test/fixtures/generated-client.ts packages/sdk/test/fixtures/inline-shapes-client.ts packages/sdk/test/fixtures/name-collision-client.ts packages/sdk/test/fixtures/params-client.ts packages/sdk/test/fixtures/redirect-client.ts',
+          "pnpm exec prettier --check . '!**/.tmp' && deno fmt --no-config --line-width=100 --single-quote --check packages/sdk/test/fixtures/generated-client.ts packages/sdk/test/fixtures/inline-shapes-client.ts packages/sdk/test/fixtures/name-collision-client.ts packages/sdk/test/fixtures/params-client.ts packages/sdk/test/fixtures/redirect-client.ts",
         'docs:exports': 'node scripts/generate-package-exports.ts',
         'examples:manifest': 'node scripts/generate-example-manifest.ts',
         'test:deno-lane': 'node scripts/test-deno-lane.ts',
         'test:tooling': 'SETU_TEST_MEMBER=tooling vitest run',
         'test:tooling:coverage': 'SETU_TEST_MEMBER=tooling vitest run --coverage',
-        format: 'prettier --write .',
-        'format:check': 'prettier --check .',
+        format: "prettier --write . '!**/.tmp'",
+        'format:check': "prettier --check . '!**/.tmp'",
       },
       devDependencies: {
         ...BUILD_DEV_DEPENDENCIES,

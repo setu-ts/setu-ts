@@ -109,6 +109,10 @@ interface WorkerModule {
 
 /** Every directory `loadEntry` created, removed when the suite ends. */
 const tempDirs: string[] = [];
+// File level: a describe-level hook ran before later describes created theirs, and leaked them.
+afterAll(async () => {
+  for (const dir of tempDirs) await nodeFs.rm(dir, { recursive: true, force: true });
+});
 let errorSpy: MockInstance<typeof console.error>;
 let expectedFailedBoots = 0;
 let expectedRequestFailures = 0;
@@ -225,10 +229,6 @@ async function body(
 }
 
 describe('generated Workers entry keeps one app per binding environment', () => {
-  afterAll(async () => {
-    for (const dir of tempDirs) await nodeFs.rm(dir, { recursive: true });
-  });
-
   it('reuses one application while every request carries the same env', async () => {
     const { worker, log } = await loadEntry();
     const env = { NAME: 'a' };

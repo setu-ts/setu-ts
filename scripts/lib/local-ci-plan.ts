@@ -1,4 +1,6 @@
 import { parse } from 'yaml';
+import { readdir, rm } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 
 /**
@@ -494,4 +496,49 @@ export function memoryBytes(value: string): number {
   const match = value.match(/^([\d.]+)(B|KiB|MiB|GiB)\s*\//);
   if (match === null) throw new Error(`Invalid docker memory sample: ${value}`);
   return Number(match[1]) * { B: 1, KiB: 1024, MiB: 1024 ** 2, GiB: 1024 ** 3 }[match[2]!]!;
+}
+
+/** How an invocation ended, as far as its scratch directory is concerned. */
+export type RunOutcome = 'passed' | 'failed' | 'interrupted';
+
+/** An interrupt outranks the exit status; anything but a clean zero is a failure. */
+export function runOutcome(
+  interrupted: boolean,
+  exitCode: number | string | null | undefined,
+): RunOutcome {
+  if (interrupted) return 'interrupted';
+  return exitCode === 0 ? 'passed' : 'failed';
+}
+
+/** The evidence a failed run keeps: shard logs, the JSON summary and the Docker memory samples. */
+export function isRunEvidence(name: string): boolean {
+  return name.endsWith('.log') || name === 'summary.json' || name === 'docker-stats.jsonl';
+}
+
+/**
+ * Release an invocation's `.tmp/local-ci/<run-id>/` once its containers are gone. Each shard's
+ * `tmp/`, `home/`, `deno/` and `bun/` caches run to gigabytes, so leaving them grows the worktree
+ * without bound (and Prettier then walks them). A passed or interrupted run removes the whole
+ * directory; a failed run removes everything except its evidence ({@link isRunEvidence}); `--keep`
+ * retains a completed run's directory as it retains its containers, but an interrupt still removes
+ * both. Returns the retained directory, or `undefined` when nothing remains.
+ */
+export async function finishRunDirectory(
+  directory: string,
+  outcome: RunOutcome,
+  keep: boolean,
+): Promise<string | undefined> {
+  if (keep && outcome !== 'interrupted') return directory;
+  if (outcome !== 'failed') {
+    await rm(directory, { recursive: true, force: true });
+    return undefined;
+  }
+  let evidence = false;
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (entry.isFile() && isRunEvidence(entry.name)) evidence = true;
+    else await rm(resolve(directory, entry.name), { recursive: true, force: true });
+  }
+  if (evidence) return directory;
+  await rm(directory, { recursive: true, force: true });
+  return undefined;
 }
