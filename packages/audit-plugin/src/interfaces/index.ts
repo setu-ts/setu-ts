@@ -44,6 +44,14 @@ export interface StoredAuditEntry {
   readonly after?: Readonly<Record<string, unknown>> | undefined;
   /** Free-form structured context attached by the caller. */
   readonly metadata?: Readonly<Record<string, unknown>> | undefined;
+  /**
+   * Keyed integrity stamp (M148 D7): the id of the key that signed this
+   * entry and the HMAC-SHA-256 of its canonical JSON, lowercase hex. Absent
+   * when the plugin runs without `integrity` configured.
+   *
+   * @since 0.14.0
+   */
+  readonly integrity?: { readonly keyId: string; readonly mac: string } | undefined;
 }
 
 /**
@@ -155,4 +163,82 @@ export interface AuditPluginOptions {
   options?: AuditStorageOptions;
   /** Optional policy or service applied to entry bodies before storage. */
   redaction?: RedactionPolicy | IRedactionService;
+  /**
+   * Keyed integrity (M148 D7): every stored entry is signed with an
+   * HMAC-SHA-256 over its canonical JSON, and `verifyAuditEntries` checks the
+   * trail against the keys. Refused with a `RangeError` when the factory is
+   * called if `keys` is empty, a key is shorter than 32 bytes, or `current`
+   * names no key.
+   *
+   * @since 0.14.0
+   */
+  integrity?: AuditIntegrityOptions;
+  /**
+   * Automatic recording, opt-in per family (M148 D6, D5): repository writes
+   * to the listed entities are recorded inside the write's own transaction,
+   * through the database plugin's `CAPABILITIES.DATA_CHANGES` source
+   * (`record.dataChanges`), and sign-in events are recorded as they happen,
+   * through the auth plugin's `CAPABILITIES.AUTH_EVENTS` source
+   * (`record.authentication`). A configured family whose source is absent
+   * refuses to start with `AuditRecordingUnavailableError`; a malformed
+   * `dataChanges.entities` refuses with a `TypeError` when the factory is
+   * called.
+   *
+   * @since 0.14.0
+   */
+  record?: AuditRecordOptions;
+}
+
+/**
+ * Keyed integrity configuration (M148 D7). Every secret is at least 32 bytes
+ * — a string counts as its UTF-8 bytes — and no message, log line or error
+ * ever contains key bytes.
+ *
+ * @since 0.14.0
+ */
+export interface AuditIntegrityOptions {
+  /** Secret keys by key id; each at least 32 bytes (a string counts as its UTF-8 bytes). */
+  readonly keys: Readonly<Record<string, string | Uint8Array>>;
+  /** The key id new entries are signed with; must be a key of `keys`. */
+  readonly current: string;
+}
+
+/**
+ * Automatic recording configuration (M148 D6, D5). Recording is opt-in per
+ * family: `dataChanges` lists the entities whose repository writes become
+ * audit entries, and `authentication` turns on the sign-in trail.
+ *
+ * @since 0.14.0
+ */
+export interface AuditRecordOptions {
+  /** Record repository writes to these entities, inside the write's own transaction. */
+  readonly dataChanges?: {
+    readonly entities: readonly string[];
+    readonly before?: boolean;
+    /**
+     * The name of a NAMED `DatabasePlugin` instance whose writes this
+     * subscription records: the source is resolved from the derived
+     * `data-changes.<connection>` token — exactly the way `DatabasePlugin`
+     * derives the source its own instance registers, the bare capability for
+     * the default instance. A connection no plugin registered refuses with
+     * `AuditRecordingUnavailableError` at start; a name outside the token
+     * grammar refuses with a `TypeError` when the factory is called.
+     *
+     * @since 0.14.0
+     */
+    readonly connection?: string;
+  };
+  /**
+   * Record sign-in events (M148 D5): every event the auth plugin's
+   * `CAPABILITIES.AUTH_EVENTS` source delivers becomes one audit entry
+   * through `log()` — not a transaction scope, because a sign-in is not a
+   * data write and an audit sink that is down must not turn a good password
+   * into a failed login; a storage failure is logged at `warn` and never
+   * changes the sign-in. Refused with `AuditRecordingUnavailableError` at
+   * start when no auth plugin registered the source, and with a `TypeError`
+   * when the factory is called if the value is present and not `true`.
+   *
+   * @since 0.14.0
+   */
+  readonly authentication?: true;
 }

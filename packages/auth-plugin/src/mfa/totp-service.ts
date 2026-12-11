@@ -17,7 +17,11 @@
 import type { IAuthSessionService, IRequestContext, IRuntimeServices } from '@setu-ts/common';
 import { CAPABILITIES } from '@setu-ts/common';
 import type { ITotpStore } from '../stores/totp-store.ts';
-import { asPendingPromotion } from '../sign-in/auth-session-service.ts';
+import {
+  asPendingPromotion,
+  reportSignInEvent,
+  tenantIdOf,
+} from '../sign-in/auth-session-service.ts';
 import { toBuffer } from '../utils/buffer.ts';
 import { decodeBase32, encodeBase32 } from './base32.ts';
 import {
@@ -478,6 +482,10 @@ export class TotpService {
    * auth-session service to promote the pending record to the signed-in key. An
    * unconfirmed enrolment answers `'not-enrolled'`: see {@linkcode verify}.
    *
+   * A refused completion is reported as a `sign-in-failed`/`mfa` event (M148
+   * D5) — never carrying the submitted code; a completed one is reported by
+   * this service's `#reportCompleted` as a `signed-in`/`mfa` event.
+   *
    * @param ctx - The request context
    * @param code - The six-digit TOTP code
    * @returns The completion result
@@ -486,11 +494,13 @@ export class TotpService {
     const authSession = ctx.services.get<IAuthSessionService>(CAPABILITIES.AUTH_SESSION);
     const pending = authSession.pending(ctx);
     if (pending === null) {
+      this.#reportFailure(ctx, authSession, 'no-pending');
       return 'no-pending';
     }
 
     const result = await this.verify(pending.principal.id, code);
     if (result !== 'ok') {
+      this.#reportFailure(ctx, authSession, result, pending.principal.id);
       return result;
     }
 
@@ -498,9 +508,19 @@ export class TotpService {
     if (promotion === null) {
       // A service that will not promote its own pending record cannot complete
       // a sign-in: promotion and its TTL belong to the auth-session service.
+      this.#reportFailure(ctx, authSession, 'no-pending', pending.principal.id);
       return 'no-pending';
     }
-    return promotion.promotePending(ctx, 'otp');
+    const promoted = promotion.promotePending(ctx, 'otp');
+    if (promoted === 'signed-in') {
+      this.#reportCompleted(ctx, authSession, pending.principal.id);
+    } else {
+      // The pending record expired between the read above and the promotion:
+      // the step is already spent, and the refusal is reported like every
+      // other (D5).
+      this.#reportFailure(ctx, authSession, 'no-pending', pending.principal.id);
+    }
+    return promoted;
   }
 
   /**
@@ -513,6 +533,10 @@ export class TotpService {
    * A recovery code completes the second factor with method `'otp'`: RFC 8176
    * registers no recovery-code value, so a policy cannot tell the two apart.
    *
+   * A refused completion is reported as a `sign-in-failed`/`mfa` event (M148
+   * D5) — never carrying the submitted code; a completed one is reported by
+   * this service's `#reportCompleted` as a `signed-in`/`mfa` event.
+   *
    * @param ctx - The request context
    * @param code - The recovery code
    * @returns The completion result
@@ -524,19 +548,70 @@ export class TotpService {
     const authSession = ctx.services.get<IAuthSessionService>(CAPABILITIES.AUTH_SESSION);
     const pending = authSession.pending(ctx);
     if (pending === null) {
+      this.#reportFailure(ctx, authSession, 'no-pending');
       return 'no-pending';
     }
 
     const result = await this.verifyRecoveryCode(pending.principal.id, code);
     if (result !== 'ok') {
-      return result === 'locked' ? 'locked' : 'invalid';
+      const refusal: 'invalid' | 'locked' = result === 'locked' ? 'locked' : 'invalid';
+      this.#reportFailure(ctx, authSession, refusal, pending.principal.id);
+      return refusal;
     }
 
     const promotion = asPendingPromotion(authSession);
     if (promotion === null) {
+      this.#reportFailure(ctx, authSession, 'no-pending', pending.principal.id);
       return 'no-pending';
     }
-    return promotion.promotePending(ctx, 'otp');
+    const promoted = promotion.promotePending(ctx, 'otp');
+    if (promoted === 'signed-in') {
+      this.#reportCompleted(ctx, authSession, pending.principal.id);
+    } else {
+      // The pending record expired between the read above and the promotion:
+      // the step is already spent, and the refusal is reported like every
+      // other (D5).
+      this.#reportFailure(ctx, authSession, 'no-pending', pending.principal.id);
+    }
+    return promoted;
+  }
+
+  /**
+   * Reports one completed second-factor sign-in (M148 D5): the TOTP code or
+   * recovery code completed a pending sign-in with method `'mfa'`. Reported
+   * HERE because the promotion seam is synchronous by contract; the pending
+   * principal is server-side knowledge independent of the submitted code.
+   */
+  #reportCompleted(ctx: IRequestContext, authSession: IAuthSessionService, userId: string): void {
+    reportSignInEvent(authSession, {
+      type: 'signed-in',
+      method: 'mfa',
+      userId,
+      ...tenantIdOf(ctx),
+    });
+  }
+
+  /**
+   * Reports one refused second-factor completion (M148 D5): the method, the
+   * fixed reason, the pending principal when the server already knew it — it
+   * did, the pending record is read from the session before the code is
+   * checked — and the request's resolved tenant. Never the submitted code. A
+   * session service without the reporting seam reports nothing through
+   * {@linkcode reportSignInEvent}.
+   */
+  #reportFailure(
+    ctx: IRequestContext,
+    authSession: IAuthSessionService,
+    reason: 'invalid' | 'locked' | 'not-enrolled' | 'no-pending',
+    userId?: string,
+  ): void {
+    reportSignInEvent(authSession, {
+      type: 'sign-in-failed',
+      method: 'mfa',
+      reason: reason === 'invalid' ? 'invalid-code' : reason,
+      ...(userId === undefined ? {} : { userId }),
+      ...tenantIdOf(ctx),
+    });
   }
 }
 

@@ -116,3 +116,14 @@ export function createCoalescer(): Coalescer {
  * @internal
  */
 export const cacheCoalescer: Coalescer = createCoalescer();
+
+/**
+ * The process-wide registry for stale-while-revalidate background refreshes,
+ * kept apart from {@linkcode cacheCoalescer} so a refresh registers under the
+ * prefixed key alone and no ordinary load can ever join it. Shared per
+ * backend like the load registry, so services over one store share a refresh.
+ *
+ * @internal
+ * @since 0.14.0
+ */
+export const refreshCoalescer: Coalescer = createCoalescer();

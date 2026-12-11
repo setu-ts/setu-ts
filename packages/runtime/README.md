@@ -285,6 +285,11 @@ Platform coverage is not uniform, and the gaps are deliberate rather than pendin
 Workers `fs` is `undefined` (no edge filesystem), `workers`, `dns` and `createDnsResolver` are
 omitted, and `exit()` throws — there is no process to end.
 
+`createAsyncContext()` is backed by `AsyncLocalStorage` from `node:async_hooks` on every runtime,
+Workers included. A Worker whose compatibility date is before 2026-08-04 must set the
+`nodejs_compat` compatibility flag, which is on by default from that date; without it the Worker
+does not build.
+
 See the repository's
 [`PUBLIC_API.md`](https://github.com/setu-ts/setu-ts/blob/main/PUBLIC_API.md#runtimeplugin-setu-tsruntime)
 for the full API contract and

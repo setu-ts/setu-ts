@@ -20,6 +20,7 @@ import type { IRuntimeServices } from '@setu-ts/common';
 import { splitWorkerEnv } from '@setu-ts/common';
 
 import { mergeRuntimeServices } from '../../services/cross-runtime.ts';
+import { createAsyncContext } from '../../services/async-context.ts';
 
 /**
  * Injectable environment seam for Cloudflare Workers bindings.
@@ -82,6 +83,7 @@ export function createCloudflareRuntimeServices(
     version: () => '',
     hostname: () => '',
     env: vars,
+    createAsyncContext,
     exit: () => {
       throw new Error('Process exit is not supported in Cloudflare Workers');
     },

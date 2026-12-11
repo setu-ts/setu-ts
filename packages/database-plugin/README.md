@@ -69,6 +69,9 @@ await db.transaction(async (uow) => {
 });
 ```
 
+A `transaction()` call running inside another one's work on the same `DatabaseService` joins that
+transaction instead of opening its own — see [Transactions](#transactions).
+
 ## The repository surface
 
 <!-- version:history -->
@@ -227,6 +230,10 @@ await db.transaction(
 Omitting the option preserves each adapter's current default. A requested level is never silently
 downgraded: this package's adapters throw `UnsupportedIsolationLevelError`; D1 throws its own
 `CloudflareUnsupportedError` because plugins must not depend on one another.
+
+A nested `transaction()` call JOINS the outer transaction and cannot change its isolation: asking
+for a level the outer transaction is not running at throws `NestedTransactionOptionsError` before
+the nested work runs. See [Transactions](#a-nested-transaction-joins-the-caller).
 
 | Adapter                           | Supported isolation                                                                                |
 | --------------------------------- | -------------------------------------------------------------------------------------------------- |
@@ -484,22 +491,36 @@ await app.start({ port: 3000 });
 The factory is resolved in `onInit`, so `DatabasePlugin` may be registered before OR after the
 tenancy plugin — every `register()` phase completes before any `onInit`.
 
-The bridge supports the **`'column-per-tenant'`** strategy only: it conjoins the tenant column to
-every read and stamps it on every write (the column is spread LAST, so a caller's filter cannot
-override it, and stripped from every `update` payload, so no write can move a row between tenants).
-`'schema-per-tenant'` and `'database-per-tenant'` throw `TenantStoreStrategyUnsupportedError` at
-startup, because `IRepository` offers no schema or database switch. The tenant column comes from
-that strategy — `'tenant_id'` by default, `database: new ColumnPerTenant('org_id')` for another — so
-there is one place to name it. Lookups by key go through the repository's own `findById`, so an
-entity whose primary key is not `id` (a MongoDB `primaryKey: 'user_id'`, a composite key) is
-addressed the way its adapter is configured; the tenant column is then checked on the row that comes
-back. `update` and `delete` guard the tenant column in the write itself through `updateWhere` /
-`deleteWhere`, which every built-in non-transactional data source offers. A custom data source
-without them falls back to an ownership read followed by a key-addressed write: if the row is
-deleted and a row from another tenant is created under the same caller-supplied key in between, the
-write lands on that row (a `delete` still reports `true`; an `update` refuses to return the foreign
-row, but has already written it). Generated keys never reuse a key, so let the backend generate
-them, or implement the two members.
+The bridge serves all three isolation strategies. The **`'column-per-tenant'`** arm conjoins the
+tenant column to every read and stamps it on every write (the column is spread LAST, so a caller's
+filter cannot override it, and stripped from every `update` payload, so no write can move a row
+between tenants). The tenant column comes from that strategy — `'tenant_id'` by default,
+`database: new ColumnPerTenant('org_id')` for another — so there is one place to name it. Lookups by
+key go through the repository's own `findById`, so an entity whose primary key is not `id` (a
+MongoDB `primaryKey: 'user_id'`, a composite key) is addressed the way its adapter is configured;
+the tenant column is then checked on the row that comes back. `update` and `delete` guard the tenant
+column in the write itself through `updateWhere` / `deleteWhere`, which every built-in
+non-transactional data source offers. A custom data source without them falls back to an ownership
+read followed by a key-addressed write: if the row is deleted and a row from another tenant is
+created under the same caller-supplied key in between, the write lands on that row (a `delete` still
+reports `true`; an `update` refuses to return the foreign row, but has already written it).
+Generated keys never reuse a key, so let the backend generate them, or implement the two members.
+
+The **schema and database arms** are served by the same factory through
+`DatabaseTenantDataStoreOptions` —
+`createDatabaseTenantDataStore({ databases, maxOpen, acquireTimeoutMs, onClose })` — and a unit of
+work that touches a second tenant's schema throws `TenantSchemaConflictError`. The database arm
+refuses a tenant id that is not a string matching `^[A-Za-z0-9_-]{1,128}$` with the exported
+`TenantIdRefusedError` — answered `404 Not Found`, the same status the registry answers
+`Unknown Tenant` with by default — naming the grammar and never echoing the id, before
+`databases(tenantId)` runs, as the schema arm checks its names. `onClose(tenantId, options)` runs
+after a tenant's database service has closed — or after a build that failed once
+`databases(tenantId)` returned its options, the build error rethrown after the callback — with the
+options `databases(tenantId)` returned for it, so the application ends the pool it built — without
+it, a closed Drizzle service keeps its connections. `maxOpen` is not a connection bound: when every
+open service is leased and nothing is closing or building, the pool builds past it. Both arms, their
+refusals and their budgets are documented in the
+[multi-tenancy-plugin README](https://github.com/setu-ts/setu-ts/tree/main/packages/multi-tenancy-plugin#isolation-strategies).
 
 The bridge also implements the optional `updateWhere` / `deleteWhere` of `ITenantDataStore` (M128),
 so a tenant repository supports conditional writes and `updateVersioned`. Your `where` and the
@@ -1756,6 +1777,7 @@ to 400 when the call names an entity. The same status can require different clie
 | Unavailable: SQLSTATE class `08`, `57P01`/`57P03`, Prisma `P1001`/`P2028`, adapter kind `DatabaseNotReachable`, mysql2 `ER_SERVER_SHUTDOWN`, libsql `SQLITE_BUSY`, MongoDB network/server-selection/wait-queue/pool-cleared names, Bigtable gRPC `14`, Cosmos `429`/`503`, `NetworkingError` and the connection-fault errno family | `DatabaseUnavailableError`, reason `unreachable`      | 503           |
 | Connection limit: SQLSTATE `53300`, Prisma `P2037`, adapter kind `TooManyConnections`, mysql2 `ER_CON_COUNT_ERROR`/`ER_TOO_MANY_USER_CONNECTIONS`                                                                                                                                                                                  | `DatabaseUnavailableError`, reason `unreachable`      | 503           |
 | pg-pool acquire timeout: exact message `timeout exceeded when trying to connect`, with no string code in the chain                                                                                                                                                                                                                 | `DatabaseUnavailableError`, reason `pool-saturated`   | 503           |
+| Per-tenant pool wait: `acquireTimeoutMs` elapsed at the `maxOpen` bound, no slot freed (M148 D39)                                                                                                                                                                                                                                  | `DatabaseUnavailableError`, reason `pool-saturated`   | 503           |
 | New pg connection handshake timeout: `Connection terminated due to connection timeout`, with no string code in the chain                                                                                                                                                                                                           | `DatabaseUnavailableError`, reason `unreachable`      | 503           |
 | Bound elapsed: `Query read timeout`, `TimeoutError`, Cosmos `code: 'TimeoutError'`, Bigtable gRPC `4` (`DEADLINE_EXCEEDED`), Prisma `P1008`, adapter kind `SocketTimeout`, MongoDB `MongoNetworkTimeoutError`/`MongoOperationTimeoutError`                                                                                         | `DatabaseTimeoutError`, reason `bound`                | 504           |
 | Connection lost mid-call: Prisma `P1017`, adapter kind `ConnectionClosed`, mysql2 `PROTOCOL_CONNECTION_LOST`, the pg terminated-connection anchor, namespaced mariadb `45009`, or `TimeoutError` with `ECONNRESET`/`EPIPE`                                                                                                         | `DatabaseTimeoutError`, reason `connection-lost`      | 504           |
@@ -1781,10 +1803,11 @@ Under `rfc9457`, classified errors carry a problem `type` from `DATABASE_PROBLEM
 `@setu-ts/common`; the `default` response format is unchanged. `SerializationConflictError.reason`
 distinguishes `write-conflict` from `lock-timeout`, and `DatabaseTimeoutError.reason` distinguishes
 `bound` from `connection-lost`. A pg-pool acquire timeout is `DatabaseUnavailableError` with
-`reason: 'pool-saturated'` and type `database-pool-saturated`; other unavailable failures use
-`reason: 'unreachable'` and type `database-unavailable`. The mariadb pool timeout `45028` stays
-`unreachable`. Repository value refusals include SQLSTATE `22001`, Prisma `P2000`/`P2020` and
-`LengthMismatch`/`ValueOutOfRange`, and mysql2 length/range codes, as `InvalidFieldValueError`. See
+`reason: 'pool-saturated'` and type `database-pool-saturated` — so is the tenant pool's bounded
+acquire wait (M148 D39); other unavailable failures use `reason: 'unreachable'` and type
+`database-unavailable`. The mariadb pool timeout `45028` stays `unreachable`. Repository value
+refusals include SQLSTATE `22001`, Prisma `P2000`/`P2020` and `LengthMismatch`/`ValueOutOfRange`,
+and mysql2 length/range codes, as `InvalidFieldValueError`. See
 [Database problem types](https://github.com/setu-ts/setu-ts/blob/main/docs/problem-types.md) for all
 eleven types, titles and client actions.
 
@@ -2081,6 +2104,144 @@ const user = await db.transaction(async (uow) => {
 });
 ```
 
+### A nested `transaction()` joins the caller
+
+A `transaction()` call running inside another one's work — the same async flow, on the same
+`DatabaseService` — JOINS the outer transaction: it runs its work on the outer unit of work and
+opens no transaction of its own. There is no savepoint: an inner failure never rolls the outer
+transaction back on its own. The join is found through the runtime's ambient context
+(`IRuntimeServices.createAsyncContext`, which `DatabaseService` holds one of per service); a
+transaction of a DIFFERENT `DatabaseService` — a per-tenant service — is never joined.
+
+If the inner work throws, the whole transaction becomes rollback-only: the error propagates, and if
+the outer work catches it and returns anyway, the outer transaction rolls back and the outer
+`transaction()` call rejects with `TransactionRollbackOnlyError`. A rejected data-change delivery —
+a listener rejection, caught or not (D35) — marks the transaction rollback-only the same way, so a
+work that swallows it still gets `TransactionRollbackOnlyError` at commit. A nested call cannot
+change the outer transaction's isolation: asking for a level the outer transaction is not running at
+throws `NestedTransactionOptionsError` before the nested work runs. Both are programmer errors with
+no status hint: each stays a masked `500`.
+
+Without `createAsyncContext` on the runtime, every nested call keeps opening its own transaction, as
+before; `DatabasePlugin` logs one `warn` at registration naming the missing seam. Every runtime
+adapter provides the member — a Worker whose compatibility date is before 2026-08-04 needs the
+`nodejs_compat` compatibility flag, which is on by default from that date; see the
+[runtime README](https://github.com/setu-ts/setu-ts/tree/main/packages/runtime#scope).
+
+After the outer transaction ends — commit, rollback or throw — work it scheduled and run later opens
+its OWN transaction: the ambient context no longer carries the finished one.
+
+### Deferring work until the caller's transaction settles
+
+`DatabasePlugin` registers an `ITransactionScope` — a `@setu-ts/common` contract — beside the
+database service: the default instance under the bare `CAPABILITIES.TRANSACTION_SCOPE` token, a
+named instance under `transaction-scope.<name>`, an equivalent object either way.
+`onSettled(callback)` registers `callback` on every transaction open (not `done`) in the calling
+async context across the live services — per-tenant services included, since they are
+`DatabaseService` instances too — and invokes it once after all of them have ended, with `committed`
+true only when every one committed. It returns `false`, registering nothing, when none is open, so
+the caller then runs its work immediately; a throwing callback is logged at `warn` by the settling
+transaction and never reaches the transaction's caller. `isOpen()` reports — registering nothing —
+whether any live service has an open (not `done`) transaction in the calling async context, so a
+caller that must choose its path before doing the work can ask first: the cache's `getOrSet` takes
+the joined loader path when it answers true and the coalesced path when it does not. No context is
+ever cleared and no `run` chain is built: a transaction ends on its own terms, and the callback is
+owed that moment. Reach for it when work a caller's request triggered must run AFTER that caller's
+transaction rather than inside it: the cache plugin resolves its configured transaction-scope token
+at call time — the bare token by default, `CachePlugin({ transactionScope })` for a named instance —
+so inside an open transaction a `getOrSet` miss runs its loader joined (it sees the caller's own
+writes) and writes the cache only after the transaction commits, and a stale hit starts its refresh
+after the transaction ends.
+
+### Only the unit of work writes inside it
+
+`db.getRepository()` returns the outer-scope repository even inside a transaction, and a write
+through it never runs inside the caller's transaction. Only `uow.getRepository()` — or a nested
+`transaction()`, which joins — writes inside the transaction. A watched entity's write through
+`db.getRepository()` runs in a transaction of its OWN, so the write and its data-change listeners
+commit or roll back together — but only when no transaction is open on that service. Inside an open
+one it throws `OuterWriteInTransactionError` before any transaction opens: the second transaction
+could wait on the first forever, nothing is written, and catching the refusal does not make the
+caller's transaction rollback-only. The refusal reads the service's ambient context, so on a runtime
+without `createAsyncContext` nothing is refused and the second transaction can still wait on the
+first. Deliberate writes that must not join the caller's transaction — an outbox relay, an audit on
+failure — keep their own scope only for an UNWATCHED entity, whose write opens no transaction, or
+after the caller's transaction has ended; inside an open transaction a watched entity's write is the
+refusal above.
+
+Once a transaction's work has settled — committed, rolled back or thrown — its unit of work is
+ended. A `getRepository()` on it, or any call through a repository it handed out, then throws
+`Error: The unit of work has ended: its transaction was committed or rolled back`, instead of
+reaching a transaction that is over.
+
+## Data-change hooks
+
+`DatabasePlugin` registers an `IDataChangeSource` (a `@setu-ts/common` contract) under
+`CAPABILITIES.DATA_CHANGES` beside the database service; a named instance registers under
+`data-changes.<name>`, so a named connection never claims the default's source. Applications and
+plugins subscribe to the writes they care about instead of wrapping every call site:
+
+```typescript
+import type { IPlugin, IPluginContext, IDataChangeSource } from '@setu-ts/common';
+import { CAPABILITIES } from '@setu-ts/common';
+
+export const OrderAuditPlugin: IPlugin = {
+  name: 'order-audit',
+  version: '1.0.0',
+  register(ctx: IPluginContext): void {
+    // onInit is the first phase at which the registry holds every capability.
+    ctx.lifecycle.onInit(() => {
+      const changes = ctx.services.get<IDataChangeSource>(CAPABILITIES.DATA_CHANGES);
+      const unsubscribe = changes.subscribe(
+        { entities: ['Order'], before: true },
+        async (event) => {
+          // event.entity, event.operation ('create' | 'update' | 'delete'),
+          // event.id, event.before, event.after, event.scope
+        },
+      );
+      ctx.lifecycle.onClose(() => unsubscribe());
+    });
+  },
+};
+```
+
+`subscribe({ entities, before? }, listener)` returns an unsubscribe function; calling it twice is a
+no-op. A non-array `entities` — a string is refused, not iterated — an empty list, or a non-string
+or empty entity throws `TypeError` before anything is registered. Listeners run in subscription
+order, one at a time, AFTER the write returned and INSIDE the write's own transaction; the first
+rejection propagates unchanged and later listeners do not run, so a listener failure rolls the write
+back — and, since D35, whether or not the work sees it: a rejection the work catches inside
+`db.transaction(...)` marks the transaction rollback-only, so the commit throws
+`TransactionRollbackOnlyError` and the write is rolled back anyway. A watched entity's write made
+OUTSIDE a transaction runs in its own transaction, so the write and its listeners are atomic with
+each other. The same write through a `db.getRepository()` repository INSIDE an open transaction of
+the same service throws `OuterWriteInTransactionError` before any transaction opens, because a
+second transaction could wait on the first forever. The refusal reads the service's ambient context,
+so on a runtime without `createAsyncContext` nothing is refused and the second transaction can still
+wait on the first. Nothing is written, and catching it does not make the open transaction
+rollback-only. Write through `uow.getRepository()` inside the transaction, or after it ends.
+Unwatched entities are unaffected.
+
+`before` is read — one extra `findById` — only when a subscriber asked for it: one extra read per
+watched update and delete, never on `create`. The read runs through the same classified path as the
+write, so a driver error from it reaches the caller classified like any other. On `create` the
+event's `id` is the created row's `id` field when that is a string or number, and is otherwise
+absent: a composite key is read from `after`. On `delete` the event carries no `after`: the removed
+row is not returned.
+
+These paths emit: `create`, `update`, `delete`, `updateWhere`, `deleteWhere`, and the versioned
+writes `updateVersioned` / `deleteVersioned`, which go through `updateWhere` / `deleteWhere`. These
+do not: `query()`, the typed Drizzle seam, a write a listener makes through the event's `scope` (the
+recursion guard), and a write that changed nothing — a missing row or a failed precondition.
+
+On the memory and D1 adapters the transaction-scoped data source has no conditional writes, so an
+outside-transaction `updateWhere`, `deleteWhere` or versioned write on a WATCHED entity is refused
+by name with `UnsupportedQueryFeatureError` (`'conditional-write'`, 501) instead of running outside
+the transaction: the refusal message names the missing member, as the repository's own refusal does.
+
+On an entity with field encryption, each encrypted field present in `before` or `after` is the fixed
+string `'[encrypted]'`; the value the write returns to its caller still carries the plaintext.
+
 ## Exports
 
 | Export                                    | Kind      |
@@ -2135,14 +2296,19 @@ const user = await db.transaction(async (uow) => {
 | `MissingKeyColumnError`                   | class     |
 | `MongoAdapter`                            | class     |
 | `MongoTransactionUnavailableError`        | class     |
+| `NestedTransactionOptionsError`           | class     |
 | `NotNullViolationError`                   | class     |
 | `OutboxStoreUnavailableError`             | class     |
+| `OuterWriteInTransactionError`            | class     |
 | `PrismaAdapter`                           | class     |
 | `PrismaRepository`                        | class     |
 | `SerializationConflictError`              | class     |
 | `TenantColumnUnresolvedError`             | class     |
+| `TenantIdRefusedError`                    | class     |
+| `TenantSchemaConflictError`               | class     |
 | `TenantStoreStrategyUnsupportedError`     | class     |
 | `TransactionalStoreUnavailableError`      | class     |
+| `TransactionRollbackOnlyError`            | class     |
 | `UnitOfWork`                              | class     |
 | `UnknownPayloadFieldError`                | class     |
 | `UnsupportedFilterOperatorError`          | class     |
@@ -2196,6 +2362,7 @@ const user = await db.transaction(async (uow) => {
 | `DatabasePoolCapacity`                    | interface |
 | `DatabaseReadinessOptions`                | interface |
 | `DatabaseRoleSourceOptions`               | interface |
+| `DatabaseTenantDataStoreOptions`          | interface |
 | `DatabaseTenantRegistryOptions`           | interface |
 | `DrizzleAdapterOptions`                   | interface |
 | `DrizzleCompositeKeyOptions`              | interface |

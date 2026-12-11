@@ -105,6 +105,7 @@ export function mergeRuntimeServices(
     | 'onFatalError'
     | 'reportError'
     | 'waitUntil'
+    | 'createAsyncContext'
   >,
 ): IRuntimeServices {
   return {

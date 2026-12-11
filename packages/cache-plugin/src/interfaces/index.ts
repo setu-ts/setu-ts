@@ -4,10 +4,10 @@
  * @module
  */
 
-import type { IRequestContext } from '@setu-ts/common';
+import type { ICacheStore, IRequestContext } from '@setu-ts/common';
 
 /** Supported cache store backends. */
-export type CacheStoreType = 'memory' | 'redis' | 'noop';
+export type CacheStoreType = 'memory' | 'redis' | 'noop' | 'custom';
 
 /**
  * Options for creating a cache store backend.
@@ -38,6 +38,45 @@ export interface CacheStoreOptions {
    * @since 0.9.0
    */
   commandTimeoutMs?: number;
+  /**
+   * The application-built cache store wrapped by the `'custom'` arm
+   * (M148 §3.9). Required with `store: 'custom'` and refused with every
+   * other arm — both checked when `CachePlugin(...)` is called, before any
+   * application exists. The application owns the store's lifecycle and
+   * connections: the plugin never connects or disconnects it, and its health
+   * indicator forwards an `isHealthy` the store itself carries and otherwise
+   * reports `reachable: 'unknown'`.
+   *
+   * @since 0.14.0
+   */
+  store?: ICacheStore;
+}
+
+/**
+ * Options for `CacheService.getOrSet`'s third argument.
+ *
+ * A plain number keeps the pre-0.14.0 meaning: the TTL of the produced
+ * value. Adding `staleSeconds` turns the entry into a stale-while-revalidate
+ * envelope: a fresh hit returns it, a stale hit returns it while ONE
+ * background refresh runs through the coalescer, and a refresh failure keeps
+ * serving it.
+ *
+ * @since 0.14.0
+ */
+export interface GetOrSetOptions {
+  /**
+   * TTL of the produced value in seconds; falls back to the service's
+   * default TTL. A stale window needs a fresh window: `staleSeconds` with no
+   * TTL from either source throws `RangeError`.
+   */
+  readonly ttlSeconds?: number;
+  /**
+   * Length of the stale window in seconds, added to the store TTL
+   * (`ttlSeconds + staleSeconds`) so the entry outlives the window it must
+   * keep serving. Must be a finite number >= 0 or `getOrSet` throws
+   * `RangeError`; `0` makes the entry stale as soon as it is written.
+   */
+  readonly staleSeconds?: number;
 }
 
 /**
@@ -65,6 +104,22 @@ export interface CachePluginOptions {
   name?: string;
   /** Store-specific options. */
   options?: CacheStoreOptions;
+  /**
+   * The capability token of the transaction scope this cache defers through
+   * (M148 D26/D27): the `onSettled` seam is resolved at CALL time under
+   * this token, so an application whose database instances are all NAMED
+   * passes the derived name (`'transaction-scope.<name>'`). Defaults to the
+   * bare `CAPABILITIES.TRANSACTION_SCOPE`. Checked with
+   * `createCapabilityToken` when `CachePlugin(...)` is called — a name
+   * outside the token grammar throws `TypeError` there, before any
+   * application exists. When set, the token is ALSO added to the plugin's
+   * `dependencies` (M148 D30), so startup fails with the kernel's
+   * missing-dependency error naming the token when nothing provides it; the
+   * default bare token stays optional.
+   *
+   * @since 0.14.0
+   */
+  transactionScope?: string;
   /**
    * Opt-in cache operation counters for the local diagnostics connector
    * (M98i). Absent (the default) registers an inert `disabled` source under

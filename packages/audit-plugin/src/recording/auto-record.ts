@@ -1,0 +1,253 @@
+/**
+ * Automatic recording (M148 D5/D6) — the subscriptions `AuditPlugin` opens
+ * at `onInit` when `record` is configured: against the data-change source for
+ * `record.dataChanges` (`CAPABILITIES.DATA_CHANGES` itself, or the derived
+ * `data-changes.<connection>` token when a named `DatabasePlugin` instance is
+ * named, M148 D16(b)), and against auth-plugin's `CAPABILITIES.AUTH_EVENTS`
+ * for `record.authentication` (M148 D5) — each sign-in completion, refusal
+ * and sign-out the source delivers (best-effort: the source drops events
+ * past its backlog cap and skips a listener whose call outlived its limit),
+ * as `{ action, resource: 'session', result, userId?,
+ * metadata: { method, reason?, tenantId? } }`.
+ *
+ * The listener writes through the audit service's own logging path, so
+ * redaction and integrity apply exactly as for `log()`, and through the
+ * event's scope, so the audit row commits or rolls back with the change it
+ * records: a listener rejection — a storage failure — propagates and the data
+ * change rolls back with it. No change without its audit row.
+ *
+ * @module
+ * @since 0.14.0
+ */
+import type {
+  AuditEntry,
+  AuthenticationEvent,
+  CapabilityToken,
+  DataChangeEvent,
+  DataChangeSubscription,
+  EntityKey,
+  IAuditLogger,
+  IDataChangeSource,
+  IPluginContext,
+} from '@setu-ts/common';
+import { CAPABILITIES } from '@setu-ts/common';
+import type { AuditRecordOptions, IAuditStorage } from '../interfaces/index.ts';
+import { AuditRecordingUnavailableError } from '../errors.ts';
+import { canonicalJson } from '../integrity/integrity.ts';
+
+/**
+ * The one line a failing authentication-record write produces: the message
+ * names no event field, because the entry may carry a user id, and no storage
+ * error text, because the sink's own message may quote anything it touched.
+ *
+ * @since 0.14.0
+ */
+export const AUTHENTICATION_RECORD_WARNING =
+  'audit-plugin: failed to record an authentication event in the audit trail; the sign-in is unchanged';
+
+/**
+ * Opens the data-change recording for one configured `AuditPlugin`.
+ *
+ * Refuses, by name, when the configured family has no source to subscribe to:
+ * the token the source is registered under — `CAPABILITIES.DATA_CHANGES`, or
+ * the derived `data-changes.<connection>` a named `DatabasePlugin` instance
+ * registers (M148 D16(b)) — when no such plugin is, and a storage without
+ * `appendIn` when the audit row could not join the write's own transaction.
+ * The database storage's own table is removed from the watch list — the audit
+ * table is never recorded, even when listed — and when nothing is left the
+ * plugin subscribes to nothing.
+ *
+ * @param ctx - The plugin context, for the service registry
+ * @param logger - The audit service the plugin registered
+ * @param storage - The configured storage backend
+ * @param options - The validated `record.dataChanges` options
+ * @param sourceToken - The data-change source token the subscription reads:
+ *   the bare capability or the derived `data-changes.<connection>`, derived
+ *   by the plugin exactly the way `DatabasePlugin` derives it
+ * @param auditTable - The database storage's own table name, or `undefined`
+ *   when the storage is not the database backend
+ * @returns The unsubscribe function, called on the plugin's shutdown
+ * @throws {AuditRecordingUnavailableError} When no plugin registered
+ *   `sourceToken`, or the storage has no `appendIn`
+ * @since 0.14.0
+ */
+export function subscribeToDataChanges(
+  ctx: IPluginContext,
+  logger: IAuditLogger,
+  storage: IAuditStorage,
+  options: NonNullable<AuditRecordOptions['dataChanges']>,
+  sourceToken: CapabilityToken,
+  auditTable: string | undefined,
+): () => void {
+  if (!ctx.services.has(sourceToken)) {
+    throw new AuditRecordingUnavailableError(
+      sourceToken === CAPABILITIES.DATA_CHANGES
+        ? 'audit record.dataChanges needs a database plugin registering CAPABILITIES.DATA_CHANGES'
+        : `audit record.dataChanges needs a database plugin registering '${sourceToken}'`,
+    );
+  }
+  if (storage.appendIn === undefined) {
+    throw new AuditRecordingUnavailableError(
+      "audit record.dataChanges needs a storage with appendIn (storage: 'database')",
+    );
+  }
+  // The audit table is never recorded, even when listed. A storage without a
+  // table name excludes nothing — every entity is a string, so `entity !==
+  // undefined` holds for each of them.
+  const entities = options.entities.filter((entity) => entity !== auditTable);
+  if (entities.length === 0) {
+    // The audit table was the only entity listed: there is nothing to watch,
+    // and the audit table is never recorded even when listed.
+    return (): void => {};
+  }
+  const source = ctx.services.get<IDataChangeSource>(sourceToken);
+  const subscription: DataChangeSubscription =
+    options.before === undefined ? { entities } : { entities, before: options.before };
+  return source.subscribe(subscription, (event) => recordDataChange(event, logger));
+}
+
+/**
+ * Records one data change through the service's own logging path:
+ * `{ action: event.operation, resource: event.entity, resourceId, before,
+ * after, result: 'success' }` written with `{ scope: event.scope }`, so the
+ * row joins the change's transaction and redaction and integrity apply
+ * exactly as for `log()`. `before` is omitted when the event carries none or
+ * a null one; `after` when the event carries none (a delete); `resourceId`
+ * when the write carried no key.
+ *
+ * A rejection — the storage's `appendIn` failing — propagates unchanged, so
+ * the data change rolls back with its audit row.
+ *
+ * @param event - The write's event
+ * @param logger - The audit service the plugin registered
+ * @returns A promise that settles when the audit row is written, or rejects
+ *   with the storage failure
+ * @since 0.14.0
+ */
+async function recordDataChange(event: DataChangeEvent, logger: IAuditLogger): Promise<void> {
+  const entry: { -readonly [Key in keyof AuditEntry]: AuditEntry[Key] } = {
+    action: event.operation,
+    resource: event.entity,
+    result: 'success',
+  };
+  const resourceId = dataChangeResourceId(event.id);
+  if (resourceId !== undefined) entry.resourceId = resourceId;
+  if (event.before != null) entry.before = event.before;
+  if (event.after !== undefined) entry.after = event.after;
+  await logger.log(entry, { scope: event.scope });
+}
+
+/**
+ * Maps an event's key to the audit `resourceId`: a string or number id
+ * stringifies, a composite record becomes its canonical sorted-key JSON (the
+ * same form {@linkcode canonicalAuditJson} produces), and an absent key is
+ * omitted.
+ *
+ * @param id - The event's `id`, when the write carried one
+ * @returns The resource id, or `undefined` to omit it
+ * @since 0.14.0
+ */
+export function dataChangeResourceId(id: EntityKey | undefined): string | undefined {
+  if (id === undefined) return undefined;
+  if (typeof id === 'string' || typeof id === 'number') return String(id);
+  return canonicalJson(id);
+}
+
+/**
+ * Opens the authentication-event recording for one configured `AuditPlugin`
+ * (M148 D5): the subscription against `CAPABILITIES.AUTH_EVENTS` that
+ * `record.authentication` configures.
+ *
+ * Refuses, by name, when no auth plugin registered the source: without
+ * `signIn` configured, `AuthPlugin` registers no event source and there are
+ * no sign-ins to record.
+ *
+ * @param ctx - The plugin context, for the service registry and the warn line
+ * @param logger - The audit service the plugin registered
+ * @returns The unsubscribe function, called on the plugin's shutdown
+ * @throws {AuditRecordingUnavailableError} When `CAPABILITIES.AUTH_EVENTS`
+ *   has no provider
+ * @since 0.14.0
+ */
+export function subscribeToAuthenticationEvents(
+  ctx: IPluginContext,
+  logger: IAuditLogger,
+): () => void {
+  if (!ctx.services.has(CAPABILITIES.AUTH_EVENTS)) {
+    throw new AuditRecordingUnavailableError(
+      'audit record.authentication needs an auth plugin registering CAPABILITIES.AUTH_EVENTS',
+    );
+  }
+  const source = ctx.services.get(CAPABILITIES.AUTH_EVENTS);
+  return source.subscribe((event) => recordAuthenticationEvent(event, logger, ctx));
+}
+
+/**
+ * Records one authentication event through the service's own logging path:
+ * `{ action: 'sign-in' | 'sign-in-failed' | 'sign-out', resource: 'session',
+ * result, userId?, metadata: { method, reason?, tenantId? } }` written WITHOUT a scope —
+ * a sign-in is not a data write, so the entry does not join a transaction —
+ * and redaction and integrity apply exactly as for `log()`.
+ *
+ * A storage failure is the trail's problem, never the sign-in's: it is
+ * logged at {@linkcode AUTHENTICATION_RECORD_WARNING} — message only — and
+ * this resolves, so the sign-in proceeds unchanged and the event source's
+ * own listener guard never fires for a sink that is down.
+ *
+ * @param event - The sign-in event to record
+ * @param logger - The audit service the plugin registered
+ * @param ctx - The plugin context, for the warn line
+ * @since 0.14.0
+ */
+async function recordAuthenticationEvent(
+  event: AuthenticationEvent,
+  logger: IAuditLogger,
+  ctx: IPluginContext,
+): Promise<void> {
+  const entry: { -readonly [Key in keyof AuditEntry]: AuditEntry[Key] } = {
+    action: authenticationAction(event.type),
+    resource: 'session',
+    result: event.type === 'sign-in-failed' ? 'failure' : 'success',
+    ...(event.userId === undefined ? {} : { userId: event.userId }),
+    metadata: {
+      method: event.method,
+      ...(event.reason === undefined ? {} : { reason: event.reason }),
+      // The request's resolved tenant, when the event carried one — server
+      // -side knowledge the audit row keeps with the rest of the event.
+      ...(event.tenantId === undefined ? {} : { tenantId: event.tenantId }),
+    },
+  };
+  try {
+    await logger.log(entry);
+  } catch {
+    try {
+      ctx.logger?.warn(AUTHENTICATION_RECORD_WARNING);
+    } catch {
+      // A throwing logger must not abort the listener either.
+    }
+  }
+}
+
+/**
+ * Maps an event's type to the audit `action` vocabulary: the completed
+ * sign-in is `'sign-in'`, the refusal `'sign-in-failed'`, the sign-out
+ * `'sign-out'`.
+ *
+ * @param type - The event's type
+ * @returns The audit action
+ * @since 0.14.0
+ */
+export function authenticationAction(type: AuthenticationEvent['type']): string {
+  switch (type) {
+    case 'signed-in':
+      return 'sign-in';
+    case 'sign-in-failed':
+      return 'sign-in-failed';
+    case 'signed-out':
+      return 'sign-out';
+    default: {
+      const unreachable: never = type;
+      throw new Error(`Unknown authentication event type: ${String(unreachable)}`);
+    }
+  }
+}

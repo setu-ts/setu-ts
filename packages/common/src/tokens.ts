@@ -145,6 +145,17 @@ export const CAPABILITIES = {
    * @since 0.8.0
    */
   AUTH_SESSION: 'auth-session' as StandardCapabilityToken<'auth-session'>,
+  /**
+   * Authentication events — the `IAuthEventSource` `@setu-ts/auth-plugin`
+   * registers when its `signIn` option is configured: every sign-in
+   * completion, refusal and sign-out, so a consumer (the audit plugin's
+   * `record.authentication`) sees the sign-in trail without the application
+   * wiring anything. A failed event never carries the submitted identifier
+   * or secret.
+   *
+   * @since 0.14.0
+   */
+  AUTH_EVENTS: 'auth-events' as StandardCapabilityToken<'auth-events'>,
   /** Job scheduling (cron, delayed, recurring). */
   SCHEDULER: 'scheduler' as StandardCapabilityToken<'scheduler'>,
   /** Metrics collection. */
@@ -360,6 +371,28 @@ export const CAPABILITIES = {
    * @since 0.9.0
    */
   OUTBOX: 'outbox' as StandardCapabilityToken<'outbox'>,
+  /**
+   * Data changes — the `IDataChangeSource` `@setu-ts/database-plugin`
+   * registers (`data-changes.<name>` for a named database instance): every
+   * repository write to a subscribed entity, seen inside the write's own
+   * transaction, so a listener failure rolls the write back and a listener's
+   * own write commits or rolls back with it.
+   *
+   * @since 0.14.0
+   */
+  DATA_CHANGES: 'data-changes' as StandardCapabilityToken<'data-changes'>,
+  /**
+   * Transaction scope — the `ITransactionScope` `@setu-ts/database-plugin`
+   * registers (`transaction-scope.<name>` for a named database instance):
+   * `onSettled(callback)` registers `callback` on every transaction open in
+   * the calling async context across the live services and invokes it once
+   * after all of them have ended, so a background refresh or `getOrSet`
+   * write waits for the caller's transaction to settle instead of running
+   * inside it.
+   *
+   * @since 0.14.0
+   */
+  TRANSACTION_SCOPE: 'transaction-scope' as StandardCapabilityToken<'transaction-scope'>,
   /**
    * Consumer inbox — the `IInbox` the messaging plugin registers when its
    * `inbox` option is set (`inbox.<name>` for a named messaging instance).

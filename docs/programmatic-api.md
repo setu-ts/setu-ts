@@ -528,6 +528,12 @@ interface IRuntimeServices {
   onSignal?(signal: RuntimeSignal, handler: () => void): void;
   onFatalError?(handler: (error: unknown, origin: FatalErrorOrigin) => void): () => void;
   waitUntil?(promise: Promise<unknown>): void;
+  createAsyncContext?<T>(): IAsyncContext<T>;
+}
+
+interface IAsyncContext<T> {
+  run<R>(value: T, fn: () => R): R;
+  get(): T | undefined;
 }
 
 interface DnsResolverOptions {
@@ -558,6 +564,10 @@ absent on Cloudflare Workers.
 servers and bounds each whole lookup by a positive `timeoutMs` (zero leaves only the runtime's own
 timeout); invalid options throw `RangeError`. Node, Bun and Deno provide it; it is absent on
 Cloudflare Workers.
+
+`createAsyncContext` (since 0.14.0) returns a new async context: `run(value, fn)` makes `value` what
+`get()` returns inside `fn` and everything it awaits or schedules. Every runtime adapter provides it
+through `AsyncLocalStorage`; the database plugin uses it to join nested transactions.
 
 ### Runtime Platform
 

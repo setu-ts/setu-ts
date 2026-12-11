@@ -27,6 +27,7 @@ import * as nodeFs from 'node:fs/promises';
 import { createReadStream as nodeCreateReadStream } from 'node:fs';
 import process from 'node:process';
 import { mergeRuntimeServices } from '../../services/cross-runtime.ts';
+import { createAsyncContext } from '../../services/async-context.ts';
 import {
   createNodeFatalErrorObserver,
   processFatalErrors,
@@ -266,5 +267,6 @@ export function createNodeRuntimeServices(
     workers,
     dns,
     createDnsResolver,
+    createAsyncContext,
   });
 }

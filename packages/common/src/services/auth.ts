@@ -175,7 +175,15 @@ export interface IAuthService {
    */
   authenticate(request: IRequest): Promise<IPrincipal | null>;
   /**
-   * Verify credentials for a login flow (e.g., username/password).
+   * Verify credentials for a login flow (e.g., username/password). When
+   * auth-plugin's `signIn` option and its `local.verify` callback are both
+   * configured, a refusal (`null`) is also
+   * reported as a `sign-in-failed` / `password` / `invalid-credentials`
+   * authentication event (M148 D5) — so re-checking a password before a
+   * sensitive action records a failed sign-in. The submitted identifier and
+   * secret are never carried. The event's delivery is detached: this method
+   * answers `null` whether or not listeners are done.
+   *
    * @param request - Optional request for application tenant-scoped lookups
    *
    * @param credentials - The credentials to verify

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { IPluginContext } from '@setu-ts/common';
+import type { ICacheStore, IPluginContext } from '@setu-ts/common';
 import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
 
 import { CachePlugin } from '../../src/plugin/cache-plugin.ts';
@@ -415,6 +415,89 @@ describe('CachePlugin', () => {
       // ambient one. The old code armed an ambient timer and this saw zero.
       expect(timerCalls.length).toBe(1);
       expect(timerCalls[0]?.ms).toBe(2000);
+    });
+  });
+
+  describe('stale-while-revalidate runtime wiring (M148 §3.8)', () => {
+    /** The registered service with getOrSet's surface, as the middleware sees it. */
+    type ServiceWithGetOrSet = ICacheStore & {
+      getOrSet<T>(
+        key: string,
+        factory: () => Promise<T>,
+        options?: { ttlSeconds?: number; staleSeconds?: number },
+      ): Promise<T>;
+    };
+
+    /** A fake runtime whose WALL clock, uuid and waitUntil the test controls. */
+    function controlledRuntime(ctx: IPluginContext): {
+      advance: (ms: number) => void;
+      handed: Array<Promise<unknown>>;
+    } {
+      let wall = 1_000_000;
+      let writes = 0;
+      const handed: Array<Promise<unknown>> = [];
+      const runtime = ctx.runtime as {
+        now: () => number;
+        uuid: () => string;
+        waitUntil: (promise: Promise<unknown>) => void;
+      };
+      runtime.now = (): number => wall;
+      // Every envelope write takes a fresh id (D18): a counter stands in for
+      // the runtime's uuid().
+      runtime.uuid = (): string => `w-${++writes}`;
+      runtime.waitUntil = (promise: Promise<unknown>): void => {
+        handed.push(promise);
+      };
+      return {
+        advance: (ms: number): void => {
+          wall += ms;
+        },
+        handed,
+      };
+    }
+
+    it('hands the service a runtime reading ctx.runtime.now and ctx.runtime.waitUntil', async () => {
+      const { ctx, registered } = createFakeContext();
+      const clock = controlledRuntime(ctx);
+      const plugin = CachePlugin();
+      await plugin.register(ctx);
+      const cache = registered.get(CAPABILITIES.CACHE) as ServiceWithGetOrSet;
+      let calls = 0;
+      const factory = (): Promise<string> => {
+        calls++;
+        return Promise.resolve(`v${calls}`);
+      };
+      const options = { ttlSeconds: 60, staleSeconds: 300 };
+
+      await expect(cache.getOrSet('k', factory, options)).resolves.toBe('v1');
+      clock.advance(61_000); // past the fresh window, inside the stale window
+      await expect(cache.getOrSet('k', factory, options)).resolves.toBe('v1'); // stale: old value
+      expect(clock.handed).toHaveLength(1); // the plugin's waitUntil reached ctx.runtime.waitUntil
+      await clock.handed[0];
+      await expect(cache.getOrSet('k', factory, options)).resolves.toBe('v2'); // after the refresh
+      expect(calls).toBe(2);
+    });
+
+    it('a failing background refresh never rejects the stale hit', async () => {
+      const { ctx, registered } = createFakeContext();
+      const clock = controlledRuntime(ctx);
+      const plugin = CachePlugin();
+      await plugin.register(ctx);
+      const cache = registered.get(CAPABILITIES.CACHE) as ServiceWithGetOrSet;
+      const options = { ttlSeconds: 60, staleSeconds: 300 };
+
+      await expect(
+        cache.getOrSet('k', (): Promise<string> => Promise.resolve('stale'), options),
+      ).resolves.toBe('stale');
+      clock.advance(61_000);
+      await expect(
+        cache.getOrSet(
+          'k',
+          (): Promise<string> => Promise.reject(new Error('origin unavailable')),
+          options,
+        ),
+      ).resolves.toBe('stale'); // the stale value keeps being served
+      await clock.handed[0]; // the failed refresh settles without escaping a rejection
     });
   });
 });

@@ -46,6 +46,7 @@ export {
   TenantDataStoreNotReadyError,
   TenantNotResolvedError,
   TenantRegistryUnavailableError,
+  TenantSchemaNameRefusedError,
 } from './errors.ts';
 
 // Internal interfaces (types only — exported for injection).

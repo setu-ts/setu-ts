@@ -82,6 +82,10 @@ import {
   type DrizzleQueryHandleProvider,
   type NativeDrizzleQueryHandle,
 } from '../../query/drizzle-query.ts';
+import {
+  TRANSACTION_STATEMENT,
+  type TransactionStatementProvider,
+} from '../../query/transaction-statement.ts';
 import { FIELD_FOR_COLUMN, fieldForColumn } from './field-for-column.ts';
 import { readDrizzleDatabase } from '../../query/drizzle-database.ts';
 import type { DrizzleDatabaseIdentity } from '../../query/drizzle-database.ts';
@@ -659,6 +663,28 @@ export class DrizzleAdapter implements IDatabaseAdapter {
         }
       },
     };
+    // M148: the transaction-scoped statement seam (the tenant schema isolation
+    // runs `SET LOCAL search_path` through it) is attached the same structural
+    // way the query handle above is — a computed-key class member cannot be
+    // emitted under `isolatedDeclarations`, so the key is assigned through the
+    // structural provider cast and read back structurally by
+    // `runTransactionStatement`. It exists only when the resolved dialect is
+    // PostgreSQL AND the transaction can execute: the statement runs on `tx`,
+    // never on the pool, built exactly the way `rawQuery` builds one. Other
+    // dialects get no member, and schema isolation then refuses by name at the
+    // first statement.
+    if (operators.jsonDialect === 'postgresql' && typeof tx.execute === 'function') {
+      const execute = tx.execute;
+      const { sql: tag, sqlClass } = operators as Required<
+        Pick<DrizzleOperators, 'sql' | 'sqlClass'>
+      >;
+      (handle as unknown as TransactionStatementProvider)[TRANSACTION_STATEMENT] = async (
+        sql: string,
+      ): Promise<void> => {
+        const statement = new sqlClass(bindRawStatement(sql, [], tag));
+        await execute.call(tx, statement);
+      };
+    }
     return handle;
   }
 

@@ -15,6 +15,12 @@
 import type { DatabaseAdapterOptions, IDatabaseService, IRepository } from '../interfaces/index.ts';
 import type { IUnitOfWork } from '../interfaces/index.ts';
 import { BaseRepository, type DataSource } from '../repositories/base-repository.ts';
+import type { DataChangeHooks } from './data-change-hooks.ts';
+import {
+  registerTransactionContext,
+  unregisterTransactionContext,
+} from './transaction-scope-registry.ts';
+import type { TxSettleListener } from './transaction-scope-registry.ts';
 import { encryptingDataSource } from '../encryption/encrypting-data-source.ts';
 import type { EntityEncryptionPlan, FieldCipher } from '../encryption/field-encryption.ts';
 
@@ -50,17 +56,25 @@ export function applyFieldEncryption(
 ): void {
   FIELD_ENCRYPTION.set(service, encryption);
 }
-import { UnitOfWork } from '../unitOfWork/unit-of-work.ts';
+import { UnitOfWork, markUnitOfWorkEnded } from '../unitOfWork/unit-of-work.ts';
 import type { DatabaseAdapterType } from '../interfaces/index.ts';
 import type {
+  DataChangeEvent,
   EntityKey,
+  IAsyncContext,
   IDatabaseAdapter,
+  IOutboxWriteScope,
   NormalizedQuery,
   PageResult,
   TransactionOptions,
 } from '@setu-ts/common';
 import { FIELD_FOR_COLUMN, ENTITY_FIELD_RESOLVER } from '../adapters/drizzle/field-for-column.ts';
-import { httpStatusHintOf, DuplicateKeyError, withHttpStatusHint } from '@setu-ts/common';
+import {
+  describeError,
+  httpStatusHintOf,
+  DuplicateKeyError,
+  withHttpStatusHint,
+} from '@setu-ts/common';
 import {
   assertDrizzleAdapter,
   DRIZZLE_QUERY_HANDLE,
@@ -73,9 +87,13 @@ import {
   DatabaseUnavailableError,
   SerializationConflictError,
   ForeignKeyViolationError,
+  NestedTransactionOptionsError,
   NotNullViolationError,
+  OuterWriteInTransactionError,
+  TransactionRollbackOnlyError,
   UnsupportedIsolationLevelError,
   UnsupportedMigrationError,
+  UnsupportedQueryFeatureError,
   UnsupportedRawQueryError,
 } from '../errors.ts';
 import {
@@ -283,12 +301,228 @@ class InternalRepo<Entity, Id extends EntityKey = string> extends BaseRepository
 // ---------------------------------------------------------------------------
 
 /**
+ * The ambient state a nested `transaction()` call joins (M148): the outer
+ * call's unit of work, the isolation it was opened at, whether a nested
+ * failure has marked the whole unit of work, and whether the outer call has
+ * finished (commit, rollback or throw) — after which a `transaction()` call
+ * from a callback the work scheduled opens its OWN transaction.
+ *
+ * Internal — not exported from the package barrel.
+ *
+ * @internal
+ * @since 0.14.0
+ */
+interface TxState {
+  /** The outer call's unit of work, handed to every nested call. */
+  uow: IUnitOfWork;
+  /** The isolation the outer transaction was opened at, when one was asked for. */
+  isolation: string | undefined;
+  /** Set when a nested call failed: the outer call must roll back, not commit. */
+  rollbackOnly: boolean;
+  /**
+   * Set the moment `work` settles — resolve OR reject — BEFORE the commit or
+   * rollback runs, so a `transaction()` call that runs during or after the
+   * finalization (a timer the work scheduled, a listener's continuation)
+   * opens its OWN transaction instead of joining one that is ending.
+   */
+  done: boolean;
+  /**
+   * The settle listeners `ITransactionScope.onSettled` attached through the
+   * registry (M148 D26), called with the transaction's outcome once the
+   * commit or rollback has finished — `committed` true only on a successful
+   * commit. A listener never reaches the transaction's caller: a failure it
+   * throws or rejects is logged at `warn`, never rethrown, and never stops
+   * the listeners after it.
+   */
+  settleListeners: TxSettleListener[];
+}
+
+/**
+ * How a wrapped data source's five write members relate to the data-change
+ * hook emit (M148). Internal — not exported from the package barrel.
+ *
+ * - `outer` — the service-level repository: a watched entity's write runs
+ *   through its own transaction, so the write and its listeners are atomic —
+ *   and the write NEVER joins a transaction the caller already has open (plan
+ *   §3.3, D3): inside an open transaction it is refused with
+ *   {@linkcode OuterWriteInTransactionError} before any transaction opens
+ *   (plan §3.13, D19), because the second transaction could wait on the
+ *   first forever.
+ * - `scoped` — a unit-of-work repository: the write runs inside the caller's
+ *   transaction, and the event carries that transaction's SILENT scope.
+ * - `silent` — the silent scope's repository: the write emits nothing. This
+ *   is the recursion guard — a listener that writes to a watched entity
+ *   through `event.scope` is not called again.
+ *
+ * @internal
+ * @since 0.14.0
+ */
+type EmitMode =
+  | { readonly kind: 'outer' }
+  | {
+      readonly kind: 'scoped';
+      readonly scope: IOutboxWriteScope;
+      /**
+       * Marks the enclosing transaction's state rollback-only (M148 D35):
+       * `emitChange` calls it when a listener rejects, BEFORE the rejection
+       * is rethrown, so a work that catches the rejection and returns gets
+       * `TransactionRollbackOnlyError` at commit instead of a commit over a
+       * delivery that failed.
+       */
+      readonly markRollbackOnly: () => void;
+    }
+  | { readonly kind: 'silent' };
+
+/**
+ * One transaction's wrapped scoped data sources (M148): the sources the unit
+ * of work's repository factory built, plus the builder the outer write's emit
+ * path uses for an entity the factory has not been asked for yet. Internal —
+ * not exported from the package barrel.
+ *
+ * @internal
+ * @since 0.14.0
+ */
+interface ScopedSourceRegistry {
+  /**
+   * Returns the wrapped scoped source for `entity` in THIS transaction,
+   * building and recording it when the repository factory has not been asked
+   * for that entity yet.
+   *
+   * @param entity - The entity name
+   * @returns The wrapped scoped data source bound to this transaction
+   */
+  sourceFor(entity: string): DataSource;
+}
+
+/**
+ * Each unit of work's scoped-source registry, keyed by the unit of work
+ * (M148). Module-private like {@linkcode ADAPTER_TYPES}: the outer write's
+ * emit path reads it through {@linkcode scopedDataSourceOf}, never by
+ * reaching into `InternalRepo` privates.
+ *
+ * @internal
+ * @since 0.14.0
+ */
+const SCOPED_SOURCES = new WeakMap<IUnitOfWork, ScopedSourceRegistry>();
+
+/**
+ * Reads the wrapped scoped data source a unit of work writes through (M148):
+ * the one its repository factory built for `entity`, or the one built now
+ * when the factory has not been asked for that entity yet.
+ *
+ * Internal — not exported from the package barrel.
+ *
+ * @internal
+ * @param uow - The unit of work the write runs through
+ * @param entity - The entity name
+ * @returns The wrapped scoped data source bound to this unit of work's
+ *   transaction
+ * @throws {Error} When `uow` is not a unit of work this service built
+ * @since 0.14.0
+ */
+export function scopedDataSourceOf(uow: IUnitOfWork, entity: string): DataSource {
+  const registry = SCOPED_SOURCES.get(uow);
+  if (registry === undefined) {
+    throw new Error('scopedDataSourceOf: the unit of work was not built by this database service.');
+  }
+  return registry.sourceFor(entity);
+}
+
+/**
+ * Guards a scoped data source so every member call refuses once the
+ * transaction's unit of work has ended (committed or rolled back), BEFORE
+ * the underlying source is touched (M148 fix round, H3).
+ *
+ * A repository the unit of work handed out keeps a reference to its scoped
+ * source, so a write it started but did not await — or one a callback
+ * scheduled past the commit runs — would otherwise reach a transaction that
+ * is over: on PostgreSQL the connection is back in the pool, inside someone
+ * else's transaction. The guard wraps every member in one `get` trap, so a
+ * source with extra members is guarded as completely as the contract ones.
+ *
+ * Internal — not exported from the package barrel.
+ *
+ * @internal
+ * @param source - The wrapped scoped data source to guard
+ * @param isEnded - Reads the transaction's ended flag
+ * @returns A data source that refuses every call once `isEnded()` is `true`
+ * @since 0.14.0
+ */
+function guardEndedSource(source: DataSource, isEnded: () => boolean): DataSource {
+  return new Proxy(source, {
+    get(target, property, receiver) {
+      const value: unknown = Reflect.get(target, property, receiver);
+      if (typeof value !== 'function') return value;
+      const call = value as (...args: unknown[]) => unknown;
+      return (...args: unknown[]): unknown => {
+        if (isEnded()) {
+          throw new Error(
+            'The unit of work has ended: its transaction was committed or rolled back',
+          );
+        }
+        return call.apply(target, args);
+      };
+    },
+  });
+}
+
+/**
+ * The fixed marker every encrypted field value carries on a data-change
+ * event (D13): an event must never carry the plaintext of an encrypted
+ * field, and the marker must not reveal whether the stored value was set
+ * or `null`.
+ *
+ * @internal
+ * @since 0.14.0
+ */
+const ENCRYPTED_FIELD_MARKER = '[encrypted]';
+
+/**
+ * Masks the encrypted fields of one event row (D13): a shallow copy whose
+ * keys the entity's plan encrypts — and that the row actually carries — are
+ * replaced by the fixed `ENCRYPTED_FIELD_MARKER` string. A key absent from
+ * the row stays absent; a key stored as `null` is masked like any other, so
+ * neither the value nor the null-versus-set distinction reaches a listener.
+ * The row itself is never touched: the write's own caller still receives
+ * plaintext.
+ *
+ * Internal — not exported from the package barrel.
+ *
+ * @internal
+ * @param plan - The entity's validated encryption plan
+ * @param row - The event's `before` or `after` row
+ * @returns A masked shallow copy of `row`
+ * @since 0.14.0
+ */
+function maskEncryptedFields(
+  plan: EntityEncryptionPlan,
+  row: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...row };
+  for (const field of plan.fields.keys()) {
+    // Only a key the row actually carries is replaced; a missing key stays
+    // missing. `compileEncryptionPlans` refuses `__proto__` as a field name,
+    // so the assignment below cannot touch the copy's prototype.
+    if (Object.hasOwn(out, field)) out[field] = ENCRYPTED_FIELD_MARKER;
+  }
+  return out;
+}
+
+/**
  * Database service implementation wrapping an ORM adapter.
  *
  * @since 0.1.0
  */
 export class DatabaseService implements IDatabaseService {
   private _closed = false;
+
+  /**
+   * The ambient transaction context (M148), created from the injected factory
+   * only when the runtime provides one: `undefined` on a runtime without
+   * `AsyncLocalStorage`, where a nested `transaction()` call cannot join its
+   * caller and keeps opening its own transaction, as before.
+   */
+  private readonly _txContext: IAsyncContext<TxState> | undefined;
 
   /**
    * Outer-scope repositories, one per entity (X94-3, M128). Building one —
@@ -310,8 +544,16 @@ export class DatabaseService implements IDatabaseService {
     private readonly _adapterType: DatabaseAdapterType,
     /** Adapter-specific options for logging and tuning. */
     private readonly _options?: DatabaseAdapterOptions | undefined,
-    /** Optional logger for query logging. */
-    private readonly _logger?: { debug(msg: string, meta?: Record<string, unknown>): void },
+    /**
+     * Optional logger for query logging, and for a settle-listener failure
+     * (M148 D26) — `warn` when the constructed logger carries one.
+     */
+    private readonly _logger?:
+      | {
+          debug(msg: string, meta?: Record<string, unknown>): void;
+          warn?(msg: string, meta?: Record<string, unknown>): void;
+        }
+      | undefined,
     /** Monotonic clock — injected from `ctx.runtime.hrtime()`. NEVER `Date.now()`. */
     private readonly _now: () => number = (): number => {
       // Fallback for tests that do not inject; uses the global monotonic clock.
@@ -321,8 +563,35 @@ export class DatabaseService implements IDatabaseService {
     private readonly _setTimer: (fn: () => void, ms: number) => unknown = defaultSetTimer,
     /** Timer clearance arm — injected from `ctx.runtime`. */
     private readonly _clearTimer: (handle: unknown) => void = defaultClearTimer,
+    /**
+     * Ambient-context factory, injected from `ctx.runtime.createAsyncContext`
+     * (M148), never detached from the runtime. When present, a
+     * `transaction()` call running inside another one's work JOINS the outer
+     * unit of work instead of opening its own transaction; when absent,
+     * nested calls keep opening their own, as before.
+     * @since 0.14.0
+     */
+    createAsyncContext?: (<T>() => IAsyncContext<T>) | undefined,
+    /**
+     * The data-change hook registry (M148), which the plugin registers under
+     * `CAPABILITIES.DATA_CHANGES`. When absent — a directly constructed
+     * service — no write emits, and every member runs exactly as before.
+     * @since 0.14.0
+     */
+    private readonly _hooks?: DataChangeHooks | undefined,
   ) {
     ADAPTER_TYPES.set(this, { type: _adapterType, adapter: _adapter });
+    // M148: one context per service, from the injected factory only. No
+    // factory — a runtime without `AsyncLocalStorage` — means no context,
+    // and the pre-M148 behaviour (every nested call opens its own
+    // transaction) is then the only behaviour the service has.
+    if (createAsyncContext !== undefined) {
+      this._txContext = createAsyncContext<TxState>();
+      // M148 D26: a live service's context joins the registry
+      // `ITransactionScope.onSettled` reads — per-tenant services included,
+      // since they are `DatabaseService` instances too.
+      registerTransactionContext(this._txContext);
+    }
     // The typed-query seam (M70j) is attached here rather than declared as a
     // computed-key method: a computed-key class member cannot be emitted under
     // `isolatedDeclarations` (TS9038) even with an explicit type, so the
@@ -366,7 +635,11 @@ export class DatabaseService implements IDatabaseService {
     if (cached !== undefined) return cached as unknown as IRepository<Entity, Id>;
     const source = this._createDataSource(entity);
     const repository = new InternalRepo<Entity, Id>(
-      this.wrapDataSource(entity, source),
+      // M148: the outer scope — a watched entity's write through this
+      // repository runs through its own transaction so the write and its
+      // listeners are atomic, or is refused with
+      // `OuterWriteInTransactionError` inside an open transaction (D19).
+      this.wrapDataSource(entity, source, { kind: 'outer' }),
       this._adapterType,
     );
     if (!(hasAccessPathReporter(source) && this._options?.logQueries === true)) {
@@ -377,6 +650,60 @@ export class DatabaseService implements IDatabaseService {
 
   /** @inheritdoc */
   async transaction<T>(
+    work: (uow: IUnitOfWork) => Promise<T>,
+    options?: TransactionOptions,
+  ): Promise<T> {
+    if (this._closed) {
+      throw new Error('DatabaseService is closed');
+    }
+    // M148: a call running inside another one's work — the outer unit of work
+    // is installed in the ambient context — JOINS it: the same uow, the same
+    // transaction, and NO beginTransaction/commit/rollback of its own. The
+    // `done` guard is what a callback the outer work SCHEDULED (a timer that
+    // fires after `work` settled) reads: it opens its own transaction,
+    // because the outer one is over.
+    const ambient = this._txContext?.get();
+    if (ambient !== undefined && !ambient.done) {
+      if (options?.isolation !== undefined && options.isolation !== ambient.isolation) {
+        // A nested call cannot change the outer transaction's isolation; the
+        // refusal precedes the nested work — it never runs.
+        throw new NestedTransactionOptionsError(ambient.isolation, options.isolation);
+      }
+      try {
+        return await work(ambient.uow);
+      } catch (error) {
+        // The nested failure marks the WHOLE unit of work: if the outer work
+        // catches the error and returns, the outer call rolls back and
+        // refuses with TransactionRollbackOnlyError. The error itself stays
+        // itself — the outer work decides what to do with it.
+        ambient.rollbackOnly = true;
+        throw error;
+      }
+    }
+    return await this.openTransaction(work, options);
+  }
+
+  /**
+   * Opens a NEW transaction — never joins an ambient one (M148 fix round,
+   * H2). The public {@linkcode transaction} calls this only when no ambient
+   * unit of work is joinable; `wrapDataSource`'s outer write path calls it
+   * directly, so a watched entity's write through a `db.getRepository()`
+   * repository runs in its OWN transaction outside any open unit of work
+   * (plan §3.3, D3) — and inside one it never reaches this method at all:
+   * D19 refuses the write with {@linkcode OuterWriteInTransactionError}
+   * first, because the second transaction could wait on the first forever. A
+   * failed write the caller catches can never turn the caller's transaction
+   * rollback-only.
+   *
+   * The new transaction installs its OWN unit of work in the ambient context
+   * for its duration, so a listener's nested `transaction()` call joins IT.
+   *
+   * @param work - The transaction's work
+   * @param options - Transaction options, carrying the isolation level
+   * @returns The result of `work`
+   * @since 0.14.0
+   */
+  private async openTransaction<T>(
     work: (uow: IUnitOfWork) => Promise<T>,
     options?: TransactionOptions,
   ): Promise<T> {
@@ -397,36 +724,191 @@ export class DatabaseService implements IDatabaseService {
     const txn = await this._adapter.beginTransaction(options).catch((error: unknown): never => {
       throw classifiedOrOriginal(error, this._adapterType);
     });
-    let committing = false;
-    try {
-      const uow = new UnitOfWork(
-        txn,
-        (entity: string) => {
-          const scopedDs = txn.createDataSource(entity);
-          return new InternalRepo<unknown>(
-            this.wrapDataSource(entity, scopedDs),
-            this._adapterType,
-          );
-        },
-        this._adapterType,
+    // M148 (H3): set the moment `work` settles — BEFORE the commit or rollback
+    // below — and read by every scoped source's guard, so a data-source call
+    // through a repository the unit of work handed out refuses instead of
+    // reaching a transaction that is over.
+    let ended = false;
+    // M148: the SILENT scope of THIS transaction — the scope a data-change
+    // listener's own write runs through. Built once per outer transaction;
+    // its writes emit nothing, so a listener that writes to a watched entity
+    // through `event.scope` is not called again (the recursion guard).
+    const scope: IOutboxWriteScope = {
+      getRepository: (entity: string) =>
+        new InternalRepo<unknown>(
+          // M148 fix round 2 (M1): the silent scope's sources carry the SAME
+          // ended guard as the unit of work's scoped sources — a listener
+          // that holds `event.scope` past the commit and writes through it
+          // would otherwise reach a transaction that is over.
+          guardEndedSource(
+            this.wrapDataSource(
+              entity,
+              // cr-6e45b2a0: the RAW transaction source carries the guard too,
+              // so a write whose `before` read was still awaiting — or whose
+              // encryption was — when the transaction ended refuses at the
+              // next source call instead of reaching the ended transaction.
+              guardEndedSource(txn.createDataSource(entity), () => ended),
+              { kind: 'silent' },
+            ),
+            () => ended,
+          ),
+          this._adapterType,
+        ),
+    };
+    // M148: the wrapped scoped sources this unit of work's repository factory
+    // builds, kept per transaction, so an outer write's emit path can run the
+    // write through the transaction's OWN scoped source instead of a fresh
+    // one. `sourceFor` extends it for an entity the factory has not been
+    // asked for yet — the outer emit path's lookup. Each is guarded against
+    // use after the transaction ends (M148 fix round, H3).
+    const scopedSources = new Map<string, DataSource>();
+    const buildScopedSource = (entity: string): DataSource => {
+      const scopedDs = guardEndedSource(
+        this.wrapDataSource(
+          entity,
+          // cr-6e45b2a0: the raw source is guarded like the silent scope's —
+          // the wrapper-level guard below checks only when a write member is
+          // ENTERED, but the member awaits the `before` read (and an
+          // encrypted entity awaits its encryption) after that, and the
+          // transaction can end inside the await.
+          guardEndedSource(txn.createDataSource(entity), () => ended),
+          {
+            kind: 'scoped',
+            scope,
+            // M148 D35: a listener rejection the work catches must not let
+            // the transaction commit — `emitChange` marks the state
+            // rollback-only before rethrowing, and the commit below refuses
+            // with `TransactionRollbackOnlyError`, as a nested failure does.
+            markRollbackOnly: (): void => {
+              state.rollbackOnly = true;
+            },
+          },
+        ),
+        () => ended,
       );
-      const result = await work(uow);
-      committing = true;
-      await txn.commit();
-      return result;
+      scopedSources.set(entity, scopedDs);
+      return scopedDs;
+    };
+    const registry: ScopedSourceRegistry = {
+      sourceFor: (entity: string): DataSource =>
+        scopedSources.get(entity) ?? buildScopedSource(entity),
+    };
+    const uow = new UnitOfWork(
+      txn,
+      (entity: string) => new InternalRepo<unknown>(buildScopedSource(entity), this._adapterType),
+      this._adapterType,
+    );
+    SCOPED_SOURCES.set(uow, registry);
+    // M148: the unit of work a nested call joins, installed in the ambient
+    // context for the duration of `work` and everything it schedules.
+    const state: TxState = {
+      uow,
+      isolation: options?.isolation,
+      rollbackOnly: false,
+      done: false,
+      settleListeners: [],
+    };
+    let result: T;
+    try {
+      try {
+        result =
+          this._txContext === undefined
+            ? await work(uow)
+            : await this._txContext.run(state, () => work(uow));
+      } finally {
+        // M148 (H3): the ambient state leaves the joinable state, and the
+        // unit of work ends, the moment `work` settles — resolve OR reject —
+        // BEFORE the commit or rollback runs. A `transaction()` call that
+        // runs during the finalization opens its OWN transaction, and a write
+        // through the unit of work is refused instead of reaching a
+        // transaction that is over: on PostgreSQL the connection would be
+        // back in the pool, inside someone else's transaction.
+        state.done = true;
+        ended = true;
+        markUnitOfWorkEnded(uow);
+      }
     } catch (error) {
       // The primary operation error determines the client response. A lost
       // connection commonly makes rollback fail too; that secondary failure
       // must not replace the classified cause.
       await txn.rollback().catch(() => {});
-      // A commit rejection can mean the server applied the write before its
-      // acknowledgement was lost. Its outcome is unknown, so never advertise
-      // the retry-safe contract reserved for definitely rejected operations.
-      if (committing) throw verdictAtCommitOrOriginal(error, this._adapterType);
+      // M148 D26: the rollback has finished — the settle listeners are owed
+      // the outcome (`false`: the work threw) before the caller sees it.
+      this.notifySettled(state, false);
       // Native database handles cross this boundary too. Only the thrown
       // driver's own database-specific signals grant classification; a foreign
       // call or an application's wrapped cause still reaches its caller as itself.
       throw classifiedOrOriginal(error, this._adapterType, undefined, 'transaction-work');
+    }
+    if (state.rollbackOnly) {
+      // A nested call failed and the outer work caught it and returned:
+      // the transaction is rolled back rather than committed, and the refusal
+      // reaches the caller as itself — a programmer error, not a driver
+      // condition — so it is never classified nor scrubbed.
+      await txn.rollback().catch(() => {});
+      this.notifySettled(state, false);
+      throw new TransactionRollbackOnlyError();
+    }
+    try {
+      await txn.commit();
+      // M148 D26: the commit has finished — the settle listeners are owed
+      // the outcome (`true`: committed) before the result reaches the caller.
+      this.notifySettled(state, true);
+      return result;
+    } catch (error) {
+      // A commit rejection can mean the server applied the write before its
+      // acknowledgement was lost. Its outcome is unknown, so never advertise
+      // the retry-safe contract reserved for definitely rejected operations.
+      await txn.rollback().catch(() => {});
+      this.notifySettled(state, false);
+      throw verdictAtCommitOrOriginal(error, this._adapterType);
+    }
+  }
+
+  /**
+   * Calls one finished transaction's settle listeners (M148 D26) — the ones
+   * `ITransactionScope.onSettled` attached through the registry — with the
+   * transaction's outcome: `committed` true only on a successful commit.
+   * Runs AFTER the commit or rollback has finished, so a listener that
+   * starts its own transaction (a deferred cache write or refresh) opens a
+   * FRESH one instead of joining one that is over.
+   *
+   * A listener that throws or rejects is reported at `warn` and skipped:
+   * its failure never reaches the transaction's caller and never stops the
+   * listeners after it. Each call is detached through `Promise.resolve()`,
+   * which turns a synchronous throw into a rejection the same way a
+   * rejected promise is reported — one path, no listener ever escapes.
+   *
+   * @param state - The settled transaction's state
+   * @param committed - Whether the transaction committed
+   */
+  private notifySettled(state: TxState, committed: boolean): void {
+    for (const listener of state.settleListeners) {
+      void Promise.resolve()
+        .then((): void | Promise<void> => listener(committed))
+        .catch((error: unknown): void => {
+          this.logSettleListenerFailure(error);
+        });
+    }
+  }
+
+  /**
+   * Reports one settle-listener failure (M148 D26) through the service's
+   * logger seam, describing the error rather than echoing it. A logger that
+   * throws must not turn the reported failure into a failure of the
+   * transaction's own caller, so the warning itself is guarded.
+   *
+   * @param error - The listener's failure
+   */
+  private logSettleListenerFailure(error: unknown): void {
+    try {
+      this._logger?.warn?.(
+        'A transaction settle listener failed; the settled transaction is unaffected',
+        { error: describeError(error) },
+      );
+    } catch {
+      // The logger threw: there is no other channel to report through, and
+      // the transaction's caller must not see this either.
     }
   }
 
@@ -549,6 +1031,12 @@ export class DatabaseService implements IDatabaseService {
   async close(): Promise<void> {
     if (this._closed) return;
     this._closed = true;
+    // M148 D26: the closed service leaves the registry — `onSettled` must
+    // never attach a waiter to a context whose service is gone. A double
+    // close returns above, so the removal happens exactly once.
+    if (this._txContext !== undefined) {
+      unregisterTransactionContext(this._txContext);
+    }
     this._repositories.clear();
     await this._adapter.disconnect();
   }
@@ -565,11 +1053,30 @@ export class DatabaseService implements IDatabaseService {
    * option. So the wrapper is installed unconditionally; only the log line
    * is conditional.
    *
+   * The five write members also carry the M148 data-change emit, keyed on
+   * `emit` and on whether the hook registry watches `entity`: `outer` runs a
+   * watched entity's write through its own transaction (write and listeners
+   * atomic) — refused with {@linkcode OuterWriteInTransactionError} when the
+   * caller already has a joinable transaction open (D19) — `scoped` emits
+   * inside the caller's transaction with the transaction's SILENT scope on
+   * the event, and `silent` emits nothing. When no subscription watches the
+   * entity, the current code runs unchanged — no extra read and no extra
+   * transaction.
+   *
+   * Every emit goes through the one `emitChange` arrow below, so
+   * on an entity with an encryption plan (D13) the `before` and `after` rows
+   * each event carries are masked — every encrypted field present in a row
+   * is replaced by the fixed string `'[encrypted]'` — before any listener
+   * sees them: automatic audit records exactly these rows and must never
+   * store their plaintext. The write's own return value never passes through
+   * the arrow and keeps the plaintext for its caller.
+   *
    * @param entity - Entity name
-   * @param ds - Underlying data source
+   * @param raw - Underlying data source
+   * @param emit - How this source's writes relate to the data-change emit
    * @returns Wrapped data source
    */
-  private wrapDataSource(entity: string, raw: DataSource): DataSource {
+  private wrapDataSource(entity: string, raw: DataSource, emit: EmitMode): DataSource {
     const encryption = FIELD_ENCRYPTION.get(this);
     const plan = encryption?.plans.get(entity);
     const ds =
@@ -580,6 +1087,117 @@ export class DatabaseService implements IDatabaseService {
     const logger = this._logger;
     const now = this._now;
     const adapterType = this._adapterType;
+    // M148: the hook registry, and an arrow that reaches this service's
+    // `transaction()` from the members below. The members are object-literal
+    // methods, so their `this` is the wrapper — the arrow captures the
+    // service lexically instead of aliasing `this` into a local. Both are
+    // read PER WRITE: `getRepository` caches this wrapper for the service's
+    // lifetime, so a subscription added after it was built must still be seen.
+    const hooks = this._hooks;
+    // M148 (H2): the outer write path opens its OWN transaction — it calls
+    // `openTransaction`, never the public `transaction()`, which would JOIN an
+    // ambient unit of work. M148 D19 (plan §3.13): when the caller already has
+    // a joinable transaction open on THIS service, that second transaction can
+    // wait on the first forever — the memory adapter's serializable slot
+    // hangs, PostgreSQL waits on a pool connection or a row lock — so the
+    // write is refused with `OuterWriteInTransactionError` BEFORE
+    // `openTransaction` runs: nothing touches the adapter, and the caller's
+    // transaction is untouched, because the refused write never joined it
+    // (catching the refusal does not make it rollback-only). The entity is
+    // already in scope in this closure, and this one arrow is where the check
+    // lives: every outer write member — create, update, delete, updateWhere,
+    // deleteWhere, and the versioned writes through them — calls it.
+    const runInTransaction = <T>(work: (uow: IUnitOfWork) => Promise<T>): Promise<T> => {
+      const ambient = this._txContext?.get();
+      if (ambient !== undefined && !ambient.done) {
+        throw new OuterWriteInTransactionError(entity);
+      }
+      return this.openTransaction(work);
+    };
+
+    /**
+     * One write through the classified, logged path — the single
+     * implementation every emit mode shares. The emit itself stays OUTSIDE
+     * this helper, so a listener rejection is never mistaken for a driver
+     * condition.
+     */
+    const runWrite = async <T>(operation: string, write: () => Promise<T>): Promise<T> => {
+      const start = now();
+      try {
+        const result = await write();
+        if (enabled && logger !== undefined) {
+          logger.debug(`[${entity}] ${operation}`, {
+            operation,
+            durationMs: now() - start,
+          });
+        }
+        return result;
+      } catch (error) {
+        throw classifiedOrOriginal(error, adapterType, entity);
+      }
+    };
+
+    /**
+     * One read through the classified, logged path (M148 fix round, L1) —
+     * the `before` row reads below used to call the raw source directly and
+     * bypassed the classification every other data-source operation gets, so
+     * a driver error from them reached the caller unclassified.
+     */
+    const runRead = async <T>(operation: string, read: () => Promise<T>): Promise<T> => {
+      const start = now();
+      try {
+        const result = await read();
+        if (enabled && logger !== undefined) {
+          logger.debug(`[${entity}] ${operation}`, {
+            operation,
+            durationMs: now() - start,
+          });
+        }
+        return result;
+      } catch (error) {
+        throw classifiedOrOriginal(error, adapterType, entity);
+      }
+    };
+
+    // D13: the ONE emit path of this wrapper. Every write event goes through
+    // here, so on an entity with an encryption plan the rows the event
+    // carries are masked before any listener sees them — audit recording
+    // stores exactly these rows. The caller-built event and the write's own
+    // return value are left as they are: the masked rows are copies, and the
+    // value the write hands back to its caller keeps its plaintext.
+    const emitChange = async (event: DataChangeEvent): Promise<void> => {
+      // Every caller checks `hooks !== undefined` before calling; this guard
+      // is the closure's own narrowing, not a path any write takes.
+      if (hooks === undefined) return;
+      const masked: DataChangeEvent =
+        plan === undefined
+          ? event
+          : {
+              ...event,
+              ...(event.before === undefined || event.before === null
+                ? {}
+                : { before: maskEncryptedFields(plan, event.before) }),
+              ...(event.after === undefined
+                ? {}
+                : { after: maskEncryptedFields(plan, event.after) }),
+            };
+      try {
+        await hooks.emit(masked);
+      } catch (error) {
+        // M148 D35: a rejected delivery marks the ENCLOSING transaction
+        // rollback-only before the rejection is rethrown. A work that catches
+        // the rejection and returns normally used to commit over the failed
+        // delivery; now its commit refuses with
+        // `TransactionRollbackOnlyError` — the same rule a nested failure
+        // already follows — so "a listener rejection rolls the write back"
+        // holds whether or not the work catches it. An uncaught rejection
+        // reaches this same state through the transaction's own catch below,
+        // and a write outside a transaction has no enclosing state to mark:
+        // its caller sees the rejection either way.
+        if (emit.kind === 'scoped') emit.markRollbackOnly();
+        throw error;
+      }
+    };
 
     // `findPage` is OPTIONAL on `IDataSource` and is bound here, before the
     // spread, for two reasons. (1) The spread below carries only OWN ENUMERABLE
@@ -643,38 +1261,90 @@ export class DatabaseService implements IDatabaseService {
         ? {}
         : {
             async updateWhere(id, where, data) {
-              const start = now();
-              try {
-                const result = await updateWhereImpl(id, where, data);
-                if (enabled && logger !== undefined) {
-                  logger.debug(`[${entity}] updateWhere`, {
-                    operation: 'updateWhere',
-                    durationMs: now() - start,
-                  });
-                }
-                return result;
-              } catch (error) {
-                throw classifiedOrOriginal(error, adapterType, entity);
+              // M148: an outer write on a watched entity runs through its own
+              // transaction — or is refused with `OuterWriteInTransactionError`
+              // inside an open transaction (D19) — so the write and its
+              // listeners are atomic. The transaction-scoped source may not
+              // support conditional writes (memory and D1 defer them); one
+              // that cannot gets the same named refusal the repository gives,
+              // never a raw TypeError.
+              if (hooks !== undefined && emit.kind === 'outer' && hooks.watches(entity)) {
+                return await runInTransaction(
+                  async (uow): Promise<Record<string, unknown> | null> => {
+                    const source = scopedDataSourceOf(uow, entity);
+                    if (source.updateWhere === undefined) {
+                      throw new UnsupportedQueryFeatureError(
+                        'conditional-write',
+                        adapterType,
+                        'The transaction-scoped data source lacks updateWhere, so the conditional write cannot run inside the transaction.',
+                      );
+                    }
+                    return await source.updateWhere(id, where, data);
+                  },
+                );
               }
+              const wantBefore =
+                hooks !== undefined && emit.kind === 'scoped' && hooks.wantsBefore(entity);
+              const before = wantBefore ? await runRead('findById', () => ds.findById(id)) : null;
+              const result = await runWrite('updateWhere', () => updateWhereImpl(id, where, data));
+              // M148: a precondition that matched nothing changed nothing —
+              // no emit. The emit sits outside `runWrite`, so a listener
+              // rejection propagates unchanged and rolls the transaction back.
+              if (
+                result !== null &&
+                hooks !== undefined &&
+                emit.kind === 'scoped' &&
+                hooks.watches(entity)
+              ) {
+                await emitChange({
+                  entity,
+                  operation: 'update',
+                  id,
+                  ...(wantBefore ? { before } : {}),
+                  after: result,
+                  scope: emit.scope,
+                });
+              }
+              return result;
             },
           }),
       ...(deleteWhereImpl === undefined
         ? {}
         : {
             async deleteWhere(id, where) {
-              const start = now();
-              try {
-                const result = await deleteWhereImpl(id, where);
-                if (enabled && logger !== undefined) {
-                  logger.debug(`[${entity}] deleteWhere`, {
-                    operation: 'deleteWhere',
-                    durationMs: now() - start,
-                  });
-                }
-                return result;
-              } catch (error) {
-                throw classifiedOrOriginal(error, adapterType, entity);
+              if (hooks !== undefined && emit.kind === 'outer' && hooks.watches(entity)) {
+                return await runInTransaction(async (uow): Promise<boolean> => {
+                  const source = scopedDataSourceOf(uow, entity);
+                  if (source.deleteWhere === undefined) {
+                    throw new UnsupportedQueryFeatureError(
+                      'conditional-write',
+                      adapterType,
+                      'The transaction-scoped data source lacks deleteWhere, so the conditional delete cannot run inside the transaction.',
+                    );
+                  }
+                  return await source.deleteWhere(id, where);
+                });
               }
+              const wantBefore =
+                hooks !== undefined && emit.kind === 'scoped' && hooks.wantsBefore(entity);
+              const before = wantBefore ? await runRead('findById', () => ds.findById(id)) : null;
+              const result = await runWrite('deleteWhere', () => deleteWhereImpl(id, where));
+              // M148: a failed precondition deleted nothing — no emit.
+              if (
+                result !== false &&
+                hooks !== undefined &&
+                emit.kind === 'scoped' &&
+                hooks.watches(entity)
+              ) {
+                await emitChange({
+                  entity,
+                  operation: 'delete',
+                  id,
+                  ...(wantBefore ? { before } : {}),
+                  scope: emit.scope,
+                });
+              }
+              return result;
             },
           }),
       async findAll(query) {
@@ -710,49 +1380,79 @@ export class DatabaseService implements IDatabaseService {
         }
       },
       async create(data) {
-        const start = now();
-        try {
-          const result = await ds.create(data);
-          if (enabled && logger !== undefined) {
-            logger.debug(`[${entity}] create`, {
-              operation: 'create',
-              durationMs: now() - start,
-            });
-          }
-          return result;
-        } catch (error) {
-          throw classifiedOrOriginal(error, adapterType, entity);
+        // M148: an outer write on a watched entity runs through its own
+        // transaction — or is refused with `OuterWriteInTransactionError`
+        // inside an open transaction (D19) — so the write and its listeners
+        // are atomic.
+        if (hooks !== undefined && emit.kind === 'outer' && hooks.watches(entity)) {
+          return await runInTransaction(async (uow): Promise<Record<string, unknown>> =>
+            (await scopedDataSourceOf(uow, entity)).create(data),
+          );
         }
+        const result = await runWrite('create', () => ds.create(data));
+        if (hooks !== undefined && emit.kind === 'scoped' && hooks.watches(entity)) {
+          const key = result['id'];
+          await emitChange({
+            entity,
+            operation: 'create',
+            // M148: on `create` the event carries the created row's `id`
+            // field when it is a string or number, and nothing otherwise.
+            ...(typeof key === 'string' || typeof key === 'number' ? { id: key } : {}),
+            after: result,
+            scope: emit.scope,
+          });
+        }
+        return result;
       },
       async update(id, data) {
-        const start = now();
-        try {
-          const result = await ds.update(id, data);
-          if (enabled && logger !== undefined) {
-            logger.debug(`[${entity}] update`, {
-              operation: 'update',
-              durationMs: now() - start,
-            });
-          }
-          return result;
-        } catch (error) {
-          throw classifiedOrOriginal(error, adapterType, entity);
+        if (hooks !== undefined && emit.kind === 'outer' && hooks.watches(entity)) {
+          return await runInTransaction(async (uow): Promise<Record<string, unknown>> =>
+            (await scopedDataSourceOf(uow, entity)).update(id, data),
+          );
         }
+        const wantBefore =
+          hooks !== undefined && emit.kind === 'scoped' && hooks.wantsBefore(entity);
+        const before = wantBefore ? await runRead('findById', () => ds.findById(id)) : null;
+        const result = await runWrite('update', () => ds.update(id, data));
+        if (hooks !== undefined && emit.kind === 'scoped' && hooks.watches(entity)) {
+          await emitChange({
+            entity,
+            operation: 'update',
+            id,
+            ...(wantBefore ? { before } : {}),
+            after: result,
+            scope: emit.scope,
+          });
+        }
+        return result;
       },
       async delete(id) {
-        const start = now();
-        try {
-          const result = await ds.delete(id);
-          if (enabled && logger !== undefined) {
-            logger.debug(`[${entity}] delete`, {
-              operation: 'delete',
-              durationMs: now() - start,
-            });
-          }
-          return result;
-        } catch (error) {
-          throw classifiedOrOriginal(error, adapterType, entity);
+        if (hooks !== undefined && emit.kind === 'outer' && hooks.watches(entity)) {
+          return await runInTransaction(async (uow): Promise<boolean> =>
+            (await scopedDataSourceOf(uow, entity)).delete(id),
+          );
         }
+        const wantBefore =
+          hooks !== undefined && emit.kind === 'scoped' && hooks.wantsBefore(entity);
+        const before = wantBefore ? await runRead('findById', () => ds.findById(id)) : null;
+        const result = await runWrite('delete', () => ds.delete(id));
+        // M148: a delete that matched no row changed nothing — no emit. The
+        // event carries no `after`: the row the write removed is not returned.
+        if (
+          result !== false &&
+          hooks !== undefined &&
+          emit.kind === 'scoped' &&
+          hooks.watches(entity)
+        ) {
+          await emitChange({
+            entity,
+            operation: 'delete',
+            id,
+            ...(wantBefore ? { before } : {}),
+            scope: emit.scope,
+          });
+        }
+        return result;
       },
       // BOTH parameters are forwarded. Taking only `where` dropped the
       // portable `filter` argument, so `repo.count({ filter })` answered a

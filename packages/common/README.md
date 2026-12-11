@@ -588,6 +588,7 @@ package fits the plugin architecture.
 | `AgentRunView`                        | interface |
 | `AuditEntry`                          | interface |
 | `AuditLogOptions`                     | interface |
+| `AuthenticationEvent`                 | interface |
 | `AuthorizationDecisionObservation`    | interface |
 | `AuthorizationDecisionStep`           | interface |
 | `AuthorizationDiagnosticsBatch`       | interface |
@@ -613,6 +614,8 @@ package fits the plugin architecture.
 | `CronScheduleOptions`                 | interface |
 | `CspNonceSlot`                        | interface |
 | `CursorPayload`                       | interface |
+| `DataChangeEvent`                     | interface |
+| `DataChangeSubscription`              | interface |
 | `DeadlineOptions`                     | interface |
 | `DiagnosticsBatch`                    | interface |
 | `DiagnosticsEdge`                     | interface |
@@ -657,7 +660,9 @@ package fits the plugin architecture.
 | `IAgentRunService`                    | interface |
 | `IAgentRunStore`                      | interface |
 | `IApplication`                        | interface |
+| `IAsyncContext`                       | interface |
 | `IAuditLogger`                        | interface |
+| `IAuthEventSource`                    | interface |
 | `IAuthorizationDiagnosticsSource`     | interface |
 | `IAuthorizationPolicyService`         | interface |
 | `IAuthorizationService`               | interface |
@@ -678,6 +683,7 @@ package fits the plugin architecture.
 | `ICqrsFacade`                         | interface |
 | `ICsrfTokenAccess`                    | interface |
 | `IDatabaseAdapter`                    | interface |
+| `IDataChangeSource`                   | interface |
 | `IDataSource`                         | interface |
 | `IDecoratorApi`                       | interface |
 | `IdempotencyClaimRequest`             | interface |
@@ -789,6 +795,7 @@ package fits the plugin architecture.
 | `ITransaction`                        | interface |
 | `ITransactionalIdempotencyStore`      | interface |
 | `ITransactionIsolationSupport`        | interface |
+| `ITransactionScope`                   | interface |
 | `IValidationService`                  | interface |
 | `IVectorStore`                        | interface |
 | `IVectorStoreAdapter`                 | interface |
@@ -943,6 +950,8 @@ package fits the plugin architecture.
 | `AgentRunJson`                        | type      |
 | `AgentRunStatus`                      | type      |
 | `AnonymousPolicyCheck`                | type      |
+| `AuthenticationEventMethod`           | type      |
+| `AuthenticationEventReason`           | type      |
 | `AuthMethod`                          | type      |
 | `AuthorizationCoverage`               | type      |
 | `AuthorizationDecisionOperation`      | type      |

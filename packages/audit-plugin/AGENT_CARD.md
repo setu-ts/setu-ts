@@ -1,7 +1,7 @@
 # @setu-ts/audit-plugin — record immutable audit events
 
-**Add it:** `setu add audit` adds and registers `AuditPlugin()` in `setu.config.ts` with in-memory
-storage. It provides `CAPABILITIES.AUDIT` (`IAuditLogger`).
+**Add it:** `setu add audit` adds and registers `AuditPlugin()` with in-memory storage. It provides
+`CAPABILITIES.AUDIT` (`IAuditLogger`).
 
 ## Record a completed operation
 
@@ -35,15 +35,24 @@ export const audit = AuditPlugin({
 
 ## Behaviour the types do not show
 
-- Memory storage is the default and is lost on restart.
-- Each record gets an id and timestamp from the runtime and is deep-frozen before storage.
-- `log` propagates storage failures; it does not silently discard failed writes.
-- Configured `redaction` filters `before`, `after` and `metadata` before freezing the record.
-- File storage requires writable `runtime.fs`; registration fails when it is absent. File writes are
-  serialized read-modify-write operations.
-- Database storage requires an injected `options.client`; no driver is loaded automatically.
+- Memory storage is the default, lost on restart.
+- Each record gets a runtime id and timestamp, deep-frozen before storage.
+- `log` propagates storage failures; it never silently discards a write.
+- Configured `redaction` filters `before`, `after` and `metadata` before freezing.
+- File storage requires writable `runtime.fs`; registration fails when absent, and writes are
+  serialized read-modify-write.
+- Database storage requires an injected `options.client`; no driver loads automatically.
 - `log(entry, { scope })` inside `db.transaction(...)` writes through that unit of work on database
   storage; memory, log and file storage reject a scope with `AuditScopeUnsupportedError`.
+- `record.dataChanges` records listed entities' writes in their own transaction; needs
+  `CAPABILITIES.DATA_CHANGES` and `storage: 'database'`. `connection` picks a named database plugin
+  instance; per-tenant services record only from the default. `before: true` adds one read per
+  watched update and delete.
+- `bigint` stores as a decimal string, binary as base64, in `before`/`after`/`metadata`; the MAC
+  covers that form.
+- `integrity` HMAC-SHA-256-signs every entry; a key is a string or `Uint8Array` of at least 32
+  bytes, checked by `AuditPlugin` and `AuditService`. A forged entry is detected by anyone with the
+  key. `verifyAuditEntries` reports a damaged or missing stamp, never throws.
 
 ## Other options
 

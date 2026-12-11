@@ -2372,6 +2372,60 @@ app.router.post('/chat', {
 });
 ```
 
+## Authentication events
+
+With `signIn` configured, the plugin registers an `IAuthEventSource` under
+`CAPABILITIES.AUTH_EVENTS` and delivers one `AuthenticationEvent` for every sign-in completion,
+refusal and sign-out — with three exceptions: a `signOut` with no usable session record or no
+nameable method reports nothing, `verifyCredentials` reports a refusal only when auth-plugin's own
+`local.verify` is configured, and a sign-in held for a second factor is reported when that factor
+completes. Delivery is detached from the response: it runs after the outcome is decided, in emission
+order (one delivery chained after the previous), tracked in the source, and handed to the runtime's
+`waitUntil` (on Workers, at most 30 s after the response) — a listener that never settles cannot
+hang a sign-in. A listener call over 5000 ms is abandoned with one `warn` and the next listener
+still runs; that listener is then skipped, with one `warn` per run, until the abandoned call
+settles, so its calls never overlap. The backlog has two classes of 1000 pending deliveries each,
+failed sign-ins and everything else: an event arriving while its class is full is dropped, with one
+fixed `warn` per class per run of drops (a run ends when that class has drained). Any
+unauthenticated client can produce failed sign-ins, so a flood of them can drop other failures but
+cannot push a sign-in or a sign-out out of the backlog; it is still delivered after the failures
+already queued, so a stop — or, on Workers, the 30 s `waitUntil` limit after the response — during a
+flood can abandon it with the remaining deliveries. The sign-in and sign-out class has no per-user
+share, so one account can fill it alone — by signing in repeatedly, or by replaying one cookie's
+logout, since an encrypted cookie keeps its record — and push other users' rows out until the flood
+stops (its own rows name it). A global `rateLimitMiddleware` keyed per client (a `keyGenerator`, or
+the resolved principal or client IP) and limited to the sign-in paths and `POST <basePath>/logout` —
+the plugin installs those routes, so the limiter is added with `app.middleware.add` and scoped by
+`exclude` or a path check — bounds both floods; one `'anonymous'` key shared by every caller only
+bounds them together. Stop drains the source on `onStopping` and again on `onShutdown`, after the
+kernel's request drain, so an event a request emitted while stop was draining is still waited for; a
+drain that reaches its 5000 ms bound abandons the remaining deliveries with one `warn`. Listeners of
+one event run in subscription order. A listener that throws or rejects logs one fixed `warn` and
+never changes the outcome.
+
+A failure event NEVER carries the submitted identifier or secret. `userId` appears only when the
+server knew the identity independently of the submission; `tenantId` when multi-tenancy resolved
+one. `reason` is a closed set — the OAuth paths answer `provider-denied`, `state-invalid`,
+`exchange-failed`, `profile-unavailable` and `principal-refused`; the SAML ACS answers
+`assertion-invalid`, `state-invalid` and `principal-refused`; passkeys answer their own ceremony
+reasons plus `principal-refused` and `pending-missing`; the TOTP verifier answers `invalid-code`,
+`locked`, `not-enrolled` and `no-pending`; a refused password answers `invalid-credentials`.
+
+```typescript
+import { CAPABILITIES } from '@setu-ts/common';
+
+const events = app.services.get(CAPABILITIES.AUTH_EVENTS);
+const trail: Array<{ type: string; method: string }> = [];
+const unsubscribe = events.subscribe(async (event) => {
+  // event.method, event.userId?, event.tenantId?, event.reason? — never the
+  // submitted credential.
+  trail.push({ type: event.type, method: event.method });
+});
+```
+
+A federated sign-in stores its event method (`oauth` / `saml`) with the session record, so the later
+sign-out reports the federation that signed the user in.
+
 ## License
 
 MIT

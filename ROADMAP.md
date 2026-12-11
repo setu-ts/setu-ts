@@ -18455,7 +18455,9 @@ every changed file at the 90% per-file bar; both publish gates.
 ## Milestone 148: Transactions, Audit, Caching and Tenancy
 
 **Package(s):** `packages/database-plugin`, `packages/audit-plugin`, `packages/cache-plugin`,
-`packages/multi-tenancy-plugin`; additive `packages/common`. Release not yet assigned.
+`packages/multi-tenancy-plugin`, `packages/runtime` (the async-context seam nested transactions
+need) and `packages/auth-plugin` (authentication events, after M147 merges); additive
+`packages/common`. Release not yet assigned.
 
 **Source:** the 2026-12-04 plugin gap hunt (see M147).
 
@@ -18468,7 +18470,7 @@ every changed file at the 90% per-file bar; both publish gates.
   changes, and entries carry no tamper evidence.
 - **The cache has no stale-while-revalidate and no memory tier in front of Redis.**
 - **Tenancy isolates by column only.** The database tenant store refuses the schema and database
-  strategies, and no API provisions a tenant.
+  strategies.
 
 **What ships.**
 
@@ -18478,23 +18480,31 @@ every changed file at the 90% per-file bar; both publish gates.
    authentication events.
 3. **Tamper-evident audit entries** that can be verified.
 4. **Stale-while-revalidate** for get-or-compute reads.
-5. **A two-level cache**, a memory tier in front of Redis, invalidated across instances.
+5. **A two-level cache through a library:** a custom store arm takes an application-built cache, and
+   the README shows BentoCache (a memory tier in front of Redis, invalidated across instances) wired
+   through it, proven by a guarded test. No two-level code in the plugin (maintainer decision
+   2026-12-09).
 6. **Schema and database tenant isolation** on the SQL adapters that can support it.
-7. **Tenant provisioning:** create a tenant and prepare its storage.
+7. **Tenant provisioning as a recipe:** the README shows creating a tenant's schema or database and
+   running its migrations with the project's migration tool. The framework ships no provisioning
+   API: creating schemas and databases is database administration, like migrations (M90g; maintainer
+   decision 2026-12-07).
 
-**Not in scope.** Relations and eager loading, a portable `FOR UPDATE`, and programmatic migration
-(recorded decisions in M69, M90g and the database README).
+**Not in scope.** Relations and eager loading, a portable `FOR UPDATE`, programmatic migration
+(recorded decisions in M69, M90g and the database README), and a tenant provisioning API (maintainer
+decision 2026-12-07).
 
 **Gate:** nested-transaction and schema-isolation tests on a real PostgreSQL; an audit chain that
 fails verification after an edit; every changed file at the 90% per-file bar; both publish gates.
 
 **Deliverables:**
 
-- [ ] Nested transactions and repository save hooks in `database-plugin`
-- [ ] Automatic and tamper-evident audit in `audit-plugin`
-- [ ] Stale-while-revalidate and the two-level cache in `cache-plugin`
-- [ ] Schema and database isolation and tenant provisioning in `multi-tenancy-plugin`
-- [ ] READMEs, agent cards, `PUBLIC_API.md` and `CHANGELOG.md`
+- [x] Nested transactions and repository save hooks in `database-plugin`
+- [x] Automatic and tamper-evident audit in `audit-plugin`
+- [x] Stale-while-revalidate, the custom store arm and the BentoCache recipe in `cache-plugin`
+- [x] Schema and database isolation in `multi-tenancy-plugin` and `database-plugin`, and the
+      provisioning recipe in the `multi-tenancy-plugin` README
+- [x] READMEs, agent cards, `PUBLIC_API.md` and `CHANGELOG.md`
 - [x] **ROADMAP.md** — this section and the Progress Tracking row `148`
 
 ---
@@ -18915,6 +18925,6 @@ acknowledgement over a real socket; every changed file at the 90% per-file bar; 
 | 146       | ✅     | common + static-plugin + react-router-plugin + http-security-plugin + openapi + graphql + cli + database + secrets — cached public files, a nonce-based CSP, field-level encryption                                                                                                       |
 | 145       | ✅     | scheduler-plugin + common + decorator-plugin — scheduler ergonomics: per-job IANA time zones with a stated daylight-saving rule, `CRON_PRESETS`, `@Delay`, README led by decorators and `jobs`; the `data-retention` example                                                              |
 | 147       | ✅     | auth + session + http-security + secrets — account flows and signed tokens                                                                                                                                                                                                                |
-| 148       | ⬜     | database + audit + cache + multi-tenancy — transactions, audit, caching and tenancy                                                                                                                                                                                                       |
+| 148       | ✅     | database + audit + cache + multi-tenancy — transactions, audit, caching and tenancy                                                                                                                                                                                                       |
 | 149       | ⬜     | queue + messaging + worker-pool + notification + storage + mail — background work and app services                                                                                                                                                                                        |
 | 150       | ⬜     | kernel + decorator + openapi + websocket + grpc + resilience + metrics + telemetry — HTTP, protocols and observability                                                                                                                                                                    |

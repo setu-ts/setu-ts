@@ -26,7 +26,7 @@
  */
 
 import type {
-  IAuthSessionService,
+  AuthenticationEventReason,
   IRequestContext,
   IRouterApi,
   IRuntimeServices,
@@ -35,6 +35,8 @@ import { parseFormBody, respondWithError } from '@setu-ts/common';
 import type { SamlProfile } from '../interfaces/index.ts';
 import type { SamlPendingRequest } from '../stores/saml-request-store.ts';
 import { encodeBase64Url } from '../utils/base64url.ts';
+import { reportSignInEvent, tenantIdOf } from '../sign-in/auth-session-service.ts';
+import type { IFederatedSignInOwner } from '../sign-in/auth-session-service.ts';
 import {
   PRINCIPAL_REFUSED_DETAIL,
   PROVIDER_UNAVAILABLE_DETAIL,
@@ -85,7 +87,7 @@ export interface LoadedSamlProvider {
 export interface SamlRouteDeps {
   readonly router: IRouterApi;
   readonly providers: readonly LoadedSamlProvider[];
-  readonly authSessionService: IAuthSessionService;
+  readonly authSessionService: IFederatedSignInOwner;
   readonly runtime: IRuntimeServices;
   /** Where a sign-in held for a second factor goes; else its `returnTo`. */
   readonly challengePath?: string;
@@ -130,6 +132,41 @@ function fail(
   }
   const separator = target.includes('?') ? '&' : '?';
   return `${target}${separator}error=${code}`;
+}
+
+/**
+ * Reports one refused SAML sign-in attempt (M148 D5): the fixed code and,
+ * when the request resolved one, the tenant. Never the library's own message
+ * and never the submitted assertion — the event carries `method`, `reason`,
+ * and server-side knowledge only.
+ */
+function reportFailure(
+  deps: SamlRouteDeps,
+  ctx: IRequestContext,
+  reason: AuthenticationEventReason,
+): void {
+  reportSignInEvent(deps.authSessionService, {
+    type: 'sign-in-failed',
+    method: 'saml',
+    reason,
+    ...tenantIdOf(ctx),
+  });
+}
+
+/**
+ * Answers an ACS failure AND reports it (M148 D5): the refusal is written
+ * first, so the response is decided before any listener runs and a listener
+ * can never change it.
+ */
+function failWithEvent(
+  provider: CompiledSamlProvider,
+  ctx: IRequestContext,
+  code: SamlErrorCode,
+  deps: SamlRouteDeps,
+): FlowOutcome {
+  const outcome = fail(provider, ctx, code);
+  reportFailure(deps, ctx, code);
+  return outcome;
 }
 
 /** Reads a value only if it is a non-empty string. */
@@ -370,7 +407,7 @@ function registerAcs(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
       // `SameSite=None` cookie, burn the victim's in-flight login (M101c audit).
       const encoded = await readSamlResponse(ctx);
       if (encoded === null) {
-        return fail(provider, ctx, 'assertion-invalid');
+        return failWithEvent(provider, ctx, 'assertion-invalid', deps);
       }
 
       // The one record this request consumed. Of two concurrent posts of one
@@ -432,17 +469,17 @@ function registerAcs(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
           deps.debug?.(
             `auth-plugin: signIn['${provider.name}'] response refused (binding, pre-consume)`,
           );
-          return fail(provider, ctx, 'state-invalid');
+          return failWithEvent(provider, ctx, 'state-invalid', deps);
         }
         deps.debug?.(
           `auth-plugin: signIn['${provider.name}'] response refused (${describeError(error)})`,
         );
-        return fail(provider, ctx, 'assertion-invalid');
+        return failWithEvent(provider, ctx, 'assertion-invalid', deps);
       }
       const inResponseTo = profile === null ? undefined : stringOf(profile.inResponseTo);
       if (profile === null || inResponseTo === undefined) {
         // `null` is a NoPassive or logout answer, neither of which signs anyone in.
-        return fail(provider, ctx, 'assertion-invalid');
+        return failWithEvent(provider, ctx, 'assertion-invalid', deps);
       }
       // node-saml does not call `removeAsync` on every success path (5.1.0,
       // `lib/saml.js` processValidlySignedAssertionAsync), so consumption is
@@ -450,17 +487,17 @@ function registerAcs(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
       const request = await consume(inResponseTo);
       if (request === null) {
         deps.debug?.(`auth-plugin: signIn['${provider.name}'] response refused (request consumed)`);
-        return fail(provider, ctx, 'state-invalid');
+        return failWithEvent(provider, ctx, 'state-invalid', deps);
       }
       if (request.provider !== provider.name) {
         deps.debug?.(`auth-plugin: signIn['${provider.name}'] response refused (wrong provider)`);
-        return fail(provider, ctx, 'state-invalid');
+        return failWithEvent(provider, ctx, 'state-invalid', deps);
       }
       if (presented === null || !bindingMatches(presented, request.binding)) {
         // Login CSRF: a valid response posted by a browser that did not start
         // this login.
         deps.debug?.(`auth-plugin: signIn['${provider.name}'] response refused (binding)`);
-        return fail(provider, ctx, 'state-invalid');
+        return failWithEvent(provider, ctx, 'state-invalid', deps);
       }
 
       const facts = assertionFacts(profile);
@@ -469,7 +506,7 @@ function registerAcs(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
       // assertion's own Issuer ELEMENT is bound to the configured IdP here.
       if (facts !== null && facts.issuer !== provider.idp.entityId) {
         deps.debug?.(`auth-plugin: signIn['${provider.name}'] response refused (issuer)`);
-        return fail(provider, ctx, 'assertion-invalid');
+        return failWithEvent(provider, ctx, 'assertion-invalid', deps);
       }
       if (
         facts === null ||
@@ -477,7 +514,7 @@ function registerAcs(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
         facts.recipients.some((recipient) => recipient !== provider.acsUrl)
       ) {
         deps.debug?.(`auth-plugin: signIn['${provider.name}'] response refused (recipient)`);
-        return fail(provider, ctx, 'assertion-invalid');
+        return failWithEvent(provider, ctx, 'assertion-invalid', deps);
       }
       // The response envelope is unsigned when only the assertion is signed, so
       // its InResponseTo alone cannot bind a signed assertion to this login: a
@@ -489,7 +526,7 @@ function registerAcs(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
         deps.debug?.(
           `auth-plugin: signIn['${provider.name}'] response refused (unbound assertion)`,
         );
-        return fail(provider, ctx, 'assertion-invalid');
+        return failWithEvent(provider, ctx, 'assertion-invalid', deps);
       }
       const now = deps.runtime.now();
       // Held until the assertion can no longer be accepted anyway; the skew is
@@ -500,12 +537,12 @@ function registerAcs(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
       );
       if (!(await provider.store.claimAssertionId(facts.id, retainUntil, now))) {
         deps.debug?.(`auth-plugin: signIn['${provider.name}'] response refused (assertion replay)`);
-        return fail(provider, ctx, 'assertion-invalid');
+        return failWithEvent(provider, ctx, 'assertion-invalid', deps);
       }
 
       const samlProfile = toSamlProfile(facts, profile);
       if (samlProfile === null) {
-        return fail(provider, ctx, 'assertion-invalid');
+        return failWithEvent(provider, ctx, 'assertion-invalid', deps);
       }
       let principal;
       try {
@@ -519,9 +556,25 @@ function registerAcs(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
           title: 'Forbidden',
           detail: PRINCIPAL_REFUSED_DETAIL,
         });
+        reportFailure(deps, ctx, 'principal-refused');
         return null;
       }
-      const outcome = await deps.authSessionService.signIn(ctx, principal, { methods: ['fed'] });
+      const outcome = await deps.authSessionService.signIn(ctx, principal, {
+        methods: ['fed'],
+        eventMethod: 'saml',
+      });
+      // M148 D5: the completed federated sign-in is reported HERE, not by
+      // `signIn`: the record's `'fed'` method cannot say which federation
+      // carried it, and this route is the only place that knows. A sign-in
+      // held back for a second factor is not a completion and reports nothing.
+      if (outcome.status === 'signed-in') {
+        reportSignInEvent(deps.authSessionService, {
+          type: 'signed-in',
+          method: 'saml',
+          userId: principal.id,
+          ...tenantIdOf(ctx),
+        });
+      }
       if (outcome.status === 'second-factor-required') {
         return deps.challengePath ?? request.returnTo;
       }

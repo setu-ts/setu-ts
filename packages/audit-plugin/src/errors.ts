@@ -12,3 +12,22 @@ export class AuditScopeUnsupportedError extends Error {
     );
   }
 }
+
+/**
+ * A configured automatic recording has no source to subscribe to: the
+ * capability it needs is absent, or the storage cannot write inside the
+ * caller's transaction. @since 0.14.0
+ */
+export class AuditRecordingUnavailableError extends Error {
+  /** Stable error discriminant. */
+  override readonly name = 'AuditRecordingUnavailableError';
+
+  /**
+   * Builds the refusal, naming what is missing.
+   *
+   * @param message - What the recording needs and does not have
+   */
+  constructor(message: string) {
+    super(message);
+  }
+}

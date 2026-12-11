@@ -9,10 +9,13 @@ import type {
 } from './runtime.ts';
 import type { IAgentRunService } from './services/agent-runs.ts';
 import type { IAuditLogger } from './services/audit.ts';
+import type { IAuthEventSource } from './services/auth-events.ts';
 import type { IAuthSessionService } from './services/auth-session.ts';
 import type { IAuthService, IAuthorizationService, IJwtService } from './services/auth.ts';
 import type { IAuthorizationPolicyService } from './services/authorization-policies.ts';
 import type { ICacheStore } from './services/cache.ts';
+import type { IDataChangeSource } from './services/data-changes.ts';
+import type { ITransactionScope } from './services/transaction-scope.ts';
 import type { IConfig } from './services/config.ts';
 import type { ICqrsFacade, ICommandBus, IQueryBus } from './services/cqrs.ts';
 import type {
@@ -105,6 +108,8 @@ export interface CapabilityServices {
   jwt: IJwtService;
   /** Contract for `auth-session`. @since 0.13.0 */
   'auth-session': IAuthSessionService;
+  /** Contract for `auth-events`. @since 0.14.0 */
+  'auth-events': IAuthEventSource;
   /** Contract for `scheduler`. @since 0.13.0 */
   scheduler: IScheduler;
   /** Contract for `metrics`. @since 0.13.0 */
@@ -181,6 +186,10 @@ export interface CapabilityServices {
   'local-diagnostics-listener': ILocalDiagnosticsListenerFactory;
   /** Contract for `vector-store`. @since 0.13.0 */
   'vector-store': IVectorStore;
+  /** Contract for `data-changes`. @since 0.14.0 */
+  'data-changes': IDataChangeSource;
+  /** Contract for `transaction-scope`. @since 0.14.0 */
+  'transaction-scope': ITransactionScope;
   /** Contract for `health-diagnostics`. @since 0.13.0 */
   'health-diagnostics': IHealthDiagnosticsSource;
   /** Contract for `config-diagnostics`. @since 0.13.0 */

@@ -142,30 +142,271 @@ scope every operation to the verified tenant yourself:
 ## Isolation strategies
 
 A strategy NAMES the isolation an `ITenantDataStore` is expected to implement — selecting one does
-not by itself create schemas or databases. The shipped `MemoryTenantDataStore` uses the strategy's
-label as its partition-map key, so all three isolate correctly on it, and a store may ignore
-isolation metadata entirely (see `ITenantDataStore.useIsolation`).
+not by itself create schemas or databases. The shipped `MemoryTenantDataStore` partitions by the
+name the strategy derives and accepts any tenant id, so all three isolate correctly on it, and a
+store may ignore isolation metadata entirely (see `ITenantDataStore.useIsolation`).
 
 The shipped database bridge, `createDatabaseTenantDataStore` from `@setu-ts/database-plugin`, is the
-one store told the strategy over a real backend. It supports **`'column-per-tenant'` only**: it
-conjoins the tenant column to every read and stamps it on every write. Selecting
-`'schema-per-tenant'` or `'database-per-tenant'` with it throws
-`TenantStoreStrategyUnsupportedError` at startup, because `IRepository` offers no schema or database
-switch — a silent accept would be a store that claims isolation it does not deliver.
-`'schema-per-tenant'` and `'database-per-tenant'` therefore still require a store you inject
-yourself.
+one store told the strategy over a real backend, and it serves all three arms. A strategy the bridge
+cannot serve in its current configuration throws `TenantStoreStrategyUnsupportedError` at startup,
+naming the supported pair — a silent accept would be a store that claims isolation it does not
+deliver.
 
-| `database`              | Strategy names                                      |
-| ----------------------- | --------------------------------------------------- |
-| `'column-per-tenant'`   | a tenant column on shared tables (default)          |
-| `'schema-per-tenant'`   | a per-tenant schema the injected store implements   |
-| `'database-per-tenant'` | a per-tenant database the injected store implements |
+| `database`              | Strategy names                             | What the bridge does                                                                  |
+| ----------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------- |
+| `'column-per-tenant'`   | a tenant column on shared tables (default) | conjoins the tenant column to every read, stamps it on every write                    |
+| `'schema-per-tenant'`   | a per-tenant schema                        | runs every operation in a transaction whose first statement binds the tenant's schema |
+| `'database-per-tenant'` | a per-tenant database                      | runs every operation on the tenant's own connected service                            |
 
 You may also pass a custom `ITenantIsolationStrategy`.
 
 A **`register()` warning** fires when a non-`'column-per-tenant'` strategy is selected and no
 `dataStore` is injected: the default memory store cannot deliver physical isolation, so the
 selection is flagged rather than silently logical-only.
+
+### Schema per tenant
+
+`new SchemaPerTenant()` names each tenant's schema by concatenating its prefix (default `'tenant_'`)
+and the tenant id. The default strategy refuses a derivation it cannot use: a tenant id whose
+derived name would fail the schema-name grammar `^[a-z_][a-z0-9_]{0,62}$` — a dash, a UUID — or an
+empty id throws the exported `TenantSchemaNameRefusedError`, answered `404 Not Found`, before any
+database call; the message names the grammar and never the id or the derived name. A prefix that
+cannot start a valid name throws `TypeError` at construction: it must be empty or match
+`^[a-z_][a-z0-9_]*$` and be at most 62 characters, leaving room for the id to complete a name. An
+application's own `ITenantIsolationStrategy` that returns a bad name is still caught by the database
+tenant data store's `TypeError` guard — a server fault, a masked `500` — which is why the default
+strategy refuses here. The bridge runs every tenant operation inside a transaction whose FIRST
+statement is `SET LOCAL search_path TO "<schema>"` on the transaction's OWN connection, and neither
+stamps nor filters a tenant column: the rows live in the tenant's own schema. `SET LOCAL` ends with
+the transaction, so a pooled connection never carries a tenant's search path to the next request —
+the statement lives and dies with the transaction, never with the connection, which is what makes
+the arm work behind a transaction-mode pooler.
+
+The arm needs Drizzle on PostgreSQL. A store over another adapter throws
+`TenantStoreStrategyUnsupportedError`
+(`'schema' isolation needs Drizzle on PostgreSQL, or the databases option`) when the plugin adopts
+the strategy, and a Drizzle transaction that cannot run a transaction-scoped statement — a
+non-PostgreSQL dialect — is refused by name at the first statement instead. The default strategy
+refuses the name first, so the database tenant store's own check guards the name an application's
+OWN strategy produces: it checks it against the grammar `^[a-z_][a-z0-9_]{0,62}$` — a lowercase
+letter or underscore first, then lowercase letters, digits and underscores, at most 63 characters —
+BEFORE any database call, and refuses with `TypeError` before any statement runs. A name that
+matches is always double-quoted into the statement: a schema name is never interpolated into SQL
+raw.
+
+**One transaction serves one tenant's schema.** The first tenant operation on a unit of work binds
+it with `SET LOCAL`; a later operation for the same schema issues nothing, and one for a DIFFERENT
+schema throws `TenantSchemaConflictError` and runs nothing.
+
+```typescript
+import { Pool } from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { createApplication } from '@setu-ts/kernel';
+import { RuntimePlugin } from '@setu-ts/runtime';
+import {
+  createDatabaseTenantDataStore,
+  createDrizzleDatabase,
+  DatabasePlugin,
+} from '@setu-ts/database-plugin';
+import { MultiTenancyPlugin, SchemaPerTenant } from '@setu-ts/multi-tenancy-plugin';
+
+const pool = new Pool({ connectionString: process.env['DATABASE_URL']! });
+const app = createApplication({
+  plugins: [
+    RuntimePlugin(),
+    DatabasePlugin({
+      type: 'drizzle',
+      options: {
+        drizzleInstance: createDrizzleDatabase(drizzle(pool), (db, work) => db.transaction(work)),
+        drizzleTables: { User: users },
+      },
+    }),
+    MultiTenancyPlugin({
+      resolver: 'header',
+      database: new SchemaPerTenant(),
+      dataStore: createDatabaseTenantDataStore(),
+    }),
+  ],
+});
+await app.start({ port: 3000 });
+```
+
+### Database per tenant
+
+`new DatabasePerTenant()` names each tenant's database; its prefix also defaults to `'tenant_'`. The
+bridge takes a `databases` factory — `(tenantId) => DatabasePluginOptions`, the framework never
+builds a connection string — and runs every tenant operation on that tenant's own connected service,
+again with no tenant column: the rows live in the tenant's own database.
+
+```typescript
+import { createApplication } from '@setu-ts/kernel';
+import { RuntimePlugin } from '@setu-ts/runtime';
+import {
+  createDatabaseTenantDataStore,
+  DatabasePlugin,
+  type DatabasePluginOptions,
+} from '@setu-ts/database-plugin';
+import { DatabasePerTenant, MultiTenancyPlugin } from '@setu-ts/multi-tenancy-plugin';
+
+// The application builds each tenant's options — from its own configuration or
+// secret store. The memory arm stands in for a connection here so this compiles
+// as written; every arm of DatabasePluginOptions works in this position.
+const databases = (tenantId: string): DatabasePluginOptions => ({ type: 'memory' });
+
+const app = createApplication({
+  plugins: [
+    RuntimePlugin(),
+    DatabasePlugin({ type: 'memory' }),
+    MultiTenancyPlugin({
+      resolver: 'header',
+      database: new DatabasePerTenant(),
+      dataStore: createDatabaseTenantDataStore({ databases, maxOpen: 4 }),
+    }),
+  ],
+});
+await app.start({ port: 3000 });
+```
+
+The pool holds at most `maxOpen` per-tenant services open (default 16; not an integer >= 1 throws
+`RangeError` when `createDatabaseTenantDataStore` is called, and `maxOpen` without `databases`
+throws `TypeError`). Eviction is least-recently-used by acquire time and closes only IDLE services:
+a service a lease still holds is never closed, and when every service is in use and nothing is
+closing or building, the extra one is built past `maxOpen` and stays open until the next
+`release()`; while a close or a build is in flight, the acquire waits for it instead. The bound
+counts services still BUILDING, open, and still CLOSING (M148 D36/D39): an entry whose close is
+still running stays counted, and at capacity an `acquire` waits — re-evaluating whenever a lease is
+released idle, a close or a build settles, or the pool closes — for a slot up to `acquireTimeoutMs`
+(default 30 000; any value that is not an integer from 1 to 2147483647 — non-integers and NaN
+included, as for `maxOpen` — throws `RangeError` at the same call, and the option needs `databases`
+like `maxOpen` does). ONE bound covers the whole acquire across every wait round. Past it the
+acquire refuses with `DatabaseUnavailableError` `reason: 'pool-saturated'` — a 503 naming `maxOpen`
+and `acquireTimeoutMs`, never the tenant id — so a stuck `onClose` costs other tenants the timeout,
+not a request that never settles. A waiter woken by the pool closing is re-evaluated immediately and
+refused as closed, not `pool-saturated`. The overshoot is left to the all-leased case above, with
+nothing closing or building. A tenant's first use builds and connects its service through the same
+one construction path `DatabasePlugin` itself uses; concurrent first uses for one tenant share that
+ONE build, and a failed build is retried by the next call, whose error propagates unchanged. Each
+open service carries its own pool, so connections follow `maxOpen` times that arm's pool size — not
+a hard ceiling, since the all-leased overshoot above builds past `maxOpen`, and only when each
+service's close actually ends its pool. The Prisma and Mongo adapters close their connections on
+close; the Drizzle adapter's `disconnect()` does not end the pool it was built over, so there the
+application ends the pool it built in `onClose(tenantId, options)`.
+
+`onClose` runs after a tenant's service has closed — on eviction, on `close()`, for a build
+`close()` waited for, and for a build that failed after `databases(tenantId)` returned its options,
+the build's own error being rethrown once the callback settles — with the tenant id and the exact
+options object `databases(tenantId)` returned for that build; a throw or rejection is logged as a
+warning and never propagates. An eviction's close can overlap a new build of the same tenant, so key
+any per-tenant resource by that `options` object, never by the tenant id. It needs `databases` and
+must be a function — each a `TypeError` when `createDatabaseTenantDataStore` is called:
+
+```typescript
+import { Pool } from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { pgTable, text } from 'drizzle-orm/pg-core';
+import { createApplication } from '@setu-ts/kernel';
+import { RuntimePlugin } from '@setu-ts/runtime';
+import {
+  createDatabaseTenantDataStore,
+  createDrizzleDatabase,
+  DatabasePlugin,
+  type DatabasePluginOptions,
+} from '@setu-ts/database-plugin';
+import { DatabasePerTenant, MultiTenancyPlugin } from '@setu-ts/multi-tenancy-plugin';
+
+const users = pgTable('users', { id: text('id'), email: text('email') });
+
+// The application builds each tenant's own pool and remembers it under the
+// options object it returned, so `onClose` can end that pool once the tenant's
+// service closes. Keyed by tenant id this would be wrong: an eviction's close
+// can still be running when the same tenant is built again, and the late
+// `onClose` would end the new build's live pool.
+const pools = new WeakMap<DatabasePluginOptions, Pool>();
+
+const databases = (tenantId: string): DatabasePluginOptions => {
+  const pool = new Pool({
+    connectionString: `postgres://localhost:5432/${encodeURIComponent(tenantId)}`,
+  });
+  const options: DatabasePluginOptions = {
+    type: 'drizzle',
+    options: {
+      drizzleInstance: createDrizzleDatabase(drizzle(pool), (db, work) => db.transaction(work)),
+      drizzleTables: { User: users },
+    },
+  };
+  pools.set(options, pool);
+  return options;
+};
+
+const app = createApplication({
+  plugins: [
+    RuntimePlugin(),
+    DatabasePlugin({ type: 'memory' }),
+    MultiTenancyPlugin({
+      resolver: 'header',
+      // The fixed list keeps every resolvable id inside the database arm's
+      // grammar; an unlisted id is refused 404 before any handler runs.
+      tenants: ['acme', 'globex'],
+      database: new DatabasePerTenant(),
+      dataStore: createDatabaseTenantDataStore({
+        databases,
+        maxOpen: 4,
+        // The Drizzle adapter does not end the pool on close, so the application
+        // does here — without it a closed service keeps its connections. The callback
+        // receives the exact options object, so the pool is keyed by it, never by
+        // tenant id; a throw is warned, never thrown.
+        onClose: (_tenantId, options): void => {
+          void pools.get(options)?.end();
+        },
+      }),
+    }),
+  ],
+});
+await app.start({ port: 3000 });
+```
+
+The database arm refuses a tenant id that is not a string matching `^[A-Za-z0-9_-]{1,128}$` —
+letters, digits, underscores and hyphens, 1 to 128 characters — with the exported
+`TenantIdRefusedError`, answered `404 Not Found` — the same status the registry answers
+`Unknown Tenant` with by default — naming the grammar and never echoing the id, BEFORE
+`databases(tenantId)` runs and before any entry, LRU slot or `onClose` call, the way the schema arm
+checks its names. A registry does not map an id from outside that grammar into it:
+`createDatabaseTenantRegistry` finds the row whose `idField` equals the requested id and answers
+with that row's own id, so an unknown id is `404 Unknown Tenant` before the database arm ever sees
+it (see [Which tenants exist](#which-tenants-exist)). An app that must accept an id outside the
+grammar — an email address or a dotted name — writes its own `ITenantRegistry` answering a canonical
+id inside it. The recipe's fixed list keeps every resolvable id inside the grammar, and the
+connection string encodes the id (`encodeURIComponent`) rather than interpolating it raw.
+
+A per-tenant `DatabasePluginOptions` carrying `encryption` throws `TypeError` before any build:
+per-tenant keyrings are out of scope. Shutdown `close()`s every open service and refuses later use.
+
+Per-tenant services emit data changes through the application's `CAPABILITIES.DATA_CHANGES` registry
+when `DatabasePlugin` provides it, inside a transaction on the tenant's own service; without a
+registered source they are built without hooks and emit nothing.
+
+Passing `databases` also makes `'schema-per-tenant'` the DATABASE arm — one client per tenant
+schema, which is how Prisma serves schemas — and leaves `'column-per-tenant'` with no meaning beside
+it, so that selection is refused too. A unit of work cannot join this arm at all: `withUnitOfWork`
+refuses by name, because a unit of work spans one database — use the tenant's own service.
+
+### Provisioning a tenant
+
+Neither arm creates schemas or databases for you: the strategy only tells the bridge how to route.
+Provision each tenant before its first write:
+
+1. Create the tenant's schema or database with the project's migration tooling — the same tooling
+   that runs every other migration — and apply the entity tables to it.
+2. Add the tenant to the registry (`tenants`), so requests resolve to it and an unknown id is
+   refused before any handler runs (see [Which tenants exist](#which-tenants-exist)).
+
+```sql
+-- Schema arm: one schema per tenant (the strategy's prefix + the tenant id).
+CREATE SCHEMA "tenant_acme";
+
+-- Database arm: one database per tenant.
+CREATE DATABASE tenant_acme;
+```
 
 ## Transactions
 
@@ -187,10 +428,13 @@ export async function placeOrder(ctx: IRequestContext): Promise<void> {
 }
 ```
 
-Both writes commit or roll back together, and each keeps every tenant guard: the tenant column is
-stamped on create and stripped from updates, and another tenant's row is never read, updated or
-deleted. Only a store with `withUnitOfWork` can join a transaction. `createDatabaseTenantDataStore`
-has it; `MemoryTenantDataStore` does not, so passing a unit of work with it throws
+Both writes commit or roll back together, and each keeps every tenant guard: in the column arm the
+tenant column is stamped on create and stripped from updates, and another tenant's row is never
+read, updated or deleted; in the schema and database arms the row lives in the tenant's own schema
+or database, so a plain repository call IS the isolation. Only a store with `withUnitOfWork` can
+join a transaction. `createDatabaseTenantDataStore` has it — except in the
+[database arm](#database-per-tenant), which refuses a unit of work because it spans one database.
+`MemoryTenantDataStore` does not have it, so passing a unit of work with it throws
 `TenantUnitOfWorkUnsupportedError` (status hint 500). On a deferred-write transaction (Cloudflare
 D1) writes are buffered until commit, so a read or an update inside the transaction does not see a
 row the same transaction created. The memory database's transaction repositories have no conditional
@@ -351,6 +595,7 @@ The middleware publishes the active prefix under `TENANT_CACHE_PREFIX_STATE_KEY`
 | `TenantDataStoreNotReadyError`     | class     |
 | `TenantNotResolvedError`           | class     |
 | `TenantRegistryUnavailableError`   | class     |
+| `TenantSchemaNameRefusedError`     | class     |
 | `TenantUnitOfWorkUnsupportedError` | class     |
 | `CAPABILITIES`                     | const     |
 | `TENANT_CACHE_PREFIX_STATE_KEY`    | const     |

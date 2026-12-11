@@ -1029,3 +1029,68 @@ it('exports the cron presets and the cron options type consumed by IScheduler.cr
   expect(options.timeZone).toBe('Europe/Berlin');
   expect(common.CRON_PRESETS.EVERY_DAY_AT_3AM).toBe('0 3 * * *');
 });
+
+// ---------------------------------------------------------------------------
+// M148 — data-change hooks: the subscription seam served under
+// `CAPABILITIES.DATA_CHANGES`
+// ---------------------------------------------------------------------------
+
+describe('@setu-ts/common barrel — M148 data-change hooks', () => {
+  it('exposes CAPABILITIES.DATA_CHANGES in kebab-case', () => {
+    expect(common.CAPABILITIES.DATA_CHANGES).toBe('data-changes');
+  });
+
+  it('exports the data-change types (declared against the barrel)', () => {
+    // Type-only exports are asserted at COMPILE time (the M56 class): dropping
+    // any re-export stops this file compiling.
+    const scope: common.IOutboxWriteScope = {
+      getRepository: () => ({ create: (): Promise<unknown> => Promise.resolve({}) }),
+    };
+    const event: common.DataChangeEvent = {
+      entity: 'User',
+      operation: 'create',
+      id: 'u1',
+      after: { id: 'u1' },
+      scope,
+    };
+    const subscription: common.DataChangeSubscription = { entities: ['User'], before: true };
+    const source: common.IDataChangeSource = {
+      subscribe: () => () => {},
+    };
+    expect(event.entity).toBe('User');
+    expect(subscription.before).toBe(true);
+    expect(typeof source.subscribe).toBe('function');
+  });
+
+  it('exposes CAPABILITIES.TRANSACTION_SCOPE in kebab-case', () => {
+    expect(common.CAPABILITIES.TRANSACTION_SCOPE).toBe('transaction-scope');
+  });
+
+  it('exports the transaction-scope type (declared against the barrel)', () => {
+    // Type-only exports are asserted at COMPILE time (the M56 class): dropping
+    // the re-export stops this file compiling.
+    const scope: common.ITransactionScope = {
+      onSettled: (callback: (committed: boolean) => void): boolean => {
+        callback(true);
+        return true;
+      },
+      isOpen: (): boolean => true,
+    };
+    let seen: boolean | undefined;
+    expect(
+      scope.onSettled((committed): void => {
+        seen = committed;
+      }),
+    ).toBe(true);
+    expect(seen).toBe(true);
+    // M148 D32: isOpen reports the open state without registering.
+    expect(scope.isOpen()).toBe(true);
+    // The `false` arm: nothing open, nothing registered.
+    const quiet: common.ITransactionScope = {
+      onSettled: (): boolean => false,
+      isOpen: (): boolean => false,
+    };
+    expect(quiet.onSettled((): void => {})).toBe(false);
+    expect(quiet.isOpen()).toBe(false);
+  });
+});

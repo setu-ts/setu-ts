@@ -311,6 +311,40 @@ export interface DnsResolverOptions {
 }
 
 /**
+ * A value carried through the current asynchronous execution context — the
+ * runtime-agnostic twin of `AsyncLocalStorage`, so no other package reaches
+ * for a runtime API (AI_GUIDELINES §4).
+ *
+ * One context is created per factory call ({@linkcode
+ * IRuntimeServices.createAsyncContext}) and lives as long as its owner.
+ * {@linkcode IAsyncContext.run} scopes a value to a callback and everything
+ * that callback schedules asynchronously; {@linkcode IAsyncContext.get}
+ * reads the value visible at the current point of execution.
+ *
+ * @since 0.14.0
+ */
+export interface IAsyncContext<T> {
+  /**
+   * Runs `fn` with `value` installed as the context's current value. The
+   * value stays visible inside `fn` — including across `await` points and in
+   * every callback `fn` schedules — and is gone again once `run` returns.
+   *
+   * @param value - The value to install
+   * @param fn - The work to run under it
+   * @returns Whatever `fn` returns
+   * @since 0.14.0
+   */
+  run<R>(value: T, fn: () => R): R;
+  /**
+   * The value visible at the current point of execution, or `undefined`
+   * when no {@linkcode run} is in progress on this context.
+   *
+   * @since 0.14.0
+   */
+  get(): T | undefined;
+}
+
+/**
  * Runtime services — every runtime-specific operation the framework needs,
  * abstracted behind one interface. Registered under `CAPABILITIES.RUNTIME`
  * by the RuntimePlugin, which is mandatory in every application.
@@ -557,6 +591,20 @@ export interface IRuntimeServices {
    * @since 0.14.0
    */
   waitUntil?(promise: Promise<unknown>): void;
+
+  /**
+   * Creates an {@linkcode IAsyncContext} — a value carried through the
+   * current asynchronous execution context. Backed by `AsyncLocalStorage` on
+   * Node, Deno, Bun and Workers (`nodejs_compat`), and absent on a runtime
+   * without one.
+   *
+   * Optional: a caller must degrade gracefully when it is not provided —
+   * `DatabaseService` then keeps opening a separate transaction for a nested
+   * `transaction()` call instead of joining its caller.
+   *
+   * @since 0.14.0
+   */
+  createAsyncContext?<T>(): IAsyncContext<T>;
 }
 
 /**
