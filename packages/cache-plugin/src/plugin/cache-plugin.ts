@@ -2,18 +2,20 @@
  * CachePlugin — registers an {@linkcode ICacheStore} under
  * `CAPABILITIES.CACHE`.
  *
- * Supports Memory, Redis, and Noop backends. The Memory backend is
- * the default and requires zero external dependencies.
+ * Supports Memory, Redis, Noop, and application-built (`'custom'`) backends.
+ * The Memory backend is the default and requires zero external dependencies.
  *
  * @module
  */
 import type {
+  CapabilityToken,
   ConnectionErrorReporter,
   ICacheDiagnosticsSource,
   ICacheStore,
   IPlugin,
   IPluginContext,
   IRuntimeServices,
+  ITransactionScope,
 } from '@setu-ts/common';
 import {
   CAPABILITIES,
@@ -28,6 +30,8 @@ import type { CacheStore } from '../stores/cache-store.ts';
 import { MemoryStore } from '../stores/memory-store.ts';
 import { RedisStore, resolveCommandTimeoutMs } from '../stores/redis-store.ts';
 import { NoopStore } from '../stores/noop-store.ts';
+import { CustomStore } from '../stores/custom-store.ts';
+import type { CacheSwrRuntime } from '../services/cache-service.ts';
 import {
   attachCacheCollector,
   CacheService,
@@ -71,6 +75,9 @@ const DEFAULT_PREFIX = '';
  *
  * // Named cache instance
  * app.register(CachePlugin({ name: 'session', options: { maxSize: 500 } }));
+ *
+ * // Application-built store (custom arm); the app owns its lifecycle
+ * app.register(CachePlugin({ store: 'custom', options: { store: myStore } }));
  * ```
  * @param options - Plugin configuration
  * @returns The plugin instance
@@ -85,9 +92,28 @@ export function CachePlugin(options?: CachePluginOptions): IPlugin {
   if (storeType === 'redis') resolveCommandTimeoutMs(storeOptions.commandTimeoutMs);
   // V13-294: a non-finite default TTL is refused before any application exists.
   classifyTtl(storeOptions.defaultTtl);
+  // M148 §3.9: the 'custom' arm wraps an application-built store — required
+  // on it, refused on every other arm — checked here, before any application
+  // exists, like the two checks above.
+  if (storeType === 'custom') customStoreOf(storeOptions);
+  if (storeOptions.store !== undefined && storeType !== 'custom') {
+    throw new TypeError(
+      `CachePlugin options.store is accepted only with store: 'custom', not '${storeType}'`,
+    );
+  }
   // M98i: validated here, before any application exists.
   const diagnosticsAlias =
     options?.diagnostics === undefined ? null : compileCacheDiagnosticsAlias(options.diagnostics);
+
+  // M148 D27: the transaction-scope token this instance defers through —
+  // the bare capability by default, the application's named token when one
+  // is configured. Checked HERE, before any application exists, like the
+  // checks above: a malformed name throws TypeError from
+  // `createCapabilityToken` rather than at the first cache call.
+  const transactionScopeToken: CapabilityToken =
+    options?.transactionScope === undefined
+      ? CAPABILITIES.TRANSACTION_SCOPE
+      : createCapabilityToken(options.transactionScope);
 
   // Derive token: default → 'cache', named → 'cache.<name>'
   const token =
@@ -101,6 +127,12 @@ export function CachePlugin(options?: CachePluginOptions): IPlugin {
   return {
     name: pluginName,
     version: VERSION,
+    // M148 D30: an explicitly configured scope token is a hard dependency —
+    // startup fails with the kernel's missing-dependency error naming the
+    // token when nothing provides it. The default bare token stays optional
+    // (no dependency declared here), so a cache without a database still
+    // starts.
+    ...(options?.transactionScope === undefined ? {} : { dependencies: [transactionScopeToken] }),
     optionalDependencies: ['logger'],
     provides: [token],
     priority: PLUGIN_PRIORITY.NORMAL,
@@ -139,8 +171,17 @@ export function CachePlugin(options?: CachePluginOptions): IPlugin {
         });
       }
 
-      // Wrap in CacheService (applies prefix + defaultTtl).
-      const service = new CacheService(backend, prefix, storeOptions.defaultTtl);
+      // Wrap in CacheService (applies prefix + defaultTtl). The
+      // stale-while-revalidate runtime (M148 §3.8) reads the wall clock and
+      // the invocation keep-alive from ctx.runtime, reports refresh
+      // failures through the logger, and carries the transaction-scope
+      // seam (M148 D26/D27) under the configured token.
+      const service = new CacheService(
+        backend,
+        prefix,
+        storeOptions.defaultTtl,
+        buildSwrRuntime(ctx, transactionScopeToken),
+      );
 
       // Register the cache service under the derived token.
       ctx.services.register<ICacheStore>(token, service);
@@ -230,10 +271,86 @@ function createBackend(
       });
     case 'noop':
       return new NoopStore(prefix);
+    case 'custom':
+      return new CustomStore(customStoreOf(options));
     case 'memory':
     default:
       return new MemoryStore(prefix, { maxSize: options.maxSize, clock: extra?.clock });
   }
+}
+
+/**
+ * Narrows the `'custom'` arm's required store (M148 §3.9), refusing its
+ * absence with one fixed message at every call site: once when
+ * `CachePlugin(...)` is built, once when the backend is created.
+ *
+ * @param options - The normalized store options
+ * @returns The application-built store to wrap
+ * @throws {TypeError} When `options.store` is absent
+ */
+function customStoreOf(options: CacheStoreOptions): ICacheStore {
+  const store = options.store;
+  if (store === undefined) {
+    throw new TypeError(
+      "CachePlugin({ store: 'custom' }) requires options.store: the application-built ICacheStore to wrap",
+    );
+  }
+  return store;
+}
+
+/**
+ * Builds the stale-while-revalidate runtime for a plugin's service
+ * (M148 §3.8). `now` is the runtime's WALL clock — several instances can
+ * share one store, and only the epoch clock agrees between them. `uuid`
+ * feeds the SWR envelope's write id (M148 D18), the runtime's own UUID v4.
+ * `waitUntil` is present only when the runtime has one (a process that
+ * outlives its requests has nothing to extend), and `warn` reaches the
+ * logger at call time, so one registered later is honoured — the same
+ * reading the Redis connection-error reporter takes.
+ *
+ * `onSettled` (M148 D26/D27) is the transaction-scope seam: the configured
+ * token — the bare `CAPABILITIES.TRANSACTION_SCOPE` by default — is
+ * resolved AT CALL TIME (the cache may register before the database
+ * plugin) through the same has-then-get reading the connection-error
+ * reporter takes. When the token is not registered at call time the answer
+ * is `false`, and the cache work runs exactly as before. `isOpen` (M148
+ * D32) is exposed beside it from the same token: it reports the open state
+ * without registering, so `getOrSet` picks its joined path over the
+ * coalesced one.
+ *
+ * @param ctx - Plugin context
+ * @param transactionScope - The transaction-scope token to resolve at call time
+ * @returns The runtime handed to the service
+ */
+function buildSwrRuntime(ctx: IPluginContext, transactionScope: CapabilityToken): CacheSwrRuntime {
+  const runtime: CacheSwrRuntime = {
+    now: () => ctx.runtime.now(),
+    uuid: () => ctx.runtime.uuid(),
+    warn: (message, meta) => {
+      ctx.logger?.warn(message, meta);
+    },
+    onSettled: (callback): boolean => {
+      if (!ctx.services.has(transactionScope)) {
+        return false;
+      }
+      const scope = ctx.services.get<ITransactionScope>(transactionScope);
+      return scope.onSettled(callback);
+    },
+    isOpen: (): boolean => {
+      if (!ctx.services.has(transactionScope)) {
+        return false;
+      }
+      const scope = ctx.services.get<ITransactionScope>(transactionScope);
+      return scope.isOpen();
+    },
+  };
+  const waitUntil = ctx.runtime.waitUntil;
+  if (waitUntil !== undefined) {
+    runtime.waitUntil = (promise: Promise<unknown>): void => {
+      waitUntil.call(ctx.runtime, promise);
+    };
+  }
+  return runtime;
 }
 
 /**
@@ -275,6 +392,9 @@ function buildStoreOptions(opts?: CacheStoreOptions): CacheStoreOptions {
   }
   if (opts?.commandTimeoutMs !== undefined) {
     result.commandTimeoutMs = opts.commandTimeoutMs;
+  }
+  if (opts?.store !== undefined) {
+    result.store = opts.store;
   }
   return result as CacheStoreOptions;
 }

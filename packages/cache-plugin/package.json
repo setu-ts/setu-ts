@@ -55,6 +55,7 @@
     "@setu-ts/runtime": "workspace:^",
     "@setu-ts/session-plugin": "workspace:^",
     "@types/node": "^24",
+    "bentocache": "^1.6.1",
     "ioredis": "5.x",
     "redis": "6.x",
     "typescript": "6.0.3",

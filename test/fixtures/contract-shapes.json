@@ -126,6 +126,13 @@
       },
       {
         "kind": "method",
+        "name": "createAsyncContext",
+        "optional": true,
+        "readonly": false,
+        "signature": "createAsyncContext?<T>():IAsyncContext<T>"
+      },
+      {
+        "kind": "method",
         "name": "createDnsResolver",
         "readonly": false,
         "optional": true,

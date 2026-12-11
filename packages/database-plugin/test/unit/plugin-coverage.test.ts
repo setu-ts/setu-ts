@@ -221,7 +221,11 @@ describe('DatabasePlugin — createAdapter branch coverage', () => {
         name: 'analytics',
       });
       await plugin.register!(ctx);
-      expect(plugin.provides).toEqual(['database.analytics']);
+      expect(plugin.provides).toEqual([
+        'database.analytics',
+        'data-changes.analytics',
+        'transaction-scope.analytics',
+      ]);
     });
   });
 

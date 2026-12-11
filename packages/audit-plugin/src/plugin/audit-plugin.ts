@@ -5,6 +5,7 @@
  * @module
  */
 import type {
+  CapabilityToken,
   HealthCheckResult,
   IPlugin,
   IPluginContext,
@@ -15,17 +16,25 @@ import type {
 import {
   CAPABILITIES,
   createCachedProbe,
+  createCapabilityToken,
   createRedactionService,
   PLUGIN_PRIORITY,
   resolveProbeTiming,
 } from '@setu-ts/common';
 import type {
+  AuditIntegrityOptions,
   AuditPluginOptions,
+  AuditRecordOptions,
   AuditStorageOptions,
   AuditStorageType,
   IAuditStorage,
 } from '../interfaces/index.ts';
 import { AuditService } from '../services/audit-service.ts';
+import { validateIntegrityOptions } from '../integrity/integrity.ts';
+import {
+  subscribeToAuthenticationEvents,
+  subscribeToDataChanges,
+} from '../recording/auto-record.ts';
 import { MemoryAuditStorage } from '../storage/memory-audit.ts';
 import { LogAuditStorage } from '../storage/log-audit.ts';
 import { DatabaseAuditStorage } from '../storage/database-audit.ts';
@@ -37,6 +46,9 @@ const PLUGIN_NAME = 'audit-plugin';
 
 /** Default storage backend. */
 const DEFAULT_STORAGE: AuditStorageType = 'memory';
+
+/** The database storage's default table, mirrored here so the audit table can be excluded from recording. */
+const DEFAULT_AUDIT_TABLE = 'audit_logs';
 
 /**
  * Builds an {@linkcode IAuditStorage} for the configured backend.
@@ -132,18 +144,49 @@ export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
   const storageType = options?.storage ?? DEFAULT_STORAGE;
   const backendOptions: AuditStorageOptions = options?.options ?? {};
   const redaction = resolveRedaction(options?.redaction);
+  // Both validated WHEN THE FACTORY IS CALLED, so a malformed key set or
+  // entity list fails construction and never a request.
+  const integrity = validateIntegrity(options?.integrity);
+  const dataChanges = validateRecordDataChanges(options?.record);
+  // M148 D5: the authentication family is a boolean arm, validated WHEN THE
+  // FACTORY IS CALLED too: the declared type is `true`, so any other present
+  // value is a JavaScript caller's mistake refused here, not silently ignored.
+  const authentication = validateRecordAuthentication(options?.record);
+  // M148 D16(b): the source the subscription reads — the bare capability for
+  // no connection (or the default instance), the derived `data-changes.<name>`
+  // for a named one, derived exactly the way DatabasePlugin derives it.
+  // `createCapabilityToken` runs the token grammar check, so an invalid
+  // connection name is refused HERE, at construction.
+  const dataChangesSource: CapabilityToken =
+    dataChanges === undefined ? CAPABILITIES.DATA_CHANGES : dataChangesSourceToken(dataChanges);
+  // The database storage's own table: the audit table is never recorded, even
+  // when listed. `undefined` for the other backends, which have no table.
+  const auditTable =
+    storageType === 'database' ? (backendOptions.table ?? DEFAULT_AUDIT_TABLE) : undefined;
 
   return {
     name: PLUGIN_NAME,
     version: VERSION,
-    optionalDependencies: ['logger'],
+    // The DATA_CHANGES edge exists only with `record.dataChanges`: it orders
+    // DatabasePlugin — which registers the source — before this one. Without
+    // it the ordering is exactly the pre-M148 one. A named connection orders
+    // the named instance: the edge names `data-changes.<connection>`, the
+    // token that instance registers the source under.
+    // The AUTH_EVENTS edge exists only with `record.authentication` (M148
+    // D5), ordering AuthPlugin — which registers the source when its `signIn`
+    // option is configured — before this one.
+    optionalDependencies: [
+      'logger',
+      ...(dataChanges === undefined ? [] : [dataChangesSource]),
+      ...(authentication ? [CAPABILITIES.AUTH_EVENTS] : []),
+    ],
     provides: [CAPABILITIES.AUDIT],
     priority: PLUGIN_PRIORITY.NORMAL,
 
     register(ctx: IPluginContext): void {
       const storage = createStorage(storageType, backendOptions, ctx);
       const runtime = ctx.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME);
-      const service = new AuditService(storage, runtime, redaction);
+      const service = new AuditService(storage, runtime, redaction, integrity);
 
       ctx.services.register(CAPABILITIES.AUDIT, service);
 
@@ -157,9 +200,144 @@ export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
       // `reachable: 'unknown'`, never a falsely affirmative `true`.
       ctx.health.register('audit', createAuditIndicator(storage, storageType, ctx));
 
-      ctx.lifecycle.onClose(() => storage.close());
+      // M148 D6/D5: the recording subscriptions open at `onInit` — the first
+      // phase at which the registry holds every capability, and still before
+      // the application serves — and close with the storage. Each unsubscribe
+      // stays `undefined` when its family is not configured or its refusal
+      // threw before subscribing, so the close hook needs no further guard.
+      let unsubscribeData: (() => void) | undefined;
+      let unsubscribeAuth: (() => void) | undefined;
+      if (dataChanges !== undefined || authentication) {
+        ctx.lifecycle.onInit(() => {
+          if (dataChanges !== undefined) {
+            unsubscribeData = subscribeToDataChanges(
+              ctx,
+              service,
+              storage,
+              dataChanges,
+              dataChangesSource,
+              auditTable,
+            );
+          }
+          if (authentication) {
+            unsubscribeAuth = subscribeToAuthenticationEvents(ctx, service);
+          }
+        });
+      }
+
+      ctx.lifecycle.onClose(() => {
+        unsubscribeData?.();
+        unsubscribeAuth?.();
+        return storage.close();
+      });
     },
   };
+}
+
+/**
+ * Validates the integrity options when the factory is called. No message,
+ * log line or error ever contains key bytes — only the key id, which is an
+ * identifier the operator chose, never a secret.
+ *
+ * @param integrity - The configured integrity options, or `undefined`
+ * @returns The same options, or `undefined` when none are configured
+ * @throws {RangeError} When `keys` is empty, a key is not a `string` or
+ *   `Uint8Array` of at least 32 bytes, or `current` names no key
+ * @since 0.14.0
+ */
+function validateIntegrity(
+  integrity: AuditIntegrityOptions | undefined,
+): AuditIntegrityOptions | undefined {
+  if (integrity === undefined) return undefined;
+  // M148 fix round 2 (L3): the SAME validation the exported AuditService
+  // constructor runs — at least one key, every key the declared shape and the
+  // 32-byte minimum, and `current` naming a configured key — in ONE function,
+  // so neither entry point can run a weaker one.
+  validateIntegrityOptions(integrity);
+  return integrity;
+}
+
+/**
+ * Validates the record options when the factory is called: `dataChanges`
+ * lists at least one entity, each a non-empty string, and names at most one
+ * database connection — a non-empty string when present.
+ *
+ * @param record - The configured record options, or `undefined`
+ * @returns The validated `dataChanges` options, or `undefined` when none are
+ *   configured
+ * @throws {TypeError} When `dataChanges.entities` is not a non-empty list of
+ *   non-empty strings, or `dataChanges.connection` is present but not a
+ *   non-empty string
+ * @since 0.14.0
+ */
+function validateRecordDataChanges(
+  record: AuditRecordOptions | undefined,
+): AuditRecordOptions['dataChanges'] {
+  const dataChanges = record?.dataChanges;
+  if (dataChanges === undefined) return undefined;
+  const entities: unknown = dataChanges.entities;
+  if (!Array.isArray(entities) || entities.length === 0) {
+    throw new TypeError('AuditPlugin record.dataChanges.entities must list at least one entity');
+  }
+  for (const entity of entities) {
+    if (typeof entity !== 'string' || entity === '') {
+      throw new TypeError('AuditPlugin record.dataChanges.entities must hold non-empty strings');
+    }
+  }
+  // M148 D16(b): the connection names a `DatabasePlugin` instance. The
+  // declared type is `string | undefined`; a JavaScript caller can still hand
+  // over anything, so the shape is re-checked here — the grammar itself is
+  // checked by `dataChangesSourceToken`, at the same construction call.
+  const connection: unknown = dataChanges.connection;
+  if (connection !== undefined && (typeof connection !== 'string' || connection === '')) {
+    throw new TypeError(
+      'AuditPlugin record.dataChanges.connection must be a non-empty string naming a database plugin instance',
+    );
+  }
+  return dataChanges;
+}
+
+/**
+ * Validates the `record.authentication` option when the factory is called
+ * (M148 D5): the declared type is `true`, so any other present value is a
+ * JavaScript caller's mistake, refused HERE rather than silently ignored.
+ *
+ * @param record - The configured record options, or `undefined`
+ * @returns Whether authentication recording is configured
+ * @throws {TypeError} When `authentication` is present but not `true`
+ * @since 0.14.0
+ */
+function validateRecordAuthentication(record: AuditRecordOptions | undefined): boolean {
+  const authentication: unknown = record?.authentication;
+  if (authentication === undefined) return false;
+  if (authentication !== true) {
+    throw new TypeError('AuditPlugin record.authentication must be true when set');
+  }
+  return true;
+}
+
+/**
+ * Derives the data-change source token for a validated subscription (M148
+ * D16(b)) — EXACTLY the way `DatabasePlugin` derives the source its own
+ * instance registers: the bare {@linkcode CAPABILITIES.DATA_CHANGES} for the
+ * default instance (and for no connection at all), the derived
+ * `data-changes.<name>` for a named one.
+ *
+ * @param dataChanges - The validated `record.dataChanges` options
+ * @returns The token the subscription resolves its source from
+ * @throws {TypeError} When `connection` is not lowercase kebab-case — the
+ *   `createCapabilityToken` grammar. Called when the factory is called, so
+ *   the refusal never waits for a request.
+ * @since 0.14.0
+ */
+function dataChangesSourceToken(
+  dataChanges: NonNullable<AuditRecordOptions['dataChanges']>,
+): CapabilityToken {
+  const connection = dataChanges.connection;
+  if (connection === undefined || connection === 'default') {
+    return CAPABILITIES.DATA_CHANGES;
+  }
+  return createCapabilityToken(`data-changes.${connection}`);
 }
 
 function resolveRedaction(

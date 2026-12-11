@@ -9,9 +9,13 @@
  */
 import type {
   HealthCheckResult,
+  IDataChangeSource,
   ILogger,
   IPlugin,
   IPluginContext,
+  IServiceRegistry,
+  IRuntimeServices,
+  ITransactionScope,
   TimerHandle,
 } from '@setu-ts/common';
 import {
@@ -34,6 +38,8 @@ import type {
   MongoAdapterOptions,
 } from '../interfaces/index.ts';
 import { applyFieldEncryption, DatabaseService } from '../services/database-service.ts';
+import { DataChangeHooks } from '../services/data-change-hooks.ts';
+import { isTransactionOpen, onSettled } from '../services/transaction-scope-registry.ts';
 import { compileEncryptionPlans, FieldCipher } from '../encryption/field-encryption.ts';
 import { MemoryAdapter } from '../adapters/memory/memory-adapter.ts';
 import { PrismaAdapter } from '../adapters/prisma/prisma-adapter.ts';
@@ -73,6 +79,120 @@ const PROBE_TIMEOUT_MS = 2000;
 
 /** Plugin name — matches the package name without the scope. */
 const PLUGIN_NAME = 'database-plugin';
+
+/**
+ * The logger shape the construction path and the per-tenant services accept.
+ * Internal — not exported from the package barrel.
+ *
+ * @internal
+ * @since 0.14.0
+ */
+export interface ConstructionLogger {
+  /** One debug line, with optional metadata. */
+  debug(msg: string, meta?: Record<string, unknown>): void;
+  /** One warning line, with optional metadata. */
+  warn(msg: string, meta?: Record<string, unknown>): void;
+}
+
+/**
+ * What {@linkcode constructDatabaseService} built: the connected adapter, the
+ * service over it, and the pool-progress stopper the caller's close hook runs.
+ * Internal — not exported from the package barrel.
+ *
+ * @internal
+ * @since 0.14.0
+ */
+export interface ConstructedDatabaseService {
+  /** The adapter the service reads and writes through. */
+  readonly adapter: IDatabaseAdapter;
+  /** The connected service over that adapter. */
+  readonly service: DatabaseService;
+  /** The Drizzle pool-progress observation to stop at close, when one was attached. */
+  readonly stopPoolProgress: (() => void) | undefined;
+}
+
+/**
+ * The ONE construction path (M148): turns {@linkcode DatabasePluginOptions}
+ * into a connected {@linkcode DatabaseService} — `createAdapter`, `connect`,
+ * the Drizzle pool listeners, the ambient-context factory and the logger.
+ * `DatabasePlugin.register` calls it for the plugin instance (and keeps the
+ * health indicator, the data-change hooks, the encryption and the close hook
+ * around the result); the tenant data store's `TenantDatabases` calls it per
+ * tenant with the registered hooks, and without them when none is registered.
+ *
+ * @param options - The plugin options for this connection
+ * @param runtime - The runtime services the service's timers and ambient
+ *   context ride (never detached — the factory is bound to this runtime)
+ * @param logger - The resolved logger, when one is registered
+ * @param hooks - The data-change hook registry the service emits through; the
+ *   tenant data store passes the `DataChangeHooks` its factory resolved
+ * @returns The connected adapter, the service, and the pool-progress stopper
+ * @since 0.14.0
+ */
+export async function constructDatabaseService(
+  options: DatabasePluginOptions | undefined,
+  runtime: IRuntimeServices,
+  logger: ConstructionLogger | undefined,
+  hooks?: DataChangeHooks | undefined,
+): Promise<ConstructedDatabaseService> {
+  const adapterType = options?.type ?? DEFAULT_ADAPTER;
+  const adapterOptions = buildAdapterOptions(options?.options);
+  // The Bigtable SDK reads both variables itself; the lazy arm needs to
+  // know of them to keep its emulator defaults from overriding them.
+  const runtimeOptions =
+    adapterType === 'bigtable'
+      ? {
+          ...adapterOptions,
+          ...(runtime.env['BIGTABLE_EMULATOR_HOST'] ? { emulatorFromEnvironment: true } : {}),
+          ...(runtime.env['GOOGLE_CLOUD_UNIVERSE_DOMAIN'] ? { universeFromEnvironment: true } : {}),
+        }
+      : adapterOptions;
+  const adapter = await createAdapter(options, adapterType, runtimeOptions, (message) =>
+    logger?.warn(message),
+  );
+
+  // Connect the adapter.
+  await adapter.connect();
+
+  // Every adapter — built-in or custom — exposes `createDataSource` on the
+  // promoted port, so there is no per-type switch and no cast to a concrete
+  // adapter class. That cast is what kept the seam closed.
+  const createDataSource = (entity: string): DataSource => adapter.createDataSource(entity);
+
+  let stopPoolProgress: (() => void) | undefined;
+  if (adapterType === 'drizzle') {
+    const identity = (adapterOptions as DrizzleAdapterOptions).drizzleInstance;
+    const database = readDrizzleDatabase(identity).database;
+    attachPoolErrorListener(database, (message, meta) => logger?.warn(message, meta));
+    // pg-pool releases are progress for every query, the native handle's
+    // included, so they keep a hung database observable (D-9).
+    stopPoolProgress = observePoolReleases(database, adapter);
+  }
+
+  // Monotonic clock from runtime (NEVER Date.now()).
+  const now = (): number => runtime.hrtime();
+
+  const service = new DatabaseService(
+    adapter,
+    createDataSource,
+    adapterType,
+    adapterOptions,
+    logger,
+    now,
+    // M95b (code review): the reachability bound's timer arms ride the
+    // runtime like the two cached probes — the module defaults are for a
+    // DIRECTLY constructed service, and a path that armed the bound on
+    // wall-clock globals would mix two clocks inside one indicator (the M51b
+    // defect class).
+    (fn, ms) => runtime.setTimeout(fn, ms),
+    (handle) => runtime.clearTimeout(handle as TimerHandle),
+    runtime.createAsyncContext === undefined
+      ? undefined
+      : <T>() => runtime.createAsyncContext!<T>(),
+    hooks,
+  );
+  return { adapter, service, stopPoolProgress };
+}
 
 /**
  * Creates the DatabasePlugin.
@@ -116,7 +236,6 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
     options?.readiness === undefined ? undefined : validateMigrationReadiness(options.readiness);
   const adapterType = options?.type ?? DEFAULT_ADAPTER;
   const connectionName = options?.name ?? 'default';
-  const adapterOptions = buildAdapterOptions(options?.options);
   // Validated now, so a malformed field map fails construction, not a request.
   const encryptionOptions = options?.encryption;
   const encryptionPlans =
@@ -132,6 +251,24 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
       ? CAPABILITIES.DATABASE
       : createCapabilityToken(`database.${connectionName}`);
 
+  // M148: the data-change source's token, derived exactly like the database
+  // token above — the bare capability for the default instance, the derived
+  // `data-changes.<name>` for a named one — so a named instance never claims
+  // the default's source.
+  const dataChangesToken =
+    connectionName === 'default'
+      ? CAPABILITIES.DATA_CHANGES
+      : createCapabilityToken(`data-changes.${connectionName}`);
+
+  // M148 D26: the transaction-scope token, derived exactly like the two
+  // above — the bare capability for the default instance, the derived
+  // `transaction-scope.<name>` for a named one — so two instances never
+  // provide the same token (the kernel's provider index refuses that).
+  const transactionScopeToken =
+    connectionName === 'default'
+      ? CAPABILITIES.TRANSACTION_SCOPE
+      : createCapabilityToken(`transaction-scope.${connectionName}`);
+
   // Plugin name: default stays 'database-plugin'; named gets 'database-plugin.<name>'.
   const pluginName =
     connectionName === 'default' ? PLUGIN_NAME : `database-plugin.${connectionName}`;
@@ -141,11 +278,11 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
     version: VERSION,
     optionalDependencies: ['logger'],
     ...(needsKeyringCapability ? { dependencies: [CAPABILITIES.FIELD_KEYRING] } : {}),
-    provides: [token],
+    provides: [token, dataChangesToken, transactionScopeToken],
     priority: PLUGIN_PRIORITY.NORMAL,
 
     async register(ctx: IPluginContext): Promise<void> {
-      const logger = resolveLogger(ctx);
+      const logger = resolveLogger(ctx.services);
       const encryption =
         encryptionOptions === undefined || encryptionPlans === undefined
           ? undefined
@@ -160,65 +297,52 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
                 encryptionOptions.plaintextReads ?? 'refuse',
               ),
             };
-      // The Bigtable SDK reads both variables itself; the lazy arm needs to
-      // know of them to keep its emulator defaults from overriding them.
-      const runtimeOptions =
-        adapterType === 'bigtable'
-          ? {
-              ...adapterOptions,
-              ...(ctx.runtime.env['BIGTABLE_EMULATOR_HOST']
-                ? { emulatorFromEnvironment: true }
-                : {}),
-              ...(ctx.runtime.env['GOOGLE_CLOUD_UNIVERSE_DOMAIN']
-                ? { universeFromEnvironment: true }
-                : {}),
-            }
-          : adapterOptions;
-      const adapter = await createAdapter(options, adapterType, runtimeOptions, (message) =>
-        logger?.warn(message),
-      );
-
-      // Connect the adapter.
-      await adapter.connect();
-
-      // Every adapter — built-in or custom — exposes `createDataSource` on the
-      // promoted port, so there is no per-type switch and no cast to a
-      // concrete adapter class. That cast is what kept the seam closed.
-      const createDataSource = (entity: string): DataSource => adapter.createDataSource(entity);
-
-      // Optional logger resolution.
-      let stopPoolProgress: (() => void) | undefined;
-      if (adapterType === 'drizzle') {
-        const identity = (adapterOptions as DrizzleAdapterOptions).drizzleInstance;
-        const database = readDrizzleDatabase(identity).database;
-        attachPoolErrorListener(database, (message, meta) => logger?.warn(message, meta));
-        // pg-pool releases are progress for every query, the native handle's
-        // included, so they keep a hung database observable (D-9).
-        stopPoolProgress = observePoolReleases(database, adapter);
+      // M148: nested transaction() calls join their caller through the
+      // runtime's ambient context. The factory is bound to `ctx.runtime`
+      // (never detached — a detached call would run unbound) and handed to
+      // the service only when the runtime provides one; without it the
+      // service keeps the pre-M148 behaviour and the application loses the
+      // join, so it is told once, here, at registration.
+      if (ctx.runtime.createAsyncContext === undefined) {
+        logger?.warn(
+          'Nested transaction() calls cannot join their caller: the runtime has no createAsyncContext',
+          { hint: 'Use a runtime from @setu-ts/runtime, or pass the unit of work down' },
+        );
       }
 
-      // Monotonic clock from runtime (NEVER Date.now()).
-      const now = (): number => ctx.runtime.hrtime();
+      // M148: ONE hook registry per plugin instance — the default instance
+      // serves `CAPABILITIES.DATA_CHANGES`, a named instance the derived
+      // `data-changes.<name>` — handed to the service so its writes emit.
+      const hooks = new DataChangeHooks();
 
-      const service = new DatabaseService(
-        adapter,
-        createDataSource,
-        adapterType,
-        adapterOptions,
+      // M148: the ONE construction path — adapter, connect, Drizzle pool
+      // listeners, ambient context and logger — shared with the per-tenant
+      // services the tenant data store builds.
+      const { adapter, service, stopPoolProgress } = await constructDatabaseService(
+        options,
+        ctx.runtime,
         logger,
-        now,
-        // M95b (code review): the reachability bound's timer arms ride
-        // `ctx.runtime` like the two cached probes below — the module
-        // defaults are for a DIRECTLY constructed service, and a plugin
-        // path that armed the bound on wall-clock globals would mix two
-        // clocks inside one indicator (the M51b defect class).
-        (fn, ms) => ctx.runtime.setTimeout(fn, ms),
-        (handle) => ctx.runtime.clearTimeout(handle as TimerHandle),
+        hooks,
       );
       if (encryption !== undefined) applyFieldEncryption(service, encryption);
 
       // Register the database service.
       ctx.services.register<IDatabaseService>(token, service);
+      // M148: the data-change source beside it, under the same derived name.
+      ctx.services.register<IDataChangeSource>(dataChangesToken, hooks);
+      // M148 D26: the transaction scope beside it, under the same derived
+      // name. An equivalent object on every instance — each registers its
+      // own, the same behaviour: `onSettled` registers the caller's callback
+      // on every open transaction across the live services through the
+      // module-level registry, so a deferred cache write or background
+      // refresh waits for the caller's transaction to settle instead of
+      // running inside it. `isOpen` (M148 D32) reports that same state
+      // without registering anything, so `getOrSet` picks its path before
+      // it reads.
+      ctx.services.register<ITransactionScope>(transactionScopeToken, {
+        onSettled,
+        isOpen: isTransactionOpen,
+      });
       // A ledger created for this connection without an explicit entity — the
       // generated run.ts — writes where readiness reads (PR #475 review).
       if (readinessOptions?.ledgerEntity !== undefined) {
@@ -517,7 +641,7 @@ function buildAdapterOptions(opts?: DatabaseAdapterOptions): DatabaseAdapterOpti
 }
 
 /**
- * Resolve an optional logger from the plugin context.
+ * Resolve an optional logger from a service registry.
  *
  * The call is made **on the logger**, never through a detached reference.
  * Both loggers `logger-plugin` ships (`ConsoleLogger`, `PinoLogger`) implement
@@ -526,17 +650,16 @@ function buildAdapterOptions(opts?: DatabaseAdapterOptions): DatabaseAdapterOpti
  * local and invoking it made `logQueries: true` fail on every repository call
  * whenever a real logger was registered.
  *
- * @param ctx - Plugin context
+ * Internal — not exported from the package barrel. The tenant data-store
+ * factory resolves the per-tenant services' logger through this same function.
+ *
+ * @param services - The registry to read `'logger'` from
  * @returns The logger if available, otherwise `undefined`
+ * @since 0.14.0
  */
-function resolveLogger(ctx: IPluginContext):
-  | {
-      debug(msg: string, meta?: Record<string, unknown>): void;
-      warn(msg: string, meta?: Record<string, unknown>): void;
-    }
-  | undefined {
-  if (ctx.services.has('logger')) {
-    const logger = ctx.services.get<Record<string, unknown>>('logger');
+export function resolveLogger(services: IServiceRegistry): ConstructionLogger | undefined {
+  if (services.has('logger')) {
+    const logger = services.get<Record<string, unknown>>('logger');
     return {
       warn: (msg: string, meta?: Record<string, unknown>): void => {
         if (typeof logger?.warn === 'function') (logger as unknown as ILogger).warn(msg, meta);

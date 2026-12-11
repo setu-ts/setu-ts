@@ -209,3 +209,20 @@ describe('AuditPlugin', () => {
     expect(closeHooks.length).toBe(1);
   });
 });
+
+describe('AuditPlugin integrity validation', () => {
+  /** A key of the declared shape and length — the same convention the integrity tests use. */
+  const SECRET = 'integrity-secret-that-is-at-least-32-bytes';
+
+  it('refuses an empty key set when the factory is called', () => {
+    expect(() => AuditPlugin({ integrity: { keys: {}, current: 'k1' } })).toThrow(
+      'AuditPlugin integrity requires at least one key',
+    );
+  });
+
+  it('refuses a current that names no key when the factory is called', () => {
+    expect(() => AuditPlugin({ integrity: { keys: { k1: SECRET }, current: 'nope' } })).toThrow(
+      "AuditPlugin integrity current key 'nope' is not one of the configured keys",
+    );
+  });
+});

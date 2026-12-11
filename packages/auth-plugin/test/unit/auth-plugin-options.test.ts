@@ -146,6 +146,7 @@ describe('AuthPlugin', () => {
         CAPABILITIES.AUTHORIZATION,
         CAPABILITIES.AUTHORIZATION_POLICIES,
         CAPABILITIES.AUTH_SESSION,
+        CAPABILITIES.AUTH_EVENTS,
       ],
     ],
   ];

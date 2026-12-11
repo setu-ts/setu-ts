@@ -102,6 +102,10 @@ export const EXTERNAL_RANGES: Readonly<Record<string, string>> = {
   wrangler: '~4.153.0',
   // 8.23.0 fixes GHSA-37g9-w4hg-h9qr (memory exhaustion via unbounded automatic pong replies).
   ws: '^8.23.0',
+  // The BentoCache recipe for cache-plugin's 'custom' store arm (M148 §3.9):
+  // a test-only devDependency behind the guarded real-import proof, never a
+  // runtime or peer dependency of the plugin.
+  bentocache: '^1.6.1',
   zod: '^4.6.6',
 };
 

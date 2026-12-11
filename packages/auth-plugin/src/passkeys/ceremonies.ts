@@ -22,7 +22,12 @@ import type {
 import type { IPasskeyStore, StoredPasskey } from '../stores/passkey-store.ts';
 import type { PasskeyOptions, PasskeyRegistrationContext } from '../interfaces/index.ts';
 import type { PendingPromotion } from '../sign-in/auth-session-service.ts';
-import { asPendingPromotion, asVerifiedSessionRead } from '../sign-in/auth-session-service.ts';
+import {
+  asPendingPromotion,
+  asVerifiedSessionRead,
+  reportSignInEvent,
+  tenantIdOf,
+} from '../sign-in/auth-session-service.ts';
 import { AuthPluginConfigurationError } from '../errors.ts';
 import { decodeBase64Url, encodeBase64Url } from '../utils/base64url.ts';
 import { decodeCbor } from './cbor.ts';
@@ -138,10 +143,35 @@ export type RegistrationOutcome =
   | { readonly ok: true; readonly credentialId: string }
   | { readonly ok: false; readonly reason: PasskeyRefusal };
 
+/**
+ * The fixed reasons the AUTHENTICATION ceremony can refuse with: the subset
+ * of {@linkcode PasskeyRefusal} without the registration-only codes. Every
+ * member is also an `AuthenticationEventReason`, so a refusal is reportable
+ * as a sign-in failure event (M148 D5) without a cast.
+ *
+ * @since 0.14.0
+ */
+export type AuthenticationRefusal =
+  | 'malformed'
+  | 'ceremony-type'
+  | 'challenge-missing'
+  | 'challenge-used'
+  | 'origin-refused'
+  | 'cross-origin'
+  | 'rp-id-mismatch'
+  | 'flags-refused'
+  | 'credential-unknown'
+  | 'user-handle-mismatch'
+  | 'wrong-principal'
+  | 'pending-missing'
+  | 'signature-invalid'
+  | 'counter-refused'
+  | 'principal-refused';
+
 /** The outcome of an authentication verify. */
 export type AuthenticationOutcome =
   | { readonly ok: true; readonly status: 'signed-in' | 'second-factor-required' }
-  | { readonly ok: false; readonly reason: PasskeyRefusal };
+  | { readonly ok: false; readonly reason: AuthenticationRefusal };
 
 /** One entry of `pubKeyCredParams`. */
 export interface PublicKeyCredentialParametersJson {
@@ -463,7 +493,7 @@ export class PasskeyCeremonies {
     clientDataJson: string,
     expectedType: 'webauthn.create' | 'webauthn.get',
     expectedChallenge: string,
-  ): { ok: true; bytes: Uint8Array } | { ok: false; reason: PasskeyRefusal } {
+  ): { ok: true; bytes: Uint8Array } | { ok: false; reason: AuthenticationRefusal } {
     const bytes = decodeField(clientDataJson);
     if (bytes === null) {
       return { ok: false, reason: 'malformed' };
@@ -512,7 +542,7 @@ export class PasskeyCeremonies {
   }
 
   /** Compares `authenticatorData`'s RP ID hash against the configured one. */
-  async #checkRpIdHash(authData: { rpIdHash: Uint8Array }): Promise<PasskeyRefusal | null> {
+  async #checkRpIdHash(authData: { rpIdHash: Uint8Array }): Promise<AuthenticationRefusal | null> {
     const expected = await this.#rpIdHashOnce();
     return bytesEqual(authData.rpIdHash, expected) ? null : 'rp-id-mismatch';
   }
@@ -823,6 +853,39 @@ export class PasskeyCeremonies {
    * @returns The sign-in outcome, or why the assertion was refused
    */
   async verifyAuthentication(ctx: IRequestContext, body: unknown): Promise<AuthenticationOutcome> {
+    // The principal the server knows independently of the submitted assertion
+    // — the pending record's principal first, then the stored credential's
+    // owner — carried out so the refusal report can name it without the
+    // ceremony trusting the submission. Set only where the server already
+    // knew it; a refusal before either is known reports no userId.
+    const known: { userId: string | undefined } = { userId: undefined };
+    const outcome = await this.#verifyAuthentication(ctx, body, known);
+    if (outcome.ok === false) {
+      // M148 D5: the refusal is reported after it is decided and before the
+      // route answers. The event carries the method, the fixed reason, and
+      // the server-known principal only — never the submitted credential,
+      // its id, or anything the client sent.
+      reportSignInEvent(this.#authSession, {
+        type: 'sign-in-failed',
+        method: 'passkey',
+        reason: outcome.reason,
+        ...(known.userId === undefined ? {} : { userId: known.userId }),
+        ...tenantIdOf(ctx),
+      });
+    }
+    return outcome;
+  }
+
+  /**
+   * The authentication verify body. `known` accumulates the principal the
+   * server learns from its own stores and session as the ceremony advances —
+   * read by {@linkcode verifyAuthentication} to report a refusal.
+   */
+  async #verifyAuthentication(
+    ctx: IRequestContext,
+    body: unknown,
+    known: { userId: string | undefined },
+  ): Promise<AuthenticationOutcome> {
     if (typeof body !== 'object' || body === null) {
       return { ok: false, reason: 'malformed' };
     }
@@ -880,6 +943,11 @@ export class PasskeyCeremonies {
     }
 
     const pending = this.#authSession.pending(ctx);
+    if (pending !== null) {
+      // Server-side knowledge independent of the submission: the session's
+      // pending record names the principal this sign-in is for.
+      known.userId = pending.principal.id;
+    }
     // A UV-less assertion proves possession alone. Under the `required` policy
     // it is refused everywhere: the options told the browser UV is required, so
     // the server enforces what it advertised. Under `preferred` or `discouraged`
@@ -896,6 +964,11 @@ export class PasskeyCeremonies {
     if (credential === null) {
       return { ok: false, reason: 'credential-unknown' };
     }
+    // The stored credential's owner is server-side knowledge, read after the
+    // lookup and independent of the submitted credential id. A pending
+    // sign-in's refusal is the pending principal's, whatever credential
+    // answered (the same rule as the wrong-principal branch below).
+    known.userId = pending === null ? credential.principalId : pending.principal.id;
     const userHandleField = responseRecord.userHandle;
     if (
       userHandleField !== undefined &&
@@ -907,7 +980,8 @@ export class PasskeyCeremonies {
     if (pending !== null && credential.principalId !== pending.principal.id) {
       // `allowCredentials` is only a hint to the browser; an attacker's own
       // authenticator can answer regardless, so the server-side comparison is
-      // the check (plan §3.4).
+      // the check (plan §3.4). The failed sign-in is the pending one's (set
+      // above); the credential belongs to someone else.
       return { ok: false, reason: 'wrong-principal' };
     }
 
@@ -955,6 +1029,17 @@ export class PasskeyCeremonies {
         // left to complete.
         return { ok: false, reason: 'pending-missing' };
       }
+      // M148 D5: the completed sign-in — the passkey was the second factor —
+      // is reported HERE, because the promotion seam is synchronous by
+      // contract. The pending principal is server-side knowledge independent
+      // of the submitted assertion; a refusal above reports through
+      // `verifyAuthentication`'s wrapper instead.
+      reportSignInEvent(this.#authSession, {
+        type: 'signed-in',
+        method: 'passkey',
+        userId: pending.principal.id,
+        ...tenantIdOf(ctx),
+      });
       return { ok: true, status: 'signed-in' };
     }
 

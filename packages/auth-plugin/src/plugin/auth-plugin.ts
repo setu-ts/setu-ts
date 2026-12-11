@@ -51,6 +51,7 @@ import { bearerChallenge } from '../resource-server/challenge.ts';
 import { registerMetadataRoute } from '../resource-server/metadata-route.ts';
 import { registerSignInRoutes } from '../sign-in/routes.ts';
 import { AuthSessionService } from '../sign-in/auth-session-service.ts';
+import { AuthEventSource } from '../events/auth-events.ts';
 import { AuthSessionStrategy } from '../strategies/auth-session-strategy.ts';
 import { compilePasskeys } from '../passkeys/ceremonies.ts';
 import type { CompiledPasskeys } from '../passkeys/ceremonies.ts';
@@ -88,6 +89,7 @@ const AUTH_MIDDLEWARE_PRIORITY = 300;
  * - IAuthorizationPolicyService under CAPABILITIES.AUTHORIZATION_POLICIES, always
  *   (holding the `policies` option's definitions; sealed once the app starts)
  * - IAuthSessionService under CAPABILITIES.AUTH_SESSION when `signIn` is configured
+ * - IAuthEventSource under CAPABILITIES.AUTH_EVENTS when `signIn` is configured
  *
  * @param options - Plugin configuration options
  * @returns A configured IPlugin instance
@@ -409,6 +411,11 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
     // Set only when a saml provider is configured; awaited as register()'s
     // last step, so every other configuration still registers synchronously.
     let loadSamlRoutes: (() => Promise<void>) | null = null;
+    // The authentication event source (M148 D5): built when `signIn` is
+    // configured — before the auth service below, which takes it as the
+    // optional sink that reports a refused password — and registered under
+    // CAPABILITIES.AUTH_EVENTS for every other consumer.
+    let authEvents: AuthEventSource | undefined;
     if (compiledSignIn !== null) {
       // The session is what holds the signed-in record and the pending state,
       // so this arm cannot work without it. Named as a startup error rather than
@@ -448,9 +455,29 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
       const stampReader = compiledSignIn.sessionStamp ?? accountFlows?.sessionStamp ?? null;
       const sessionStamp =
         stampReader === null ? null : { read: stampReader, subtle: runtime.subtle };
+      // M148 D5: the authentication event source — registered under
+      // CAPABILITIES.AUTH_EVENTS and handed to the sign-in owner, which
+      // reports every completed sign-in, promotion and sign-out through it
+      // after the outcome is decided. The sign-in routes, the SAML ACS and
+      // the ceremonies report their own outcomes through the same service,
+      // and the auth service below reports a refused password through it.
+      authEvents = new AuthEventSource(warn, runtime);
+      ctx.services.register(CAPABILITIES.AUTH_EVENTS, authEvents);
+      // Detached deliveries get a bounded chance to finish TWICE (M148 D40):
+      // once in `onStopping` while traffic still flows, and again in
+      // `onShutdown` — the kernel runs `onStopping` BEFORE it drains
+      // in-flight requests (application.ts: runStopping, then the request
+      // drain, then runShutdown), so an event a request emitted while it was
+      // still in flight at stop is waited for AFTER the request drain and
+      // BEFORE any plugin's onClose closes storage. `authEvents` is assigned
+      // here, never unset.
+      const events = authEvents;
+      ctx.lifecycle.onStopping(() => events.drain());
+      ctx.lifecycle.onShutdown(() => events.drain());
       const authSessionService = new AuthSessionService({
         sessionService,
         now: () => runtime.now(),
+        events: authEvents,
         ...(sessionStamp === null ? {} : { sessionStamp }),
         ...(compiledSignIn.refreshPrincipal === null
           ? {}
@@ -586,9 +613,11 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
     }
 
     // Local strategy (optional, defaults to always-null). When no `local`
-    // callback is configured, verifyCredentials resolves to null.
+    // callback is configured, verifyCredentials resolves to null — and, the
+    // app having configured no password check, that refusal reports no failed
+    // sign-in (M148 D5): the strategy is marked unconfigured.
     const localStrategy = options.local
-      ? new LocalStrategy(options.local.verify)
+      ? new LocalStrategy(options.local.verify, true)
       : new LocalStrategy(() => Promise.resolve(null));
 
     // Create auth service. When a per-host resource surface exists and an
@@ -615,6 +644,9 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
             resourceHosts.recordExtraAudienceFor(ctx);
           }
         : undefined,
+      // The event source when `signIn` is configured, else undefined: a
+      // refused password is reported through it (M148 D5).
+      authEvents,
     );
 
     // Register services
@@ -777,7 +809,9 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
       CAPABILITIES.AUTHORIZATION_POLICIES,
       // M100c: one owner of "who is signed in", resolved by applications'
       // password logins and by every later federation milestone.
-      ...(compiledSignIn === null ? [] : [CAPABILITIES.AUTH_SESSION]),
+      // M148 D5: the authentication event source is registered with the
+      // sign-in owner, so it is provided on the same condition.
+      ...(compiledSignIn === null ? [] : [CAPABILITIES.AUTH_SESSION, CAPABILITIES.AUTH_EVENTS]),
       // M147: present only when configured, so existing applications provide nothing new.
       ...(options.signedValues === undefined ? [] : [CAPABILITIES.SIGNED_VALUES]),
       ...(accountFlows === undefined ? [] : [CAPABILITIES.ACCOUNT_FLOWS]),

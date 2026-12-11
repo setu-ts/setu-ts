@@ -19,6 +19,7 @@ import type {
   RuntimeSignal,
 } from '@setu-ts/common';
 import { mergeRuntimeServices } from '../../services/cross-runtime.ts';
+import { createAsyncContext } from '../../services/async-context.ts';
 import { createDenoFatalErrorObserver } from '../shared/fatal-error-observer.ts';
 import type { GlobalEventHost } from '../shared/fatal-error-observer.ts';
 import { createWebWorkerHost } from '../shared/web-worker-host.ts';
@@ -269,6 +270,7 @@ export function createDenoRuntimeServices(
     workers,
     dns,
     createDnsResolver,
+    createAsyncContext,
     ...signals,
   });
 }

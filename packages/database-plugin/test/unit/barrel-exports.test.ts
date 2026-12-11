@@ -558,6 +558,21 @@ describe('database-plugin barrel exports — M101c tenant store bridge', () => {
   });
 });
 
+describe('database-plugin barrel exports — M148 tenant database arm', () => {
+  it('exports TenantIdRefusedError, the refused-tenant-id 404', () => {
+    // Pinned against the BARREL (the M56 defect class): an application
+    // `instanceof`s this refusal from `@setu-ts/database-plugin` to branch on
+    // a refused tenant id, and the 404 is the registry's unknown-tenant
+    // answer (M148 D28). Dropping the re-export leaves the unit tests green.
+    expect(typeof database.TenantIdRefusedError).toBe('function');
+    const error = new database.TenantIdRefusedError('^[A-Za-z0-9_-]{1,128}$');
+    expect(error).toBeInstanceOf(Error);
+    expect(error.name).toBe('TenantIdRefusedError');
+    expect(error.message).toContain('^[A-Za-z0-9_-]{1,128}$');
+    expect(common.httpStatusHintOf(error)?.status).toBe(404);
+  });
+});
+
 describe('database-plugin barrel exports — M127 tenant registry', () => {
   it('exports createDatabaseTenantRegistry and its options type', () => {
     const options: database.DatabaseTenantRegistryOptions = { entity: 'Org', idField: 'slug' };

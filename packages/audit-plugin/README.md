@@ -88,7 +88,17 @@ scope it keeps using the injected client's `insert`.
 Register the entity named by `options.table` (default `audit_logs`) with the database. Its property
 names must be the stored snake_case names, including `resource_id` and `user_id`, rather than
 camelCase aliases. The SQL adapters refuse unknown fields. The row shape below applies to both
-paths, including JSON strings for `before`, `after` and `metadata`.
+paths, including JSON strings for `before`, `after` and `metadata`; the one extra known field is
+`integrity` — written for signed entries only, holding the `{ keyId, mac }` stamp as a JSON string
+exactly like the object columns — so the entity the application registered for the table (the
+Drizzle table or Prisma model) declares it too (`text` / optional `String?`), or the signed write is
+refused the way every unknown payload field is.
+
+`before`, `after` and `metadata` are normalized before they are frozen and stored: a `bigint`
+becomes its decimal string and an `ArrayBuffer` or any view over one becomes the standard base64 of
+its bytes, so every sink — including the JSON-serializing database one — can store the record and a
+signed entry still verifies after a JSON round trip. Automatic recording goes through the same
+`AuditService.log`, so it is normalized too, and the integrity MAC covers this stored form.
 
 A scope on `memory`, `log` or `file` rejects with the exported `AuditScopeUnsupportedError` and
 writes nothing. Use database storage to join the transaction, or omit the scope for an independent
@@ -122,14 +132,15 @@ The default table is `audit_logs`. Supply an `IAuditDbClient` that preserves thi
 `before`, `after`, and `metadata` are JSON **strings**, not database JSON objects. A `jsonb` column
 decoded to an object is read as `undefined`. `timestamp` is epoch milliseconds:
 
-| Column                        | PostgreSQL type    | Value                                  |
-| ----------------------------- | ------------------ | -------------------------------------- |
-| `id`                          | `text PRIMARY KEY` | Assigned UUID                          |
-| `timestamp`                   | `bigint NOT NULL`  | Epoch milliseconds                     |
-| `action`, `resource`          | `text NOT NULL`    | Entry action and resource              |
-| `resource_id`, `user_id`      | `text`             | Optional identifiers, otherwise `null` |
-| `result`                      | `text NOT NULL`    | `'success'` or `'failure'`             |
-| `before`, `after`, `metadata` | `text`             | JSON-encoded objects, otherwise `null` |
+| Column                        | PostgreSQL type    | Value                                              |
+| ----------------------------- | ------------------ | -------------------------------------------------- |
+| `id`                          | `text PRIMARY KEY` | Assigned UUID                                      |
+| `timestamp`                   | `bigint NOT NULL`  | Epoch milliseconds                                 |
+| `action`, `resource`          | `text NOT NULL`    | Entry action and resource                          |
+| `resource_id`, `user_id`      | `text`             | Optional identifiers, otherwise `null`             |
+| `result`                      | `text NOT NULL`    | `'success'` or `'failure'`                         |
+| `before`, `after`, `metadata` | `text`             | JSON-encoded objects, otherwise `null`             |
+| `integrity`                   | `text`             | JSON-encoded `{ keyId, mac }`, signed entries only |
 
 ```sql
 CREATE TABLE audit_logs (
@@ -142,7 +153,8 @@ CREATE TABLE audit_logs (
   result text NOT NULL CHECK (result IN ('success', 'failure')),
   before text,
   after text,
-  metadata text
+  metadata text,
+  integrity text
 );
 ```
 
@@ -168,6 +180,116 @@ Only equality fields (`action`, `resource`, `result`, `userId`, `resourceId`) re
 `from`/`to` are inclusive filters applied in memory over every matched row; there is no offset or
 paging. `limit` keeps the newest N records, returned in ascending timestamp order. For a large
 trail, query the table directly so the database can bound the scan.
+
+## Recording data changes automatically
+
+`record.dataChanges` records repository writes to the listed entities as audit entries — one entry
+per write, inside the write's own transaction. Recording is opt-in per entity:
+
+`AuditPlugin({ storage: 'database', options: { client: myDbClient }, record: { dataChanges: { entities: ['Order', 'OrderLine'], before: true } } })`
+
+`entities` must be a non-empty list of non-empty strings — a `TypeError` when `AuditPlugin(...)` is
+called otherwise — and the audit table itself is excluded from the watch list even when listed. The
+subscription opens at `onInit`, the first phase at which the registry holds every capability, and
+the plugin then declares `CAPABILITIES.DATA_CHANGES` an optional dependency, so `DatabasePlugin` is
+ordered before it whatever the registration order.
+
+`connection` names which `DatabasePlugin` instance to record from: a named instance registers its
+source under `data-changes.<name>`, and `'default'` — like omitting `connection` — is the default
+instance's `CAPABILITIES.DATA_CHANGES` source. `connection` must be lowercase kebab-case — the
+`createCapabilityToken` grammar — and anything else throws `TypeError` when `AuditPlugin(...)` is
+called. A missing source refuses at start with `AuditRecordingUnavailableError`, the same `onInit`
+refusal as no database plugin at all.
+
+Recording refuses by name, with `AuditRecordingUnavailableError`, when either prerequisite is
+missing — at `onInit`, never per request: a database plugin registering `CAPABILITIES.DATA_CHANGES`
+(the
+[database plugin's data-change hooks](https://github.com/setu-ts/setu-ts/tree/main/packages/database-plugin#data-change-hooks)
+are the publisher), and a storage with `appendIn`. Only `storage: 'database'` has `appendIn`, so
+`record` on `memory`, `log` or `file` refuses.
+
+Every recorded entry is
+`{ action: operation, resource: entity, resourceId, before, after, result: 'success' }`, written
+through the service's own logging path — redaction and integrity apply exactly as for `log()` — with
+the event's scope, so the audit row commits or rolls back with the change it records: no change
+without its audit row, and a storage failure rolls the change back with it. `resourceId` is the
+event's key when the write carried one — a string or number stringifies, a composite key becomes its
+canonical sorted-key JSON, an absent key is omitted — `before` when the event carries one, and
+`after` on every write but `delete`, which carries none. An entity with field encryption arrives
+masked: every encrypted field present in `before` or `after` is the fixed string `'[encrypted]'`, so
+the trail never stores its plaintext while the write's own return value keeps it. `before: true`
+costs one extra read per watched update and delete, never on `create` — the same read the
+data-change hooks make for their subscribers.
+
+Per-tenant database services are recorded too, but only under the DEFAULT `connection`: the tenant
+data store builds them with the default instance's data-change registry, so their writes emit
+through its `CAPABILITIES.DATA_CHANGES` subscription inside the tenant's own transaction — a named
+`connection` records from `data-changes.<name>` and never sees a tenant write. With schema- or
+database-per-tenant the audit row is written inside the tenant's schema or database, so the audit
+table must exist there or be schema-qualified; otherwise the audit row's write fails and the change
+rolls back with it. The DDL is under [Database row shape](#database-row-shape).
+
+## Tamper evidence
+
+`integrity` signs every stored entry, so an entry edited or forged by someone without the key is
+detected by anyone with the key: verification re-signs with the key and compares. The signed content
+is the entry's canonical JSON — every field but the stamp, keys sorted at every object depth,
+`undefined`-valued keys dropped, arrays kept in order, `toJSON` applied, and `id` and `timestamp`
+included — signed with HMAC-SHA-256 through the runtime's own `subtle`, and the entry is stored with
+the stamp `integrity: { keyId, mac }`, the MAC as 64 lowercase hex characters. Configure it as
+`integrity: { keys, current }`: secret keys by key id, and the id new entries are signed with. Every
+key must be a string — counted as its UTF-8 bytes — or a `Uint8Array` of at least 32 bytes, and
+`current` must name one of them: an empty key set, a short key or an unknown `current` throws
+`RangeError` when `AuditPlugin(...)` is called — the same check the exported `AuditService`
+constructor runs, so neither can bypass the minimum — and no message, log line or error ever
+contains key bytes, only the key id, an identifier the operator chose. Rotating a key is adding the
+new key to `keys` and moving `current` to it: old entries keep verifying under their own `keyId`.
+The MAC signs the entry alone — not its place in a trail, not the trail around it, not the tenant —
+so the key bytes are what bind an entry: every trail needs its own key bytes, and an entry copied
+into a trail verified with other bytes reports `mac-mismatch` (the stamp's key id, other bytes) or
+`unknown-key` (the stamp's key id not in the verifier's set). With `storage: 'database'` the
+`integrity` column is written for signed entries only, so a table created without it keeps working
+while integrity is off.
+
+`verifyAuditEntries(entries, keys, subtle?)` re-signs a read-back trail and compares byte for byte
+in constant time, so no prefix of a mismatch is revealed by an earlier exit. A damaged or missing
+stamp is reported, never thrown: `mac-mismatch` for a body that no longer matches its MAC or a stamp
+whose `mac` is missing or not a string, `unknown-key` for a stamp carrying a key id `keys` does not
+hold or whose `keyId` is missing or not a string, and `missing` for no stamp at all. A database
+`integrity` column that does not parse — or parses to something that is not an object — comes back
+as an empty stamp the verifier reports `mac-mismatch` under every key set: one failed entry, never a
+thrown error that kills the trail. The rest of the trail is still read and verified, and the
+column's text never reaches a report, a log line or an error. `subtle` defaults to
+`globalThis.crypto.subtle`:
+
+```typescript
+import {
+  DatabaseAuditStorage,
+  verifyAuditEntries,
+  type IAuditDbClient,
+} from '@setu-ts/audit-plugin';
+
+// The same keys the plugin was configured with; the trail is read back through
+// the same client the plugin writes with.
+const keys = { '2026-12': process.env['AUDIT_SIGNING_KEY']! };
+
+export async function verifyTrail(client: IAuditDbClient): Promise<void> {
+  const reader = new DatabaseAuditStorage({ client, table: 'audit_logs' });
+  const entries = await reader.query({ resource: 'order' });
+  const { valid, failures } = await verifyAuditEntries(entries, keys);
+  if (!valid) {
+    // failures: one per failed entry, in input order — { id, reason } with
+    // reason 'mac-mismatch' (edited or forged body), 'unknown-key' (stamped
+    // with a key the verifier was not given) or 'missing' (no stamp at all).
+    throw new Error(`Audit trail failed verification: ${String(failures.length)} entries`);
+  }
+}
+```
+
+The MAC detects an edited or forged entry. It detects NEITHER the deletion of an entry NOR the
+truncation of the trail: an operator who drops the newest rows leaves a trail whose remaining
+entries all verify. Pair it with storage-level append-only controls when deletion must be
+impossible, not merely detectable.
 
 ## Health
 
@@ -215,29 +337,62 @@ Pass `redaction` as a `RedactionPolicy` or `IRedactionService` to filter `before
 `metadata` before an entry is frozen and stored. Omitting the option preserves the existing audit
 record shape and values.
 
+## Recording authentication events
+
+`record: { authentication: true }` (M148 D5) subscribes at start to auth-plugin's
+`CAPABILITIES.AUTH_EVENTS` and records each sign-in completion, refusal and sign-out the source
+delivers to it as an audit row. Recording is best-effort: auth-plugin's source drops an event while
+1000 deliveries of its class (failed sign-ins, or everything else) are pending — so a flood of
+failed sign-ins cannot push a sign-in or sign-out out of the backlog, though it is still delivered
+after the failures already queued, so a stop — or, on Workers, the 30 s `waitUntil` limit after the
+response — during a flood can abandon it with the remaining deliveries, and one account can fill the
+sign-in and sign-out class alone (a global `rateLimitMiddleware` keyed per client and scoped to the
+sign-in and logout paths bounds it; see auth-plugin's "Rate Limiting") — and skips this listener
+while one of its calls is past the 5000 ms limit (see auth-plugin's "Authentication events"). Each
+row is `{ action, resource: 'session', result, userId?, metadata: { method, reason?, tenantId? } }`
+— `action` is `sign-in`, `sign-in-failed` or `sign-out`, `result` is `failure` for a refusal and
+`success` otherwise. The start refuses with `AuditRecordingUnavailableError` when nothing provides
+`CAPABILITIES.AUTH_EVENTS` (an optional dependency, declared only with the flag on), and a rejecting
+audit sink leaves the sign-in unchanged — one fixed warn, never the event.
+
+```typescript
+app.register(
+  AuditPlugin({
+    storage: 'database',
+    options: { client: myDbClient },
+    record: { authentication: true },
+  }),
+);
+```
+
 ## License
 
 MIT
 
 ## Exports
 
-| Export                       | Kind      |
-| ---------------------------- | --------- |
-| `AuditPlugin`                | function  |
-| `AuditScopeUnsupportedError` | class     |
-| `AuditService`               | class     |
-| `DatabaseAuditStorage`       | class     |
-| `FileAuditStorage`           | class     |
-| `LogAuditStorage`            | class     |
-| `MemoryAuditStorage`         | class     |
-| `AuditEntry`                 | interface |
-| `AuditPluginOptions`         | interface |
-| `AuditQuery`                 | interface |
-| `AuditStorageOptions`        | interface |
-| `IAuditDbClient`             | interface |
-| `IAuditLogger`               | interface |
-| `StoredAuditEntry`           | interface |
-| `AuditStorageType`           | type      |
+| Export                           | Kind      |
+| -------------------------------- | --------- |
+| `AuditPlugin`                    | function  |
+| `verifyAuditEntries`             | function  |
+| `AuditRecordingUnavailableError` | class     |
+| `AuditScopeUnsupportedError`     | class     |
+| `AuditService`                   | class     |
+| `DatabaseAuditStorage`           | class     |
+| `FileAuditStorage`               | class     |
+| `LogAuditStorage`                | class     |
+| `MemoryAuditStorage`             | class     |
+| `AuditEntry`                     | interface |
+| `AuditIntegrityOptions`          | interface |
+| `AuditPluginOptions`             | interface |
+| `AuditQuery`                     | interface |
+| `AuditRecordOptions`             | interface |
+| `AuditStorageOptions`            | interface |
+| `AuditVerification`              | interface |
+| `IAuditDbClient`                 | interface |
+| `IAuditLogger`                   | interface |
+| `StoredAuditEntry`               | interface |
+| `AuditStorageType`               | type      |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.

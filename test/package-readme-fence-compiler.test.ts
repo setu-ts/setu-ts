@@ -65,7 +65,10 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/messaging-plugin/README.md': 17,
   // M89c: the tenant-in-a-behaviour recipe (`getRepositoryFor`) is the one new
   // fence — gated so it cannot ship uncompilable.
-  'packages/multi-tenancy-plugin/README.md': 7,
+  // M148: +2 for the schema-arm and database-arm examples of the tenant
+  // data-store bridge's three isolation arms; +1 for the Drizzle `databases` +
+  // `onClose` pair that ends a per-tenant pg `Pool`.
+  'packages/multi-tenancy-plugin/README.md': 10,
   // Scheduler time zones: +3 for the decorators, time-zones and presets examples.
   'packages/scheduler-plugin/README.md': 6,
   // M90i: +1 for the trace-propagation example.
@@ -93,13 +96,16 @@ const READMES: Readonly<Record<string, number>> = {
   // request-bound service, the login action, and the requireUser guard).
   // M140e: +1 for the sign-out route action.
   // M147: +5 for signed values, signed links, the accounts option, the reset routes and remember-me.
-  'packages/auth-plugin/README.md': 38,
+  // Authentication events: +1 for the CAPABILITIES.AUTH_EVENTS subscribe example.
+  'packages/auth-plugin/README.md': 39,
   'packages/static-plugin/README.md': 3,
   // M94c: +1 for the escaping Hono-template `raw(csrfTokenField(ctx))` example.
   // M101c: +1 for the Tenant binding opt-out example.
   // M147: +1 for the remember-me example.
   'packages/session-plugin/README.md': 13,
-  'packages/audit-plugin/README.md': 5,
+  // M148: +1 for the verifyAuditEntries example in the tamper-evidence section.
+  // Recording authentication events: +1 for the AuditPlugin registration example.
+  'packages/audit-plugin/README.md': 7,
   // M101h: +1 for the Redaction policy-shape example.
   // M117: +1 for the node-redis example; `redis` resolves through the snippet tsconfig to the
   // devDependency `common` already carries, so the fence checks against node-redis's own types.
@@ -139,7 +145,8 @@ const READMES: Readonly<Record<string, number>> = {
   // unchecked. These are the ones that compiled clean once the harness stopped
   // producing false failures of its own. M119i gated the last eight and
   // deleted the ungated list, so this record is now every package README.
-  'packages/cache-plugin/README.md': 3,
+  // M148: +1 for the BentoCache adapter example of the 'custom' store arm.
+  'packages/cache-plugin/README.md': 4,
   // M101h: the events README is born gated — installation, usage, the
   // aggregate-local recorder and the new dispatch-diagnostics example.
   'packages/events-plugin/README.md': 4,
@@ -180,7 +187,8 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/cli/README.md': 4,
   'packages/cloudflare-plugin/README.md': 11,
   'packages/cqrs-plugin/README.md': 2,
-  'packages/database-plugin/README.md': 22,
+  // M148: +1 for the data-change-hooks subscription example.
+  'packages/database-plugin/README.md': 23,
   'packages/notification-plugin/README.md': 3,
   // M143l: +1 for the `documents` + `swagger` (urls/primaryName/persistAuthorization) example.
   'packages/openapi-plugin/README.md': 8,

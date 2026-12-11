@@ -5,19 +5,24 @@ import { describe, expect, it } from 'vitest';
 
 import {
   AuditPlugin,
+  AuditRecordingUnavailableError,
   AuditScopeUnsupportedError,
   AuditService,
   DatabaseAuditStorage,
   FileAuditStorage,
   LogAuditStorage,
   MemoryAuditStorage,
+  verifyAuditEntries,
 } from '../../src/index.ts';
 import type {
   AuditEntry,
+  AuditIntegrityOptions,
   AuditPluginOptions,
   AuditQuery,
+  AuditRecordOptions,
   AuditStorageOptions,
   AuditStorageType,
+  AuditVerification,
   IAuditDbClient,
   IAuditLogger,
   StoredAuditEntry,
@@ -26,6 +31,12 @@ import type {
 describe('barrel exports', () => {
   it('exports the transactional scope refusal', () => {
     expect(new AuditScopeUnsupportedError()).toBeInstanceOf(Error);
+  });
+  it('exports the recording refusal', () => {
+    const error = new AuditRecordingUnavailableError('needs a source');
+    expect(error).toBeInstanceOf(Error);
+    expect(error.name).toBe('AuditRecordingUnavailableError');
+    expect(error.message).toBe('needs a source');
   });
   it('exports AuditPlugin factory', () => {
     expect(AuditPlugin).toBeDefined();
@@ -106,5 +117,36 @@ describe('barrel exports', () => {
     type QueryFn = (criteria?: AuditQuery) => Promise<StoredAuditEntry[]>;
     const query: QueryFn = MemoryAuditStorage.prototype.query;
     expect(typeof query).toBe('function');
+  });
+
+  // M148 D7/D6: the integrity verifier, its result type, the two option
+  // types, and the integrity stamp on `StoredAuditEntry` are all nameable
+  // through the barrel — a runtime-only assertion would leave a dropped type
+  // export green.
+  it('exports the integrity verifier and its result type', () => {
+    expect(verifyAuditEntries).toBeDefined();
+    expect(typeof verifyAuditEntries).toBe('function');
+    const _check: { _type: AuditVerification } | null = null;
+    expect(_check).toBeNull();
+  });
+
+  it('AuditIntegrityOptions and AuditRecordOptions types compile', () => {
+    const integrity: AuditIntegrityOptions = { keys: { k1: 'a'.repeat(32) }, current: 'k1' };
+    const record: AuditRecordOptions = { dataChanges: { entities: ['orders'], before: true } };
+    const opts: AuditPluginOptions = { storage: 'memory', integrity, record };
+    expect(opts.integrity).toBe(integrity);
+    expect(opts.record).toBe(record);
+  });
+
+  it('StoredAuditEntry carries the integrity stamp', () => {
+    const entry: StoredAuditEntry = {
+      id: 'entry-1',
+      timestamp: 0,
+      action: 'a',
+      resource: 'r',
+      result: 'success',
+      integrity: { keyId: 'k1', mac: 'ab'.repeat(32) },
+    };
+    expect(entry.integrity?.keyId).toBe('k1');
   });
 });

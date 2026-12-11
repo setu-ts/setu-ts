@@ -17,7 +17,10 @@ import {
   getDrizzleDatabase,
   getDrizzleTransaction,
 } from '../../src/index.ts';
-import { DRIZZLE_QUERY_HANDLE } from '../../src/query/drizzle-query.ts';
+import {
+  DRIZZLE_QUERY_HANDLE,
+  type NativeDrizzleQueryHandle,
+} from '../../src/query/drizzle-query.ts';
 import { isDrizzleDatabase, readDrizzleDatabase } from '../../src/query/drizzle-database.ts';
 import { drizzle as mysqlProxy } from 'drizzle-orm/mysql-proxy';
 import { mysqlTable, varchar, json } from 'drizzle-orm/mysql-core';
@@ -177,6 +180,52 @@ describe('typed Drizzle accessors', () => {
     await service.transaction(async (uow: IUnitOfWork) => {
       expect(getDrizzleTransaction(uow, database)).toBe(fakeDb);
     });
+  });
+
+  it('refuses a unit of work transaction query handle once its transaction has ended', async () => {
+    const fakeDb = createFakeDrizzleInstance();
+    const database = createDrizzleDatabase(fakeDb, (configured, work) =>
+      configured.transaction(work),
+    );
+    // The recording fake: every read of the transaction's handle seam is
+    // counted, so "the adapter receives no call for it" is observable.
+    const handleReads: number[] = [];
+    const adapter: IDatabaseAdapter = {
+      connect: () => Promise.resolve(),
+      disconnect: () => Promise.resolve(),
+      isReady: () => true,
+      createDataSource: () => emptySource(),
+      beginTransaction: (): Promise<IAdapterTransaction> => {
+        const txn: IAdapterTransaction & {
+          [DRIZZLE_QUERY_HANDLE](): NativeDrizzleQueryHandle;
+        } = {
+          commit: () => Promise.resolve(),
+          rollback: () => Promise.resolve(),
+          createDataSource: () => emptySource(),
+          [DRIZZLE_QUERY_HANDLE]: () => {
+            handleReads.push(1);
+            return { database, query: fakeDb, scope: 'transaction' };
+          },
+        };
+        return Promise.resolve(txn);
+      },
+      rawQuery: <T>(): Promise<T[]> => Promise.resolve([]),
+    };
+    const service = adapterService(adapter, 'drizzle');
+    let outerUow: IUnitOfWork | undefined;
+    await service.transaction(async (uow) => {
+      outerUow = uow;
+      // The seam works while the transaction is live.
+      expect(getDrizzleTransaction(uow, database)).toBe(fakeDb);
+    });
+    expect(handleReads).toHaveLength(1);
+    // Once the transaction committed, the handle seam refuses — the native
+    // handle would be a connection back in the pool, inside someone else's
+    // transaction.
+    expect(() => getDrizzleTransaction(outerUow!, database)).toThrow(
+      'The unit of work has ended: its transaction was committed or rolled back',
+    );
+    expect(handleReads).toHaveLength(1);
   });
 
   for (const type of ['memory', 'prisma', 'custom'] as const) {

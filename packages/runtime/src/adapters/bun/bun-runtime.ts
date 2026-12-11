@@ -38,6 +38,7 @@ import {
 import { hostname as osHostname } from 'node:os';
 import process from 'node:process';
 import { mergeRuntimeServices } from '../../services/cross-runtime.ts';
+import { createAsyncContext } from '../../services/async-context.ts';
 import { createBunFatalErrorObserver, processFatalErrors } from '../shared/fatal-error-observer.ts';
 import type { FatalErrorHandler } from '../shared/fatal-error-observer.ts';
 import { createWebWorkerHost, readWebWorkerGlobals } from '../shared/web-worker-host.ts';
@@ -203,6 +204,7 @@ export function createBunRuntimeServices(
     workers,
     dns,
     createDnsResolver,
+    createAsyncContext,
   });
 }
 

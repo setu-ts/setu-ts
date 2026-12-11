@@ -3767,6 +3767,7 @@
       },
       "jsr:@setu-ts/cache-plugin@0.13.0": {
         "dependencies": [
+          "npm:bentocache@^1.6.1",
           "npm:ioredis@5",
           "npm:redis@6",
           "npm:vitest@5.0.3"

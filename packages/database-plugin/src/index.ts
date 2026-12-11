@@ -123,7 +123,17 @@ export {
   MissingKeyColumnError,
   TenantColumnUnresolvedError,
   MongoTransactionUnavailableError,
+  /** Nested-transaction isolation refusal. @since 0.14.0 */
+  NestedTransactionOptionsError,
   SerializationConflictError,
+  /** Rolled-back-after-nested-failure refusal. @since 0.14.0 */
+  TransactionRollbackOnlyError,
+  /** One-transaction-one-tenant-schema refusal of the tenant data store. @since 0.14.0 */
+  TenantSchemaConflictError,
+  /** Tenant-id-outside-the-grammar refusal of the tenant data store. @since 0.14.0 */
+  TenantIdRefusedError,
+  /** Watched-entity outer-write refusal inside an open transaction. @since 0.14.0 */
+  OuterWriteInTransactionError,
   UnsupportedFilterOperatorError,
   UnsupportedIsolationLevelError,
   UnsupportedMigrationError,
@@ -178,6 +188,7 @@ export {
   DatabaseTenantDataStore,
   TenantStoreStrategyUnsupportedError,
 } from './tenancy/database-tenant-data-store.ts';
+export type { DatabaseTenantDataStoreOptions } from './tenancy/database-tenant-data-store.ts';
 // Tenant registry (M127) — tenants are rows, for the multi-tenancy plugin's
 // `tenants` option.
 export { createDatabaseTenantRegistry } from './tenancy/database-tenant-registry.ts';

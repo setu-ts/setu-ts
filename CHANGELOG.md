@@ -8,6 +8,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — database-plugin** (M148, !23) — A write through a unit of work's repository after its
+  transaction has ended throws
+  `Error: The unit of work has ended: its transaction was committed or rolled back` instead of
+  running outside it ([upgrade step](docs/upgrading.md#a-write-through-an-ended-unitofwork-throws)).
+- **BREAKING — database-plugin, common, runtime** (M148, !23) — A nested `transaction()` on the same
+  `DatabaseService` joins the caller's transaction instead of opening its own; an inner failure
+  makes the outer commit throw `TransactionRollbackOnlyError`, and a differing isolation level
+  throws `NestedTransactionOptionsError`
+  ([upgrade step](docs/upgrading.md#a-nested-transaction-joins-the-caller)).
 - **BREAKING — database-plugin, idempotency-plugin, messaging-plugin** (M147, !21) — The MongoDB
   driver range is `mongodb` `^7.8.0` (GHSA-qmhq-mh7j-xr7c); the 7.x driver needs Node 20.19 or newer
   and MongoDB server 4.4 or newer ([upgrade step](docs/upgrading.md#mongodb-ranges-move-to-780)).
@@ -194,6 +203,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **common** (M148, !23) — The authentication event contract: `AuthenticationEvent` (`signed-in` /
+  `sign-in-failed` / `signed-out`), `AuthenticationEventMethod`, `AuthenticationEventReason` (the
+  closed 25-value refusal set) and `IAuthEventSource`.
+- **auth-plugin** (M148, !23) — `AuthPlugin({ signIn })` registers `IAuthEventSource` under
+  `CAPABILITIES.AUTH_EVENTS`: sign-ins, refusals and sign-outs are delivered after the response, in
+  emission order, with listener calls bounded at 5000 ms and the backlog at 1000 events per class; a
+  failed event never carries the submitted identifier or secret.
+- **audit-plugin** (M148, !23) — `AuditPlugin({ record: { authentication: true } })` subscribes to
+  `CAPABILITIES.AUTH_EVENTS` (an optional dependency) and records each delivered authentication
+  event as an audit row
+  `{ action: sign-in | sign-in-failed | sign-out, resource: 'session', result, userId?, metadata: { method, reason?, tenantId? } }`;
+  starting without the source refuses with `AuditRecordingUnavailableError`.
 - **auth-plugin, common** (M147, !21) — `AuthPlugin({ signedValues })` registers `ISignedValues`:
   purpose-bound signed values no JWT verifier parses, and signed route URLs checked by
   `requireSignedUrl` (`RequireSignedUrlOptions`, `SignedValuesOptions`, `SignValueOptions`,
@@ -223,6 +244,52 @@ All notable changes to this project are documented here. The format follows
 - **cli** (M143e follow-ups, !20) — `setu check --no-silence` ignores the checkout's
   `.setu-ts/check.json`, invalid file included, so a CI run on an unreviewed pull request cannot be
   silenced by it; `--no-silence=<value>` is refused with exit 2.
+- **database-plugin, multi-tenancy-plugin** (M148, !23) — `createDatabaseTenantDataStore` serves
+  `SchemaPerTenant` on Drizzle/PostgreSQL through `SET LOCAL search_path`, refusing a second tenant
+  in one transaction with `TenantSchemaConflictError`, and the database strategy through
+  `DatabaseTenantDataStoreOptions` (`databases`, `maxOpen`, `acquireTimeoutMs`, `onClose`): an id
+  outside `^[A-Za-z0-9_-]{1,128}$` is `TenantIdRefusedError` (404) before building; at capacity
+  `acquire` waits up to `acquireTimeoutMs` (default 30 000), then 503s; `onClose` ends the
+  application's pool.
+- **multi-tenancy-plugin** (M148, !23) — `SchemaPerTenant` refuses a tenant id whose derived schema
+  name fails `^[a-z_][a-z0-9_]{0,62}$`, or an empty id, with `TenantSchemaNameRefusedError` (404)
+  before any database call; the constructor refuses a prefix that cannot start a valid name with a
+  `TypeError`; use conforming ids, or your own `{ kind: 'schema', resolveSchema }` strategy
+  ([upgrade step](docs/upgrading.md#schemapertenant-refuses-ids-that-cannot-form-a-schema-name)).
+- **audit-plugin** (M148, !23) — `record.dataChanges` (`AuditRecordOptions`) audits each write to a
+  listed entity inside its transaction, refusing to start with `AuditRecordingUnavailableError`;
+  `connection` names the `DatabasePlugin` instance to record from (`'default'` is the default);
+  `integrity` (`AuditIntegrityOptions`) signs entries that `verifyAuditEntries` returns an
+  `AuditVerification` for.
+- **audit-plugin** (M148, !23) — `bigint` values are stored as decimal strings and binary as base64,
+  in `before`, `after` and `metadata`, for both `log()` and automatic recording; the integrity MAC
+  covers that stored form.
+- **database-plugin, common** (M148, !23) — `CAPABILITIES.DATA_CHANGES` serves an
+  `IDataChangeSource`: `subscribe` delivers a `DataChangeEvent` for each repository write to a
+  listed entity, inside the write's transaction, with `DataChangeSubscription` choosing the entities
+  and the `before` row; encrypted fields arrive as `'[encrypted]'`. A watched write through
+  `db.getRepository()` inside an open transaction throws `OuterWriteInTransactionError`.
+- **common, database-plugin** (M148, !23) — `CAPABILITIES.TRANSACTION_SCOPE` serves an
+  `ITransactionScope`: `onSettled(callback)` registers the callback on every transaction open in the
+  caller's async context and runs it after all have ended, with `committed` true only when all
+  committed; `false` when none is open; `isOpen()` reports whether one is open. The default instance
+  registers the bare token, a named one `transaction-scope.<name>`.
+- **cache-plugin** (M148, !23) — `getOrSet` takes `GetOrSetOptions`
+  (`{ ttlSeconds, staleSeconds }`): a stale hit serves the old value while one background refresh
+  runs, and the refresh writes only over the stale entry it replaces (a `delete`, `set` or `clear`
+  wins only before the refresh's re-read). `store: 'custom'` wraps an application-built
+  `ICacheStore`, such as a BentoCache instance.
+- **cache-plugin** (M148, !23) — Inside an open transaction `getOrSet` runs its loader joined (it
+  sees the caller's own writes, unshared with other callers' misses) and the settle callback alone
+  decides its cache write — queued, run in order, handed to `waitUntil`, failures warned; a stale
+  hit refreshes after the transaction ends.
+- **cache-plugin** (M148, !23) — `set`, `delete` and `clear` cancel after-commit writes waiting for
+  their key (`clear`: every key); inside an open transaction `delete` and `clear` run again after it
+  settles. An explicit `transactionScope` is a startup dependency; the default stays optional.
+- **common, runtime** (M148, !23) — Runtimes add `createAsyncContext()` returning an
+  `IAsyncContext`: `run(value, fn)` installs a value for the callback and everything it schedules,
+  and `get()` reads it. `DatabaseService` holds one per service, the seam a nested `transaction()`
+  joins.
 - **common, kernel** (M143s, !16) — `IRequestContext.route` holds the matched route's registered
   pattern, group prefix included; it is `undefined` before routing and on a 404.
 - **common, view-plugin, decorator-plugin** (M143s, !16) — `resolveViewEngine(services)` is the one
@@ -457,6 +524,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **database-plugin** (M148 D35) — A data-change listener rejection the `db.transaction()` work
+  catches now marks the transaction rollback-only: the commit throws `TransactionRollbackOnlyError`
+  and the write rolls back, instead of committing over the failed delivery.
 - **kernel** (M143s, !16) — Every stopping, shutdown and close hook now runs even when one fails;
   one failure is rethrown as itself, several reject together as an `AggregateError`.
 - **runtime, kernel** (M143s, !16) — `stop()` resolves once the server has closed on Node and Bun:

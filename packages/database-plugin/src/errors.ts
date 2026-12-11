@@ -73,6 +73,190 @@ export class UnsupportedIsolationLevelError extends Error {
 }
 
 /**
+ * Thrown by {@linkcode IDatabaseService.transaction} when the outer call's
+ * work catches a failed nested `transaction()` call and returns from it
+ * anyway: the outer transaction is rolled back — a nested failure marks the
+ * whole unit of work — and the caller learns why by name rather than through
+ * a committed half-written transaction.
+ *
+ * A programmer error like {@linkcode NestedTransactionOptionsError}, it
+ * deliberately carries NO `HttpStatusHint`: it stays a masked `500` (X12-3),
+ * never a caller-facing status.
+ *
+ * @since 0.14.0
+ */
+export class TransactionRollbackOnlyError extends Error {
+  /** Discriminant for consumers that cannot use `instanceof` across realms. */
+  override readonly name = 'TransactionRollbackOnlyError';
+
+  /** Creates the error with its fixed diagnostic. */
+  constructor() {
+    super(
+      'The transaction was rolled back because a nested transaction() call failed; the outer work caught the error and returned.',
+    );
+  }
+}
+
+/**
+ * Thrown by {@linkcode IDatabaseService.transaction} when a nested call asks
+ * for an isolation level the outer transaction is not running at. A nested
+ * call JOINS the outer transaction — it never opens one of its own — so it
+ * cannot change the outer transaction's isolation; the request is refused
+ * before the nested work runs.
+ *
+ * A programmer error like {@linkcode TransactionRollbackOnlyError}, it
+ * deliberately carries NO `HttpStatusHint`: it stays a masked `500` (X12-3),
+ * never a caller-facing status.
+ *
+ * @since 0.14.0
+ */
+export class NestedTransactionOptionsError extends Error {
+  /** Discriminant for consumers that cannot use `instanceof` across realms. */
+  override readonly name = 'NestedTransactionOptionsError';
+
+  /**
+   * Creates the error, naming both isolation levels (`'default'` for the
+   * outer transaction's absent level).
+   *
+   * @param outer - The outer transaction's isolation level, or `undefined`
+   *   for the adapter default
+   * @param inner - The nested call's requested isolation level
+   */
+  constructor(
+    readonly outer: string | undefined,
+    readonly inner: string,
+  ) {
+    super(
+      `A nested transaction() call asked for isolation '${inner}' inside an outer transaction running at '${outer ?? 'default'}'; a nested call joins the outer transaction and cannot change its isolation.`,
+    );
+  }
+}
+
+/**
+ * Thrown by the tenant data store (M148) when one unit of work is asked to
+ * serve a second tenant's schema: the transaction is already bound to the
+ * first tenant's schema through `SET LOCAL search_path`, and serving the
+ * second would read (or write) the wrong tenant's rows. The refused operation
+ * runs nothing.
+ *
+ * A programmer error like {@linkcode TransactionRollbackOnlyError}, it
+ * deliberately carries NO `HttpStatusHint`: it stays a masked `500` (X12-3).
+ * Both schema names have passed the identifier grammar before they are bound,
+ * so the message may name them.
+ *
+ * @since 0.14.0
+ */
+export class TenantSchemaConflictError extends Error {
+  /** Discriminant for consumers that cannot use `instanceof` across realms. */
+  override readonly name = 'TenantSchemaConflictError';
+
+  /** The schema the unit of work is already bound to. */
+  readonly bound: string;
+
+  /** The schema the refused operation asked for. */
+  readonly requested: string;
+
+  /**
+   * Creates the error, naming both schemas.
+   *
+   * @param bound - The schema the unit of work was already bound to
+   * @param requested - The schema the refused operation resolved to
+   */
+  constructor(bound: string, requested: string) {
+    super(
+      `The unit of work is already bound to schema '${bound}'; it cannot also serve schema '${requested}'. One transaction serves one tenant's schema.`,
+    );
+    this.bound = bound;
+    this.requested = requested;
+  }
+}
+
+/**
+ * Thrown by `TenantDatabases` (M148, plan §3.13 D20 and D28) when a tenant id
+ * does not match the tenant-id grammar `^[A-Za-z0-9_-]{1,128}$`: the id is the
+ * key the application builds a database from, and one carrying a query
+ * fragment, a path separator or a space is an injection attempt, not a
+ * tenant. The refusal runs BEFORE `databases(tenantId)` — no build, no entry,
+ * no LRU slot, no `onClose` call — and the message names the grammar and NEVER
+ * contains the refused id.
+ *
+ * A caller-caused refusal like {@linkcode EntityNotFoundError}, it carries an
+ * `HttpStatusHint` of `404 Not Found` — the same status the registry answers
+ * `Unknown Tenant` with by default (`unknownTenantStatus` is configurable; this
+ * error is always `404`): an id outside the grammar can never name a tenant, so
+ * it is answered the way an unknown tenant is. Unlike {@linkcode EntityNotFoundError} it carries NO
+ * Problem Details type: `DATABASE_PROBLEM_TYPES` has no 404 row, and the one
+ * sibling 404 sets none either.
+ *
+ * @since 0.14.0
+ */
+export class TenantIdRefusedError extends Error {
+  /** Discriminant for consumers that cannot use `instanceof` across realms. */
+  override readonly name = 'TenantIdRefusedError';
+
+  /**
+   * Creates the error, naming the grammar the refused id failed and never the
+   * id itself.
+   *
+   * @param grammar - The tenant-id grammar the check tests against, as the
+   *   regular expression source the refusal names
+   */
+  constructor(grammar: string) {
+    super(
+      `TenantDatabases: the tenant id must be a string matching ${grammar}; an id is letters, digits, underscores and hyphens, 1 to 128 characters`,
+    );
+    withHttpStatusHint(this, {
+      status: 404,
+      title: 'Not Found',
+      detail: 'The tenant does not exist.',
+    });
+  }
+}
+
+/**
+ * Thrown by `wrapDataSource`'s outer write path (M148, plan §3.13 D19) when
+ * a write to a WATCHED entity through a `db.getRepository()` repository runs
+ * while the same `DatabaseService` has a joinable transaction open in the
+ * ambient context: the outer write would open a SECOND transaction that can
+ * wait on the first forever — the memory adapter's serializable slot hangs,
+ * PostgreSQL waits on a pool connection or a row lock — so it is refused
+ * BEFORE any transaction opens. Nothing touches the adapter, and the
+ * caller's transaction is untouched: the refused write never joined it, so
+ * catching the refusal does not make it rollback-only. Writes through
+ * `uow.getRepository()` and through a listener's `event.scope` are unaffected,
+ * as are unwatched entities.
+ *
+ * The refusal reads the service's ambient context, which exists only when the
+ * runtime provides `createAsyncContext`: on a runtime without the member
+ * nothing is refused, and the second transaction can still wait on the first.
+ *
+ * A programmer error like {@linkcode NestedTransactionOptionsError}, it
+ * deliberately carries NO `HttpStatusHint`: it stays a masked `500` (X12-3),
+ * never a caller-facing status.
+ *
+ * @since 0.14.0
+ */
+export class OuterWriteInTransactionError extends Error {
+  /** Discriminant for consumers that cannot use `instanceof` across realms. */
+  override readonly name = 'OuterWriteInTransactionError';
+
+  /** The watched entity the refused write targeted. */
+  readonly entity: string;
+
+  /**
+   * Creates the error, naming the entity and pointing at the unit of work.
+   *
+   * @param entity - The watched entity the refused write targeted
+   */
+  constructor(entity: string) {
+    super(
+      `A write to the watched entity '${entity}' through db.getRepository() ran inside an open transaction; use uow.getRepository() inside the transaction, or write after it`,
+    );
+    this.entity = entity;
+  }
+}
+
+/**
  * The {@linkcode UnsupportedQueryFeatureError} `feature` values that name a
  * condition the **caller** caused, and are therefore answered `501` rather
  * than a masked `500`.

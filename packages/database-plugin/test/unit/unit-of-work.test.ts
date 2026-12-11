@@ -9,7 +9,7 @@
  * @module
  */
 import { describe, expect, it } from 'vitest';
-import { UnitOfWork } from '../../src/unitOfWork/unit-of-work.ts';
+import { UnitOfWork, markUnitOfWorkEnded } from '../../src/unitOfWork/unit-of-work.ts';
 import type { IAdapterTransaction } from '@setu-ts/common';
 import type { IRepository } from '../../src/interfaces/index.ts';
 import type { DataSource } from '../../src/repositories/base-repository.ts';
@@ -144,5 +144,21 @@ describe('UnitOfWork', () => {
     const uow = new UnitOfWork(txn, mockRepoFactory()) as unknown as Record<string, unknown>;
     expect(uow['commit']).toBeUndefined();
     expect(uow['rollback']).toBeUndefined();
+  });
+
+  it('refuses repository access once its transaction has ended', () => {
+    const txn: IAdapterTransaction = {
+      async commit() {},
+      async rollback() {},
+      createDataSource: mockDataSource,
+    };
+    const uow = new UnitOfWork(txn, mockRepoFactory());
+    // While the transaction is live, repositories come from the factory.
+    expect(uow.getRepository('User')).toBeDefined();
+    markUnitOfWorkEnded(uow);
+    // Once ended, the refusal precedes the factory: the adapter is untouched.
+    expect(() => uow.getRepository('User')).toThrow(
+      'The unit of work has ended: its transaction was committed or rolled back',
+    );
   });
 });

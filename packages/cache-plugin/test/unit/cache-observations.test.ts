@@ -273,15 +273,19 @@ describe('observeCacheCall — outcome counters', () => {
 });
 
 describe('observeCacheCall — transparency', () => {
-  it('returns the backend promise unobserved, and one settling identically observed', async () => {
+  it('settles unobserved and observed alike to the value the backend settled', async () => {
     const direct = Promise.resolve('same');
     const backend = {
       ...scriptedBackend('resolve', null),
       get: () => direct,
     } as unknown as CacheStore;
     const plain = new CacheService(backend, '');
-    // Unobserved: no wrapping at all.
-    expect(plain.get('k')).toBe(direct);
+    // Unobserved: the ONE wrapping is the stale-while-revalidate unwrap
+    // (M148 §3.8) — a plain value passes through it unchanged, so the
+    // promise is derived but settles to what the backend settled.
+    const unobserved = plain.get('k');
+    expect(unobserved).not.toBe(direct);
+    expect(await unobserved).toBe('same');
     // Observed: a derived promise (so an unhandled rejection stays unhandled)
     // that settles to the same value.
     const { service } = observed(backend);
@@ -415,7 +419,11 @@ describe('observeCacheCall — transparency', () => {
       return order;
     };
     const off = await run(false);
-    expect(off).toEqual(['has', 'get', 'delete', 'set']);
+    // `get` settles one microtask later than the other three because the
+    // stale-while-revalidate unwrap (M148 §3.8) is a promise transform —
+    // the order is uniform across enabled and disabled, which is the
+    // property this test pins.
+    expect(off).toEqual(['has', 'delete', 'set', 'get']);
     expect(await run(true)).toEqual(off);
   });
 

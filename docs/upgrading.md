@@ -1145,6 +1145,54 @@ pass `heartbeat: false` on that route and run its own liveness protocol.
   `process` only from 2.8, so an older Deno cannot type-check the generated project.
 - Upgrade Deno to 2.8 or newer; no project file changes.
 
+### A nested `transaction()` joins the caller
+
+**Who:** applications calling `db.transaction()` inside another transaction's work
+(`@setu-ts/database-plugin`).
+
+A nested `transaction()` on the SAME `DatabaseService` now runs on the outer unit of work and opens
+no transaction of its own, so both commit or roll back together; a nested call on a different
+service opens its own transaction as before. An inner failure makes the whole transaction
+rollback-only: an outer work that catches the error and returns anyway has its commit refused with
+`TransactionRollbackOnlyError`, and a nested call asking for a different isolation level throws
+`NestedTransactionOptionsError` before its work runs. Review nested calls that expected an
+independent inner transaction; a runtime without `createAsyncContext` keeps the old behaviour, with
+one warning at registration.
+
+### A write through an ended `UnitOfWork` throws
+
+**Who:** applications holding a unit of work past its transaction (`@setu-ts/database-plugin`).
+
+Once a transaction's work has settled — committed, rolled back or thrown — its unit of work is
+ended, and a `getRepository()` on it or any write through a repository it handed out throws
+`Error: The unit of work has ended: its transaction was committed or rolled back` instead of running
+outside the transaction. Code that kept a unit of work past its `transaction()` call — a closure, a
+retry, a scheduled callback — must open a new transaction instead.
+
+### Audit `integrity` needs the `integrity` column
+
+**Who:** applications enabling `integrity` with `storage: 'database'` (`@setu-ts/audit-plugin`).
+
+A signed entry carries an `integrity` field, and the SQL adapters refuse an unknown field, so add
+the column before enabling: `ALTER TABLE audit_logs ADD COLUMN integrity text;` — or the table
+`options.table` names. Add it to the entity the application registered for that table too — the
+Drizzle table column or Prisma model field (`text` / optional `String?`): the adapters refuse an
+unknown payload field, so a signed write into an entity without `integrity` is refused even when the
+table has the column. A table without the column keeps working while integrity is off: only signed
+entries write it.
+
+### `SchemaPerTenant` refuses ids that cannot form a schema name
+
+**Who:** applications on the schema arm whose tenant ids are not lowercase schema names
+(`@setu-ts/multi-tenancy-plugin`), including the default in-memory tenant store.
+
+- A tenant id whose schema name would not match `^[a-z_][a-z0-9_]{0,62}$` — a dash, an uppercase
+  letter, a UUID — or an empty id now answers `404` with `TenantSchemaNameRefusedError`; a prefix
+  that cannot start a valid name throws `TypeError` at construction.
+- Use conforming ids, or pass your own `{ kind: 'schema', resolveSchema }` strategy that maps ids to
+  valid schema names — one returning a non-conforming name still gets the database store's
+  `TypeError`, a 500.
+
 ## 0.13.0
 
 ### `pagePolicies` and `RouteDefinition.middlewareGroups`

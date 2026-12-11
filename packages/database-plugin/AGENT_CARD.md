@@ -3,7 +3,7 @@
 **Add it:** `setu add database`; register `DatabasePlugin({ type: 'memory' })`, or set a starter's
 `database` option. Provides `CAPABILITIES.DATABASE` (`IDatabaseService`).
 
-## Create and read an entity
+## Create an entity
 
 ```ts
 import { CAPABILITIES, type IRouterApi } from '@setu-ts/common';
@@ -14,18 +14,10 @@ export function registerUserRoutes(router: IRouterApi): void {
   router.post('/users', {
     handler: async (ctx) => {
       const db = ctx.services.get<IDatabaseService>(CAPABILITIES.DATABASE);
-      const users = db.getRepository<User>('User');
-      const user = await users.create({
+      const user = await db.getRepository<User>('User').create({
         id: (await ctx.request.json<User>()).id, email: 'a@x.io', active: true,
       });
       return ctx.response.status(201).json(user);
-    },
-  });
-  router.get('/users/:id', {
-    handler: async (ctx) => {
-      const db = ctx.services.get<IDatabaseService>(CAPABILITIES.DATABASE);
-      const user = await db.getRepository<User>('User').findById(ctx.params.id!);
-      return user ? ctx.response.json(user) : ctx.response.status(404).json({ error: 'missing' });
     },
   });
 }
@@ -46,14 +38,18 @@ await db.transaction(async (uow) => {
 
 ## Behaviour the types do not show
 
-- The memory adapter loses data on exit.
-- `findById` and `findOne` return `null` when absent.
-- Only unit-of-work repositories join its transaction; a throw rolls back.
-- Unsupported isolation levels reject.
+- The memory adapter loses data at exit.
+- `findById`/`findOne` return `null` if absent.
+- Only unit-of-work repositories write in it; a nested `db.transaction` on the same
+  `DatabaseService` joins the caller, and an inner throw fails the outer commit with
+  `TransactionRollbackOnlyError`. A watched `db.getRepository()` write opens its own transaction, or
+  throws `OuterWriteInTransactionError` inside one. An ended unit of work or unsupported isolation
+  level rejects.
+- Watched writes emit via `CAPABILITIES.DATA_CHANGES`; a listener rejection rolls back.
 - `query` rejects on memory; `migrate` on every adapter.
 - DynamoDB/Cosmos/Bigtable calls end at `requestTimeoutMs` (15000, `0` off): 504.
 - `/ready`: DynamoDB/Bigtable read `readinessEntity`; Cosmos `database.read()`.
-- Saturated pg pool, no answer/clean release in 10 s: not ready.
+- Saturated pg pool, no clean release in 10 s: not ready.
 
 ## Other options
 
@@ -61,5 +57,6 @@ await db.transaction(async (uow) => {
   `'custom'`.
 - `name` names a token; `readiness` checks migrations.
 - `createDatabaseTenantRegistry()` feeds multi-tenancy `tenants`.
-- `findAll` filters and orders; `findPage` pages by cursor where supported.
-- `encryption` encrypts fields; only `blindIndex` equality queries them.
+- `findAll` filters and orders; `findPage` pages by cursor.
+- `encryption` encrypts fields; only `blindIndex` equality finds them; change events show
+  `'[encrypted]'`.

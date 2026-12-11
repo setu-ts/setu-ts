@@ -15,6 +15,7 @@ import type {
   CachePluginOptions,
   CacheStoreOptions,
   CacheStoreType,
+  GetOrSetOptions,
   ICacheStore,
   IRedisClient,
 } from '../../src/index.ts';
@@ -43,17 +44,19 @@ describe('cache-plugin barrel exports', () => {
   });
 
   it('exports the published types at compile time', () => {
-    const store: CacheStoreType = 'redis';
+    const store: CacheStoreType = 'custom';
     const options: CacheStoreOptions = { commandTimeoutMs: 1000 };
     const plugin: CachePluginOptions = { store, options };
+    const getOrSet: GetOrSetOptions = { ttlSeconds: 60, staleSeconds: 300 };
     const types: ReadonlyArray<unknown> = [
       plugin,
+      getOrSet,
       null as unknown as CacheDiagnosticsOptions,
       null as unknown as CacheMiddlewareOptions,
       null as unknown as CachedResponsePayload,
       null as unknown as ICacheStore,
       null as unknown as IRedisClient,
     ];
-    expect(types).toHaveLength(6);
+    expect(types).toHaveLength(7);
   });
 });

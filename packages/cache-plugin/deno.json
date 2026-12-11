@@ -21,6 +21,9 @@
     }
   },
   "imports": {
+    "bentocache": "npm:bentocache@^1.6.1",
+    "bentocache/drivers/memory": "npm:bentocache@^1.6.1/drivers/memory",
+    "bentocache/drivers/redis": "npm:bentocache@^1.6.1/drivers/redis",
     "ioredis": "npm:ioredis@5.x",
     "redis": "npm:redis@6.x",
     "vitest": "npm:vitest@5.0.3"

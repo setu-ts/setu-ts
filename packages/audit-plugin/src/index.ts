@@ -32,6 +32,11 @@ export { FileAuditStorage } from './storage/file-audit.ts';
  */
 export type { AuditQuery, StoredAuditEntry } from './interfaces/index.ts';
 
+// ── Keyed integrity (M148 D7) ───────────────────────────────────────────────
+
+export { verifyAuditEntries } from './integrity/integrity.ts';
+export type { AuditVerification } from './integrity/integrity.ts';
+
 // ── Structural client interface (database backend) ──────────────────────────
 
 export type { IAuditDbClient } from './interfaces/index.ts';
@@ -42,6 +47,8 @@ export type {
   AuditPluginOptions,
   AuditStorageOptions,
   AuditStorageType,
+  AuditIntegrityOptions,
+  AuditRecordOptions,
 } from './interfaces/index.ts';
 
 // ── Re-exported from @setu-ts/common ────────────────────────────────
@@ -49,3 +56,5 @@ export type {
 export type { AuditEntry, IAuditLogger } from '@setu-ts/common';
 /** Transactional scope refusal. @since 0.14.0 */
 export { AuditScopeUnsupportedError } from './errors.ts';
+/** Automatic recording refusal. @since 0.14.0 */
+export { AuditRecordingUnavailableError } from './errors.ts';
