@@ -560,7 +560,7 @@ export type {
   OutboxStoreStats,
   OutboxTransition,
 } from './services/outbox.ts';
-// Data-change hooks (M148) — the subscription seam the database plugin serves
+// Data-change hooks — the subscription seam the database plugin serves
 // under `CAPABILITIES.DATA_CHANGES`, beside the outbox port it shares a
 // transaction scope with.
 export type {
@@ -568,10 +568,10 @@ export type {
   DataChangeSubscription,
   IDataChangeSource,
 } from './services/data-changes.ts';
-// Transaction scope (M148 D21) — the seam a background refresh or `getOrSet`
+// Transaction scope — the seam a background refresh or `getOrSet`
 // loader runs through so it never joins the caller's database transaction.
 export type { ITransactionScope } from './services/transaction-scope.ts';
-// Authentication events (M148 D5) — the subscription seam the auth plugin
+// Authentication events — the subscription seam the auth plugin
 // serves under `CAPABILITIES.AUTH_EVENTS`: sign-in completions, refusals and
 // sign-outs (best-effort, with stated exceptions), with the submitted identifier and secret kept out of a
 // failure event by contract.

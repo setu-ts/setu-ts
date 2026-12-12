@@ -17,7 +17,11 @@ import {
   withFileTransaction,
   writeFiles,
 } from '../utils/file-writer.ts';
-import { interruptionMessage, throwIfInterrupted } from '../utils/interruption.ts';
+import {
+  interruptionMessage,
+  isStartCancelled,
+  throwIfInterrupted,
+} from '../utils/interruption.ts';
 import { escapeName } from '../utils/names.ts';
 
 /** External effects and the installed-package loading seam. */
@@ -35,7 +39,7 @@ export interface IClientCommandDependencies extends IClientDocumentDependencies 
  * Runs setu client with the same generation path for writes and read-only checks.
  * @param args - Parsed arguments after the verb
  * @param deps - Filesystem, project loaders and output sinks
- * @returns 0 for success, 1 for drift or failure, 2 for usage, 130 for interruption
+ * @returns 0 for success, 1 for drift or failure, 2 for usage, and 130 (SIGINT), 143 (SIGTERM) or 129 (SIGHUP) for interruption
  */
 export async function runClientCommand(
   args: ParsedArgs,
@@ -115,6 +119,10 @@ export async function runClientCommand(
     deps.error(cause instanceof Error ? cause.message : String(cause));
     return EXIT_USAGE;
   }
+  // The write phase below is the only one that writes: an interrupt before it
+  // leaves nothing behind, and one inside it reaches the rollback's own
+  // message.
+  let writing = false;
   try {
     throwIfInterrupted(deps.interrupt);
     const project = await detectProject(deps.fs, dir);
@@ -186,7 +194,8 @@ export async function runClientCommand(
       deps.log(`${escapeName(output)} is up to date`);
       return EXIT_OK;
     }
-    if (args.flags['dry-run'] === true) return await reportDryRunPlan(deps, [file]);
+    if (args.flags['dry-run'] === true) return await reportDryRunPlan(deps, [file], dir);
+    writing = true;
     const outcomes = await withFileTransaction(
       deps.fs,
       (fs) =>
@@ -200,7 +209,20 @@ export async function runClientCommand(
     return EXIT_OK;
   } catch (cause) {
     const interrupted = interruptionMessage(cause);
-    deps.error(interrupted ?? (cause instanceof Error ? cause.message : String(cause)));
-    return interrupted === undefined ? EXIT_ERROR : EXIT_INTERRUPTED;
+    if (
+      interrupted !== undefined ||
+      (isStartCancelled(cause) && deps.interrupt?.aborted === true)
+    ) {
+      // Inside the write phase the rollback already restored what was written,
+      // so its message stands; before it — or on a start OUR signal cancelled —
+      // nothing was written, and the rollback message would claim otherwise. A
+      // cancelled start no signal caused is a boot failure, not an interrupt.
+      deps.error(
+        writing && interrupted !== undefined ? interrupted : 'Interrupted; nothing was written.',
+      );
+      return EXIT_INTERRUPTED;
+    }
+    deps.error(cause instanceof Error ? cause.message : String(cause));
+    return EXIT_ERROR;
   }
 }

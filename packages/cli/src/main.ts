@@ -10,11 +10,20 @@
 
 import process from 'node:process';
 import { createServer } from 'node:net';
-import type { IFileSystem } from '@setu-ts/common';
+import type { IFileSystem, RuntimeSignal } from '@setu-ts/common';
 import { createNodeRuntimeServices } from '@setu-ts/runtime';
 import { runCli } from './cli.ts';
 import { generateSecret } from './templates/secret.ts';
 import { EXIT_ERROR } from './constants.ts';
+import { interruptedExitCode, interruptClaimed, writePhaseClaimed } from './utils/interruption.ts';
+
+/**
+ * Two deliveries of the SAME signal within this many milliseconds count as one:
+ * npm's script runner forwards a terminal Ctrl-C to its child, so one keypress
+ * arrives twice, a few milliseconds apart. Timed on the runtime's monotonic
+ * clock, from the first delivery.
+ */
+const DUPLICATE_SIGNAL_WINDOW_MS = 100;
 import { createTerminalPrompter, type PickerTerminal } from './prompt.ts';
 import { createPicker } from './terminal-keys.ts';
 import { createLineReader } from './terminal-line.ts';
@@ -28,7 +37,12 @@ import type { IProjectLockFileSystem } from './utils/project-lock.ts';
 export interface MainRuntime {
   readonly fs?: IFileSystem;
   readonly now: () => number;
-  readonly onSignal?: (signal: 'SIGINT', handler: () => void) => void;
+  /**
+   * Monotonic milliseconds. The boundary reads it to tell a duplicate signal
+   * delivery (one Ctrl-C arriving twice under npm) from a real second press.
+   */
+  readonly hrtime: () => number;
+  readonly onSignal?: (signal: RuntimeSignal, handler: () => void) => void;
 }
 
 /** @ignore Host process operations used by the executable boundary. */
@@ -50,8 +64,17 @@ export interface MainProcess {
   readonly portAvailable: (port: number) => Promise<boolean>;
   /** Runs an external tool for `setu workspace build|deploy` (M122). */
   readonly runCommand?: CommandRunner;
+  /** Downloads example files; defaults to globalThis.fetch. */
+  readonly fetch?: typeof globalThis.fetch;
   /** Releases anything the host opened for the run (the terminal reader). */
   readonly dispose?: () => void;
+  /**
+   * Ends the process at once when a signal arrives while no dispatched command
+   * claims the interrupt, and when a second signal arrives outside a journaled
+   * write phase (the first signal's status is the exit code). Absent hosts
+   * (some test doubles) keep the abort-only path.
+   */
+  readonly exit?: (code: number) => void;
   /** The arrow-key option list, when the terminal can read single keys. */
   readonly picker?: PickerTerminal;
 }
@@ -82,7 +105,44 @@ export async function runMain(runtime: MainRuntime, host: MainProcess): Promise<
     );
   }
   const interruption = new AbortController();
-  runtime.onSignal?.('SIGINT', () => interruption.abort());
+  // Every terminating signal the host delivers rolls a claiming command back
+  // the same way; the signal travels as the abort reason so the exit status
+  // can name it. Registering a listener removes Node's default termination, so
+  // a signal that arrives while NO command holds the claim — one whose code
+  // never reads the interrupt, such as `setu build` — must end the process at
+  // once with the signal's own status, or that command would run to completion
+  // and exit 0 after `kill`. One Ctrl-C can arrive TWICE (npm forwards it and
+  // the terminal sends it, milliseconds apart), so a repeat of the SAME signal
+  // within the window below is one delivery and does nothing. A SECOND signal
+  // forces the exit with the FIRST signal's status: a hung run (a bootstrap
+  // hook awaiting an unreachable dependency, a hanging import) ends when the
+  // user presses Ctrl-C again — except while a journaled write phase holds the
+  // write-phase claim, where a signal does nothing so the rollback completes
+  // with the tree restored.
+  let lastSignal: RuntimeSignal | undefined;
+  let lastAt = 0;
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
+    runtime.onSignal?.(signal, () => {
+      const now = runtime.hrtime();
+      if (signal === lastSignal && now - lastAt < DUPLICATE_SIGNAL_WINDOW_MS) return;
+      lastSignal = signal;
+      lastAt = now;
+      if (interruption.signal.aborted === true) {
+        if (writePhaseClaimed(interruption.signal)) return;
+        if (host.exit !== undefined) host.exit(interruptedExitCode(interruption.signal.reason));
+        // A host without an exit seam (a test double) keeps the abort path:
+        // the first signal already aborted, so there is nothing further to do.
+        return;
+      }
+      if (interruptClaimed(interruption.signal)) {
+        interruption.abort(signal);
+        return;
+      }
+      if (host.exit !== undefined) host.exit(interruptedExitCode(signal));
+      // A host without an exit seam (a test double) keeps the abort path, so
+      // the run reports the interrupted status it always has.
+      else interruption.abort(signal);
+    });
 
   if (runtime.fs === undefined) {
     host.error('setu requires filesystem access.');
@@ -102,7 +162,7 @@ export async function runMain(runtime: MainRuntime, host: MainProcess): Promise<
   const logicalCwd = logicalCwdFor(cwd);
 
   try {
-    return await runCli(host.args, {
+    const code = await runCli(host.args, {
       secret: generateSecret,
       fs: runtime.fs,
       cwd,
@@ -115,7 +175,14 @@ export async function runMain(runtime: MainRuntime, host: MainProcess): Promise<
       portAvailable: host.portAvailable,
       ...(host.isProcessAlive === undefined ? {} : { isProcessAlive: host.isProcessAlive }),
       ...(host.runCommand === undefined ? {} : { runCommand: host.runCommand }),
+      ...(host.fetch === undefined ? {} : { fetch: host.fetch }),
     });
+    // A delivered signal ends the run with the signal's own status, whatever
+    // the command returned: paths inside a claimed command that never read the
+    // interrupt — dry runs, refusals, `--check`, `--help` — would otherwise run
+    // to completion and exit 0 after `kill`. A command that already returned
+    // the interrupted code keeps it: the mapping names the same status.
+    return interruption.signal.aborted ? interruptedExitCode(interruption.signal.reason) : code;
   } finally {
     host.dispose?.();
   }
@@ -164,6 +231,14 @@ export function nodeProcess(onInterrupt: () => void = emitInterrupt): MainProces
     portAvailable: (port) => portIsFree(port),
     runCommand: createCommandRunner(),
     dispose: () => reader.close(),
+    // A signal outside a claiming command terminates here: that command never
+    // reads the interrupt, so there is nothing to roll back and the run must
+    // not continue to its own exit code. So does a second signal outside a
+    // journaled write phase: the first already aborted the run, and pressing
+    // Ctrl-C again ends it with the first signal's status. Unlike the ordinary
+    // path above (which sets `exitCode` so piped output drains), a signal's
+    // 128+n status must land even if a pipe is still open.
+    exit: (code) => process.exit(code),
   };
 }
 

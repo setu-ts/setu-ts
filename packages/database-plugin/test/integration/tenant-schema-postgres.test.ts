@@ -1,5 +1,5 @@
 /**
- * Tenant schema isolation (M148) over Drizzle on node-postgres: two tenants,
+ * Tenant schema isolation over Drizzle on node-postgres: two tenants,
  * two REAL schemas, one unqualified `note` table in each. Each tenant's
  * operations run in a transaction whose first statement is
  * `SET LOCAL search_path TO "<schema>"`, so the same table name resolves to
@@ -151,7 +151,7 @@ const tenantStack = async (): Promise<{
   };
 };
 
-describe('tenant schema isolation over live PostgreSQL (M148)', () => {
+describe('tenant schema isolation over live PostgreSQL', () => {
   it(
     'keeps every tenant inside its own schema, even on the same key',
     { skip: skipLivePg },

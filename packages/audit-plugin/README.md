@@ -339,18 +339,18 @@ record shape and values.
 
 ## Recording authentication events
 
-`record: { authentication: true }` (M148 D5) subscribes at start to auth-plugin's
-`CAPABILITIES.AUTH_EVENTS` and records each sign-in completion, refusal and sign-out the source
-delivers to it as an audit row. Recording is best-effort: auth-plugin's source drops an event while
-1000 deliveries of its class (failed sign-ins, or everything else) are pending — so a flood of
-failed sign-ins cannot push a sign-in or sign-out out of the backlog, though it is still delivered
-after the failures already queued, so a stop — or, on Workers, the 30 s `waitUntil` limit after the
-response — during a flood can abandon it with the remaining deliveries, and one account can fill the
-sign-in and sign-out class alone (a global `rateLimitMiddleware` keyed per client and scoped to the
-sign-in and logout paths bounds it; see auth-plugin's "Rate Limiting") — and skips this listener
-while one of its calls is past the 5000 ms limit (see auth-plugin's "Authentication events"). Each
-row is `{ action, resource: 'session', result, userId?, metadata: { method, reason?, tenantId? } }`
-— `action` is `sign-in`, `sign-in-failed` or `sign-out`, `result` is `failure` for a refusal and
+`record: { authentication: true }` subscribes at start to auth-plugin's `CAPABILITIES.AUTH_EVENTS`
+and records each sign-in completion, refusal and sign-out the source delivers to it as an audit row.
+Recording is best-effort: auth-plugin's source drops an event while 1000 deliveries of its class
+(failed sign-ins, or everything else) are pending — so a flood of failed sign-ins cannot push a
+sign-in or sign-out out of the backlog, though it is still delivered after the failures already
+queued, so a stop — or, on Workers, the 30 s `waitUntil` limit after the response — during a flood
+can abandon it with the remaining deliveries, and one account can fill the sign-in and sign-out
+class alone (a global `rateLimitMiddleware` keyed per client and scoped to the sign-in and logout
+paths bounds it; see auth-plugin's "Rate Limiting") — and skips this listener while one of its calls
+is past the 5000 ms limit (see auth-plugin's "Authentication events"). Each row is
+`{ action, resource: 'session', result, userId?, metadata: { method, reason?, tenantId? } }` —
+`action` is `sign-in`, `sign-in-failed` or `sign-out`, `result` is `failure` for a refusal and
 `success` otherwise. The start refuses with `AuditRecordingUnavailableError` when nothing provides
 `CAPABILITIES.AUTH_EVENTS` (an optional dependency, declared only with the flag on), and a rejecting
 audit sink leaves the sign-in unchanged — one fixed warn, never the event.

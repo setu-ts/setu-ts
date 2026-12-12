@@ -102,4 +102,11 @@ export const CHECK_FINDINGS: readonly Finding[] = [
     reason: 'unlisted-registrar',
     registrars: ['registerLegacyRoutes'],
   },
+  {
+    kind: 'module-declaration-missing',
+    path: 'src/modules/orders/x.service.ts',
+    className: 'XService',
+    property: 'providers',
+    moduleFile: 'src/modules/orders/orders.module.ts',
+  },
 ];

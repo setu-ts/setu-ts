@@ -49,7 +49,14 @@ describe('full-stack app files', () => {
     );
     expect(section).toContain('add `--api` to `--page` for both');
     expect(section).toContain('## Calling the API');
-    expect(section).toContain('The generated `/api` routes are not behind sign-in');
+    // The routes `g module` writes are the guarded ones; the shipped products
+    // route is open, and the middleware file exists only after the first
+    // `g module` that writes an API controller.
+    expect(section).toContain('Routes `setu generate module` writes are behind sign-in');
+    expect(section).toContain('requireSignedIn');
+    expect(section).toContain('The shipped `/api/products` route is open');
+    expect(section).toContain('`src/shared/require-signed-in.ts`');
+    expect(section).not.toContain('not behind sign-in');
     expect(section).toContain('`x-csrf-token`');
     expect(section).toContain('a plain POST answers 403 by\ndesign');
     expect(section).toContain('`VITE_PORT`');

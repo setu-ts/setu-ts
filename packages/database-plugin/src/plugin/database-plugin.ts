@@ -112,7 +112,7 @@ export interface ConstructedDatabaseService {
 }
 
 /**
- * The ONE construction path (M148): turns {@linkcode DatabasePluginOptions}
+ * The ONE construction path: turns {@linkcode DatabasePluginOptions}
  * into a connected {@linkcode DatabaseService} — `createAdapter`, `connect`,
  * the Drizzle pool listeners, the ambient-context factory and the logger.
  * `DatabasePlugin.register` calls it for the plugin instance (and keeps the
@@ -251,7 +251,7 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
       ? CAPABILITIES.DATABASE
       : createCapabilityToken(`database.${connectionName}`);
 
-  // M148: the data-change source's token, derived exactly like the database
+  // The data-change source's token, derived exactly like the database
   // token above — the bare capability for the default instance, the derived
   // `data-changes.<name>` for a named one — so a named instance never claims
   // the default's source.
@@ -260,7 +260,7 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
       ? CAPABILITIES.DATA_CHANGES
       : createCapabilityToken(`data-changes.${connectionName}`);
 
-  // M148 D26: the transaction-scope token, derived exactly like the two
+  // The transaction-scope token, derived exactly like the two
   // above — the bare capability for the default instance, the derived
   // `transaction-scope.<name>` for a named one — so two instances never
   // provide the same token (the kernel's provider index refuses that).
@@ -297,11 +297,11 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
                 encryptionOptions.plaintextReads ?? 'refuse',
               ),
             };
-      // M148: nested transaction() calls join their caller through the
+      // Nested transaction() calls join their caller through the
       // runtime's ambient context. The factory is bound to `ctx.runtime`
       // (never detached — a detached call would run unbound) and handed to
       // the service only when the runtime provides one; without it the
-      // service keeps the pre-M148 behaviour and the application loses the
+      // service opens its own transaction for every nested call and the application loses the
       // join, so it is told once, here, at registration.
       if (ctx.runtime.createAsyncContext === undefined) {
         logger?.warn(
@@ -310,12 +310,12 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
         );
       }
 
-      // M148: ONE hook registry per plugin instance — the default instance
+      // ONE hook registry per plugin instance — the default instance
       // serves `CAPABILITIES.DATA_CHANGES`, a named instance the derived
       // `data-changes.<name>` — handed to the service so its writes emit.
       const hooks = new DataChangeHooks();
 
-      // M148: the ONE construction path — adapter, connect, Drizzle pool
+      // The ONE construction path — adapter, connect, Drizzle pool
       // listeners, ambient context and logger — shared with the per-tenant
       // services the tenant data store builds.
       const { adapter, service, stopPoolProgress } = await constructDatabaseService(
@@ -328,15 +328,15 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
 
       // Register the database service.
       ctx.services.register<IDatabaseService>(token, service);
-      // M148: the data-change source beside it, under the same derived name.
+      // The data-change source beside it, under the same derived name.
       ctx.services.register<IDataChangeSource>(dataChangesToken, hooks);
-      // M148 D26: the transaction scope beside it, under the same derived
+      // The transaction scope beside it, under the same derived
       // name. An equivalent object on every instance — each registers its
       // own, the same behaviour: `onSettled` registers the caller's callback
       // on every open transaction across the live services through the
       // module-level registry, so a deferred cache write or background
       // refresh waits for the caller's transaction to settle instead of
-      // running inside it. `isOpen` (M148 D32) reports that same state
+      // running inside it. `isOpen` reports that same state
       // without registering anything, so `getOrSet` picks its path before
       // it reads.
       ctx.services.register<ITransactionScope>(transactionScopeToken, {

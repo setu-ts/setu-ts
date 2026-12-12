@@ -26,6 +26,7 @@ import {
   pinnedInOtherNpmSection,
   resolveAddablePackage,
   runAddCommand,
+  scannedSeamArtifacts,
   viewRegistrationAdvice,
   withDependency,
   withPluginWiring,
@@ -39,6 +40,9 @@ import { deriveNames } from '../../../src/utils/names.ts';
 import { EVENTS_SEAM } from '../../../src/seams/events.ts';
 import { COMMAND_HANDLER_SEAM } from '../../../src/seams/cqrs.ts';
 import { runCli } from '../../../src/cli.ts';
+import { diagnoseProject } from '../../../src/diagnostics/diagnose.ts';
+import { findingId, findingPath } from '../../../src/diagnostics/ids.ts';
+import { JOBS_SEAM } from '../../../src/seams/jobs.ts';
 import { CLIENT_RANGES } from '../../../src/templates/client-dependencies.ts';
 import { SWAGGER_UI_DIST_VERSION } from '../../../src/templates/swagger-version.ts';
 import { BACKEND_PEERS } from '../../../src/commands/add.ts';
@@ -6203,7 +6207,7 @@ describe('the complete registrations are written', () => {
       "  import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';",
     );
     expect(out).toContain(
-      "  createTestApp({ app: await createApp(), without: ['idempotency-plugin'], overrides: [IdempotencyPlugin({ transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } } })] })",
+      "  return createTestApp({ app: await createApp(), without: ['idempotency-plugin'], overrides: [IdempotencyPlugin({ transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } } })] });",
     );
   });
 
@@ -6223,7 +6227,7 @@ describe('the complete registrations are written', () => {
     // override replaces that call in the generated tests, so it must too.
     expect(out).not.toContain('overrides: [IdempotencyPlugin()]');
     expect(out).toContain(
-      "  createTestApp({ app: await createApp(), without: ['idempotency-plugin'], overrides: [IdempotencyPlugin({ transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } } })] })",
+      "  return createTestApp({ app: await createApp(), without: ['idempotency-plugin'], overrides: [IdempotencyPlugin({ transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } } })] });",
     );
   });
 
@@ -6232,7 +6236,7 @@ describe('the complete registrations are written', () => {
     expect(await h.run(['idempotency', '--store', 'redis']), h.err.join('\n')).toBe(0);
     const out = h.out.join('\n');
     expect(out).toContain(
-      "  createTestApp({ app: await createApp(), without: ['idempotency-plugin'], overrides: [IdempotencyPlugin()] })",
+      "  return createTestApp({ app: await createApp(), without: ['idempotency-plugin'], overrides: [IdempotencyPlugin()] });",
     );
     expect(out).not.toContain('createDatabaseIdempotencyStore');
   });
@@ -6966,6 +6970,33 @@ describe('several packages are one batch', () => {
     expect(compose).toContain('  mailpit:');
     expect(compose).toContain('  redis:');
     expect(h.out.join('\n')).not.toContain('add this under services:');
+  });
+});
+
+describe('V13-165 add suggests the nearest addable name', () => {
+  it('suggests cache for a lone typo', async () => {
+    const h = harness({ '/app/deno.json': '{}' });
+    expect(await h.run(['cahce'])).toBe(2);
+    expect(h.err.join('\n')).toContain('is not a Setu-TS package');
+    expect(h.err.join('\n')).toContain('Did you mean `cache`?');
+  });
+
+  it('suggests cache in a multi-package refusal too', async () => {
+    const h = harness({ '/app/deno.json': '{}' });
+    expect(await h.run(['cahce', 'queue'])).toBe(2);
+    expect(h.err.join('\n')).toContain('Did you mean `cache`?');
+  });
+
+  it('gives no suggestion for a name far from every addable (negative)', async () => {
+    const h = harness({ '/app/deno.json': '{}' });
+    expect(await h.run(['xyzzyq'])).toBe(2);
+    expect(h.err.join('\n')).not.toContain('Did you mean');
+  });
+
+  it('gives no suggestion for an input over 64 characters (negative)', async () => {
+    const h = harness({ '/app/deno.json': '{}' });
+    expect(await h.run(['a'.repeat(65)])).toBe(2);
+    expect(h.err.join('\n')).not.toContain('Did you mean');
   });
 });
 
@@ -8626,5 +8657,298 @@ export function createApp() {
     expect(await equal.run(['auth', '--signed-values']), equal.err.join('\n')).toBe(0);
     expect(equal.read('/app/setu.config.ts')).not.toContain('signedValues');
     expect(equal.out.join('\n')).toContain('SIGNING_SECRET entry 1 in .env equals JWT_SECRET');
+  });
+});
+
+describe('add --dry-run reports what the real run writes (V13-156)', () => {
+  const fresh = (): ReturnType<typeof harness> =>
+    harness({
+      '/app/package.json': JSON.stringify({
+        name: 'svc',
+        scripts: { start: 'tsx main.ts' },
+        dependencies: {},
+      }),
+      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
+    });
+  const planLines = (out: readonly string[]): readonly string[] =>
+    out
+      .filter((line) => /^(would (create|update)|created|updated|unchanged) /.test(line))
+      // The dry run speaks in the future tense; the real run in the past one.
+      .map((line) =>
+        line.replace(/^would /, '').replace(/^(created|updated)/, (verb) => verb.slice(0, -1)),
+      )
+      .sort();
+
+  it('classifies each planned file, then prints the guidance the real run would print', async () => {
+    const h = fresh();
+    expect(await h.run(['auth', '--dry-run']), h.err.join('\n')).toBe(0);
+    const out = h.out.join('\n');
+    // Classified, not one verb for every edit.
+    expect(out).toContain('would create /app/.env');
+    expect(out).toContain('would update /app/package.json');
+    expect(out).not.toContain('unchanged /app');
+    // The registration the plan writes is announced as a write, in the same
+    // branch the real run announces it after writing: a dry run that printed
+    // the manual `Register …` note here would have the reader register the
+    // plugin a second time after the real run, and the kernel refuses a
+    // duplicate plugin at boot.
+    const planEnd =
+      out.indexOf('unchanged') >= 0 ? out.indexOf('unchanged') : out.lastIndexOf('would');
+    expect(out.slice(planEnd)).toContain(
+      'would register AuthPlugin({ jwt: {}, rbac: { roles: {} } }) in setu.config.ts',
+    );
+    expect(out).not.toContain('Register AuthPlugin(');
+    expect(out).not.toContain('Import { AuthPlugin }');
+    expect(out).toContain('Next:');
+    expect(out).toContain('npm install');
+    expect(h.fs.projectWrites).toEqual([]);
+  });
+
+  it("the dry run's create/update set equals what the real run changes on disk", async () => {
+    const dry = fresh();
+    expect(await dry.run(['auth', '--dry-run']), dry.err.join('\n')).toBe(0);
+    const planned = planLines(dry.out);
+    const real = fresh();
+    expect(await real.run(['auth']), real.err.join('\n')).toBe(0);
+    const done = planLines(real.out);
+    expect(planned).toEqual(done);
+    // The plan names what changes on disk: each written path, classified
+    // against the untouched starting tree (the dry run's, which wrote nothing).
+    expect(dry.fs.projectWrites).toEqual([]);
+    const onDisk = [...new Set(real.fs.projectWrites)]
+      .map((path) => `${dry.fs.has(path) ? 'update' : 'create'} ${path}`)
+      .sort();
+    expect(onDisk.length).toBeGreaterThan(0);
+    expect(planned.filter((line) => !line.startsWith('unchanged '))).toEqual(onDisk);
+  });
+
+  it('states a starter-arm write in the future tense and still prints the sign-in recipe', async () => {
+    // The hand-copied dry chain dropped the full-stack recipe and its arm
+    // wording, so a plan said nothing about the arm it would set.
+    const h = harness();
+    expect(
+      await runNewCommand(parseArgs(['shop', '--template', 'full-stack', '--runtime', 'node']), {
+        secret: generateSecret,
+        fs: h.fs,
+        cwd: '/app',
+        log: () => {},
+        error: (line) => h.err.push(line),
+      }),
+    ).toBe(0);
+    const writes = h.fs.projectWrites.length;
+    expect(await h.run(['auth', '--dir', '/app/shop', '--dry-run']), h.err.join('\n')).toBe(0);
+    const out = h.out.join('\n');
+    expect(out).toContain('would wire auth in setu.config.ts');
+    expect(out).toContain('The full-stack password sign-in recipe:');
+    expect(h.fs.projectWrites).toHaveLength(writes);
+  });
+
+  it('promises no write for a file the planner leaves as it is', async () => {
+    // The project already assigns the signing secret and lists the file, so
+    // this run plans the dependency and the registration and nothing else: the
+    // dotenv files must not appear as writes the run would not perform.
+    const h = harness({
+      '/app/package.json': JSON.stringify({
+        name: 'svc',
+        scripts: { start: 'tsx main.ts' },
+        dependencies: {},
+      }),
+      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
+      '/app/.env': `JWT_SECRET=${'j'.repeat(64)}\n`,
+      '/app/.env.example': 'JWT_SECRET=\n',
+      '/app/.gitignore': '.env\n',
+    });
+    expect(await h.run(['auth', '--dry-run']), h.err.join('\n')).toBe(0);
+    const out = h.out.join('\n');
+    expect(out).toContain('would update /app/package.json');
+    expect(out).toContain('would update /app/setu.config.ts');
+    for (const left of ['/app/.env', '/app/.env.example', '/app/.gitignore']) {
+      expect(out).not.toContain(left);
+    }
+    expect(out).not.toContain('now registers');
+    expect(h.fs.projectWrites).toEqual([]);
+  });
+});
+
+describe('add --dry-run prints the backend guidance the real run prints (CODE 4)', () => {
+  const fresh = (): ReturnType<typeof harness> =>
+    harness({
+      '/app/package.json': JSON.stringify({
+        name: 'svc',
+        scripts: { start: 'tsx main.ts' },
+        dependencies: {},
+      }),
+      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
+    });
+
+  /**
+   * The registration the guidance names, with the tense wrapper removed: the
+   * real run writes `setu.config.ts now registers X.`, the plan says
+   * `would register X in setu.config.ts`.
+   */
+  const registration = (out: readonly string[], factory: string): string => {
+    const line = out.find((entry) => entry.includes(`${factory}(`));
+    expect(line, `${factory} guidance in ${out.join('\n')}`).toBeDefined();
+    return line!
+      .slice(line!.indexOf(`${factory}(`))
+      .replace(/ in setu\.config\.ts$/, '')
+      .replace(/\.$/, '');
+  };
+
+  it.each([
+    [
+      'database --type mongodb',
+      ['database', '--type', 'mongodb'],
+      'DatabasePlugin',
+      "type: 'memory'",
+      'mongodb',
+    ],
+    [
+      'database --type drizzle',
+      ['database', '--type', 'drizzle'],
+      'DatabasePlugin',
+      "type: 'memory'",
+      'drizzle',
+    ],
+    [
+      'vector-store --adapter qdrant',
+      ['vector-store', '--adapter', 'qdrant'],
+      'VectorStorePlugin',
+      'MemoryVectorStore',
+      'Qdrant',
+    ],
+  ] as const)(
+    '%s plans the selected backend, never the memory default',
+    async (_label, args, factory, memory, backend) => {
+      // The hand-copied dry chain dropped the backend branches and fell through
+      // to the manual note, which names the memory default: following it would
+      // wire a store that loses data on restart. Both paths now print the same
+      // registration, differing only in tense.
+      const dry = fresh();
+      expect(await dry.run([...args, '--dry-run']), dry.err.join('\n')).toBe(0);
+      const real = fresh();
+      expect(await real.run(args), real.err.join('\n')).toBe(0);
+      // Each row's own backend, so two rows planning the same backend fail.
+      expect(dry.out.join('\n')).toContain(backend);
+      expect(registration(dry.out, factory)).toBe(registration(real.out, factory));
+      expect(dry.out.join('\n')).not.toContain(memory);
+    },
+  );
+});
+
+describe('a seam barrel `add` writes into an existing project (V12-85)', () => {
+  const JOB_MODULE = [
+    "import type { IKernelApplication } from '@setu-ts/kernel';",
+    '',
+    '/** The processor a generated `report` job ships. */',
+    'export function createReportJobProcessor(',
+    '  app: IKernelApplication,',
+    '): { readonly name: string } {',
+    '  void app;',
+    "  return { name: 'report' };",
+    '}',
+    '',
+  ].join('\n');
+  const planted = (h: ReturnType<typeof harness>, dir: string) =>
+    h.fs.writeFile(`${dir}/src/jobs/report.job.ts`, new TextEncoder().encode(JOB_MODULE));
+
+  it('renders the barrels it writes from the artifacts passed, never from an empty list', () => {
+    const seam = addSeam('queue-plugin', new Set(['queue-plugin']), { job: ['report'] });
+    expect(seam?.files.map((file) => file.path)).toEqual(['src/jobs/index.ts']);
+    expect(seam?.files[0]?.contents).toBe(JOBS_SEAM.renderBarrel({ job: ['report'] }));
+    expect(seam?.files[0]?.contents).toContain('createReportJobProcessor');
+    // Without a scan the render is the scaffold's empty barrel, exactly as before.
+    const empty = addSeam('queue-plugin', new Set(['queue-plugin']));
+    expect(empty?.files[0]?.contents).toBe(JOBS_SEAM.renderBarrel({}));
+  });
+
+  it('add queue lists the job a standalone project already generated, and check stays clean', async () => {
+    const h = harness();
+    expect(
+      await runNewCommand(parseArgs(['shop', '--template', 'rest', '--runtime', 'node']), {
+        secret: generateSecret,
+        fs: h.fs,
+        cwd: '/app',
+        log: () => {},
+        error: () => {},
+      }),
+    ).toBe(0);
+    await planted(h, '/app/shop');
+    expect(await h.run(['queue', '--dir', '/app/shop']), h.err.join('\n')).toBe(0);
+    const barrel = h.read('/app/shop/src/jobs/index.ts');
+    expect(barrel).toContain("import { createReportJobProcessor } from './report.job.ts';");
+    expect(barrel).toContain('= [createReportJobProcessor];');
+    const diagnosis = await diagnoseProject(h.fs, '/app/shop', new Set(['queue-plugin']));
+    expect(
+      diagnosis.findings.map((finding) => `${findingId(finding)} ${findingPath(finding)}`),
+    ).not.toContain('setu.E003 src/jobs/index.ts');
+  });
+
+  it('add queue lists the job a workspace member already generated', async () => {
+    const h = harness();
+    const cli = (args: readonly string[]) =>
+      runCli(args, {
+        fs: h.fs,
+        cwd: '/app',
+        now: () => 0,
+        log: (message) => h.out.push(message),
+        error: (message) => h.err.push(message),
+      });
+    expect(await cli(['new', 'ws', '--workspace', '--runtime', 'node'])).toBe(0);
+    expect(await cli(['g', 'app', 'api', '--dir', '/app/ws'])).toBe(0);
+    await planted(h, '/app/ws/apps/api');
+    h.out.length = 0;
+    expect(await h.run(['queue', '--dir', '/app/ws/apps/api']), h.err.join('\n')).toBe(0);
+    const barrel = h.read('/app/ws/apps/api/src/jobs/index.ts');
+    expect(barrel).toContain('createReportJobProcessor');
+    const diagnosis = await diagnoseProject(h.fs, '/app/ws/apps/api', new Set(['queue-plugin']));
+    expect(
+      diagnosis.findings.map((finding) => `${findingId(finding)} ${findingPath(finding)}`),
+    ).not.toContain('setu.E003 src/jobs/index.ts');
+  });
+
+  it('add queue lists the job a full-stack host already generated', async () => {
+    const h = harness();
+    expect(
+      await runNewCommand(parseArgs(['shop', '--template', 'full-stack', '--runtime', 'node']), {
+        secret: generateSecret,
+        fs: h.fs,
+        cwd: '/app',
+        log: () => {},
+        error: () => {},
+      }),
+    ).toBe(0);
+    await planted(h, '/app/shop');
+    expect(await h.run(['queue', '--dir', '/app/shop']), h.err.join('\n')).toBe(0);
+    const barrel = h.read('/app/shop/src/jobs/index.ts');
+    expect(barrel).toContain('createReportJobProcessor');
+    const diagnosis = await diagnoseProject(h.fs, '/app/shop', new Set(['full-stack-starter']));
+    expect(
+      diagnosis.findings.map((finding) => `${findingId(finding)} ${findingPath(finding)}`),
+    ).not.toContain('setu.E003 src/jobs/index.ts');
+  });
+
+  it('degrades the scan to an empty list when one family refuses a duplicate base name', async () => {
+    const h = harness({
+      '/app/setu.config.ts': 'export function createApp() {}\n',
+    });
+    await planted(h, '/app');
+    // The scanner's contract refuses two files of one family with one base
+    // name; the walk's entries come from the filesystem, so the fake lists the
+    // same file twice to drive that refusal directly.
+    const duplicated = {
+      ...h.fs,
+      readdir: (path: string) =>
+        path === '/app/src/jobs'
+          ? Promise.resolve(['report.job.ts', 'report.job.ts'])
+          : h.fs.readdir(path),
+    };
+    expect(
+      await scannedSeamArtifacts(duplicated, '/app', 'queue-plugin', new Set(['queue-plugin'])),
+    ).toEqual({});
+    // A provider that consumes no seam scans nothing and answers empty.
+    expect(
+      await scannedSeamArtifacts(duplicated, '/app', 'auth-plugin', new Set(['auth-plugin'])),
+    ).toEqual({});
   });
 });

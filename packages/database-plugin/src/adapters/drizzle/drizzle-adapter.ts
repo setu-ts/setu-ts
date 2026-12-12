@@ -663,7 +663,7 @@ export class DrizzleAdapter implements IDatabaseAdapter {
         }
       },
     };
-    // M148: the transaction-scoped statement seam (the tenant schema isolation
+    // The transaction-scoped statement seam (the tenant schema isolation
     // runs `SET LOCAL search_path` through it) is attached the same structural
     // way the query handle above is — a computed-key class member cannot be
     // emitted under `isolatedDeclarations`, so the key is assigned through the

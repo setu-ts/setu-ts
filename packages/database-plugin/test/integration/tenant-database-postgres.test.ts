@@ -1,5 +1,5 @@
 /**
- * Tenant database isolation (M148) over Drizzle on node-postgres: two tenants,
+ * Tenant database isolation over Drizzle on node-postgres: two tenants,
  * two REAL databases, each with its own `note` table. Every tenant operation
  * runs on the tenant's own connected service — built through the ONE
  * construction path (`constructDatabaseService`, the one `DatabasePlugin.register`
@@ -193,7 +193,7 @@ afterAll(async () => {
   await adminPool.end();
 });
 
-describe('tenant database isolation over live PostgreSQL (M148)', () => {
+describe('tenant database isolation over live PostgreSQL', () => {
   it(
     'keeps every tenant inside its own database, even on the same key',
     { skip: skipLivePg },

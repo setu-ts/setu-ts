@@ -1,5 +1,5 @@
 /**
- * Data-change hooks (M148) — every write path emits once; a listener failure
+ * Data-change hooks — every write path emits once; a listener failure
  * rolls the write back; an outside-transaction write runs in its own
  * transaction so the listener's write is atomic with it; `before` is read
  * only when a subscriber asked; an unsubscribed entity is untouched; and the
@@ -265,7 +265,7 @@ function createTestRuntimePlugin(): IPlugin {
   };
 }
 
-describe('DataChangeHooks (M148) — every write path emits once', () => {
+describe('DataChangeHooks — every write path emits once', () => {
   it('create, update, delete, updateWhere and deleteWhere each emit exactly once', async () => {
     const { service, hooks } = buildRecordingService();
     const events: DataChangeEvent[] = [];
@@ -364,7 +364,7 @@ describe('DataChangeHooks (M148) — every write path emits once', () => {
   });
 });
 
-describe('DataChangeHooks (M148) — the write and its listeners are atomic', () => {
+describe('DataChangeHooks — the write and its listeners are atomic', () => {
   it('a listener rejection the work CATCHES marks the transaction rollback-only: commit throws TransactionRollbackOnlyError and the write is rolled back (D35)', async () => {
     const { service, hooks } = await buildMemoryService();
     const repo = service.getRepository('Widget');
@@ -701,7 +701,7 @@ describe('DataChangeHooks — an outer write to a watched entity inside an open 
   });
 });
 
-describe('DataChangeHooks (M148) — before is read only when a subscriber asked', () => {
+describe('DataChangeHooks — before is read only when a subscriber asked', () => {
   it('zero findById calls with before off, one per write with it on, holding the prior row', async () => {
     {
       const { service, adapter, hooks } = buildRecordingService();
@@ -805,7 +805,7 @@ describe('DataChangeHooks (M148) — before is read only when a subscriber asked
   });
 });
 
-describe('DataChangeHooks (M148) — an unsubscribed entity is untouched', () => {
+describe('DataChangeHooks — an unsubscribed entity is untouched', () => {
   it('no findById, no transaction opened, no listener call', async () => {
     const { service, adapter, hooks } = buildRecordingService();
     const seen: DataChangeEvent[] = [];
@@ -822,7 +822,7 @@ describe('DataChangeHooks (M148) — an unsubscribed entity is untouched', () =>
   });
 });
 
-describe('DataChangeHooks (M148) — no-change writes emit nothing', () => {
+describe('DataChangeHooks — no-change writes emit nothing', () => {
   it('a delete of a missing row emits nothing', async () => {
     const { service, hooks } = buildRecordingService();
     const events: DataChangeEvent[] = [];
@@ -847,7 +847,7 @@ describe('DataChangeHooks (M148) — no-change writes emit nothing', () => {
   });
 });
 
-describe('DataChangeHooks (M148) — outer conditional writes on a deferred backend', () => {
+describe('DataChangeHooks — outer conditional writes on a deferred backend', () => {
   it('an outer updateWhere/deleteWhere on a watched memory entity is refused by name', async () => {
     // The memory adapter's TRANSACTION source omits updateWhere/deleteWhere,
     // so the atomic wrap cannot run the write there: the caller gets the same
@@ -868,7 +868,7 @@ describe('DataChangeHooks (M148) — outer conditional writes on a deferred back
   });
 });
 
-describe('DataChangeHooks (M148) — subscription order and rejection', () => {
+describe('DataChangeHooks — subscription order and rejection', () => {
   it('two listeners run in subscription order', async () => {
     const { service, hooks } = buildRecordingService();
     const order: string[] = [];
@@ -905,7 +905,7 @@ describe('DataChangeHooks (M148) — subscription order and rejection', () => {
   });
 });
 
-describe('DataChangeHooks (M148) — the registry itself', () => {
+describe('DataChangeHooks — the registry itself', () => {
   it('subscribe refuses an empty or non-string entity list before registering anything', () => {
     const hooks = new DataChangeHooks();
     expect(() => hooks.subscribe({ entities: [] }, () => Promise.resolve())).toThrow(TypeError);
@@ -1030,7 +1030,7 @@ describe('DataChangeHooks (M148) — the registry itself', () => {
   });
 });
 
-describe('DatabasePlugin (M148) — the source is registered', () => {
+describe('DatabasePlugin — the source is registered', () => {
   it('serves IDataChangeSource under CAPABILITIES.DATA_CHANGES and the derived name, from a real kernel app', async () => {
     const app = createApplication({
       plugins: [

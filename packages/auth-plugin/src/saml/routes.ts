@@ -135,7 +135,7 @@ function fail(
 }
 
 /**
- * Reports one refused SAML sign-in attempt (M148 D5): the fixed code and,
+ * Reports one refused SAML sign-in attempt: the fixed code and,
  * when the request resolved one, the tenant. Never the library's own message
  * and never the submitted assertion — the event carries `method`, `reason`,
  * and server-side knowledge only.
@@ -154,7 +154,7 @@ function reportFailure(
 }
 
 /**
- * Answers an ACS failure AND reports it (M148 D5): the refusal is written
+ * Answers an ACS failure AND reports it: the refusal is written
  * first, so the response is decided before any listener runs and a listener
  * can never change it.
  */
@@ -563,7 +563,7 @@ function registerAcs(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
         methods: ['fed'],
         eventMethod: 'saml',
       });
-      // M148 D5: the completed federated sign-in is reported HERE, not by
+      // The completed federated sign-in is reported HERE, not by
       // `signIn`: the record's `'fed'` method cannot say which federation
       // carried it, and this route is the only place that knows. A sign-in
       // held back for a second factor is not a completion and reports nothing.

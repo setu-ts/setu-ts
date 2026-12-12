@@ -24,7 +24,7 @@ import { AuditScopeUnsupportedError } from '../errors.ts';
 const BASE64_CHUNK = 0x8000;
 
 /**
- * Normalizes one value for the audit trail (M148 D17): a `bigint` becomes its
+ * Normalizes one value for the audit trail: a `bigint` becomes its
  * decimal string, and an `ArrayBuffer` or any view over one — `Uint8Array`,
  * `Buffer`, `DataView`, … — becomes the standard base64 of the bytes IT sees
  * (its own `byteOffset` and `byteLength`, never the whole backing buffer).
@@ -70,7 +70,7 @@ function normalizeAuditValue(value: unknown): unknown {
   if (isPlainObject(value)) {
     const record: Record<string, unknown> = {};
     for (const key of Object.keys(value)) {
-      // M148 fix round 2 (M3): an own `__proto__` key — which `JSON.parse`
+      // An own `__proto__` key — which `JSON.parse`
       // produces — must stay an OWN key of the copy. Plain assignment runs
       // the inherited `__proto__` SETTER, which would make the value the
       // copy's PROTOTYPE and drop the key from it.
@@ -145,12 +145,12 @@ function base64OfBytes(bytes: Uint8Array): string {
  * the record with `id` (`runtime.uuid()`) and `timestamp` (`runtime.now()`),
  * deep-freezes it (immutability), then appends it to storage.
  *
- * With `integrity` configured (M148 D7), the FINAL frozen record — after
+ * With `integrity` configured, the FINAL frozen record — after
  * redaction, after `id`/`timestamp` — is signed with the current key and the
  * stored record carries the `integrity` stamp beside it.
  *
  * `before`, `after` and `metadata` are normalized after redaction and before
- * freezing and signing (M148 D17): a `bigint` becomes its decimal string and
+ * freezing and signing: a `bigint` becomes its decimal string and
  * an `ArrayBuffer` or view becomes the base64 of its bytes, so every sink —
  * including the JSON-serializing database one — can store the record, and a
  * signed entry verifies after a JSON round trip.
@@ -179,7 +179,7 @@ export class AuditService implements IAuditLogger {
     private readonly integrity?: AuditIntegrityOptions | undefined,
   ) {
     if (integrity !== undefined) {
-      // M148 fix round 2 (L3): the same ONE validation the AuditPlugin factory
+      // The same ONE validation the AuditPlugin factory
       // runs — at least one key, every key the declared shape and the 32-byte
       // minimum, and `current` naming a configured key — so the constructor
       // cannot bypass any of the three.
@@ -190,8 +190,8 @@ export class AuditService implements IAuditLogger {
   /**
    * Appends an entry to the audit trail. Entries are immutable once written.
    *
-   * `before`, `after` and `metadata` are redacted, then normalized (M148
-   * D17: `bigint` → decimal string, `ArrayBuffer`/view → base64), then
+   * `before`, `after` and `metadata` are redacted, then normalized
+   * (`bigint` → decimal string, `ArrayBuffer`/view → base64), then
    * frozen and — with `integrity` configured — signed.
    *
    * @param entry - The audit entry (without id/timestamp)
@@ -210,7 +210,7 @@ export class AuditService implements IAuditLogger {
     };
     if (entry.resourceId !== undefined) record.resourceId = entry.resourceId;
     if (entry.userId !== undefined) record.userId = entry.userId;
-    // M148 D17: redaction FIRST, then the bigint/binary normalization, then
+    // Redaction FIRST, then the bigint/binary normalization, then
     // the freeze and the signature — the stored record carries JSON-
     // representable values, so every sink can store it and a signed entry
     // verifies after a JSON round trip. Automatic recording reaches this same

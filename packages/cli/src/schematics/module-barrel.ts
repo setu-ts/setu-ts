@@ -71,7 +71,7 @@ export function renderModuleBarrel(
 //   DecoratorPlugin({ modules: [...${MODULES_EXPORT}] })
 //   ${REGISTER_MODULES_EXPORT}(app.router, app.services);
 //
-// The deprecated controller/service arrays below keep pre-M83 configs working
+// The deprecated controller/service arrays below keep older configs working
 // while their modules migrate. New configs must use MODULES; do not add those
 // deprecated arrays to a new config.
 

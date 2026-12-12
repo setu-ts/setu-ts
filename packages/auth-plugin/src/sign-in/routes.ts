@@ -238,7 +238,7 @@ function fail(
 }
 
 /**
- * Reports one failed OAuth 2.0 / OpenID Connect sign-in attempt (M148 D5):
+ * Reports one failed OAuth 2.0 / OpenID Connect sign-in attempt:
  * the fixed code and, when the request resolved one, the tenant. Never the
  * provider's own wording, the submitted `state` or `code`, or anything the
  * caller supplied — the event carries `method`, `reason`, and server-side
@@ -258,7 +258,7 @@ function reportFailure(
 }
 
 /**
- * Answers a callback failure AND reports it (M148 D5): the refusal is written
+ * Answers a callback failure AND reports it: the refusal is written
  * first, so the response is decided before any listener runs and a listener
  * can never change it.
  */
@@ -566,7 +566,7 @@ function registerCallback(
         methods: ['fed'],
         eventMethod: 'oauth',
       });
-      // M148 D5: the completed federated sign-in is reported HERE, not by
+      // The completed federated sign-in is reported HERE, not by
       // `signIn`: the record's `'fed'` method cannot say which federation
       // carried it, and this route is the only place that knows. A sign-in
       // held back for a second factor is not a completion and reports nothing.

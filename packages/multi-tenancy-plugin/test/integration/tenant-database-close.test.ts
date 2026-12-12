@@ -1,5 +1,5 @@
 /**
- * The kernel-app close path for the tenant data store's DATABASE arm (M148):
+ * The kernel-app close path for the tenant data store's DATABASE arm:
  * `app.stop()` must close the per-tenant database services the store built.
  *
  * The multi-tenancy plugin registers a lifecycle close that calls
@@ -115,7 +115,7 @@ class FakeTenantDataSource implements IDataSource {
   }
 }
 
-describe('tenant database arm — the kernel-app close path (M148)', () => {
+describe('tenant database arm — the kernel-app close path', () => {
   it('app.stop() disconnects the per-tenant service the store built', async () => {
     const adapter = new FakeTenantAdapter();
     const app = createApplication({

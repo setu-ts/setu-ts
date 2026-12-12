@@ -448,11 +448,11 @@ export interface AuthSessionServiceDeps {
    */
   readonly refreshPrincipal?: RefreshPrincipal;
   /**
-   * The event source the service reports sign-in events through (M148 D5):
+   * The event source the service reports sign-in events through:
    * every completed sign-in, promotion and sign-out is delivered to its
    * subscribers after the outcome is decided. Absent — the plugin always
    * passes one when `signIn` is configured — the service records sessions
-   * silently, exactly as before M148.
+   * without reporting any event.
    */
   readonly events?: AuthEventSource;
 }
@@ -587,7 +587,7 @@ export class AuthSessionService implements IFederatedSignInOwner {
       methods,
       at: this.#now(),
       ...(stamp === undefined ? {} : { stamp }),
-      // M148 fix round: the completing route's event method rides the record
+      // The completing route's event method rides the record
       // `signIn` owns (cleared with it), so a later sign-out reports the
       // federation the sign-in actually used instead of guessing.
       ...(options?.eventMethod === undefined ? {} : { eventMethod: options.eventMethod }),
@@ -606,7 +606,7 @@ export class AuthSessionService implements IFederatedSignInOwner {
     session.delete(PENDING_MFA_SESSION_KEY);
     // Rotation keeps the data (ISession.regenerate), so it runs after the write.
     session.regenerate();
-    // M148 D5: the completed sign-in is reported after the record is written
+    // The completed sign-in is reported after the record is written
     // and before the caller answers. `'fed'` answers `null` from
     // `eventMethodOf` — the record cannot say which federation carried it,
     // and the owning route (the OAuth callback, the SAML ACS) is the only
@@ -761,7 +761,7 @@ export class AuthSessionService implements IFederatedSignInOwner {
     // earlier sign-in's, so whatever is present now was written by the sign-in
     // being completed (a federated callback records them after `signIn`).
     session.regenerate();
-    // M148 D5: the completed promotion is reported by the CALLER, not here:
+    // The completed promotion is reported by the CALLER, not here:
     // this seam is synchronous by contract, and the callers (the TOTP
     // verifier, the passkey ceremony) are the async paths that know whether
     // they completed. The report itself is DETACHED — the seam returns void
@@ -830,7 +830,7 @@ export class AuthSessionService implements IFederatedSignInOwner {
    * @throws {Error} If the session middleware did not run for this request
    */
   signOut(ctx: IRequestContext): void {
-    // M148 D5: the event names the sign-in being ended, so the record is read
+    // The event names the sign-in being ended, so the record is read
     // BEFORE the session is destroyed. A session with no usable record signs
     // out without an event — there is nothing to report, and claiming a
     // sign-out that never happened would be a false claim. A record whose

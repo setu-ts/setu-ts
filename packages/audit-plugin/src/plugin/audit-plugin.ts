@@ -148,11 +148,11 @@ export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
   // entity list fails construction and never a request.
   const integrity = validateIntegrity(options?.integrity);
   const dataChanges = validateRecordDataChanges(options?.record);
-  // M148 D5: the authentication family is a boolean arm, validated WHEN THE
+  // The authentication family is a boolean arm, validated WHEN THE
   // FACTORY IS CALLED too: the declared type is `true`, so any other present
   // value is a JavaScript caller's mistake refused here, not silently ignored.
   const authentication = validateRecordAuthentication(options?.record);
-  // M148 D16(b): the source the subscription reads — the bare capability for
+  // The source the subscription reads — the bare capability for
   // no connection (or the default instance), the derived `data-changes.<name>`
   // for a named one, derived exactly the way DatabasePlugin derives it.
   // `createCapabilityToken` runs the token grammar check, so an invalid
@@ -169,11 +169,11 @@ export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
     version: VERSION,
     // The DATA_CHANGES edge exists only with `record.dataChanges`: it orders
     // DatabasePlugin — which registers the source — before this one. Without
-    // it the ordering is exactly the pre-M148 one. A named connection orders
+    // it no edge orders the two plugins. A named connection orders
     // the named instance: the edge names `data-changes.<connection>`, the
     // token that instance registers the source under.
-    // The AUTH_EVENTS edge exists only with `record.authentication` (M148
-    // D5), ordering AuthPlugin — which registers the source when its `signIn`
+    // The AUTH_EVENTS edge exists only with `record.authentication`,
+    // ordering AuthPlugin — which registers the source when its `signIn`
     // option is configured — before this one.
     optionalDependencies: [
       'logger',
@@ -200,7 +200,7 @@ export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
       // `reachable: 'unknown'`, never a falsely affirmative `true`.
       ctx.health.register('audit', createAuditIndicator(storage, storageType, ctx));
 
-      // M148 D6/D5: the recording subscriptions open at `onInit` — the first
+      // The recording subscriptions open at `onInit` — the first
       // phase at which the registry holds every capability, and still before
       // the application serves — and close with the storage. Each unsubscribe
       // stays `undefined` when its family is not configured or its refusal
@@ -249,7 +249,7 @@ function validateIntegrity(
   integrity: AuditIntegrityOptions | undefined,
 ): AuditIntegrityOptions | undefined {
   if (integrity === undefined) return undefined;
-  // M148 fix round 2 (L3): the SAME validation the exported AuditService
+  // The SAME validation the exported AuditService
   // constructor runs — at least one key, every key the declared shape and the
   // 32-byte minimum, and `current` naming a configured key — in ONE function,
   // so neither entry point can run a weaker one.
@@ -284,7 +284,7 @@ function validateRecordDataChanges(
       throw new TypeError('AuditPlugin record.dataChanges.entities must hold non-empty strings');
     }
   }
-  // M148 D16(b): the connection names a `DatabasePlugin` instance. The
+  // The connection names a `DatabasePlugin` instance. The
   // declared type is `string | undefined`; a JavaScript caller can still hand
   // over anything, so the shape is re-checked here — the grammar itself is
   // checked by `dataChangesSourceToken`, at the same construction call.
@@ -298,8 +298,8 @@ function validateRecordDataChanges(
 }
 
 /**
- * Validates the `record.authentication` option when the factory is called
- * (M148 D5): the declared type is `true`, so any other present value is a
+ * Validates the `record.authentication` option when the factory is called:
+ * the declared type is `true`, so any other present value is a
  * JavaScript caller's mistake, refused HERE rather than silently ignored.
  *
  * @param record - The configured record options, or `undefined`
@@ -317,8 +317,8 @@ function validateRecordAuthentication(record: AuditRecordOptions | undefined): b
 }
 
 /**
- * Derives the data-change source token for a validated subscription (M148
- * D16(b)) — EXACTLY the way `DatabasePlugin` derives the source its own
+ * Derives the data-change source token for a validated subscription
+ * — EXACTLY the way `DatabasePlugin` derives the source its own
  * instance registers: the bare {@linkcode CAPABILITIES.DATA_CHANGES} for the
  * default instance (and for no connection at all), the derived
  * `data-changes.<name>` for a named one.

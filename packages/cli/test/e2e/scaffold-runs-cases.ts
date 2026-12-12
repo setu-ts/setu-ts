@@ -1085,6 +1085,8 @@ await app.stop();
               overlay,
             );
             expect(install.code, install.output).toBe(0);
+            // g module's own hint: a new src/shared/ changes the brief's directory list.
+            expect(await run(['agents', '--dir', project])).toBe(0);
             expect(await run(['agents', '--check', '--strict', '--dir', project])).toBe(0);
             const task = (name: string): string[] =>
               target === 'deno' ? ['task', name] : ['run', name];
@@ -2651,6 +2653,234 @@ try {
         expect(refused.code).toBe(2);
         expect(refused.text).toContain(' `é` is not ASCII; try `cafe`.');
       });
+
+      it('V13-14 a module update applies a field added to its schema', async () => {
+        expect(await run(['new', '--runtime', 'node', 'shop', '--template', 'rest'])).toBe(0);
+        const project = `${root}/shop`;
+        expect(await run(['g', 'module', 'orders', '--dir', project])).toBe(0);
+        await edit(`${project}/src/modules/orders/orders.schemas.ts`, (text) =>
+          text.replace(
+            'z.object({ name: z.string().min(1).max(200) })',
+            'z.object({ name: z.string().min(1).max(200), price: z.number() })',
+          ),
+        );
+        const overlay = await startOverlay();
+        try {
+          const installed = await npmInstall(project, overlay);
+          expect(installed.code, installed.output).toBe(0);
+          const built = await npmRun(project, 'build');
+          expect(built.code, built.output).toBe(0);
+          const booted = await withNodeServer(project, async (origin) => {
+            const created = await fetch(`${origin}/orders`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ name: 'a', price: 1 }),
+            });
+            const record: { id: string } = await created.json();
+            const patched = await fetch(`${origin}/orders/${record.id}`, {
+              method: 'PATCH',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ price: 2 }),
+            });
+            const updated: { price: number; name: string } = await patched.json();
+            const read = await fetch(`${origin}/orders/${record.id}`);
+            const reread: { price: number; name: string } = await read.json();
+            return { created: created.status, patched: patched.status, updated, reread };
+          });
+          expect(booted.result.created, booted.output).toBe(201);
+          expect(booted.result.patched, booted.output).toBe(200);
+          expect(booted.result.updated.price).toBe(2);
+          expect(booted.result.updated.name).toBe('a');
+          expect(booted.result.reread.price).toBe(2);
+        } finally {
+          await overlay.close();
+        }
+      }, 900_000);
+
+      it('a rest module generated with --fields serves and reads back those fields', async () => {
+        expect(await run(['new', '--runtime', 'node', 'shop', '--template', 'rest'])).toBe(0);
+        const project = `${root}/shop`;
+        expect(
+          await run([
+            'g',
+            'module',
+            'products',
+            '--fields',
+            'title:string,price:number',
+            '--dir',
+            project,
+          ]),
+        ).toBe(0);
+        const overlay = await startOverlay();
+        try {
+          const installed = await npmInstall(project, overlay);
+          expect(installed.code, installed.output).toBe(0);
+          const built = await npmRun(project, 'build');
+          expect(built.code, built.output).toBe(0);
+          const booted = await withNodeServer(project, async (origin) => {
+            const created = await fetch(`${origin}/products`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ title: 'Widget', price: 9 }),
+            });
+            const record: { id: string } = await created.json();
+            const read = await fetch(`${origin}/products/${record.id}`);
+            const reread: { title: string; price: number } = await read.json();
+            return { created: created.status, read: read.status, reread };
+          });
+          expect(booted.result.created, booted.output).toBe(201);
+          expect(booted.result.read, booted.output).toBe(200);
+          expect(booted.result.reread.title).toBe('Widget');
+          expect(booted.result.reread.price).toBe(9);
+        } finally {
+          await overlay.close();
+        }
+      }, 900_000);
+
+      it('a full-stack module generated with --fields serves and reads back those fields', async () => {
+        expect(await run(['new', '--runtime', 'node', 'shop', '--template', 'full-stack'])).toBe(0);
+        const project = `${root}/shop`;
+        expect(
+          await run([
+            'g',
+            'module',
+            'books',
+            '--fields',
+            'title:string,price:number',
+            '--page',
+            '--api',
+            '--dir',
+            project,
+          ]),
+        ).toBe(0);
+        const overlay = await startOverlay();
+        try {
+          const installed = await npmInstall(project, overlay);
+          expect(installed.code, installed.output).toBe(0);
+          const built = await npmRun(project, 'build');
+          expect(built.code, built.output).toBe(0);
+          const cookiesOf = (response: Response): string =>
+            response.headers
+              .getSetCookie()
+              .map((line) => line.split(';', 1)[0])
+              .join('; ');
+          const booted = await withNodeServer(project, async (origin) => {
+            // Sign in through /login, then read the rotated CSRF token.
+            const loginPage = await fetch(`${origin}/login`);
+            const token = /name="_csrf"\s+value="([^"]+)"/.exec(await loginPage.text())?.[1] ?? '';
+            const submitted = await fetch(`${origin}/login`, {
+              method: 'POST',
+              redirect: 'manual',
+              headers: {
+                cookie: cookiesOf(loginPage),
+                'content-type': 'application/x-www-form-urlencoded',
+              },
+              body: new URLSearchParams({ _csrf: token, email: 'ada@example.com', password: 'x' }),
+            });
+            await submitted.body?.cancel();
+            const freshForm = await fetch(`${origin}/login`, {
+              headers: { cookie: cookiesOf(submitted) },
+            });
+            const freshToken =
+              /name="_csrf"\s+value="([^"]+)"/.exec(await freshForm.text())?.[1] ?? '';
+            const cookie = cookiesOf(freshForm) || cookiesOf(submitted);
+            const created = await fetch(`${origin}/api/books`, {
+              method: 'POST',
+              headers: { cookie, 'x-csrf-token': freshToken, 'content-type': 'application/json' },
+              body: JSON.stringify({ title: 'Widget', price: 9 }),
+            });
+            const record: { id: string } = await created.json();
+            const read = await fetch(`${origin}/api/books/${record.id}`, { headers: { cookie } });
+            const reread: { title: string; price: number } = await read.json();
+            return { created: created.status, read: read.status, reread };
+          });
+          expect(booted.result.created, booted.output).toBe(201);
+          expect(booted.result.read, booted.output).toBe(200);
+          expect(booted.result.reread.title).toBe('Widget');
+          expect(booted.result.reread.price).toBe(9);
+        } finally {
+          await overlay.close();
+        }
+      }, 900_000);
+
+      it('V12-85 g job then add queue leaves a clean check', async () => {
+        expect(await run(['new', '--runtime', 'node', 'shop', '--template', 'rest'])).toBe(0);
+        const project = `${root}/shop`;
+        expect(await run(['g', 'job', 'report', '--dir', project])).toBe(0);
+        expect(await run(['add', 'queue', '--dir', project])).toBe(0);
+        const overlay = await startOverlay();
+        try {
+          const installed = await npmInstall(project, overlay);
+          expect(installed.code, installed.output).toBe(0);
+          const checked = await npmRun(project, 'check');
+          expect(checked.code, checked.output).toBe(0);
+        } finally {
+          await overlay.close();
+        }
+      }, 900_000);
+
+      // V12-70: `add cache --store redis` names test/support/app.ts as the one
+      // place to keep generated tests offline; editing it as the guidance says,
+      // then generating a module, must leave `npm test` green with no Redis.
+      // V12-70 + review M2: the offline edit is load-bearing. REDIS_URL points
+      // at a closed port (a local Redis on the default port would pass with or
+      // without the edit), each replacement must have matched, and the same run
+      // WITHOUT the edit must fail.
+      const offlineCacheCase = async (name: string, edit: boolean): Promise<void> => {
+        expect(await run(['new', '--runtime', 'node', name, '--template', 'rest'])).toBe(0);
+        const project = `${root}/${name}`;
+        expect(await run(['add', 'cache', '--store', 'redis', '--dir', project])).toBe(0);
+        const helper = `${project}/test/support/app.ts`;
+        const source = await nodeFs.readFile(helper, 'utf8');
+        expect(source).toContain('createTestApplication');
+        const withImport = source.replace(
+          "import { createTestApp } from '@setu-ts/testing';",
+          "import { createTestApp } from '@setu-ts/testing';\nimport { CachePlugin } from '@setu-ts/cache-plugin';",
+        );
+        const edited = withImport.replace(
+          'return createTestApp({ app: await createApp() });',
+          "return createTestApp({\n  app: await createApp(),\n  without: ['cache-plugin'],\n  overrides: [CachePlugin()],\n});",
+        );
+        if (edit) {
+          // Each replacement matched: a changed helper text would turn the edit
+          // into a silent no-op and this case into a tautology.
+          expect(withImport, 'the import replacement matched').not.toBe(source);
+          expect(edited, 'the call replacement matched').not.toBe(withImport);
+          await nodeFs.writeFile(helper, edited);
+        }
+        expect(await run(['g', 'module', 'books', '--dir', project])).toBe(0);
+        const overlay = await startOverlay();
+        try {
+          const installed = await npmInstall(project, overlay);
+          expect(installed.code, installed.output).toBe(0);
+          // The child env cannot be overridden by the project's .env, which add
+          // wrote with the default URL.
+          const tested = await runIn(project, 'npm', ['run', '--silent', 'test'], undefined, {
+            REDIS_URL: 'redis://127.0.0.1:1',
+          });
+          if (edit) {
+            expect(tested.code, tested.output).toBe(0);
+            expect(tested.output).not.toContain('ECONNREFUSED');
+          } else {
+            expect(tested.code, tested.output).not.toBe(0);
+            // A compile error or a missing dependency would also fail: the
+            // failure must name the refused connection, so the case shows the
+            // generated tests actually reached Redis.
+            expect(tested.output).toContain('ECONNREFUSED');
+            expect(tested.output).toContain('127.0.0.1:1');
+          }
+        } finally {
+          await overlay.close();
+        }
+      };
+
+      it('add cache keeps generated tests offline through test/support/app.ts', async () => {
+        await offlineCacheCase('shop', true);
+      }, 900_000);
+
+      it('the offline edit is load-bearing: without it generated tests reach for Redis', async () => {
+        await offlineCacheCase('shop-negative', false);
+      }, 900_000);
 
       it('checks a REST scaffold: re-export, discarded factory, deleted and edited module index', async () => {
         expect(await run(['new', '--runtime', 'node', 'shop', '--template', 'rest'])).toBe(0);

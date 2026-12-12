@@ -1,6 +1,5 @@
 /**
- * Per-tenant database services for the tenant data store's database arm
- * (M148).
+ * Per-tenant database services for the tenant data store's database arm.
  *
  * The application supplies `databases(tenantId)` — one `DatabasePluginOptions`
  * per tenant; the framework never builds a connection string. The first use of
@@ -42,7 +41,7 @@ export const DEFAULT_MAX_OPEN = 16;
 
 /**
  * The most an `acquire` waits at capacity for a close to free a slot when the
- * option is absent (M148 D39).
+ * option is absent.
  *
  * @internal
  * @since 0.14.0
@@ -50,7 +49,7 @@ export const DEFAULT_MAX_OPEN = 16;
 export const DEFAULT_ACQUIRE_TIMEOUT_MS = 30_000;
 
 /**
- * The tenant-id grammar (M148 D20): letters, digits, underscores and
+ * The tenant-id grammar: letters, digits, underscores and
  * hyphens, 1 to 128 characters. The database arm refuses an id that does
  * not match BEFORE `databases(tenantId)` runs and before any entry, LRU
  * slot or `onClose` call — the id is the key the application builds a
@@ -75,7 +74,7 @@ export interface TenantDatabasesOptions {
   /** Most services open at once; an integer >= 1. */
   readonly maxOpen: number;
   /**
-   * Most an `acquire` waits at capacity, in ms (M148 D39); an integer from
+   * Most an `acquire` waits at capacity, in ms; an integer from
    * 1 to 2147483647. ONE total bound per acquire, however many wait rounds
    * it takes; the wait ends when a close or a build settles or an entry is
    * released idle. Past it the acquire refuses with
@@ -136,7 +135,7 @@ export class TenantDatabases {
   /** In-flight builds, so concurrent first uses for one tenant share ONE. */
   readonly #building = new Map<string, Promise<TenantDatabaseEntry>>();
   /**
-   * In-flight entry closes (M148 fix round 2, L1): an eviction closes its
+   * In-flight entry closes: an eviction closes its
    * entry fire-and-forget for the caller that evicted, but every close is
    * tracked here so `close()` can await the ones still running — it never
    * resolves while a service this pool built is still open.
@@ -144,13 +143,13 @@ export class TenantDatabases {
   readonly #closing = new Set<Promise<void>>();
   #closed = false;
   /**
-   * The one shutdown (cr-380a7280): `close()` memoises it, so a second call
+   * The one shutdown: `close()` memoises it, so a second call
    * joins the first instead of running the shutdown again — `onClose` runs
    * once per service, and a second `close()` never resolves before the first.
    */
   #closePromise: Promise<void> | undefined;
   /**
-   * The capacity waiters (M148 D39): each wait round adds its own resolver
+   * The capacity waiters: each wait round adds its own resolver
    * BEFORE it re-checks the pool and removes it when the round ends, so ANY
    * capacity change — a lease released to 0, a close or build settling,
    * `close()` starting — wakes every waiter, and a round that ended by the
@@ -181,7 +180,7 @@ export class TenantDatabases {
    *   before any entry is cached, and with no `onClose` call; the message
    *   names the grammar and never contains the id, and the error carries a
    *   `404` hint — the same status the registry answers `Unknown Tenant`
-   *   with by default (M148 D28)
+   *   with by default
    * @throws {Error} When the pool is closed, or when the build failed (the
    *   build error propagates unchanged, and the failed build is removed so
    *   the next call retries)
@@ -232,10 +231,10 @@ export class TenantDatabases {
         // build registration below: two acquires woken together cannot both
         // see "nothing building" and start two builds past `maxOpen`.
         if (this.#atCapacity() && !this.#mayOvershoot()) {
-          // D36 (cr-60518998): entries whose close is still running count
+          // Entries whose close is still running count
           // against `maxOpen` too — at capacity this acquire waits for
           // capacity to change before building, so the documented ceiling
-          // holds under churn. The wait is bounded (M148 D39): past
+          // holds under churn. The wait is bounded: past
           // `acquireTimeoutMs` it refuses with `DatabaseUnavailableError`
           // (`reason: 'pool-saturated'`) instead of letting the request hang
           // behind a close that never settles.
@@ -306,7 +305,7 @@ export class TenantDatabases {
 
   /**
    * Closes every service and refuses later acquires. A second call returns
-   * the SAME promise as the first (cr-380a7280): the shutdown runs once, so
+   * the SAME promise as the first: the shutdown runs once, so
    * `onClose` runs once per service, and the second call resolves when the
    * first does — never before it.
    *
@@ -325,7 +324,7 @@ export class TenantDatabases {
    * @since 0.14.0
    */
   close(): Promise<void> {
-    // cr-380a7280: ONE shutdown promise. The first call starts `#shutdown`,
+    // ONE shutdown promise. The first call starts `#shutdown`,
     // which sets `#closed` synchronously before its first await; every later
     // call returns the same promise, so `onClose` runs once per service and a
     // second `close()` resolves when the first does — never before it.
@@ -371,7 +370,7 @@ export class TenantDatabases {
         }
         await this.#closeEntry(entry);
       }),
-      // M148 fix round 2 (L1): the eviction closes still in flight. An
+      // The eviction closes still in flight. An
       // eviction is fire-and-forget for the caller that evicted, but a
       // service it is closing was built by this pool, so `close()` waits for
       // it — a snapshot of the set is taken HERE, before any await: after
@@ -389,7 +388,7 @@ export class TenantDatabases {
    * which closes the service it produced — rather than leaking into a pool
    * nothing will ever close.
    *
-   * M148 fix round 2 (L2): a failure AFTER `databases(tenantId)` returned its
+   * A failure AFTER `databases(tenantId)` returned its
    * options runs the `onClose` callback with those exact options — awaited, a
    * failure warned like every other `onClose` failure — because the
    * application built its pool there and the callback is its only way to end
@@ -421,7 +420,7 @@ export class TenantDatabases {
         uses: 0,
       };
     } catch (error) {
-      // M148 fix round 2 (L2): the build failed AFTER `databases(tenantId)`
+      // The build failed AFTER `databases(tenantId)`
       // handed over its options — the application built a pool there, and
       // `onClose` is the only way to end it. Run it with the exact options
       // that build got, awaited; a failure is warned like every other
@@ -468,7 +467,7 @@ export class TenantDatabases {
   /**
    * Whether a NEW build would push the pool past its bound: open entries,
    * entries whose close is still running, and builds still in flight together
-   * fill it (M148 D36, D39). Read synchronously, so the fast path below never
+   * fill it. Read synchronously, so the fast path below never
    * yields before the build is registered.
    */
   #atCapacity(): boolean {
@@ -496,7 +495,7 @@ export class TenantDatabases {
   }
 
   /**
-   * One capacity wait round (M148 D36, D39): the caller re-checks the pool
+   * One capacity wait round: the caller re-checks the pool
    * after it returns. An evicted entry stays counted — through `#closing` —
    * until its close settles, and a build in flight is counted through
    * `#building` until it settles, so "at most `maxOpen` services" is not
@@ -549,7 +548,7 @@ export class TenantDatabases {
 
   /**
    * Closes one entry and keeps the close in `#closing` until it settles — the
-   * one close both an eviction and a capacity wait run (M148 D36). The
+   * one close both an eviction and a capacity wait run. The
    * tracking promise settles out of the set either way; its rejection arm
    * keeps a close that rejects (none today: `#closeEntry` swallows its own
    * failures) from escaping as an unhandled rejection.
@@ -577,8 +576,8 @@ export class TenantDatabases {
   }
 
   /**
-   * Warns at the pool's logger, catching a logger that throws itself
-   * (cr-594702f7): cleanup — an eviction, a close, a failed build's
+   * Warns at the pool's logger, catching a logger that throws itself:
+   * cleanup — an eviction, a close, a failed build's
    * `onClose` — must run to completion even when the logger is down, and a
    * logger failure must never replace the original error a caller should see.
    *
@@ -603,8 +602,8 @@ export class TenantDatabases {
       if (this.#open.size <= this.#maxOpen) return;
       if (entry.uses > 0) continue;
       this.#open.delete(tenantId);
-      // M148 fix round 2 (L1): fire-and-forget for the caller — the eviction
-      // never awaits the close — but the close is TRACKED (D36) so `close()`
+      // Fire-and-forget for the caller — the eviction
+      // never awaits the close — but the close is TRACKED so `close()`
       // can wait for it and an acquire at capacity counts it.
       void this.#closeAndTrack(entry);
     }

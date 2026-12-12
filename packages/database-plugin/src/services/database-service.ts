@@ -301,7 +301,7 @@ class InternalRepo<Entity, Id extends EntityKey = string> extends BaseRepository
 // ---------------------------------------------------------------------------
 
 /**
- * The ambient state a nested `transaction()` call joins (M148): the outer
+ * The ambient state a nested `transaction()` call joins: the outer
  * call's unit of work, the isolation it was opened at, whether a nested
  * failure has marked the whole unit of work, and whether the outer call has
  * finished (commit, rollback or throw) — after which a `transaction()` call
@@ -328,7 +328,7 @@ interface TxState {
   done: boolean;
   /**
    * The settle listeners `ITransactionScope.onSettled` attached through the
-   * registry (M148 D26), called with the transaction's outcome once the
+   * registry, called with the transaction's outcome once the
    * commit or rollback has finished — `committed` true only on a successful
    * commit. A listener never reaches the transaction's caller: a failure it
    * throws or rejects is logged at `warn`, never rethrown, and never stops
@@ -339,14 +339,14 @@ interface TxState {
 
 /**
  * How a wrapped data source's five write members relate to the data-change
- * hook emit (M148). Internal — not exported from the package barrel.
+ * hook emit. Internal — not exported from the package barrel.
  *
  * - `outer` — the service-level repository: a watched entity's write runs
  *   through its own transaction, so the write and its listeners are atomic —
- *   and the write NEVER joins a transaction the caller already has open (plan
- *   §3.3, D3): inside an open transaction it is refused with
- *   {@linkcode OuterWriteInTransactionError} before any transaction opens
- *   (plan §3.13, D19), because the second transaction could wait on the
+ *   and the write NEVER joins a transaction the caller already has open:
+ *   inside an open transaction it is refused with
+ *   {@linkcode OuterWriteInTransactionError} before any transaction opens,
+ *   because the second transaction could wait on the
  *   first forever.
  * - `scoped` — a unit-of-work repository: the write runs inside the caller's
  *   transaction, and the event carries that transaction's SILENT scope.
@@ -363,7 +363,7 @@ type EmitMode =
       readonly kind: 'scoped';
       readonly scope: IOutboxWriteScope;
       /**
-       * Marks the enclosing transaction's state rollback-only (M148 D35):
+       * Marks the enclosing transaction's state rollback-only:
        * `emitChange` calls it when a listener rejects, BEFORE the rejection
        * is rethrown, so a work that catches the rejection and returns gets
        * `TransactionRollbackOnlyError` at commit instead of a commit over a
@@ -374,7 +374,7 @@ type EmitMode =
   | { readonly kind: 'silent' };
 
 /**
- * One transaction's wrapped scoped data sources (M148): the sources the unit
+ * One transaction's wrapped scoped data sources: the sources the unit
  * of work's repository factory built, plus the builder the outer write's emit
  * path uses for an entity the factory has not been asked for yet. Internal —
  * not exported from the package barrel.
@@ -395,8 +395,8 @@ interface ScopedSourceRegistry {
 }
 
 /**
- * Each unit of work's scoped-source registry, keyed by the unit of work
- * (M148). Module-private like {@linkcode ADAPTER_TYPES}: the outer write's
+ * Each unit of work's scoped-source registry, keyed by the unit of work.
+ * Module-private like {@linkcode ADAPTER_TYPES}: the outer write's
  * emit path reads it through {@linkcode scopedDataSourceOf}, never by
  * reaching into `InternalRepo` privates.
  *
@@ -406,7 +406,7 @@ interface ScopedSourceRegistry {
 const SCOPED_SOURCES = new WeakMap<IUnitOfWork, ScopedSourceRegistry>();
 
 /**
- * Reads the wrapped scoped data source a unit of work writes through (M148):
+ * Reads the wrapped scoped data source a unit of work writes through:
  * the one its repository factory built for `entity`, or the one built now
  * when the factory has not been asked for that entity yet.
  *
@@ -431,7 +431,7 @@ export function scopedDataSourceOf(uow: IUnitOfWork, entity: string): DataSource
 /**
  * Guards a scoped data source so every member call refuses once the
  * transaction's unit of work has ended (committed or rolled back), BEFORE
- * the underlying source is touched (M148 fix round, H3).
+ * the underlying source is touched.
  *
  * A repository the unit of work handed out keeps a reference to its scoped
  * source, so a write it started but did not await — or one a callback
@@ -468,7 +468,7 @@ function guardEndedSource(source: DataSource, isEnded: () => boolean): DataSourc
 
 /**
  * The fixed marker every encrypted field value carries on a data-change
- * event (D13): an event must never carry the plaintext of an encrypted
+ * event: an event must never carry the plaintext of an encrypted
  * field, and the marker must not reveal whether the stored value was set
  * or `null`.
  *
@@ -478,7 +478,7 @@ function guardEndedSource(source: DataSource, isEnded: () => boolean): DataSourc
 const ENCRYPTED_FIELD_MARKER = '[encrypted]';
 
 /**
- * Masks the encrypted fields of one event row (D13): a shallow copy whose
+ * Masks the encrypted fields of one event row: a shallow copy whose
  * keys the entity's plan encrypts — and that the row actually carries — are
  * replaced by the fixed `ENCRYPTED_FIELD_MARKER` string. A key absent from
  * the row stays absent; a key stored as `null` is masked like any other, so
@@ -517,7 +517,7 @@ export class DatabaseService implements IDatabaseService {
   private _closed = false;
 
   /**
-   * The ambient transaction context (M148), created from the injected factory
+   * The ambient transaction context, created from the injected factory
    * only when the runtime provides one: `undefined` on a runtime without
    * `AsyncLocalStorage`, where a nested `transaction()` call cannot join its
    * caller and keeps opening its own transaction, as before.
@@ -546,7 +546,7 @@ export class DatabaseService implements IDatabaseService {
     private readonly _options?: DatabaseAdapterOptions | undefined,
     /**
      * Optional logger for query logging, and for a settle-listener failure
-     * (M148 D26) — `warn` when the constructed logger carries one.
+     * — `warn` when the constructed logger carries one.
      */
     private readonly _logger?:
       | {
@@ -564,8 +564,8 @@ export class DatabaseService implements IDatabaseService {
     /** Timer clearance arm — injected from `ctx.runtime`. */
     private readonly _clearTimer: (handle: unknown) => void = defaultClearTimer,
     /**
-     * Ambient-context factory, injected from `ctx.runtime.createAsyncContext`
-     * (M148), never detached from the runtime. When present, a
+     * Ambient-context factory, injected from `ctx.runtime.createAsyncContext`,
+     * never detached from the runtime. When present, a
      * `transaction()` call running inside another one's work JOINS the outer
      * unit of work instead of opening its own transaction; when absent,
      * nested calls keep opening their own, as before.
@@ -573,7 +573,7 @@ export class DatabaseService implements IDatabaseService {
      */
     createAsyncContext?: (<T>() => IAsyncContext<T>) | undefined,
     /**
-     * The data-change hook registry (M148), which the plugin registers under
+     * The data-change hook registry, which the plugin registers under
      * `CAPABILITIES.DATA_CHANGES`. When absent — a directly constructed
      * service — no write emits, and every member runs exactly as before.
      * @since 0.14.0
@@ -581,13 +581,12 @@ export class DatabaseService implements IDatabaseService {
     private readonly _hooks?: DataChangeHooks | undefined,
   ) {
     ADAPTER_TYPES.set(this, { type: _adapterType, adapter: _adapter });
-    // M148: one context per service, from the injected factory only. No
+    // One context per service, from the injected factory only. No
     // factory — a runtime without `AsyncLocalStorage` — means no context,
-    // and the pre-M148 behaviour (every nested call opens its own
-    // transaction) is then the only behaviour the service has.
+    // and every nested call then opens its own transaction.
     if (createAsyncContext !== undefined) {
       this._txContext = createAsyncContext<TxState>();
-      // M148 D26: a live service's context joins the registry
+      // A live service's context joins the registry
       // `ITransactionScope.onSettled` reads — per-tenant services included,
       // since they are `DatabaseService` instances too.
       registerTransactionContext(this._txContext);
@@ -635,10 +634,10 @@ export class DatabaseService implements IDatabaseService {
     if (cached !== undefined) return cached as unknown as IRepository<Entity, Id>;
     const source = this._createDataSource(entity);
     const repository = new InternalRepo<Entity, Id>(
-      // M148: the outer scope — a watched entity's write through this
+      // The outer scope — a watched entity's write through this
       // repository runs through its own transaction so the write and its
       // listeners are atomic, or is refused with
-      // `OuterWriteInTransactionError` inside an open transaction (D19).
+      // `OuterWriteInTransactionError` inside an open transaction.
       this.wrapDataSource(entity, source, { kind: 'outer' }),
       this._adapterType,
     );
@@ -656,7 +655,7 @@ export class DatabaseService implements IDatabaseService {
     if (this._closed) {
       throw new Error('DatabaseService is closed');
     }
-    // M148: a call running inside another one's work — the outer unit of work
+    // A call running inside another one's work — the outer unit of work
     // is installed in the ambient context — JOINS it: the same uow, the same
     // transaction, and NO beginTransaction/commit/rollback of its own. The
     // `done` guard is what a callback the outer work SCHEDULED (a timer that
@@ -684,13 +683,13 @@ export class DatabaseService implements IDatabaseService {
   }
 
   /**
-   * Opens a NEW transaction — never joins an ambient one (M148 fix round,
-   * H2). The public {@linkcode transaction} calls this only when no ambient
+   * Opens a NEW transaction — never joins an ambient one.
+   * The public {@linkcode transaction} calls this only when no ambient
    * unit of work is joinable; `wrapDataSource`'s outer write path calls it
    * directly, so a watched entity's write through a `db.getRepository()`
    * repository runs in its OWN transaction outside any open unit of work
-   * (plan §3.3, D3) — and inside one it never reaches this method at all:
-   * D19 refuses the write with {@linkcode OuterWriteInTransactionError}
+   * — and inside one it never reaches this method at all:
+   * the outer-write guard refuses the write with {@linkcode OuterWriteInTransactionError}
    * first, because the second transaction could wait on the first forever. A
    * failed write the caller catches can never turn the caller's transaction
    * rollback-only.
@@ -724,26 +723,26 @@ export class DatabaseService implements IDatabaseService {
     const txn = await this._adapter.beginTransaction(options).catch((error: unknown): never => {
       throw classifiedOrOriginal(error, this._adapterType);
     });
-    // M148 (H3): set the moment `work` settles — BEFORE the commit or rollback
+    // Set the moment `work` settles — BEFORE the commit or rollback
     // below — and read by every scoped source's guard, so a data-source call
     // through a repository the unit of work handed out refuses instead of
     // reaching a transaction that is over.
     let ended = false;
-    // M148: the SILENT scope of THIS transaction — the scope a data-change
+    // The SILENT scope of THIS transaction — the scope a data-change
     // listener's own write runs through. Built once per outer transaction;
     // its writes emit nothing, so a listener that writes to a watched entity
     // through `event.scope` is not called again (the recursion guard).
     const scope: IOutboxWriteScope = {
       getRepository: (entity: string) =>
         new InternalRepo<unknown>(
-          // M148 fix round 2 (M1): the silent scope's sources carry the SAME
+          // The silent scope's sources carry the SAME
           // ended guard as the unit of work's scoped sources — a listener
           // that holds `event.scope` past the commit and writes through it
           // would otherwise reach a transaction that is over.
           guardEndedSource(
             this.wrapDataSource(
               entity,
-              // cr-6e45b2a0: the RAW transaction source carries the guard too,
+              // The RAW transaction source carries the guard too,
               // so a write whose `before` read was still awaiting — or whose
               // encryption was — when the transaction ended refuses at the
               // next source call instead of reaching the ended transaction.
@@ -755,18 +754,18 @@ export class DatabaseService implements IDatabaseService {
           this._adapterType,
         ),
     };
-    // M148: the wrapped scoped sources this unit of work's repository factory
+    // The wrapped scoped sources this unit of work's repository factory
     // builds, kept per transaction, so an outer write's emit path can run the
     // write through the transaction's OWN scoped source instead of a fresh
     // one. `sourceFor` extends it for an entity the factory has not been
     // asked for yet — the outer emit path's lookup. Each is guarded against
-    // use after the transaction ends (M148 fix round, H3).
+    // use after the transaction ends.
     const scopedSources = new Map<string, DataSource>();
     const buildScopedSource = (entity: string): DataSource => {
       const scopedDs = guardEndedSource(
         this.wrapDataSource(
           entity,
-          // cr-6e45b2a0: the raw source is guarded like the silent scope's —
+          // The raw source is guarded like the silent scope's —
           // the wrapper-level guard below checks only when a write member is
           // ENTERED, but the member awaits the `before` read (and an
           // encrypted entity awaits its encryption) after that, and the
@@ -775,7 +774,7 @@ export class DatabaseService implements IDatabaseService {
           {
             kind: 'scoped',
             scope,
-            // M148 D35: a listener rejection the work catches must not let
+            // A listener rejection the work catches must not let
             // the transaction commit — `emitChange` marks the state
             // rollback-only before rethrowing, and the commit below refuses
             // with `TransactionRollbackOnlyError`, as a nested failure does.
@@ -799,7 +798,7 @@ export class DatabaseService implements IDatabaseService {
       this._adapterType,
     );
     SCOPED_SOURCES.set(uow, registry);
-    // M148: the unit of work a nested call joins, installed in the ambient
+    // The unit of work a nested call joins, installed in the ambient
     // context for the duration of `work` and everything it schedules.
     const state: TxState = {
       uow,
@@ -816,7 +815,7 @@ export class DatabaseService implements IDatabaseService {
             ? await work(uow)
             : await this._txContext.run(state, () => work(uow));
       } finally {
-        // M148 (H3): the ambient state leaves the joinable state, and the
+        // The ambient state leaves the joinable state, and the
         // unit of work ends, the moment `work` settles — resolve OR reject —
         // BEFORE the commit or rollback runs. A `transaction()` call that
         // runs during the finalization opens its OWN transaction, and a write
@@ -832,7 +831,7 @@ export class DatabaseService implements IDatabaseService {
       // connection commonly makes rollback fail too; that secondary failure
       // must not replace the classified cause.
       await txn.rollback().catch(() => {});
-      // M148 D26: the rollback has finished — the settle listeners are owed
+      // The rollback has finished — the settle listeners are owed
       // the outcome (`false`: the work threw) before the caller sees it.
       this.notifySettled(state, false);
       // Native database handles cross this boundary too. Only the thrown
@@ -851,7 +850,7 @@ export class DatabaseService implements IDatabaseService {
     }
     try {
       await txn.commit();
-      // M148 D26: the commit has finished — the settle listeners are owed
+      // The commit has finished — the settle listeners are owed
       // the outcome (`true`: committed) before the result reaches the caller.
       this.notifySettled(state, true);
       return result;
@@ -866,7 +865,7 @@ export class DatabaseService implements IDatabaseService {
   }
 
   /**
-   * Calls one finished transaction's settle listeners (M148 D26) — the ones
+   * Calls one finished transaction's settle listeners — the ones
    * `ITransactionScope.onSettled` attached through the registry — with the
    * transaction's outcome: `committed` true only on a successful commit.
    * Runs AFTER the commit or rollback has finished, so a listener that
@@ -893,7 +892,7 @@ export class DatabaseService implements IDatabaseService {
   }
 
   /**
-   * Reports one settle-listener failure (M148 D26) through the service's
+   * Reports one settle-listener failure through the service's
    * logger seam, describing the error rather than echoing it. A logger that
    * throws must not turn the reported failure into a failure of the
    * transaction's own caller, so the warning itself is guarded.
@@ -1031,7 +1030,7 @@ export class DatabaseService implements IDatabaseService {
   async close(): Promise<void> {
     if (this._closed) return;
     this._closed = true;
-    // M148 D26: the closed service leaves the registry — `onSettled` must
+    // The closed service leaves the registry — `onSettled` must
     // never attach a waiter to a context whose service is gone. A double
     // close returns above, so the removal happens exactly once.
     if (this._txContext !== undefined) {
@@ -1053,18 +1052,18 @@ export class DatabaseService implements IDatabaseService {
    * option. So the wrapper is installed unconditionally; only the log line
    * is conditional.
    *
-   * The five write members also carry the M148 data-change emit, keyed on
+   * The five write members also carry the data-change emit, keyed on
    * `emit` and on whether the hook registry watches `entity`: `outer` runs a
    * watched entity's write through its own transaction (write and listeners
    * atomic) — refused with {@linkcode OuterWriteInTransactionError} when the
-   * caller already has a joinable transaction open (D19) — `scoped` emits
+   * caller already has a joinable transaction open — `scoped` emits
    * inside the caller's transaction with the transaction's SILENT scope on
    * the event, and `silent` emits nothing. When no subscription watches the
    * entity, the current code runs unchanged — no extra read and no extra
    * transaction.
    *
    * Every emit goes through the one `emitChange` arrow below, so
-   * on an entity with an encryption plan (D13) the `before` and `after` rows
+   * on an entity with an encryption plan the `before` and `after` rows
    * each event carries are masked — every encrypted field present in a row
    * is replaced by the fixed string `'[encrypted]'` — before any listener
    * sees them: automatic audit records exactly these rows and must never
@@ -1087,16 +1086,16 @@ export class DatabaseService implements IDatabaseService {
     const logger = this._logger;
     const now = this._now;
     const adapterType = this._adapterType;
-    // M148: the hook registry, and an arrow that reaches this service's
+    // The hook registry, and an arrow that reaches this service's
     // `transaction()` from the members below. The members are object-literal
     // methods, so their `this` is the wrapper — the arrow captures the
     // service lexically instead of aliasing `this` into a local. Both are
     // read PER WRITE: `getRepository` caches this wrapper for the service's
     // lifetime, so a subscription added after it was built must still be seen.
     const hooks = this._hooks;
-    // M148 (H2): the outer write path opens its OWN transaction — it calls
+    // The outer write path opens its OWN transaction — it calls
     // `openTransaction`, never the public `transaction()`, which would JOIN an
-    // ambient unit of work. M148 D19 (plan §3.13): when the caller already has
+    // ambient unit of work. When the caller already has
     // a joinable transaction open on THIS service, that second transaction can
     // wait on the first forever — the memory adapter's serializable slot
     // hangs, PostgreSQL waits on a pool connection or a row lock — so the
@@ -1138,7 +1137,7 @@ export class DatabaseService implements IDatabaseService {
     };
 
     /**
-     * One read through the classified, logged path (M148 fix round, L1) —
+     * One read through the classified, logged path —
      * the `before` row reads below used to call the raw source directly and
      * bypassed the classification every other data-source operation gets, so
      * a driver error from them reached the caller unclassified.
@@ -1159,7 +1158,7 @@ export class DatabaseService implements IDatabaseService {
       }
     };
 
-    // D13: the ONE emit path of this wrapper. Every write event goes through
+    // The ONE emit path of this wrapper. Every write event goes through
     // here, so on an entity with an encryption plan the rows the event
     // carries are masked before any listener sees them — audit recording
     // stores exactly these rows. The caller-built event and the write's own
@@ -1184,7 +1183,7 @@ export class DatabaseService implements IDatabaseService {
       try {
         await hooks.emit(masked);
       } catch (error) {
-        // M148 D35: a rejected delivery marks the ENCLOSING transaction
+        // A rejected delivery marks the ENCLOSING transaction
         // rollback-only before the rejection is rethrown. A work that catches
         // the rejection and returns normally used to commit over the failed
         // delivery; now its commit refuses with
@@ -1261,9 +1260,9 @@ export class DatabaseService implements IDatabaseService {
         ? {}
         : {
             async updateWhere(id, where, data) {
-              // M148: an outer write on a watched entity runs through its own
+              // An outer write on a watched entity runs through its own
               // transaction — or is refused with `OuterWriteInTransactionError`
-              // inside an open transaction (D19) — so the write and its
+              // inside an open transaction — so the write and its
               // listeners are atomic. The transaction-scoped source may not
               // support conditional writes (memory and D1 defer them); one
               // that cannot gets the same named refusal the repository gives,
@@ -1287,7 +1286,7 @@ export class DatabaseService implements IDatabaseService {
                 hooks !== undefined && emit.kind === 'scoped' && hooks.wantsBefore(entity);
               const before = wantBefore ? await runRead('findById', () => ds.findById(id)) : null;
               const result = await runWrite('updateWhere', () => updateWhereImpl(id, where, data));
-              // M148: a precondition that matched nothing changed nothing —
+              // A precondition that matched nothing changed nothing —
               // no emit. The emit sits outside `runWrite`, so a listener
               // rejection propagates unchanged and rolls the transaction back.
               if (
@@ -1329,7 +1328,7 @@ export class DatabaseService implements IDatabaseService {
                 hooks !== undefined && emit.kind === 'scoped' && hooks.wantsBefore(entity);
               const before = wantBefore ? await runRead('findById', () => ds.findById(id)) : null;
               const result = await runWrite('deleteWhere', () => deleteWhereImpl(id, where));
-              // M148: a failed precondition deleted nothing — no emit.
+              // A failed precondition deleted nothing — no emit.
               if (
                 result !== false &&
                 hooks !== undefined &&
@@ -1380,9 +1379,9 @@ export class DatabaseService implements IDatabaseService {
         }
       },
       async create(data) {
-        // M148: an outer write on a watched entity runs through its own
+        // An outer write on a watched entity runs through its own
         // transaction — or is refused with `OuterWriteInTransactionError`
-        // inside an open transaction (D19) — so the write and its listeners
+        // inside an open transaction — so the write and its listeners
         // are atomic.
         if (hooks !== undefined && emit.kind === 'outer' && hooks.watches(entity)) {
           return await runInTransaction(async (uow): Promise<Record<string, unknown>> =>
@@ -1395,7 +1394,7 @@ export class DatabaseService implements IDatabaseService {
           await emitChange({
             entity,
             operation: 'create',
-            // M148: on `create` the event carries the created row's `id`
+            // On `create` the event carries the created row's `id`
             // field when it is a string or number, and nothing otherwise.
             ...(typeof key === 'string' || typeof key === 'number' ? { id: key } : {}),
             after: result,
@@ -1436,7 +1435,7 @@ export class DatabaseService implements IDatabaseService {
           hooks !== undefined && emit.kind === 'scoped' && hooks.wantsBefore(entity);
         const before = wantBefore ? await runRead('findById', () => ds.findById(id)) : null;
         const result = await runWrite('delete', () => ds.delete(id));
-        // M148: a delete that matched no row changed nothing — no emit. The
+        // A delete that matched no row changed nothing — no emit. The
         // event carries no `after`: the row the write removed is not returned.
         if (
           result !== false &&

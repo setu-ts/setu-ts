@@ -1,5 +1,5 @@
 /**
- * The transaction-scope seam (M148 D26) — the one member a background
+ * The transaction-scope seam — the one member a background
  * worker needs to run work AFTER every database transaction the caller's
  * async context holds has settled, so a cache write, a stale-while-
  * revalidate refresh, or a `getOrSet` loader the caller's transaction
@@ -8,7 +8,7 @@
  * `@setu-ts/database-plugin` registers this under
  * `CAPABILITIES.TRANSACTION_SCOPE` (`transaction-scope.<name>` for a named
  * database instance); the cache plugin resolves the token it is configured
- * with — the bare token by default (M148 D27) — at call time. The port
+ * with — the bare token by default — at call time. The port
  * lives in `common` because the implementing package must name it without
  * importing the plugin that consumes it (AI_GUIDELINES §2.2).
  *
@@ -20,7 +20,7 @@
  * The seam a cache write, a stale-while-revalidate refresh, or a deferred
  * `getOrSet` loader defers through: the contract's one member registers that
  * work on the caller's open transactions and runs it once they have all
- * settled (M148 D26).
+ * settled.
  */
 export interface ITransactionScope {
   /**
@@ -42,7 +42,7 @@ export interface ITransactionScope {
 
   /**
    * Reports whether any live service has a transaction open (not `done`) in
-   * the calling async context, registering NOTHING (M148 D32). `getOrSet`
+   * the calling async context, registering NOTHING. `getOrSet`
    * asks it to choose the joined path — one read, one registration — over
    * the out-of-transaction coalesced path, so a plain miss costs exactly one
    * store read either way and a hit never registers.

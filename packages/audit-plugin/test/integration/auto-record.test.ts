@@ -1,5 +1,5 @@
 /**
- * Automatic recording of data changes (M148 D6) through a REAL kernel app:
+ * Automatic recording of data changes through a REAL kernel app:
  * `DatabasePlugin({ type: 'memory' })` plus `AuditPlugin({ storage:
  * 'database', options: { client }, record: { dataChanges: { entities:
  * ['orders'] } } })`, where the client writes through the SAME memory
@@ -56,7 +56,7 @@ interface HarnessOptions {
   readonly integrity?: AuditIntegrityOptions;
   readonly adapter?: IDatabaseAdapter;
   readonly encryption?: DatabaseEncryptionOptions;
-  /** Names a NAMED `DatabasePlugin` instance (M148 D16(b)). */
+  /** Names a NAMED `DatabasePlugin` instance. */
   readonly databaseName?: string;
 }
 
@@ -159,7 +159,7 @@ class SinkDownAdapter implements IDatabaseAdapter {
   }
 }
 
-describe('AuditPlugin record.dataChanges (M148 D6) — real kernel app', () => {
+describe('AuditPlugin record.dataChanges — real kernel app', () => {
   it('a create, an update and a delete on orders each leave one audit row, read back through query()', async () => {
     const harness = await startHarness({
       record: { entities: ['orders'] },

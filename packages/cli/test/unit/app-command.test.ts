@@ -278,7 +278,75 @@ describe('runAppCommand', () => {
     const writes = [...h.fs.writes];
     expect(await h.run(['app', 'widget', '--dry-run'])).toBe(1);
     expect(h.err.text()).toContain('WOULD REFUSE: /ws/apps/widget/main.ts already exists');
+    // A refused run writes nothing, so the plan promises no write at all.
+    expect(h.out.text()).not.toContain('would create');
+    expect(h.out.text()).not.toContain('would update');
     expect(h.fs.writes).toEqual(writes);
+  });
+
+  // The plan is classified from the FORMATTED bytes the real run writes, so the
+  // dry run's create/update set equals the real run's outcomes exactly (V13-156).
+  it("the dry run's plan equals what the real run changes on disk", async () => {
+    const normalize = (line: string): string =>
+      line.replace(/^would /, '').replace(/^(created|updated)/, (verb) => verb.slice(0, -1));
+    const dry = harness([], 3000, 'memory', undefined, 'node');
+    expect(await dry.run(['app', 'billing', '--dry-run']), dry.err.text()).toBe(0);
+    const plan = dry.out
+      .text()
+      .split('\n')
+      .filter((line) => /^(would (create|update)|unchanged) /.test(line))
+      .map(normalize)
+      .sort();
+    expect(plan.length, dry.out.text()).toBeGreaterThan(0);
+    const real = harness([], 3000, 'memory', undefined, 'node');
+    expect(await real.run(['app', 'billing']), real.err.text()).toBe(0);
+    const done = real.out
+      .text()
+      .split('\n')
+      .filter((line) => /^(created|updated|unchanged) /.test(line))
+      .map(normalize)
+      .sort();
+    expect(done.length, real.out.text()).toBeGreaterThan(0);
+    expect(plan).toEqual(done);
+    // The same check against the FILESYSTEM, independent of the run's own
+    // reporting: every path the real run wrote — deduplicated, split into
+    // creates and updates by whether the path existed before the run — equals
+    // the dry run's promised paths. The dry run writes nothing, so its
+    // filesystem IS the state the real run started from.
+    const wrote = [...new Set(real.fs.projectWrites)].sort();
+    const fsCreates = wrote.filter((path) => !dry.fs.has(path)).sort();
+    const fsUpdates = wrote.filter((path) => dry.fs.has(path)).sort();
+    const planCreates = dry.out
+      .text()
+      .split('\n')
+      .filter((line) => /^would create /.test(line))
+      .map((line) => line.slice('would create '.length))
+      .sort();
+    const planUpdates = dry.out
+      .text()
+      .split('\n')
+      .filter((line) => /^would update /.test(line))
+      .map((line) => line.slice('would update '.length))
+      .sort();
+    expect(fsCreates.length, dry.out.text()).toBeGreaterThan(0);
+    expect(fsCreates).toEqual(planCreates);
+    expect(fsUpdates).toEqual(planUpdates);
+  });
+
+  it('classifies the formatted bytes, so a planted formatted file is unchanged', async () => {
+    const first = harness([], 3000, 'memory', undefined, 'node');
+    expect(await first.run(['app', 'billing']), first.err.text()).toBe(0);
+    // The real run wrote prettier-formatted container files; a Compose file
+    // that already matches those bytes is a no-op, which the classifier must
+    // see — the unformatted render differs from the formatted bytes on disk.
+    const formatted = first.fs.read('/ws/docker/compose.yaml');
+    const dry = harness([], 3000, 'memory', undefined, 'node');
+    await dry.fs.writeFile('/ws/docker/compose.yaml', new TextEncoder().encode(formatted));
+    const writes = dry.fs.writes.length;
+    expect(await dry.run(['app', 'billing', '--dry-run']), dry.err.text()).toBe(0);
+    expect(dry.out.text()).toContain('unchanged /ws/docker/compose.yaml');
+    expect(dry.out.text()).not.toContain('would update /ws/docker/compose.yaml');
+    expect(dry.fs.writes).toHaveLength(writes);
   });
   describe('usage', () => {
     it('prints its own usage under --help and exits 0', async () => {
@@ -374,6 +442,36 @@ describe('runAppCommand', () => {
     it('accepts an explicit --runtime deno', async () => {
       const h = harness([]);
       expect(await h.run(['app', 'orders', '--runtime', 'deno'])).toBe(0);
+    });
+
+    it('V13-225 suggests a standalone Worker, not a workspace member, for cloudflare-workers', async () => {
+      const h = harness([], 3000, 'memory', undefined, 'node');
+      expect(await h.run(['app', 'orders', '--runtime', 'cloudflare-workers'])).toBe(2);
+      expect(h.err.text()).toContain('new <name> --runtime cloudflare-workers');
+      expect(h.err.text()).toContain('A Worker is its own deployment, not a workspace member.');
+      expect(h.err.text()).not.toContain('--workspace --runtime cloudflare-workers');
+      expect(h.fs.writes).toEqual([]);
+      // The suggested command, run through the real dispatcher on a fresh
+      // in-memory filesystem, is not refused for runtime reasons.
+      const err = createRecorder();
+      const fs = createFakeFs({});
+      expect(
+        await runCli(['new', 'orders', '--runtime', 'cloudflare-workers'], {
+          fs,
+          cwd: '/ws',
+          now: () => 0,
+          log: () => {},
+          error: err.sink,
+        }),
+        err.text(),
+      ).toBe(0);
+    });
+
+    it('V13-225 still suggests the workspace form for a workspace runtime (negative)', async () => {
+      const h = harness([], 3000, 'memory', undefined, 'node');
+      expect(await h.run(['app', 'orders', '--runtime', 'bun'])).toBe(2);
+      expect(h.err.text()).toContain('--workspace --runtime bun');
+      expect(h.err.text()).not.toContain('A Worker is its own deployment');
     });
 
     for (const transport of ['redis', 'rabbitmq', 'nats', 'kafka'] as const) {

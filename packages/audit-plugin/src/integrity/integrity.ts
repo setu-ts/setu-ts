@@ -1,5 +1,5 @@
 /**
- * Keyed integrity for audit entries (M148 D7): a canonical JSON of every
+ * Keyed integrity for audit entries: a canonical JSON of every
  * field but `integrity`, an HMAC-SHA-256 signature of it keyed by a configured
  * secret, and the verifier an operator runs over a read-back trail.
  *
@@ -22,7 +22,7 @@ const HEX = /^[0-9a-fA-F]+$/;
 /**
  * Validates the configured integrity options — ONE validation, called by BOTH
  * the `AuditPlugin` factory and the exported `AuditService` constructor, so
- * neither entry point can run a weaker one (M148 fix round 2, L3):
+ * neither entry point can run a weaker one:
  *
  * 1. the key set holds at least one key;
  * 2. every key is one of the two shapes `AuditIntegrityOptions` declares — a
@@ -233,7 +233,7 @@ export async function verifyAuditEntries(
     }
     const stamp = integrity as { readonly keyId: unknown; readonly mac: unknown };
     // An EMPTY stamp — no key id and no MAC — is the shape an unreadable
-    // `integrity` column deserializes to (M148 D25, `UNREADABLE_INTEGRITY`
+    // `integrity` column deserializes to (`UNREADABLE_INTEGRITY`
     // in storage/audit-record.ts): it can never verify under any key set,
     // so it reports mac-mismatch — not unknown-key, which would name a key
     // the entry never carried, and not missing, which the absent column

@@ -355,6 +355,7 @@ it('renders each stable id with its severity and strict counts', () => {
     'CachePlugin is registered by hand at line 4, and createFullStackAppFromConfig already registers it through its `cache` option; configure it there instead (a second registration is a "Duplicate plugin name" error at startup).',
     'src/modules/orders/index.ts differs from what setu sync writes:',
     'src/controllers/legacy.ts is not a `.controller.ts` file, so no barrel lists it; rename it to `legacy.controller.ts`, the file name its export registerLegacyRoutes matches.',
+    'src/modules/orders/x.service.ts: XService is not listed in @Module({ providers }) in src/modules/orders/orders.module.ts; add it there.',
   ];
   for (const [index, finding] of CHECK_FINDINGS.entries()) {
     for (const strict of [false, true]) {

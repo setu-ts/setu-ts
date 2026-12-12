@@ -544,3 +544,35 @@ describe('a Deno project the Node CLI cannot import', () => {
     expect(err.text()).toContain('deno install');
   });
 });
+
+describe('V13-165 unknown command suggests the nearest built-in', () => {
+  it('suggests generate for a typo, with a config present', async () => {
+    const h = harness(createFakeApp([{ name: 'db:migrate', handler: noop }]));
+    expect(await h.dispatch('genrate')).toBe(2);
+    expect(h.err.text()).toContain('Unknown command: genrate.');
+    expect(h.err.text()).toContain('Did you mean `setu generate`?');
+  });
+
+  it('suggests generate even when the project has no config module', async () => {
+    const h = harness(createFakeApp(), { withConfig: false });
+    expect(await h.dispatch('genrate')).toBe(2);
+    expect(h.err.text()).toContain('Did you mean `setu generate`?');
+    expect(h.err.text()).toContain('No setu.config.ts found');
+  });
+
+  it('never suggests a plugin command, only a built-in (negative)', async () => {
+    // `db:migrat` is ONE edit from the plugin command `db:migrate`, so if plugin
+    // commands ever became suggestion candidates this test fails; the old
+    // `db:rollback` input was beyond the cutoff either way and could not fail.
+    const h = harness(createFakeApp([{ name: 'db:migrate', handler: noop }]));
+    expect(await h.dispatch('db:migrat')).toBe(2);
+    expect(h.err.text()).toContain('Unknown command: db:migrat.');
+    expect(h.err.text()).not.toContain('Did you mean');
+  });
+
+  it('gives no suggestion for a name far from every built-in (negative)', async () => {
+    const h = harness(createFakeApp([{ name: 'db:migrate', handler: noop }]));
+    expect(await h.dispatch('xyzzyq')).toBe(2);
+    expect(h.err.text()).not.toContain('Did you mean');
+  });
+});

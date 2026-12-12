@@ -1,6 +1,6 @@
 /**
  * DataChangeHooks — the `IDataChangeSource` the DatabasePlugin registers
- * under `CAPABILITIES.DATA_CHANGES` (M148).
+ * under `CAPABILITIES.DATA_CHANGES`.
  *
  * Subscriptions are kept in insertion order. {@linkcode DataChangeHooks.emit}
  * calls every listener whose subscription lists the event's entity, in that

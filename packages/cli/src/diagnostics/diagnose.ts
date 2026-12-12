@@ -20,7 +20,7 @@ import {
 import { legacyRegistrarNotice, readLegacyHttpFiles } from '../utils/legacy-layout.ts';
 import { joinPath } from '../utils/file-writer.ts';
 import { diagnoseBarrels, readBarrel, type UnreadableReason } from './barrel-drift.ts';
-import { moduleActive, moduleSymbol } from './modules.ts';
+import { moduleActive, moduleDeclarationFindings, moduleSymbol } from './modules.ts';
 import {
   MODULE_INDEX_MARKER,
   registerModuleSymbol,
@@ -129,6 +129,15 @@ export type Finding =
       readonly module: string;
       readonly symbol: string;
       readonly mode: GeneratorMode;
+    }
+  | {
+      readonly kind: 'module-declaration-missing';
+      /** The decorated artifact file, relative to the project root. */
+      readonly path: string;
+      readonly className: string;
+      readonly property: 'providers' | 'controllers';
+      /** The module declaration file the class belongs in, relative to the root. */
+      readonly moduleFile: string;
     }
   | { readonly kind: 'no-config'; readonly barrels: readonly string[] }
   | {
@@ -407,6 +416,13 @@ export async function diagnoseProject(
         if (finding !== undefined) moduleWiring.push(finding);
       }
     }
+    // A class-based module's decorated artifacts belong in its @Module arrays;
+    // a functional module registers through its index, so it has no declaration.
+    // One push per finding: a crafted module can declare more unlisted classes
+    // than one call's argument list can carry.
+    if (mode === 'class-based')
+      for (const finding of await moduleDeclarationFindings(fs, dir, module, parseBudget))
+        findings.push(finding);
     const internal = await guarded(() =>
       scanModuleArtifacts(scanFs, dir, module, mode, moduleScanOptions),
     );

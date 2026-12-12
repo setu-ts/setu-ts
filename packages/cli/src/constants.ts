@@ -34,8 +34,12 @@ export const EXIT_ERROR = 1;
 
 /** Exit code for a usage error (unknown command, missing argument). */
 export const EXIT_USAGE = 2;
-/** Conventional exit status for a cooperatively interrupted CLI run. */
+/** Conventional exit status for a cooperatively interrupted CLI run (128 + SIGINT). */
 export const EXIT_INTERRUPTED = 130;
+/** Conventional exit status for a run rolled back by SIGTERM (128 + SIGTERM). */
+export const EXIT_TERMINATED = 143;
+/** Conventional exit status for a run rolled back by SIGHUP (128 + SIGHUP). */
+export const EXIT_HANGUP = 129;
 
 /**
  * The runtime targets `setu new --runtime` accepts.
@@ -82,6 +86,7 @@ export const VALUE_FLAGS: ReadonlySet<string> = new Set([
   'dir',
   'runtime',
   'module',
+  'fields',
   'template',
   'example',
   'style',

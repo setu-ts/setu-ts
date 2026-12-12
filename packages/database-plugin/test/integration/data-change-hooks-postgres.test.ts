@@ -1,5 +1,5 @@
 /**
- * Data-change hooks (M148) over Drizzle on node-postgres: an
+ * Data-change hooks over Drizzle on node-postgres: an
  * outside-transaction create whose listener writes a second row through
  * `event.scope` and then rejects leaves NEITHER row — the write and the
  * listener's write share one real transaction, and a listener failure rolls
@@ -87,7 +87,7 @@ const liveStack = async (): Promise<{
   };
 };
 
-describe('data-change hooks over live PostgreSQL (M148)', () => {
+describe('data-change hooks over live PostgreSQL', () => {
   it(
     'an outside-transaction create whose listener writes through event.scope and rejects leaves neither row',
     { skip: skipLivePg },

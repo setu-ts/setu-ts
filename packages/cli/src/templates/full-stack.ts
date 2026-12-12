@@ -120,7 +120,7 @@ function fullStackArgs(context: AppFactoryRenderContext): string {
             ...(ssr === undefined ? { assetsDir: './build/client/assets' } : ssr),
           }),
           // The production entry passes the module, and the socket server then
-          // serves the client bundle the page loads itself (M120).
+          // serves the client bundle the page loads itself.
           ...('serverBuild' in (ssr ?? {}) ? { assetsDir: './build/client/assets' } : {}),`;
 
   // The call wraps onto its own line and the body sits two spaces deeper than

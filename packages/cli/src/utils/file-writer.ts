@@ -7,7 +7,7 @@
 import type { IFileSystem, StatResult } from '@setu-ts/common';
 import { EXIT_ERROR, EXIT_OK } from '../constants.ts';
 import { isMissingPath } from './filesystem-errors.ts';
-import { InterruptedError, throwIfInterrupted } from './interruption.ts';
+import { InterruptedError, throwIfInterrupted, withWritePhaseClaim } from './interruption.ts';
 import { escapeName } from './names.ts';
 
 /** Optional CLI-only handle-based I/O, supplied by the executable's process boundary. */
@@ -453,6 +453,19 @@ export interface WriteOutcome {
   readonly outcome: 'created' | 'updated' | 'unchanged';
 }
 
+/**
+ * The one dry-run line for a classified outcome: a write in the plan's future
+ * tense, a byte-identical file as the no-op it is.
+ *
+ * @param outcome - The classification of one planned file
+ * @returns The line to print
+ */
+export function formatDryRunOutcome(outcome: WriteOutcome): string {
+  return outcome.outcome === 'unchanged'
+    ? `unchanged ${escapeName(outcome.path)}`
+    : `would ${outcome.outcome === 'created' ? 'create' : 'update'} ${escapeName(outcome.path)}`;
+}
+
 function outcomeFor(path: string, before: Uint8Array | undefined, after: Uint8Array): WriteOutcome {
   return {
     path,
@@ -612,11 +625,45 @@ async function keepCreateOnly(fs: IFileSystem, file: GeneratedFile): Promise<boo
 }
 
 /**
- * Reports the same collisions and file outcomes as a real write, without writing.
+ * Runs the writer's containment check for a dry run, printing the real run's
+ * refusal as a `WOULD REFUSE:` line: a target a link takes out of the project is
+ * refused by the plan exactly as by the write.
+ *
+ * @param deps - The filesystem and the error sink
+ * @param files - The planned files
+ * @param root - The root the real run writes under
+ * @returns Whether the plan is refused
+ */
+export async function refusedDryRunContainment(
+  deps: { readonly fs: IFileSystem; readonly error: (line: string) => void },
+  files: readonly GeneratedFile[],
+  root: string,
+): Promise<boolean> {
+  try {
+    await preflightWrites(deps.fs, files, root);
+    return false;
+  } catch (cause) {
+    if (!(cause instanceof PathEscapesProjectError)) throw cause;
+    deps.error(`WOULD REFUSE: ${cause.message}`);
+    return true;
+  }
+}
+
+/**
+ * Reports the same refusals and file outcomes as a real write, without writing.
+ *
+ * A plan with any collision refuses the WHOLE batch before its first write, so
+ * the dry run prints only the refusal lines — no `would create` for a file a
+ * refused run never writes — and exits with the error code. Given the write
+ * root, it runs the writer's own containment check first, so a target the real
+ * run refuses (one beneath a link) is refused here too. Otherwise every file is
+ * classified from the bytes the real run would write.
  *
  * @param deps - The filesystem and output sinks
  * @param files - The planned files
- * @returns The error exit code for collisions, otherwise the success exit code
+ * @param root - The root the real run writes under; omitted only by a caller
+ *   that runs {@linkcode preflightWrites} itself
+ * @returns The error exit code for a refusal, otherwise the success exit code
  */
 export async function reportDryRunPlan(
   deps: {
@@ -625,22 +672,20 @@ export async function reportDryRunPlan(
     readonly error: (line: string) => void;
   },
   files: readonly GeneratedFile[],
+  root?: string,
 ): Promise<number> {
+  if (root !== undefined && (await refusedDryRunContainment(deps, files, root))) return EXIT_ERROR;
   const existing = await findExisting(deps.fs, files);
-  const collisions = new Set(existing);
-  const outcomes = await classifyFiles(
-    deps.fs,
-    files.filter((file) => !collisions.has(file.path)),
-  );
-  for (const outcome of outcomes) {
-    deps.log(
-      outcome.outcome === 'unchanged'
-        ? `unchanged ${escapeName(outcome.path)}`
-        : `would ${outcome.outcome === 'created' ? 'create' : 'update'} ${escapeName(outcome.path)}`,
-    );
+  if (existing.length > 0) {
+    // A refused run writes nothing at all, so the plan prints only the refusal
+    // lines — no `would create` for a file it would never write.
+    for (const path of existing) deps.error(`WOULD REFUSE: ${escapeName(path)} already exists`);
+    return EXIT_ERROR;
   }
-  for (const path of existing) deps.error(`WOULD REFUSE: ${escapeName(path)} already exists`);
-  return existing.length > 0 ? EXIT_ERROR : EXIT_OK;
+  for (const outcome of await classifyFiles(deps.fs, files)) {
+    deps.log(formatDryRunOutcome(outcome));
+  }
+  return EXIT_OK;
 }
 
 /** Restores even a write that rejected after truncating its target. */
@@ -708,7 +753,19 @@ export async function preflightWrites(
  * @param options - Cooperative interruption signal checked between writes
  * @throws The original failure, or an AggregateError naming incomplete recovery
  */
-export async function writeFiles(
+export function writeFiles(
+  fs: ICliFileSystem,
+  files: readonly GeneratedFile[],
+  options: { readonly root: string; readonly signal?: AbortSignal },
+): Promise<readonly WriteOutcome[]> {
+  // No command-level claim here: the dispatched command holds the interrupt for
+  // its whole run (src/cli.ts), and the batch below takes the write-phase claim
+  // itself — a second signal during a write or the rollback does nothing, so
+  // the tree ends restored.
+  return writeBatch(fs, files, options);
+}
+
+async function writeBatch(
   fs: ICliFileSystem,
   files: readonly GeneratedFile[],
   options: { readonly root: string; readonly signal?: AbortSignal },
@@ -721,89 +778,102 @@ export async function writeFiles(
   // a chain owned by the invoking user cannot be rearranged by another user.
   // Other writes still resolve parents by name.
   await preflightWrites(fs, files, options.root);
-  const encoder = new TextEncoder();
-  const directories: string[] = [];
-  const known = new Set<string>();
-  const attempted: FileUndo[] = [];
-  const outcomes: WriteOutcome[] = [];
-  try {
-    for (const file of files) {
-      throwIfInterrupted(options.signal);
-      if (await keepCreateOnly(fs, file)) {
-        outcomes.push({ path: file.path, outcome: 'unchanged' });
-        continue;
-      }
-      // A create-only target kept during preflight may have disappeared since.
-      if (file.createOnly === true) await assertInsideProject(fs, options.root, file.path);
-      await ensureDirectory(fs, dirName(file.path), directories, known, options.signal);
-      const bytes = file.bytes ?? encoder.encode(file.contents);
-      let before: Uint8Array | undefined;
-      if (file.createOnly === true && fs.createNewFile !== undefined) {
-        // An exclusive create, not a check-then-write: the kernel publishes the
-        // bytes only where nothing exists, so a file that appeared since the
-        // keepCreateOnly check above is kept, never replaced. `false` leaves
-        // nothing of ours to roll back.
-        const created = await fs.createNewFile(
-          file.path,
-          bytes,
-          file.secret === true ? { secret: true } : undefined,
-        );
-        if (!created) {
+  // The whole journaled phase — every write below and the rollback a failure
+  // triggers — runs under the write-phase claim: one Ctrl-C can arrive twice
+  // (npm forwards it and the terminal sends it, milliseconds apart), and the
+  // second copy must do nothing while a write is in flight, so the rollback the
+  // first one starts completes with the tree restored.
+  return await withWritePhaseClaim(options.signal, async (): Promise<readonly WriteOutcome[]> => {
+    const encoder = new TextEncoder();
+    const directories: string[] = [];
+    const known = new Set<string>();
+    const attempted: FileUndo[] = [];
+    const outcomes: WriteOutcome[] = [];
+    try {
+      for (const file of files) {
+        throwIfInterrupted(options.signal);
+        if (await keepCreateOnly(fs, file)) {
           outcomes.push({ path: file.path, outcome: 'unchanged' });
           continue;
         }
-        // A later failure in the batch removes this file: its undo bytes are absent.
-        attempted.push({ path: file.path, before: undefined });
-      } else if (fs.writeRegularFile !== undefined) {
-        try {
-          ({ before } =
-            file.secret === true
-              ? await fs.writeRegularFile(file.path, bytes, MAX_EXISTING_FILE_BYTES, {
-                  secret: true,
-                })
-              : await fs.writeRegularFile(file.path, bytes, MAX_EXISTING_FILE_BYTES));
-        } catch (cause) {
-          // A failure before the rename left the target untouched: undoing it would only
-          // risk reporting a spurious incomplete rollback, or removing a file another
-          // process created at an absent target meanwhile.
-          if (cause instanceof RegularFileWriteError && cause.mayHaveChanged)
-            attempted.push({ path: file.path, before: cause.before });
-          throw cause;
+        // A create-only target kept during preflight may have disappeared since.
+        if (file.createOnly === true) await assertInsideProject(fs, options.root, file.path);
+        await ensureDirectory(fs, dirName(file.path), directories, known, options.signal);
+        const bytes = file.bytes ?? encoder.encode(file.contents);
+        let before: Uint8Array | undefined;
+        if (file.createOnly === true && fs.createNewFile !== undefined) {
+          // An exclusive create, not a check-then-write: the kernel publishes the
+          // bytes only where nothing exists, so a file that appeared since the
+          // keepCreateOnly check above is kept, never replaced. `false` leaves
+          // nothing of ours to roll back.
+          const created = await fs.createNewFile(
+            file.path,
+            bytes,
+            file.secret === true ? { secret: true } : undefined,
+          );
+          if (!created) {
+            outcomes.push({ path: file.path, outcome: 'unchanged' });
+            continue;
+          }
+          // A later failure in the batch removes this file: its undo bytes are absent.
+          attempted.push({ path: file.path, before: undefined });
+        } else if (fs.writeRegularFile !== undefined) {
+          try {
+            ({ before } =
+              file.secret === true
+                ? await fs.writeRegularFile(file.path, bytes, MAX_EXISTING_FILE_BYTES, {
+                    secret: true,
+                  })
+                : await fs.writeRegularFile(file.path, bytes, MAX_EXISTING_FILE_BYTES));
+          } catch (cause) {
+            // A failure before the rename left the target untouched: undoing it would only
+            // risk reporting a spurious incomplete rollback, or removing a file another
+            // process created at an absent target meanwhile.
+            if (cause instanceof RegularFileWriteError && cause.mayHaveChanged)
+              attempted.push({ path: file.path, before: cause.before });
+            throw cause;
+          }
+          attempted.push({ path: file.path, before });
+        } else {
+          before = await previousBytes(fs, file.path);
+          attempted.push({ path: file.path, before });
+          await fs.writeFile(file.path, bytes);
         }
-        attempted.push({ path: file.path, before });
-      } else {
-        before = await previousBytes(fs, file.path);
-        attempted.push({ path: file.path, before });
-        await fs.writeFile(file.path, bytes);
+        throwIfInterrupted(options.signal);
+        outcomes.push(outcomeFor(file.path, before, bytes));
       }
+      // A kept create-only file skips the per-file check above, so a signal
+      // that arrived during its last check still rolls the batch back here.
       throwIfInterrupted(options.signal);
-      outcomes.push(outcomeFor(file.path, before, bytes));
-    }
-    return outcomes;
-  } catch (cause) {
-    const failures: Error[] = [];
-    const recover = async (path: string, action: () => Promise<void>): Promise<void> => {
-      try {
-        await action();
-      } catch (error) {
-        failures.push(new Error(`${path}: ${failureMessage(error)}`, { cause: error }));
+      return outcomes;
+    } catch (cause) {
+      // Already under the phase claim taken above: a signal during the
+      // rollback does nothing, so it completes and the tree is back before
+      // the run ends.
+      const failures: Error[] = [];
+      const recover = async (path: string, action: () => Promise<void>): Promise<void> => {
+        try {
+          await action();
+        } catch (error) {
+          failures.push(new Error(`${path}: ${failureMessage(error)}`, { cause: error }));
+        }
+      };
+      for (const undo of attempted.reverse()) {
+        await recover(undo.path, () => restoreFile(fs, undo));
       }
-    };
-    for (const undo of attempted.reverse()) {
-      await recover(undo.path, () => restoreFile(fs, undo));
+      for (const path of directories.reverse()) {
+        await recover(path, () => fs.rm(path));
+      }
+      if (failures.length > 0) {
+        throw new AggregateError(
+          [cause, ...failures],
+          `${failureMessage(cause)}; rollback incomplete: ${failures.map(failureMessage).join('; ')}`,
+          { cause },
+        );
+      }
+      throw cause;
     }
-    for (const path of directories.reverse()) {
-      await recover(path, () => fs.rm(path));
-    }
-    if (failures.length > 0) {
-      throw new AggregateError(
-        [cause, ...failures],
-        `${failureMessage(cause)}; rollback incomplete: ${failures.map(failureMessage).join('; ')}`,
-        { cause },
-      );
-    }
-    throw cause;
-  }
+  });
 }
 
 /**
@@ -923,49 +993,59 @@ export async function withFileTransaction<T>(
       throwIfInterrupted(signal);
     },
   };
-  try {
-    throwIfInterrupted(signal);
-    const result = await operation(journaled);
-    throwIfInterrupted(signal);
-    return result;
-  } catch (cause) {
-    const failures: Error[] = [];
-    const recover = async (path: string, action: () => Promise<void>): Promise<void> => {
-      try {
-        await action();
-      } catch (error) {
-        failures.push(new Error(`${path}: ${failureMessage(error)}`, { cause: error }));
-      }
-    };
-    for (const path of [...removed].reverse()) {
-      await recover(path, () => fs.mkdir(path, { recursive: true }));
-    }
-    for (const undo of [...files.values()].reverse()) {
-      await recover(undo.path, () => restoreFile(fs, undo));
-    }
-    for (const path of [...created].reverse()) {
-      await recover(path, async () => {
+  // The whole journaled phase — the operation (moves, writes, formatter loads)
+  // and the rollback a failure triggers — runs under the write-phase claim: one
+  // Ctrl-C can arrive twice (npm forwards it and the terminal sends it,
+  // milliseconds apart), and the second copy must do nothing while a write or a
+  // move is in flight, so the rollback the first one starts completes with the
+  // tree restored.
+  return await withWritePhaseClaim(signal, async (): Promise<T> => {
+    try {
+      throwIfInterrupted(signal);
+      const result = await operation(journaled);
+      throwIfInterrupted(signal);
+      return result;
+    } catch (cause) {
+      // Already under the phase claim taken above: a signal during the restore
+      // does nothing, so it completes and the tree is back before the run ends.
+      const failures: Error[] = [];
+      const recover = async (path: string, action: () => Promise<void>): Promise<void> => {
         try {
-          await fs.rm(path);
+          await action();
         } catch (error) {
-          if (!isMissingPath(error)) throw error;
+          failures.push(new Error(`${path}: ${failureMessage(error)}`, { cause: error }));
         }
-      });
+      };
+      for (const path of [...removed].reverse()) {
+        await recover(path, () => fs.mkdir(path, { recursive: true }));
+      }
+      for (const undo of [...files.values()].reverse()) {
+        await recover(undo.path, () => restoreFile(fs, undo));
+      }
+      for (const path of [...created].reverse()) {
+        await recover(path, async () => {
+          try {
+            await fs.rm(path);
+          } catch (error) {
+            if (!isMissingPath(error)) throw error;
+          }
+        });
+      }
+      // A nested write batch rolls back through this abort-aware journal, so its
+      // aggregate can wrap the interruption even when outer recovery also fails.
+      const originalCause =
+        cause instanceof AggregateError && cause.cause instanceof InterruptedError
+          ? cause.cause
+          : cause;
+      if (failures.length > 0) {
+        throw new AggregateError(
+          [cause, ...failures],
+          `${failureMessage(cause)}; rollback incomplete: ${failures.map(failureMessage).join('; ')}`,
+          // eslint-disable-next-line preserve-caught-error -- the interruption, unwrapped, is the cause
+          { cause: originalCause },
+        );
+      }
+      throw originalCause;
     }
-    // A nested write batch rolls back through this abort-aware journal, so its
-    // aggregate can wrap the interruption even when outer recovery also fails.
-    const originalCause =
-      cause instanceof AggregateError && cause.cause instanceof InterruptedError
-        ? cause.cause
-        : cause;
-    if (failures.length > 0) {
-      throw new AggregateError(
-        [cause, ...failures],
-        `${failureMessage(cause)}; rollback incomplete: ${failures.map(failureMessage).join('; ')}`,
-        // eslint-disable-next-line preserve-caught-error -- the interruption, unwrapped, is the cause
-        { cause: originalCause },
-      );
-    }
-    throw originalCause;
-  }
+  });
 }

@@ -32,7 +32,7 @@ export { FileAuditStorage } from './storage/file-audit.ts';
  */
 export type { AuditQuery, StoredAuditEntry } from './interfaces/index.ts';
 
-// ── Keyed integrity (M148 D7) ───────────────────────────────────────────────
+// ── Keyed integrity ───────────────────────────────────────────────
 
 export { verifyAuditEntries } from './integrity/integrity.ts';
 export type { AuditVerification } from './integrity/integrity.ts';

@@ -58,8 +58,9 @@ version or timestamp in the header.
 
 Exit 0 means a successful write, dry-run, or current check. Exit 1 means a missing or stale client,
 or a document/generation failure; the message distinguishes them and names `setu client` to
-regenerate. Invalid usage exits 2; interruption exits 130. Full-stack page and asset operations
-remain in the document until M130; use OpenApiPlugin's `exclude` option when needed.
+regenerate. Invalid usage exits 2; interruption exits 130 (SIGINT), 143 (SIGTERM) or 129 (SIGHUP).
+Full-stack page and asset operations remain in the document until M130; use OpenApiPlugin's
+`exclude` option when needed.
 
 ## Install
 
@@ -141,10 +142,11 @@ the plugin list has exactly one home. The factory does not start the app: import
 binds a socket would make command discovery bind one too.
 
 Socket targets also receive `test/app.test.ts`, using the target runtime's test harness and
-`createTestApp({ app: await createApp() })`. It starts the real composition, checks `/health` (`/`
-on the minimal host), and stops it. The factory returns `IKernelApplication`, or its promise on a
-starter. Workers requires the platform environment and emits no smoke test; its `test` task permits
-an empty suite. Use `setu add testing` on an existing project to pin `@setu-ts/testing` in Deno's
+`createTestApplication()` from `test/support/app.ts`. It starts the real composition, checks
+`/health` (`/` on the minimal host), and stops it. The factory returns `IKernelApplication`, or its
+promise on a starter. Workers requires the platform environment: its `test/app.test.ts` boots the
+real Worker on workerd through wrangler (`test/support/server.ts`), and its `test` task runs
+`tsx --test`. Use `setu add testing` on an existing project to pin `@setu-ts/testing` in Deno's
 import map or npm's `devDependencies`.
 
 ### Style is its own axis: decorators and DI are one choice, and functional is the default
@@ -305,19 +307,23 @@ prints), writes an absent inline call or generated full-stack option, gives the 
 call it wrote earlier (`CachePlugin()`) the chosen options, and prints the exact configuration when
 the call already has arguments or cannot safely be edited. When `add` writes or rewrites the call,
 it then says that the app and its generated tests connect to the backend at startup, prints the
-`docker compose` command that starts it and the `createTestApp` override that keeps tests offline,
-and gives a standalone README without a "Local transport services" section the one
-`setu new --broker` writes, before `## Run`. When it only prints the configuration, it still writes
-the dotenv rows and creates an absent `docker/compose.yaml`, and prints a Compose block only when
-the file exists without the service. An absent `docker/compose.yaml` is created for a standalone
-selection; an existing one is preserved. The connection variable is appended to the project's dotenv
-file (with its local default) and to that file's `.example` (empty) — the rows `setu new --broker`
-writes — only where the file exists and does not already assign it; a file the project does not have
-is named, not created. The file is the `envFilePath` that `setu.config.ts` declares (the last entry
-of an array, which ConfigPlugin overrides with the earlier ones). When the configuration declares
-none, or names it in a form the CLI cannot read (a variable, a template literal), nothing is written
-and the command says where to set the variable instead. Without a selection the full-stack starter
-uses memory. Changing an existing value is a manual edit.
+`docker compose` command that starts it and the `createTestApp` override — shown inside
+`test/support/app.ts`, the one place every generated test that boots the application in process
+(`npm test`) builds it (a full-stack module's own test drives its service and boots nothing, and a
+Workers project has no such file); the `*.e2e.test.ts` files boot `test/support/server.ts` and still
+reach the backend — that keeps tests offline, and gives a standalone README without a "Local
+transport services" section the one `setu new --broker` writes, before `## Run`. When it only prints
+the configuration, it still writes the dotenv rows and creates an absent `docker/compose.yaml`, and
+prints a Compose block only when the file exists without the service. An absent
+`docker/compose.yaml` is created for a standalone selection; an existing one is preserved. The
+connection variable is appended to the project's dotenv file (with its local default) and to that
+file's `.example` (empty) — the rows `setu new --broker` writes — only where the file exists and
+does not already assign it; a file the project does not have is named, not created. The file is the
+`envFilePath` that `setu.config.ts` declares (the last entry of an array, which ConfigPlugin
+overrides with the earlier ones). When the configuration declares none, or names it in a form the
+CLI cannot read (a variable, a template literal), nothing is written and the command says where to
+set the variable instead. Without a selection the full-stack starter uses memory. Changing an
+existing value is a manual edit.
 
 #### Choosing the Redis client
 
@@ -391,6 +397,14 @@ setu g service billing            # alias
 setu g service billing --dry-run  # print the plan, write nothing
 ```
 
+`--dry-run` reports what the real run writes: each line is classified from the bytes the run would
+write (`would create`, `would update`, or `unchanged` for a byte-identical file), and a plan with a
+collision, or a target the real run refuses because a link takes it out of the project, prints only
+its refusal lines and exits 1, as the real run does (`setu build --dry-run` lists its outputs
+without that check). To format those bytes, a dry run loads the project's own Prettier config as the
+real run does (see [the wiring check](#wiring-check-setu-check-and-setu-sync) for which
+configuration), so run it only in a project you would also run the real command in.
+
 Any casing of the name produces identical output: `setu g controller user-profile` and
 `setu g controller UserProfile` emit the same file.
 
@@ -425,6 +439,9 @@ corresponding handler generator. The command imports the managed barrel and wire
 `events: { handlers: EVENT_HANDLERS }`,
 `cqrs: { commandHandlers: COMMAND_HANDLERS, queryHandlers: QUERY_HANDLERS }` or
 `queue: { processors: [...QUEUE_PROCESSORS] }` arm when the generated callback can be safely edited.
+A barrel `add` writes into an existing project is rendered from the artifacts already on disk — the
+same scan `setu check` compares every barrel against — so `add queue` over a project that has
+already run `g job` lists that job's processor, and a following `setu check` stays clean.
 `setu add health` and `setu add metrics` wire their generated barrels the same way
 (`health: { indicators: [...HEALTH_INDICATORS] }`,
 `metrics: { customMetrics: [...CUSTOM_METRICS] }`), and an opt-in arm that takes no settings is set
@@ -447,7 +464,12 @@ In a full-stack project, `setu g module <name>` writes a request-bound module: `
 (`requestServiceToken`), a service factory taking the request context, the entry points chosen
 below, generated tests that drive each of them with a session and its CSRF token, and a managed
 `index.ts` that registers the service with `requestService`. The `/api/<name>` routes resolve the
-service with `resolveRequestService`. Choose the module's entry points:
+service with `resolveRequestService`. The module's own `<name>.test.ts` drives that service through
+`createTestContext()` and boots no application. The project's other in-process tests (`npm test`)
+build the application through `test/support/app.ts`, which `setu new` and `g module` write when
+absent — the one place to add `without`/`overrides` when a backend must stay out of those tests. The
+`*.e2e.test.ts` files boot the real application through `test/support/server.ts` instead, so a
+backend test that connects stays connected there. Choose the module's entry points:
 
 | Command                             | Generated entry points                           |
 | ----------------------------------- | ------------------------------------------------ |
@@ -462,17 +484,21 @@ a validation message otherwise. The API uses the same parser, which trims the na
 guards. The page's e2e test signs in through `test/support/sign-in.ts`: the application owns that
 file, and `setu` writes it once and never overwrites it, so change it when the app replaces the
 placeholder sign-in. `setu` refuses to overwrite a `test/support/pages.ts` or `session.ts` that does
-not start with its `Regenerated by setu` line. API routes are for callers outside the app and need
-their own authentication. `--api` requires `--page`; both are refused outside functional full-stack
-generation. Existing modules are untouched. A page may import kernel code only as `import type`,
-from a `*.token.ts` module through `~kernel/*`, or from a data module under `src/shared/` (a message
-catalogue both sides need); `setu check` refuses any other value import (`setu.E017`) outside React
-Router `.server` modules, including an `import.meta.glob` that reaches `src/`, and checks what a
-`src/shared/` module itself imports (other `src/shared/` modules, `.json` files under `src/shared/`,
-types, npm packages that are not Node builtins, and `@setu-ts/localization-plugin/format`); a
-refused or missing import is reported once per shared module that makes it, at most 100 findings per
-module. The check reads only the imports a page makes itself: a file outside `app/` that re-exports
-kernel code is not followed.
+not start with its `Regenerated by setu` line. Every `/api/<name>` route the command writes is
+behind sign-in: it writes a `requireSignedIn` kernel middleware to `src/shared/require-signed-in.ts`
+— create-only, like the sign-in step — and lists it on each route, so an anonymous GET, or an unsafe
+request from a session that has not signed in (even with its CSRF token), answers a Problem Details
+401 before the handler runs, and a signed-in session passes; a client outside the browser signs in;
+a bearer-token client needs a bearer check added to `requireSignedIn`. `--api` requires `--page`;
+both are refused outside functional full-stack generation. Existing modules are untouched. A page
+may import kernel code only as `import type`, from a `*.token.ts` module through `~kernel/*`, or
+from a data module under `src/shared/` (a message catalogue both sides need); `setu check` refuses
+any other value import (`setu.E017`) outside React Router `.server` modules, including an
+`import.meta.glob` that reaches `src/`, and checks what a `src/shared/` module itself imports (other
+`src/shared/` modules, `.json` files under `src/shared/`, types, npm packages that are not Node
+builtins, and `@setu-ts/localization-plugin/format`); a refused or missing import is reported once
+per shared module that makes it, at most 100 findings per module. The check reads only the imports a
+page makes itself: a file outside `app/` that re-exports kernel code is not followed.
 
 In projects with `react-router-plugin`, `g route`, `g controller` and `g module` refuse kernel
 routes that would shadow an existing page, with its file named. Run `setu g module orders` for
@@ -489,11 +515,14 @@ one is `setu generate middleware`. A `guard` answers `401` when `ctx.request.use
 registering it globally would 401 `/health`, `/metrics` and `/` — turning a generated file into an
 outage; its positions are per route (`@UseGuards`, a route's `middleware` list). With `QueuePlugin`
 installed, a functional `job` exports a processor factory through `src/jobs/index.ts`, consumed by
-`QueuePlugin({ processors: [...QUEUE_PROCESSORS] })`. Outside a queue-owning starter, without queue
-it remains a standalone function. Class-based jobs require queue and use the ingress barrel. Nothing
-in the framework reads migration files at all. A functional `service` is a plain exported function,
-which has no registration site; `src/services/index.ts` re-exports it for convenience and registers
-nothing. A `schema` file has no registration site either: it is the shapes file a feature imports —
+`QueuePlugin({ processors: [...QUEUE_PROCESSORS] })`. Without queue the same file still exports the
+factory beside a standalone `run<Name>Job` function, so installing queue later wires it unchanged.
+Class-based jobs require queue and use the ingress barrel. Nothing in the framework reads migration
+files at all. `setu g migration <name>` refuses a name an existing migration already uses (the part
+after the timestamp), writing nothing, so two migrations never share one name. A functional
+`service` is a plain exported function, which has no registration site; `src/services/index.ts`
+re-exports it for convenience and registers nothing. A `schema` file has no registration site
+either: it is the shapes file a feature imports —
 [Controllers and domain modules](#controllers-and-domain-modules) says where shapes live and what
 `--module` does with them.
 
@@ -533,14 +562,20 @@ Compose service and the README's local-services section, and prints
 `VectorStorePlugin({ adapter: vectorStoreAdapter(), … })`. It never inserts the call, because the
 collections are the application's. See [Retrieval (vector search)](./retrieval.md).
 
-Class-based `generate job` requires queue; functional projects keep the standalone job recipe.
-Generated guards use `requirePermission` from auth-plugin. The permission is evaluated by the
-authorization service `AuthPlugin` registers only when given an `rbac` option, which is why
-`setu add auth` writes `AuthPlugin({ jwt: {}, rbac: { roles: {} } })` (it prints the call instead
-unless the dotenv file holds a single `JWT_SECRET` assignment it can measure at 32 bytes or more);
-without it, every authenticated request to a guarded route answers `501` and the handler never runs.
-With `jwt: {}`, `JWT_SECRET` is resolved from a secrets provider, then configuration, then the
-environment, and a value shorter than 32 bytes is refused.
+Class-based `generate job` requires queue; a functional job file exports the same
+`create<Name>JobProcessor(services)` factory whether or not queue-plugin is installed, so
+`setu add queue` wires the existing file with no migration. On a runtime queue-plugin cannot run
+(Cloudflare Workers), `g job` prints that restriction instead of an `add queue` command that would
+refuse. `g job --fields name:type,…` lists those fields in the job's payload interface instead of
+the default `id` (same grammar as `g module --fields`). `g event-handler --fields name:type,…` does
+the same for the event's payload interface. Generated guards use `requirePermission` from
+auth-plugin. The permission is evaluated by the authorization service `AuthPlugin` registers only
+when given an `rbac` option, which is why `setu add auth` writes
+`AuthPlugin({ jwt: {}, rbac: { roles: {} } })` (it prints the call instead unless the dotenv file
+holds a single `JWT_SECRET` assignment it can measure at 32 bytes or more); without it, every
+authenticated request to a guarded route answers `501` and the handler never runs. With `jwt: {}`,
+`JWT_SECRET` is resolved from a secrets provider, then configuration, then the environment, and a
+value shorter than 32 bytes is refused.
 
 `setu add auth` and `setu add session` write a random 64-hex `JWT_SECRET` or `SESSION_SECRET` into
 the project's env file, append that file to `.gitignore` (printing a `git rm --cached` hint when it
@@ -714,8 +749,8 @@ src/modules/orders/
 ├── orders.service.ts             # an in-memory Map keyed by id; the JSDoc says to replace it with a repository
 ├── orders.module.ts              # class-based only: @Module({ controllers, providers })
 ├── orders.schemas.ts             # only when @setu-ts/validation-plugin is installed
-├── orders.test.ts                # in-process contract test
-└── orders.e2e.test.ts            # real-HTTP contract test (socket targets only)
+├── orders.test.ts                # contract test (in process; on Workers, against the Worker)
+└── orders.e2e.test.ts            # real-HTTP contract test
 src/modules/index.ts              # CLI-owned; registerModules(router, services?), and MODULES class-based
 ```
 
@@ -730,8 +765,30 @@ developer replaces with a repository, and a request for a missing id answers `40
 The managed class-based barrel also exports `MODULE_CONTROLLERS` and `MODULE_SERVICES`, deprecated,
 so a config written before `@Module` declarations keeps working.
 
-Tests are emitted on the socket targets (Node, Deno, Bun) only; a Cloudflare Workers module carries
-none, and a Workers project's `test` task permits an empty suite.
+Every target gets both module tests, except a full-stack module on Cloudflare Workers, which gets
+only the e2e test; on Workers the tests run against the Worker that `startTestServer()` boots on
+workerd.
+
+`setu g module <name> --fields name:type[,name:type…]` names the record's fields instead of the
+default `name`. The types are `string`, `number` and `boolean`; a trailing `?` on the type marks the
+field optional (`note:string?`; quote the list in a shell that globs `?`, as zsh does:
+`--fields 'title:string,note:string?'`). A name must match `^[a-z][A-Za-z0-9]*$` (so a leading `_`
+is refused, which is what keeps the generated parser's own locals from colliding), must not be a
+JavaScript reserved or strict-mode reserved word, a TypeScript or contextual keyword (`type`,
+`from`, `get`, `set`, `of`, `as`, `is`, `async`, `any`, `string`, `number`, `object`, `symbol` and
+friends), an inherited `Object.prototype` member (`toString`, `valueOf`, `hasOwnProperty`,
+`toLocaleString` and friends), `__proto__`, `constructor`, `prototype`, or the generated `id`, and
+must be unique in the list; whitespace around commas or colons is refused. With `validation-plugin`
+the fields render into `Create<P>Body` (`string` → `z.string().min(1).max(200)`, `number` →
+`z.number()`, `boolean` → `z.boolean()`, optional appends `.optional()`), and without it a
+non-full-stack module has no schema, so they shape only its generated tests' example payload; in a
+full-stack project they render into the module's `types`, its `parse` and `parsePatch` rules, the
+page form and list, and the example payloads. Without `--fields` the module has the one `name`
+field. A full-stack PATCH sets only the fields its body sends and cannot clear an optional one: an
+empty or `null` value reads as absent. A value of the wrong type is refused with the field's
+message, and a boolean takes only `true`, `false`, `'true'`, `'false'` or a checkbox's `'on'`.
+`--fields` is also accepted by `g job` and `g event-handler` (their payload interface lists the
+fields) and refused on every other schematic.
 
 ### `--module`: place a file inside a feature
 
@@ -782,7 +839,9 @@ admitted module alone, in both styles.
 `src/shared/schemas/<name>.schemas.ts`, or `src/modules/<module>/<name>.schemas.ts` with `--module`,
 for a shape a feature needs that the module schematic did not emit. It never edits an existing file:
 a second run is the ordinary overwrite refusal, and `g schema invoices --module invoices` is refused
-because `g module invoices` already wrote `invoices.schemas.ts`.
+because `g module invoices` already wrote `invoices.schemas.ts`. With `--module`, a name equal to
+the module or its singular/plural pair (`order`/`orders`, `box`/`boxes`, `category`/`categories`) is
+refused the same way, writing nothing; add the shape to the module's own schemas file instead.
 
 `zod` is declared by every template that installs `validation-plugin`, and `setu add validation`
 adds it on every runtime. In a project scaffolded earlier that has no `zod`, `g module` and
@@ -793,20 +852,25 @@ Deno, `deno add npm:zod@^4.6.6` — rather than reporting success over an import
 ### Generated tests
 
 `setu new` emits `test/support/server.ts` (CLI-owned; boots the real `createApp()` on a free
-loopback port) and `test/e2e/app.e2e.test.ts` on every socket target; a Cloudflare Workers scaffold
-emits neither. `setu g module` adds `<name>.test.ts` and `<name>.e2e.test.ts` beside the module (and
-re-emits `test/support/server.ts`, so a project scaffolded earlier gains it).
+loopback port — on a Workers scaffold, the real Worker on workerd through wrangler) and
+`test/e2e/app.e2e.test.ts` on every scaffold. `setu g module` adds `<name>.test.ts` and
+`<name>.e2e.test.ts` beside the module (and re-emits `test/support/server.ts`, so a project
+scaffolded earlier gains it).
 
-- **`<name>.test.ts`** (in-process) drives the module through
-  `createTestApp({ app: await createApp() })` and `inject`, asserting a contract the generated code
-  and your code both keep: `GET /<name>` answers 200 with an `items` array, and a `POST` then `GET`
-  reads the created record back. It boots the **whole** composition in-process, so a plugin that
-  needs a live backend needs one in the test too; substitute it with `createTestApp`'s `overrides`
-  or `without`.
-- **`<name>.e2e.test.ts`** (socket targets only) drives the module over real HTTP through
-  `startTestServer()`: a valid `POST` answers 201, the created record reads back, an invalid body
-  answers 400 (only with schemas), and `/openapi.json` lists the module (only when `openapi-plugin`
-  is installed).
+- **`<name>.test.ts`** asserts a contract the generated code and your code both keep. On a Node, Bun
+  or Deno scaffold, `GET /<name>` answers 200 with an `items` array and a `POST` then `GET` reads
+  the created record back, driven through `createTestApplication()` from `test/support/app.ts` and
+  `inject`. That boots the **whole** composition in-process, so a plugin that needs a live backend
+  needs one in the test too; substitute it with the `overrides` or `without` options inside
+  `test/support/app.ts`. On Workers the same checks run with `fetch` against the Worker that
+  `startTestServer()` boots. A full-stack module's test makes no HTTP call: it drives the service
+  through `createTestContext()` — `parse` (and its refusals when a field is required), then create,
+  get and list, and with `--fields` `parsePatch` and `update`.
+- **`<name>.e2e.test.ts`** drives the module over real HTTP through `startTestServer()`: a valid
+  `POST` answers 201, the created record reads back, an invalid body answers 400 (only with
+  schemas), and `/openapi.json` lists the module (only when `openapi-plugin` is installed). A
+  full-stack module's e2e test instead creates a record with a signed-in session and reads it back,
+  and, when the module has `/api` routes, checks that an anonymous session gets 401 on every method.
 
 The tasks split the two: `test` runs every `*.test.ts` except `*.e2e.test.ts`; `test:e2e` runs only
 `*.e2e.test.ts` over real HTTP. The `rest` template's sample is
@@ -1423,6 +1487,7 @@ anything) prints `No CLI-owned seams in <dir>; nothing to check.` and exits `0`.
 | `setu.E017` | error    | A page under `app/` (except React Router `.server` files and `.server/` directories) imports `~kernel/*` or `src/` code by value (only `import type`, `*.token.ts` modules, and modules under `src/shared/` are allowed; `x.token` and `x.token.js` count only when they resolve to `x.token.ts`), so kernel code would reach the browser bundle; or a module under `src/shared/` a page reaches imports something other than another `src/shared/` module, a `.json` file under `src/shared/`, a type, an npm package that is not a Node builtin, or `@setu-ts/localization-plugin/format` (a `node:`/`bun:`/`npm:`/`jsr:`/`deno:` specifier, any other `@setu-ts/*`, a dynamic import, a glob), or a shared import resolves to no file                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `setu.E018` | error    | A page under `app/` cannot be parsed or read safely (Babel or esbuild cannot parse it, over 1 MiB, compiled output over 16 MiB, too deep, a symlink leaving `app/`, or past 4,096 directories walked, each symlink path counted), so its kernel imports cannot be checked; a `.server` module confirmed inside `app/` is skipped, not reported. Also a shared module past the 512th, or one a symlink places outside `src/shared/`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `setu.E019` | error    | `setu.config.ts` registers by hand a plugin its starter already registers (an always-composed option, or a gated one it sets), which fails at startup with "Duplicate plugin name"; configure it through the named option. A second instance with its own `name`, and options or a registration the check cannot read, are not reported                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `setu.E020` | error    | A class-based module's `@Module({ … })` does not list an exported `@Injectable` service or `@Controller` controller class declared in its `*.service.ts` / `*.controller.ts` files under the named `providers` or `controllers` array; list it there. Nothing is reported when that property is absent or not a plain list of identifiers, or for either property when any `@Module(…)` in the file is not a top-level class's decorator or its argument is anything but plain `name: value` properties (a spread, a computed or quoted key, a method or an accessor), or when a listed name is anything but a top-level import from a `*.service.ts` / `*.controller.ts` in the module's directory or a class the module file declares at its top level (a local alias, a namespace import or another file decides nothing); only exported top-level classes are checked, never one inside a function or a `namespace`. Functional modules register through their `index.ts` and are never reported                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `setu.W001` | warning  | `setu.config.ts` could not be classified (one warning names the construct, line and affected symbols), or it re-exports `createApp` from another module (the warning names the module, and `setu.W006` and `setu.E019` are not checked for it)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `setu.W002` | warning  | There is no `setu.config.ts`, so nothing can be checked for wiring                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `setu.W003` | warning  | `setu.config.ts` calls `registerGeneratedRoutes(app.router)` without `app.services`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -1502,9 +1567,14 @@ cd "$RUNNER_TEMP" && npx --yes @setu-ts/cli@<version> check --strict --no-silenc
 
 `RUNNER_TEMP` is any directory outside the checkout; `CHECKOUT` is the checkout's absolute path.
 
-`sync` and `generate` — including with `--dry-run` — format what they plan with the project's own
-Prettier configuration, and loading that configuration runs the project's `prettier.config.*` and
-any plugin it names.
+`generate` (including `g app` and `g library`), `add`, `adopt`, `sync`, `workspace broker`,
+`workspace rpc`, `workspace ports --reallocate` and `workspace deploy`'s comparison of the files it
+renders — including with `--dry-run` — format what they plan with the project's own Prettier
+configuration, and loading that configuration runs the project's `prettier.config.*` and any plugin
+it names. Only a configuration inside the project is loaded; otherwise the scaffold's options apply.
+A Deno project's configuration is never loaded: its source is written in the layout `deno fmt`
+produces, and its YAML files are formatted with the scaffold's options. `setu client` formats with
+the project's own installed `prettier`, and with the CLI's copy only when the project has none.
 
 ### Silencing a finding
 
@@ -1521,14 +1591,15 @@ A finding you accept can be silenced in `.setu-ts/check.json`, beside `.setu-ts/
 
 A bare id silences every instance. The object form silences that id only for one project-relative
 path: the artifact for `E001`, `E002` and `E005`, the barrel for `E003`, `E004` and `E006`, and
-`src/modules/<name>` for `E009`, `setu.config.ts` for `W001`, and the service file for `W005`.
-Silenced findings do not print or fail the run; the summary counts them. If the file is invalid —
-bad JSON, a key other than `silence`, an unknown id, a malformed path — the run reports `setu.E011`
-and silences nothing, so a typo cannot switch the gate off. `E011` and `W004` cannot be silenced. In
-a workspace, each member reads its own file. Use `setu check --strict --no-silence` in CI for an
-unreviewed checkout: it ignores the file entirely, including invalid-file diagnostics, so a finding
-the checkout silences still fails the run. The flag takes no value: `--no-silence=true` is refused
-with exit 2, so no spelling of it can keep the silences.
+`src/modules/<name>` for `E009`, `setu.config.ts` for `W001`, the service file for `W005`, and the
+class's file for `E020`. Silenced findings do not print or fail the run; the summary counts them. If
+the file is invalid — bad JSON, a key other than `silence`, an unknown id, a malformed path — the
+run reports `setu.E011` and silences nothing, so a typo cannot switch the gate off. `E011` and
+`W004` cannot be silenced. In a workspace, each member reads its own file. Use
+`setu check --strict --no-silence` in CI for an unreviewed checkout: it ignores the file entirely,
+including invalid-file diagnostics, so a finding the checkout silences still fails the run. The flag
+takes no value: `--no-silence=true` is refused with exit 2, so no spelling of it can keep the
+silences.
 
 ### Generated projects run it
 
@@ -1691,16 +1762,29 @@ variable is not in it) — generates no key and writes nothing.
 
 ## Exit codes
 
-| Code  | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`   | Success, including `--help` and `--version`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `1`   | The project refuses the package or flag — its runtime, template or layout — or a tool failed: a gated schematic's plugin is absent, a target file exists, a write failed, the application failed to load or start, or a handler threw. For `setu add` these project-state refusals exit 1 rather than 2.                                                                                                                                                                                                                |
-| `2`   | The command line is wrong, whatever the project; for example: an unknown command or schematic, missing argument, unknown `--runtime`, an option the command does not recognize, an unknown package, a duplicate, a flag on the wrong command, an unknown value of a fixed-set flag, a `--dialect` the `--type` does not take, a malformed `--module` name, a name that cannot form an identifier (empty after normalization, or digit-leading), or a workspace member name ending `-pods` or longer than 58 characters. |
-| `130` | Interrupted or cancelled; built-in writes are rolled back, or plugin application shutdown was attempted. Incomplete recovery is reported.                                                                                                                                                                                                                                                                                                                                                                               |
+| Code  | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`   | Success, including `--help` and `--version`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `1`   | The project refuses the package or flag — its runtime, template or layout — or a tool failed: a gated schematic's plugin is absent, a target file exists, a write failed, the application failed to load or start, or a handler threw. For `setu add` these project-state refusals exit 1 rather than 2.                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `2`   | The command line is wrong, whatever the project; for example: an unknown command or schematic, missing argument, unknown `--runtime`, an option the command does not recognize, an unknown package, a duplicate, a flag on the wrong command, an unknown value of a fixed-set flag, a `--dialect` the `--type` does not take, a malformed `--module` name, a name that cannot form an identifier (empty after normalization, or digit-leading), or a workspace member name ending `-pods` or longer than 58 characters.                                                                                                                                                                                                      |
+| `130` | Interrupted by SIGINT (Ctrl+C) or cancelled; built-in writes are rolled back, or the plugin application's shutdown runs before the exit. Incomplete recovery is reported. A second signal ends the run at once with the first signal's status. Inside a file transaction (a real `setu adopt` from its first move on, the module switch in `g module --adopt-controllers`, and the `writeFiles` writes and restores) it does nothing so the rollback completes; waiting on project code inside one (the formatter) is cut short by the first signal; a repeat of the same signal within 100 ms counts as one. Commands with nothing to roll back (`build`, `check`, `--help`, `--version`) exit at once with the same codes. |
+| `143` | Interrupted by SIGTERM; rolled back as for `130`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `129` | Interrupted by SIGHUP; rolled back as for `130`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
-Rollback covers SIGINT (Ctrl+C) and caught errors only. SIGTERM, SIGKILL (`kill -9`) and power loss
-end the command without rollback. Re-running `setu adopt` converges; an interrupted `new` or
-`generate` can leave the files it wrote, which the next run lists in its overwrite refusal.
+Rollback covers SIGINT (Ctrl+C, exit 130), SIGTERM (exit 143), SIGHUP (exit 129) and caught errors:
+each signal aborts the run of any command but those named below and removes the files it wrote. A
+second signal ends the run at once with the first signal's status. Inside a file transaction — a
+real `setu adopt` from its first move on, the module switch in `g module --adopt-controllers`, and
+the `writeFiles` writes and restores — it does nothing so the rollback completes; waiting on project
+code inside one (the formatter) is cut short by the first signal. A repeat of the same signal within
+100 ms counts as one. If project code the run stopped waiting on (a hung Prettier config) keeps the
+process alive after it reports, a second signal ends it. The dispatcher claims the interrupt for the
+whole run of every command that reads it, so the rollback — and any cleanup a pending prompt or
+plugin shutdown still owes — runs under that claim. Commands with nothing to roll back — `build`
+(its `dist/` output is rewritten by the next run), `check`, `--help` and `--version` — never read
+the interrupt: the signal ends them at once with the same codes. SIGKILL (`kill -9`) and power loss
+end the command without rollback and can leave files behind, which the next run's overwrite refusal
+or `setu check` names. Re-running `setu adopt` converges.
 
 SIGINT before a plugin command boots prevents it from running. During a handler, the CLI stops
 awaiting it and runs the application's shutdown hooks before exiting. Handlers must release their

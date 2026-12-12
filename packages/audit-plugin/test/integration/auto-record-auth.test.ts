@@ -1,5 +1,5 @@
 /**
- * Automatic recording of authentication events (M148 D5) through a REAL kernel
+ * Automatic recording of authentication events through a REAL kernel
  * app: `RuntimePlugin`, `SessionPlugin`, `AuthPlugin({ signIn })` and
  * `AuditPlugin({ storage: 'database', options: { client }, record: {
  * authentication: true } })`, where the client writes rows into an in-memory
@@ -112,7 +112,7 @@ interface Harness {
 interface HarnessOptions {
   /** Every audit-row write rejects: the sink is down. */
   readonly insertFails?: boolean;
-  /** Extra plugins registered before AuthPlugin (M148 D40 stop probe). */
+  /** Extra plugins registered before AuthPlugin. */
   readonly plugins?: readonly IPlugin[];
   /**
    * Extra plugins registered after AuditPlugin: their `onShutdown` hooks run
@@ -127,7 +127,7 @@ interface HarnessOptions {
   readonly redaction?: RedactionPolicy;
   readonly integrity?: AuditIntegrityOptions;
   /**
-   * The application's local verify callback (M148 D5): a refused password
+   * The application's local verify callback: a refused password
    * when it returns `null`, which `verifyCredentials` reports itself.
    */
   readonly localVerify?: (identifier: string, secret: string) => Promise<IPrincipal | null>;
@@ -211,7 +211,7 @@ async function startHarness(options: HarnessOptions = {}): Promise<Harness> {
     await auth.signIn(ctx, { id: 'alice', roles: ['user'] }, { methods: ['pwd'] });
     return ctx.response.json({ ok: true });
   });
-  // A tenant-resolved login (M148 fix round): the request carries a resolved
+  // A tenant-resolved login: the request carries a resolved
   // tenant, which the event — and its audit row — keep in their metadata.
   app.router.post('/tenant-login', async (ctx) => {
     (ctx.request as { tenant?: { id: string } }).tenant = { id: 'acme' };
@@ -219,7 +219,7 @@ async function startHarness(options: HarnessOptions = {}): Promise<Harness> {
     await auth.signIn(ctx, { id: 'alice', roles: ['user'] }, { methods: ['pwd'] });
     return ctx.response.json({ ok: true });
   });
-  // The login handler's refusal path (M148 D5): verifyCredentials reports a
+  // The login handler's refusal path: verifyCredentials reports a
   // refused password itself, so the test drives the refusal through the real
   // service. The marked identifier and secret assert O8 on the row.
   app.router.post('/password-refused', async (ctx) => {
@@ -260,7 +260,7 @@ class CookieJar {
   }
 }
 
-describe('AuditPlugin record.authentication (M148 D5) — real kernel app', () => {
+describe('AuditPlugin record.authentication — real kernel app', () => {
   it('records a password sign-in, an OAuth refusal and a sign-out as audit rows', async () => {
     const harness = await startHarness();
     try {

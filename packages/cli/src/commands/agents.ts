@@ -233,7 +233,7 @@ export async function runAgentsCommand(
           deps.error(`WOULD REFUSE: ${escapeName(path)} is not writable by you`);
         return EXIT_ERROR;
       }
-      return await reportDryRunPlan(deps, files);
+      return await reportDryRunPlan(deps, files, root);
     }
     // Before the first byte: a partial batch is worse than a named refusal.
     if (refused.length > 0) {

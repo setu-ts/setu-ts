@@ -483,6 +483,10 @@ export async function runWorkspaceBuild(
   }
   const options = commonOptions(args, deps);
   if (options === false) return EXIT_USAGE;
+  // The command-level claim (src/cli.ts) covers the whole build: a signal
+  // cancels the child build (through the runner's signal), the interruption
+  // line prints, and the run reports the signal's own status — the process
+  // does not end at once, which would leave docker building with no report.
   const built: string[] = [];
   try {
     const opened = await openWorkspace(options, deps);
@@ -844,6 +848,10 @@ export async function runWorkspaceDeploy(
   if (options === false) return EXIT_USAGE;
   const deploy = deployOptions(args, options.dir, deps);
   if (deploy === false) return EXIT_USAGE;
+  // As for the build: the command-level claim (src/cli.ts) covers the whole
+  // operation, so a signal cancels the running child (docker or kubectl
+  // through the runner's signal), the interruption line prints, and the run
+  // reports the signal's own status.
   let phase: 'building' | 'applying' = 'building';
   let pinned: { readonly word: string; readonly note: string } | undefined;
   const built: string[] = [];
@@ -1166,7 +1174,9 @@ export async function runWorkspaceDeploy(
       }
       if (templateVersion(read.stdout) === version) continue;
       const patch = JSON.stringify({
-        spec: { template: { metadata: { annotations: { [SECRET_VERSION_ANNOTATION]: version } } } },
+        spec: {
+          template: { metadata: { annotations: { [SECRET_VERSION_ANNOTATION]: version } } },
+        },
       });
       const patched = await workspace.run(
         'kubectl',

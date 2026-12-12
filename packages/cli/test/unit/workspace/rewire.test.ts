@@ -237,9 +237,24 @@ describe('setu workspace broker', () => {
     const before = ws.fs.projectWrites.length;
     const result = await ws.run(['workspace', 'broker', 'redis', '--dry-run']);
     expect(result.code).toBe(0);
-    expect(result.out).toContain(`would write ${ROOT}/apps/orders/src/transport/index.ts`);
-    expect(result.out).toContain(`would write ${ROOT}/setu.workspace.json`);
+    expect(result.out).toContain(`would update ${ROOT}/apps/orders/src/transport/index.ts`);
+    expect(result.out).toContain(`would update ${ROOT}/setu.workspace.json`);
     expect(ws.fs.projectWrites.length).toBe(before);
+  });
+
+  // The classifier decides every dry-run line from the bytes the real run
+  // writes, so a byte-identical file is `unchanged`, never a promised update.
+  // A change to the same broker exits earlier with "nothing changed"; the
+  // byte-identical plan is covered by `ports --reallocate` in
+  // workspace-command.test.ts.
+  it('classifies each planned file from the bytes the real run writes', async () => {
+    const ws = await workspace({ broker: 'redis' });
+    const result = await ws.run(['workspace', 'broker', 'nats', '--dry-run']);
+    expect(result.code).toBe(0);
+    expect(result.out).toContain(`would update ${ROOT}/apps/orders/src/transport/index.ts`);
+    expect(result.out).toContain(`would update ${ROOT}/setu.workspace.json`);
+    // Container files the transport does not touch are reported as the no-ops they are.
+    expect(result.out).toContain(`unchanged ${ROOT}/docker/Dockerfile`);
   });
 
   for (const [label, args, expected] of [
@@ -862,13 +877,13 @@ describe('every entry point renders the same module', () => {
     );
   });
 
-  // A dry run lists the preload under "would write".
-  it('lists the preload under "would write" on a dry run', async () => {
+  // A dry run lists the absent preload under "would create".
+  it('lists the preload under "would create" on a dry run', async () => {
     const ws = await workspace({ runtime: 'node' });
     await ws.fs.rm(`${ROOT}/apps/orders/instrumentation.mjs`);
     const result = await ws.run(['workspace', 'broker', 'nats', '--dry-run']);
     expect(result.code, result.err).toBe(0);
-    expect(result.out).toContain('would write');
+    expect(result.out).toContain('would create');
     expect(result.out).toContain('apps/orders/instrumentation.mjs');
     // Listed, not written.
     expect(ws.fs.has(`${ROOT}/apps/orders/instrumentation.mjs`)).toBe(false);

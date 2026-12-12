@@ -133,7 +133,7 @@ export class NestedTransactionOptionsError extends Error {
 }
 
 /**
- * Thrown by the tenant data store (M148) when one unit of work is asked to
+ * Thrown by the tenant data store when one unit of work is asked to
  * serve a second tenant's schema: the transaction is already bound to the
  * first tenant's schema through `SET LOCAL search_path`, and serving the
  * second would read (or write) the wrong tenant's rows. The refused operation
@@ -172,7 +172,7 @@ export class TenantSchemaConflictError extends Error {
 }
 
 /**
- * Thrown by `TenantDatabases` (M148, plan §3.13 D20 and D28) when a tenant id
+ * Thrown by `TenantDatabases` when a tenant id
  * does not match the tenant-id grammar `^[A-Za-z0-9_-]{1,128}$`: the id is the
  * key the application builds a database from, and one carrying a query
  * fragment, a path separator or a space is an injection attempt, not a
@@ -214,7 +214,7 @@ export class TenantIdRefusedError extends Error {
 }
 
 /**
- * Thrown by `wrapDataSource`'s outer write path (M148, plan §3.13 D19) when
+ * Thrown by `wrapDataSource`'s outer write path when
  * a write to a WATCHED entity through a `db.getRepository()` repository runs
  * while the same `DatabaseService` has a joinable transaction open in the
  * ambient context: the outer write would open a SECOND transaction that can

@@ -6,7 +6,7 @@
 import { TenantSchemaNameRefusedError } from '../errors.ts';
 
 /**
- * The schema-name grammar (M148, plan §3.13 D31): a lowercase letter or
+ * The schema-name grammar: a lowercase letter or
  * underscore first, then lowercase letters, digits and underscores, at most
  * 63 characters. This MIRRORS the database tenant data store's `SCHEMA_NAME`
  * — the store refuses a derived name outside this grammar before it quotes

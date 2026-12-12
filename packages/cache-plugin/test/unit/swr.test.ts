@@ -1,6 +1,6 @@
 /* eslint-disable require-await -- test fixtures use sync methods matching async interface signatures */
 /**
- * Stale-while-revalidate on `CacheService.getOrSet` (M148 §3.8), on a fake
+ * Stale-while-revalidate on `CacheService.getOrSet`, on a fake
  * wall clock, a real MemoryStore backend, and fake `waitUntil`/`warn`.
  *
  * Two clocks move together here: the MemoryStore's monotonic TTL clock and
@@ -58,7 +58,7 @@ function createHarness(defaultTtl?: number): SwrHarness {
   };
 }
 
-describe('CacheService stale-while-revalidate (M148 §3.8)', () => {
+describe('CacheService stale-while-revalidate', () => {
   it('a fresh hit returns without calling the factory', async () => {
     const h = createHarness();
     let calls = 0;

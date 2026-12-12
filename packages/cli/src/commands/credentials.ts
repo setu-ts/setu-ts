@@ -139,7 +139,7 @@ export interface ICredentialsCommandDependencies extends IProjectLockDependencie
  *
  * @param args - Parsed arguments after the verb
  * @param deps - Filesystem, output sinks and the lock's liveness probe
- * @returns 0 for success, 1 for a refusal or failure, 2 for usage, 130 for interruption
+ * @returns 0 for success, 1 for a refusal or failure, 2 for usage, and 130 (SIGINT), 143 (SIGTERM) or 129 (SIGHUP) for interruption
  */
 export async function runCredentialsCommand(
   args: ParsedArgs,

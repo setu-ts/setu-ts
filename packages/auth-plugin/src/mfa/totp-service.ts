@@ -482,8 +482,8 @@ export class TotpService {
    * auth-session service to promote the pending record to the signed-in key. An
    * unconfirmed enrolment answers `'not-enrolled'`: see {@linkcode verify}.
    *
-   * A refused completion is reported as a `sign-in-failed`/`mfa` event (M148
-   * D5) — never carrying the submitted code; a completed one is reported by
+   * A refused completion is reported as a `sign-in-failed`/`mfa` event
+   * — never carrying the submitted code; a completed one is reported by
    * this service's `#reportCompleted` as a `signed-in`/`mfa` event.
    *
    * @param ctx - The request context
@@ -517,7 +517,7 @@ export class TotpService {
     } else {
       // The pending record expired between the read above and the promotion:
       // the step is already spent, and the refusal is reported like every
-      // other (D5).
+      // other.
       this.#reportFailure(ctx, authSession, 'no-pending', pending.principal.id);
     }
     return promoted;
@@ -533,8 +533,8 @@ export class TotpService {
    * A recovery code completes the second factor with method `'otp'`: RFC 8176
    * registers no recovery-code value, so a policy cannot tell the two apart.
    *
-   * A refused completion is reported as a `sign-in-failed`/`mfa` event (M148
-   * D5) — never carrying the submitted code; a completed one is reported by
+   * A refused completion is reported as a `sign-in-failed`/`mfa` event
+   * — never carrying the submitted code; a completed one is reported by
    * this service's `#reportCompleted` as a `signed-in`/`mfa` event.
    *
    * @param ctx - The request context
@@ -570,14 +570,14 @@ export class TotpService {
     } else {
       // The pending record expired between the read above and the promotion:
       // the step is already spent, and the refusal is reported like every
-      // other (D5).
+      // other.
       this.#reportFailure(ctx, authSession, 'no-pending', pending.principal.id);
     }
     return promoted;
   }
 
   /**
-   * Reports one completed second-factor sign-in (M148 D5): the TOTP code or
+   * Reports one completed second-factor sign-in: the TOTP code or
    * recovery code completed a pending sign-in with method `'mfa'`. Reported
    * HERE because the promotion seam is synchronous by contract; the pending
    * principal is server-side knowledge independent of the submitted code.
@@ -592,7 +592,7 @@ export class TotpService {
   }
 
   /**
-   * Reports one refused second-factor completion (M148 D5): the method, the
+   * Reports one refused second-factor completion: the method, the
    * fixed reason, the pending principal when the server already knew it — it
    * did, the pending record is read from the session before the code is
    * checked — and the request's resolved tenant. Never the submitted code. A

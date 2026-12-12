@@ -20,7 +20,7 @@ import {
   fullStackDevEntryVariants,
   renderFullStackDevEntry,
 } from '../../src/templates/full-stack-build-files.ts';
-import { formatForTarget } from '../../src/utils/prettier-format.ts';
+import { formatForTarget, type PrettierApi } from '../../src/utils/prettier-format.ts';
 
 it('prints no dev.ts note for a full-stack project without dev.ts (CodeRabbit #560)', async () => {
   const h = harness({
@@ -104,6 +104,48 @@ it('skips the member tooling files a project does not have', async () => {
   expect(h.fs.has('/work/svc/apps/web/eslint.config.js')).toBe(false);
   expect(h.fs.has('/work/svc/apps/web/.prettierrc.json')).toBe(false);
   expect(h.fs.has('/work/svc/apps/web/.prettierignore')).toBe(false);
+});
+
+it("a signal during the transaction's formatter load cuts the wait and rolls the adoption back", async () => {
+  // A real (non-dry) adoption loads the PROJECT's Prettier configuration inside
+  // its file transaction — project code that can hang (a config with a
+  // top-level await) — and the whole phase holds the write-phase claim, so the
+  // load is raced against the interrupt: the first signal rejects the wait,
+  // the rollback restores the tree, and the never-settling load is left
+  // observed but unawaited.
+  const controller = new AbortController();
+  const fs = createFakeFs(NODE_PROJECT);
+  const out = createRecorder();
+  const err = createRecorder();
+  let loadCalled = false;
+  let loadSettled = false;
+  const never = new Promise<PrettierApi>(() => {});
+  void never.then(() => {
+    loadSettled = true;
+  });
+  const run = runAdoptCommand(parseArgs(['--name', 'web']), {
+    fs,
+    cwd: '/work/svc',
+    log: out.sink,
+    error: err.sink,
+    interrupt: controller.signal,
+    loadPrettier: () => {
+      loadCalled = true;
+      return never;
+    },
+  });
+  for (let turn = 0; turn < 50 && !loadCalled; turn++)
+    await new Promise<void>((r) => setImmediate(r));
+  expect(loadCalled, 'the transaction reached the formatter load').toBe(true);
+  controller.abort('SIGINT');
+  expect(await run, err.text()).toBe(130);
+  expect(loadSettled, 'the never-settling load was not awaited further').toBe(false);
+  // The rollback restored the tree: every seed file is back byte for byte, and
+  // nothing of the workspace was left behind.
+  for (const [path, contents] of Object.entries(NODE_PROJECT))
+    expect(fs.read(path), path).toBe(contents);
+  expect(fs.has('/work/svc/setu.workspace.json')).toBe(false);
+  expect(fs.has('/work/svc/apps/web/setu.config.ts')).toBe(false);
 });
 
 // V13-121: a Node project that lacks the preload gets it, and the command says
@@ -315,6 +357,34 @@ it('M140b rewrites the guarded full-stack dev.ts develop wrote with nullish port
   expect(h.out.text()).not.toContain('Set the two development port lines');
 });
 
+it('recognises and adopts the 0.13.0 full-stack dev.ts (current layout, pre-cleanup Vite comment)', async () => {
+  // 0.13.0 wrote today's layout while the Vite comment still carried the tracker
+  // ids; a recognition variant must equal that exact file, ids included.
+  const previous = renderFullStackDevEntry(undefined, 'node').contents.replace(
+    '    // the app-port upgrade failed on Node and Deno and reloaded the page on Bun.\n' +
+      '    // An explicit host also makes strictPort refuse a second server: unhosted,\n' +
+      '    // one bound IPv4 and the other IPv6, and both started.',
+    '    // the app-port upgrade failed on Node and Deno and reloaded the page on Bun\n' +
+      '    // (X85-2, X85-3). An explicit host also makes strictPort refuse a second\n' +
+      '    // server: unhosted, one bound IPv4 and the other IPv6, and both started.',
+  );
+  expect(previous).toContain('(X85-2, X85-3)');
+  expect(fullStackDevEntryVariants('node').some((variant) => variant.contents === previous)).toBe(
+    true,
+  );
+  const h = harness({
+    ...NODE_PROJECT,
+    '/work/svc/package.json': JSON.stringify({
+      dependencies: { '@setu-ts/react-router-plugin': '^0.13.0' },
+      scripts: { 'start:debug': 'node --inspect dev.ts' },
+    }),
+    '/work/svc/dev.ts': previous,
+  });
+  expect(await h.run(['--name', 'web'], new AbortController().signal), h.err.text()).toBe(0);
+  expect(h.fs.read('/work/svc/apps/web/dev.ts')).toContain('const vitePort = VITE_PORT;');
+  expect(h.out.text()).not.toContain('Set the two development port lines');
+});
+
 it.each(['node', 'bun'] as const)(
   'recognizes and adopts a pre-pageRoutes %s entry with runtimeEnvRead port reads',
   async (runtime) => {
@@ -323,7 +393,13 @@ it.each(['node', 'bun'] as const)(
         "import {\n  createRequestHandler,\n  matchRoutes,\n  RouterContextProvider,\n  type ServerBuild,\n} from 'react-router';",
         "import { createRequestHandler, RouterContextProvider, type ServerBuild } from 'react-router';",
       )
-      .replace('        pageRoutes: { build: loadServerBuild, matchRoutes },\n', '');
+      .replace('        pageRoutes: { build: loadServerBuild, matchRoutes },\n', '')
+      // That layout shipped before the tracker-id cleanup, with the old Vite comment.
+      .replace(
+        '// the app-port upgrade failed on Node and Deno and reloaded the page on Bun.\n    // An explicit host also makes strictPort refuse a second server: unhosted,\n    // one bound IPv4 and the other IPv6, and both started.',
+        '// the app-port upgrade failed on Node and Deno and reloaded the page on Bun\n    // (X85-2, X85-3). An explicit host also makes strictPort refuse a second\n    // server: unhosted, one bound IPv4 and the other IPv6, and both started.',
+      );
+    expect(previous).toContain('(X85-2, X85-3)');
     expect(previous).toContain("runtime.env.PORT || '3000'");
     const h = harness({
       ...NODE_PROJECT,
@@ -1263,11 +1339,17 @@ describe('runAdoptCommand', () => {
   });
 
   // A dry run that prints a clean plan for a conversion the real run refuses is
-  // worse than no dry run at all.
+  // worse than no dry run at all: the real run returns before it moves a single
+  // file, so the plan promises no move and no write — only the refusals, on the
+  // error sink like every refused run's output.
   it('reports a collision under --dry-run instead of promising it would work', async () => {
     const h = harness({ ...PROJECT, [`/work/svc/apps/svc/${DISCOVERY_MODULE}`]: 'left over\n' });
     expect(await h.run(['--dry-run'])).toBe(1);
-    expect(h.out.text()).toContain('WOULD REFUSE');
+    expect(h.err.text()).toContain('WOULD REFUSE');
+    expect(h.out.text()).not.toContain('WOULD REFUSE');
+    expect(h.out.text()).not.toContain('would move');
+    expect(h.out.text()).not.toContain('would create');
+    expect(h.out.text()).not.toContain('would update');
     expect(h.fs.writes).toEqual([]);
   });
 

@@ -143,8 +143,9 @@ scope every operation to the verified tenant yourself:
 
 A strategy NAMES the isolation an `ITenantDataStore` is expected to implement — selecting one does
 not by itself create schemas or databases. The shipped `MemoryTenantDataStore` partitions by the
-name the strategy derives and accepts any tenant id, so all three isolate correctly on it, and a
-store may ignore isolation metadata entirely (see `ITenantDataStore.useIsolation`).
+name the strategy derives, so all three isolate correctly on it (`SchemaPerTenant` refuses an id
+that cannot form a schema name with `TenantSchemaNameRefusedError`), and a store may ignore
+isolation metadata entirely (see `ITenantDataStore.useIsolation`).
 
 The shipped database bridge, `createDatabaseTenantDataStore` from `@setu-ts/database-plugin`, is the
 one store told the strategy over a real backend, and it serves all three arms. A strategy the bridge
@@ -273,15 +274,15 @@ throws `TypeError`). Eviction is least-recently-used by acquire time and closes 
 a service a lease still holds is never closed, and when every service is in use and nothing is
 closing or building, the extra one is built past `maxOpen` and stays open until the next
 `release()`; while a close or a build is in flight, the acquire waits for it instead. The bound
-counts services still BUILDING, open, and still CLOSING (M148 D36/D39): an entry whose close is
-still running stays counted, and at capacity an `acquire` waits — re-evaluating whenever a lease is
-released idle, a close or a build settles, or the pool closes — for a slot up to `acquireTimeoutMs`
-(default 30 000; any value that is not an integer from 1 to 2147483647 — non-integers and NaN
-included, as for `maxOpen` — throws `RangeError` at the same call, and the option needs `databases`
-like `maxOpen` does). ONE bound covers the whole acquire across every wait round. Past it the
-acquire refuses with `DatabaseUnavailableError` `reason: 'pool-saturated'` — a 503 naming `maxOpen`
-and `acquireTimeoutMs`, never the tenant id — so a stuck `onClose` costs other tenants the timeout,
-not a request that never settles. A waiter woken by the pool closing is re-evaluated immediately and
+counts services still BUILDING, open, and still CLOSING: an entry whose close is still running stays
+counted, and at capacity an `acquire` waits — re-evaluating whenever a lease is released idle, a
+close or a build settles, or the pool closes — for a slot up to `acquireTimeoutMs` (default 30 000;
+any value that is not an integer from 1 to 2147483647 — non-integers and NaN included, as for
+`maxOpen` — throws `RangeError` at the same call, and the option needs `databases` like `maxOpen`
+does). ONE bound covers the whole acquire across every wait round. Past it the acquire refuses with
+`DatabaseUnavailableError` `reason: 'pool-saturated'` — a 503 naming `maxOpen` and
+`acquireTimeoutMs`, never the tenant id — so a stuck `onClose` costs other tenants the timeout, not
+a request that never settles. A waiter woken by the pool closing is re-evaluated immediately and
 refused as closed, not `pool-saturated`. The overshoot is left to the all-leased case above, with
 nothing closing or building. A tenant's first use builds and connects its service through the same
 one construction path `DatabasePlugin` itself uses; concurrent first uses for one tenant share that

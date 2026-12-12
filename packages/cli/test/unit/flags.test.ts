@@ -6,7 +6,7 @@ import {
   BUILT_IN_COMMANDS,
   commandFlagsFor,
   DOCUMENTED_FLAGS,
-  suggestFlag,
+  suggestName,
 } from '../../src/flags.ts';
 import { readFile } from 'node:fs/promises';
 
@@ -508,19 +508,38 @@ describe('named refusals keep precedence over the generic check', () => {
 describe('suggestion mechanics', () => {
   it('suggests the nearest long name within the documented threshold', () => {
     const candidates = ['template', 'runtime', 'dir', 'dry-run', 'port', 'queue'];
-    expect(suggestFlag('templat', candidates)).toBe('template');
-    expect(suggestFlag('dryrun', candidates)).toBe('dry-run');
-    expect(suggestFlag('base-port', candidates)).toBe('port');
+    expect(suggestName('templat', candidates)).toBe('template');
+    expect(suggestName('dryrun', candidates)).toBe('dry-run');
+    expect(suggestName('base-port', candidates)).toBe('port');
   });
 
   it('suggests nothing for junk far from every candidate', () => {
     const candidates = ['template', 'runtime', 'dir', 'dry-run', 'port', 'queue', 'yes', 'y'];
-    expect(suggestFlag('totally-bogus-flag', candidates)).toBeUndefined();
-    expect(suggestFlag('xyz', candidates)).toBeUndefined();
+    expect(suggestName('totally-bogus-flag', candidates)).toBeUndefined();
+    expect(suggestName('xyz', candidates)).toBeUndefined();
+    expect(suggestName('xyzzyq', [...BUILT_IN_COMMANDS])).toBeUndefined();
   });
 
   it('never suggests a single-letter alias, however close', () => {
-    expect(suggestFlag('z', ['y', 'h', 'dir'])).toBeUndefined();
+    expect(suggestName('z', ['y', 'h', 'dir'])).toBeUndefined();
+  });
+
+  it('suggests the nearest candidate from the list it is given', () => {
+    expect(suggestName('genrate', [...BUILT_IN_COMMANDS])).toBe('generate');
+    expect(suggestName('chek', [...BUILT_IN_COMMANDS])).toBe('check');
+    // `db:migrat` is one edit from the plugin command `db:migrate`, but
+    // suggestName only matches it when the caller supplies it as a candidate:
+    // with built-ins alone it suggests nothing. These calls pass their own
+    // lists, so they test suggestName, not which list the dispatcher passes.
+    expect(suggestName('db:migrat', [...BUILT_IN_COMMANDS])).toBeUndefined();
+    expect(suggestName('db:migrat', [...BUILT_IN_COMMANDS, 'db:migrate'])).toBe('db:migrate');
+  });
+
+  it('gives no suggestion for an input over 64 characters', () => {
+    const long = 'a'.repeat(64);
+    expect(suggestName(`${long}b`, [long])).toBeUndefined();
+    expect(suggestName('a'.repeat(63) + 'b', [long])).toBe(long);
+    expect(suggestName('g'.repeat(65), ['generate', 'template'])).toBeUndefined();
   });
 });
 

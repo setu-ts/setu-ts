@@ -85,7 +85,7 @@ export class UnitOfWork implements IUnitOfWork {
     // back structurally by `readDrizzleQueryHandle` — the runtime shape is
     // unchanged.
     (this as unknown as DrizzleQueryHandleProvider)[DRIZZLE_QUERY_HANDLE] = () => {
-      // M148 fix round 2 (M1): the handle seam refuses once the unit of work
+      // The handle seam refuses once the unit of work
       // has ended. Every read of the seam goes through this provider — both
       // `readDrizzleQueryHandle` and `getDrizzleTransaction` call it — so it
       // is the single choke point: a native transaction handle read past the
@@ -102,13 +102,13 @@ export class UnitOfWork implements IUnitOfWork {
       }
       return handle;
     };
-    // M148: the transaction-scoped statement seam is forwarded the same
+    // The transaction-scoped statement seam is forwarded the same
     // structural way — the unit of work carries `[TRANSACTION_STATEMENT](sql)`
     // that runs the statement on the adapter transaction it holds. Scopes
     // whose transaction cannot run one (a non-PostgreSQL Drizzle dialect,
     // another adapter) carry no member there, and `runTransactionStatement`
     // refuses by name.
-    // M148 fix round 2 (M1): the forward refuses once the unit of work has
+    // The forward refuses once the unit of work has
     // ended — the statement would run on a connection that is back in the
     // pool. The refusal rejects (the member is Promise-returning) rather
     // than throwing synchronously, so `runTransactionStatement`'s callers

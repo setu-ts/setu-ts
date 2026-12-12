@@ -1,5 +1,5 @@
 /**
- * `createAsyncContext` (M148) — the `AsyncLocalStorage`-backed
+ * `createAsyncContext` — the `AsyncLocalStorage`-backed
  * `IAsyncContext` contract, and the merge seam that carries it into
  * `IRuntimeServices`.
  *

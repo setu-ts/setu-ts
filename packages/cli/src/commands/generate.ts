@@ -44,6 +44,7 @@ import {
   isIdentifierSafe,
   overlongComponent,
 } from '../utils/names.ts';
+import { parseFields, type Field } from '../utils/fields.ts';
 import { detectPlugins } from '../utils/plugin-detector.ts';
 import { detectTargetRuntime, RuntimeMarkerUnreadableError } from '../utils/runtime-detector.ts';
 import { readJsonManifest } from '../utils/manifest-reader.ts';
@@ -83,8 +84,14 @@ import type { AdoptedArtifact } from '../utils/artifact-scanner.ts';
 import { findNameConflict } from '../utils/name-conflicts.ts';
 import { siteUrl } from '../utils/repository-links.ts';
 import { detectPackageManager, installCommand } from '../utils/package-manager.ts';
-import { readMigrationNames } from '../utils/migration-scanner.ts';
-import { interruptionMessage } from '../utils/interruption.ts';
+import { MIGRATIONS_DIR, readMigrationNames } from '../utils/migration-scanner.ts';
+import { shadowsModuleShapes } from '../schematics/schema.ts';
+import { suggestName } from '../flags.ts';
+import {
+  awaitInterruptibly,
+  interruptionMessage,
+  InterruptedError,
+} from '../utils/interruption.ts';
 
 import { createCommandRunner, type CommandRunner } from '../utils/run-command.ts';
 import { kernelShadows, readPagePaths } from '../utils/react-router-routes.ts';
@@ -181,6 +188,9 @@ function printSchematics(installed: ReadonlySet<string>, log: (message: string) 
     '  --page             g module in a full-stack project: page with loader and action; add --api',
   );
   log('  --api              With --page, also write /api routes for callers outside the app');
+  log(
+    '  --fields <list>    g module, g job, g event-handler: name:type[,name:type…] (string|number|boolean, ? optional)',
+  );
 }
 
 /**
@@ -336,6 +346,31 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     );
     return EXIT_USAGE;
   }
+  // `--fields` becomes generated source, so it is parsed and refused here —
+  // before any file is planned, dry run included — and only on the schematics
+  // that render it. The first bad entry is the one message a run reports.
+  const fieldsFlag = args.flags['fields'];
+  let fields: readonly Field[] | undefined;
+  if (fieldsFlag !== undefined) {
+    if (
+      schematicName !== 'module' &&
+      schematicName !== 'job' &&
+      schematicName !== 'event-handler'
+    ) {
+      deps.error('--fields applies only to `g module`, `g job` and `g event-handler`.');
+      return EXIT_USAGE;
+    }
+    if (typeof fieldsFlag !== 'string') {
+      deps.error('Option --fields requires a value: name:type[,name:type…].');
+      return EXIT_USAGE;
+    }
+    const parsed = parseFields(fieldsFlag);
+    if ('message' in parsed) {
+      deps.error(parsed.message);
+      return EXIT_USAGE;
+    }
+    fields = parsed.fields;
+  }
   if (schematicName === undefined) {
     // Informational, exactly like the `--help` branch above: the listing is
     // ordinary output (identical text, same log sink), so an error exit
@@ -369,7 +404,14 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
   } else {
     const metadata = getSchematic(schematicName);
     if (metadata === undefined) {
-      deps.error(`Unknown schematic: ${escapeName(schematicName)}`);
+      const suggestion = suggestName(
+        schematicName,
+        listSchematics().map(({ name }) => name),
+      );
+      deps.error(
+        `Unknown schematic: ${escapeName(schematicName)}.` +
+          (suggestion === undefined ? '' : ` Did you mean \`${suggestion}\`?`),
+      );
       printSchematics(await detectPlugins(deps.fs, dir), deps.log);
       return EXIT_USAGE;
     }
@@ -479,8 +521,19 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
   // module can mask the more fundamental wrong-directory refusal.
   if (customName !== undefined) {
     try {
-      schematic = await loadCustomSchematic(dir, customName, deps.load);
+      // The schematic is user code: its import is raced against the interrupt
+      // so a hanging top-level await ends the run instead of pinning it.
+      schematic = await awaitInterruptibly(
+        () => loadCustomSchematic(dir, customName, deps.load),
+        deps.interrupt,
+      );
     } catch (cause) {
+      if (cause instanceof InterruptedError) {
+        // Nothing has been written yet at this point, so the rollback line
+        // ("files were removed") would claim writes that never happened.
+        deps.error('Interrupted; nothing was written.');
+        return EXIT_INTERRUPTED;
+      }
       deps.error(escapeName(cause instanceof Error ? cause.message : String(cause)));
       return EXIT_ERROR;
     }
@@ -668,6 +721,34 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     }
   }
 
+  // Two migrations with one name differ only by timestamp, and the runner keys
+  // them by the whole filename: the second would silently re-run a name the
+  // first already applied. Refused before any file is planned, dry run included.
+  if (schematicName === 'migration') {
+    const duplicate = migrations.find(
+      (existing) => existing.slice(existing.indexOf('-') + 1) === names.kebab,
+    );
+    if (duplicate !== undefined) {
+      deps.error(
+        `Another migration is already named ${escapeName(names.kebab)}: ${MIGRATIONS_DIR}/${escapeName(duplicate)}.ts. Choose another name.`,
+      );
+      return EXIT_ERROR;
+    }
+  }
+  // The module's own shapes already live in `<m>.schemas.ts`; a schema of the
+  // same name (or its singular/plural pair) would write a second file for one
+  // concept beside it.
+  if (
+    schematicName === 'schema' &&
+    module !== undefined &&
+    shadowsModuleShapes(names.kebab, module)
+  ) {
+    deps.error(
+      `${escapeName(module)}'s shapes live in src/modules/${escapeName(module)}/${escapeName(module)}.schemas.ts; add ${escapeName(names.pascal)} there, or choose a name that is not ${escapeName(module)} or its singular or plural.`,
+    );
+    return EXIT_ERROR;
+  }
+
   const options: SchematicOptions = {
     runtime,
     plugins: installed,
@@ -679,6 +760,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     ...(module === undefined ? {} : { targetModule: module, moduleArtifacts: scan.artifacts }),
     ...(page ? { page: true } : {}),
     ...(api ? { api: true } : {}),
+    ...(fields === undefined ? {} : { fields }),
   };
 
   let generated: readonly GeneratedFile[];
@@ -861,7 +943,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
           deps.log(`would move ${escapeName(move.from)} -> ${escapeName(move.to)}`);
       for (const path of moduleSwitch?.removes ?? []) deps.log(`would remove ${escapeName(path)}`);
       for (const path of blocked) deps.error(`WOULD REFUSE: ${escapeName(path)} already exists`);
-      const planned = await reportDryRunPlan(deps, formatted);
+      const planned = await reportDryRunPlan(deps, formatted, dir);
       const code = blocked.size > 0 ? EXIT_ERROR : planned;
       reportAdoptions(adoptions, 'Would adopt', deps.error);
       renderGenerateFindings(
@@ -898,8 +980,16 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
       deps.log(
         `${MIDDLEWARE_SEAM_NOTE} For one route or page (pagePolicies), run ${cliInvocation(runtime)} generate policy <name>.`,
       );
-    if (schematicName === 'job' && !installed.has('queue-plugin'))
-      deps.log(`Install the queue: ${cliInvocation(runtime)} add queue`);
+    if (schematicName === 'job' && !installed.has('queue-plugin')) {
+      // The same runtime restriction `add queue` would refuse with: a hint that
+      // names a command the project's runtime cannot run is a dead end.
+      const restriction = RUNTIME_RESTRICTIONS.get('queue-plugin');
+      deps.log(
+        restriction !== undefined && !restriction.runtimes.includes(runtime)
+          ? `@setu-ts/queue-plugin is not available on a ${runtime} project: ${restriction.reason}.`
+          : `Install the queue: ${cliInvocation(runtime)} add queue`,
+      );
+    }
     if (schematicName === 'module' && args.flags['page'] === true)
       deps.log(
         `Add { to: '/${names.kebab}', label: '${names.pascal}' } to APP_NAV in app/lib/nav-utils.ts to link the page.`,

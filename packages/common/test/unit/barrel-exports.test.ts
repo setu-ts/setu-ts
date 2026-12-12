@@ -1031,11 +1031,11 @@ it('exports the cron presets and the cron options type consumed by IScheduler.cr
 });
 
 // ---------------------------------------------------------------------------
-// M148 — data-change hooks: the subscription seam served under
+// The subscription seam served under
 // `CAPABILITIES.DATA_CHANGES`
 // ---------------------------------------------------------------------------
 
-describe('@setu-ts/common barrel — M148 data-change hooks', () => {
+describe('@setu-ts/common barrel — data-change hooks', () => {
   it('exposes CAPABILITIES.DATA_CHANGES in kebab-case', () => {
     expect(common.CAPABILITIES.DATA_CHANGES).toBe('data-changes');
   });
@@ -1083,7 +1083,7 @@ describe('@setu-ts/common barrel — M148 data-change hooks', () => {
       }),
     ).toBe(true);
     expect(seen).toBe(true);
-    // M148 D32: isOpen reports the open state without registering.
+    // IsOpen reports the open state without registering.
     expect(scope.isOpen()).toBe(true);
     // The `false` arm: nothing open, nothing registered.
     const quiet: common.ITransactionScope = {

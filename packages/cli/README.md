@@ -86,8 +86,9 @@ cannot disagree. The factory does **not** start the application.
 The factory returns `IKernelApplication` (or `Promise<IKernelApplication>` for a starter), so it
 works directly with `createTestApp({ app: await createApp() })`. Every Deno, Node, and Bun scaffold
 includes `test/app.test.ts`, which starts this composition without a socket, checks `/health` (`/`
-on the minimal host), and stops it. Workers needs the platform environment and emits no smoke test;
-its `test` task permits an empty suite. For an existing project, `setu add testing` pins the testing
+on the minimal host), and stops it. Workers requires the platform environment: its
+`test/app.test.ts` boots the real Worker on workerd through wrangler (`test/support/server.ts`), and
+its `test` task runs `tsx --test`. For an existing project, `setu add testing` pins the testing
 package in Deno's import map or npm's `devDependencies`.
 
 On Deno, Node, and Bun, config-backed templates emit a gitignored `.env` and tracked `.env.example`,
@@ -123,9 +124,13 @@ twenty-two, and a generated file a human is meant to edit should not open with t
 they did not choose. Business logic lives in kernel modules under `src/modules/<name>/` (the
 service, its token, and its `/api/<name>` routes or a page action; `src/modules/products/` is the
 example), and pages live in `app/`: `routes/`, `components/`, client-safe `lib/` and server-only
-`server/`. A loader reaches a module's service with `getService(context, TOKEN)`. It also emits
-`flatRoutes` `_app`/`_auth` layout groups, the `~/*` and `~kernel/*` aliases and the `.server.ts`
-convention, plus the Vite build files.
+`server/`. A loader reaches a module's service with `getService(context, TOKEN)`. The `/api/<name>`
+routes `setu g module` writes are behind sign-in: it writes `src/shared/require-signed-in.ts` once
+and lists it on each route, so an anonymous GET, or an unsafe request from a session that has not
+signed in (even with its CSRF token), answers a Problem Details 401, and a signed-in session passes.
+The example's own `/api/products` routes are open until you add that middleware to them. The
+template also emits `flatRoutes` `_app`/`_auth` layout groups, the `~/*` and `~kernel/*` aliases and
+the `.server.ts` convention, plus the Vite build files.
 
 It deliberately emits **no** `lib/session.server.ts`, `lib/csrf.server.ts`, `lib/sse.server.ts`,
 `lib/kv.server.ts` or `lib/service-logger.server.ts` — those are the session, SSE, secrets and
@@ -177,9 +182,20 @@ planned write that would overwrite a file the conversion is about to move. It ex
 nothing, names the project's source file and its destination and says
 `Move or rename the project's file, then run setu adopt again.`
 
-Rollback covers SIGINT (Ctrl+C) and caught errors only. SIGTERM, SIGKILL (`kill -9`) and power loss
-end the command without rollback. Re-running `setu adopt` converges; an interrupted `new` or
-`generate` can leave the files it wrote, which the next run lists in its overwrite refusal.
+Rollback covers SIGINT (Ctrl+C, exit 130), SIGTERM (exit 143), SIGHUP (exit 129) and caught errors:
+each signal aborts the run of any command but those named below and removes the files it wrote. A
+second signal ends the run at once with the first signal's status. Inside a file transaction — a
+real `setu adopt` from its first move on, the module switch in `g module --adopt-controllers`, and
+the `writeFiles` writes and restores — it does nothing so the rollback completes; waiting on project
+code inside one (the formatter) is cut short by the first signal. A repeat of the same signal within
+100 ms counts as one. If project code the run stopped waiting on (a hung Prettier config) keeps the
+process alive after it reports, a second signal ends it. The dispatcher claims the interrupt for the
+whole run of every command that reads it, so the rollback — and any cleanup a pending prompt or
+plugin shutdown still owes — runs under that claim. Commands with nothing to roll back — `build`
+(its `dist/` output is rewritten by the next run), `check`, `--help` and `--version` — never read
+the interrupt: the signal ends them at once with the same codes. SIGKILL (`kill -9`) and power loss
+end the command without rollback and can leave files behind, which the next run's overwrite refusal
+or `setu check` names. Re-running `setu adopt` converges.
 
 ## Broker and RPC style
 
@@ -306,7 +322,8 @@ setu sync --dry-run     # print every managed file it would write
 `setu check` reads the project and never loads or starts it. It reports an artifact its barrel does
 not list (or a barrel listing one that is gone), a barrel `setu.config.ts` does not reference, an
 artifact registered both by its barrel and by hand, an artifact or module the scan skips, a module
-nothing activates, a CLI-owned file that differs from what `setu sync` writes (listing the
+nothing activates, a class-based module's decorated service or controller its `@Module` declaration
+does not list (`setu.E020`), a CLI-owned file that differs from what `setu sync` writes (listing the
 statements), a plugin the starter already registers registered again by hand (`setu.E019`), and an
 installed plugin with no call, or whose call's result is discarded (`setu.W006`). It parses
 `setu.config.ts` with `@babel/parser`. Each finding has a stable id (`setu.E003`); errors exit `1`,
@@ -509,7 +526,7 @@ install, and `setu generate --help` lists only what is available here.
 
 | Option                  | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--dry-run`             | Prints `would create <path>` per file and writes absolutely nothing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `--dry-run`             | Prints `would create <path>`, `would update <path>` or `unchanged <path>` per planned file, classified from the bytes the real run would write, and writes absolutely nothing; a plan with a collision, or a target behind a link, prints only its refusal lines and exits `1`.                                                                                                                                                                                                                                                                                                                                                             |
 | `--dir <path>`          | Operate on this directory instead of the working directory.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `--runtime <target>`    | On `new`, the entry shape and manifest (default `node`); on `generate`, passed to the schematic, detected from the project when omitted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `--example <app>`       | `new` only: download an offered example as a standalone Node project at the CLI release tag. Dry-run fetches nothing. Refuses template, workspace and composition overrides.                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
@@ -524,6 +541,7 @@ install, and `setu generate --help` lists only what is available here.
 | `--module <name>`       | `generate`: place a `controller`, `route`, `service`, `sse` or `schema` in the named feature module (required for the first four once the project has modules; refused while it has none); `add view`: place the views controller there. See [Controllers and modules](#controllers-and-modules).                                                                                                                                                                                                                                                                                                                                           |
 | `--page`                | `generate module` in a functional full-stack project: write a guarded page with a loader, action and CSRF form instead of `/api/<name>` routes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `--api`                 | `generate module` with `--page` only: also write the `/api/<name>` controller for callers outside the app. Refused without `--page`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `--fields name:type…`   | `g module`, `g job`, `g event-handler`: name the record's fields instead of the schema's default — `name` for `g module`, `id` for `g job` and `g event-handler` — as `name:string`, `name:number` or `name:boolean` (`?` marks optional). Names follow a strict lowerCamelCase grammar — see [the CLI guide](https://github.com/setu-ts/setu-ts/blob/main/docs/cli.md). Since 0.14.0.                                                                                                                                                                                                                                                      |
 | `--adopt-controllers`   | `generate module`, first module only: move the flat controllers and services into it, rewriting imports and keeping URLs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `--config <path>`       | Load the app from this module instead of `./setu.config.ts`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `--help`, `-h`          | Prints usage.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -558,9 +576,12 @@ confirm no Setu command is running before deleting the named directory.
 Exit codes: `0` success, `1` runtime error (plugin missing, file exists, write failed), `2` usage
 error (unknown command or schematic, missing argument, unknown `--runtime`, an option the command
 does not recognize, or a name that cannot form an identifier — empty after normalization, or
-digit-leading such as `2fa`), and `130` interrupted or cancelled with built-in writes rolled back or
-plugin application shutdown attempted. Incomplete recovery is reported; plugin handlers' external
-side effects are not rolled back.
+digit-leading such as `2fa`), and an interrupted or cancelled run with built-in writes rolled back
+or plugin application shutdown attempted: `130` for SIGINT (Ctrl+C), `143` for SIGTERM and `129` for
+SIGHUP. Incomplete recovery is reported; commands that write nothing to roll back (`build`, `check`,
+`--help`, `--version`) exit at once with the same codes; plugin handlers' external side effects are
+not rolled back. SIGKILL and power loss cannot roll back and may leave files the next run's
+overwrite refusal or `setu check` names.
 
 A relative `--dir` is resolved against the working directory.
 
@@ -674,31 +695,35 @@ CLI-written files that no longer resolve (`setu.E015`).
 
 In a full-stack project, which is modular from the start, `setu g module <name>` writes a
 request-bound module instead: `<name>.token.ts`, a service factory taking the request context, and,
-without `--page`, `/api/<name>` routes and tests that sign a session and send its CSRF token.
-`--page` instead writes a guarded page, `app/routes/_app/<name>._index.tsx`, with a loader, an
-action and a CSRF form, and no `/api` controller; `--page --api` writes both. The action and the API
-share the service's `parse` rule. Pages may import kernel code only as `import type`, from a
-`*.token.ts` module, or from a data module under `src/shared/`, whose own imports the check follows
-(other `src/shared/` modules, `.json` files under `src/shared/`, types, npm packages that are not
-Node builtins, and `@setu-ts/localization-plugin/format`); `setu check` refuses other value imports
-(`setu.E017`), except in React Router `.server` modules confirmed inside `app/`: both the path the
-page is reached by and its real path must be server-only, so a file or directory symlink cannot move
-a page out of the check. Confirmed `.server` modules are skipped entirely, so neither E017 nor an
-oversized-file `setu.E018` is reported for them; a symlink leaving `app/` is still E018. Where the
-file system cannot resolve real paths, nothing is confirmed and `.server` modules are scanned like
-any page. Every path a symlink gives a page directory is scanned, each resolving its relative
-imports from where it sits, as Vite does under `resolve.preserveSymlinks`, and each path's findings
-are reported (and silenced) separately; only a link back to one of its own parent directories is
-skipped. A walk past 4,096 directories, every symlink path counted, reports the rest as `setu.E018`.
-It reads only a page's own imports, not re-exports in files outside `app/`. A page Babel or esbuild
-cannot parse is also `setu.E018`.
+without `--page`, `/api/<name>` routes and tests that sign a session and send its CSRF token. Every
+`/api/<name>` route is behind sign-in: the command writes `src/shared/require-signed-in.ts` once —
+create-only, like the sign-in step — and lists `requireSignedIn` on each route, so an anonymous
+request answers a Problem Details 401 before the handler runs. The generated e2e tests use
+`signedInSession()` and `anonymousSession()` from `test/support/session.ts`. `--page` instead writes
+a guarded page, `app/routes/_app/<name>._index.tsx`, with a loader, an action and a CSRF form, and
+no `/api` controller; `--page --api` writes both. The action and the API share the service's `parse`
+rule. Pages may import kernel code only as `import type`, from a `*.token.ts` module, or from a data
+module under `src/shared/`, whose own imports the check follows (other `src/shared/` modules,
+`.json` files under `src/shared/`, types, npm packages that are not Node builtins, and
+`@setu-ts/localization-plugin/format`); `setu check` refuses other value imports (`setu.E017`),
+except in React Router `.server` modules confirmed inside `app/`: both the path the page is reached
+by and its real path must be server-only, so a file or directory symlink cannot move a page out of
+the check. Confirmed `.server` modules are skipped entirely, so neither E017 nor an oversized-file
+`setu.E018` is reported for them; a symlink leaving `app/` is still E018. Where the file system
+cannot resolve real paths, nothing is confirmed and `.server` modules are scanned like any page.
+Every path a symlink gives a page directory is scanned, each resolving its relative imports from
+where it sits, as Vite does under `resolve.preserveSymlinks`, and each path's findings are reported
+(and silenced) separately; only a link back to one of its own parent directories is skipped. A walk
+past 4,096 directories, every symlink path counted, reports the rest as `setu.E018`. It reads only a
+page's own imports, not re-exports in files outside `app/`. A page Babel or esbuild cannot parse is
+also `setu.E018`.
 
 A module holds `<name>.controller.ts` (`GET /<name>`, `GET /<name>/:id`, `POST /<name>`,
 `PATCH /<name>/:id`), `<name>.service.ts` (an in-memory `Map` the JSDoc says to replace with a
 repository), `<name>.schemas.ts` (only when `validation-plugin` is installed), a CLI-owned
-`index.ts` exporting `register<Pascal>Module(router, services?)`, and — on socket targets —
-`<name>.test.ts` and `<name>.e2e.test.ts`. A class-based module adds `<name>.module.ts`, its
-`@Module` declaration. The CLI-owned `src/modules/index.ts` exports
+`index.ts` exporting `register<Pascal>Module(router, services?)`, and `<name>.test.ts` and
+`<name>.e2e.test.ts` (a full-stack module on Workers gets only the e2e test). A class-based module
+adds `<name>.module.ts`, its `@Module` declaration. The CLI-owned `src/modules/index.ts` exports
 `registerModules(router, services?)`, which every modular config calls, and in class-based projects
 also `MODULES` for `DecoratorPlugin({ modules })`.
 
@@ -716,14 +741,16 @@ is app-wide and refuses the flag.
 `src/shared/schemas/<name>.schemas.ts` — or `src/modules/<module>/<name>.schemas.ts` with `--module`
 — and never edits an existing file; a second run is the ordinary overwrite refusal.
 
-`setu new` emits `test/support/server.ts` (CLI-owned; boots `createApp()` on a free loopback port)
-and `test/e2e/app.e2e.test.ts` on every socket target; a Cloudflare Workers scaffold emits neither.
-`g module` adds `<name>.test.ts`, which drives the module in-process through
-`createTestApp({ app: await createApp() })` — it boots the whole composition, so a plugin that needs
-a live backend needs one in the test too (substitute it with `createTestApp`'s `overrides` or
-`without`) — and `<name>.e2e.test.ts` over real HTTP on socket targets. The tasks split the two:
-`test` runs every `*.test.ts` except `*.e2e.test.ts`; `test:e2e` runs only `*.e2e.test.ts` over real
-HTTP.
+`setu new` emits `test/support/server.ts` (CLI-owned; boots `createApp()` on a free loopback port —
+on a Workers scaffold, the real Worker on workerd through wrangler) and `test/e2e/app.e2e.test.ts`
+on every scaffold. `g module` adds `<name>.test.ts` (except a full-stack module on Workers) — a
+full-stack module's test drives its service directly through `createTestContext()`, a Workers
+module's boots the Worker through `startTestServer()`, and every other scaffold's goes through
+`createTestApplication()` from `test/support/app.ts` (which boots the whole composition, so a plugin
+that needs a live backend needs one in the test too; substitute it with the `overrides` or `without`
+options inside `test/support/app.ts`) — and `<name>.e2e.test.ts` over real HTTP. The tasks split the
+two: `test` runs every `*.test.ts` except `*.e2e.test.ts`; `test:e2e` runs only `*.e2e.test.ts` over
+real HTTP.
 
 The `rest` template's sample is `src/controllers/greeting.controller.ts` and
 `src/services/greeting.service.ts`, exactly where `g controller` and `g service` write in a new

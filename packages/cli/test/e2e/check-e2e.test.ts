@@ -250,3 +250,46 @@ it('reports an unreadable artifact, and sync keeps the barrel import it cannot v
   await nodeFs.writeFile(barrelPath, '');
   expect((await run(['check', '--dir', project])).err).toContain('setu.E013');
 });
+
+it('V13-18 reports E020 for a class artifact the module declaration does not list', async () => {
+  expect((await run(['new', 'shop', '--template', 'class-based'])).code).toBe(0);
+  const project = `${root}/shop`;
+  expect(
+    (await run(['generate', 'module', 'orders', '--dir', project, '--adopt-controllers'])).code,
+  ).toBe(0);
+  const declaration = `${project}/src/modules/orders/orders.module.ts`;
+  const original = await nodeFs.readFile(declaration, 'utf8');
+  // A spread is not a plain array the CLI can edit, so the service is written
+  // with advice and the declaration does not list it.
+  await nodeFs.writeFile(
+    declaration,
+    original.replace(/providers: \[[^\]]*\]/, 'providers: [...SHARED]'),
+  );
+  expect(
+    (await run(['generate', 'service', 'x', '--module', 'orders', '--dir', project])).code,
+  ).toBe(0);
+  // Back to a plain array that still does not name XService: the spread is
+  // undecidable, so the scanner proves nothing; the plain array decides.
+  await nodeFs.writeFile(declaration, original);
+  const checked = await run(['check', '--dir', project]);
+  expect(checked.code).toBe(1);
+  expect(checked.err).toContain('setu.E020');
+  expect(checked.err).toContain(
+    'src/modules/orders/x.service.ts: XService is not listed in @Module({ providers }) in src/modules/orders/orders.module.ts; add it there.',
+  );
+  // Listing the class in the array clears the finding — with the IMPORT the
+  // array entry needs, or the fixed file would not compile. Keep every provider
+  // the adoption already listed (GreetingService) and ADD XService beside them.
+  await nodeFs.writeFile(
+    declaration,
+    original
+      .replace(
+        "import { Module } from '@setu-ts/decorator-plugin';",
+        "import { Module } from '@setu-ts/decorator-plugin';\nimport { XService } from './x.service.ts';",
+      )
+      .replace(/providers: \[([^\]]*)\]/, 'providers: [$1, XService]'),
+  );
+  const fixed = await run(['check', '--dir', project]);
+  expect(fixed.err).not.toContain('setu.E020');
+  expect(fixed.code).toBe(0);
+}, 120_000);

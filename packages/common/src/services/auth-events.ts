@@ -1,6 +1,6 @@
 /**
  * Authentication events — the subscription seam `@setu-ts/auth-plugin`
- * serves under `CAPABILITIES.AUTH_EVENTS` (M148 D5): sign-in completions,
+ * serves under `CAPABILITIES.AUTH_EVENTS`: sign-in completions,
  * refusals and sign-outs, so a consumer — the audit
  * plugin's `record.authentication` is the intended one — sees the sign-in
  * trail without the application wiring anything. Nothing is reported for a

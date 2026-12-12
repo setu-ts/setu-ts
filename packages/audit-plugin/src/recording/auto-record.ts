@@ -1,10 +1,10 @@
 /**
- * Automatic recording (M148 D5/D6) — the subscriptions `AuditPlugin` opens
+ * Automatic recording — the subscriptions `AuditPlugin` opens
  * at `onInit` when `record` is configured: against the data-change source for
  * `record.dataChanges` (`CAPABILITIES.DATA_CHANGES` itself, or the derived
  * `data-changes.<connection>` token when a named `DatabasePlugin` instance is
- * named, M148 D16(b)), and against auth-plugin's `CAPABILITIES.AUTH_EVENTS`
- * for `record.authentication` (M148 D5) — each sign-in completion, refusal
+ * named), and against auth-plugin's `CAPABILITIES.AUTH_EVENTS`
+ * for `record.authentication` — each sign-in completion, refusal
  * and sign-out the source delivers (best-effort: the source drops events
  * past its backlog cap and skips a listener whose call outlived its limit),
  * as `{ action, resource: 'session', result, userId?,
@@ -51,7 +51,7 @@ export const AUTHENTICATION_RECORD_WARNING =
  * Refuses, by name, when the configured family has no source to subscribe to:
  * the token the source is registered under — `CAPABILITIES.DATA_CHANGES`, or
  * the derived `data-changes.<connection>` a named `DatabasePlugin` instance
- * registers (M148 D16(b)) — when no such plugin is, and a storage without
+ * registers — when no such plugin is, and a storage without
  * `appendIn` when the audit row could not join the write's own transaction.
  * The database storage's own table is removed from the watch list — the audit
  * table is never recorded, even when listed — and when nothing is left the
@@ -154,8 +154,8 @@ export function dataChangeResourceId(id: EntityKey | undefined): string | undefi
 }
 
 /**
- * Opens the authentication-event recording for one configured `AuditPlugin`
- * (M148 D5): the subscription against `CAPABILITIES.AUTH_EVENTS` that
+ * Opens the authentication-event recording for one configured `AuditPlugin`:
+ * the subscription against `CAPABILITIES.AUTH_EVENTS` that
  * `record.authentication` configures.
  *
  * Refuses, by name, when no auth plugin registered the source: without

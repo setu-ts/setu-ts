@@ -137,7 +137,11 @@ describe('schematic registry', () => {
   it('every registered factory emits TypeScript under src/', () => {
     for (const { name } of listSchematics()) {
       for (const file of getSchematic(name)!.factory(deriveNames('order-item'), options())) {
-        expect(file.path.startsWith('src/') || file.path === 'test/support/server.ts').toBe(true);
+        expect(
+          file.path.startsWith('src/') ||
+            file.path === 'test/support/server.ts' ||
+            file.path === 'test/support/app.ts',
+        ).toBe(true);
         expect(file.path.endsWith('.ts')).toBe(true);
       }
     }

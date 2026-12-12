@@ -76,6 +76,10 @@ function lines(finding: Finding): readonly string[] {
           : `  import { ${f.symbol} } from './${f.module}/index.ts';`,
         f.mode === 'class-based' ? `  ${f.symbol} in MODULES` : `  ${f.symbol}(router, services);`,
       ];
+    case 'module-declaration-missing':
+      return [
+        `${escapeName(f.path)}: ${escapeName(f.className)} is not listed in @Module({ ${f.property} }) in ${escapeName(f.moduleFile)}; add it there.`,
+      ];
     case 'unwired': {
       const symbol = f.symbols.join(', ');
       if (f.stop !== undefined && f.uncheckedProviders !== undefined)
@@ -301,6 +305,18 @@ export function renderGenerateFindings(
       (f) => f.kind === 'module-inactive' && f.module === options.module,
     );
     for (const f of inactive === undefined ? diagnosis.moduleWiring : [inactive]) selected.push(f);
+    // Every class artifact in the module that the declaration does not list is
+    // reported here, like the module's own activation (E009) — not only one
+    // this run wrote, and a silenced finding too: generate does not read
+    // `.setu-ts/check.json`, which `setu check` and `setu sync` apply. One
+    // push per finding: a crafted module can carry more than one call's
+    // argument list can hold.
+    for (const f of diagnosis.findings)
+      if (
+        f.kind === 'module-declaration-missing' &&
+        f.path.startsWith(`src/modules/${options.module}/`)
+      )
+        selected.push(f);
   }
   // An unreadable config is one fact: every site this run touches shares one line
   // naming all their symbols, where the first of them stood.

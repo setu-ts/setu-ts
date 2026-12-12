@@ -23,6 +23,7 @@
 
 import type { TargetRuntime } from '../constants.ts';
 import type { DerivedNames } from '../utils/names.ts';
+import { examplePayloadObject, fieldExampleValue, type Field } from '../utils/fields.ts';
 import { stringLiteral } from '../workspace/runtime-profile.ts';
 
 /** How a generated test reaches `describe`, `it` and `expect` on one runtime. */
@@ -86,6 +87,38 @@ export function renderEquals(runtime: TargetRuntime, actual: string, expected: s
     return `assert.deepStrictEqual(${actual}, ${expected});`;
   }
   return `expect(${actual}).toEqual(${expected});`;
+}
+
+/**
+ * Path of the application-owned helper every non-Workers generated test builds
+ * its application through. `setu new` and `g module` write it when absent.
+ */
+export const APP_SUPPORT_PATH = 'test/support/app.ts';
+
+/**
+ * Renders the application-owned test-application helper.
+ *
+ * @returns The create-only `test/support/app.ts` contents
+ */
+export function renderTestAppSupport(): string {
+  return `import { createTestApp } from '@setu-ts/testing';
+import type { IKernelApplication } from '@setu-ts/kernel';
+
+import { createApp } from '../../setu.config.ts';
+
+/**
+ * This file belongs to the application: setu writes it once and never overwrites
+ * it. Every generated test that boots the application in process (\`npm test\`)
+ * builds it here, so one edit keeps them all offline: when \`setu add\` wires
+ * a backend the tests cannot reach, its note shows the \`without\`/\`overrides\`
+ * to add inside this function. (A full-stack module's \`<name>.test.ts\` drives
+ * its service directly and does not import this file.) The \`*.e2e.test.ts\`
+ * files boot the real application through \`test/support/server.ts\` instead.
+ */
+export async function createTestApplication(): Promise<IKernelApplication> {
+  return createTestApp({ app: await createApp() });
+}
+`;
 }
 
 /**
@@ -178,9 +211,44 @@ export async function startTestServer(): Promise<
 `;
 }
 
-/** Module contract that survives replacing the in-memory store. */
-export function renderModuleTest(names: DerivedNames, runtime: TargetRuntime): string {
+/**
+ * The example create payload, the record type and the assertion a module test
+ * uses. Without `--fields` it is today's `{ name: 'Example' }`; with fields it
+ * carries one value per REQUIRED field and asserts the first required field —
+ * or only the `id` when every field is optional.
+ */
+function moduleExample(
+  fields: readonly Field[] | undefined,
+  runtime: TargetRuntime,
+): { readonly payload: string; readonly recordType: string; readonly assertion: string } {
   const eq = (actual: string, expected: string): string => renderEquals(runtime, actual, expected);
+  if (fields === undefined) {
+    return {
+      payload: "{ name: 'Example' }",
+      recordType: '{ id: string; name: string }',
+      assertion: eq('record.name', "'Example'"),
+    };
+  }
+  const payload = examplePayloadObject(fields);
+  const first = fields.find((field) => !field.optional);
+  if (first === undefined) {
+    return { payload, recordType: '{ id: string }', assertion: eq('typeof record.id', "'string'") };
+  }
+  return {
+    payload,
+    recordType: `{ id: string; ${first.name}: ${first.type} }`,
+    assertion: eq(`record.${first.name}`, fieldExampleValue(first)),
+  };
+}
+
+/** Module contract that survives replacing the in-memory store. */
+export function renderModuleTest(
+  names: DerivedNames,
+  runtime: TargetRuntime,
+  fields?: readonly Field[],
+): string {
+  const eq = (actual: string, expected: string): string => renderEquals(runtime, actual, expected);
+  const example = moduleExample(fields, runtime);
   if (runtime === 'cloudflare-workers') {
     return `${testHarnessFor(runtime).imports}
 import { startTestServer } from '../../../test/support/server.ts';
@@ -196,11 +264,11 @@ describe('${names.kebab} module', () => {
       const created = await fetch(server.baseUrl + '/${names.kebab}', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ name: 'Example' }),
+        body: JSON.stringify(${example.payload}),
       });
       ${eq('created.status', '201')}
-      const record: { id: string; name: string } = await created.json();
-      ${eq('record.name', "'Example'")}
+      const record: ${example.recordType} = await created.json();
+      ${example.assertion}
       const read = await fetch(server.baseUrl + '/${names.kebab}/' + record.id);
       ${eq('read.status', '200')}
       ${eq('await read.json()', 'record')}
@@ -212,12 +280,11 @@ describe('${names.kebab} module', () => {
 `;
   }
   return `${testHarnessFor(runtime).imports}
-import { createTestApp } from '@setu-ts/testing';
-import { createApp } from '../../../setu.config.ts';
+import { createTestApplication } from '../../../test/support/app.ts';
 
 describe('${names.kebab} module', () => {
   it('lists records and reads a created record back', async () => {
-    const app = await createTestApp({ app: await createApp() });
+    const app = await createTestApplication();
     try {
       const list = await app.inject({ method: 'GET', url: '/${names.kebab}' });
       ${eq('list.statusCode', '200')}
@@ -225,11 +292,11 @@ describe('${names.kebab} module', () => {
       const created = await app.inject({
         method: 'POST',
         url: '/${names.kebab}',
-        body: { name: 'Example' },
+        body: ${example.payload},
       });
       ${eq('created.statusCode', '201')}
-      const record = created.json<{ id: string; name: string }>();
-      ${eq('record.name', "'Example'")}
+      const record = created.json<${example.recordType}>();
+      ${example.assertion}
       const read = await app.inject({ method: 'GET', url: \`/${names.kebab}/\${record.id}\` });
       ${eq('read.statusCode', '200')}
       ${eq('read.json()', 'record')}
@@ -247,8 +314,18 @@ export function renderModuleE2e(
   runtime: TargetRuntime,
   validation: boolean,
   openapi: boolean,
+  fields?: readonly Field[],
 ): string {
   const eq = (actual: string, expected: string): string => renderEquals(runtime, actual, expected);
+  const example = moduleExample(fields, runtime);
+  // \`{}\` is refused only while a field is required; with every field optional
+  // the first one is sent with a value of the wrong type instead.
+  const allOptional = fields !== undefined && fields.every((field) => field.optional);
+  const wrong = fields?.[0];
+  const invalidBody =
+    allOptional && wrong !== undefined
+      ? `JSON.stringify({ ${wrong.name}: ${wrong.type === 'string' ? '42' : "'x'"} })`
+      : "'{}'";
   return `${testHarnessFor(runtime).imports}
 import { startTestServer } from '../../../test/support/server.ts';
 
@@ -259,15 +336,15 @@ describe('${names.kebab} e2e', () => {
       const created = await fetch(server.baseUrl + '/${names.kebab}', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ name: 'Example' }),
+        body: JSON.stringify(${example.payload}),
       });
       ${eq('created.status', '201')}
-      const record: { id: string; name: string } = await created.json();
-      ${eq('record.name', "'Example'")}
+      const record: ${example.recordType} = await created.json();
+      ${example.assertion}
       const read = await fetch(server.baseUrl + '/${names.kebab}/' + record.id);
       ${eq('read.status', '200')}
       ${eq('await read.json()', 'record')}
-      ${validation ? `const invalid = await fetch(server.baseUrl + '/${names.kebab}', {\n        method: 'POST',\n        headers: { 'content-type': 'application/json' },\n        body: '{}',\n      });\n      ${eq('invalid.status', '400')}\n      await invalid.text();` : ''}
+      ${validation ? `const invalid = await fetch(server.baseUrl + '/${names.kebab}', {\n        method: 'POST',\n        headers: { 'content-type': 'application/json' },\n        body: ${invalidBody},\n      });\n      ${eq('invalid.status', '400')}\n      await invalid.text();` : ''}
       ${openapi ? `const spec = await fetch(server.baseUrl + '/openapi.json');\n      const document: { paths: Record<string, unknown> } = await spec.json();\n      ${eq(`Object.hasOwn(document.paths, '/${names.kebab}')`, 'true')}` : ''}
     } finally {
       await server.stop();

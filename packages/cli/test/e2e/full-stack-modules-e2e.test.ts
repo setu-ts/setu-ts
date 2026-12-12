@@ -173,7 +173,7 @@ it(
         const record = (await seeded.json()) as { id: string; name: string };
         // V12-90: application errors pass through the starter's RFC 9457 renderer.
         for (const [path, init, status, title, detail] of [
-          ['/api/notes/missing', {}, 404, 'Not Found', 'Notes not found.'],
+          ['/api/notes/missing', { headers: { cookie } }, 404, 'Not Found', 'Notes not found.'],
           [
             '/api/notes',
             {
@@ -213,7 +213,9 @@ it(
         const page = await fetch(`${origin}/notes`, { headers: { cookie } });
         const html = await page.text();
         // (3) The API returns the same list.
-        const api = (await (await fetch(`${origin}/api/notes`)).json()) as {
+        const api = (await (
+          await fetch(`${origin}/api/notes`, { headers: { cookie } })
+        ).json()) as {
           items: { id: string; name: string }[];
         };
         // The template's own module: page and API agree too.

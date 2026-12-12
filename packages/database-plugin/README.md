@@ -1777,7 +1777,7 @@ to 400 when the call names an entity. The same status can require different clie
 | Unavailable: SQLSTATE class `08`, `57P01`/`57P03`, Prisma `P1001`/`P2028`, adapter kind `DatabaseNotReachable`, mysql2 `ER_SERVER_SHUTDOWN`, libsql `SQLITE_BUSY`, MongoDB network/server-selection/wait-queue/pool-cleared names, Bigtable gRPC `14`, Cosmos `429`/`503`, `NetworkingError` and the connection-fault errno family | `DatabaseUnavailableError`, reason `unreachable`      | 503           |
 | Connection limit: SQLSTATE `53300`, Prisma `P2037`, adapter kind `TooManyConnections`, mysql2 `ER_CON_COUNT_ERROR`/`ER_TOO_MANY_USER_CONNECTIONS`                                                                                                                                                                                  | `DatabaseUnavailableError`, reason `unreachable`      | 503           |
 | pg-pool acquire timeout: exact message `timeout exceeded when trying to connect`, with no string code in the chain                                                                                                                                                                                                                 | `DatabaseUnavailableError`, reason `pool-saturated`   | 503           |
-| Per-tenant pool wait: `acquireTimeoutMs` elapsed at the `maxOpen` bound, no slot freed (M148 D39)                                                                                                                                                                                                                                  | `DatabaseUnavailableError`, reason `pool-saturated`   | 503           |
+| Per-tenant pool wait: `acquireTimeoutMs` elapsed at the `maxOpen` bound, no slot freed                                                                                                                                                                                                                                             | `DatabaseUnavailableError`, reason `pool-saturated`   | 503           |
 | New pg connection handshake timeout: `Connection terminated due to connection timeout`, with no string code in the chain                                                                                                                                                                                                           | `DatabaseUnavailableError`, reason `unreachable`      | 503           |
 | Bound elapsed: `Query read timeout`, `TimeoutError`, Cosmos `code: 'TimeoutError'`, Bigtable gRPC `4` (`DEADLINE_EXCEEDED`), Prisma `P1008`, adapter kind `SocketTimeout`, MongoDB `MongoNetworkTimeoutError`/`MongoOperationTimeoutError`                                                                                         | `DatabaseTimeoutError`, reason `bound`                | 504           |
 | Connection lost mid-call: Prisma `P1017`, adapter kind `ConnectionClosed`, mysql2 `PROTOCOL_CONNECTION_LOST`, the pg terminated-connection anchor, namespaced mariadb `45009`, or `TimeoutError` with `ECONNRESET`/`EPIPE`                                                                                                         | `DatabaseTimeoutError`, reason `connection-lost`      | 504           |
@@ -1804,7 +1804,7 @@ Under `rfc9457`, classified errors carry a problem `type` from `DATABASE_PROBLEM
 distinguishes `write-conflict` from `lock-timeout`, and `DatabaseTimeoutError.reason` distinguishes
 `bound` from `connection-lost`. A pg-pool acquire timeout is `DatabaseUnavailableError` with
 `reason: 'pool-saturated'` and type `database-pool-saturated` — so is the tenant pool's bounded
-acquire wait (M148 D39); other unavailable failures use `reason: 'unreachable'` and type
+acquire wait; other unavailable failures use `reason: 'unreachable'` and type
 `database-unavailable`. The mariadb pool timeout `45028` stays `unreachable`. Repository value
 refusals include SQLSTATE `22001`, Prisma `P2000`/`P2020` and `LengthMismatch`/`ValueOutOfRange`,
 and mysql2 length/range codes, as `InvalidFieldValueError`. See
@@ -2116,11 +2116,11 @@ transaction of a DIFFERENT `DatabaseService` — a per-tenant service — is nev
 If the inner work throws, the whole transaction becomes rollback-only: the error propagates, and if
 the outer work catches it and returns anyway, the outer transaction rolls back and the outer
 `transaction()` call rejects with `TransactionRollbackOnlyError`. A rejected data-change delivery —
-a listener rejection, caught or not (D35) — marks the transaction rollback-only the same way, so a
-work that swallows it still gets `TransactionRollbackOnlyError` at commit. A nested call cannot
-change the outer transaction's isolation: asking for a level the outer transaction is not running at
-throws `NestedTransactionOptionsError` before the nested work runs. Both are programmer errors with
-no status hint: each stays a masked `500`.
+a listener rejection, caught or not — marks the transaction rollback-only the same way, so a work
+that swallows it still gets `TransactionRollbackOnlyError` at commit. A nested call cannot change
+the outer transaction's isolation: asking for a level the outer transaction is not running at throws
+`NestedTransactionOptionsError` before the nested work runs. Both are programmer errors with no
+status hint: each stays a masked `500`.
 
 Without `createAsyncContext` on the runtime, every nested call keeps opening its own transaction, as
 before; `DatabasePlugin` logs one `warn` at registration naming the missing seam. Every runtime
@@ -2210,17 +2210,16 @@ no-op. A non-array `entities` — a string is refused, not iterated — an empty
 or empty entity throws `TypeError` before anything is registered. Listeners run in subscription
 order, one at a time, AFTER the write returned and INSIDE the write's own transaction; the first
 rejection propagates unchanged and later listeners do not run, so a listener failure rolls the write
-back — and, since D35, whether or not the work sees it: a rejection the work catches inside
-`db.transaction(...)` marks the transaction rollback-only, so the commit throws
-`TransactionRollbackOnlyError` and the write is rolled back anyway. A watched entity's write made
-OUTSIDE a transaction runs in its own transaction, so the write and its listeners are atomic with
-each other. The same write through a `db.getRepository()` repository INSIDE an open transaction of
-the same service throws `OuterWriteInTransactionError` before any transaction opens, because a
-second transaction could wait on the first forever. The refusal reads the service's ambient context,
-so on a runtime without `createAsyncContext` nothing is refused and the second transaction can still
-wait on the first. Nothing is written, and catching it does not make the open transaction
-rollback-only. Write through `uow.getRepository()` inside the transaction, or after it ends.
-Unwatched entities are unaffected.
+back whether or not the work sees it: a rejection the work catches inside `db.transaction(...)`
+marks the transaction rollback-only, so the commit throws `TransactionRollbackOnlyError` and the
+write is rolled back anyway. A watched entity's write made OUTSIDE a transaction runs in its own
+transaction, so the write and its listeners are atomic with each other. The same write through a
+`db.getRepository()` repository INSIDE an open transaction of the same service throws
+`OuterWriteInTransactionError` before any transaction opens, because a second transaction could wait
+on the first forever. The refusal reads the service's ambient context, so on a runtime without
+`createAsyncContext` nothing is refused and the second transaction can still wait on the first.
+Nothing is written, and catching it does not make the open transaction rollback-only. Write through
+`uow.getRepository()` inside the transaction, or after it ends. Unwatched entities are unaffected.
 
 `before` is read — one extra `findById` — only when a subscriber asked for it: one extra read per
 watched update and delete, never on `create`. The read runs through the same classified path as the

@@ -1,5 +1,5 @@
 /**
- * The tenant data-store bridge's DATABASE arm (M148), over per-tenant fake
+ * The tenant data-store bridge's DATABASE arm, over per-tenant fake
  * adapters: isolation, LRU eviction closing the least recently used IDLE
  * service, an in-use service never closed (and an extra one staying open while
  * every service is in use), concurrent first use for one tenant building once
@@ -267,7 +267,7 @@ function databaseWorld(options?: {
   return { store, adapters, builds, optionsByTenant };
 }
 
-describe('tenant database arm — isolation (M148)', () => {
+describe('tenant database arm — isolation', () => {
   it('keeps every tenant inside its own database', async () => {
     const { store, adapters } = databaseWorld();
     await store.create('a', 'Note', { id: '1', body: 'A' });
@@ -301,7 +301,7 @@ describe('tenant database arm — isolation (M148)', () => {
   });
 });
 
-describe('tenant database arm — the LRU bound (M148)', () => {
+describe('tenant database arm — the LRU bound', () => {
   it('closes the least recently used IDLE service when the bound is exceeded', async () => {
     const { store, adapters } = databaseWorld({ maxOpen: 2 });
     await store.create('a', 'Note', { id: '1' });
@@ -375,7 +375,7 @@ describe('tenant database arm — the LRU bound (M148)', () => {
   });
 });
 
-describe('tenant database arm — building (M148)', () => {
+describe('tenant database arm — building', () => {
   it('builds once for concurrent first use of one tenant, and two for two tenants that never cross', async () => {
     const { store, builds, adapters } = databaseWorld();
     await Promise.all([
@@ -525,7 +525,7 @@ describe('tenant database arm — building (M148)', () => {
   });
 });
 
-describe('tenant database arm — the tenant id grammar (M148 D20, D28)', () => {
+describe('tenant database arm — the tenant id grammar', () => {
   /**
    * Ids outside the grammar, as a JavaScript caller hands them over. The
    * table IS the contract: every entry must be refused with a
@@ -609,7 +609,7 @@ describe('tenant database arm — the tenant id grammar (M148 D20, D28)', () => 
     }
   });
 
-  it('answers a refused id 404, the registry unknown-tenant answer (M148 D28)', async () => {
+  it('answers a refused id 404, the registry unknown-tenant answer', async () => {
     const { store } = databaseWorld();
     for (const [label, id] of REFUSED) {
       const error = await store
@@ -636,7 +636,7 @@ describe('tenant database arm — the tenant id grammar (M148 D20, D28)', () => 
   });
 });
 
-describe('tenant database arm — close (M148)', () => {
+describe('tenant database arm — close', () => {
   it('closes every open service and refuses later acquires', async () => {
     const { store, adapters } = databaseWorld();
     await store.create('a', 'Note', { id: '1' });
@@ -743,7 +743,7 @@ describe('tenant database arm — close (M148)', () => {
   });
 });
 
-describe('tenant database arm — the pool under churn and shutdown (M148 CodeRabbit round 1)', () => {
+describe('tenant database arm — the pool under churn and shutdown', () => {
   /**
    * Builds a `TenantDatabases` pool directly — the object the data store
    * drives — so a test can gate `onClose` and count the per-tenant services
@@ -1888,7 +1888,7 @@ describe('tenant database arm — data changes through the application registry'
   });
 });
 
-describe('tenant database arm — option validation and refusals (M148)', () => {
+describe('tenant database arm — option validation and refusals', () => {
   const databases = (): DatabasePluginOptions => ({ type: 'memory' });
 
   it('throws RangeError when maxOpen is not an integer >= 1', () => {

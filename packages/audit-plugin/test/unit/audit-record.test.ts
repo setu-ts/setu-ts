@@ -369,7 +369,7 @@ describe('toAuditRow / fromAuditRow', () => {
   });
 });
 
-describe('fromAuditRow — the integrity column (M148 D25)', () => {
+describe('fromAuditRow — the integrity column', () => {
   /** A row whose only varying field is the `integrity` column. */
   const baseRow: Record<string, unknown> = {
     id: '1',
@@ -417,7 +417,7 @@ describe('fromAuditRow — the integrity column (M148 D25)', () => {
 
   it('leaves metadata parsing as it is', () => {
     // Only the integrity column changed: a corrupt metadata column still
-    // throws, exactly as before (M148 D25 scoped the fix to `integrity`).
+    // throws, exactly as before.
     expect(() => fromAuditRow({ ...baseRow, metadata: '{not json' })).toThrow(SyntaxError);
   });
 });
