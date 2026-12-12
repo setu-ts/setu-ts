@@ -74,13 +74,13 @@ describe('CAPABILITIES — M98i cache diagnostics', () => {
   });
 });
 
-describe('CAPABILITIES — M148 data-change hooks', () => {
+describe('CAPABILITIES — data-change hooks', () => {
   it('exposes the data-changes token in kebab-case', () => {
     expect(CAPABILITIES.DATA_CHANGES).toBe('data-changes');
   });
 });
 
-describe('CAPABILITIES — M148 transaction scope', () => {
+describe('CAPABILITIES — transaction scope', () => {
   it('exposes the transaction-scope token in kebab-case', () => {
     expect(CAPABILITIES.TRANSACTION_SCOPE).toBe('transaction-scope');
   });

@@ -260,7 +260,7 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
           formatted.map((file) => file.path),
           deps.error,
         );
-        if (args.flags['dry-run'] === true) return reportDryRunPlan(deps, formatted);
+        if (args.flags['dry-run'] === true) return reportDryRunPlan(deps, formatted, dir);
         // A module index that lost its marker line since the diagnosis is the
         // project's own by now (D16): refuse the whole write, as a dry run would.
         const refused = await findExisting(deps.fs, formatted);

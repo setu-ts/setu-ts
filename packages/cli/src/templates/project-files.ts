@@ -50,6 +50,8 @@ import {
   testHarnessFor,
   renderTestServer,
   renderAppE2e,
+  renderTestAppSupport,
+  APP_SUPPORT_PATH,
 } from '../schematics/test-harness.ts';
 import { exactFrameworkSpecifier, frameworkSpecifier } from './framework-specifier.ts';
 import { generateSecret } from './secret.ts';
@@ -920,7 +922,7 @@ function workersEntry(
   // process-wide — bindings and variables arrive as the `env` argument below —
   // so a factory-composed app would otherwise resolve its configuration from
   // nothing, and a plugin-list app would register a RuntimePlugin whose
-  // `runtime.env` is empty. A failed boot is NOT permanent (M70l X9-8): only a
+  // `runtime.env` is empty. A failed boot is NOT permanent: only a
   // SUCCESSFUL boot is memoised, so a transient failure is retried on the next
   // request instead of being cached for the isolate's life.
   // THE import lives here and nowhere else. `setu commands` loads
@@ -950,7 +952,7 @@ function workersEntry(
   // and one earlier defect:
   // - A FAILED boot is never cached. `??= boot(env)` cached the raw promise, so
   //   ONE failed boot — a mistyped binding, a broker briefly down at cold start
-  //   — was permanent for the isolate's life (M70l X9-8).
+  //   — was permanent for the isolate's life.
   // - Bindings can change without a new isolate. Cloudflare may keep an
   //   isolate running across a bindings-only deploy, so an application built
   //   from one `env` would keep its bindings forever. Apps are keyed by the
@@ -1139,7 +1141,7 @@ export default {
         }
       });
     } catch (error) {
-      // A failed boot must not leak the stack to the client (M70l X9-8): the
+      // A failed boot must not leak the stack to the client: the
       // body is generic and the real error goes to the platform's logs. 503,
       // because the instance genuinely has no application to serve with.
       console.error('setu: application failed to start', error);
@@ -2363,12 +2365,11 @@ describe('application composition', () => {
 });
 `
       : `${testHarnessFor(runtime).imports}
-import { createTestApp } from '@setu-ts/testing';
-import { createApp } from '../setu.config.ts';
+import { createTestApplication } from './support/app.ts';
 
 describe('application composition', () => {
   it('serves its smoke-test endpoint', async () => {
-    const app = await createTestApp({ app: await createApp() });
+    const app = await createTestApplication();
     try {
       const response = await app.inject({ method: 'GET', url: '${path}' });
       ${renderEquals(runtime, 'response.statusCode', '200')}${ssrProbe}
@@ -2379,6 +2380,12 @@ describe('application composition', () => {
 });
 `;
   files.push({ path: 'test/app.test.ts', contents: appTest });
+  // Written once: test/app.test.ts and every later `g module` test build the
+  // application through it, so `setu add`'s offline note names one file (D3).
+  // A Workers project's tests boot the Worker and take no such file.
+  if (runtime !== 'cloudflare-workers') {
+    files.push({ path: APP_SUPPORT_PATH, createOnly: true, contents: renderTestAppSupport() });
+  }
 
   if (runtime === 'deno') {
     // A workspace member is the only caller that passes a port, and a member's

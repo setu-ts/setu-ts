@@ -119,7 +119,7 @@ describe('barrel exports', () => {
     expect(typeof query).toBe('function');
   });
 
-  // M148 D7/D6: the integrity verifier, its result type, the two option
+  // The integrity verifier, its result type, the two option
   // types, and the integrity stamp on `StoredAuditEntry` are all nameable
   // through the barrel — a runtime-only assertion would leave a dropped type
   // export green.

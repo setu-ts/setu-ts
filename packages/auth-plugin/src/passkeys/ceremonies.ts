@@ -147,7 +147,7 @@ export type RegistrationOutcome =
  * The fixed reasons the AUTHENTICATION ceremony can refuse with: the subset
  * of {@linkcode PasskeyRefusal} without the registration-only codes. Every
  * member is also an `AuthenticationEventReason`, so a refusal is reportable
- * as a sign-in failure event (M148 D5) without a cast.
+ * as a sign-in failure event without a cast.
  *
  * @since 0.14.0
  */
@@ -861,7 +861,7 @@ export class PasskeyCeremonies {
     const known: { userId: string | undefined } = { userId: undefined };
     const outcome = await this.#verifyAuthentication(ctx, body, known);
     if (outcome.ok === false) {
-      // M148 D5: the refusal is reported after it is decided and before the
+      // The refusal is reported after it is decided and before the
       // route answers. The event carries the method, the fixed reason, and
       // the server-known principal only — never the submitted credential,
       // its id, or anything the client sent.
@@ -1029,7 +1029,7 @@ export class PasskeyCeremonies {
         // left to complete.
         return { ok: false, reason: 'pending-missing' };
       }
-      // M148 D5: the completed sign-in — the passkey was the second factor —
+      // The completed sign-in — the passkey was the second factor —
       // is reported HERE, because the promotion seam is synchronous by
       // contract. The pending principal is server-side knowledge independent
       // of the submitted assertion; a refusal above reports through

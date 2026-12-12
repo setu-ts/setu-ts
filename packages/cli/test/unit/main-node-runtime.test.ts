@@ -64,7 +64,7 @@ it('V13-148 probes process liveness without signalling and counts EPERM as alive
 it('V13-148 releases the project lock after SIGINT during a generated write', async () => {
   const fs = createFakeFs({ '/work/package.json': '{}' });
   const err = createRecorder();
-  let interrupt: () => void = () => {};
+  const handlers = new Map<string, () => void>();
   const host: MainProcess = {
     args: ['g', 'service', 'billing'],
     cwd: () => '/work',
@@ -78,15 +78,15 @@ it('V13-148 releases the project lock after SIGINT during a generated write', as
     await runMain(
       {
         now: () => 0,
+        hrtime: () => 0,
         onSignal: (signal, handler) => {
-          expect(signal).toBe('SIGINT');
-          interrupt = handler;
+          handlers.set(signal, handler);
         },
         fs: {
           ...fs,
           writeFile: async (path, bytes) => {
             await fs.writeFile(path, bytes);
-            if (path.endsWith('/billing.service.ts')) interrupt();
+            if (path.endsWith('/billing.service.ts')) handlers.get('SIGINT')!();
           },
         },
       },
@@ -97,6 +97,47 @@ it('V13-148 releases the project lock after SIGINT during a generated write', as
   expect(fs.has('/work/src/services/billing.service.ts')).toBe(false);
   expect(fs.read('/work/package.json')).toBe('{}');
   await expect(fs.stat('/work/.setu-ts/write.lock')).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it.each([
+  ['SIGINT', 130],
+  ['SIGTERM', 143],
+  ['SIGHUP', 129],
+] as const)('V13-147 %s aborts the run, rolls back and exits %i', async (signal, code) => {
+  const fs = createFakeFs({ '/work/package.json': '{}' });
+  const err = createRecorder();
+  const handlers = new Map<string, () => void>();
+  const host: MainProcess = {
+    args: ['g', 'service', 'billing'],
+    cwd: () => '/work',
+    isTerminal: () => false,
+    prompt: () => Promise.resolve(null),
+    log: () => {},
+    error: err.sink,
+    portAvailable: () => Promise.resolve(true),
+  };
+  expect(
+    await runMain(
+      {
+        now: () => 0,
+        hrtime: () => 0,
+        onSignal: (registered, handler) => {
+          handlers.set(registered, handler);
+        },
+        fs: {
+          ...fs,
+          writeFile: async (path, bytes) => {
+            await fs.writeFile(path, bytes);
+            if (path.endsWith('/billing.service.ts')) handlers.get(signal)!();
+          },
+        },
+      },
+      host,
+    ),
+  ).toBe(code);
+  expect(err.text()).toContain('Interrupted;');
+  expect(fs.has('/work/src/services/billing.service.ts')).toBe(false);
+  expect(fs.read('/work/package.json')).toBe('{}');
 });
 
 it.each([['add', 'cache'], ['g', 'service', 'billing'], ['sync']])(
@@ -117,7 +158,7 @@ it.each([['add', 'cache'], ['g', 'service', 'billing'], ['sync']])(
         portAvailable: () => Promise.resolve(true),
         ...(alive === undefined ? {} : { isProcessAlive: () => alive }),
       };
-      expect(await runMain({ fs, now: () => 0 }, host)).toBe(1);
+      expect(await runMain({ fs, now: () => 0, hrtime: () => 0 }, host)).toBe(1);
       expect(err.text()).toContain(
         alive === false ? 'that is no longer running may have left' : 'is changing this project',
       );
@@ -150,7 +191,7 @@ it.each([
     portAvailable: () => Promise.resolve(true),
     ...(nodeVersion === undefined ? {} : { nodeVersion }),
   };
-  expect(await runMain({ fs: createFakeFs(), now: () => 0 }, host)).toBe(0);
+  expect(await runMain({ fs: createFakeFs(), now: () => 0, hrtime: () => 0 }, host)).toBe(0);
   expect(err.lines).toEqual(
     warns
       ? [

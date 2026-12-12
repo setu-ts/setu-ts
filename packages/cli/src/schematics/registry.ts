@@ -11,6 +11,7 @@
 import type { TargetRuntime } from '../constants.ts';
 import type { GeneratedFile } from '../utils/file-writer.ts';
 import type { DerivedNames } from '../utils/names.ts';
+import type { Field } from '../utils/fields.ts';
 import { generatorMode } from '../utils/generator-mode.ts';
 
 import { generatePlugin } from './plugin.ts';
@@ -114,6 +115,16 @@ export interface SchematicOptions {
    * custom schematic's own test with no deprecation path.
    */
   readonly migrations?: readonly string[];
+  /**
+   * The `--fields name:type[,name:type…]` list, parsed and validated by the
+   * command layer. Read only by `module`, `job` and `event-handler`; absent when
+   * the flag is absent, so every other schematic's output is unchanged.
+   *
+   * Optional on the same public-interface precedent as `modules`: a custom
+   * schematic's own test constructs a `SchematicOptions` with no deprecation path
+   * for a newly required field.
+   */
+  readonly fields?: readonly Field[];
 }
 
 /**

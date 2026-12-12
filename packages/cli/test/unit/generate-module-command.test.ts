@@ -242,7 +242,7 @@ describe('setu generate module', () => {
     expect(h.err.text()).toContain('BrokenModule');
     expect(h.err.text()).toContain('as an export');
   });
-  it('writes eight files and reads the generated module declaration back', async () => {
+  it('writes nine files and reads the generated module declaration back', async () => {
     const h = harness();
 
     expect(await h.run(['module', 'user'])).toBe(0);
@@ -256,6 +256,8 @@ describe('setu generate module', () => {
       '/app/src/modules/user/user.test.ts',
       '/app/src/modules/user/user.e2e.test.ts',
       '/app/test/support/server.ts',
+      // Written once: the app-owned helper every non-Workers test builds through.
+      '/app/test/support/app.ts',
     ]);
     expect(h.fs.read('/app/src/modules/user/user.controller.ts')).toContain(
       'export class UserController',
@@ -344,7 +346,7 @@ describe('setu generate module', () => {
     expect(h.err.text()).not.toContain('/app/src/modules/index.ts');
   });
 
-  it('prints all eight planned paths under --dry-run and writes nothing', async () => {
+  it('prints all nine planned paths under --dry-run and writes nothing', async () => {
     const h = harness();
 
     expect(await h.run(['module', 'user', '--dry-run'])).toBe(0);
@@ -352,8 +354,9 @@ describe('setu generate module', () => {
     expect(h.fs.projectWrites).toEqual([]);
     expect(h.fs.projectMkdirs).toEqual([]);
     const printed = h.out.lines.filter((l) => l.startsWith('would create'));
-    expect(printed.length).toBe(8);
+    expect(printed.length).toBe(9);
     expect(h.out.text()).toContain('would create /app/src/modules/index.ts');
+    expect(h.out.text()).toContain('would create /app/test/support/app.ts');
   });
 
   it('roots both the scan and the writes at --dir', async () => {

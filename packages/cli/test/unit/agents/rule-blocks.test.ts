@@ -95,8 +95,11 @@ describe('composition-specific rule blocks', () => {
       const allowed = new Set(
         ['common', ...rule.packages].flatMap((pkg) => [...inventory.get(`packages/${pkg}`)!]),
       );
-      // The Workers rule names a generated project helper, not a package export.
+      // The Workers rule names a generated project helper, not a package export;
+      // the socket test rules name the app-owned `createTestApplication`.
       if (rule.id === 'workers-tests') allowed.add('startTestServer');
+      if (rule.id === 'node-tests' || rule.id === 'bun-tests' || rule.id === 'deno-tests')
+        allowed.add('createTestApplication');
       expect(identifierProblems(rule.text, allowed), rule.id).toEqual([]);
       expect(await checkFences(rule.id, rule.text, '.tmp/agent-rule-fences')).toBe(0);
     }

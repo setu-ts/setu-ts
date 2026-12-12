@@ -1,6 +1,6 @@
 /**
  * CustomStore — the internal `CacheStore` port wrapped around an
- * application-built `ICacheStore` (M148 §3.9).
+ * application-built `ICacheStore`.
  *
  * NOT exported from `src/index.ts`: the `'custom'` arm's public surface is
  * the `store` option, never this wrapper. The application owns the wrapped

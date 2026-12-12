@@ -949,9 +949,15 @@ outside the browser authenticates with a bearer token once an \`auth\` arm is co
 check exempts bearer-authenticated requests. Without an auth arm, a plain POST answers 403 by
 design.
 
-The generated \`/api\` routes are not behind sign-in: \`requireUser\` guards pages, not kernel routes,
-and any visitor can get a session and its CSRF token from \`/login\`. Add authentication to a module's
-routes before they serve or accept real data.
+Routes \`setu generate module\` writes are behind sign-in: it writes a \`requireSignedIn\`
+middleware to \`src/shared/require-signed-in.ts\` — once, and never overwritten — and lists it
+on every route it writes, so an anonymous GET, or an unsafe request from a session that has not
+signed in (even with its CSRF token), answers a Problem Details 401 before the handler runs, while
+an unsafe request without the token is refused 403 by the CSRF check first. The shipped \`/api/products\` route is open and that file does not exist yet:
+run \`setu generate module <name>\` once to write it, then add \`middleware: [requireSignedIn]\`
+to the products route before it serves real data. A client outside the browser needs a
+signed-in session cookie; a bearer-token client needs a bearer check added to
+\`requireSignedIn\` (the CSRF check exempts bearer-authenticated requests).
 
 ## Styling and theme
 

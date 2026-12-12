@@ -396,9 +396,9 @@ try {
     configFile: \`\${root}/vite.config.ts\`,
     base: BASE,
     // Vite's own port for the HMR socket on every runtime, never the app port:
-    // the app-port upgrade failed on Node and Deno and reloaded the page on Bun
-    // (X85-2, X85-3). An explicit host also makes strictPort refuse a second
-    // server: unhosted, one bound IPv4 and the other IPv6, and both started.
+    // the app-port upgrade failed on Node and Deno and reloaded the page on Bun.
+    // An explicit host also makes strictPort refuse a second server: unhosted,
+    // one bound IPv4 and the other IPv6, and both started.
     server: {
       host: '127.0.0.1',
       port: vitePort,
@@ -504,6 +504,19 @@ function withoutPageRouteSource(source: string): string {
 }
 
 /**
+ * Restores the Vite HMR comment exactly as every release before the tracker-id
+ * cleanup wrote it, so a recognition-only variant matches the file those
+ * releases left on disk. One replace, capturing each line's indentation so it
+ * works for the current entry and the de-indented legacy layouts alike.
+ */
+function withLegacyViteComment(source: string): string {
+  return source.replace(
+    /( *)\/\/ the app-port upgrade failed on Node and Deno and reloaded the page on Bun\.\n( *)\/\/ An explicit host also makes strictPort refuse a second server: unhosted,\n( *)\/\/ one bound IPv4 and the other IPv6, and both started\./,
+    '$1// the app-port upgrade failed on Node and Deno and reloaded the page on Bun\n$2// (X85-2, X85-3). An explicit host also makes strictPort refuse a second\n$3// server: unhosted, one bound IPv4 and the other IPv6, and both started.',
+  );
+}
+
+/**
  * Current and recognition-only standalone entries (0.12.0's, and pre-pageRoutes
  * guarded layouts with nullish or runtimeEnvRead port reads), for workspace adoption.
  */
@@ -535,11 +548,19 @@ export function fullStackDevEntryVariants(
   ];
   return [
     current,
-    { path: current.path, contents: withNullishEnvReads(legacy, nullish) },
+    { path: current.path, contents: withLegacyViteComment(withNullishEnvReads(legacy, nullish)) },
     {
       path: current.path,
-      contents: withNullishEnvReads(withoutPageRouteSource(current.contents), nullish),
+      contents: withLegacyViteComment(
+        withNullishEnvReads(withoutPageRouteSource(current.contents), nullish),
+      ),
     },
-    { path: current.path, contents: withoutPageRouteSource(current.contents) },
+    {
+      path: current.path,
+      contents: withLegacyViteComment(withoutPageRouteSource(current.contents)),
+    },
+    // 0.13.0 wrote the current layout with the pre-cleanup Vite comment; adopt
+    // must recognise that file too, not only the older layouts above.
+    { path: current.path, contents: withLegacyViteComment(current.contents) },
   ];
 }

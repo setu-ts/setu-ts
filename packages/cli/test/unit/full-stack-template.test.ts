@@ -241,10 +241,18 @@ describe('full-stack template | the layering it emits', () => {
     expect(paths).not.toContain('app/lib/context-keys.server.ts');
   });
 
-  it('says the products API is not behind sign-in (M130 audit L-4)', () => {
-    expect(contentsOf('src/modules/products/products.controller.ts')).toContain(
-      'Not behind sign-in',
+  it('says plainly that the shipped products routes are open, and where the middleware comes from', () => {
+    // The shipped routes carry no middleware, and a fresh scaffold has no
+    // `src/shared/require-signed-in.ts`: the comment names the command that
+    // writes it and the line that guards the route, in that order.
+    const controller = contentsOf('src/modules/products/products.controller.ts');
+    expect(controller).toContain('These shipped');
+    expect(controller).toContain('routes carry no middleware');
+    expect(controller).toContain('`src/shared/require-signed-in.ts`');
+    expect(controller).toContain(
+      "import { requireSignedIn } from '../../shared/require-signed-in.ts';",
     );
+    expect(controller).toContain('{ middleware: [requireSignedIn], handler: async (ctx) =>');
   });
 
   it('registers the products service per request from the managed module index', () => {

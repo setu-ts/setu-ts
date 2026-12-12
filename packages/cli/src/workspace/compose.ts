@@ -39,9 +39,8 @@ import {
   TELEMETRY_PRELOAD_CONTENTS,
   TELEMETRY_PRELOAD_PATH,
 } from '../templates/telemetry-preload.ts';
-import { isMissingPath } from '../utils/filesystem-errors.ts';
 import type { GeneratedFile, WriteOutcome } from '../utils/file-writer.ts';
-import { escapeName } from '../utils/names.ts';
+import { classifyFiles, formatDryRunOutcome } from '../utils/file-writer.ts';
 import { hostVariable } from './discovery-module.ts';
 import { LIBS_DIR } from './library.ts';
 import {
@@ -120,30 +119,20 @@ export function logPreloadCreated(
 }
 
 /**
- * The dry-run line for one planned file. A create-only file that already exists
- * is reported as unchanged — it is the developer's, and the plan must not promise
- * a write it will not perform.
+ * The dry-run line for one planned file, decided by the classifier the real
+ * write reports through: a file that does not exist is `would create`, one whose
+ * planned bytes differ from disk is `would update`, and a byte-identical file is
+ * `unchanged` — a create-only file that already exists is the developer's, and
+ * the plan must not promise a write it will not perform.
  *
  * @param fs - The filesystem
  * @param file - The planned file
- * @param verb - The verb for a file that does not exist (e.g. `would create`)
  * @returns The line to print
  */
-export async function dryRunLine(
-  fs: IFileSystem,
-  file: GeneratedFile,
-  verb: string,
-): Promise<string> {
-  if (file.createOnly === true) {
-    try {
-      await fs.stat(file.path);
-      return `unchanged ${escapeName(file.path)}`;
-    } catch (cause) {
-      if (!isMissingPath(cause)) throw cause;
-      return `${verb} ${escapeName(file.path)}`;
-    }
-  }
-  return `${verb} ${escapeName(file.path)}`;
+export async function dryRunLine(fs: IFileSystem, file: GeneratedFile): Promise<string> {
+  const [outcome] = await classifyFiles(fs, [file]);
+  // One planned file classifies to exactly one outcome, so the list is never empty.
+  return formatDryRunOutcome(outcome!);
 }
 
 /**
@@ -385,7 +374,7 @@ ARG NPM_CONFIG_REGISTRY=
 # uses the node_modules this build installed. The root manifest is plain JSON
 # by now, rewritten by the manifest step in the runtime stage.
 #
-# The chown FOLDS into the RUN that writes the files (X10-5): a standalone
+# The chown FOLDS into the RUN that writes the files: a standalone
 # \`chown -R\` rewrites metadata on every file the cache layer created, so
 # overlayfs copies the ENTIRE module cache into a second layer — measured at
 # 563 MB vs 362 MB with the fold, paid on every push and every node pull.

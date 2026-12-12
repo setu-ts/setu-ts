@@ -1,7 +1,7 @@
 /* eslint-disable require-await -- test fixtures use sync methods matching async interface signatures */
 /**
- * The transaction-scope deferral on the cache (M148 D26/D27, conformed by
- * the review round's M1/L1): inside an open transaction, `getOrSet`'s miss
+ * The transaction-scope deferral on the cache:
+ * inside an open transaction, `getOrSet`'s miss
  * path makes ONE settle registration before its loader runs, runs the
  * loader JOINED — no second transaction the caller's could wait on — off
  * the coalescer, and writes the value only once that callback reports a
@@ -172,7 +172,7 @@ function createFakeContext(): {
       setTimeout: (fn: () => void, ms: number): unknown => setTimeout(fn, ms),
       clearTimeout: (handle: unknown): void =>
         clearTimeout(handle as ReturnType<typeof setTimeout>),
-      // M148 D26: the REAL ambient-context factory, the way the runtime
+      // The REAL ambient-context factory, the way the runtime
       // package builds it — the services below join their caller through it.
       createAsyncContext: <T>(): IAsyncContext<T> => createAsyncContext<T>(),
     } as unknown as IPluginContext['runtime'],
@@ -220,7 +220,7 @@ function loaderFor(db: IDatabaseService): () => Promise<ReadonlyArray<User>> {
  * Builds a cache service over a backend with a seam that answers `onSettled`
  * however the test dictates — the shape of a transaction-scope service whose
  * answer the test controls, which the real producer never produces on its
- * own. `isOpen` (M148 D32) reports the same "a transaction is open" state the
+ * own. `isOpen` reports the same "a transaction is open" state the
  * supplied `onSettled` answers `true` for, so the miss takes the joined path.
  * Omitted: no seam member at all, the pre-D26 shape.
  */
@@ -249,7 +249,7 @@ function settleQueue(): Promise<void> {
 }
 
 /**
- * A "slow store" (M148 D29): `get`/`has` answer immediately, but every
+ * A "slow store": `get`/`has` answer immediately, but every
  * mutation (`set`/`delete`/`clear`) parks on a gate the test releases one
  * operation at a time, recording the order the operations STARTED in. The
  * serial chain shows up as exactly ONE parked operation at a time — a second
@@ -358,7 +358,7 @@ function createSetGatedStore(): {
 
 /**
  * A backend that records every `get` key it sees — the reviewer's probe for
- * M148 D32 (one store read per miss). Backed by a MemoryStore so values
+ * One store read per miss. Backed by a MemoryStore so values
  * round-trip; `gets` collects the already-prefixed keys in call order.
  */
 function createRecordingBackend(): { backend: CacheStore; gets: string[] } {
@@ -382,7 +382,7 @@ function createRecordingBackend(): { backend: CacheStore; gets: string[] } {
   return { backend, gets };
 }
 
-describe('cache transaction-scope deferral (M148 D26/D27)', () => {
+describe('cache transaction-scope deferral', () => {
   it('the serializable hang case completes and returns the loader value', async () => {
     const stack = await buildStack();
     const db = serviceOf<IDatabaseService>(stack, CAPABILITIES.DATABASE);

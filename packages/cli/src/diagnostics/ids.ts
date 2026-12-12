@@ -28,6 +28,7 @@ export const FINDING_IDS = {
   'plugin-unregistered': 'setu.W006',
   'page-fetches-own-api': 'setu.W007',
   'plugin-registered-twice': 'setu.E019',
+  'module-declaration-missing': 'setu.E020',
 } as const;
 
 /** Looks up an identity without parsing rendered prose. */

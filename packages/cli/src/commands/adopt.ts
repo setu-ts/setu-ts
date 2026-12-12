@@ -11,7 +11,7 @@
  */
 
 import { rewriteLegacyPins } from '../workspace/legacy-pins.ts';
-import { formatForTarget } from '../utils/prettier-format.ts';
+import { formatForTarget, loadPrettier, type PrettierLoader } from '../utils/prettier-format.ts';
 import type { IFileSystem } from '@setu-ts/common';
 
 import type { ParsedArgs } from '../args.ts';
@@ -25,7 +25,11 @@ import {
   EXIT_USAGE,
   PROGRAM_NAME,
 } from '../constants.ts';
-import { interruptionMessage, throwIfInterrupted } from '../utils/interruption.ts';
+import {
+  awaitInterruptibly,
+  interruptionMessage,
+  throwIfInterrupted,
+} from '../utils/interruption.ts';
 import { isMissingPath } from '../utils/filesystem-errors.ts';
 import { asciiNameHint, deriveNames, escapeName, IDENTIFIER_NAME_RULE } from '../utils/names.ts';
 import {
@@ -121,6 +125,13 @@ export interface AdoptDependencies {
   readonly error: (message: string) => void;
   /** Cooperative interruption signal checked at write boundaries. */
   readonly interrupt?: AbortSignal;
+  /**
+   * Loads Prettier for this command's formatter calls; defaults to the real
+   * package. A real adoption loads the PROJECT's Prettier configuration inside
+   * its file transaction — project code that can hang — which is why the load
+   * is raced against {@linkcode AdoptDependencies.interrupt}.
+   */
+  readonly loadPrettier?: PrettierLoader;
 }
 
 /**
@@ -436,18 +447,32 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
   }
 
   if (args.flags['dry-run'] === true) {
+    // A collision refuses the whole conversion before it moves anything, so the
+    // plan promises no move and no write: the refusals only, on the error sink
+    // like every refused run's output.
+    if (collisions.length > 0) {
+      for (const path of collisions) deps.error(`WOULD REFUSE: ${escapeName(path)} already exists`);
+      return EXIT_ERROR;
+    }
     for (const file of plan.files) {
       deps.log(`would move ${escapeName(file.from)} -> ${escapeName(file.to)}`);
     }
-    for (const file of planned) {
+    // Classified from the FORMATTED bytes, because formatting is what the real
+    // run writes: the unformatted render can differ from every file on disk
+    // while the written one is byte-identical.
+    const formatted = await formatForTarget(
+      planned,
+      profile.runtime,
+      project,
+      deps.error,
+      deps.loadPrettier ?? loadPrettier,
+    );
+    for (const file of formatted) {
       // A move landing on this path is the file's own line — the move line covers it.
       if (movedDestinations.has(file.path)) continue;
-      deps.log(await dryRunLine(deps.fs, file, 'would create'));
+      deps.log(await dryRunLine(deps.fs, file));
     }
-    // Reported here too: a dry run that prints a clean plan for a conversion the
-    // real run refuses is worse than no dry run.
-    for (const path of collisions) deps.log(`WOULD REFUSE: ${escapeName(path)} already exists`);
-    return collisions.length > 0 ? EXIT_ERROR : EXIT_OK;
+    return EXIT_OK;
   }
 
   if (collisions.length > 0) {
@@ -457,6 +482,11 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
   }
 
   const originalDeps = deps;
+  // The whole conversion — moves, rewrites and the manifest edits — runs under
+  // the command-level claim (src/cli.ts) and the transaction's write-phase
+  // claim: a signal aborts it (and the moves roll back) instead of ending the
+  // process with the project half-moved, and one Ctrl-C arriving twice does
+  // nothing while a move or a formatter load is in flight.
   const perform = async (fs: IFileSystem): Promise<number> => {
     const deps = { ...originalDeps, fs };
     // Moves first, so the root's `deno.json` is written into a directory the
@@ -482,7 +512,21 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
     try {
       outcomes = await writeFiles(
         deps.fs,
-        await formatForTarget(planned, profile.runtime, project, deps.error),
+        // The load runs project code (the project's own Prettier config) and
+        // the whole phase holds the write-phase claim, so the wait is raced
+        // against the interrupt: the first signal rejects it and the
+        // transaction rolls back instead of hanging under the claim.
+        await awaitInterruptibly(
+          () =>
+            formatForTarget(
+              planned,
+              profile.runtime,
+              project,
+              deps.error,
+              deps.loadPrettier ?? loadPrettier,
+            ),
+          deps.interrupt,
+        ),
         deps.interrupt === undefined
           ? { root: project }
           : { root: project, signal: deps.interrupt },
@@ -524,11 +568,16 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
       try {
         await writeFiles(
           deps.fs,
-          await formatForTarget(
-            [{ path: entryPath, contents: rewritten, managed: true }],
-            profile.runtime,
-            project,
-            deps.error,
+          await awaitInterruptibly(
+            () =>
+              formatForTarget(
+                [{ path: entryPath, contents: rewritten, managed: true }],
+                profile.runtime,
+                project,
+                deps.error,
+                deps.loadPrettier ?? loadPrettier,
+              ),
+            deps.interrupt,
           ),
           deps.interrupt === undefined
             ? { root: project }
@@ -568,11 +617,16 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
         const devPath = joinPath(memberDir, 'dev.ts');
         const source = await readExistingText(deps.fs, devPath);
         const variants = fullStackDevEntryVariants(profile.runtime);
-        const formattedStandalone = await formatForTarget(
-          variants,
-          profile.runtime,
-          memberDir,
-          deps.error,
+        const formattedStandalone = await awaitInterruptibly(
+          () =>
+            formatForTarget(
+              variants,
+              profile.runtime,
+              memberDir,
+              deps.error,
+              deps.loadPrettier ?? loadPrettier,
+            ),
+          deps.interrupt,
         );
         if (source === undefined) {
           // No dev.ts: nothing reads a Vite port to rewrite or to point at.
@@ -581,23 +635,28 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
         )
           await writeFiles(
             deps.fs,
-            await formatForTarget(
-              [
-                {
-                  path: devPath,
-                  contents: renderFullStackDevEntry(
+            await awaitInterruptibly(
+              () =>
+                formatForTarget(
+                  [
                     {
-                      symbol: SERVICE_PORT_EXPORT,
-                      from: DISCOVERY_SPECIFIER,
+                      path: devPath,
+                      contents: renderFullStackDevEntry(
+                        {
+                          symbol: SERVICE_PORT_EXPORT,
+                          from: DISCOVERY_SPECIFIER,
+                        },
+                        profile.runtime,
+                      ).contents,
+                      managed: true,
                     },
-                    profile.runtime,
-                  ).contents,
-                  managed: true,
-                },
-              ],
-              profile.runtime,
-              memberDir,
-              deps.error,
+                  ],
+                  profile.runtime,
+                  memberDir,
+                  deps.error,
+                  deps.loadPrettier ?? loadPrettier,
+                ),
+              deps.interrupt,
             ),
             deps.interrupt === undefined
               ? { root: project }
@@ -652,13 +711,19 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
       );
     }
     if (pins.contents !== undefined) {
+      const contents: string = pins.contents;
       await writeFiles(
         deps.fs,
-        await formatForTarget(
-          [{ path: manifestPath, contents: pins.contents, managed: true }],
-          profile.runtime,
-          project,
-          deps.error,
+        await awaitInterruptibly(
+          () =>
+            formatForTarget(
+              [{ path: manifestPath, contents, managed: true }],
+              profile.runtime,
+              project,
+              deps.error,
+              deps.loadPrettier ?? loadPrettier,
+            ),
+          deps.interrupt,
         ),
         deps.interrupt === undefined
           ? { root: project }

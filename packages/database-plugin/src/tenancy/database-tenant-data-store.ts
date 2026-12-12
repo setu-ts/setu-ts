@@ -14,7 +14,7 @@
  * it can read `CAPABILITIES.DATABASE` even when `DatabasePlugin` is registered
  * after the tenancy plugin.
  *
- * **Isolation has three arms (M148).** `column` stamps the tenant column on
+ * **Isolation has three arms.** `column` stamps the tenant column on
  * every row and conjoins it to every read. `schema` (Drizzle on PostgreSQL,
  * no `databases` option) runs every tenant operation in a transaction whose
  * first statement is `SET LOCAL search_path TO "<schema>"` on the
@@ -130,7 +130,7 @@ export class TenantStoreStrategyUnsupportedError extends Error {
 }
 
 /**
- * The schema-name grammar (M148): a lowercase letter or underscore first,
+ * The schema-name grammar: a lowercase letter or underscore first,
  * then lowercase letters, digits and underscores, at most 63 characters. A
  * resolved name that does not match is refused BEFORE any database call, and a
  * name that does match is always double-quoted into the statement — a schema
@@ -140,7 +140,7 @@ const SCHEMA_NAME = /^[a-z_][a-z0-9_]{0,62}$/;
 
 /**
  * The isolation arm the store adopted via {@linkcode
- * DatabaseTenantDataStore.useIsolation} (M148). The default is the column arm;
+ * DatabaseTenantDataStore.useIsolation}. The default is the column arm;
  * the schema arm carries the strategy whose `resolveSchema` names the
  * tenant's schema, and the database arm routes every operation through the
  * per-tenant services.
@@ -169,7 +169,7 @@ interface PendingSchemaBinding {
 }
 
 /**
- * The schema each unit of work has been bound to (M148): the first tenant
+ * The schema each unit of work has been bound to: the first tenant
  * operation on a unit of work records its tenant's schema TOGETHER WITH the
  * pending `SET LOCAL search_path` statement promise, synchronously, BEFORE
  * the statement is awaited — two concurrent operations for different tenants
@@ -293,12 +293,12 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
   #resolvedColumn: string | undefined;
   readonly #fields = new Map<string, string>();
   /**
-   * The isolation arm adopted via {@linkcode useIsolation} (M148); the column
+   * The isolation arm adopted via {@linkcode useIsolation}; the column
    * arm until one is handed over.
    */
   #isolation: IsolationMode = { kind: 'column' };
   /**
-   * The per-tenant database services (M148), when the store was built with
+   * The per-tenant database services, when the store was built with
    * the `databases` option. Only the root store holds them: a `withUnitOfWork`
    * view joins one transaction, and a unit of work spans one database.
    */
@@ -314,7 +314,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
    *   store used OUTSIDE the multi-tenancy plugin; under the plugin, name the
    *   column on the strategy instead, since the plugin always hands one over
    *   and a different column here throws at `useIsolation`
-   * @param databases - The per-tenant database services (M148), built by
+   * @param databases - The per-tenant database services, built by
    *   {@linkcode createDatabaseTenantDataStore} from its `databases` option;
    *   absent for the column and Drizzle-schema arms
    * @since 0.9.0
@@ -329,7 +329,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
    * Binds the existing operations to transaction repositories; column resolution
    * remains with this parent. The view owns no isolation or lifecycle hooks.
    *
-   * In the database arm (M148) this refuses by name: a unit of work spans ONE
+   * In the database arm this refuses by name: a unit of work spans ONE
    * database, and every tenant's operations run on the tenant's own service —
    * there is no transaction the view could join.
    * @param unitOfWork - Transaction repository source
@@ -403,7 +403,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
   }
 
   /**
-   * Receives the resolved isolation strategy (M148's three arms).
+   * Receives the resolved isolation strategy.
    *
    * `'column'`: adopts its column unless a `tenantColumn` was given, in which
    * case a disagreement throws naming both; beside the `databases` option it
@@ -470,7 +470,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
   }
 
   /**
-   * Runs a PLAIN repository operation in the tenant's isolation arm (M148):
+   * Runs a PLAIN repository operation in the tenant's isolation arm:
    * the schema arm binds the unit of work to the tenant's schema first, the
    * database arm leases the tenant's own service. Neither stamps, filters or
    * checks a tenant column — the rows already live in the tenant's own schema
@@ -719,7 +719,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
    * check-then-write fallback here, unlike {@linkcode update}: a source
    * without conditional writes answers the `conditional-write` refusal, since
    * a fallback could not keep the precondition atomic. In the schema and
-   * database arms (M148) the caller's `where` stands alone — the row lives in
+   * database arms the caller's `where` stands alone — the row lives in
    * the tenant's own schema or database — and the repository validates it.
    *
    * @throws {UnsupportedQueryFeatureError} When `where` names the tenant
@@ -835,7 +835,7 @@ function conditionalWriteRefusal(member: string): UnsupportedQueryFeatureError {
 }
 
 /**
- * Options for {@linkcode createDatabaseTenantDataStore} (M148).
+ * Options for {@linkcode createDatabaseTenantDataStore}.
  *
  * @since 0.14.0
  */
@@ -891,7 +891,7 @@ export interface DatabaseTenantDataStoreOptions {
  * `database: new ColumnPerTenant('org_id')` names another column. There is no
  * second place to name it, so the two cannot disagree.
  *
- * With the `databases` option (M148) the store serves the schema strategy as
+ * With the `databases` option the store serves the schema strategy as
  * the DATABASE arm — one client per tenant schema, which is how Prisma serves
  * schemas — and the `database` strategy. The factory then also resolves
  * `CAPABILITIES.RUNTIME` (the per-tenant services' timers and ambient context

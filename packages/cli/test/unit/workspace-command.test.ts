@@ -240,6 +240,121 @@ describe('runWorkspaceCommand', () => {
     expect(fs.writes).toEqual([]);
   });
 
+  // The reallocation plan is classified from the bytes it would write, so a
+  // second run over an already-reallocated workspace promises no write (V13-156).
+  it('reports an already-reallocated workspace as unchanged on a dry run', async () => {
+    const fs = createFakeFs({
+      [`/ws/${WORKSPACE_MANIFEST}`]: renderWorkspaceManifest({
+        version: WORKSPACE_VERSION,
+        name: 'ws',
+        runtime: 'deno',
+        basePort: 3000,
+        broker: 'memory',
+        members: [{ name: 'orders', port: 3000 }],
+      }),
+      '/ws/apps/orders/.setu-member': '',
+    });
+    expect(
+      await runWorkspaceCommand(parseArgs(['ports', '--reallocate']), {
+        fs,
+        cwd: '/ws',
+        log: createRecorder().sink,
+        error: createRecorder().sink,
+        portAvailable: () => Promise.resolve(true),
+      }),
+    ).toBe(0);
+    const writesAfterFirstRun = fs.writes.length;
+    const out = createRecorder();
+    expect(
+      await runWorkspaceCommand(parseArgs(['ports', '--reallocate', '--dry-run']), {
+        fs,
+        cwd: '/ws',
+        log: out.sink,
+        error: createRecorder().sink,
+        portAvailable: () => Promise.resolve(true),
+      }),
+    ).toBe(0);
+    expect(out.text()).toContain('unchanged');
+    expect(out.text()).not.toContain('would update');
+    expect(out.text()).not.toContain('would create');
+    expect(fs.writes).toHaveLength(writesAfterFirstRun);
+  });
+
+  // Prettier formats what a Node workspace's run writes, so the dry run must
+  // classify the FORMATTED bytes: the unformatted render differs from files on
+  // disk whose written form is byte-identical (SRC review, dry-run parity).
+  it('on a node workspace the reallocation plan classifies the formatted bytes', async () => {
+    const node = (): ReturnType<typeof createFakeFs> =>
+      createFakeFs({
+        [`/ws/${WORKSPACE_MANIFEST}`]: renderWorkspaceManifest({
+          version: WORKSPACE_VERSION,
+          name: 'ws',
+          runtime: 'node',
+          basePort: 3000,
+          broker: 'memory',
+          members: [{ name: 'orders', port: 3000 }],
+        }),
+        '/ws/apps/orders/.setu-member': '',
+      });
+    const normalize = (line: string): string =>
+      line.replace(/^would /, '').replace(/^(created|updated)/, (verb) => verb.slice(0, -1));
+    const args = (dry: boolean): string[] =>
+      dry ? ['ports', '--reallocate', '--dry-run'] : ['ports', '--reallocate'];
+    // The dry run on a fresh workspace names what the real run changes.
+    const dry = node();
+    const dryOut = createRecorder();
+    expect(
+      await runWorkspaceCommand(parseArgs(args(true)), {
+        fs: dry,
+        cwd: '/ws',
+        log: dryOut.sink,
+        error: createRecorder().sink,
+        portAvailable: () => Promise.resolve(true),
+      }),
+    ).toBe(0);
+    const planned = dryOut
+      .text()
+      .split('\n')
+      .filter((line) => /^(would (create|update)|unchanged) /.test(line))
+      .map(normalize)
+      .sort();
+    expect(planned.length).toBeGreaterThan(0);
+    const real = node();
+    const realOut = createRecorder();
+    expect(
+      await runWorkspaceCommand(parseArgs(args(false)), {
+        fs: real,
+        cwd: '/ws',
+        log: realOut.sink,
+        error: createRecorder().sink,
+        portAvailable: () => Promise.resolve(true),
+      }),
+    ).toBe(0);
+    const done = realOut
+      .text()
+      .split('\n')
+      .filter((line) => /^(created|updated|unchanged) /.test(line))
+      .map(normalize)
+      .sort();
+    expect(done.length).toBeGreaterThan(0);
+    expect(planned).toEqual(done);
+    // An up-to-date workspace is all `unchanged`: the written (formatted) bytes
+    // are what the classifier compares, not the unformatted render.
+    const again = createRecorder();
+    expect(
+      await runWorkspaceCommand(parseArgs(args(true)), {
+        fs: real,
+        cwd: '/ws',
+        log: again.sink,
+        error: createRecorder().sink,
+        portAvailable: () => Promise.resolve(true),
+      }),
+    ).toBe(0);
+    expect(again.text()).not.toContain('would update');
+    expect(again.text()).not.toContain('would create');
+    expect(again.text()).toContain('unchanged');
+  });
+
   it('prints unknown deploy warnings once for ports --reallocate', async () => {
     const fs = createFakeFs({
       [`/ws/${WORKSPACE_MANIFEST}`]: JSON.stringify({

@@ -364,12 +364,13 @@ describe('generated code and guidance', () => {
     expect(moduleService(names, false)).toContain('query.offset ?? 0');
   });
 
-  it('tells module consumers the provider is already registered', () => {
+  it('tells module consumers to list the provider and inject it by token', () => {
     const source = generateService(names, {
       ...options(['decorator-plugin']),
       targetModule: 'orders',
     })[0]!.contents;
-    expect(source).toContain("Registered in orders.module.ts's providers");
+    expect(source).toContain("List it in orders.module.ts's providers");
+    expect(source).not.toContain('Registered in');
     expect(source).toContain("@Inject('orders.order-created-service')");
     const showcase = text(
       projectFiles('api', 'node', resolveHost(getTemplate('class-based')!, 'node')),

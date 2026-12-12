@@ -54,13 +54,13 @@ if (cache instanceof CacheService) {
 
 ## Options
 
-| Option             | Type                                        | Default     | Description                                                                                                                                                                                                                                                                                                                                                                                                         |
-| ------------------ | ------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `store`            | `'memory' \| 'redis' \| 'noop' \| 'custom'` | `'memory'`  | Backend implementation.                                                                                                                                                                                                                                                                                                                                                                                             |
-| `name`             | `string`                                    | `'default'` | Instance name for multi-cache setups.                                                                                                                                                                                                                                                                                                                                                                               |
-| `options`          | `CacheStoreOptions`                         | —           | Store-specific configuration.                                                                                                                                                                                                                                                                                                                                                                                       |
-| `diagnostics`      | `CacheDiagnosticsOptions`                   | —           | Opt-in operation counters (M98i).                                                                                                                                                                                                                                                                                                                                                                                   |
-| `transactionScope` | `string`                                    | —           | Capability token of the transaction scope this cache defers through (M148 D27); the bare `CAPABILITIES.TRANSACTION_SCOPE` by default, `transaction-scope.<name>` for a named database instance. When set, the token is also added to the plugin's `dependencies` (M148 D30): startup fails with the kernel's missing-dependency error when no database instance provides it; the default bare token stays optional. |
+| Option             | Type                                        | Default     | Description                                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------ | ------------------------------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `store`            | `'memory' \| 'redis' \| 'noop' \| 'custom'` | `'memory'`  | Backend implementation.                                                                                                                                                                                                                                                                                                                                                                       |
+| `name`             | `string`                                    | `'default'` | Instance name for multi-cache setups.                                                                                                                                                                                                                                                                                                                                                         |
+| `options`          | `CacheStoreOptions`                         | —           | Store-specific configuration.                                                                                                                                                                                                                                                                                                                                                                 |
+| `diagnostics`      | `CacheDiagnosticsOptions`                   | —           | Opt-in operation counters (M98i).                                                                                                                                                                                                                                                                                                                                                             |
+| `transactionScope` | `string`                                    | —           | Capability token of the transaction scope this cache defers through; the bare `CAPABILITIES.TRANSACTION_SCOPE` by default, `transaction-scope.<name>` for a named database instance. When set, the token is also added to the plugin's `dependencies`: startup fails with the kernel's missing-dependency error when no database instance provides it; the default bare token stays optional. |
 
 With `store: 'redis'`, connection errors of the `ioredis` client the store builds go to the
 application logger — the first error of an outage at `warn`, identical repeats at `debug`, the
@@ -116,19 +116,19 @@ With only named database instances and no `transactionScope`, the cache cannot s
 transactions — a loader inside one can cache data that later rolls back — so pass
 `transactionScope: 'transaction-scope.<name>'`. A plain `getOrSet` miss reads the store once, inside
 or outside a transaction; an SWR miss outside one keeps its existing second read — the coalescer's
-race check — as before M148. `set`, `delete` and `clear` — inside or outside a transaction — cancel
-the after-commit writes waiting for their key (`clear`: every key), whether still waiting for their
-commit or already queued; a queued follow-up delete or clear is never cancelled. Inside an open
-transaction `delete` and `clear` also run again after the transaction settles, whatever its outcome,
-so a queued write — or an outside reader re-caching between the mutation and the commit — cannot
-leave the old value cached. A follow-up delete (a follow-up clear: every key) also cancels, at the
-moment it runs, the writes from other transactions still pending for its key and the writes already
-queued behind it. That cancel is a trade-off: it can also drop a CORRECT write — one from a
-transaction that began after the delete's change committed, read the new value, and queued its write
-while the store was busy — because a queued write carries no transaction identity to tell the two
-apart; the key is then empty rather than stale, and the next read reloads it. With no transaction
-open, no token registered at call time, or a `CacheService` built by hand without the SWR runtime,
-the factories run exactly as before.
+race check. `set`, `delete` and `clear` — inside or outside a transaction — cancel the after-commit
+writes waiting for their key (`clear`: every key), whether still waiting for their commit or already
+queued; a queued follow-up delete or clear is never cancelled. Inside an open transaction `delete`
+and `clear` also run again after the transaction settles, whatever its outcome, so a queued write —
+or an outside reader re-caching between the mutation and the commit — cannot leave the old value
+cached. A follow-up delete (a follow-up clear: every key) also cancels, at the moment it runs, the
+writes from other transactions still pending for its key and the writes already queued behind it.
+That cancel is a trade-off: it can also drop a CORRECT write — one from a transaction that began
+after the delete's change committed, read the new value, and queued its write while the store was
+busy — because a queued write carries no transaction identity to tell the two apart; the key is then
+empty rather than stale, and the next read reloads it. With no transaction open, no token registered
+at call time, or a `CacheService` built by hand without the SWR runtime, the factories run exactly
+as before.
 
 A hit inside the fresh window serves the value. A hit inside the stale window serves it too AND
 starts ONE background refresh through the same per-key coalescer — concurrent stale hits share it,
@@ -174,11 +174,11 @@ as reachability. Keys arrive already prefixed, a miss is `null` (a loosely-typed
 clears the ENTIRE store, not just this plugin's prefixed keys. The wrapped store follows the same
 TTL rule as the built-in stores: a `ttlSeconds` of zero or less calls the wrapped store's `delete`
 instead of `set`, and a `NaN` or infinite TTL throws `RangeError` before the wrapped store sees the
-edge. The transaction-scope deferral's ordering guarantees (M148 D37) assume the wrapped store
-COMPLETES calls in the order they are issued, as the memory and Redis stores do: a later
-`set`/`delete`/`clear` wins over a deferred after-commit write only because the store runs them in
-that order — a store that reorders or runs calls concurrently can leave the deferred value cached. A
-deferred write already RUNNING is not cancelled either; the cancel reaches queued work only.
+edge. The transaction-scope deferral's ordering guarantees assume the wrapped store COMPLETES calls
+in the order they are issued, as the memory and Redis stores do: a later `set`/`delete`/`clear` wins
+over a deferred after-commit write only because the store runs them in that order — a store that
+reorders or runs calls concurrently can leave the deferred value cached. A deferred write already
+RUNNING is not cancelled either; the cancel reaches queued work only.
 
 ### BentoCache recipe
 

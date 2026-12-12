@@ -1,5 +1,5 @@
 /**
- * Nested `transaction()` calls (M148) over Drizzle on node-postgres: the
+ * Nested `transaction()` calls over Drizzle on node-postgres: the
  * rollback and rollback-only proofs against REAL rows, and the pool-of-one
  * case a joining nested call must complete instead of waiting on.
  *
@@ -79,7 +79,7 @@ const liveStack = async (
   };
 };
 
-describe('nested transactions over live PostgreSQL (M148)', () => {
+describe('nested transactions over live PostgreSQL', () => {
   it('outer rollback leaves no row from the nested create', { skip: skipLivePg }, async () => {
     const { service, close } = await liveStack(5);
     try {

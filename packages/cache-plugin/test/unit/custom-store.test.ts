@@ -1,6 +1,6 @@
 /* eslint-disable require-await -- test fixtures use sync methods matching async interface signatures */
 /**
- * The `'custom'` store arm (M148 §3.9): `CustomStore` forwarding against a
+ * The `'custom'` store arm: `CustomStore` forwarding against a
  * recording fake, the plugin's option refusals, prefixed keys and
  * `getOrSet` through a real kernel app, and the health indicator's honest
  * `reachable: 'unknown'` for a store without a probe.
@@ -140,7 +140,7 @@ function createFakeContext(): {
   return { ctx, registered, healthIndicators };
 }
 
-describe('CustomStore (custom store arm, M148 §3.9)', () => {
+describe('CustomStore (custom store arm)', () => {
   it('every keyed method forwards to the wrapped store', async () => {
     const rec = createRecordingStore();
     const custom = new CustomStore(rec.store);

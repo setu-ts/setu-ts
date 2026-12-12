@@ -166,7 +166,7 @@ export async function runExampleNew(
   const placeholders = paths.map((path) => ({ path: joinPath(root, path), contents: '' }));
   let existing: readonly string[];
   try {
-    if (args.flags['dry-run'] === true) return await reportDryRunPlan(deps, placeholders);
+    if (args.flags['dry-run'] === true) return await reportDryRunPlan(deps, placeholders, root);
     existing = await findExisting(deps.fs, placeholders);
   } catch (cause) {
     deps.error(
@@ -182,51 +182,63 @@ export async function runExampleNew(
   const fetchFile = deps.fetch ?? globalThis.fetch;
   const files: GeneratedFile[] = [];
   let currentUrl = '';
-  try {
-    for (const path of paths) {
-      throwIfInterrupted(deps.interrupt);
-      let file: GeneratedFile;
-      if (path === '.gitignore') file = { path, contents: 'node_modules\ndist\n.env\n' };
-      // Replaced wholesale, so the repository's copy is never downloaded.
-      else if (path === 'tsconfig.json') file = { path, contents: exampleTsconfig() };
-      else {
-        const source =
-          path === 'smoke-helpers.ts' ? 'apps/smoke-helpers.ts' : `apps/${example}/${path}`;
-        currentUrl = `https://raw.githubusercontent.com/setu-ts/setu-ts/v${VERSION}/${source}`;
-        // The timeout stays attached while the body is read, so a stalled body is bounded too.
-        const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
-        const response = await fetchFile(currentUrl, {
-          signal:
-            deps.interrupt === undefined ? timeout : AbortSignal.any([deps.interrupt, timeout]),
-        });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        if (EXAMPLE_MANIFEST[example].binary.includes(path)) {
-          file = { path, contents: '', bytes: new Uint8Array(await response.arrayBuffer()) };
-        } else {
-          let contents = await response.text();
-          if (path === 'package.json') contents = rewriteExamplePackage(contents, names.kebab);
-          else if (path === 'smoke-helpers.ts') contents = rewriteSmokeHelper(contents);
-          else if (path === 'README.md') contents = rewriteExampleReadme(contents, example);
-          else contents = rewriteExampleSource(contents);
-          file = { path, contents };
+  // The download loop reads the interrupt to cancel a pending fetch, and
+  // reports 'Interrupted; nothing was written.' The command-level claim
+  // (src/cli.ts) covers the download AND the write phase below: a signal
+  // aborts the fetch and lets the report print instead of ending the process
+  // first.
+  const download = async (): Promise<number | undefined> => {
+    try {
+      for (const path of paths) {
+        throwIfInterrupted(deps.interrupt);
+        let file: GeneratedFile;
+        if (path === '.gitignore') file = { path, contents: 'node_modules\ndist\n.env\n' };
+        // Replaced wholesale, so the repository's copy is never downloaded.
+        else if (path === 'tsconfig.json') file = { path, contents: exampleTsconfig() };
+        else {
+          const source =
+            path === 'smoke-helpers.ts' ? 'apps/smoke-helpers.ts' : `apps/${example}/${path}`;
+          currentUrl = `https://raw.githubusercontent.com/setu-ts/setu-ts/v${VERSION}/${source}`;
+          // The timeout stays attached while the body is read, so a stalled body is bounded too.
+          const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+          const response = await fetchFile(currentUrl, {
+            signal:
+              deps.interrupt === undefined ? timeout : AbortSignal.any([deps.interrupt, timeout]),
+          });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          if (EXAMPLE_MANIFEST[example].binary.includes(path)) {
+            file = { path, contents: '', bytes: new Uint8Array(await response.arrayBuffer()) };
+          } else {
+            let contents = await response.text();
+            if (path === 'package.json') contents = rewriteExamplePackage(contents, names.kebab);
+            else if (path === 'smoke-helpers.ts') contents = rewriteSmokeHelper(contents);
+            else if (path === 'README.md') contents = rewriteExampleReadme(contents, example);
+            else contents = rewriteExampleSource(contents);
+            file = { path, contents };
+          }
         }
+        files.push({ ...file, path: joinPath(root, path) });
       }
-      files.push({ ...file, path: joinPath(root, path) });
+    } catch (cause) {
+      // An interrupt during a download surfaces as fetch's own AbortError, not InterruptedError.
+      const interrupted =
+        interruptionMessage(cause) ??
+        (deps.interrupt?.aborted === true ? 'Interrupted; nothing was written.' : undefined);
+      if (interrupted !== undefined) {
+        deps.error(interrupted);
+        return EXIT_INTERRUPTED;
+      }
+      deps.error(
+        `Failed to fetch ${currentUrl}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}. Nothing was written. Try npx @setu-ts/cli new ${names.kebab} --template ${exampleTemplate(example)}.${nestedCause(cause)}`,
+      );
+      return EXIT_ERROR;
     }
-  } catch (cause) {
-    // An interrupt during a download surfaces as fetch's own AbortError, not InterruptedError.
-    const interrupted =
-      interruptionMessage(cause) ??
-      (deps.interrupt?.aborted === true ? 'Interrupted; nothing was written.' : undefined);
-    if (interrupted !== undefined) {
-      deps.error(interrupted);
-      return EXIT_INTERRUPTED;
-    }
-    deps.error(
-      `Failed to fetch ${currentUrl}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}. Nothing was written. Try npx @setu-ts/cli new ${names.kebab} --template ${exampleTemplate(example)}.${nestedCause(cause)}`,
-    );
-    return EXIT_ERROR;
-  }
+    // The download succeeded; the write phase below runs under the same
+    // command-level claim.
+    return undefined;
+  };
+  const downloadCode = await download();
+  if (downloadCode !== undefined) return downloadCode;
   try {
     const outcomes = await writeFiles(deps.fs, files, {
       root,

@@ -1,6 +1,5 @@
 /**
- * The ambient-context registry behind `ITransactionScope.onSettled`
- * (M148 D26, superseding D21's `outside`).
+ * The ambient-context registry behind `ITransactionScope.onSettled`.
  *
  * Every live `DatabaseService` built on a runtime that has
  * `createAsyncContext` adds its ambient transaction context here on
@@ -152,7 +151,7 @@ export function onSettled(callback: TxSettleListener): boolean {
 /**
  * Reports whether any transaction is open (not `done`) in the calling async
  * context across the live services — the SAME scan {@linkcode onSettled}
- * makes, registering nothing (M148 D32). The `ITransactionScope.isOpen`
+ * makes, registering nothing. The `ITransactionScope.isOpen`
  * member the `DatabasePlugin` registers: `getOrSet` asks it before reading,
  * so a miss outside a transaction never reads the key twice.
  *

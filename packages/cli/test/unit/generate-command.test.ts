@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { createFakeFs, createRecorder, type FakeFs } from '../fixtures/fake-fs.ts';
 import { parseArgs } from '../../src/args.ts';
 import { runGenerateCommand } from '../../src/commands/generate.ts';
+import { runCli } from '../../src/cli.ts';
 import { VERSION } from '../../src/version.ts';
+import { deriveNames } from '../../src/utils/names.ts';
 import type { GeneratedFile } from '../../src/utils/file-writer.ts';
 
 const DENO_MANIFEST = (...packages: readonly string[]) =>
@@ -21,12 +23,15 @@ it('X93-10 reports a listing-only service in the pre-write warning', async () =>
   expect(h.err.text()).not.toContain('nothing registers it');
 });
 
-it('dry-run collision refuses without writing', async () => {
+it('dry-run collision refuses without writing, promising no write it would not perform', async () => {
   const h = harness({ '/app/src/services/widget.service.ts': 'mine' });
   expect(await h.run(['service', 'widget', '--dry-run'])).toBe(1);
   expect(h.err.text()).toContain(
     'WOULD REFUSE: /app/src/services/widget.service.ts already exists',
   );
+  // A refused run writes nothing, so the plan prints only the refusal lines.
+  expect(h.out.text()).not.toContain('would create');
+  expect(h.out.text()).not.toContain('would update');
   expect(h.fs.projectWrites).toEqual([]);
   expect(h.fs.read('/app/src/services/widget.service.ts')).toBe('mine');
 });
@@ -1133,5 +1138,226 @@ describe('bounded read of a managed file (L1 audit)', () => {
     expect(await h.run(['custom', 'jobs', 'nightly'], load)).toBe(0);
     expect(h.fs.read(barrel)).toBe('export const JOB_NAMES = ["nightly"];\n');
     expect(h.fs.has('/app/src/jobs/nightly.ts')).toBe(true);
+  });
+});
+
+describe('generate output', () => {
+  const workersProject = {
+    '/app/wrangler.toml': 'name = "app"',
+    '/app/package.json': JSON.stringify({
+      scripts: { start: 'wrangler dev' },
+      dependencies: { '@setu-ts/common': '^1' },
+    }),
+  };
+
+  it('V13-17 names the queue restriction on Workers instead of a dead add command', async () => {
+    for (const seed of [
+      workersProject,
+      {
+        ...workersProject,
+        '/app/package.json': JSON.stringify({
+          scripts: { start: 'wrangler dev' },
+          dependencies: {
+            '@setu-ts/common': '^1',
+            '@setu-ts/config-plugin': '^1',
+            '@setu-ts/validation-plugin': '^1',
+          },
+        }),
+      },
+    ]) {
+      const h = harness(seed);
+      expect(await h.run(['job', 'nightly']), h.err.text()).toBe(0);
+      expect(h.out.text()).not.toContain('add queue');
+      expect(h.out.text()).toContain(
+        '@setu-ts/queue-plugin is not available on a cloudflare-workers project:',
+      );
+      expect(h.out.text()).toContain("its default queue lives in one isolate's memory");
+    }
+  });
+
+  it('V13-17 keeps the add queue hint on a Node project without queue-plugin (negative)', async () => {
+    const h = bareHarness({
+      '/app/package.json': JSON.stringify({
+        scripts: { start: 'node main.ts' },
+        dependencies: { '@setu-ts/common': '^1' },
+      }),
+    });
+    expect(await h.run(['job', 'nightly']), h.err.text()).toBe(0);
+    expect(h.out.text()).toContain('add queue');
+    expect(h.out.text()).not.toContain('not available on a node project');
+  });
+
+  it('V13-159 refuses a duplicate migration name, writing nothing', async () => {
+    const h = harness({ '/app/deno.json': DENO_MANIFEST('database-plugin', 'common') });
+    expect(await h.run(['migration', 'add-users'])).toBe(0);
+    const writes = [...h.fs.projectWrites];
+    expect(await h.run(['migration', 'add-users'])).toBe(1);
+    expect(h.err.text()).toContain(
+      'Another migration is already named add-users: src/migrations/20260728123045-add-users.ts. Choose another name.',
+    );
+    expect(h.fs.projectWrites).toEqual(writes);
+  });
+
+  it('V13-159 allows a longer name sharing the prefix (negative)', async () => {
+    const h = harness({ '/app/deno.json': DENO_MANIFEST('database-plugin', 'common') });
+    expect(await h.run(['migration', 'add-users'])).toBe(0);
+    expect(await h.run(['migration', 'add-users-index']), h.err.text()).toBe(0);
+    expect(h.fs.has('/app/src/migrations/20260728123045-add-users-index.ts')).toBe(true);
+  });
+
+  it('V13-159 refuses the duplicate on a dry run too', async () => {
+    const h = harness({ '/app/deno.json': DENO_MANIFEST('database-plugin', 'common') });
+    expect(await h.run(['migration', 'add-users'])).toBe(0);
+    const writes = [...h.fs.projectWrites];
+    expect(await h.run(['migration', 'add-users', '--dry-run'])).toBe(1);
+    expect(h.err.text()).toContain('Another migration is already named add-users:');
+    expect(h.fs.projectWrites).toEqual(writes);
+  });
+
+  it('V13-165 suggests the nearest schematic for a typo', async () => {
+    const h = harness();
+    expect(await h.run(['contoller', 'thing'])).toBe(2);
+    expect(h.err.text()).toContain('Unknown schematic: contoller.');
+    expect(h.err.text()).toContain('Did you mean `controller`?');
+  });
+
+  it('V13-165 gives no suggestion for a name far from every schematic (negative)', async () => {
+    const h = harness();
+    expect(await h.run(['xyzzyq', 'thing'])).toBe(2);
+    expect(h.err.text()).toContain('Unknown schematic: xyzzyq.');
+    expect(h.err.text()).not.toContain('Did you mean');
+  });
+
+  const schemaModule = (module: string) =>
+    harness({
+      '/app/deno.json': DENO_MANIFEST('validation-plugin', 'common'),
+      [`/app/src/modules/${module}/index.ts`]: `export function register${deriveNames(module).pascal}Module() {}\n`,
+    });
+
+  it.each([
+    ['order', 'orders'],
+    ['orders', 'orders'],
+    ['box', 'boxes'],
+    ['category', 'categories'],
+    // The reverse direction: schema plural beside module singular drives the
+    // `plurals(schema)` clause, which no case exercised before.
+    ['orders', 'order'],
+    ['categories', 'category'],
+  ])('V12-65 refuses schema %s beside module %s, writing nothing', async (schema, module) => {
+    const h = schemaModule(module);
+    expect(await h.run(['schema', schema, '--module', module])).toBe(1);
+    expect(h.err.text()).toContain(
+      `${module}'s shapes live in src/modules/${module}/${module}.schemas.ts; add `,
+    );
+    expect(h.err.text()).toContain(
+      `or choose a name that is not ${module} or its singular or plural.`,
+    );
+    expect(h.fs.projectWrites).toEqual([]);
+  });
+
+  it('V12-65 writes a schema whose name is not the module or its singular (negative)', async () => {
+    const h = schemaModule('orders');
+    expect(await h.run(['schema', 'order-line', '--module', 'orders']), h.err.text()).toBe(0);
+    expect(h.fs.has('/app/src/modules/orders/order-line.schemas.ts')).toBe(true);
+  });
+
+  it('V12-65 leaves an app-wide schema unchanged without --module (negative)', async () => {
+    const h = harness({ '/app/deno.json': DENO_MANIFEST('validation-plugin') });
+    expect(await h.run(['schema', 'order']), h.err.text()).toBe(0);
+    expect(h.fs.has('/app/src/shared/schemas/order.schemas.ts')).toBe(true);
+  });
+
+  it('V13-18 reports E020 after generating a service into a non-plain providers array', async () => {
+    const h = harness({
+      '/app/deno.json': DENO_MANIFEST('decorator-plugin', 'di-plugin'),
+      '/app/src/modules/orders/orders.module.ts':
+        "import { Module } from '@setu-ts/decorator-plugin';\n@Module({ providers: [...SHARED] })\nexport class OrdersModule {}\n",
+      '/app/src/modules/index.ts':
+        "import { OrdersModule } from './orders/orders.module.ts';\nexport const MODULES = [OrdersModule];\n",
+    });
+    expect(await h.run(['service', 'x', '--module', 'orders']), h.err.text()).toBe(0);
+    expect(h.out.text()).toContain(
+      'Add XService to @Module({ providers }) in src/modules/orders/orders.module.ts; the CLI edits only a plain array literal there.',
+    );
+    const generated = h.fs.read('/app/src/modules/orders/x.service.ts');
+    expect(generated).not.toContain('Registered in');
+    expect(generated).toContain('List it in orders.module.ts');
+    // The spread decides nothing statically, so the scanner proves nothing and
+    // reports no E020 here (the run's other findings are unchanged); a PLAIN
+    // array that does not list the class is what E020 reports.
+    const undecided = createRecorder();
+    await runCli(['check'], {
+      fs: h.fs,
+      cwd: '/app',
+      now: () => 0,
+      log: () => {},
+      error: undecided.sink,
+    });
+    expect(undecided.text()).not.toContain('setu.E020');
+    await h.fs.writeFile(
+      '/app/src/modules/orders/orders.module.ts',
+      new TextEncoder().encode(
+        "import { Module } from '@setu-ts/decorator-plugin';\n@Module({ providers: [] })\nexport class OrdersModule {}\n",
+      ),
+    );
+    const err = createRecorder();
+    expect(
+      await runCli(['check'], {
+        fs: h.fs,
+        cwd: '/app',
+        now: () => 0,
+        log: () => {},
+        error: err.sink,
+      }),
+    ).toBe(1);
+    expect(err.text()).toContain('setu.E020');
+    expect(err.text()).toContain(
+      'src/modules/orders/x.service.ts: XService is not listed in @Module({ providers }) in src/modules/orders/orders.module.ts; add it there.',
+    );
+  });
+});
+
+describe('--fields', () => {
+  it('is refused on a schematic that does not take it', async () => {
+    const h = harness();
+    expect(await h.run(['controller', 'x', '--fields', 'title:string'])).toBe(2);
+    expect(h.err.text()).toContain(
+      '--fields applies only to `g module`, `g job` and `g event-handler`',
+    );
+    expect(h.fs.projectWrites).toEqual([]);
+  });
+
+  it('refuses a bad list before writing, on a dry run too', async () => {
+    for (const dryRun of [false, true]) {
+      const h = harness({ '/app/deno.json': DENO_MANIFEST('common', 'validation-plugin') });
+      const argv = [
+        'module',
+        'products',
+        '--fields',
+        'Title:string',
+        ...(dryRun ? ['--dry-run'] : []),
+      ];
+      expect(await h.run(argv)).toBe(2);
+      expect(h.err.text()).toContain('Invalid --fields');
+      expect(h.fs.projectWrites).toEqual([]);
+      expect(h.fs.has('/app/src/modules/products/products.schemas.ts')).toBe(false);
+    }
+  });
+
+  it('escapes the offending entry in the refusal', async () => {
+    const h = harness({ '/app/deno.json': DENO_MANIFEST('common', 'validation-plugin') });
+    expect(await h.run(['module', 'products', '--fields', 'title:string\tprice:number'])).toBe(2);
+    expect(h.err.text()).toContain('\\u0009');
+  });
+
+  it('writes the fields into the module schemas', async () => {
+    const h = harness({ '/app/deno.json': DENO_MANIFEST('common', 'validation-plugin') });
+    expect(
+      await h.run(['module', 'products', '--fields', 'title:string,price:number']),
+      h.err.text(),
+    ).toBe(0);
+    const schemas = h.fs.read('/app/src/modules/products/products.schemas.ts');
+    expect(schemas).toContain('title: z.string().min(1).max(200)');
+    expect(schemas).toContain('price: z.number()');
   });
 });

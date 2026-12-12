@@ -73,7 +73,12 @@ import {
   starterConfigRefusal,
 } from '../devtool/planner.ts';
 import type { GeneratedFile } from '../utils/file-writer.ts';
-import { joinPath, resolveDir, writeFiles } from '../utils/file-writer.ts';
+import {
+  joinPath,
+  refusedDryRunContainment,
+  resolveDir,
+  writeFiles,
+} from '../utils/file-writer.ts';
 import { DISCOVERY_SPECIFIER, SERVICE_PORT_EXPORT } from '../workspace/discovery-module.ts';
 import {
   allocateDevtoolPort,
@@ -788,10 +793,9 @@ async function enableInWorkspace(
     }
   }
   if (args.flags['dry-run'] === true) {
-    for (const write of planned) {
-      const verb = write.createOnly === true || write.creating ? 'would create' : 'would update';
-      deps.log(await dryRunLine(deps.fs, write, verb));
-    }
+    if (await refusedDryRunContainment(deps, planned as readonly GeneratedFile[], dir))
+      return EXIT_ERROR;
+    for (const write of planned) deps.log(await dryRunLine(deps.fs, write));
     return EXIT_OK;
   }
 
@@ -984,9 +988,11 @@ async function enableStandalone(
   }
 
   if (args.flags['dry-run'] === true) {
-    for (const write of planned) {
-      deps.log(`${write.creating ? 'would create' : 'would update'} ${escapeName(write.path)}`);
-    }
+    // Classified like the first path's plan: a byte-identical file is a no-op,
+    // which is what the real write reports for it too.
+    if (await refusedDryRunContainment(deps, planned as readonly GeneratedFile[], dir))
+      return EXIT_ERROR;
+    for (const write of planned) deps.log(await dryRunLine(deps.fs, write));
     return EXIT_OK;
   }
 

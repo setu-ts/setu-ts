@@ -41,12 +41,14 @@ import {
 } from '../seams/http.ts';
 import { renderModuleIndex } from '../seams/modules.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
+import { reportDryRunPlan } from '../utils/file-writer.ts';
 import { afterLastImport } from '../utils/import-placement.ts';
 import { barrelImportPlan } from '../utils/barrel-imports.ts';
 import type { IFileSystem } from '@setu-ts/common';
 import { parseEnv } from '@setu-ts/common';
 import { parseEnv as parseNodeEnv } from 'node:util';
 import { deriveNames, escapeName, isKebabIdentifier } from '../utils/names.ts';
+import { suggestName } from '../flags.ts';
 import type { ParsedArgs } from '../args.ts';
 import {
   CONFIG_MODULE,
@@ -120,6 +122,8 @@ import { composingStarter, GATED_STARTER_ARMS } from '../utils/starter-arms.ts';
 import { siteUrl } from '../utils/repository-links.ts';
 import { detectPackageManager, installCommand } from '../utils/package-manager.ts';
 import { hostSeamSpecs } from '../seams/registry.ts';
+import type { SeamArtifacts, SeamSpec } from '../seams/seam-spec.ts';
+import { DuplicateArtifactNameError, scanArtifacts } from '../utils/artifact-scanner.ts';
 import {
   seamFiles,
   seamLocalImports,
@@ -465,6 +469,63 @@ function withTransactionalStoreOption(args: string, append: boolean): string {
 }
 
 /**
+ * The seams a provider consumes in a project with the given packages.
+ *
+ * Class-based projects receive handlers through `DecoratorPlugin`'s ingress barrel,
+ * so `hostSeamSpecs` omits the functional event and CQRS seams there and this
+ * returns none — the bare call stays correct.
+ *
+ * @param bare - Bare package name being added
+ * @param installed - Bare package names installed after this add
+ * @returns The provider's seam families, in registry order
+ */
+function addSeamSpecs(bare: string, installed: ReadonlySet<string>): readonly SeamSpec[] {
+  if (ZERO_CONFIG_WIRINGS.get(bare) === undefined) return [];
+  return hostSeamSpecs(installed).filter((spec) => spec.requiresPlugin === bare);
+}
+
+/**
+ * The generated artifacts already on disk for a provider's seam families, keyed
+ * by schematic name.
+ *
+ * `setu add` writes a seam barrel into an EXISTING project, which may already
+ * hold generated artifacts of that family, so the barrel renders from a scan of
+ * the project rather than from an empty list — otherwise `add queue` over a
+ * project that had already run `g job` wrote `QUEUE_PROCESSORS = []`, and `setu
+ * check` answered with `setu.E003` naming the barrel it had just watched the
+ * CLI write. The scan is the SAME one `setu check` compares its barrels against
+ * (`scanArtifacts` over the provider's specs), never a second one, so the bytes
+ * `add` writes and the bytes `check` expects cannot disagree.
+ *
+ * Two files of one family with one base name make the scan refuse; as in `setu
+ * check`, the read degrades to an empty scan, and the barrel written is the one
+ * the check finding names as drifted.
+ *
+ * Exported for its degrade test; not part of the CLI's public API.
+ *
+ * @param fs - The filesystem to read through
+ * @param dir - The project's root directory (absolute)
+ * @param bare - Bare package name being added
+ * @param installed - Bare package names installed after this add
+ * @returns Admitted artifact names by schematic name; empty when the provider consumes no seam
+ */
+export async function scannedSeamArtifacts(
+  fs: IFileSystem,
+  dir: string,
+  bare: string,
+  installed: ReadonlySet<string>,
+): Promise<SeamArtifacts> {
+  const specs = addSeamSpecs(bare, installed);
+  if (specs.length === 0) return {};
+  try {
+    return (await scanArtifacts(fs, dir, specs)).artifacts;
+  } catch (cause) {
+    if (!(cause instanceof DuplicateArtifactNameError)) throw cause;
+    return {};
+  }
+}
+
+/**
  * Resolves the seam a provider consumes in a project with the given packages.
  *
  * Class-based projects receive handlers through `DecoratorPlugin`'s ingress barrel,
@@ -473,16 +534,22 @@ function withTransactionalStoreOption(args: string, append: boolean): string {
  *
  * @param bare - Bare package name being added
  * @param installed - Bare package names installed after this add
+ * @param artifacts - Artifact names already on disk, by schematic name; a barrel
+ *   written into an existing project must list them
  * @returns The seam wiring, or `undefined` when the provider consumes none
  */
-export function addSeam(bare: string, installed: ReadonlySet<string>): AddSeam | undefined {
+export function addSeam(
+  bare: string,
+  installed: ReadonlySet<string>,
+  artifacts: SeamArtifacts = {},
+): AddSeam | undefined {
   const provider = ZERO_CONFIG_WIRINGS.get(bare);
   if (provider === undefined) return undefined;
-  const specs = hostSeamSpecs(installed).filter((spec) => spec.requiresPlugin === bare);
+  const specs = addSeamSpecs(bare, installed);
   if (specs.length === 0) return undefined;
   const args = withPluginOptionSeams([{ pkg: bare, symbol: provider.symbol }], specs)[0]?.args;
   if (args === undefined) return undefined;
-  return { args, imports: seamLocalImports(specs), files: seamFiles(specs) };
+  return { args, imports: seamLocalImports(specs), files: seamFiles(specs, artifacts) };
 }
 
 /** The concrete registration to show when configuration belongs to the application. */
@@ -3661,7 +3728,7 @@ function printSessionRememberGuidance(
  *
  * @param args - The parsed arguments after the verb
  * @param deps - Filesystem, working directory, and output sinks
- * @returns `0` on success, `1` on a runtime error or a project refusal, `2` on a usage error, `130` when interrupted
+ * @returns `0` on success, `1` on a runtime error or a project refusal, `2` on a usage error, and `130` (SIGINT), `143` (SIGTERM) or `129` (SIGHUP) when interrupted
  */
 export async function runAddCommand(
   args: ParsedArgs,
@@ -3687,7 +3754,11 @@ export async function runAddCommand(
           },
           deps,
         );
-      deps.error(`"${escapeName(name)}" is not a Setu-TS package this command can add.`);
+      const meant = suggestName(name, addableNames());
+      deps.error(
+        `"${escapeName(name)}" is not a Setu-TS package this command can add.` +
+          (meant === undefined ? '' : ` Did you mean \`${meant}\`?`),
+      );
       deps.error(`  Available: ${addableNames().join(', ')}`);
       return EXIT_USAGE;
     }
@@ -3920,7 +3991,11 @@ async function addOne(
   const diagnostics = requested === 'diagnostics' || requested === '@setu-ts/diagnostics-plugin';
   const bare = diagnostics ? 'diagnostics-plugin' : resolveAddablePackage(requested);
   if (bare === undefined) {
-    deps.error(`"${escapeName(requested)}" is not a Setu-TS package this command can add.`);
+    const meant = suggestName(requested, addableNames());
+    deps.error(
+      `"${escapeName(requested)}" is not a Setu-TS package this command can add.` +
+        (meant === undefined ? '' : ` Did you mean \`${meant}\`?`),
+    );
     deps.error(`  Available: ${addableNames().join(', ')}`);
     return EXIT_USAGE;
   }
@@ -4590,7 +4665,11 @@ async function addOne(
   const transactionalSatisfied = transactionalState.kind === 'set';
   const transactionalWrite = transactionalIdempotency && !transactionalSatisfied;
   const extraConfigImports = transactionalWrite ? TRANSACTIONAL_STORE_IMPORT : undefined;
-  const artifactSeam = addSeam(bare, installedAfter);
+  const artifactSeam = addSeam(
+    bare,
+    installedAfter,
+    await scannedSeamArtifacts(deps.fs, dir, bare, installedAfter),
+  );
   const seam =
     transportArgs === undefined
       ? artifactSeam
@@ -5222,6 +5301,9 @@ async function addOne(
       }
       if (!installedAfter.has('react-router-plugin')) {
         const factory = ZERO_CONFIG_WIRINGS.get(bare)!.symbol;
+        deps.log(
+          `  To keep generated tests offline, edit the call in test/support/app.ts, the one place every generated in-process test builds the application:`,
+        );
         deps.log(`  import { ${factory} } from '@setu-ts/${bare}';`);
         // Beside agent-runs the generated tests boot AgentRunsPlugin, which
         // refuses a non-transactional idempotency store: the override carries
@@ -5230,11 +5312,11 @@ async function addOne(
         if (transactionalIdempotency) {
           deps.log("  import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';");
           deps.log(
-            `  createTestApp({ app: await createApp(), without: ['${bare}'], overrides: [${factory}({ ${TRANSACTIONAL_STORE_OPTION} })] })`,
+            `  return createTestApp({ app: await createApp(), without: ['${bare}'], overrides: [${factory}({ ${TRANSACTIONAL_STORE_OPTION} })] });`,
           );
         } else {
           deps.log(
-            `  createTestApp({ app: await createApp(), without: ['${bare}'], overrides: [${factory}()] })`,
+            `  return createTestApp({ app: await createApp(), without: ['${bare}'], overrides: [${factory}()] });`,
           );
         }
       }
@@ -5283,10 +5365,12 @@ async function addOne(
         return EXIT_ERROR;
       // A full-stack project generates no createTestApp test (the broker path's rule).
       if (!installedAfter.has('react-router-plugin')) {
-        deps.log('  To keep generated tests offline, replace the provider in them:');
+        deps.log(
+          '  To keep generated tests offline, replace the provider in test/support/app.ts, the one place every generated in-process test builds the application:',
+        );
         deps.log("  import { MailPlugin } from '@setu-ts/mail-plugin';");
         deps.log(
-          "  createTestApp({ app: await createApp(), without: ['mail-plugin'], overrides: [MailPlugin()] })",
+          "  return createTestApp({ app: await createApp(), without: ['mail-plugin'], overrides: [MailPlugin()] });",
         );
       }
     }
@@ -5760,19 +5844,269 @@ async function addOne(
     return EXIT_OK;
   }
 
-  if (args.flags['dry-run'] === true) {
-    for (const edit of edits) {
-      // The plan names what the real run would do: a file that is absent is
-      // created, never "updated".
-      let verb = 'would update';
-      try {
-        await deps.fs.stat(edit.path);
-      } catch (cause) {
-        if (!isMissingPath(cause)) throw cause;
-        verb = 'would create';
+  /**
+   * Prints the guidance a run gives after it writes — or, under `--dry-run`,
+   * after it plans the same writes.
+   *
+   * One implementation for both paths. The plan and the write compute the same
+   * classification values (the starter arm, the registration, the backend line),
+   * so the branches below stay in one place: a hand-copied chain drifted, and a
+   * backend arm told the reader to register the memory backend. A plan states a
+   * write in the future tense where the real run states it in the past.
+   *
+   * @param dryRun - Whether the run only planned the writes
+   */
+  const reportAddGuidance = (dryRun: boolean): void => {
+    const say = (now: string, would: string): string => (dryRun ? would : now);
+
+    // When this run wrote the transport into setu.config.ts, the guidance would ask
+    // for the very option it just wrote (PR #519 review). Any other config edit —
+    // a bare plugin insertion — still needs its note.
+    // Any transport plugin whose options this run wrote (scheduler, cache,
+    // idempotency and backplane as well as messaging and queue): its note would
+    // otherwise read the just-written call back as "already passes these options".
+    const transportWritten = configWired && transportArgs !== undefined;
+    const wiredArm =
+      configWired && configSource !== undefined
+        ? composingStarter(configSource)?.arms.get(bare)
+        : undefined;
+    if (wiredArm !== undefined)
+      deps.log(
+        say(`wired ${wiredArm} in setu.config.ts`, `would wire ${wiredArm} in setu.config.ts`),
+      );
+    // The full-stack password sign-in recipe follows the arm it configures (X89-3).
+    // The arm carries `signedValues: {}` when this run was given `--signed-values`.
+    if (
+      wiredArm === 'auth' &&
+      configSource !== undefined &&
+      composingStarter(configSource)?.pkg === 'full-stack-starter'
+    )
+      printAuthSignInRecipe(deps.log, signedValuesUsable);
+    const backendLine = backendRegistration(bare, backendArm, runtime);
+    // Whether the configuration already calls the provider: an existing call turns
+    // the §3.20 comparison into the report, and the printed registration is not
+    // also needed for it.
+    const printedRegistration = registrationLine(bare, signedValuesUsable, rememberSeconds);
+    const printedFactory = printedRegistration?.slice(0, printedRegistration.indexOf('('));
+    const existingCall =
+      configSource !== undefined &&
+      printedFactory !== undefined &&
+      factoryCallsProvider(configSource, bare, printedFactory);
+    if (signedValuesMerged) {
+      // The option merged into a call the developer owns, so the line
+      // names the option added — the call's own keys stay exactly as they were.
+      deps.log(
+        say(
+          '  setu.config.ts: AuthPlugin now passes signedValues: {}.',
+          '  setu.config.ts: AuthPlugin would pass signedValues: {}.',
+        ),
+      );
+    } else if (signedValuesRefused) {
+      // SIGNING_SECRET is written but the option could not merge: one line names
+      // why and the call to set, as the kept-argument paths do.
+      printSignedValuesRefusal(configSource, signedValuesFact, signedValuesSource, deps.log);
+    } else if (
+      bare === 'session-plugin' &&
+      rememberSeconds !== undefined &&
+      // The call THIS run did not write: `configSource` already carries the edit,
+      // so the question is asked of the configuration as it was read. A
+      // registration the direct-only rule cannot confirm prints its one line.
+      configText !== undefined &&
+      sessionOptions !== undefined &&
+      (sessionOptions.source === 'call' || sessionOptions.source === 'unconfirmed')
+    ) {
+      // An existing SessionPlugin call keeps the app's own
+      // rememberMaxAge; the key to add inside it is printed, never a whole-call
+      // replacement that would drop the call's other keys. A value already equal
+      // to `--remember` is left unmentioned; a different one is named and kept.
+      printSessionRememberGuidance(sessionOptions, rememberSeconds, false, deps.log);
+    } else if (writtenCall !== undefined && configWired && wiredArm === undefined) {
+      // The §3.1 registration this run wrote: named once, never printed as
+      // guidance it would repeat. A merge into a configured call names the
+      // option added, not the whole call: the developer's own keys stay in it.
+      if (
+        transactionalWrite &&
+        transportArgs === undefined &&
+        rewroteBareCall !== undefined &&
+        configText !== undefined &&
+        !idempotencyCallIsBare(configText)
+      ) {
+        deps.log(
+          say(
+            `  setu.config.ts: IdempotencyPlugin now passes ${TRANSACTIONAL_STORE_OPTION}.`,
+            `  setu.config.ts: IdempotencyPlugin would pass ${TRANSACTIONAL_STORE_OPTION}.`,
+          ),
+        );
+      } else {
+        deps.log(
+          say(
+            `  setu.config.ts now registers ${writtenCall}.`,
+            `would register ${writtenCall} in setu.config.ts`,
+          ),
+        );
       }
-      deps.log(`${verb} ${escapeName(edit.path)}`);
+    } else if (
+      backendLine !== undefined &&
+      wiredArm === undefined &&
+      existingCall &&
+      (transportArgs !== undefined || armArgs !== undefined)
+    )
+      printWiringNote(
+        configSource,
+        bare,
+        deps.log,
+        seam,
+        transportArgs,
+        armArgs,
+        undefined,
+        signedValuesUsable,
+        rememberSeconds,
+        sessionOptions,
+        optionRegistration,
+        optionCallWritten,
+      );
+    else if (backendLine !== undefined && wiredArm === undefined)
+      for (const guidance of backendGuidance(backendLine, configSource, bare)) deps.log(guidance);
+    else if (rewroteBareCall !== undefined && configWired)
+      deps.log(
+        say(
+          `  The ${ZERO_CONFIG_WIRINGS.get(bare)!.symbol} call in setu.config.ts now takes the selected options.`,
+          `  The ${ZERO_CONFIG_WIRINGS.get(bare)!.symbol} call in setu.config.ts would take the selected options.`,
+        ),
+      );
+    // A run that wrote the configuration has nothing left to explain: the note
+    // would read the call it just wrote back as guidance.
+    else if (!transportWritten && wiredArm === undefined && !configWired) {
+      // Beside agent-runs, a call this run could not merge — a spread, a
+      // computed key, a falsy `transactional` value — is told what to set by
+      // hand: the option and the import it reads.
+      if (transactionalWrite && existingCall) {
+        printTransactionalNote(transactionalState, deps.log);
+        // The note replaces the call, not the whole guidance: the store this run
+        // selected is still reported beside the option the call must carry.
+        printWiringNote(
+          configSource,
+          bare,
+          deps.log,
+          seam,
+          transportArgs,
+          armArgs,
+          writtenCall,
+          signedValuesUsable,
+          rememberSeconds,
+          sessionOptions,
+          optionRegistration,
+          optionCallWritten,
+        );
+      } else if (customBroker) printMessagingCustomNote(configSource, deps.log);
+      else if (bare === 'messaging-plugin' && runtime === 'cloudflare-workers')
+        printWorkersMessagingNote(cloudflareMessaging, deps.log);
+      else if (bare === 'idempotency-plugin' && runtime === 'cloudflare-workers')
+        printWorkersIdempotencyNote(deps.log);
+      else if (bare === 'database-plugin' && runtime === 'cloudflare-workers')
+        for (const line of WORKERS_DATABASE_GUIDANCE) deps.log(line);
+      else
+        printWiringNote(
+          configSource,
+          bare,
+          deps.log,
+          seam,
+          transportArgs,
+          armArgs,
+          transactionalWrite ? writtenCall : undefined,
+          signedValuesUsable,
+          rememberSeconds,
+          sessionOptions,
+          optionRegistration,
+          optionCallWritten,
+        );
     }
+    // A `maxAge` the CLI could not read is not a floor it can prove: the run wrote
+    // as usual and names the unconfirmed relationship once, so the developer knows
+    // SessionPlugin still checks it at boot.
+    if (bare === 'session-plugin' && rememberSeconds !== undefined && maxAgeUnconfirmed)
+      printMaxAgeUnconfirmed(deps.log);
+    // The bounds this run wrote for a realtime server: why the idle timeout
+    // exists, said only when the registration was actually written.
+    if (bare === 'websocket-plugin' && writtenCall !== undefined && configWired)
+      deps.log(
+        "  The idle timeout closes a client that does not answer the server's ping; the @setu-ts/sdk realtime client answers it.",
+      );
+    // The pool registers on Workers like anywhere, but a Worker has no threads
+    // for it to run on: the note names what the registration cannot do there.
+    if (bare === 'worker-pool-plugin' && runtime === 'cloudflare-workers')
+      deps.log(
+        '  On Cloudflare Workers, WorkerPoolPlugin registers but every run() rejects: a Worker has no threads. The same config still deploys to Node, Deno and Bun.',
+      );
+    const appPackages = appBackendPackages(bare, backendArm, schemaDialect);
+    if (appPackages.length > 0)
+      deps.log(`  App-owned clients (not plugin peers): ${appPackages.join(' ')}`);
+    printNodeRedisImportNote(configSource, transport?.clients ?? [], deps.log);
+    if (bare === 'telemetry-plugin' && runtime === 'node' && inferredClient !== undefined) {
+      deps.log(
+        `  To trace ${inferredClient}, pass instrumentations: { ${REDIS_INSTRUMENTATION[inferredClient].option}: true }` +
+          " with exporter: 'otlp' and the collector's endpoint.",
+      );
+      deps.log(
+        '  The start scripts run ./instrumentation.mjs first, which is what lets those spans record.',
+      );
+    }
+    if (bare === 'cloudflare-plugin') {
+      // The generated factory names its second parameter `_waitUntil` while nothing
+      // reads it (an unread parameter must be underscored to pass the project's own
+      // lint). `withCloudflareWiring` renames it as it inserts the call that reads
+      // it; a config it cannot edit, such as one scaffolded before 0.10.0 with no
+      // such parameter, gets both steps as guidance.
+      if (configWired) {
+        deps.log(
+          say(
+            "  Registered CloudflarePlugin in setu.config.ts; createApp's sink parameter is now 'waitUntil', which the call reads.",
+            "  Would register CloudflarePlugin in setu.config.ts; createApp's sink parameter would become 'waitUntil', which the call reads.",
+          ),
+        );
+      } else {
+        deps.log(
+          "  In createApp (setu.config.ts), rename the '_waitUntil' parameter to 'waitUntil'.",
+        );
+        deps.log('  No such parameter (a project scaffolded before 0.10.0)? Add it as the second');
+        deps.log(
+          '  parameter, as docs/upgrading.md describes ("Workers projects: thread waitUntil").',
+        );
+      }
+      deps.log(
+        '  To consume a queue or a Cron Trigger, add a `queue` or `scheduled` export to src/index.ts through withApplication — wrangler.toml shows both.',
+      );
+    }
+    // Both notes concern a Deno start task's permission flags; on another target
+    // they describe nothing the developer can act on.
+    if (runtime === 'deno') printPermissionNote(specifier, deps.log);
+  };
+
+  if (args.flags['dry-run'] === true) {
+    // The plan names what the real run would do, classified by the same
+    // classifier the real write reports through (`reportDryRunPlan`), from the
+    // FORMATTED bytes the real run writes. A byte-identical file is `unchanged`,
+    // and a collision is refused exactly as the real run refuses it.
+    const planned = await formatForTarget(
+      edits.map((edit) => ({ ...edit, managed: !createOnlyPaths.has(edit.path) })),
+      runtime,
+      dir,
+      deps.error,
+    );
+    const code = await reportDryRunPlan(deps, planned, writeRoot);
+    // A refused plan prints no guidance, like the refused write below.
+    if (code !== EXIT_OK) return code;
+    deps.log('');
+    if (summary) {
+      const manager = await detectPackageManager(deps.fs, dir);
+      deps.log('Next:');
+      deps.log(
+        `  ${installCommand(runtime, manager, appBackendPackages(bare, backendArm, schemaDialect))}`,
+      );
+    }
+    // The guidance comes from the same function the real run calls, with the
+    // same options: the plan states each write it planned in the future tense.
+    reportAddGuidance(true);
     return EXIT_OK;
   }
 
@@ -5836,203 +6170,7 @@ async function addOne(
       `  ${installCommand(runtime, manager, appBackendPackages(bare, backendArm, schemaDialect))}`,
     );
   }
-  // When this run wrote the transport into setu.config.ts, the guidance would ask
-  // for the very option it just wrote (PR #519 review). Any other config edit —
-  // a bare plugin insertion — still needs its note.
-  // Any transport plugin whose options this run wrote (scheduler, cache,
-  // idempotency and backplane as well as messaging and queue): its note would
-  // otherwise read the just-written call back as "already passes these options".
-  const transportWritten = configWired && transportArgs !== undefined;
-  const wiredArm =
-    configWired && configSource !== undefined
-      ? composingStarter(configSource)?.arms.get(bare)
-      : undefined;
-  if (wiredArm !== undefined) deps.log(`wired ${wiredArm} in setu.config.ts`);
-  // The full-stack password sign-in recipe follows the arm it configures (X89-3).
-  // The arm carries `signedValues: {}` when this run was given `--signed-values`.
-  if (
-    wiredArm === 'auth' &&
-    configSource !== undefined &&
-    composingStarter(configSource)?.pkg === 'full-stack-starter'
-  )
-    printAuthSignInRecipe(deps.log, signedValuesUsable);
-  const backendLine = backendRegistration(bare, backendArm, runtime);
-  // Whether the configuration already calls the provider: an existing call turns
-  // the §3.20 comparison into the report, and the printed registration is not
-  // also needed for it.
-  const printedRegistration = registrationLine(bare, signedValuesUsable, rememberSeconds);
-  const printedFactory = printedRegistration?.slice(0, printedRegistration.indexOf('('));
-  const existingCall =
-    configSource !== undefined &&
-    printedFactory !== undefined &&
-    factoryCallsProvider(configSource, bare, printedFactory);
-  if (signedValuesMerged) {
-    // The option merged into a call the developer owns, so the line
-    // names the option added — the call's own keys stay exactly as they were.
-    deps.log('  setu.config.ts: AuthPlugin now passes signedValues: {}.');
-  } else if (signedValuesRefused) {
-    // SIGNING_SECRET is written but the option could not merge: one line names
-    // why and the call to set, as the kept-argument paths do.
-    printSignedValuesRefusal(configSource, signedValuesFact, signedValuesSource, deps.log);
-  } else if (
-    bare === 'session-plugin' &&
-    rememberSeconds !== undefined &&
-    // The call THIS run did not write: `configSource` already carries the edit,
-    // so the question is asked of the configuration as it was read. A
-    // registration the direct-only rule cannot confirm prints its one line.
-    configText !== undefined &&
-    sessionOptions !== undefined &&
-    (sessionOptions.source === 'call' || sessionOptions.source === 'unconfirmed')
-  ) {
-    // An existing SessionPlugin call keeps the app's own
-    // rememberMaxAge; the key to add inside it is printed, never a whole-call
-    // replacement that would drop the call's other keys. A value already equal
-    // to `--remember` is left unmentioned; a different one is named and kept.
-    printSessionRememberGuidance(sessionOptions, rememberSeconds, false, deps.log);
-  } else if (writtenCall !== undefined && configWired && wiredArm === undefined) {
-    // The §3.1 registration this run wrote: named once, never printed as
-    // guidance it would repeat. A merge into a configured call names the
-    // option added, not the whole call: the developer's own keys stay in it.
-    if (
-      transactionalWrite &&
-      transportArgs === undefined &&
-      rewroteBareCall !== undefined &&
-      configText !== undefined &&
-      !idempotencyCallIsBare(configText)
-    ) {
-      deps.log(`  setu.config.ts: IdempotencyPlugin now passes ${TRANSACTIONAL_STORE_OPTION}.`);
-    } else {
-      deps.log(`  setu.config.ts now registers ${writtenCall}.`);
-    }
-  } else if (
-    backendLine !== undefined &&
-    wiredArm === undefined &&
-    existingCall &&
-    (transportArgs !== undefined || armArgs !== undefined)
-  )
-    printWiringNote(
-      configSource,
-      bare,
-      deps.log,
-      seam,
-      transportArgs,
-      armArgs,
-      undefined,
-      signedValuesUsable,
-      rememberSeconds,
-      sessionOptions,
-      optionRegistration,
-      optionCallWritten,
-    );
-  else if (backendLine !== undefined && wiredArm === undefined)
-    for (const guidance of backendGuidance(backendLine, configSource, bare)) deps.log(guidance);
-  else if (rewroteBareCall !== undefined && configWired)
-    deps.log(
-      `  The ${ZERO_CONFIG_WIRINGS.get(bare)!.symbol} call in setu.config.ts now takes the selected options.`,
-    );
-  // A run that wrote the configuration has nothing left to explain: the note
-  // would read the call it just wrote back as guidance.
-  else if (!transportWritten && wiredArm === undefined && !configWired) {
-    // Beside agent-runs, a call this run could not merge — a spread, a
-    // computed key, a falsy `transactional` value — is told what to set by
-    // hand: the option and the import it reads.
-    if (transactionalWrite && existingCall) {
-      printTransactionalNote(transactionalState, deps.log);
-      // The note replaces the call, not the whole guidance: the store this run
-      // selected is still reported beside the option the call must carry.
-      printWiringNote(
-        configSource,
-        bare,
-        deps.log,
-        seam,
-        transportArgs,
-        armArgs,
-        writtenCall,
-        signedValuesUsable,
-        rememberSeconds,
-        sessionOptions,
-        optionRegistration,
-        optionCallWritten,
-      );
-    } else if (customBroker) printMessagingCustomNote(configSource, deps.log);
-    else if (bare === 'messaging-plugin' && runtime === 'cloudflare-workers')
-      printWorkersMessagingNote(cloudflareMessaging, deps.log);
-    else if (bare === 'idempotency-plugin' && runtime === 'cloudflare-workers')
-      printWorkersIdempotencyNote(deps.log);
-    else if (bare === 'database-plugin' && runtime === 'cloudflare-workers')
-      for (const line of WORKERS_DATABASE_GUIDANCE) deps.log(line);
-    else
-      printWiringNote(
-        configSource,
-        bare,
-        deps.log,
-        seam,
-        transportArgs,
-        armArgs,
-        transactionalWrite ? writtenCall : undefined,
-        signedValuesUsable,
-        rememberSeconds,
-        sessionOptions,
-        optionRegistration,
-        optionCallWritten,
-      );
-  }
-  // A `maxAge` the CLI could not read is not a floor it can prove: the run wrote
-  // as usual and names the unconfirmed relationship once, so the developer knows
-  // SessionPlugin still checks it at boot.
-  if (bare === 'session-plugin' && rememberSeconds !== undefined && maxAgeUnconfirmed)
-    printMaxAgeUnconfirmed(deps.log);
-  // The bounds this run wrote for a realtime server: why the idle timeout
-  // exists, said only when the registration was actually written.
-  if (bare === 'websocket-plugin' && writtenCall !== undefined && configWired)
-    deps.log(
-      "  The idle timeout closes a client that does not answer the server's ping; the @setu-ts/sdk realtime client answers it.",
-    );
-  // The pool registers on Workers like anywhere, but a Worker has no threads
-  // for it to run on: the note names what the registration cannot do there.
-  if (bare === 'worker-pool-plugin' && runtime === 'cloudflare-workers')
-    deps.log(
-      '  On Cloudflare Workers, WorkerPoolPlugin registers but every run() rejects: a Worker has no threads. The same config still deploys to Node, Deno and Bun.',
-    );
-  const appPackages = appBackendPackages(bare, backendArm, schemaDialect);
-  if (appPackages.length > 0)
-    deps.log(`  App-owned clients (not plugin peers): ${appPackages.join(' ')}`);
-  printNodeRedisImportNote(configSource, transport?.clients ?? [], deps.log);
-  if (bare === 'telemetry-plugin' && runtime === 'node' && inferredClient !== undefined) {
-    deps.log(
-      `  To trace ${inferredClient}, pass instrumentations: { ${REDIS_INSTRUMENTATION[inferredClient].option}: true }` +
-        " with exporter: 'otlp' and the collector's endpoint.",
-    );
-    deps.log(
-      '  The start scripts run ./instrumentation.mjs first, which is what lets those spans record.',
-    );
-  }
-  if (bare === 'cloudflare-plugin') {
-    // The generated factory names its second parameter `_waitUntil` while nothing
-    // reads it (an unread parameter must be underscored to pass the project's own
-    // lint). `withCloudflareWiring` renames it as it inserts the call that reads
-    // it; a config it cannot edit, such as one scaffolded before 0.10.0 with no
-    // such parameter, gets both steps as guidance.
-    if (configWired) {
-      deps.log(
-        "  Registered CloudflarePlugin in setu.config.ts; createApp's sink parameter is now 'waitUntil', which the call reads.",
-      );
-    } else {
-      deps.log(
-        "  In createApp (setu.config.ts), rename the '_waitUntil' parameter to 'waitUntil'.",
-      );
-      deps.log('  No such parameter (a project scaffolded before 0.10.0)? Add it as the second');
-      deps.log(
-        '  parameter, as docs/upgrading.md describes ("Workers projects: thread waitUntil").',
-      );
-    }
-    deps.log(
-      '  To consume a queue or a Cron Trigger, add a `queue` or `scheduled` export to src/index.ts through withApplication — wrangler.toml shows both.',
-    );
-  }
-  // Both notes concern a Deno start task's permission flags; on another target
-  // they describe nothing the developer can act on.
-  if (runtime === 'deno') printPermissionNote(specifier, deps.log);
+  reportAddGuidance(false);
   if (summary) await reportAgentsHint(deps, dir, runtime);
   return EXIT_OK;
 }

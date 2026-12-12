@@ -1,7 +1,6 @@
 /**
  * AuthEventSource — the `IAuthEventSource` the AuthPlugin registers under
- * `CAPABILITIES.AUTH_EVENTS` when its `signIn` option is configured (M148
- * D5).
+ * `CAPABILITIES.AUTH_EVENTS` when its `signIn` option is configured.
  *
  * Subscriptions are kept in insertion order. {@linkcode AuthEventSource.emit}
  * starts the delivery and returns AT ONCE — listeners run after the sign-in
@@ -42,7 +41,7 @@ import type {
 import { DELIVERY_DRAIN_MS } from '../accounts/account-flows.ts';
 
 /**
- * The most deliveries waiting at once PER CLASS (M148 D40, audit A1): failed
+ * The most deliveries waiting at once PER CLASS: failed
  * sign-ins form one class, sign-ins and sign-outs the other, and an event
  * arriving while this many of its class are still pending is dropped. So a
  * flood of failed sign-ins — which any unauthenticated client can produce —
@@ -66,8 +65,8 @@ export const LISTENER_FAILED_WARNING =
   'auth-plugin: an authentication event listener failed; the sign-in outcome is unchanged';
 
 /**
- * The one line a listener call that outlived its 5000 ms limit produces
- * (M148 D40): same shape as {@linkcode LISTENER_FAILED_WARNING}, and never
+ * The one line a listener call that outlived its 5000 ms limit produces:
+ * same shape as {@linkcode LISTENER_FAILED_WARNING}, and never
  * the event's contents. One line per timed-out call — the chain moves on to
  * the next listener, and that listener is skipped until the call settles
  * ({@linkcode LISTENER_BUSY_WARNING}).
@@ -77,7 +76,7 @@ export const LISTENER_FAILED_WARNING =
 export const LISTENER_TIMED_OUT_WARNING = 'auth-plugin: an authentication event listener timed out';
 
 /**
- * The one line per RUN of skipped events for one listener (M148 D41): a
+ * The one line per RUN of skipped events for one listener: a
  * listener whose call timed out is not called again until that call
  * settles, so its calls never overlap and never finish out of order. Warned
  * on the first skip and cleared when the timed-out call settles — never
@@ -90,7 +89,7 @@ export const LISTENER_BUSY_WARNING =
   'auth-plugin: an authentication event listener is still busy after a timeout; events skipped';
 
 /**
- * The one line per RUN of sign-in and sign-out drops (M148 D40, audit A1):
+ * The one line per RUN of sign-in and sign-out drops:
  * warned on the first dropped event of that class and cleared only once that
  * class has drained to empty, so a sustained flood warns once — never naming
  * an event or a tenant. Exported from this module for the tests — never from
@@ -102,7 +101,7 @@ export const BACKLOG_FULL_WARNING =
   'auth-plugin: sign-in and sign-out event backlog full; events dropped';
 
 /**
- * The one line per RUN of failed sign-in drops (audit A1) — its own line, so
+ * The one line per RUN of failed sign-in drops — its own line, so
  * routine drops in a flood of failures never hide a sign-in or sign-out
  * drop. Same run rule as {@linkcode BACKLOG_FULL_WARNING}. Exported from this
  * module for the tests — never from the package barrel.
@@ -113,8 +112,8 @@ export const FAILED_BACKLOG_FULL_WARNING =
   'auth-plugin: failed sign-in event backlog full; events dropped';
 
 /**
- * The one line when a stop drain gives up with deliveries still pending
- * (M148 D40): the deliveries are abandoned, and nothing about them is named.
+ * The one line when a stop drain gives up with deliveries still pending:
+ * the deliveries are abandoned, and nothing about them is named.
  * Exported from this module for the tests — never from the package barrel.
  *
  * @since 0.14.0
@@ -169,14 +168,14 @@ export class AuthEventSource implements IAuthEventSource {
   readonly #pending = new Set<Promise<void>>();
   /** The delivery every new emission chains behind (emission order, I3). */
   #chain: Promise<void> = Promise.resolve();
-  /** Pending deliveries per class (A1): failed sign-ins, and everything else. */
+  /** Pending deliveries per class: failed sign-ins, and everything else. */
   #pendingFailed = 0;
   #pendingOther = 0;
   /** Per class: set on its first drop, cleared once that class has drained to empty. */
   #failedBacklogWarned = false;
   #otherBacklogWarned = false;
   /**
-   * Listeners whose call timed out and has not settled yet (D41), each with
+   * Listeners whose call timed out and has not settled yet, each with
    * whether its skip warn was logged. Removed ONLY when that call settles —
    * never on unsubscribe, so a listener that leaves and comes back (or is
    * still listed by a delivery already running) is not called again while
@@ -196,7 +195,7 @@ export class AuthEventSource implements IAuthEventSource {
    * @param runtime - The runtime the detached deliveries ride: `waitUntil`
    *   keeps an in-flight delivery alive past the response (Workers), `drain()`
    *   bounds the wait with the runtime's timers, and each listener call is
-   *   limited to `DELIVERY_DRAIN_MS` (M148 D40). Without one, `drain` returns
+   *   limited to `DELIVERY_DRAIN_MS`. Without one, `drain` returns
    *   at once and listener calls are awaited unbounded
    */
   constructor(warn?: (message: string) => void, runtime?: IRuntimeServices) {
@@ -224,7 +223,7 @@ export class AuthEventSource implements IAuthEventSource {
   }
 
   /**
-   * Starts the delivery of `event` and returns at once — plan §3.5: listeners
+   * Starts the delivery of `event` and returns at once: listeners
    * run after the response is decided, and delivery is DETACHED from it, so
    * a listener that never settles must not hang the sign-in. The delivery is
    * the source's own work: it is kept in the pending set until it settles
@@ -243,7 +242,7 @@ export class AuthEventSource implements IAuthEventSource {
   emit(event: AuthenticationEvent): void {
     // No subscriber, no work: nothing is snapshotted and no listener runs.
     if (this.#subscriptions.length === 0) return;
-    // D40: the backlog is CAPPED, per class (audit A1). An event arriving
+    // The backlog is CAPPED, per class. An event arriving
     // while MAX_PENDING_DELIVERIES of its class are still pending is dropped —
     // never delivered, never chained. A failed sign-in counts only against
     // the failure class, so a flood of them cannot drop a sign-in or a
@@ -296,12 +295,12 @@ export class AuthEventSource implements IAuthEventSource {
 
   /**
    * Delivers `event` to every live listener, in subscription order, each
-   * call awaited for up to 5000 ms. Each listener call is raced against a fixed 5000 ms limit (M148
-   * D40): a call that outlives it is warned about with the fixed timeout
+   * call awaited for up to 5000 ms. Each listener call is raced against a fixed 5000 ms limit:
+   * a call that outlives it is warned about with the fixed timeout
    * line and the delivery moves on to the next listener, so one listener
    * that never settles cannot stop every later event. The timed-out call is
    * not cancelled, so that listener is SKIPPED by later events until the
-   * call settles (D41), with one busy warn per skipped run: its calls never
+   * call settles, with one busy warn per skipped run: its calls never
    * overlap and its events stay in emission order. A listener that throws
    * or rejects before the limit is warned about once with the failure line;
    * this method never rejects. Without a runtime there is no timer to race
@@ -314,7 +313,7 @@ export class AuthEventSource implements IAuthEventSource {
     for (const { listener } of snapshot) {
       const busy = this.#busy.get(listener);
       if (busy !== undefined) {
-        // D41: its timed-out call is still running — skip, warn once per run.
+        // Its timed-out call is still running — skip, warn once per run.
         if (!busy.warned) {
           busy.warned = true;
           this.#warnSafely(LISTENER_BUSY_WARNING);
@@ -325,7 +324,7 @@ export class AuthEventSource implements IAuthEventSource {
       let timedOut = false;
       try {
         if (this.#runtime === undefined) {
-          // D40: without a runtime there is no timer to race — the call is
+          // Without a runtime there is no timer to race — the call is
           // awaited unbounded (documented on the constructor).
           await listener(event);
         } else {
@@ -346,7 +345,7 @@ export class AuthEventSource implements IAuthEventSource {
             });
             await Promise.race([call, limit]);
             if (timedOut) {
-              // D41: the call keeps running; the listener is skipped until it
+              // The call keeps running; the listener is skipped until it
               // settles. A busy listener is never called, so no second entry
               // can replace this one before the call settles.
               this.#busy.set(listener, { warned: false });
@@ -392,7 +391,7 @@ export class AuthEventSource implements IAuthEventSource {
    * Waits for detached deliveries, bounded at
    * {@linkcode DELIVERY_DRAIN_MS} — the same bound the account flows' drain
    * uses. `AuthPlugin` runs this from `ctx.lifecycle.onStopping` AND from
-   * `ctx.lifecycle.onShutdown` (M148 D40), because the kernel runs
+   * `ctx.lifecycle.onShutdown`, because the kernel runs
    * `onStopping` before it drains in-flight requests: the second drain
    * catches an event a request emitted while it was still in flight at stop.
    * When the bound wins with deliveries still pending, they are abandoned
@@ -405,7 +404,7 @@ export class AuthEventSource implements IAuthEventSource {
    */
   async drain(): Promise<void> {
     if (this.#pending.size === 0) return;
-    // D40: no runtime, no timer to bound the wait — return at once instead
+    // No runtime, no timer to bound the wait — return at once instead
     // of hanging on a delivery that may never settle.
     const runtime = this.#runtime;
     if (runtime === undefined) return;
@@ -419,7 +418,7 @@ export class AuthEventSource implements IAuthEventSource {
     ]);
     if (handle !== undefined) runtime.clearTimeout(handle);
     if (abandoned && this.#pending.size > 0) {
-      // D40: the bound won with deliveries still pending — they are
+      // The bound won with deliveries still pending — they are
       // abandoned, and one fixed warn reports it, naming no event.
       try {
         this.#warn?.(DRAIN_TIMED_OUT_WARNING);

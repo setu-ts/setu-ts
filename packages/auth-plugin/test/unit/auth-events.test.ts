@@ -1,5 +1,5 @@
 /**
- * M148 D5 — authentication events: the source behind `CAPABILITIES.AUTH_EVENTS`,
+ * The source behind `CAPABILITIES.AUTH_EVENTS`,
  * and every sign-in path that reports through it.
  *
  * The sign-in paths run through REAL kernel applications (the same fixtures the
@@ -85,7 +85,7 @@ function recordOn(app: IKernelApplication): EventLog {
 // The source itself
 // ─────────────────────────────────────────────────────────────────────────────
 
-describe('AuthEventSource (M148 D5) — the source behind CAPABILITIES.AUTH_EVENTS', () => {
+describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () => {
   /** The fake runtime gives `drain` real timers and `emit` a real `waitUntil`. */
   const sourceRuntime = (): IRuntimeServices => createFakeRuntime();
 
@@ -742,7 +742,7 @@ describe('AuthEventSource (M148 D5) — the source behind CAPABILITIES.AUTH_EVEN
 // The sign-in owner: tenant, sign-out, the documented gaps
 // ─────────────────────────────────────────────────────────────────────────────
 
-describe('AuthSessionService events (M148 D5) — the sign-in owner', () => {
+describe('AuthSessionService events — the sign-in owner', () => {
   function buildService(events: AuthenticationEvent[]): {
     service: AuthSessionService;
     source: AuthEventSource;
@@ -855,7 +855,7 @@ describe('AuthSessionService events (M148 D5) — the sign-in owner', () => {
 // Real kernel applications: password, OAuth 2.0 / OpenID Connect, SAML, logout
 // ─────────────────────────────────────────────────────────────────────────────
 
-describe('sign-in paths (M148 D5) — real kernel applications', () => {
+describe('sign-in paths — real kernel applications', () => {
   let harness: SignInHarness | undefined;
   let saml: SamlHarness | undefined;
   let key: TestSigningKey;
@@ -882,7 +882,7 @@ describe('sign-in paths (M148 D5) — real kernel applications', () => {
     );
   });
 
-  it('stop drains the source twice: onStopping and then onShutdown (M148 D40)', async () => {
+  it('stop drains the source twice: onStopping and then onShutdown', async () => {
     const drains: string[] = [];
     const spy = vi
       .spyOn(AuthEventSource.prototype, 'drain')
@@ -899,7 +899,7 @@ describe('sign-in paths (M148 D5) — real kernel applications', () => {
       // One drain per phase: onStopping while traffic still flows, and
       // onShutdown after the kernel's request drain — the second drain is
       // what waits for an event a request emitted while it was still in
-      // flight at stop (M148 D40).
+      // flight at stop.
       expect(drains).toHaveLength(2);
     } finally {
       spy.mockRestore();
@@ -1247,7 +1247,7 @@ async function enrolPasskey(harness: PasskeyHarness): Promise<VirtualAuthenticat
   return authenticator;
 }
 
-describe('passkey paths (M148 D5) — real ceremonies', () => {
+describe('passkey paths — real ceremonies', () => {
   it('a passkey sign-in emits signed-in/passkey', async () => {
     const harness = buildPasskeyHarness();
     const authenticator = await enrolPasskey(harness);
@@ -1422,7 +1422,7 @@ async function enrolledAndPended(harness: TotpHarness): Promise<void> {
   harness.runtime.setNow(61_000);
 }
 
-describe('TOTP paths (M148 D5) — the real verifier', () => {
+describe('TOTP paths — the real verifier', () => {
   it('a TOTP completion emits signed-in/mfa with the pending principal', async () => {
     const harness = buildTotpHarness();
     await enrolledAndPended(harness);
@@ -1536,7 +1536,7 @@ describe('TOTP paths (M148 D5) — the real verifier', () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// The password refusal (M148 D5): the real AuthService over the real source
+// The password refusal: the real AuthService over the real source
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** The pieces a password-refusal test drives and observes. */
@@ -1586,7 +1586,7 @@ function buildPasswordHarness(
   };
 }
 
-describe('verifyCredentials password refusals (M148 D5) — the real AuthService', () => {
+describe('verifyCredentials password refusals — the real AuthService', () => {
   it('a refused password emits exactly one sign-in-failed/password/invalid-credentials, never the submission', async () => {
     const harness = buildPasswordHarness({ localVerify: () => Promise.resolve(null) });
     const principal = await harness.service.verifyCredentials({

@@ -575,4 +575,43 @@ describe('project client generation', () => {
       } else expect(file.contents).toContain('/* eslint-disable */');
     });
   }
+
+  it('a cancelled start no signal caused is a client boot failure, not an interrupt', async () => {
+    // The kernel also cancels a pending start for a stop() no signal delivered:
+    // with the run's signal not aborted, the client reports it as the error it
+    // is (exit 1, the kernel's message) instead of an interruption.
+    const h = harness();
+    const cancelled = new Error('start() was cancelled by stop()');
+    cancelled.name = 'StartCancelledError';
+    const app = Object.assign(Object.create(h.app) as typeof h.app, {
+      start: () => Promise.reject(cancelled),
+    });
+    const deps = {
+      ...h,
+      loadApp: () => Promise.resolve({ createApp: () => app }),
+    };
+    expect(await runClientCommand(parseArgs([]), deps)).toBe(1);
+    expect(h.err.join('\n')).toContain('start() was cancelled by stop()');
+    expect(h.err.join('\n')).not.toContain('Interrupted');
+  });
+
+  it('reports the rollback message when a signal lands inside the write phase', async () => {
+    // The write phase is the only phase that writes: an interrupt inside it
+    // reaches the rollback's own message, while an interrupt before it (or a
+    // cancelled start) reports that nothing was written.
+    const controller = new AbortController();
+    const h = harness();
+    const fs = {
+      ...h.fs,
+      writeFile: (path: string, data: Uint8Array) => {
+        controller.abort('SIGINT');
+        return h.fs.writeFile(path, data);
+      },
+    };
+    const deps = { ...h, fs, interrupt: controller.signal };
+    expect(await runClientCommand(parseArgs([]), deps)).toBe(130);
+    expect(h.err.join('\n')).toContain('Interrupted; the files this run wrote were removed.');
+    // The rollback removed the file the write phase created.
+    expect(h.fs.has(OUTPUT)).toBe(false);
+  });
 });

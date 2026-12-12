@@ -23,7 +23,7 @@ export class AuthService implements IAuthService {
   private readonly localStrategy: LocalStrategy;
   private readonly recordExtraAudience: ((ctx: IRequestContext) => void) | undefined;
   /**
-   * The authentication event source (M148 D5), when `signIn` is configured:
+   * The authentication event source, when `signIn` is configured:
    * `verifyCredentials` reports a refused password through it. Absent
    * otherwise — there is then no source to report to.
    * @since 0.14.0
@@ -36,7 +36,7 @@ export class AuthService implements IAuthService {
     recordExtraAudience?: (ctx: IRequestContext) => void,
     /**
      * The event source a refused password is reported through, when `signIn`
-     * configured one (M148 D5). The plugin passes the source it registers
+     * configured one. The plugin passes the source it registers
      * under `CAPABILITIES.AUTH_EVENTS`; never resolve one from the registry.
      * @since 0.14.0
      */
@@ -104,7 +104,7 @@ export class AuthService implements IAuthService {
    * Verify credentials for login flow (delegates to LocalStrategy).
    *
    * A refused password is reported through the authentication event source
-   * (M148 D5) once the refusal is decided — the most common failed sign-in an
+   * once the refusal is decided — the most common failed sign-in an
    * audit trail records — and the event never carries the submitted identifier
    * or secret. A COMPLETED sign-in is not reported here: the login handler
    * calls `signIn` next, and that reports `signed-in/password`; reporting it
@@ -125,7 +125,7 @@ export class AuthService implements IAuthService {
     );
     // Success reports nothing here (see above): `signIn` reports it.
     if (principal !== null) return principal;
-    // M148 D5: the refusal reports through the source — never the submission.
+    // The refusal reports through the source — never the submission.
     // The tenant is carried only when the request already resolved one, the
     // same resolution the sign-in owner uses (`ctx.request?.tenant`); the
     // `request` here IS the IRequest the middleware resolved it onto. No
@@ -158,7 +158,7 @@ export class LocalStrategy {
     /** Request for application tenant-scoped lookup. @since 0.13.0 */ request?: IRequest,
   ) => Promise<IPrincipal | null>;
   /**
-   * Whether the application supplied `verifyCallback` (M148 D5). The default
+   * Whether the application supplied `verifyCallback`. The default
    * strategy always refuses, and a refusal of an unconfigured password
    * sign-in is a configuration, not a failed attempt, so `verifyCredentials`
    * reports nothing for it.
@@ -174,7 +174,7 @@ export class LocalStrategy {
     ) => Promise<IPrincipal | null>,
     /**
      * Whether the callback is the application's: `false` marks the always-
-     * refusing default, whose refusal reports no failed sign-in (M148 D5).
+     * refusing default, whose refusal reports no failed sign-in.
      * @since 0.14.0
      */
     configured = false,

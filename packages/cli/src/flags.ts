@@ -171,7 +171,7 @@ const NEW: ICommandFlagSpec = spec(
 /** `setu generate` for a schematic: the schematic word plus one name. */
 const GENERATE: ICommandFlagSpec = spec(
   'generate',
-  ['dir', 'dry-run', 'runtime', 'module', 'adopt-controllers', 'page', 'api', 'yes', 'y'],
+  ['dir', 'dry-run', 'runtime', 'module', 'adopt-controllers', 'page', 'api', 'fields', 'yes', 'y'],
   [],
   {
     fixed: 2,
@@ -538,13 +538,15 @@ function levenshtein(a: string, b: string): number {
  * input, so `base-port` reaches `port` (its last segment is an exact match)
  * where the whole-token distance of 5 would not. Candidates are the LONG names
  * only — a single-letter alias is never a useful suggestion — walked in sorted
- * order, so ties resolve deterministically.
+ * order, so ties resolve deterministically. An input over 64 characters is not
+ * a typo of any command or flag name, and gets no suggestion.
  *
- * @param input - The flag name the user typed, without dashes
- * @param candidates - The allowed flag names for this invocation
+ * @param input - The flag, command or schematic name the user typed
+ * @param candidates - The allowed names for this invocation
  * @returns The suggestion, or `undefined` for no suggestion
  */
-export function suggestFlag(input: string, candidates: readonly string[]): string | undefined {
+export function suggestName(input: string, candidates: readonly string[]): string | undefined {
+  if (input.length > 64) return undefined;
   let best: string | undefined;
   let bestDistance = SUGGESTION_MAX_DISTANCE + 1;
   for (const candidate of [...candidates].sort()) {
@@ -575,7 +577,7 @@ export function unknownOptionMessage(
   flag: string,
   allowed: readonly string[],
 ): string {
-  const suggestion = suggestFlag(flag, allowed);
+  const suggestion = suggestName(flag, allowed);
   return (
     `Unknown option \`--${escapeName(flag)}\` for \`${PROGRAM_NAME} ${commandLabel}\`.` +
     (suggestion === undefined ? '' : ` Did you mean \`--${suggestion}\`?`)

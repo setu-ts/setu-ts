@@ -8,6 +8,32 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — cli** (M143f, !25) — Full-stack `setu g module` puts every `/api/<name>` route behind
+  a create-only `requireSignedIn` (`src/shared/require-signed-in.ts`): a request without a signed-in
+  session answers a Problem Details 401, or 403 from the CSRF check when an unsafe one lacks the
+  token. Existing modules stay open
+  ([upgrade step](docs/upgrading.md#generated-api-routes-are-behind-sign-in)).
+- **BREAKING — cli** (M143f, !25) — The generated `test/support/session.ts` helper `signedSession()`
+  is now `anonymousSession()`; `signedInSession()` keeps its name, and the next `g module` rewrites
+  `session.ts`, so earlier generated `*.e2e.test.ts` files import a name that is gone
+  ([upgrade step](docs/upgrading.md#signedsession-is-now-anonymoussession)).
+- **BREAKING — cli** (M143f, !25) — An interrupted command now rolls back on SIGTERM and SIGHUP as
+  on SIGINT, and exits 143 or 129 (130 stays for SIGINT). A second signal ends a hung command at
+  once (outside file transactions), and a repeat of the same signal within 100 ms counts as one
+  ([upgrade step](docs/upgrading.md#interrupted-commands-exit-143-or-129)).
+- **BREAKING — cli** (M143f, !25) — `MainRuntime` from `@setu-ts/cli/main` requires a monotonic
+  `hrtime`; `nodeRuntime()` supplies it
+  ([upgrade step](docs/upgrading.md#mainruntime-requires-hrtime)).
+- **BREAKING — cli** (M143f, !25) — `setu check` reports `setu.E020` (`module-declaration-missing`)
+  for a class-based module's `@Injectable` or `@Controller` class in its `*.service.ts` /
+  `*.controller.ts` files that the `@Module` declaration does not list under the named property
+  ([upgrade step](docs/upgrading.md#setue020-reports-an-unlisted-module-class)).
+- **BREAKING — multi-tenancy-plugin** (M148, !23) — `SchemaPerTenant` refuses a tenant id whose
+  derived schema name fails `^[a-z_][a-z0-9_]{0,62}$`, or an empty id, with
+  `TenantSchemaNameRefusedError` (404) before any database call; the constructor refuses a prefix
+  that cannot start a valid name with a `TypeError`; use conforming ids, or your own
+  `{ kind: 'schema', resolveSchema }` strategy
+  ([upgrade step](docs/upgrading.md#schemapertenant-refuses-ids-that-cannot-form-a-schema-name)).
 - **BREAKING — database-plugin** (M148, !23) — A write through a unit of work's repository after its
   transaction has ended throws
   `Error: The unit of work has ended: its transaction was committed or rolled back` instead of
@@ -203,6 +229,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **cli** (M143f, !25) — `g module`, `g job` and `g event-handler` take `--fields name:type[,…]`: a
+  type is `string`, `number` or `boolean`, and a trailing `?` marks the field optional.
+- **cli** (M143f, !25) — Unknown commands, schematics and `add` packages get a "Did you mean"
+  suggestion.
 - **common** (M148, !23) — The authentication event contract: `AuthenticationEvent` (`signed-in` /
   `sign-in-failed` / `signed-out`), `AuthenticationEventMethod`, `AuthenticationEventReason` (the
   closed 25-value refusal set) and `IAuthEventSource`.
@@ -251,11 +281,6 @@ All notable changes to this project are documented here. The format follows
   outside `^[A-Za-z0-9_-]{1,128}$` is `TenantIdRefusedError` (404) before building; at capacity
   `acquire` waits up to `acquireTimeoutMs` (default 30 000), then 503s; `onClose` ends the
   application's pool.
-- **multi-tenancy-plugin** (M148, !23) — `SchemaPerTenant` refuses a tenant id whose derived schema
-  name fails `^[a-z_][a-z0-9_]{0,62}$`, or an empty id, with `TenantSchemaNameRefusedError` (404)
-  before any database call; the constructor refuses a prefix that cannot start a valid name with a
-  `TypeError`; use conforming ids, or your own `{ kind: 'schema', resolveSchema }` strategy
-  ([upgrade step](docs/upgrading.md#schemapertenant-refuses-ids-that-cannot-form-a-schema-name)).
 - **audit-plugin** (M148, !23) — `record.dataChanges` (`AuditRecordOptions`) audits each write to a
   listed entity inside its transaction, refusing to start with `AuditRecordingUnavailableError`;
   `connection` names the `DatabasePlugin` instance to record from (`'default'` is the default);
@@ -524,7 +549,28 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- **database-plugin** (M148 D35) — A data-change listener rejection the `db.transaction()` work
+- **cli** (M143f, !25) — Generated tests build the application through a create-only
+  `test/support/app.ts` (`createTestApplication()`), and `setu add`'s offline-test guidance names
+  that file.
+- **cli** (M143f, !25) — `--dry-run` reports `would create`, `would update` and `unchanged` from the
+  bytes the real run writes, on every command that writes files but `build`, whose plan names its
+  entries and externals; a collision or a target behind a link prints only its refusals and exits 1.
+- **cli** (M143f, !25) — `setu add queue` lists the jobs already in `src/jobs/index.ts`, and a
+  standalone `g job` file also exports `create<Name>JobProcessor`.
+- **cli** (M143f, !25) — A generated module's `update` applies every field of the update schema, not
+  only `name`.
+- **cli** (M143f, !25) — A generated full-stack PATCH applies only the fields the body sends, so one
+  without `name` answers 200, not 400; POST and PATCH refuse a body that is not a JSON object.
+- **cli** (M143f, !25) — `g schema --module` refuses a name that shadows the module's own schemas:
+  the name itself, or its singular/plural pair.
+- **cli** (M143f, !25) — `g job` on Cloudflare Workers names why the queue is unavailable instead of
+  suggesting `add queue`.
+- **cli** (M143f, !25) — `g migration` refuses a name an existing migration already uses, before any
+  file is planned, dry run included.
+- **cli** (M143f, !25) — Generated files no longer carry internal tracker ids in their comments.
+- **cli** (M143f, !25) — `g app` asked for a Cloudflare Workers member in a workspace suggests
+  `setu new <name> --runtime cloudflare-workers`: a Worker is its own deployment, not a member.
+- **database-plugin** (M148, !23) — A data-change listener rejection the `db.transaction()` work
   catches now marks the transaction rollback-only: the commit throws `TransactionRollbackOnlyError`
   and the write rolls back, instead of committing over the failed delivery.
 - **kernel** (M143s, !16) — Every stopping, shutdown and close hook now runs even when one fails;

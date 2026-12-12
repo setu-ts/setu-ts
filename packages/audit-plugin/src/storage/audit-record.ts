@@ -131,7 +131,7 @@ export function orderAndLimit(entries: StoredAuditEntry[], limit?: number): Stor
 }
 
 /**
- * The stamp an unreadable `integrity` column comes back as (M148 D25): an
+ * The stamp an unreadable `integrity` column comes back as: an
  * EMPTY stamp — no key id and no MAC — that `verifyAuditEntries` reports
  * `mac-mismatch` under every key set. A column that does not parse,
  * or parses to something that is not a stamp object, is one failed entry,
@@ -147,7 +147,7 @@ const UNREADABLE_INTEGRITY: StoredAuditEntry['integrity'] = Object.freeze({
 });
 
 /**
- * Reads a row's `integrity` column (M148 D25).
+ * Reads a row's `integrity` column.
  *
  * - A non-string column (null or absent) means the entry was written without
  *   a stamp: it comes back ABSENT, never as a different value — an absent
@@ -190,7 +190,7 @@ export function fromAuditRow(row: Record<string, unknown>): StoredAuditEntry {
     metadata: typeof row.metadata === 'string' ? JSON.parse(row.metadata) : undefined,
     // The `null`-column → absent-stamp behaviour lives in
     // `parseIntegrityColumn`, unchanged; a corrupt column comes back as the
-    // unreadable stamp instead of throwing (M148 D25).
+    // unreadable stamp instead of throwing.
     integrity: parseIntegrityColumn(row.integrity),
     resourceId:
       row.resource_id !== null && row.resource_id !== undefined

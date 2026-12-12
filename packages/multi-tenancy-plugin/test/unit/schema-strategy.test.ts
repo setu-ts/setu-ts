@@ -1,5 +1,5 @@
 /**
- * SchemaPerTenant strategy tests (M148 plan §3.13 D31): the strategy derives
+ * SchemaPerTenant strategy tests: the strategy derives
  * names by plain concatenation, but a derivation that fails the schema-name
  * grammar `^[a-z_][a-z0-9_]{0,62}$` — the grammar the database tenant data
  * store enforces before it quotes a name into `SET LOCAL search_path`
@@ -72,7 +72,7 @@ describe('schema strategy', () => {
   });
 });
 
-describe('schema strategy — the schema-name grammar (M148 D31)', () => {
+describe('schema strategy — the schema-name grammar', () => {
   /**
    * Ids whose derived name fails the grammar. The table IS the contract:
    * every entry must be refused with `TenantSchemaNameRefusedError` — the
@@ -116,7 +116,7 @@ describe('schema strategy — the schema-name grammar (M148 D31)', () => {
     }
   });
 
-  it('answers a refused id 404, the registry unknown-tenant answer (M148 D31)', () => {
+  it('answers a refused id 404, the registry unknown-tenant answer', () => {
     const strategy = new SchemaPerTenant();
     for (const [label, id] of REFUSED) {
       const error = captureThrow(() => strategy.resolveSchema(id));
@@ -137,7 +137,7 @@ describe('schema strategy — the schema-name grammar (M148 D31)', () => {
   });
 });
 
-describe('schema strategy — the prefix cannot start a valid name (M148 D31)', () => {
+describe('schema strategy — the prefix cannot start a valid name', () => {
   it('refuses a prefix that cannot start a valid name at construction', () => {
     const refused: ReadonlyArray<readonly [string, string]> = [
       ['a dash', 'Bad-'],

@@ -1,6 +1,6 @@
 /* eslint-disable require-await -- work callbacks are Promise-returning by IDatabaseService.transaction */
 /**
- * The transaction-scope seam (M148 D26): the module-level registry of live
+ * The transaction-scope seam: the module-level registry of live
  * services' ambient contexts, `onSettled()` registering one callback on
  * every open transaction across them, and the `ITransactionScope`
  * `DatabasePlugin` registers — the bare token for the default instance,
@@ -42,7 +42,7 @@ interface User {
   name?: string;
 }
 
-/** A logger recording the warnings the service emits (M148 D26's seam). */
+/** A logger recording the warnings the service emits. */
 interface RecordingLogger {
   readonly warnings: Array<{ message: string; meta: Record<string, unknown> }>;
   readonly debug: (msg: string, meta?: Record<string, unknown>) => void;
@@ -77,7 +77,7 @@ function flushMicrotasks(): Promise<void> {
   });
 }
 
-describe('ITransactionScope — the onSettled seam (M148 D26)', () => {
+describe('ITransactionScope — the onSettled seam', () => {
   /**
    * Builds the service the way the plugin builds it: the memory adapter and
    * the runtime's real `createAsyncContext` as the last constructor argument,

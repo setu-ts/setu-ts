@@ -66,7 +66,7 @@ export function productsService(ctx: IRequestContext): ProductsService {
         // Across processes check-then-write is not atomic: a real store needs a unique index
         // on the name, with its duplicate-key error mapped to this same conflict.
         if (taken) throw conflict(`A product named ${input.name} already exists.`);
-        return repository().create({ id: crypto.randomUUID(), ...input });
+        return repository().create({ ...input, id: crypto.randomUUID() });
       });
       // A refusal must not stop the next create from running.
       creating = next.catch(() => undefined);

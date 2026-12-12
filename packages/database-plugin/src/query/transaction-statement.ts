@@ -1,6 +1,6 @@
 /**
  * Transaction-scoped raw statements — the seam the tenant schema isolation
- * (M148) uses to run `SET LOCAL search_path TO "<schema>"` on a transaction's
+ * uses to run `SET LOCAL search_path TO "<schema>"` on a transaction's
  * OWN connection, never on the pool: `SET LOCAL` ends with the transaction, so
  * a pooled connection never carries a tenant's search path to the next
  * request.

@@ -73,8 +73,9 @@ function renderInjectableService(names: DerivedNames, module?: string): string {
     return `import { Injectable } from '@setu-ts/decorator-plugin';
 
 /**
- * Registered in ${module}.module.ts's providers;
- * inject it with \`@Inject('${serviceSeamToken(`${module}.${names.kebab}`)}')\`.
+ * List it in ${module}.module.ts's providers (setu generate adds it when that
+ * array is a plain list); inject it with
+ * \`@Inject('${serviceSeamToken(`${module}.${names.kebab}`)}')\`.
  */
 @Injectable({ token: '${serviceSeamToken(`${module}.${names.kebab}`)}' })
 export class ${names.pascal}Service {

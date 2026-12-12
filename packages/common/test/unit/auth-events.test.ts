@@ -1,5 +1,5 @@
 /**
- * M148 D5 — the `auth-events` capability token: its value, the token grammar
+ * Its value, the token grammar
  * it passes, and the service contract `CapabilityServices` maps it to.
  * Mirrors the data-changes token test.
  *
@@ -14,7 +14,7 @@ import type {
   IAuthEventSource,
 } from '../../src/index.ts';
 
-describe('CAPABILITIES — M148 authentication events', () => {
+describe('CAPABILITIES — authentication events', () => {
   it('exposes the auth-events token in kebab-case', () => {
     expect(CAPABILITIES.AUTH_EVENTS).toBe('auth-events');
   });

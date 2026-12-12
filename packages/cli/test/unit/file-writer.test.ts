@@ -11,6 +11,7 @@ import {
   interruptedRunRetryHint,
   joinPath,
   PathEscapesProjectError,
+  refusedDryRunContainment,
   resolveDir,
   withFileTransaction,
   writeFiles,
@@ -111,6 +112,14 @@ describe('create-only files', () => {
     await expect(findExisting(fs, plan)).rejects.toThrow('permission denied');
     await expect(classifyFiles(fs, plan)).rejects.toThrow('permission denied');
     await expect(reportDryRunPlan({ fs, log: () => {}, error: () => {} }, plan)).rejects.toThrow(
+      'permission denied',
+    );
+    // With the root the containment check runs first: an error that is not a
+    // link refusal is rethrown, never printed as a refusal.
+    await expect(
+      reportDryRunPlan({ fs, log: () => {}, error: () => {} }, plan, '/app'),
+    ).rejects.toThrow('permission denied');
+    await expect(refusedDryRunContainment({ fs, error: () => {} }, plan, '/app')).rejects.toThrow(
       'permission denied',
     );
     await expect(writeFiles(fs, plan, { root: '/app' })).rejects.toThrow('permission denied');
@@ -634,6 +643,63 @@ describe('bounded read of an existing file (L1 audit)', () => {
     ]);
     expect(fs.read(barrel)).toBe('new barrel');
     expect(fs.read('/p/src/jobs/same.ts')).toBe('same');
+  });
+});
+
+describe('dry-run containment and a late interrupt', () => {
+  it('refuses in the dry run a managed target the real run refuses through a link', async () => {
+    const base = createFakeFs({ '/p/test/support/server.ts': 'old' });
+    const linked: IFileSystem = {
+      ...base,
+      realPath: (path) =>
+        path.startsWith('/p/test')
+          ? Promise.resolve(path.replace('/p/test', '/elsewhere'))
+          : base.realPath!(path),
+    };
+    const files = [{ path: '/p/test/support/server.ts', contents: 'new' }];
+    const out: string[] = [];
+    const err: string[] = [];
+    const deps = {
+      fs: linked,
+      log: (line: string) => out.push(line),
+      error: (line: string) => err.push(line),
+    };
+    expect(await reportDryRunPlan(deps, files, '/p')).toBe(1);
+    expect(out).toEqual([]);
+    expect(err.join('\n')).toContain('WOULD REFUSE:');
+    // The real run refuses the same target, so the two agree.
+    await expect(writeFiles(linked, files, { root: '/p' })).rejects.toBeInstanceOf(
+      PathEscapesProjectError,
+    );
+    expect(base.read('/p/test/support/server.ts')).toBe('old');
+  });
+
+  it('rolls back when the signal arrives while the last, kept create-only file is checked', async () => {
+    const controller = new AbortController();
+    const base = createFakeFs({ '/p/keep.ts': 'kept' });
+    let keepStats = 0;
+    const fs: IFileSystem = {
+      ...base,
+      stat: (path) => {
+        // Preflight checks it once; the abort lands during the loop's check.
+        if (path === '/p/keep.ts' && ++keepStats === 2) controller.abort('SIGTERM');
+        return base.stat(path);
+      },
+    };
+    await expect(
+      writeFiles(
+        fs,
+        [
+          { path: '/p/new.ts', contents: 'x' },
+          { path: '/p/keep.ts', contents: 'y', createOnly: true },
+        ],
+        { root: '/p', signal: controller.signal },
+      ),
+    ).rejects.toThrow();
+    expect(controller.signal.aborted).toBe(true);
+    // The earlier write is rolled back and the kept file is untouched.
+    expect(base.has('/p/new.ts')).toBe(false);
+    expect(base.read('/p/keep.ts')).toBe('kept');
   });
 });
 

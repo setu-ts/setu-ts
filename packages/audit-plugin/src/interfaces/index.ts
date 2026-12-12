@@ -45,7 +45,7 @@ export interface StoredAuditEntry {
   /** Free-form structured context attached by the caller. */
   readonly metadata?: Readonly<Record<string, unknown>> | undefined;
   /**
-   * Keyed integrity stamp (M148 D7): the id of the key that signed this
+   * Keyed integrity stamp: the id of the key that signed this
    * entry and the HMAC-SHA-256 of its canonical JSON, lowercase hex. Absent
    * when the plugin runs without `integrity` configured.
    *
@@ -164,7 +164,7 @@ export interface AuditPluginOptions {
   /** Optional policy or service applied to entry bodies before storage. */
   redaction?: RedactionPolicy | IRedactionService;
   /**
-   * Keyed integrity (M148 D7): every stored entry is signed with an
+   * Keyed integrity: every stored entry is signed with an
    * HMAC-SHA-256 over its canonical JSON, and `verifyAuditEntries` checks the
    * trail against the keys. Refused with a `RangeError` when the factory is
    * called if `keys` is empty, a key is shorter than 32 bytes, or `current`
@@ -174,7 +174,7 @@ export interface AuditPluginOptions {
    */
   integrity?: AuditIntegrityOptions;
   /**
-   * Automatic recording, opt-in per family (M148 D6, D5): repository writes
+   * Automatic recording, opt-in per family: repository writes
    * to the listed entities are recorded inside the write's own transaction,
    * through the database plugin's `CAPABILITIES.DATA_CHANGES` source
    * (`record.dataChanges`), and sign-in events are recorded as they happen,
@@ -190,7 +190,7 @@ export interface AuditPluginOptions {
 }
 
 /**
- * Keyed integrity configuration (M148 D7). Every secret is at least 32 bytes
+ * Keyed integrity configuration. Every secret is at least 32 bytes
  * — a string counts as its UTF-8 bytes — and no message, log line or error
  * ever contains key bytes.
  *
@@ -204,7 +204,7 @@ export interface AuditIntegrityOptions {
 }
 
 /**
- * Automatic recording configuration (M148 D6, D5). Recording is opt-in per
+ * Automatic recording configuration. Recording is opt-in per
  * family: `dataChanges` lists the entities whose repository writes become
  * audit entries, and `authentication` turns on the sign-in trail.
  *
@@ -229,7 +229,7 @@ export interface AuditRecordOptions {
     readonly connection?: string;
   };
   /**
-   * Record sign-in events (M148 D5): every event the auth plugin's
+   * Record sign-in events: every event the auth plugin's
    * `CAPABILITIES.AUTH_EVENTS` source delivers becomes one audit entry
    * through `log()` — not a transaction scope, because a sign-in is not a
    * data write and an audit sink that is down must not turn a good password

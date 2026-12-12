@@ -103,19 +103,19 @@ export const RULE_BLOCKS: readonly IRuleBlock[] = [
     id: 'node-tests',
     packages: ['testing'],
     applies: (f) => f.runtime === 'node',
-    text: 'Tests: node:test, node:assert; `createTestApp({ app: await createApp() })` from `@setu-ts/testing`. Inject requests, check statusCode/body/headers; await app.stop() in finally.',
+    text: 'Tests: node:test, node:assert; build the app with `createTestApplication()` from `test/support/app.ts`. Inject requests, check statusCode/body/headers; await app.stop() in finally.',
   },
   {
     id: 'bun-tests',
     packages: ['testing'],
     applies: (f) => f.runtime === 'bun',
-    text: 'Tests: `bun:test`; `createTestApp({ app: await createApp() })` from `@setu-ts/testing`. Inject requests; await app.stop() in finally.',
+    text: 'Tests: `bun:test`; build the app with `createTestApplication()` from `test/support/app.ts`. Inject requests; await app.stop() in finally.',
   },
   {
     id: 'deno-tests',
     packages: ['testing'],
     applies: (f) => f.runtime === 'deno',
-    text: 'Tests: `@std/testing/bdd`, `@std/expect`; `createTestApp({ app: await createApp() })` from `@setu-ts/testing`. Inject requests; await app.stop() in finally.',
+    text: 'Tests: `@std/testing/bdd`, `@std/expect`; build the app with `createTestApplication()` from `test/support/app.ts`. Inject requests; await app.stop() in finally.',
   },
   {
     id: 'workers-tests',

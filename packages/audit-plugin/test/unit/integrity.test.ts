@@ -1,5 +1,5 @@
 /**
- * Keyed integrity (M148 D7): the canonical JSON is stable under key order at
+ * Keyed integrity: the canonical JSON is stable under key order at
  * every depth and excludes the stamp; every field of a signed entry is
  * covered by the MAC; swapping two entries' stamps fails both; a rotated key
  * verifies its entries when both keys are supplied; a malformed key set is
@@ -583,7 +583,7 @@ describe('integrity round trips — every storage persists and returns the stamp
   });
 
   it('database: an unreadable integrity column is one reported failure, never a thrown error', async () => {
-    // The table IS the contract (M148 D25): every unreadable column form is
+    // The table IS the contract: every unreadable column form is
     // one failed entry — `mac-mismatch` — with the rest of the trail read
     // and verified normally.
     const corruptColumns: ReadonlyArray<readonly [string, string]> = [

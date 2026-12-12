@@ -72,6 +72,10 @@ describe('setu add backend guidance', () => {
       expect(text).toContain(
         "createTestApp({ app: await createApp(), without: ['messaging-plugin'], overrides: [MessagingPlugin()] })",
       );
+      // The edit is shown where it belongs: the one app-owned file every
+      // generated test builds the application through (V12-70).
+      expect(text).toContain('test/support/app.ts');
+      expect(text).toContain('return createTestApp(');
     });
   }
 
@@ -635,6 +639,10 @@ describe('setu add backend guidance', () => {
     expect(p.out.text()).toContain(
       "createTestApp({ app: await createApp(), without: ['mail-plugin'], overrides: [MailPlugin()] })",
     );
+    // The provider is replaced in the one app-owned file every generated test
+    // builds the application through (V12-70).
+    expect(p.out.text()).toContain('test/support/app.ts');
+    expect(p.out.text()).toContain('return createTestApp(');
   });
 
   it('says nothing is already passed right after writing a Redis lock', async () => {

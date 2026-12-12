@@ -237,7 +237,7 @@ export async function runLibraryCommand(
   const planned = files.map((file) => ({ ...file, path: joinPath(deps.dir, file.path) }));
 
   if (args.flags['dry-run'] === true) {
-    const code = await reportDryRunPlan(deps, planned);
+    const code = await reportDryRunPlan(deps, planned, deps.dir);
     return code;
   }
 

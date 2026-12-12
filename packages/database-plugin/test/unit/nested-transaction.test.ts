@@ -1,6 +1,6 @@
 /* eslint-disable require-await -- work callbacks are Promise-returning by IDatabaseService.transaction */
 /**
- * Nested `transaction()` calls (M148): a call running inside another one's
+ * Nested `transaction()` calls: a call running inside another one's
  * work JOINS the outer unit of work — the same `uow`, one adapter
  * transaction — instead of committing on its own and surviving the outer
  * rollback. The service is built with the runtime's real
@@ -57,7 +57,7 @@ const DATA_SOURCE_MEMBERS = [
 /** The fixed refusal a unit of work's ended transaction raises. */
 const ENDED_REFUSAL = 'The unit of work has ended: its transaction was committed or rolled back';
 
-describe('DatabaseService.transaction — nested calls join the caller (M148)', () => {
+describe('DatabaseService.transaction — nested calls join the caller', () => {
   let adapter: MemoryAdapter;
   let service: DatabaseService;
 

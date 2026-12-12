@@ -71,7 +71,11 @@ import {
 import { logPreloadCreated, workspaceContainerFiles } from '../workspace/compose.ts';
 import { renderTransportSection, replaceTransportSection } from '../workspace/root-files.ts';
 import { workspaceK8sFiles } from '../workspace/k8s.ts';
-import { workspaceProfile, type WorkspaceRuntimeProfile } from '../workspace/runtime-profile.ts';
+import {
+  isWorkspaceRuntime,
+  workspaceProfile,
+  type WorkspaceRuntimeProfile,
+} from '../workspace/runtime-profile.ts';
 import type { PortProbe } from '../workspace/port-probe.ts';
 import { withWorkspaceMember } from '../workspace/member-host.ts';
 import { planRootNodeModulesDir, ROOT_MANIFEST } from '../workspace/root-manifest.ts';
@@ -589,9 +593,16 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
         `the root is what installs them.`,
     );
     const suggested = isTargetRuntime(runtimeFlag) ? runtimeFlag : `<${TARGET_RUNTIMES.join('|')}>`;
+    // A runtime no workspace can host (Cloudflare Workers) is suggested as its
+    // own project: `new … --workspace --runtime cloudflare-workers` would refuse
+    // again, and a Worker is its own deployment, not a member of one.
     deps.error(
-      `Create a separate workspace for it: ` +
-        `\`${cliInvocation(read.manifest.runtime)} new <name> --workspace --runtime ${suggested}\`.`,
+      isTargetRuntime(runtimeFlag) && !isWorkspaceRuntime(runtimeFlag)
+        ? `Create it as its own project: ` +
+            `\`${cliInvocation(read.manifest.runtime)} new <name> --runtime ${suggested}\`. ` +
+            `A Worker is its own deployment, not a workspace member.`
+        : `Create a separate workspace for it: ` +
+            `\`${cliInvocation(read.manifest.runtime)} new <name> --workspace --runtime ${suggested}\`.`,
     );
     return EXIT_USAGE;
   }
@@ -1010,7 +1021,15 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
 
   if (args.flags['dry-run'] === true) {
     if (plan.logger !== undefined) deps.log(`Logger: ${plan.logger}`);
-    return reportDryRunPlan(deps, files);
+    // Classified from the FORMATTED bytes, because formatting is what the real
+    // run writes: the unformatted render can differ from every file on disk
+    // while the written one is byte-identical, and the plan must not promise a
+    // write the real run does not perform.
+    return reportDryRunPlan(
+      deps,
+      await formatForTarget(files, profile.runtime, deps.dir, deps.error),
+      deps.dir,
+    );
   }
 
   const existing = await findExisting(deps.fs, files);

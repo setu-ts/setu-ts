@@ -108,8 +108,8 @@ export class TenantDataStoreNotReadyError extends Error {
 }
 
 /**
- * Thrown by the `SchemaPerTenant` strategy's `resolveSchema` (M148, plan
- * §3.13 D31) when a tenant id makes a schema name outside the schema-name
+ * Thrown by the `SchemaPerTenant` strategy's `resolveSchema`
+ * when a tenant id makes a schema name outside the schema-name
  * grammar — a dash, an uppercase letter, an empty id, or a name longer than
  * 63 characters. The database tenant data store refuses such a name with a
  * bare `TypeError`, which the error handler serves as a masked `500`; this

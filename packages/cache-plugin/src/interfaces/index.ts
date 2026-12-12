@@ -39,8 +39,8 @@ export interface CacheStoreOptions {
    */
   commandTimeoutMs?: number;
   /**
-   * The application-built cache store wrapped by the `'custom'` arm
-   * (M148 §3.9). Required with `store: 'custom'` and refused with every
+   * The application-built cache store wrapped by the `'custom'` arm.
+   * Required with `store: 'custom'` and refused with every
    * other arm — both checked when `CachePlugin(...)` is called, before any
    * application exists. The application owns the store's lifecycle and
    * connections: the plugin never connects or disconnects it, and its health
@@ -105,15 +105,15 @@ export interface CachePluginOptions {
   /** Store-specific options. */
   options?: CacheStoreOptions;
   /**
-   * The capability token of the transaction scope this cache defers through
-   * (M148 D26/D27): the `onSettled` seam is resolved at CALL time under
+   * The capability token of the transaction scope this cache defers through:
+   * the `onSettled` seam is resolved at CALL time under
    * this token, so an application whose database instances are all NAMED
    * passes the derived name (`'transaction-scope.<name>'`). Defaults to the
    * bare `CAPABILITIES.TRANSACTION_SCOPE`. Checked with
    * `createCapabilityToken` when `CachePlugin(...)` is called — a name
    * outside the token grammar throws `TypeError` there, before any
    * application exists. When set, the token is ALSO added to the plugin's
-   * `dependencies` (M148 D30), so startup fails with the kernel's
+   * `dependencies`, so startup fails with the kernel's
    * missing-dependency error naming the token when nothing provides it; the
    * default bare token stays optional.
    *

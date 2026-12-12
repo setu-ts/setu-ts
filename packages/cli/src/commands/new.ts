@@ -873,7 +873,7 @@ export async function runNewCommand(args: ParsedArgs, deps: NewDependencies): Pr
   if (args.flags['dry-run'] === true) {
     if (planLogger !== undefined) deps.log(`Logger: ${planLogger}`);
     try {
-      return await reportDryRunPlan(deps, files);
+      return await reportDryRunPlan(deps, files, root);
     } catch (cause) {
       deps.error(
         `Cannot inspect ${escapeName(root)}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,

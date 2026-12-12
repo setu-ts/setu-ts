@@ -418,7 +418,7 @@ describe('CachePlugin', () => {
     });
   });
 
-  describe('stale-while-revalidate runtime wiring (M148 §3.8)', () => {
+  describe('stale-while-revalidate runtime wiring', () => {
     /** The registered service with getOrSet's surface, as the middleware sees it. */
     type ServiceWithGetOrSet = ICacheStore & {
       getOrSet<T>(

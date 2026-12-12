@@ -992,6 +992,12 @@ here.
   with a rollback-only join and repository save hooks, automatic and tamper-evident audit of data
   changes and authentication events, stale-while-revalidate and a custom cache store, schema and
   database tenant isolation under a bounded per-tenant pool; security-audited) — complete (MR !23).
+- **Milestone 143f** (`packages/cli` — `generate` output that is wrong or unwired: `--fields` on
+  `g module`, `g job` and `g event-handler`, full-stack `/api` routes behind sign-in through
+  `requireSignedIn`, `anonymousSession`, generated tests through `test/support/app.ts`, `setu.E020`
+  read with `@babel/parser`, dry runs that match the real run, rollback and 143/129 on SIGTERM and
+  SIGHUP with a per-command interrupt claim, and `add queue` listing existing jobs; 15 V13/V12 rows)
+  — complete (MR !25).
 - **Next milestone** — Milestone 143, the `v0.13.0` smoke closeout: 248 rows in eighteen letters
   (M143a–M143r) cut into eight lanes that can be built in parallel sessions, all shipping in
   `0.14.0`; the first wave (M143a, b, c, i, o, p, q and r) is complete. The 2026-12-04 plugin gap

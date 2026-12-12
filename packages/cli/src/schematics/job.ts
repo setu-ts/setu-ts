@@ -2,7 +2,9 @@
  * Job schematic — a job processor usable by the queue or scheduler plugin.
  *
  * Functional projects with queue-plugin emit a processor factory and jobs barrel.
- * Without queue-plugin the transport-agnostic function remains standalone.
+ * Without queue-plugin the same file shape stays standalone: the transport-agnostic
+ * function AND a structurally typed processor factory, so `setu add queue` wires the
+ * existing file with no migration.
  * Class-based projects emit a decorated processor through the ingress seam.
  *
  * Class-based projects require queue-plugin; the command refuses before writing
@@ -16,6 +18,7 @@ import { ingressNames, INGRESS_SEAM } from '../seams/ingress.ts';
 import { JOBS_SEAM } from '../seams/jobs.ts';
 import { seamNames } from '../seams/seam-spec.ts';
 import { generatorMode } from '../utils/generator-mode.ts';
+import { examplePayloadObject, fieldInterfaceMembers } from '../utils/fields.ts';
 
 /**
  * Generates a job module.
@@ -28,6 +31,12 @@ export function generateJob(
   names: DerivedNames,
   options: SchematicOptions,
 ): readonly GeneratedFile[] {
+  const fields = options.fields;
+  // With `--fields` the payload is exactly the field list; the example work then
+  // resolves the whole payload rather than the default `id` it no longer carries.
+  const dataMembers =
+    fields === undefined ? '  readonly id: string;' : fieldInterfaceMembers(fields);
+  const dataRef = fields === undefined ? 'job.data.id' : 'job.data';
   if (generatorMode(options.plugins) === 'class-based' && options.plugins.has('queue-plugin')) {
     const ingress = ingressNames(names, 'job');
     return [
@@ -41,14 +50,14 @@ export const ${names.screaming}_JOB = '${names.kebab}';
 
 /** Payload accepted by the ${names.kebab} job. */
 export interface ${names.pascal}JobData {
-  readonly id: string;
+${dataMembers}
 }
 
 /** Decorated queue processor, registered through the ingress barrel. */
 export class ${ingress.pascal}Ingress {
   @Processor(${names.screaming}_JOB)
   async process(job: IJob<${names.pascal}JobData>): Promise<void> {
-    await Promise.resolve(job.data.id);
+    await Promise.resolve(${dataRef});
   }
 }
 `,
@@ -74,7 +83,7 @@ export const ${names.screaming}_JOB = '${names.kebab}';
 
 /** Payload accepted by the ${names.kebab} job. */
 export interface ${names.pascal}JobData {
-  readonly id: string;
+${dataMembers}
 }
 
 /** Builds the processor at onInit, after every plugin has registered its services. */
@@ -87,7 +96,7 @@ export function create${names.pascal}JobProcessor(
     name: ${names.screaming}_JOB,
     async processor(job): Promise<void> {
       // Replace with the job's real work.
-      await Promise.resolve(job.data.id);
+      await Promise.resolve(${dataRef});
     },
   };
 }
@@ -100,20 +109,26 @@ export function create${names.pascal}JobProcessor(
       },
     ];
   }
-  const contents = `/** Name the queue or scheduler addresses this job by. */
+  const contents = `import type { IJob, IServiceRegistry } from '@setu-ts/common';
+
+/** Name the queue or scheduler addresses this job by. */
 export const ${names.screaming}_JOB = '${names.kebab}';
 
 /** The payload this job accepts. */
 export interface ${names.pascal}JobData {
-  /** Replace with the job's real payload. */
-  readonly id: string;
+${fields === undefined ? "  /** Replace with the job's real payload. */\n  readonly id: string;" : fieldInterfaceMembers(fields)}
 }
 
 /**
  * Runs the ${names.kebab} job.
  *
- * The CLI does not wire this one: whether it is queue work or scheduled work is a
- * choice only you can make. Register it in \`setu.config.ts\` with ONE of:
+ * \`setu add queue\` lists the exported \`create${names.pascal}JobProcessor\` factory in
+ * \`src/jobs/index.ts\` — that is the wiring a queue project normally uses, and
+ * it is how the CLI wires this job on a socket target (on Workers \`setu add
+ * queue\` is refused; Cloudflare Queues deliver there). The inline registration below is for a
+ * project that writes its own \`QueuePlugin(...)\` call: register the job under
+ * ONE name only, because a second registration of the same name silently
+ * replaces the first.
  *
  * \`\`\`typescript
  * import {
@@ -139,7 +154,7 @@ export interface ${names.pascal}JobData {
  *       trigger: 'cron',
  *       name: ${names.screaming}_JOB,
  *       expression: '0 2 * * *',
- *       handler: () => run${names.pascal}Job({ id: '' }),
+ *       handler: () => run${names.pascal}Job(${fields === undefined ? "{ id: '' }" : examplePayloadObject(fields)}),
  *     },
  *   ],
  * }),
@@ -156,6 +171,27 @@ export interface ${names.pascal}JobData {
 export async function run${names.pascal}Job(data: ${names.pascal}JobData): Promise<void> {
   // Replace with the job's real work.
   await Promise.resolve(data);
+}
+
+/**
+ * Builds the processor at onInit, after every plugin has registered its services.
+ *
+ * Typed structurally so it is a \`QueueProcessorDefinition<${names.pascal}JobData>\`
+ * once queue-plugin is installed, with no import from that package here:
+ * \`setu add queue\` lists this factory in \`src/jobs/index.ts\` as it is.
+ */
+export function create${names.pascal}JobProcessor(services: IServiceRegistry): {
+  readonly name: string;
+  processor(job: IJob<${names.pascal}JobData>): Promise<void>;
+} {
+  // Resolve dependencies from services here, before processing begins.
+  void services;
+  return {
+    name: ${names.screaming}_JOB,
+    async processor(job): Promise<void> {
+      await run${names.pascal}Job(job.data);
+    },
+  };
 }
 `;
   return [{ path: `src/jobs/${names.kebab}.job.ts`, contents }];

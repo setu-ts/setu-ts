@@ -1,5 +1,5 @@
 /**
- * Automatic recording and keyed integrity over live PostgreSQL (M148 D6/D7),
+ * Automatic recording and keyed integrity over live PostgreSQL,
  * through a real kernel app on the Drizzle adapter: a change rolled back by a
  * failing later step in the same `transaction()` leaves NO audit row; a
  * committed change leaves one whose read-back verifies; and a direct
@@ -8,7 +8,7 @@
  * it. The ROADMAP gate "an audit chain that fails verification after an edit"
  * is met here.
  *
- * The tenant case (M148 D16(c)): a create through a tenant's schema-isolated
+ * The tenant case: a create through a tenant's schema-isolated
  * store lands its audit row in THAT TENANT'S schema audit table — the audit
  * write joins the tenant's own transaction, whose first statement binds the
  * tenant's `search_path` — and in neither the other tenant's nor `public`'s.
@@ -150,7 +150,7 @@ afterAll(async () => {
   await pool.end();
 });
 
-describe('audit over live PostgreSQL (M148)', () => {
+describe('audit over live PostgreSQL', () => {
   it(
     'a change rolled back by a failing later step in the same transaction() leaves no audit row',
     { skip: skipLivePg },

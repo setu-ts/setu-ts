@@ -15,7 +15,7 @@ import {
 import { classifyTtl } from '../utils/ttl.ts';
 
 /**
- * The stale-while-revalidate runtime a plugin hands its service (M148 §3.8).
+ * The stale-while-revalidate runtime a plugin hands its service.
  *
  * `now` is WALL-CLOCK milliseconds (`IRuntimeServices.now()`), not a
  * monotonic reading: several service instances can share one store, and only
@@ -32,7 +32,7 @@ export interface CacheSwrRuntime {
   /** Wall-clock milliseconds, from `IRuntimeServices.now()`. */
   now: () => number;
   /**
-   * A fresh write id per envelope write (M148 D18), from
+   * A fresh write id per envelope write, from
    * `IRuntimeServices.uuid()`: the background refresh skips its write when
    * the entry is no longer the stale one it replaces. A change landing
    * between the refresh's re-read and its write is not caught — the store
@@ -44,17 +44,17 @@ export interface CacheSwrRuntime {
   /** Reports one failed background refresh; the stale value keeps being served. */
   warn?: ((message: string, meta: Record<string, unknown>) => void) | undefined;
   /**
-   * Registers `callback` on the caller's open database transaction (M148
-   * D26) — the seam the plugin builds from the transaction-scope token it
+   * Registers `callback` on the caller's open database transaction
+   * — the seam the plugin builds from the transaction-scope token it
    * resolves at call time (the bare `CAPABILITIES.TRANSACTION_SCOPE` by
-   * default, D27), so a service registered before the database plugin still
+   * default), so a service registered before the database plugin still
    * gets the seam once that plugin registers. A `getOrSet` miss makes ONE
    * registration here, before its loader runs: the loader reads JOINED — no
    * second transaction the caller's could wait on — and the value is written
    * only when the callback reports a commit. An SWR stale hit starts its
    * refresh from it (whatever the transaction's outcome), and `delete` and
    * `clear` use it to queue a second delete / clear after the transaction
-   * settles, whatever its outcome (M148 D29). Returns `false` when the token
+   * settles, whatever its outcome. Returns `false` when the token
    * was not registered at call time or no transaction is open, and the work
    * then runs exactly as before. ABSENT when the service was built without a
    * runtime.
@@ -64,7 +64,7 @@ export interface CacheSwrRuntime {
   onSettled?: ((callback: (committed: boolean) => void) => boolean) | undefined;
   /**
    * Reports whether the caller's async context holds an open database
-   * transaction, registering NOTHING (M148 D32) — the plugin builds it from
+   * transaction, registering NOTHING — the plugin builds it from
    * the same transaction-scope token it resolves at call time. `getOrSet`
    * uses it to choose the joined path (one read, one registration) over the
    * out-of-transaction coalesced path, so a plain miss costs exactly one
@@ -79,7 +79,7 @@ export interface CacheSwrRuntime {
 
 /**
  * The freshness boundary of the escape envelope a marker-carrying plain
- * value is stored inside (M148 D23): a wall-clock instant no real clock
+ * value is stored inside: a wall-clock instant no real clock
  * reaches, so the entry is never stale and no background refresh ever
  * replaces it. Finite — unlike `Infinity`, which a JSON-serializing store
  * (Redis) round-trips as `null` — so every store agrees the entry is fresh.
@@ -87,7 +87,7 @@ export interface CacheSwrRuntime {
 const ESCAPED_ENTRY_FRESH_UNTIL = Number.MAX_SAFE_INTEGER;
 
 /**
- * One piece of queued after-commit cache work (M148 D29). The service keeps
+ * One piece of queued after-commit cache work. The service keeps
  * a per-instance list of these in the order they were queued and runs them
  * serially — one at a time, in order — so a delete or `set` landing while a
  * write is still pending cancels it instead of racing it.
@@ -108,11 +108,11 @@ interface QueuedCacheWork {
    * Runs the work. The serial chain awaits it one entry at a time; a
    * rejection is reported at the runtime's `warn` and never breaks the
    * chain or reaches a caller. The keep-alive wrapper around this settles
-   * the entry's `waitUntil` promise when the work finishes (M148 L1).
+   * the entry's `waitUntil` promise when the work finishes.
    */
   readonly run: () => Promise<unknown>;
   /**
-   * Settles the entry's keep-alive promise (M148 L1) when the entry is
+   * Settles the entry's keep-alive promise when the entry is
    * DROPPED before it runs — a queued write a `set`, `delete` or `clear`
    * cancels — so the host's `waitUntil` is not held for work that will never
    * run. The drain settles it through the wrapped {@linkcode run} instead; a
@@ -122,8 +122,8 @@ interface QueuedCacheWork {
 }
 
 /**
- * A joined `getOrSet` write that has registered but is not yet QUEUED
- * (M148 job R fix round 1). It lives in {@linkcode CacheService}'s pending
+ * A joined `getOrSet` write that has registered but is not yet QUEUED.
+ * It lives in {@linkcode CacheService}'s pending
  * map from the moment the miss registers until it is queued, dropped (a
  * rollback or a rejecting loader) or cancelled — so a `set`, `delete` or
  * `clear` for its key can cancel it while the caller's transaction is still
@@ -139,7 +139,7 @@ interface PendingJoinedWrite {
 }
 
 /**
- * The stored shape of a stale-while-revalidate entry (M148 §3.8): the value
+ * The stored shape of a stale-while-revalidate entry: the value
  * plus the wall-clock millisecond instant it stops being fresh. `$setuSwr`
  * marks the shape so {@linkcode CacheService.get} can unwrap it and a plain
  * stored value is never mistaken for one.
@@ -152,7 +152,7 @@ interface SwrEnvelope<T> {
   /** Wall-clock milliseconds until which `v` is fresh. */
   readonly f: number;
   /**
-   * The write id of THIS write (M148 D18), from `CacheSwrRuntime.uuid()`.
+   * The write id of THIS write, from `CacheSwrRuntime.uuid()`.
    * {@linkcode CacheService}'s background refresh writes its new envelope
    * only while the stored envelope still carries the id the stale read saw —
    * a delete, a plain `set` or a clear during the factory leaves the key as
@@ -200,11 +200,11 @@ let readPendingJoinedWrites: (service: CacheService) => number;
  * is additionally counted — `getOrSet`'s internal `get` and `set` included.
  * A service constructed directly carries no collector and runs unobserved.
  *
- * `getOrSet` also carries a stale-while-revalidate arm (M148 §3.8): with
+ * `getOrSet` also carries a stale-while-revalidate arm: with
  * `staleSeconds`, the stored entry is an envelope whose fresh window serves
  * hits directly and whose stale window serves the old value while ONE
  * background refresh runs. The refresh writes only over the stale entry it
- * replaces (M148 D18): a delete, a plain `set` or a clear during its factory
+ * replaces: a delete, a plain `set` or a clear during its factory
  * leaves the key as the application left it. {@linkcode get} unwraps an
  * envelope back to its value, so readers that never asked for SWR see plain
  * values either way.
@@ -216,7 +216,7 @@ export class CacheService implements ICacheStore {
   #prefix: string;
   #defaultTtl: number | undefined;
   /**
-   * The stale-while-revalidate runtime (M148 §3.8), set only by the owning
+   * The stale-while-revalidate runtime, set only by the owning
    * CachePlugin. `undefined` means the service was built without one:
    * `getOrSet` with `staleSeconds` then throws rather than serving a stale
    * window it cannot measure.
@@ -230,22 +230,22 @@ export class CacheService implements ICacheStore {
    */
   #collector: CacheObservationCollector | undefined = undefined;
   /**
-   * Queued after-commit cache work, in the order it was queued (M148 D29).
+   * Queued after-commit cache work, in the order it was queued.
    * One list per service instance: the serial chain below drains it, and a
    * `delete`, `clear` or `set` drops the QUEUED WRITES whose key it names
-   * (job R fix round 1: a queued follow-up delete or clear is never
+   * (a queued follow-up delete or clear is never
    * cancelled). Writes still pending their settle callback are tracked in
    * {@linkcode #pendingJoinedWrites}, not here.
    */
   #queuedCacheWork: QueuedCacheWork[] = [];
   /**
-   * The serial chain guard (M148 D29): one drain runs at a time per service,
+   * The serial chain guard: one drain runs at a time per service,
    * so queued work executes one entry at a time, in order.
    */
   #cacheWorkBusy = false;
   /**
    * Joined writes still PENDING their settle callback, grouped by the
-   * store-prefixed key (M148 job R fix round 1). A record is removed once it
+   * store-prefixed key. A record is removed once it
    * is queued, dropped (a rollback or a rejecting loader) or cancelled, so
    * the map does not grow. `set`, `delete` and `clear` cancel the records
    * their key names — `clear` every one — while the transaction is still
@@ -271,7 +271,7 @@ export class CacheService implements ICacheStore {
    * @param prefix - Key prefix prepended to all keyed operations. Also passed
    *   to the backend constructor for `clear()` scoping.
    * @param defaultTtl - Default TTL in seconds applied when `set()` omits ttlSeconds
-   * @param swr - The stale-while-revalidate runtime (M148 §3.8); the plugin
+   * @param swr - The stale-while-revalidate runtime; the plugin
    *   builds one from `ctx.runtime`. Without it, `getOrSet` with
    *   `staleSeconds` throws.
    * @throws {RangeError} When `defaultTtl` is `NaN` or infinite
@@ -315,7 +315,7 @@ export class CacheService implements ICacheStore {
 
   /**
    * Writes one value under its key, running now. Inside an open transaction
-   * (M148 D29) it ALSO cancels the after-commit writes waiting for the key —
+   * it ALSO cancels the after-commit writes waiting for the key —
    * both those still PENDING their settle callback and those already QUEUED —
    * and queues no follow-up; a queued follow-up delete or clear is never
    * cancelled. Outside a transaction the cancel still runs: the cancel set is
@@ -328,7 +328,7 @@ export class CacheService implements ICacheStore {
    */
   set<T>(key: string, value: T, ttlSeconds?: number): Promise<void> {
     const prefixed = `${this.#prefix}${key}`;
-    // M148 D29 + job R fix round 1: an explicit `set` runs now AND cancels
+    // An explicit `set` runs now AND cancels
     // the deferred write for the same key — both one still PENDING its settle
     // callback (the queue holds nothing while the transaction is open) and
     // one already QUEUED. A queued follow-up delete or clear is never
@@ -340,8 +340,8 @@ export class CacheService implements ICacheStore {
 
   /**
    * Writes one value under its key, applying the service default TTL and the
-   * D23 escape check — the write path shared by {@linkcode set} and the
-   * deferred after-commit writes `getOrSet`'s miss path queues (M148 D29).
+   * escape check — the write path shared by {@linkcode set} and the
+   * deferred after-commit writes `getOrSet`'s miss path queues.
    * Unlike `set`, this does NOT cancel queued work: a deferred write is
    * already part of the serial queue, and cancelling from inside it could
    * drop the delete follow-up queued right behind it.
@@ -354,7 +354,7 @@ export class CacheService implements ICacheStore {
   #writeValue<T>(key: string, value: T, ttlSeconds?: number): Promise<void> {
     const ttl = ttlSeconds ?? this.#defaultTtl;
     const prefixed = `${this.#prefix}${key}`;
-    // M148 D23: a plain value `isSwrEnvelope` would match is stored inside a
+    // A plain value `isSwrEnvelope` would match is stored inside a
     // never-stale envelope WITHOUT a write id, so `get()`/`getOrSet` unwrap
     // it back to the value exactly as given instead of handing the caller a
     // fragment of it. Every other value is stored exactly as today. The SWR
@@ -370,7 +370,7 @@ export class CacheService implements ICacheStore {
   /**
    * Writes one already-shaped value to the backend under an already-prefixed
    * key, counted as a `set` when a diagnostics collector is attached (M98i).
-   * {@linkcode set} routes through here after the D23 escape check;
+   * {@linkcode set} routes through here after the escape check;
    * `#storeEnvelope` uses it directly.
    *
    * @param prefixedKey - The key with the service prefix already applied
@@ -389,8 +389,8 @@ export class CacheService implements ICacheStore {
 
   /**
    * Runs one miss-path factory JOINED under the ONE settle registration the
-   * miss makes before its loader runs (M148 D26, conformed by the review
-   * round's M1/L1): the registration is the whole decision. `onSettled`
+   * miss makes before its loader runs:
+   * the registration is the whole decision. `onSettled`
    * returning `false` — no transaction is open in the caller's async context
    * — returns `undefined` WITHOUT running the factory, and the caller falls
    * through to today's coalesced path. Otherwise the factory runs JOINED — no
@@ -399,7 +399,7 @@ export class CacheService implements ICacheStore {
    * `committed === true`: whichever of "the loader resolved" and "the
    * callback fired" comes second does the queueing. A rollback, or a loader
    * that rejects, queues nothing. From the moment it registers the write is a
-   * cancellable PENDING record (job R fix round 1): a `set`, `delete` or
+   * cancellable PENDING record: a `set`, `delete` or
    * `clear` for the key while the transaction is open drops it, and the
    * record leaves the pending map once it is queued, dropped or cancelled.
    *
@@ -420,7 +420,7 @@ export class CacheService implements ICacheStore {
   ): Promise<T> | undefined {
     let committed = false;
     let produced: { readonly value: T } | undefined;
-    // The pending record (job R fix round 1): cancellable from the moment
+    // The pending record: cancellable from the moment
     // this miss registers, not only once its write is queued.
     const pending: PendingJoinedWrite = { cancelled: false };
     // The write is queued only when BOTH are known: the loader resolved with
@@ -473,10 +473,10 @@ export class CacheService implements ICacheStore {
   }
 
   /**
-   * Queues one deferred after-commit write (M148 D29). The queued entry
+   * Queues one deferred after-commit write. The queued entry
    * carries its prefixed key, so a `delete`, `clear` or `set` can cancel it
    * before the chain reaches it. Its keep-alive is handed to the runtime's
-   * `waitUntil` when it is QUEUED (M148 L1, in {@linkcode #queueCacheWork})
+   * `waitUntil` when it is QUEUED
    * — not when the chain starts running it — so this run is just the store
    * write; a write that rejects is reported at the runtime's `warn` and never
    * thrown to a caller.
@@ -495,13 +495,13 @@ export class CacheService implements ICacheStore {
 
   /**
    * Queues one piece of after-commit work and starts the serial drain when
-   * the chain is idle (M148 D29). The first entry of an idle chain is kicked
+   * the chain is idle. The first entry of an idle chain is kicked
    * off synchronously — a deferred write lands in the same microtask window
    * as the settle that queued it, exactly as an immediate write would — and
    * every later entry waits for the entry ahead of it.
    *
    * The entry's completion promise is handed to the runtime's `waitUntil`
-   * HERE, when it is QUEUED (M148 L1) — not when the chain starts running it
+   * HERE, when it is QUEUED — not when the chain starts running it
    * — so the host keeps the invocation alive for the whole life of the queued
    * work, including the time it spends waiting behind earlier entries.
    *
@@ -519,7 +519,7 @@ export class CacheService implements ICacheStore {
 
   /**
    * Wraps one queued entry so its completion promise reaches the runtime's
-   * `waitUntil` when it is queued (M148 L1). The promise settles when the
+   * `waitUntil` when it is queued. The promise settles when the
    * work finishes — whatever its outcome — through the wrapped
    * {@linkcode QueuedCacheWork.run}, or at once when the entry is dropped
    * before it runs. A runtime without `waitUntil`, or a host that throws
@@ -564,8 +564,8 @@ export class CacheService implements ICacheStore {
   }
 
   /**
-   * Drains the queued after-commit work one entry at a time, in order (M148
-   * D29). Each entry's rejection is reported at the runtime's `warn` and
+   * Drains the queued after-commit work one entry at a time, in order.
+   * Each entry's rejection is reported at the runtime's `warn` and
    * skipped — the chain never breaks and a failure never reaches a caller.
    */
   async #drainCacheWork(): Promise<void> {
@@ -587,14 +587,14 @@ export class CacheService implements ICacheStore {
   }
 
   /**
-   * Drops QUEUED after-commit writes (M148 D29, narrowed by job R fix round
-   * 1): every queued `write` for `prefixedKey`, or — when `prefixedKey` is
+   * Drops QUEUED after-commit writes:
+   * every queued `write` for `prefixedKey`, or — when `prefixedKey` is
    * `undefined` — every queued `write`. Only a queued WRITE is ever dropped
    * here: a queued follow-up `delete` or `clear` survives, so a `set` cannot
    * cancel a delete another caller already queued. Cancelling only ever
    * DROPS work; it never runs any of it, and the cancel set is cache-wide (a
    * queued write carries no transaction identity). A dropped entry's
-   * keep-alive settles at once (M148 L1), so the host's `waitUntil` is not
+   * keep-alive settles at once, so the host's `waitUntil` is not
    * held for work that will never run. Writes still PENDING their settle
    * callback are cancelled separately by {@linkcode #cancelPendingJoinedWrites}
    * — the queue holds nothing for them yet.
@@ -618,9 +618,8 @@ export class CacheService implements ICacheStore {
   }
 
   /**
-   * Records one pending joined write under its prefixed key (job R fix round
-   * 1), so a `set`, `delete` or `clear` can cancel it before its settle
-   * callback queues it.
+   * Records one pending joined write under its prefixed key, so a `set`,
+   * `delete` or `clear` can cancel it before its settle callback queues it.
    *
    * @param prefixedKey - The key with the service prefix already applied
    * @param pending - The pending record
@@ -635,7 +634,7 @@ export class CacheService implements ICacheStore {
   }
 
   /**
-   * Removes one pending joined write from the map (job R fix round 1), once
+   * Removes one pending joined write from the map, once
    * it is queued, dropped (a rollback or a rejecting loader) or cancelled, so
    * the map does not grow. Removing an absent record is a no-op.
    *
@@ -654,8 +653,8 @@ export class CacheService implements ICacheStore {
   }
 
   /**
-   * Cancels the pending joined writes a `set`, `delete` or `clear` supersedes
-   * (job R fix round 1): every record for `prefixedKey`, or — when it is
+   * Cancels the pending joined writes a `set`, `delete` or `clear` supersedes:
+   * every record for `prefixedKey`, or — when it is
    * `undefined` — every record under every key. Cancelling marks the records
    * dropped and removes them from the map, so a cancelled record queues
    * nothing when its settle callback fires.
@@ -683,7 +682,7 @@ export class CacheService implements ICacheStore {
   }
 
   /**
-   * Reports one queued-work failure (M148 D29) through the runtime's `warn` —
+   * Reports one queued-work failure through the runtime's `warn` —
    * the fixed message and the key only, never the error text or the value —
    * the same seam the background refresh reports through. A `warn` that throws
    * is swallowed the same way: the queue has already moved on, and the
@@ -712,18 +711,18 @@ export class CacheService implements ICacheStore {
    * gets a fresh attempt. The factory result is written with the same explicit
    * or default TTL resolution as {@linkcode set}.
    *
-   * With `staleSeconds` (M148 §3.8) the entry is stored as a stale-while-
+   * With `staleSeconds` the entry is stored as a stale-while-
    * revalidate envelope: a fresh hit returns it, a stale hit returns it
    * immediately while ONE background refresh runs through the coalescer (the
    * refresh promise goes to the runtime's `waitUntil` when it has one), and a
    * refresh failure keeps serving the stale value and warns once per failed
-   * refresh. The refresh writes only over the stale entry it replaces (M148
-   * D18): a delete, a plain `set` or a clear during its factory leaves the
+   * refresh. The refresh writes only over the stale entry it replaces:
+   * a delete, a plain `set` or a clear during its factory leaves the
    * key as the application left it. The service must have been built with a
    * {@linkcode CacheSwrRuntime}.
    *
-   * Inside an open database transaction (M148 D26, conformed by the review
-   * round's M1/L1) the miss paths leave the coalescer behind — an uncommitted
+   * Inside an open database transaction
+   * the miss paths leave the coalescer behind — an uncommitted
    * read must never reach another caller's concurrent miss — and the miss
    * registers its settle callback ONCE, before its loader runs. The loader
    * runs JOINED (no second transaction the caller's could wait on) and the
@@ -735,7 +734,7 @@ export class CacheService implements ICacheStore {
    * runtime's `waitUntil` when it has one, a failure reported at `warn`. An
    * SWR stale hit starts its refresh only after the transaction ends,
    * whatever its outcome. `set`, `delete` and `clear` cancel the queued
-   * writes their key names (D29). Without the seam — or with no transaction
+   * writes their key names. Without the seam — or with no transaction
    * open — the factories run exactly as before.
    *
    * @typeParam T - Value type associated with `key`
@@ -763,7 +762,7 @@ export class CacheService implements ICacheStore {
     }
 
     const prefixedKey = `${this.#prefix}${key}`;
-    // M148 D26 + D32: the scope is asked FIRST whether a transaction is open
+    // The scope is asked FIRST whether a transaction is open
     // in this caller's async context. Open: the joined path — its ONE read
     // (the hit check), then its ONE settle registration before the loader
     // runs; the callback alone decides the write, so a transaction that ends
@@ -825,7 +824,7 @@ export class CacheService implements ICacheStore {
   }
 
   /**
-   * The stale-while-revalidate arm of {@linkcode getOrSet} (M148 §3.8).
+   * The stale-while-revalidate arm of {@linkcode getOrSet}.
    *
    * The value is read through the backend directly (prefixed key), bypassing
    * the `get()` unwrap: a fresh envelope returns its value; a stale one
@@ -873,7 +872,7 @@ export class CacheService implements ICacheStore {
       if (swr.now() < envelope.f) {
         return envelope.v as T;
       }
-      // Stale: serve the old value NOW, refresh behind it. M148 D26: when a
+      // Stale: serve the old value NOW, refresh behind it. When a
       // transaction is open in the caller's async context the refresh starts
       // only once it has settled — whatever its outcome — so the refresh's
       // own `db.transaction()` opens a FRESH one instead of joining one the
@@ -890,8 +889,8 @@ export class CacheService implements ICacheStore {
     }
 
     // Miss: the coalesced compute path writing an envelope — or, when the
-    // scope reports an OPEN transaction in the caller's async context (M148
-    // D26 + D32), the ONE-registration joined path whose write waits for the
+    // scope reports an OPEN transaction in the caller's async context,
+    // the ONE-registration joined path whose write waits for the
     // callback to report a commit. The envelope read above already settled the
     // hit check, so a joined miss registers here with no second read. With no
     // open transaction (or no scope) the join is not even attempted: today's
@@ -946,7 +945,7 @@ export class CacheService implements ICacheStore {
   /**
    * Writes one stale-while-revalidate envelope: the value, the wall-clock
    * instant it stops being fresh (`now() + ttlSeconds * 1000`), a FRESH write
-   * id (M148 D18), and a store TTL covering BOTH windows
+   * id, and a store TTL covering BOTH windows
    * (`ttlSeconds + staleSeconds`), so the entry outlives the stale window it
    * must keep serving.
    *
@@ -969,13 +968,13 @@ export class CacheService implements ICacheStore {
       f: swr.now() + freshSeconds * 1000,
       w: swr.uuid(),
     };
-    // M148 D23: the writer below, NOT `set()` — a real envelope is stored as
+    // The writer below, NOT `set()` — a real envelope is stored as
     // the envelope it is, never escaped into a double wrap.
     await this.#writeStored(`${this.#prefix}${key}`, envelope, freshSeconds + staleSeconds);
   }
 
   /**
-   * Starts the ONE background refresh for a stale hit (M148 §3.8). The
+   * Starts the ONE background refresh for a stale hit. The
    * process-wide refresh coalescer gives single-flight per store — keyed
    * by the prefixed key alone, in a registry no ordinary load ever touches —
    * so concurrent stale hits share one refresh; the refresh promise goes to
@@ -987,7 +986,7 @@ export class CacheService implements ICacheStore {
    * way, so a failed refresh can never surface as an unhandled rejection.
    *
    * The refresh skips its write when the entry is no longer the stale one it
-   * replaces (M148 D18): after the factory resolves the stored value is
+   * replaces: after the factory resolves the stored value is
    * re-read, and the new envelope is written only when that same stale
    * envelope is still stored AT THE RE-READ — the same write id, or no id on
    * either side (an envelope written before the guard existed). A delete, a
@@ -998,7 +997,7 @@ export class CacheService implements ICacheStore {
    * overwritten.
    *
    * The refresh starts only after the caller's transaction has settled when
-   * one was open at the stale hit (M148 D26): its factory's own
+   * one was open at the stale hit: its factory's own
    * `db.transaction()` then opens a FRESH transaction instead of joining one
    * that is over — or that could wait on the caller forever — and a failing
    * factory can never mark the caller's transaction rollback-only.
@@ -1009,7 +1008,7 @@ export class CacheService implements ICacheStore {
    * @param swr - The service's stale-while-revalidate runtime
    * @param freshSeconds - Resolved fresh window in seconds
    * @param staleSeconds - Validated stale window in seconds
-   * @param staleWriteId - The stale envelope's write id (M148 D18), or
+   * @param staleWriteId - The stale envelope's write id, or
    *   `undefined` when it carries none
    */
   #refreshStale<T>(
@@ -1023,7 +1022,7 @@ export class CacheService implements ICacheStore {
   ): void {
     const refresh = refreshCoalescer.run(this.#backend, prefixedKey, async (): Promise<T> => {
       const value = await factory();
-      // M148 D18: the guard. The write happens only while the entry this
+      // The guard. The write happens only while the entry this
       // refresh would replace is still the one that was stale — the stored
       // envelope carries the SAME write id the stale read saw, an id-less
       // envelope on either side counting as "no id". Anything else (gone,
@@ -1055,8 +1054,8 @@ export class CacheService implements ICacheStore {
 
   /**
    * Deletes one key, running now as before. Inside an open transaction
-   * (M148 D29) it ALSO cancels the deferred write for the key — both one
-   * still PENDING its settle callback (job R fix round 1: the queue holds
+   * it ALSO cancels the deferred write for the key — both one
+   * still PENDING its settle callback (the queue holds
    * nothing while the transaction is open) and one already QUEUED — and
    * queues a second delete for after the transaction settles, whatever its
    * outcome, so a queued write, or an outside reader re-caching the old row
@@ -1064,7 +1063,7 @@ export class CacheService implements ICacheStore {
    * settle callback cancels any joined write still PENDING for the key BEFORE
    * it queues the follow-up delete, and the follow-up, at the moment it RUNS,
    * cancels BOTH the joined writes still pending and the writes QUEUED behind
-   * it (M148 L2): a transaction that missed on the key after this delete and
+   * it: a transaction that missed on the key after this delete and
    * commits later — its write queued behind the follow-up while the chain is
    * busy — must not cache the old row over the deletion. A queued follow-up
    * delete or clear is never cancelled. Outside a transaction the cancel
@@ -1080,7 +1079,7 @@ export class CacheService implements ICacheStore {
     const onSettled = this.#swr?.onSettled;
     if (onSettled !== undefined) {
       onSettled((): void => {
-        // L2: joined writes still PENDING here belong to transactions that
+        // Joined writes still PENDING here belong to transactions that
         // have not committed yet; cancelling them BEFORE the follow-up is
         // queued drops a stale write EARLIER — its settle callback can no
         // longer queue the old value BEHIND the follow-up. A miss that
@@ -1090,7 +1089,7 @@ export class CacheService implements ICacheStore {
           key: prefixed,
           operation: 'delete',
           run: (): Promise<boolean> => {
-            // L2: between this follow-up being queued and running, a
+            // Between this follow-up being queued and running, a
             // transaction can still miss the key and queue its write behind
             // it — cancel both the joined writes still PENDING and the
             // writes QUEUED behind this entry, then delete. A queued
@@ -1110,7 +1109,7 @@ export class CacheService implements ICacheStore {
   /**
    * Deletes one already-prefixed key from the backend, counted as a `delete`
    * when a diagnostics collector is attached (M98i) — shared by the immediate
-   * {@linkcode delete} and its queued D29 follow-up.
+   * {@linkcode delete} and its queued follow-up.
    *
    * @param prefixedKey - The key with the service prefix already applied
    */
@@ -1133,14 +1132,14 @@ export class CacheService implements ICacheStore {
    * Delegates to the backend's `clear()`, which uses the construction-time
    * prefix to scope the deletion. CacheService does not prepend a key here
    * since `clear()` takes no key argument. Runs now as before; inside an open
-   * transaction (M148 D29) it ALSO cancels the deferred writes for every key
-   * — both those still PENDING their settle callback (job R fix round 1) and
+   * transaction it ALSO cancels the deferred writes for every key
+   * — both those still PENDING their settle callback and
    * those already QUEUED — and queues a second clear for after the
    * transaction settles, whatever its outcome. The settle callback cancels
    * every joined write still pending — whatever the key — BEFORE it queues
    * the follow-up clear, and the follow-up, at the moment it RUNS, cancels
-   * BOTH the joined writes still pending and the writes QUEUED behind it
-   * (M148 L2). A queued follow-up delete or clear is never cancelled. Outside
+   * BOTH the joined writes still pending and the writes QUEUED behind it.
+   * A queued follow-up delete or clear is never cancelled. Outside
    * a transaction the cancel still runs.
    */
   clear(): Promise<void> {
@@ -1148,7 +1147,7 @@ export class CacheService implements ICacheStore {
     const onSettled = this.#swr?.onSettled;
     if (onSettled !== undefined) {
       onSettled((): void => {
-        // L2: joined writes still PENDING here belong to transactions that
+        // Joined writes still PENDING here belong to transactions that
         // have not committed yet; cancelling them BEFORE the follow-up is
         // queued drops stale writes EARLIER — their settle callbacks can no
         // longer queue their values BEHIND the follow-up. A miss that
@@ -1158,7 +1157,7 @@ export class CacheService implements ICacheStore {
           key: undefined,
           operation: 'clear',
           run: (): Promise<void> => {
-            // L2: between this follow-up being queued and running, a
+            // Between this follow-up being queued and running, a
             // transaction can still miss and queue its write behind it —
             // cancel both the joined writes still PENDING (whatever the key)
             // and the writes QUEUED behind this entry, then clear. A queued
@@ -1178,7 +1177,7 @@ export class CacheService implements ICacheStore {
   /**
    * Clears the backend, counted as a `clear` when a diagnostics collector is
    * attached (M98i) — shared by the immediate {@linkcode clear} and its
-   * queued D29 follow-up.
+   * queued follow-up.
    */
   #clearStored(): Promise<void> {
     const collector = this.#collector;
@@ -1217,7 +1216,7 @@ export function detachCacheCollector(service: CacheService): void {
 
 /**
  * The number of joined `getOrSet` writes still PENDING their settle callback
- * for a service (M148 job R fix round 1). INTERNAL: not exported from the
+ * for a service. INTERNAL: not exported from the
  * package barrel — a test seam over the pending-record map that `set`,
  * `delete` and `clear` cancel while the caller's transaction is still open
  * and the work queue itself is still empty.

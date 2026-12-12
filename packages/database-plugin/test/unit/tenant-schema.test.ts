@@ -1,5 +1,5 @@
 /**
- * The tenant data-store bridge's SCHEMA arm (M148), over recording fakes:
+ * The tenant data-store bridge's SCHEMA arm, over recording fakes:
  * `SET LOCAL search_path TO "<schema>"` is the FIRST statement of each tenant
  * transaction and runs through the transaction handle (never the pool), a
  * second operation for the same schema on one unit of work issues nothing, a
@@ -242,7 +242,7 @@ function schemaWorld(conditional = false): {
   return { store, service, adapter };
 }
 
-describe('tenant schema arm — statement order and transport (M148)', () => {
+describe('tenant schema arm — statement order and transport', () => {
   it('binds the tenant schema as the FIRST statement of the transaction, through the handle, not the pool', async () => {
     const { store, adapter } = schemaWorld();
     await store.create('a', 'Note', { id: '1', body: 'x' });
@@ -415,7 +415,7 @@ describe('tenant schema arm — statement order and transport (M148)', () => {
   });
 });
 
-describe('tenant schema arm — no tenant column (M148)', () => {
+describe('tenant schema arm — no tenant column', () => {
   it('neither stamps, filters nor checks a tenant column', async () => {
     const { store, adapter } = schemaWorld();
     // Create: the payload passes through untouched — no tenant column stamped.
@@ -482,7 +482,7 @@ describe('tenant schema arm — no tenant column (M148)', () => {
   });
 });
 
-describe('useIsolation — the schema arm gate (M148)', () => {
+describe('useIsolation — the schema arm gate', () => {
   it('refuses a non-Drizzle service, naming the supported pair', () => {
     // A service this package does not know: no adapter info at all.
     const unknown = new DatabaseTenantDataStore({
@@ -529,7 +529,7 @@ describe('useIsolation — the schema arm gate (M148)', () => {
   });
 });
 
-describe('runTransactionStatement — the seam itself (M148)', () => {
+describe('runTransactionStatement — the seam itself', () => {
   it('calls the member when the holder carries one', async () => {
     const seen: string[] = [];
     const holder: TransactionStatementProvider = {
@@ -551,7 +551,7 @@ describe('runTransactionStatement — the seam itself (M148)', () => {
   });
 });
 
-describe('DrizzleAdapter.beginTransaction — the member attachment rule (M148)', () => {
+describe('DrizzleAdapter.beginTransaction — the member attachment rule', () => {
   /** The fake Drizzle transaction: `execute` records the statements it runs. */
   interface FakeTx {
     select: (...args: never[]) => never;
