@@ -290,16 +290,17 @@ export function renderGenerateFindings(
         options.generated?.includes(f.barrel) === true &&
         (options.dryRun !== true || (f.kind === 'unwired' && f.stop !== undefined)),
     );
-    selected.push(
-      ...findings.filter((f) => f.kind === 'unwired' && f.site === 'registerModules'),
-      ...findings.filter((f) => f.kind !== 'unwired' || f.site !== 'registerModules'),
-    );
+    // One push per finding: a spread call overflows the stack on a crafted project.
+    for (const f of findings)
+      if (f.kind === 'unwired' && f.site === 'registerModules') selected.push(f);
+    for (const f of findings)
+      if (f.kind !== 'unwired' || f.site !== 'registerModules') selected.push(f);
   }
   if (options.module !== undefined) {
     const inactive = diagnosis.findings.find(
       (f) => f.kind === 'module-inactive' && f.module === options.module,
     );
-    selected.push(...(inactive === undefined ? diagnosis.moduleWiring : [inactive]));
+    for (const f of inactive === undefined ? diagnosis.moduleWiring : [inactive]) selected.push(f);
   }
   // An unreadable config is one fact: every site this run touches shares one line
   // naming all their symbols, where the first of them stood.

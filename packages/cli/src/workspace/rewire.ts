@@ -660,19 +660,29 @@ async function natsTopicWarnings(
       !path.startsWith(`${PROTO_OUT_DIR}/`),
   );
   const warnings: string[] = [];
-  // The line the position falls on, in the masked text the patterns read.
-  const lineOf = (scanned: string, index: number): number =>
-    scanned.slice(0, index).split('\n').length;
+  // The line a position falls on, from the line starts of the masked text the
+  // patterns read. They are found once per file and binary-searched: slicing and
+  // splitting the text per match is quadratic in a file with one match per line.
+  const lineOf = (starts: readonly number[], index: number): number => {
+    let low = 0;
+    let high = starts.length - 1;
+    while (low < high) {
+      const middle = (low + high + 1) >> 1;
+      if (starts[middle]! <= index) low = middle;
+      else high = middle - 1;
+    }
+    return low + 1;
+  };
   const report = (
     path: string,
-    scanned: string,
+    starts: readonly number[],
     index: number,
     topic: string,
     verb: string,
   ): void => {
     if (topic.startsWith('app.')) return;
     warnings.push(
-      `${escapeName(joinPath(context.root, path))}:${lineOf(scanned, index)} ${verb} "${escapeName(topic)}", which the NATS stream (subjects app.>) refuses; rename it under app.`,
+      `${escapeName(joinPath(context.root, path))}:${lineOf(starts, index)} ${verb} "${escapeName(topic)}", which the NATS stream (subjects app.>) refuses; rename it under app.`,
     );
   };
   const verbByMethod: Readonly<Record<string, string>> = {
@@ -687,6 +697,9 @@ async function natsTopicWarnings(
     const scanned = maskComments(text) ?? text;
     // A marker in a comment is not an import; the pattern runs on the scanned text.
     if (!/['"]@setu-ts\/messaging-plugin['"]|CAPABILITIES\.MESSAGING\b/.test(scanned)) continue;
+    const starts = [0];
+    for (let at = scanned.indexOf('\n'); at !== -1; at = scanned.indexOf('\n', at + 1))
+      starts.push(at + 1);
     // The first argument of a messaging call, and a `topic:` property. A template
     // literal with no substitution is a literal too; one with `${` is built at run
     // time and is not guessed at, so `$` never matches inside the quotes.
@@ -696,12 +709,12 @@ async function natsTopicWarnings(
       const verb = verbByMethod[match[1] ?? ''];
       const topic = match[3];
       if (verb === undefined || topic === undefined) continue;
-      report(path, scanned, match.index ?? 0, topic, verb);
+      report(path, starts, match.index ?? 0, topic, verb);
     }
     for (const match of scanned.matchAll(/\btopic\s*:\s*(['"`])([^'"`$\n]*?)\1/g)) {
       const topic = match[2];
       if (topic === undefined) continue;
-      report(path, scanned, match.index ?? 0, topic, 'declares for');
+      report(path, starts, match.index ?? 0, topic, 'declares for');
     }
   }
   return warnings;
@@ -1036,12 +1049,14 @@ export async function planTransportChange(
         );
       }
     }
-    orphaned.push(...(await orphans(fs, dir, context, patterns)));
+    // One push per hit: a file with ~130,000 matching lines, or that many files,
+    // gives more hits than a spread call can pass without overflowing the stack.
+    for (const hit of await orphans(fs, dir, context, patterns)) orphaned.push(hit);
     // NATS refuses a subject outside its stream subjects, so a switch to NATS
     // warns about every string-literal topic left behind — a warning, never a
     // refusal: a text scan cannot type its receiver.
     if (change.kind === 'broker' && next.broker === 'nats')
-      natsWarnings.push(...(await natsTopicWarnings(fs, dir, context)));
+      for (const warning of await natsTopicWarnings(fs, dir, context)) natsWarnings.push(warning);
 
     files.push({
       path: joinPath(context.root, TRANSPORT_MODULE),

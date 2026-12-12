@@ -1173,7 +1173,9 @@ export async function readWorkspaceManifest(
     // below).
     const deploy = readDeploy(isObject(entry) ? entry['deploy'] : undefined, member.name, index);
     if (!deploy.ok) return deploy;
-    warnings.push(...deploy.warnings);
+    // One push per warning: 1 MiB holds ~135,000 unknown deploy keys, and a spread call
+    // with more than ~125,000 arguments overflows the stack.
+    for (const warning of deploy.warnings) warnings.push(warning);
     // A probe path and the Compose healthcheck apply only to a member with
     // `healthProbes: true` (its HTTP probes). Any other member renders TCP probes
     // and no healthcheck, so these settings are read but would be silently dropped.

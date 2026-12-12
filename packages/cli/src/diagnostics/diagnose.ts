@@ -430,14 +430,13 @@ export async function diagnoseProject(
     // An index without the CLI's marker line is the developer's file: setu sync
     // never rewrites it, so the check does not compare it either (D16).
     if (moduleIndex.kind !== 'source' || marked)
-      barrelFindings.push(
-        ...(await diagnoseBarrels(
-          fs,
-          dir,
-          [{ ...family, dir: moduleDir, barrel: `${moduleDir}/index.ts` }],
-          internal.artifacts,
-        )),
-      );
+      for (const finding of await diagnoseBarrels(
+        fs,
+        dir,
+        [{ ...family, dir: moduleDir, barrel: `${moduleDir}/index.ts` }],
+        internal.artifacts,
+      ))
+        barrelFindings.push(finding);
   }
   const managed = new Map<string, { readonly expected: string; readonly force: boolean }>();
   const unreadableIssues = findings.flatMap((finding) =>
@@ -597,17 +596,18 @@ export async function diagnoseProject(
   const unlistedModules = [
     ...new Set([...modules.names, ...modules.skipped.map((module) => module.name)]),
   ];
-  findings.push(
-    ...barrelFindings,
-    ...(await findUnlistedRegistrars(
-      fs,
-      dir,
-      unlistedModules,
-      listSeamSpecs().map((spec) => spec.suffix),
-      parseBudget,
-      configRead.kind === 'unreadable' ? undefined : config,
-    )),
-  );
+  // Findings grow with the project's bytes, so each is pushed on its own: one
+  // spread call with more than ~125,000 arguments overflows the stack.
+  for (const finding of barrelFindings) findings.push(finding);
+  for (const finding of await findUnlistedRegistrars(
+    fs,
+    dir,
+    unlistedModules,
+    listSeamSpecs().map((spec) => spec.suffix),
+    parseBudget,
+    configRead.kind === 'unreadable' ? undefined : config,
+  ))
+    findings.push(finding);
   if (diagnosticLayout === 'mixed') {
     const mixed: Finding = { kind: 'mixed-layout', files: await flatArtifactFiles(fs, dir) };
     findings.push(mixed);
@@ -615,7 +615,9 @@ export async function diagnoseProject(
     // introduced only by check's index-missing candidates.
     if (layout === 'mixed') generateFindings.push(mixed);
   }
-  findings.push(...duplicates, ...(await unresolvedImports(fs, dir, modules.names, mode, config)));
+  for (const finding of duplicates) findings.push(finding);
+  for (const finding of await unresolvedImports(fs, dir, modules.names, mode, config))
+    findings.push(finding);
   // M130 §3.7: a page may import kernel types and token modules only.
   const pages = await scanPageImports(fs, dir);
   for (const violation of pages.violations)
@@ -625,10 +627,8 @@ export async function diagnoseProject(
   for (const call of pages.fetches) findings.push({ kind: 'page-fetches-own-api', ...call });
   const reexportedCreateApp = configAst.reexportedCreateApp;
   if (configRead.kind === 'source' && reexportedCreateApp === undefined) {
-    findings.push(
-      ...duplicatePluginFindings(configAst),
-      ...unregisteredPluginFindings(configAst, installed),
-    );
+    for (const finding of duplicatePluginFindings(configAst)) findings.push(finding);
+    for (const finding of unregisteredPluginFindings(configAst, installed)) findings.push(finding);
   }
   const starter = composingStarter(config);
   if (reexportedCreateApp !== undefined) {

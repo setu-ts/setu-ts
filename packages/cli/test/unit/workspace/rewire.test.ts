@@ -2073,3 +2073,60 @@ describe('an adopted member is told what to add, not that setu sync must write i
     expect(fs.read('/work/svc/apps/web/src/transport/index.ts')).toContain('GrpcPlugin');
   });
 });
+
+describe('a switch over a large member', () => {
+  it('refuses on ~130,000 orphaned lines without overflowing the stack', async () => {
+    // A spread push of this many hits throws RangeError: Maximum call stack size exceeded.
+    const ws = await workspace({ broker: 'redis' });
+    await ws.write(
+      'apps/orders/src/cache.ts',
+      "export const url = Deno.env.get('REDIS_URL');\n".repeat(130_000),
+    );
+    const refused = await ws.run(['workspace', 'broker', 'nats']);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain('apps/orders/src/cache.ts:130000 — reads REDIS_URL');
+  }, 60_000);
+
+  it('warns about ~130,000 NATS topics without overflowing the stack', async () => {
+    // A spread push of this many warnings throws RangeError: Maximum call stack size exceeded.
+    const ws = await workspace();
+    await ws.write(
+      'apps/orders/src/topics.ts',
+      "import '@setu-ts/messaging-plugin';\n" + "b.publish('x');\n".repeat(130_000),
+    );
+    const result = await ws.run(['workspace', 'broker', 'nats']);
+    expect(result.code, result.err.slice(0, 500)).toBe(0);
+    expect(result.err).toContain('apps/orders/src/topics.ts:130001 publishes "x"');
+  }, 60_000);
+
+  it('numbers NATS warnings in linear time', async () => {
+    // Slicing and splitting the file per match took ~11 s on 40,000 matches and
+    // grows with the square: ~45 s on 80,000. The bound leaves a wide margin
+    // either side, so a busy machine does not fail the linear code.
+    const ws = await workspace();
+    await ws.write(
+      'apps/orders/src/topics.ts',
+      "import '@setu-ts/messaging-plugin';\n" + "b.publish('x');\n".repeat(80_000),
+    );
+    const started = performance.now();
+    const result = await ws.run(['workspace', 'broker', 'nats']);
+    expect(performance.now() - started).toBeLessThan(10_000);
+    expect(result.err).toContain('apps/orders/src/topics.ts:2 publishes "x"');
+    expect(result.err).toContain('apps/orders/src/topics.ts:80001 publishes "x"');
+  }, 120_000);
+
+  it('numbers NATS warnings in linear time across files with the same text', async () => {
+    // Line starts kept from one file and compared by value made every match in
+    // an identical later file compare the whole text again: ~10 s for four files
+    // of 100,000 lines, and ~4 times that at 200,000.
+    const ws = await workspace();
+    const text = "import '@setu-ts/messaging-plugin';\n" + "b.publish('x');\n".repeat(200_000);
+    for (const name of ['a', 'b', 'c', 'd']) await ws.write(`apps/orders/src/${name}.ts`, text);
+    const started = performance.now();
+    const result = await ws.run(['workspace', 'broker', 'nats']);
+    const elapsed = performance.now() - started;
+    expect(elapsed).toBeLessThan(10_000);
+    for (const name of ['a', 'b', 'c', 'd'])
+      expect(result.err).toContain(`apps/orders/src/${name}.ts:200001 publishes "x"`);
+  }, 120_000);
+});

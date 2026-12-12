@@ -12,6 +12,7 @@ import {
   joinPath,
   PathEscapesProjectError,
   resolveDir,
+  withFileTransaction,
   writeFiles,
 } from '../../src/utils/file-writer.ts';
 
@@ -633,5 +634,24 @@ describe('bounded read of an existing file (L1 audit)', () => {
     ]);
     expect(fs.read(barrel)).toBe('new barrel');
     expect(fs.read('/p/src/jobs/same.ts')).toBe('same');
+  });
+});
+
+describe('withFileTransaction directory removal', () => {
+  it('records ~130,000 removed empty directories without overflowing the stack', async () => {
+    // A spread push of this many directories throws RangeError: Maximum call stack size exceeded.
+    const names = Array.from({ length: 130_000 }, (_, i) => `d${i}`);
+    const removed: string[] = [];
+    const fs = {
+      ...createFakeFs(),
+      stat: () => Promise.resolve({ isFile: false, isDirectory: true, size: 0 }),
+      readdir: (path: string) => Promise.resolve(path === '/app/gone' ? names : []),
+      rm: (path: string) => {
+        removed.push(path);
+        return Promise.resolve();
+      },
+    };
+    await withFileTransaction(fs, (journaled) => journaled.rm('/app/gone', { recursive: true }));
+    expect(removed).toEqual(['/app/gone']);
   });
 });
