@@ -913,7 +913,8 @@ export async function withFileTransaction<T>(
         };
         await collect(path);
         await fs.rm(path, options);
-        removed.push(...directories);
+        // One push per directory: a spread of more than ~125,000 overflows the stack.
+        for (const directory of directories) removed.push(directory);
         known.delete(path);
       } else {
         await remember(path);

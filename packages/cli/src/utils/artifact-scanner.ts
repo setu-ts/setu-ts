@@ -418,10 +418,12 @@ export async function scanArtifacts(
     artifacts[spec.schematic] = scan.names;
     if (spec.alternative !== undefined && scan.alternativeNames !== undefined)
       artifacts[spec.alternative.artifactsKey] = scan.alternativeNames;
-    skipped.push(...scan.skipped);
-    adopted.push(...scan.adopted);
-    manual.push(...scan.manual);
-    unreadable.push(...scan.unreadable);
+    // One push per entry: these grow with the files in a folder, and a spread call
+    // with more than ~125,000 arguments overflows the stack.
+    for (const entry of scan.skipped) skipped.push(entry);
+    for (const entry of scan.adopted) adopted.push(entry);
+    for (const entry of scan.manual) manual.push(entry);
+    for (const entry of scan.unreadable) unreadable.push(entry);
   }
   return { artifacts, skipped, adopted, manual, unreadable };
 }

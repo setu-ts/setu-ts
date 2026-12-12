@@ -12,6 +12,7 @@ import {
 import { FUNCTIONAL_CONTROLLERS_SEAM } from '../../src/seams/http.ts';
 import { deriveNames } from '../../src/utils/names.ts';
 import { MODULE_INDEX_MARKER } from '../../src/seams/modules.ts';
+import { flatArtifactFiles } from '../../src/utils/project-layout.ts';
 
 it('V12-59 includes the warning id in serialized findings and skips unreadable configs', async () => {
   const fs = createFakeFs({ '/app/setu.config.ts': 'export function createApp() {}' });
@@ -654,3 +655,42 @@ it('names the symbols a re-exported createApp leaves unchecked', () => {
     'setu.config.ts has re-exported createApp from ./app.ts at line 1; setu check cannot tell whether it registers registerModules, and setu check cannot check its installed provider wiring.',
   );
 });
+
+it('reports ~180,000 unresolved imports from three 1 MiB barrels without overflowing the stack', async () => {
+  // A spread push of this many findings throws RangeError: Maximum call stack size exceeded.
+  const barrel = (prefix: string): string => {
+    const lines: string[] = [];
+    let bytes = 0;
+    for (let i = 0; ; i++) {
+      const line = `import './${prefix}${i}';\n`;
+      if (bytes + line.length > 1024 * 1024) break;
+      lines.push(line);
+      bytes += line.length;
+    }
+    return lines.join('');
+  };
+  const fs = createFakeFs({
+    '/app/setu.config.ts': 'export function createApp() {}',
+    '/app/src/controllers/index.ts': barrel('c'),
+    '/app/src/services/index.ts': barrel('s'),
+    '/app/src/modules/index.ts': barrel('m'),
+  });
+  const diagnosis = await diagnoseProject(fs, '/app', new Set());
+  const unresolved = diagnosis.findings.filter((finding) => finding.kind === 'unresolved-import');
+  expect(unresolved.length).toBeGreaterThan(150_000);
+  expect(() => renderCheckFindings(diagnosis.findings, () => {})).not.toThrow();
+}, 120_000);
+
+it('scans ~180,000 files in one artifact folder without overflowing the stack', async () => {
+  // Each invalid name is one skipped entry; a spread push of them all overflows the stack.
+  const files: Record<string, string> = {
+    '/app/setu.config.ts': 'export function createApp() {}',
+  };
+  for (let i = 0; i < 180_000; i++) files[`/app/src/controllers/B${i}.controller.ts`] = '';
+  const fs = createFakeFs(files);
+  const diagnosis = await diagnoseProject(fs, '/app', new Set());
+  expect(
+    diagnosis.findings.filter((finding) => finding.kind === 'artifact-invalid').length,
+  ).toBeGreaterThan(150_000);
+  expect((await flatArtifactFiles(fs, '/app')).length).toBe(180_000);
+}, 120_000);

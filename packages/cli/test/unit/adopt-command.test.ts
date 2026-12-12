@@ -10,6 +10,7 @@ import {
   planAdoption,
   pruneAdoptedDirectories,
   rewriteEntryPort,
+  walkProjectFiles,
 } from '../../src/workspace/adopt.ts';
 import { WORKSPACE_MANIFEST } from '../../src/workspace/manifest.ts';
 import { DISCOVERY_MODULE } from '../../src/workspace/discovery-module.ts';
@@ -1821,5 +1822,15 @@ describe('the transport module an adopted project carries (OD1 B)', () => {
     expect(h.fs.read('/work/svc/apps/web/setu.config.ts')).toBe(
       NODE_PROJECT['/work/svc/setu.config.ts'],
     );
+  });
+});
+
+describe('walkProjectFiles on a large folder', () => {
+  it('lists ~130,000 files in one subfolder without overflowing the stack', async () => {
+    // A spread push of this many files throws RangeError: Maximum call stack size exceeded.
+    const seed: Record<string, string> = {};
+    for (let i = 0; i < 130_000; i++) seed[`/app/src/lib/f${i}.txt`] = '';
+    const files = await walkProjectFiles(createFakeFs(seed), '/app', 'src');
+    expect(files).toHaveLength(130_000);
   });
 });

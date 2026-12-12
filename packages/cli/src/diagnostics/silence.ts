@@ -67,17 +67,32 @@ export async function readSilence(
       entries.push({ id, path: entry.path });
     else return invalid(JSON.stringify(entry));
   }
+  // Findings are bucketed once by id and by id and path, and each distinct entry
+  // is applied once, so the cost is entries + findings rather than entries ×
+  // findings: a crafted check.json must not stall the check.
+  const buckets = new Map<string, Finding[]>();
+  const add = (key: string, finding: Finding): void => {
+    const bucket = buckets.get(key);
+    if (bucket === undefined) buckets.set(key, [finding]);
+    else bucket.push(finding);
+  };
+  for (const finding of findings) {
+    const id = findingId(finding);
+    add(JSON.stringify(id), finding);
+    add(JSON.stringify([id, findingPath(finding)]), finding);
+  }
   const hidden = new Set<Finding>();
   const unmatched: Finding[] = [];
+  const applied = new Set<string>();
   for (const entry of entries) {
-    const matches = findings.filter(
-      (finding) =>
-        findingId(finding) === (typeof entry === 'string' ? entry : entry.id) &&
-        (typeof entry === 'string' || findingPath(finding) === entry.path),
-    );
+    const key = JSON.stringify(typeof entry === 'string' ? entry : [entry.id, entry.path]);
+    const matches = buckets.get(key) ?? [];
     if (matches.length === 0)
       unmatched.push({ kind: 'silence-unmatched', entry: JSON.stringify(entry) });
-    for (const match of matches) hidden.add(match);
+    else if (!applied.has(key)) {
+      applied.add(key);
+      for (const match of matches) hidden.add(match);
+    }
   }
   return {
     findings: [...findings.filter((finding) => !hidden.has(finding)), ...unmatched],

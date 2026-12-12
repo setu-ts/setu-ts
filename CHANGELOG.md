@@ -765,6 +765,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **cli** (!24) — `setu check` no longer overflows the stack on ~130,000 findings, and neither do
+  commands that scan or move a project's files, on ~130,000 files, empty folders or matching lines,
+  or reading `setu.workspace.json` on ~130,000 unknown `deploy` keys; a large `.setu-ts/check.json`
+  is applied, and NATS topic warnings are numbered, in linear time.
 - **cli** (M147, !21) — A file name of 213 to 255 bytes can be written: the temporary file beside it
   no longer exceeds the 255-byte name limit.
 - **cli** (M143e follow-ups, !20) — The generated `prisma.config.ts` passes an unset or empty

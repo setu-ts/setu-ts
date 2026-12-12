@@ -601,3 +601,13 @@ describe('the first setu g module', () => {
     expect(h.err.text()).toContain('--adopt-controllers applies only to the first module');
   });
 });
+
+describe('module switch on a large project', () => {
+  it('scans ~130,000 project files without overflowing the stack', async () => {
+    // A spread push of the walker's result throws RangeError past ~125,000 files.
+    const extra: Record<string, string> = {};
+    for (let i = 0; i < 130_000; i++) extra[`src/lib/f${i}.txt`] = '';
+    const h = scaffold(host('functional'), extra);
+    expect(await h.run(['module', 'orders']), h.err.text()).toBe(0);
+  });
+});

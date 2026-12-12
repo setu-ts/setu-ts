@@ -159,7 +159,9 @@ export async function walkProjectFiles(
     await assertInsideProject(fs, root, joinPath(root, relative));
     const stat = await fs.stat(joinPath(root, relative));
     if (stat.isDirectory) {
-      found.push(...(await walkProjectFiles(fs, root, relative)));
+      // One push per file: a spread call with more than ~125,000 arguments
+      // overflows the stack, and one folder can hold that many files.
+      for (const file of await walkProjectFiles(fs, root, relative)) found.push(file);
     } else {
       found.push(relative);
     }

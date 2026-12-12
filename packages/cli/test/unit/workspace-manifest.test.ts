@@ -303,3 +303,14 @@ describe('member names in the workspace manifest (M139b audit F9)', () => {
     expect(isMemberName("x'y")).toBe(false);
   });
 });
+
+it('warns about ~150,000 unknown deploy keys without overflowing the stack', async () => {
+  // A spread push of this many warnings throws RangeError: Maximum call stack size exceeded.
+  const deploy = Object.fromEntries(Array.from({ length: 150_000 }, (_, i) => [`k${i}`, 0]));
+  const manifest = { ...baseManifest([]), members: [{ name: 'api', port: 3000, deploy }] };
+  const read = await readWorkspaceManifest(
+    fsWith({ '/ws/setu.workspace.json': JSON.stringify(manifest) }),
+    '/ws',
+  );
+  expect(read.ok && read.warnings.length).toBe(150_000);
+});

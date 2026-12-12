@@ -361,7 +361,8 @@ export async function planModuleSwitch(input: IModuleSwitchInput): Promise<Modul
     const candidates: string[] = [];
     for (const root of ['src', 'test'])
       if ((await exists(root)) === 'directory')
-        candidates.push(...(await walkProjectFiles(fs, dir, root)));
+        // One push per file: a spread of more than ~125,000 overflows the stack.
+        for (const file of await walkProjectFiles(fs, dir, root)) candidates.push(file);
     if (original !== undefined) candidates.push('setu.config.ts');
     for (const path of candidates) {
       if (!/\.tsx?$/.test(path) || barrels.includes(path)) continue;
