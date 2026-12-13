@@ -128,6 +128,18 @@ export function createIngressBehavior(
         if (!resolved.topics.includes(ctx.name)) return next();
       } else if (ctx.kind === 'queue') {
         if (!resolved.jobNames.includes(ctx.name)) return next();
+      } else if (ctx.kind === 'messaging-batch') {
+        // M149 D8, R5: a batch has no per-message idempotency key — its
+        // envelope carries no headers and its payload is an array — so a
+        // LISTED topic consumed in batches is refused rather than silently
+        // skipped, as every other ingress refusal is. An unlisted topic is
+        // not this behaviour's concern and passes through.
+        if (!resolved.topics.includes(ctx.name)) return next();
+        throw new Error(
+          `idempotentIngress: the topic '${ctx.name}' is on the allow-list but was delivered as a ` +
+            'batch, which has no per-message idempotency key; consume it per message or remove ' +
+            'the topic from the allow-list',
+        );
       } else {
         return next();
       }

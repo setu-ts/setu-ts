@@ -9,6 +9,8 @@ import type {
   ISpan,
   ITelemetryService,
   JobProcessor,
+  JobProgress,
+  JobStateRecord,
   ProcessOptions,
   RecurringOptions,
   SpanOptions,
@@ -17,11 +19,25 @@ import { TRACEPARENT_HEADER } from '@setu-ts/common';
 
 import { TracedQueue } from '../../src/tracing/traced-queue.ts';
 
+/** An IJob literal with the members 0.14.0 made required. */
+function jobOf(data: unknown, headers?: Record<string, string>): IJob {
+  return {
+    id: 'j-1',
+    name: 'orders',
+    data,
+    attempts: 1,
+    ...(headers === undefined ? {} : { headers }),
+    signal: new AbortController().signal,
+    updateProgress: (_progress: JobProgress) => Promise.resolve(),
+  };
+}
+
 /** Records what the decorator handed the inner queue. */
 class RecordingQueue implements IQueue {
   readonly added: Array<{ name: string; data: unknown; options?: AddJobOptions }> = [];
   readonly processors = new Map<string, (job: IJob<unknown>) => void | Promise<void>>();
   readonly recurring: Array<{ name: string; options: RecurringOptions }> = [];
+  readonly jobReads: Array<{ name: string; id: string }> = [];
 
   add<T>(name: string, data: T, options?: AddJobOptions): Promise<string> {
     this.added.push({ name, data, ...(options === undefined ? {} : { options }) });
@@ -33,6 +49,10 @@ class RecordingQueue implements IQueue {
   addRecurring<T>(name: string, _data: T, options: RecurringOptions): Promise<void> {
     this.recurring.push({ name, options });
     return Promise.resolve();
+  }
+  getJob(name: string, id: string): Promise<JobStateRecord | null> {
+    this.jobReads.push({ name, id });
+    return Promise.resolve(null);
   }
 }
 
@@ -132,15 +152,14 @@ describe('TracedQueue', () => {
       const { service, spans } = fakeTelemetry();
       new TracedQueue(inner, service).process('orders', () => {});
 
-      await inner.processors.get('orders')?.({
-        id: 'j-1',
-        name: 'orders',
-        data: {},
-        attempts: 1,
-        headers: {
-          [TRACEPARENT_HEADER]: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
-        },
-      });
+      await inner.processors.get('orders')?.(
+        jobOf(
+          {},
+          {
+            [TRACEPARENT_HEADER]: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+          },
+        ),
+      );
 
       expect(spans[0]?.name).toBe('process orders');
       expect(spans[0]?.options?.kind).toBe('consumer');
@@ -157,7 +176,7 @@ describe('TracedQueue', () => {
         ran = true;
       });
 
-      await inner.processors.get('orders')?.({ id: 'j-1', name: 'orders', data: {}, attempts: 1 });
+      await inner.processors.get('orders')?.(jobOf({}));
 
       expect(ran).toBe(true);
       expect(spans[0]?.options?.parentContext?.traceId).toBeUndefined();
@@ -171,9 +190,9 @@ describe('TracedQueue', () => {
         seen = job;
       });
 
-      const job = { id: 'j-1', name: 'orders', data: { id: 9 }, attempts: 3 };
+      const job = jobOf({ id: 9 });
       await inner.processors.get('orders')?.(job);
-      expect(seen).toEqual(job);
+      expect(seen).toBe(job);
     });
 
     it('passes ProcessOptions through untouched', () => {
@@ -196,9 +215,7 @@ describe('TracedQueue', () => {
         throw new Error('handler exploded');
       });
 
-      await expect(
-        inner.processors.get('orders')?.({ id: 'j-1', name: 'orders', data: {}, attempts: 1 }),
-      ).rejects.toThrow('handler exploded');
+      await expect(inner.processors.get('orders')?.(jobOf({}))).rejects.toThrow('handler exploded');
     });
   });
 
@@ -212,6 +229,18 @@ describe('TracedQueue', () => {
       await new TracedQueue(inner, service).addRecurring('nightly', {}, { cron: '0 0 * * *' });
 
       expect(inner.recurring[0]?.name).toBe('nightly');
+      expect(spans).toHaveLength(0);
+    });
+  });
+
+  describe('getJob', () => {
+    it('is delegated untraced, with the name and id it was given', async () => {
+      const inner = new RecordingQueue();
+      const { service, spans } = fakeTelemetry();
+      const read = await new TracedQueue(inner, service).getJob('orders', 'job-1');
+
+      expect(read).toBeNull();
+      expect(inner.jobReads).toEqual([{ name: 'orders', id: 'job-1' }]);
       expect(spans).toHaveLength(0);
     });
   });

@@ -120,6 +120,7 @@ describe('validateAzureBlobClient', () => {
 describe('adaptAzureModule', () => {
   function buildFakeAzure() {
     const store = new Map<string, Uint8Array>();
+    const commits = new Map<string, unknown>();
     let canSign = true;
 
     return {
@@ -133,7 +134,28 @@ describe('adaptAzureModule', () => {
             return {
               getBlockBlobClient(blobName: string) {
                 const key = `${name}/${blobName}`;
+                const pending = new Map<string, Uint8Array>();
                 return {
+                  stageBlock(id: string, bytes: Uint8Array, length: number): Promise<void> {
+                    if (length !== bytes.byteLength)
+                      return Promise.reject(new Error('wrong block size'));
+                    pending.set(id, bytes.slice());
+                    return Promise.resolve();
+                  },
+                  commitBlockList(ids: string[], options: unknown): Promise<void> {
+                    const blocks = ids.map((id) => pending.get(id)!);
+                    const bytes = new Uint8Array(
+                      blocks.reduce((sum, block) => sum + block.length, 0),
+                    );
+                    let offset = 0;
+                    for (const block of blocks) {
+                      bytes.set(block, offset);
+                      offset += block.length;
+                    }
+                    store.set(key, bytes);
+                    commits.set(key, options);
+                    return Promise.resolve();
+                  },
                   uploadData(data: Uint8Array): Promise<{ _hasSas: boolean }> {
                     store.set(key, data);
                     return Promise.resolve({ _hasSas: canSign });
@@ -194,12 +216,40 @@ describe('adaptAzureModule', () => {
         },
       } as unknown as import('../../src/providers/azure-provider.ts').AzureSdkModule,
       store: () => store,
+      commits,
       getCanSign: () => canSign,
       setCanSign: (v: boolean) => {
         canSign = v;
       },
     };
   }
+
+  it('publishes ordered staged blocks through the adapted Azure SDK facade', async () => {
+    const { mod, commits } = buildFakeAzure();
+    const options = { containerName: 'c', connectionString: 'UseDevelopmentStorage=true' };
+    const provider = new AzureBlobProvider({ ...options, client: adaptAzureModule(mod, options) });
+    await provider.connect();
+    const block = 4 * 1024 * 1024;
+    const source = new ReadableStream<Uint8Array>({
+      start(controller): void {
+        controller.enqueue(new Uint8Array(block).fill(7));
+        controller.enqueue(new Uint8Array([8, 9]));
+        controller.close();
+      },
+    });
+    await provider.putStream('key', source, {
+      contentType: 'text/plain',
+      metadata: { lane: 'azure' },
+    });
+    const result = (await provider.get('key'))!;
+    expect(result.length).toBe(block + 2);
+    expect(result.subarray(0, block).every((byte) => byte === 7)).toBe(true);
+    expect([...result.subarray(block)]).toEqual([8, 9]);
+    expect(commits.get('c/key')).toMatchObject({
+      blobHTTPHeaders: { blobContentType: 'text/plain' },
+      metadata: { lane: 'azure' },
+    });
+  });
 
   it('uploadData → store round-trip', async () => {
     const { mod, store } = buildFakeAzure();

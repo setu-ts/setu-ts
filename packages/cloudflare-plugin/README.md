@@ -226,6 +226,24 @@ Cloudflare deletes a message that runs out of retries, so the adapter keeps the 
   seconds. `0` redelivers at once, overriding the queue's `retry_delay`; omitted, the queue's own
   `retry_delay` applies.
 
+### Job timeouts, priorities and rate limits on Workers
+
+`WorkersQueue` implements the parts of the queue contract the platform can honour, and refuses the
+rest by name:
+
+- **A job timeout works.** `timeoutMs` on `add()` or `process()` aborts the job's `signal` at the
+  deadline with a `JobTimeoutError` and settles the attempt as failed, on the timers the runtime
+  supplies (`CloudflarePlugin` threads `ctx.runtime` into the queue). Without timers, `add()` and
+  `process()` refuse a configured timeout. A job carrying `timeoutMs` from another producer runs
+  without that bound. Each consumer queue instance warns once through its configured logger.
+- **A priority above 0 is refused at `add()`** with `JobPriorityUnsupportedError` — a Cloudflare
+  queue has no priority. Use one queue name per priority level.
+- **The limiter is refused at `process()`** with `QueueRateLimitUnsupportedError` — isolates share
+  no counter. Set `concurrency` times the instance count instead.
+- **`getJob` always rejects** with `JobStateUnavailableError`, and the `results` option is refused
+  at construction: the platform keeps no job record. Progress and results still reach the lifecycle
+  handlers.
+
 ## Messaging
 
 `CAPABILITIES.MESSAGING` over Cloudflare Queues, with request/reply through a Durable Object.
@@ -297,6 +315,13 @@ Five things to know before you rely on it:
   delivered to every instance, and `RealtimeBackplanePlugin({ transport: 'messaging' })` cannot fan
   frames out over this broker: a frame would reach one consumer Worker only. The Durable Object
   backplane below is the Workers answer for realtime fan-out.
+
+**Scheduled delivery and batches.** `publish(..., { delayMs })` becomes the send option
+`delaySeconds`, rounded up to a whole second and at most 86400 — a larger delay is a `RangeError`,
+and the delay is never an envelope field. `subscribeBatch` consumes the platform batch: wrangler's
+`max_batch_size` (at most 100) and `max_batch_timeout` (at most 60 s) bound the wait there, and a
+delivery larger than the handler's `maxSize` is regrouped by topic and split. A topic with a batch
+subscriber delivers its publishes only to batch subscribers.
 
 Without the `rpc` arm, `request` and `respond` throw `CloudflareUnsupportedError` naming the binding
 to add — `publish` and `subscribe` are unaffected.
@@ -648,8 +673,10 @@ app.router.get('/invoices/:id', {
 - **`clear()` needs a prefix and costs one delete per key.** The binding has no bulk delete, so the
   sweep pages `list` (1000 keys at a time) and deletes each one. Without a prefix it would delete
   keys the store does not own, so it throws instead.
-- **R2 cannot presign.** `getSignedUrl` rejects. Serve the object through a route (`getStream` gives
-  you a zero-copy download) or put a custom domain in front of the bucket.
+- **R2 cannot presign.** `getSignedUrl` and `getSignedUploadUrl` reject. Serve the object through a
+  route (`getStream` gives you a zero-copy download) or put a custom domain in front of the bucket.
+  `putStream` works — through the binding's stream `put` — but the binding rejects a stream of
+  unknown length before any I/O, which the adapter reports as the named refusal.
 - **Binding methods only work inside a request.** Cloudflare prohibits I/O in global scope. The
   plugin holds bindings at `register()` and never reads through them there, and the plugin's own
   health indicator performs no binding I/O. `VectorizeVectorStore.isHealthy()` does: it calls the

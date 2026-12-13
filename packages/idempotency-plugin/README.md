@@ -169,6 +169,11 @@ id is per process, so a redelivery to another replica is not de-duplicated.
 On a listed topic or job with no key, the behaviour throws a named refusal: a queue job dead-letters
 after its attempts, and a broker redelivers per its own policy.
 
+**Batches.** A batch delivery has no per-message idempotency key — its envelope carries no headers
+and its payload is an array — so a LISTED topic delivered as a batch is refused with a plain `Error`
+naming the topic and the way out (consume it per message, or remove the topic from the allow-list).
+An unlisted topic passes through untouched, as every other envelope does.
+
 ## Store guarantees
 
 | Tier | Store                    | Claim atomicity                      | Across replicas | Crash mid-work                                | Clock               |

@@ -59,6 +59,8 @@ export interface DenoHost {
   realPath(path: string): Promise<string>;
   /** Write bytes to a file. */
   writeFile(path: string, data: Uint8Array): Promise<void>;
+  /** Renames a file. @since 0.14.0 */
+  rename?(from: string, to: string): Promise<void>;
   /** Get file/directory info. */
   stat(path: string): Promise<DenoFileInfo>;
   /**
@@ -83,8 +85,8 @@ export interface DenoHost {
     recordType: 'A' | 'AAAA',
     options?: { nameServer?: { ipAddr: string; port: number }; signal?: AbortSignal },
   ): Promise<string[]>;
-  /** Open a file for reading. */
-  open(path: string): Promise<Deno.FsFile>;
+  /** Opens a file for reading or writing. */
+  open(path: string, options?: Deno.OpenOptions): Promise<Deno.FsFile>;
 }
 
 /** File info returned by DenoHost.stat(). */
@@ -131,6 +133,21 @@ export function createDenoRuntimeServices(
     readFile: (path: string) => host.readFile(path),
     realPath: (path: string) => host.realPath(path),
     writeFile: (path: string, data: Uint8Array) => host.writeFile(path, data),
+    writeStream: async (path: string, body: ReadableStream<Uint8Array>): Promise<void> => {
+      let opened: Awaited<ReturnType<typeof host.open>>;
+      try {
+        opened = await host.open(path, { create: true, truncate: true, write: true });
+      } catch (error) {
+        // Never opened, so nothing reads the body: release it here.
+        // Not awaited: an application's cancel hook need not settle.
+        void body.cancel(error).catch(() => {});
+        throw error;
+      }
+      using file = opened;
+      // Disposal covers failures before pipeTo has acquired the writable.
+      await body.pipeTo(file.writable);
+    },
+    ...(host.rename && { rename: host.rename.bind(host) }),
     stat: (path: string) =>
       host.stat(path).then((info) => ({
         isFile: info.isFile,

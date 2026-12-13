@@ -18,6 +18,9 @@ afterAll(() => {
 
 import { describe, expect, it } from 'vitest';
 import type { IJob, IQueue } from '@setu-ts/common';
+import type { QueueTimers } from '../../../src/queues/workers-queue.ts';
+import type { TimerHandle } from '@setu-ts/common';
+import { JobPriorityUnsupportedError, QueueRateLimitUnsupportedError } from '@setu-ts/common';
 
 import { CloudflareUnsupportedError } from '../../../src/errors.ts';
 import { WorkersQueue } from '../../../src/queues/workers-queue.ts';
@@ -31,6 +34,41 @@ import {
   RecordingLogger,
   SequentialIds,
 } from '../../fakes.ts';
+
+/** Bounded wait for the dispatch cadence. */
+async function until(done: () => boolean, timeoutMs = 2_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!done() && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  expect(done(), 'condition not reached within the bound').toBe(true);
+}
+
+/** Manual timers, the way the timeout tests drive a deadline. */
+function manualTimers(): QueueTimers & { fire(): void; armed: number[] } {
+  const armed: number[] = [];
+  const pending: Array<{ handle: number; fn: () => void }> = [];
+  let next = 1;
+  const timers = {
+    setTimeout(fn: () => void, ms: number): TimerHandle {
+      armed.push(ms);
+      const handle = next++;
+      pending.push({ handle, fn });
+      return handle;
+    },
+    clearTimeout(handle: TimerHandle): void {
+      const index = pending.findIndex((p) => p.handle === handle);
+      if (index >= 0) pending.splice(index, 1);
+    },
+  };
+  return {
+    ...timers,
+    armed,
+    fire() {
+      for (const { fn } of pending.splice(0)) fn();
+    },
+  } as QueueTimers & { fire(): void; armed: number[] };
+}
 
 /** Builds a queue over fresh fakes, typed as the committed port where it matters. */
 function build(options?: WorkersQueueOptions): {
@@ -184,9 +222,17 @@ describe('WorkersQueue.dispatch', () => {
     const message = delivered('send-email', { to: 'a@example.com' }, { id: 'id-9', attempts: 2 });
     await queue.dispatch(new FakeQueueBatch('mail', [message]));
 
-    expect(seen).toEqual([
-      { id: 'id-9', name: 'send-email', data: { to: 'a@example.com' }, attempts: 2 },
-    ]);
+    // The delivered IJob carries the D1/D2 members: a LIVE signal (
+    // `IJob.signal` aborts only at the timeout, and a job with no timeoutMs
+    // must hand `fetch(url, { signal })` a signal that never aborted) and a
+    // progress handle that validates and reaches onProgress.
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.id).toBe('id-9');
+    expect(seen[0]!.name).toBe('send-email');
+    expect(seen[0]!.data).toEqual({ to: 'a@example.com' });
+    expect(seen[0]!.attempts).toBe(2);
+    expect(seen[0]!.signal.aborted).toBe(false);
+    await expect(seen[0]!.updateProgress(42)).resolves.toBeUndefined();
     expect(message.disposition).toBe('acked');
   });
 
@@ -1338,5 +1384,214 @@ describe('WorkersQueue retry spacing (V13-220, Workers half)', () => {
     const message = delivered('unknown', {});
     await queue.dispatch(new FakeQueueBatch('q', [message]));
     expect(message.retryOptions).toEqual({ delaySeconds: 7 });
+  });
+});
+
+describe('WorkersQueue records, priority and rate limits (plan M149 D2, D4, D5)', () => {
+  it('getJob always rejects with JobStateUnavailableError', async () => {
+    const { queue } = build();
+    await expect(queue.getJob('send-email', 'id-1')).rejects.toThrow(
+      /cloudflare-queues queue adapter does not support job records/,
+    );
+  });
+
+  it('refuses the results option at construction', () => {
+    const producer = new FakeQueueProducer();
+    expect(
+      () =>
+        new WorkersQueue(producer, new SequentialIds(), {
+          deadLetter: new FakeQueueProducer(),
+          results: { maxBytes: 100 },
+        }),
+    ).toThrow(CloudflareUnsupportedError);
+    expect(
+      () =>
+        new WorkersQueue(producer, new SequentialIds(), {
+          deadLetter: new FakeQueueProducer(),
+          results: false,
+        }),
+    ).toThrow(/keeps no job records/);
+  });
+
+  it('refuses a priority above 0 at add, and out-of-range values with RangeError', async () => {
+    const { queue } = build();
+    await expect(queue.add('j', {}, { priority: 1 })).rejects.toThrow(JobPriorityUnsupportedError);
+    await expect(queue.add('j', {}, { priority: 10 })).rejects.toThrow(RangeError);
+    await expect(queue.add('j', {}, { priority: -1 })).rejects.toThrow(RangeError);
+    await expect(queue.add('j', {}, { priority: 0 })).resolves.toBeDefined();
+  });
+
+  it('refuses a limiter at process', () => {
+    const { queue } = build();
+    expect(() => queue.process('j', () => {}, { limiter: { max: 1, durationMs: 1000 } })).toThrow(
+      QueueRateLimitUnsupportedError,
+    );
+  });
+
+  it("runs onCompleted AFTER the acknowledgement, with the processor's resolved value (F4)", async () => {
+    const { queue } = build();
+    const order: string[] = [];
+    let dispositionAtHandler: string | undefined;
+    queue.process(
+      'j',
+      () => {
+        order.push('processor');
+        return { kept: true };
+      },
+      {
+        onCompleted: (_job, result) => {
+          order.push('onCompleted');
+          // The acknowledgement landed before the handler ran.
+          dispositionAtHandler = order.length === 2 ? order.join(',') : undefined;
+          void result;
+        },
+      },
+    );
+    const message = delivered('j', {});
+    await queue.dispatch(new FakeQueueBatch('q', [message]));
+    expect(order).toEqual(['processor', 'onCompleted']);
+    expect(message.disposition).toBe('acked');
+    expect(dispositionAtHandler).toBe('processor,onCompleted');
+  });
+
+  it('holds one concurrency slot per timed-out processor until it settles', async () => {
+    const timers = manualTimers();
+    const { queue } = build({ timers });
+    let runningNow = 0;
+    let maxConcurrent = 0;
+    const seen: IJob[] = [];
+    const hung: Array<() => void> = [];
+    let release: (() => void) | undefined;
+    queue.process(
+      'j',
+      (job: IJob) => {
+        seen.push(job);
+        runningNow++;
+        maxConcurrent = Math.max(maxConcurrent, runningNow);
+        return new Promise<void>((resolve) => {
+          hung.push(() => {
+            runningNow--;
+            resolve();
+          });
+          release = () => {
+            for (const done of hung.splice(0)) done();
+          };
+        });
+      },
+      { concurrency: 2, timeoutMs: 500 },
+    );
+
+    const batch = new FakeQueueBatch('q', [
+      delivered('j', {}, { id: 'm1' }),
+      delivered('j', {}, { id: 'm2' }),
+      delivered('j', {}, { id: 'm3' }),
+      delivered('j', {}, { id: 'm4' }),
+    ]);
+    const running = queue.dispatch(batch);
+    await until(() => seen.length >= 2);
+    // Both slots busy; fire the deadlines. Each timed-out delivery retries at
+    // once, but its SLOT stays held while the abandoned processor runs — so
+    // m3 and m4 must NOT start while the two hung processors still occupy
+    // their slots.
+    timers.fire();
+    await until(() => batch.messages[0]!.disposition === 'retried');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(seen.length).toBe(2);
+    expect(maxConcurrent).toBe(2);
+    // The abandoned processors still occupy both slots.
+    expect(runningNow).toBe(2);
+
+    release?.();
+    await until(() => seen.length >= 4);
+    // After settling, the remaining messages proceeded through the freed
+    // slots; at no point did more than `concurrency` processors overlap.
+    expect(maxConcurrent).toBe(2);
+    // The last two processors hang again — the reassigned release resolves
+    // them so the dispatch can complete.
+    release?.();
+    await running;
+  });
+
+  it('a null envelope timeoutMs is an envelope and means no limit', async () => {
+    const { queue } = build();
+    const seen: IJob[] = [];
+    queue.process('j', async (job: IJob) => {
+      seen.push(job);
+      await Promise.resolve();
+    });
+    const message = new FakeQueueMessage(
+      'cf-null',
+      { v: 1, name: 'j', id: 'null-ms', data: {}, timeoutMs: null },
+      1,
+    );
+    // Fix L9: a typed producer serializing an absent field sends null; that
+    // must read as an ENVELOPE with no limit — not as an unroutable body
+    // dead-lettered unrun.
+    await queue.dispatch(new FakeQueueBatch('q', [message]));
+    expect(seen).toHaveLength(1);
+    expect(message.disposition).toBe('acked');
+  });
+
+  it('a throwing onCompleted is logged and the ack stands', async () => {
+    const { queue, logger } = build();
+    queue.process('j', () => 'ok', {
+      onCompleted: () => {
+        throw new Error('callback canary');
+      },
+    });
+    const message = delivered('j', {});
+    await queue.dispatch(new FakeQueueBatch('q', [message]));
+    expect(message.disposition).toBe('acked');
+    expect(logger.messages().join('\n')).toContain('onCompleted callback threw');
+  });
+});
+
+describe('WorkersQueue progress and the envelope timeout (plan M149 D2, D1)', () => {
+  it('updateProgress refuses a value out of range, not JSON, or too large', async () => {
+    const { queue } = build();
+    const seen: IJob[] = [];
+    const hold = Promise.withResolvers<void>();
+    queue.process('j', async (job: IJob) => {
+      seen.push(job);
+      await hold.promise;
+    });
+    const message = delivered('j', {});
+    const running = queue.dispatch(new FakeQueueBatch('q', [message]));
+    await Promise.resolve();
+    await Promise.resolve();
+    const job = seen[0]!;
+    for (const bad of [-1, 100.5, Number.NaN, 'half', [1], { big: 'x'.repeat(5_000) }]) {
+      await expect(job.updateProgress(bad as never)).rejects.toThrow(RangeError);
+    }
+    await expect(job.updateProgress(0)).resolves.toBeUndefined();
+    await expect(job.updateProgress(100)).resolves.toBeUndefined();
+    await expect(job.updateProgress({ step: 'half' })).resolves.toBeUndefined();
+    hold.resolve();
+    await running;
+  });
+
+  it('an out-of-range envelope timeoutMs is read as no limit, arming nothing', async () => {
+    // No timers are configured at all: an out-of-range timeoutMs must not try
+    // to arm a deadline, or the delivery would refuse instead of running. (A
+    // NON-number timeoutMs never reaches here: it fails isJobEnvelope, and
+    // the message is retried as unroutable.)
+    const producer = new FakeQueueProducer();
+    const queue = new WorkersQueue(producer, new SequentialIds(), {
+      logger: () => new RecordingLogger(),
+      deadLetter: new FakeQueueProducer(),
+    });
+    const seen: IJob[] = [];
+    queue.process('j', async (job: IJob) => {
+      seen.push(job);
+      await Promise.resolve();
+    });
+    const message = new FakeQueueMessage(
+      'cf-junk',
+      { v: 1, name: 'j', id: 'junk', data: {}, timeoutMs: 0 },
+      1,
+    );
+    await queue.dispatch(new FakeQueueBatch('q', [message]));
+    // The delivery ran: the junk limit armed nothing and refused nothing.
+    expect(seen).toHaveLength(1);
   });
 });

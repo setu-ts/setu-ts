@@ -15,12 +15,22 @@ import type {
 } from '@setu-ts/common';
 import { isWorkerTaskRequest } from '@setu-ts/common';
 
+/** Whether an `ArrayBuffer` has already been detached (the es2024-typed property the runtimes implement). */
+function isDetached(buffer: ArrayBuffer): boolean {
+  return buffer.detached === true;
+}
+
 /**
  * Scriptable worker handle. Tests trigger protocol traffic explicitly via
  * `emitReady` / `replyOk` / `replyError` / `emitWorkerError`.
  */
 export class FakeHandle implements IWorkerHandle {
   readonly requests: WorkerTaskRequest[] = [];
+  /**
+   * The transfer list of each recorded request, by index into `requests`;
+   * `undefined` when the post carried none.
+   */
+  readonly transfers: (readonly ArrayBuffer[] | undefined)[] = [];
   terminated = false;
   private messageListener: ((message: unknown) => void) | null = null;
   private errorListener: ((error: Error) => void) | null = null;
@@ -30,13 +40,18 @@ export class FakeHandle implements IWorkerHandle {
    * @param onPostMessage - Inspected before the request is recorded. Throwing
    * from it reproduces a real `postMessage` refusing a non-cloneable input:
    * the throw propagates to the caller AND the worker never sees the request,
-   * which is what makes the X8-2 path testable.
+   * which is what makes the X8-2 path testable. A real post detaches nothing
+   * when it refuses, and this hook runs before any detachment below, so the
+   * throw keeps the caller's buffers attached exactly as a real refusal does.
    * @param reportsExit - When `false`, `onExit` is ABSENT on this handle, which
    * is what Deno's web-worker host produces; the pool must then behave exactly
    * as it did before X8-7.
    */
   constructor(
-    private readonly onPostMessage?: (request: WorkerTaskRequest) => void,
+    private readonly onPostMessage?: (
+      request: WorkerTaskRequest,
+      transfer: readonly ArrayBuffer[] | undefined,
+    ) => void,
     readonly reportsExit = false,
   ) {
     if (reportsExit) {
@@ -59,9 +74,20 @@ export class FakeHandle implements IWorkerHandle {
    */
   declare onExit?: (listener: (code: number | null) => void) => void;
 
-  postMessage(message: unknown): void {
+  postMessage(message: unknown, transfer?: readonly ArrayBuffer[]): void {
     if (isWorkerTaskRequest(message)) {
-      this.onPostMessage?.(message);
+      this.onPostMessage?.(message, transfer);
+      // Reproduce the real producer: a post that succeeds detaches every
+      // listed buffer in the sender as part of the call. A faithful double is
+      // what makes "detached at dispatch, usable while queued" testable
+      // against the pool; a fake that stayed attached would let the assertion
+      // pass without the transfer list ever reaching the post.
+      for (const buffer of transfer ?? []) {
+        if (!isDetached(buffer)) {
+          structuredClone(buffer, { transfer: [buffer] });
+        }
+      }
+      this.transfers.push(transfer);
       this.requests.push(message);
     }
   }
@@ -130,7 +156,10 @@ export class FakeHost implements IWorkerHost {
    */
   constructor(
     private readonly parallelism = 2,
-    private readonly onPostMessage?: (request: WorkerTaskRequest) => void,
+    private readonly onPostMessage?: (
+      request: WorkerTaskRequest,
+      transfer: readonly ArrayBuffer[] | undefined,
+    ) => void,
     /**
      * Whether the handles this host spawns implement `onExit`. Mirrors the real
      * split: `true` is the Node/Bun hosts, `false` is Deno's.

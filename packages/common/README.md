@@ -361,6 +361,7 @@ package fits the plugin architecture.
 | `assertFieldKeyIds`                   | function  |
 | `assertPrimaryKeyUnchanged`           | function  |
 | `assertRealPathContained`             | function  |
+| `assertTransferList`                  | function  |
 | `attachConnectionErrorReporter`       | function  |
 | `attachPoolErrorListener`             | function  |
 | `authorizationFailureInit`            | function  |
@@ -369,6 +370,7 @@ package fits the plugin architecture.
 | `cacheControlDirectives`              | function  |
 | `causeMessage`                        | function  |
 | `checkWritePrecondition`              | function  |
+| `chunkBatch`                          | function  |
 | `compileRealtimeDiagnosticsAlias`     | function  |
 | `composeBehaviorChain`                | function  |
 | `computeETag`                         | function  |
@@ -434,6 +436,7 @@ package fits the plugin architecture.
 | `mintNextCursor`                      | function  |
 | `none`                                | function  |
 | `ok`                                  | function  |
+| `parseBatchSubscribeOptions`          | function  |
 | `parseCookie`                         | function  |
 | `parseEnv`                            | function  |
 | `parseFormBody`                       | function  |
@@ -505,16 +508,24 @@ package fits the plugin architecture.
 | `AgentRunStoreUnavailableError`       | class     |
 | `BackendOutcomeUnknownError`          | class     |
 | `BackendUnavailableError`             | class     |
+| `BatchConsumptionUnsupportedError`    | class     |
 | `DuplicateKeyError`                   | class     |
 | `InvalidCursorError`                  | class     |
 | `InvalidFieldValueError`              | class     |
+| `JobPriorityUnsupportedError`         | class     |
+| `JobStateUnavailableError`            | class     |
+| `JobTimeoutError`                     | class     |
 | `MalformedRequestBodyError`           | class     |
 | `OptionalDependencyUnavailableError`  | class     |
 | `PrimaryKeyChangeError`               | class     |
+| `QueueRateLimitUnsupportedError`      | class     |
+| `QueueShutdownError`                  | class     |
 | `ReconnectSupervisor`                 | class     |
 | `RequestServiceUnavailableError`      | class     |
 | `RouteRegistrationError`              | class     |
+| `ScheduledDeliveryUnsupportedError`   | class     |
 | `StorageObjectNotFoundError`          | class     |
+| `StorageOperationUnsupportedError`    | class     |
 | `UnknownPayloadFieldError`            | class     |
 | `UnsupportedFormEncodingError`        | class     |
 | `VectorCollectionMismatchError`       | class     |
@@ -537,6 +548,8 @@ package fits the plugin architecture.
 | `DATA_CLASSIFICATIONS`                | const     |
 | `DATABASE_PROBLEM_TYPES`              | const     |
 | `DEDUPLICATION_ID_HEADER`             | const     |
+| `DEFAULT_BATCH_MAX_SIZE`              | const     |
+| `DEFAULT_BATCH_MAX_WAIT_MS`           | const     |
 | `DEFAULT_SECRET_FIELD_PATTERNS`       | const     |
 | `ERROR_RESPONDER_BRAND`               | const     |
 | `ERROR_RESPONDER_STATE_KEY`           | const     |
@@ -592,6 +605,8 @@ package fits the plugin architecture.
 | `AuthorizationDecisionObservation`    | interface |
 | `AuthorizationDecisionStep`           | interface |
 | `AuthorizationDiagnosticsBatch`       | interface |
+| `BatchMessage`                        | interface |
+| `BatchSubscribeOptions`               | interface |
 | `BehaviorLike`                        | interface |
 | `BulkheadPolicy`                      | interface |
 | `CacheDiagnosticsRecord`              | interface |
@@ -723,6 +738,7 @@ package fits the plugin architecture.
 | `ILocalizer`                          | interface |
 | `ILogger`                             | interface |
 | `IMailer`                             | interface |
+| `IMailEventSource`                    | interface |
 | `IMessageBroker`                      | interface |
 | `IMetadataStore`                      | interface |
 | `IMetric`                             | interface |
@@ -737,6 +753,7 @@ package fits the plugin architecture.
 | `InboxStoreStats`                     | interface |
 | `IngressContext`                      | interface |
 | `InjectionToken`                      | interface |
+| `INotificationStore`                  | interface |
 | `INotifier`                           | interface |
 | `IOpenApiApi`                         | interface |
 | `IOpenApiService`                     | interface |
@@ -806,9 +823,11 @@ package fits the plugin architecture.
 | `IWorkerHandle`                       | interface |
 | `IWorkerHost`                         | interface |
 | `IWorkerPool`                         | interface |
+| `JobStateRecord`                      | interface |
 | `JwtSignOptions`                      | interface |
 | `LocalDiagnosticsListenerOptions`     | interface |
 | `MailAttachment`                      | interface |
+| `MailEnvelope`                        | interface |
 | `MailMessage`                         | interface |
 | `MaskOptions`                         | interface |
 | `MessageMetadata`                     | interface |
@@ -818,7 +837,9 @@ package fits the plugin architecture.
 | `ModuleFactoryProvider`               | interface |
 | `None`                                | interface |
 | `NormalizedQuery`                     | interface |
+| `NotificationListOptions`             | interface |
 | `NotificationMessage`                 | interface |
+| `NotificationPage`                    | interface |
 | `Ok`                                  | interface |
 | `OutboundHttpDiagnosticsRecord`       | interface |
 | `OutboundHttpDiagnosticsResponse`     | interface |
@@ -827,6 +848,7 @@ package fits the plugin architecture.
 | `OutboxRecord`                        | interface |
 | `OutboxStoreStats`                    | interface |
 | `PageResult`                          | interface |
+| `ParsedBatchBounds`                   | interface |
 | `ParsedPublishOptions`                | interface |
 | `PendingSignIn`                       | interface |
 | `PickOptions`                         | interface |
@@ -844,6 +866,7 @@ package fits the plugin architecture.
 | `QueueDiagnosticsBatch`               | interface |
 | `QueueDiagnosticsSourceBatch`         | interface |
 | `QueueDiagnosticsSourceStatus`        | interface |
+| `QueueRateLimit`                      | interface |
 | `QueueSourceAttemptObservation`       | interface |
 | `QueueSourceDepthObservation`         | interface |
 | `RbacConfig`                          | interface |
@@ -895,6 +918,8 @@ package fits the plugin architecture.
 | `SendStaticFileOptions`               | interface |
 | `SerializedError`                     | interface |
 | `ServiceInstance`                     | interface |
+| `SignedUpload`                        | interface |
+| `SignedUploadUrlOptions`              | interface |
 | `SignedUrlOptions`                    | interface |
 | `SignInOptions`                       | interface |
 | `SignUrlOptions`                      | interface |
@@ -911,6 +936,7 @@ package fits the plugin architecture.
 | `StorageDiagnosticsRecord`            | interface |
 | `StorageDiagnosticsResponse`          | interface |
 | `StorageDiagnosticsSnapshot`          | interface |
+| `StoredNotification`                  | interface |
 | `StreamOptions`                       | interface |
 | `SubscribeOptions`                    | interface |
 | `TaskPoolStats`                       | interface |
@@ -960,6 +986,7 @@ package fits the plugin architecture.
 | `AuthorizationSourceState`            | type      |
 | `BackendFault`                        | type      |
 | `BackoffStrategy`                     | type      |
+| `BatchMessageHandler`                 | type      |
 | `CacheDiagnosticsOperation`           | type      |
 | `CapabilityKey`                       | type      |
 | `CapabilityToken`                     | type      |
@@ -1017,8 +1044,11 @@ package fits the plugin architecture.
 | `IngressIdempotencyKeySource`         | type      |
 | `IngressKind`                         | type      |
 | `InjectEntry`                         | type      |
+| `INotificationInbox`                  | type      |
 | `ITenantIsolationStrategy`            | type      |
 | `JobProcessor`                        | type      |
+| `JobProgress`                         | type      |
+| `JobState`                            | type      |
 | `JsonValue`                           | type      |
 | `KeysAccepting`                       | type      |
 | `KeysServing`                         | type      |
@@ -1027,6 +1057,8 @@ package fits the plugin architecture.
 | `LocalizationMessage`                 | type      |
 | `LogLevel`                            | type      |
 | `LogMetadata`                         | type      |
+| `MailEvent`                           | type      |
+| `MailInterceptor`                     | type      |
 | `MessageCatalogue`                    | type      |
 | `MessageHandler`                      | type      |
 | `MetricType`                          | type      |

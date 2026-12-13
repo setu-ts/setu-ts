@@ -12,6 +12,11 @@ export function serviceBusSdk() {
   const deleteSubscription = vi.fn(() => Promise.resolve());
   const completeMessage = vi.fn(() => Promise.resolve());
   const abandonMessage = vi.fn(() => Promise.resolve());
+  // M149 D8: the batch receiver's paging and terminal settlement.
+  const receiveMessages = vi.fn<NonNullable<IServiceBusReceiver['receiveMessages']>>(() =>
+    Promise.resolve([]),
+  );
+  const deadLetterMessage = vi.fn(() => Promise.resolve());
   const module: ServiceBusSdkModule = {
     RetryMode: { Fixed: 0, Exponential: 1 },
     ServiceBusClient: class {
@@ -23,6 +28,8 @@ export function serviceBusSdk() {
           subscribe,
           completeMessage,
           abandonMessage,
+          deadLetterMessage,
+          receiveMessages,
           close: async () => {},
         };
       }
@@ -41,5 +48,7 @@ export function serviceBusSdk() {
     deleteSubscription,
     completeMessage,
     abandonMessage,
+    receiveMessages,
+    deadLetterMessage,
   };
 }

@@ -1,6 +1,8 @@
 import { wantsFanOut, markFanOut, fanOutName } from './fan-out.ts';
-import type { KafkaSkipWindow } from './kafka-start-offsets.ts';
 import type {
+  BatchMessage,
+  BatchMessageHandler,
+  BatchSubscribeOptions,
   ISubscription,
   MessageHandler,
   MessageMetadata,
@@ -9,18 +11,18 @@ import type {
   RequestOptions,
   SubscribeOptions,
 } from '@setu-ts/common';
-import type { IRuntimeServices } from '@setu-ts/common';
+import { parseBatchSubscribeOptions } from '@setu-ts/common';
+import type { IRuntimeServices, TimerHandle } from '@setu-ts/common';
 import {
   createCachedProbe,
   OptionalDependencyUnavailableError,
   resolveProbeTiming,
   withDeadline,
 } from '@setu-ts/common';
+import { chunkBatch } from '@setu-ts/common';
 import {
   minimumStartOffsets,
   partitionsToSeek,
-  skipDeliveredOffset,
-  extendSkipWindow,
   isKafkaStartModule,
   optionalKafkaStartModule,
   startAwareRoundRobin,
@@ -31,7 +33,11 @@ import { resolvePublishTimeoutMs } from './publish-timeout.ts';
 import type { ISerializer } from '../serializers/serializer.ts';
 import type { MessageBrokerAdapter } from './message-broker.ts';
 import { normalizeTransportHeaders } from './header-normalize.ts';
-import { buildTransportHeaders, validatePublishOptions } from './publish-options.ts';
+import {
+  buildTransportHeaders,
+  refuseScheduledDelivery,
+  validatePublishOptions,
+} from './publish-options.ts';
 import type { ReplyInbox } from './inbox.ts';
 import { RequestReplyCore } from './request-reply-core.ts';
 import { ReconnectSupervisor } from '@setu-ts/common';
@@ -233,6 +239,16 @@ const MAX_CAUSE_DEPTH = 5;
 const JOIN_SETTLE_TIMEOUT_MS = 10_000;
 
 /**
+ * How often a page waiting on the first-join decision heartbeats. kafkajs
+ * heartbeats only from its runner, never while `eachBatch` is pending, so a
+ * decision slower than the session timeout (30 s by default) would get the
+ * member evicted while it holds the page. The page's `heartbeat()` sends at
+ * most once per `heartbeatInterval` (3 s by default), so ticking more often
+ * costs nothing and keeps a configured shorter interval honoured.
+ */
+const FIRST_JOIN_HEARTBEAT_MS = 1_000;
+
+/**
  * How long `disconnect()` waits for the producer to close. kafkajs's
  * `producer.disconnect()` first waits for every pending request — up to its
  * 30 s request timeout against a hung broker — so an unbounded wait held
@@ -384,6 +400,36 @@ interface ActiveConsumer {
    * disconnecting the consumer twice.
    */
   release: Promise<void> | null;
+}
+
+/**
+ * One Kafka record as kafkajs's `eachBatch` delivers it — the members this
+ * broker reads, structurally matching `KafkaMessage`.
+ *
+ * @internal
+ * @since 0.14.0
+ */
+interface KafkaBatchRecord {
+  key: Uint8Array | null;
+  value: Uint8Array | null;
+  timestamp: string;
+  headers?: Record<string, Uint8Array | string | readonly (Uint8Array | string)[] | undefined>;
+  offset: string;
+}
+
+/**
+ * One `eachBatch` page: a single partition's records plus the settlement
+ * members kafkajs hands the handler.
+ *
+ * @internal
+ * @since 0.14.0
+ */
+interface KafkaEachBatchPage {
+  batch: { topic: string; partition: number; messages: KafkaBatchRecord[] };
+  resolveOffset(offset: string): void;
+  heartbeat(): Promise<void>;
+  commitOffsetsIfNecessary(): Promise<void>;
+  isStale(): boolean;
 }
 
 /**
@@ -784,6 +830,10 @@ export class KafkaBroker implements MessageBrokerAdapter {
       throw new Error('KafkaBroker is not connected');
     }
     const validated = await validatePublishOptions(options);
+    // M149 D7: Kafka has no native delayed delivery; a delay above 0 is
+    // refused BEFORE anything is sent, never carried as a header (a header
+    // cannot hold a message back).
+    refuseScheduledDelivery('kafka', validated);
     const wireHeaders = buildTransportHeaders(validated, headers);
     const serialized = this.#serializer.serialize(message);
 
@@ -848,20 +898,7 @@ export class KafkaBroker implements MessageBrokerAdapter {
       : (options?.queue ?? deriveDefaultGroupId(this.#defaultQueue, topic));
 
     let start: KafkaStartOffsets | null = null;
-    let warned = false;
-    const warn = (error: unknown): void => {
-      if (warned) return;
-      warned = true;
-      try {
-        const logger = this.#logger;
-        (logger?.warn ?? logger?.error)?.call(
-          logger,
-          `Kafka start-offset setup for topic ${JSON.stringify(topic)} (group ${JSON.stringify(groupId)}): ${describeError(error)}`,
-        );
-      } catch {
-        /* Reporting must remain non-fatal. */
-      }
-    };
+    const warn = this.#startOffsetReporter(topic, groupId);
     const startModule = this.#startModule;
     // Create consumer unconditionally from the resolved factory
     const realFactory = this.#factory as unknown as {
@@ -900,11 +937,8 @@ export class KafkaBroker implements MessageBrokerAdapter {
       connect(): Promise<void>;
       subscribe(options: { topic: string; fromBeginning?: boolean }): Promise<void>;
       run(options: {
-        eachMessage: (data: {
-          topic: string;
-          partition: number;
-          message: unknown;
-        }) => Promise<void>;
+        eachBatch: (page: KafkaEachBatchPage) => Promise<void>;
+        eachBatchAutoResolve: false;
       }): Promise<void>;
       on?(
         event: string,
@@ -946,23 +980,13 @@ export class KafkaBroker implements MessageBrokerAdapter {
       throw err;
     }
 
-    // `partition` MUST come from the outer eachMessage payload (kafkajs's
-    // `EachMessagePayload`), never off the message record: real `KafkaMessage`
+    // `partition` MUST come from the page (`batch.partition`), never off the
+    // message record: real `KafkaMessage`
     // carries no `partition`, so reading it there yields `undefined` and the
     // documented `partition:offset` identity degrades to `"undefined:<offset>"`
     // — colliding across partitions and breaking the de-duplication the
     // identity exists for (90d verification, Finding 1).
-    const firstDelivered = new Map<number, string>();
-    const lastDelivered = new Map<number, string>();
-    const skipThrough = new Map<number, KafkaSkipWindow>();
-    const eachMessage = async ({
-      partition,
-      message,
-    }: {
-      topic: string;
-      partition: number;
-      message: unknown;
-    }): Promise<void> => {
+    const handleRecord = async (partition: number, message: unknown): Promise<void> => {
       // A released consumer handles nothing (M101b security audit N2): a join
       // that settles after its release delivers before the deferred
       // disconnect stops it. Throwing leaves the offset uncommitted, so the
@@ -981,10 +1005,6 @@ export class KafkaBroker implements MessageBrokerAdapter {
         offset: string;
       };
 
-      // Resolving eachMessage lets kafkajs auto-commit the duplicate without
-      // deserializing it or invoking application code a second time.
-      if (skipDeliveredOffset(skipThrough, partition, msgTyped.offset)) return;
-      if (!firstDelivered.has(partition)) firstDelivered.set(partition, msgTyped.offset);
       const valueBytes = msgTyped.value ?? new Uint8Array(0);
       const content = new TextDecoder().decode(valueBytes);
       const deserialized = this.#serializer.deserialize<T>(content);
@@ -994,18 +1014,38 @@ export class KafkaBroker implements MessageBrokerAdapter {
         messageId: `${partition}:${msgTyped.offset}`,
         timestamp: new Date(parseInt(msgTyped.timestamp, 10)),
         // Dropping an undecodable value rather than throwing is load-bearing
-        // here: this runs inside `eachMessage`, where a throw prevents the
-        // offset commit and kafka redelivers the record — so one malformed
+        // here: a throw from a record prevents its offset commit and kafka
+        // redelivers the record — so one malformed
         // header from a foreign producer would become an unbounded loop.
         headers: normalizeTransportHeaders(msgTyped.headers),
       };
 
-      // Handler success triggers auto-commit; failure prevents commit
+      // Handler success lets the page resolve the record; failure leaves it
+      // uncommitted.
       await handler(deserialized, metadata);
-      lastDelivered.set(partition, msgTyped.offset);
-      // A delivery still in flight when the first-join window was decided is
-      // part of what the rewind replays: widen that window over it.
-      extendSkipWindow(skipThrough, partition, msgTyped.offset);
+    };
+
+    // Records are handled one at a time through `eachBatch`, settled exactly as
+    // kafkajs's own `eachMessage` loop settles them (resolve, heartbeat,
+    // commit if due, per record; stop at a stale page), with auto-resolve off.
+    // `eachMessage` cannot be used: kafkajs resolves a record as soon as its
+    // callback returns, so a record fetched before the first-join decision
+    // would commit past the rewind's start before the queued seek is applied.
+    const eachBatch = async ({
+      batch,
+      resolveOffset,
+      commitOffsetsIfNecessary,
+      heartbeat,
+      isStale,
+    }: KafkaEachBatchPage): Promise<void> => {
+      await this.#awaitHeartbeating(firstJoinDecided(), heartbeat, () => activeConsumer.running);
+      for (const message of batch.messages) {
+        if (isStale()) return;
+        await handleRecord(batch.partition, message);
+        resolveOffset(message.offset);
+        await heartbeat();
+        await commitOffsetsIfNecessary();
+      }
     };
 
     const activeConsumer: ActiveConsumer = {
@@ -1020,7 +1060,7 @@ export class KafkaBroker implements MessageBrokerAdapter {
       // rejection would be an unhandled rejection that terminates the
       // process. It is reported and the consumer marked stopped instead.
       run: () => {
-        const runPromise = consumerTyped.run({ eachMessage });
+        const runPromise = consumerTyped.run({ eachBatch, eachBatchAutoResolve: false });
         activeConsumer.started = runPromise.then(
           () => {},
           () => {},
@@ -1039,50 +1079,15 @@ export class KafkaBroker implements MessageBrokerAdapter {
         });
       },
     };
-    let firstJoin = true;
-    consumerTyped.on?.(KAFKA_CONSUMER_GROUP_JOIN, async ({ payload }) => {
-      if (!firstJoin) return;
-      firstJoin = false;
-      if (start === null || !activeConsumer.running) return;
-      try {
-        const admin = this.#groupAdmin!;
-        const current = await admin.fetchOffsets({ groupId, topics: [topic] });
-        let minimum = start;
-        if (startModule !== null) {
-          const { groups } = await admin.describeGroups([groupId]);
-          minimum = minimumStartOffsets(
-            start,
-            topic,
-            groups.flatMap((group) => group.members),
-            startModule,
-            warn,
-          );
-        }
-        if (!activeConsumer.running || generation !== this.#generation) return;
-        const uncommitted = new Set(
-          current
-            .filter((entry) => entry.topic === topic)
-            .flatMap((entry) =>
-              entry.partitions.filter((p) => p.offset === '-1').map((p) => p.partition),
-            ),
-        );
-        // Decision and seeks are synchronous: no delivery can interleave.
-        const decision = partitionsToSeek(
-          payload.memberAssignment[topic] ?? [],
-          uncommitted,
-          minimum,
-          firstDelivered,
-          lastDelivered,
-        );
-        for (const { partition, offset } of decision.seeks) {
-          consumerTyped.seek({ topic, partition, offset });
-          const window = decision.skipThrough.get(partition);
-          if (window !== undefined) skipThrough.set(partition, window);
-        }
-      } catch (error) {
-        warn(error);
-      }
-    });
+    const firstJoinDecided = this.#installFirstJoinSeek(
+      consumerTyped,
+      topic,
+      groupId,
+      () => start,
+      () => activeConsumer.running,
+      generation,
+      warn,
+    );
     this.#activeConsumers.set(subscriptionId, activeConsumer);
     activeConsumer.run();
 
@@ -1105,6 +1110,434 @@ export class KafkaBroker implements MessageBrokerAdapter {
       },
       independent,
     );
+  }
+
+  /**
+   * Subscribes to a topic in batches through kafkajs's `eachBatch` (M149 D8).
+   *
+   * The platform hands over one partition's records per page; the ONE shared
+   * `chunkBatch` splitter enforces `maxSize` on it (R6), so a 250-record page
+   * reaches the handler as 100 + 100 + 50 when `maxSize` is 100. Settlement is
+   * per CHUNK: a resolved chunk resolves its last record's offset (kafkajs
+   * commits offset + 1) and commits when the auto-commit budget allows; a
+   * thrown chunk stops the page THERE — the chunk and every chunk after it
+   * stay uncommitted and the group redelivers them through this broker's
+   * existing crash-restart path, while the chunks already resolved commit.
+   * The rethrow is load-bearing: swallowing it would let kafkajs's
+   * `eachBatchAutoResolve` resolve past the failure and commit it. For the
+   * same reason a consumer released between chunks (`unsubscribe` or
+   * `disconnect` landing while a chunk's handler runs) throws rather than
+   * returns: the chunks it never handed over stay uncommitted and redeliver
+   * to the group.
+   *
+   * Like `subscribe`, a batch consumer captures the group's start watermark
+   * and, on the group's FIRST join, seeks still-uncommitted partitions back
+   * to it through the shared first-join rewind, so records published between
+   * subscribing and the first assignment are delivered. No page is handled
+   * before that decision, so the replay delivers nothing a second time.
+   *
+   * @typeParam T - The message payload type
+   * @param topic - The topic to subscribe to
+   * @param handler - The handler to invoke per batch
+   * @param options - Batch bounds and consumer group behavior
+   * @returns The subscription handle
+   * @throws {RangeError} As a rejected promise when the batch bounds are out
+   *   of range, before anything subscribes
+   * @throws {KafkaTopicUnavailableError} When the topic is unknown after the
+   *   retry budget
+   * @since 0.14.0
+   */
+  async subscribeBatch<T>(
+    topic: string,
+    handler: BatchMessageHandler<T>,
+    options?: BatchSubscribeOptions,
+  ): Promise<ISubscription> {
+    const bounds = parseBatchSubscribeOptions(options);
+    const independent = wantsFanOut(options);
+    if (!this.#factory) {
+      throw new Error('KafkaBroker is not connected');
+    }
+
+    const subscriptionId = this.#runtime.uuid();
+    // Captured before the first await: a `disconnect()` landing while the
+    // consumer connects changes the generation, and the guard below refuses
+    // the consumer (security audit O1, as for `subscribe`).
+    const generation = this.#generation;
+    const groupId = independent
+      ? fanOutName(this.#defaultQueue, this.#runtime.uuid())
+      : (options?.queue ?? deriveDefaultGroupId(this.#defaultQueue, topic));
+
+    let start: KafkaStartOffsets | null = null;
+    const warn = this.#startOffsetReporter(topic, groupId);
+    const startModule = this.#startModule;
+    const realFactory = this.#factory as unknown as {
+      consumer(options: {
+        groupId: string;
+        partitionAssigners?: PartitionAssigner[];
+        retry: { retries: number; restartOnFailure(error: Error): Promise<boolean> };
+      }): unknown;
+    };
+    // The broker owns crash restarts exactly as `subscribe`'s consumer does
+    // (M101b security audit N2): the hook always declines and schedules the
+    // broker's own restart.
+    const realConsumer = realFactory.consumer({
+      groupId,
+      ...(startModule
+        ? { partitionAssigners: [startAwareRoundRobin(startModule, topic, () => start)] }
+        : {}),
+      retry: {
+        retries: KAFKAJS_CONSUMER_RETRIES,
+        restartOnFailure: (error: Error) => {
+          // kafkajs consults this only from a running consumer's crash
+          // handler, so `activeConsumer` (declared below) is always set.
+          this.#scheduleRestart(activeConsumer, error);
+          return Promise.resolve(false);
+        },
+      },
+    });
+
+    const consumerTyped = realConsumer as unknown as {
+      connect(): Promise<void>;
+      subscribe(options: { topic: string; fromBeginning?: boolean }): Promise<void>;
+      run(options: {
+        eachBatch: (page: KafkaEachBatchPage) => Promise<void>;
+        eachBatchAutoResolve: false;
+      }): Promise<void>;
+      on?(
+        event: string,
+        listener: (event: {
+          payload: { memberAssignment: Record<string, number[]> };
+        }) => Promise<void>,
+      ): unknown;
+      seek(options: { topic: string; partition: number; offset: string }): void;
+      stop(): Promise<void>;
+      disconnect(): Promise<void>;
+    };
+
+    try {
+      await consumerTyped.connect();
+      await this.#withSubscribeRetry(
+        () => consumerTyped.subscribe({ topic, fromBeginning: false }),
+        isUnknownTopicError,
+        generation,
+      );
+      start = await this.#captureGroupStart(topic, groupId, warn, generation);
+      if (generation !== this.#generation) {
+        throw new Error('KafkaBroker was disconnected while subscribing');
+      }
+    } catch (err) {
+      // A consumer that failed to join is released rather than leaked, and an
+      // unknown topic is named instead of escaping as a raw protocol error.
+      try {
+        await consumerTyped.disconnect();
+      } catch {
+        // Best-effort; the original failure is what the caller needs.
+      }
+      if (isUnknownTopicError(err)) {
+        throw new KafkaTopicUnavailableError(topic, groupId, err);
+      }
+      throw err;
+    }
+
+    const reportFailure = (error: unknown): void => {
+      try {
+        this.#logger?.error(
+          `Kafka batch handler failed for topic ${JSON.stringify(topic)} (group ${JSON.stringify(
+            groupId,
+          )}): ${describeError(error)}`,
+        );
+      } catch {
+        // The logger is the last-resort sink; its own failure is swallowed.
+      }
+    };
+
+    const eachBatch = async ({
+      batch,
+      resolveOffset,
+      commitOffsetsIfNecessary,
+      heartbeat,
+      isStale,
+    }: KafkaEachBatchPage): Promise<void> => {
+      // Nothing is handled or resolved before the first-join decision: a page
+      // its seek makes stale returns unresolved, and the seek replays it.
+      await this.#awaitHeartbeating(firstJoinDecided(), heartbeat, () => activeConsumer.running);
+      // A released consumer handles nothing: throwing leaves the page
+      // uncommitted, so the group redelivers it to a member still wanted.
+      if (!activeConsumer.running) {
+        throw new Error('KafkaBroker released this consumer; the record is left uncommitted');
+      }
+      if (isStale()) return;
+      const records = batch.messages;
+      // The WHOLE page is deserialized first: an undecodable record is a
+      // delivery-level failure — logged and rethrown, leaving the page
+      // uncommitted (redelivered), never committed past.
+      const items: BatchMessage<unknown>[] = [];
+      try {
+        for (const message of records) {
+          const valueBytes = message.value ?? new Uint8Array(0);
+          const content = new TextDecoder().decode(valueBytes);
+          items.push({
+            message: this.#serializer.deserialize<unknown>(content),
+            metadata: {
+              topic,
+              messageId: `${batch.partition}:${message.offset}`,
+              timestamp: new Date(parseInt(message.timestamp, 10)),
+              // Dropping an undecodable header value rather than throwing is
+              // load-bearing here, exactly as for a single record: a throw
+              // prevents the commit and kafka redelivers the record — one
+              // malformed header from a foreign producer would loop.
+              headers: normalizeTransportHeaders(message.headers),
+            },
+          });
+        }
+      } catch (error) {
+        reportFailure(error);
+        throw error;
+      }
+      const chunks = chunkBatch(items, bounds.maxSize);
+      for (const [index, chunk] of chunks.entries()) {
+        // Released between chunks (`unsubscribe`/`disconnect` landed while an
+        // earlier chunk's handler ran): THROW, never return. A normal return
+        // lets kafkajs's `eachBatchAutoResolve` resolve the page's LAST offset
+        // and auto-commit it, which would commit the chunks the handler never
+        // saw. The throw commits only the chunks already resolved above.
+        if (!activeConsumer.running) {
+          throw new Error(
+            'KafkaBroker released this consumer mid-page; the unhandled records are left uncommitted',
+          );
+        }
+        // The chunk's last record: `resolveOffset` commits offset + 1, so
+        // resolving this offset commits every record of the chunk.
+        const chunkEnd = Math.min((index + 1) * bounds.maxSize, records.length);
+        const lastRecord = records[chunkEnd - 1];
+        try {
+          await handler(chunk as readonly BatchMessage<T>[]);
+          resolveOffset(lastRecord.offset);
+          await commitOffsetsIfNecessary();
+          await heartbeat();
+        } catch (error) {
+          reportFailure(error);
+          throw error;
+        }
+      }
+    };
+
+    const activeConsumer: ActiveConsumer = {
+      id: subscriptionId,
+      consumer: realConsumer,
+      running: true,
+      started: Promise.resolve(),
+      restartTimer: null,
+      release: null,
+      // `run()` can REJECT and nothing else holds that promise, so an unread
+      // rejection would be an unhandled rejection that terminates the
+      // process; it is reported and the consumer marked stopped instead.
+      run: () => {
+        // Auto-resolve off: a stale page must return WITHOUT kafkajs resolving
+        // its last offset, which would commit it past the rewind's start.
+        const runPromise = consumerTyped.run({ eachBatch, eachBatchAutoResolve: false });
+        activeConsumer.started = runPromise.then(
+          () => {},
+          () => {},
+        );
+        runPromise.catch((err: unknown) => {
+          activeConsumer.running = false;
+          reportFailure(err);
+        });
+      },
+    };
+    const firstJoinDecided = this.#installFirstJoinSeek(
+      consumerTyped,
+      topic,
+      groupId,
+      () => start,
+      () => activeConsumer.running,
+      generation,
+      warn,
+    );
+    this.#activeConsumers.set(subscriptionId, activeConsumer);
+    activeConsumer.run();
+
+    return markFanOut(
+      {
+        unsubscribe: async (): Promise<void> => {
+          const consumer = this.#activeConsumers.get(subscriptionId);
+          if (consumer) {
+            try {
+              // Each subscription owns its consumer, so unsubscribing must
+              // release its connection too (as for `subscribe`).
+              await this.#releaseConsumer(consumer);
+            } catch {
+              // Ignore errors
+            }
+            this.#activeConsumers.delete(subscriptionId);
+          }
+        },
+      },
+      independent,
+    );
+  }
+
+  /**
+   * Builds the log-once reporter for start-offset setup failures, shared by
+   * `subscribe` and `subscribeBatch` so a broken admin read is reported without
+   * failing the subscription and without spamming one line per partition.
+   *
+   * @param topic - The topic whose start offsets are being captured
+   * @param groupId - The consumer group being joined
+   * @returns A reporter that logs the first failure only
+   * @since 0.14.0
+   */
+  #startOffsetReporter(topic: string, groupId: string): (error: unknown) => void {
+    let warned = false;
+    return (error: unknown): void => {
+      if (warned) return;
+      warned = true;
+      try {
+        const logger = this.#logger;
+        (logger?.warn ?? logger?.error)?.call(
+          logger,
+          `Kafka start-offset setup for topic ${JSON.stringify(topic)} (group ${JSON.stringify(
+            groupId,
+          )}): ${describeError(error)}`,
+        );
+      } catch {
+        /* Reporting must remain non-fatal. */
+      }
+    };
+  }
+
+  /**
+   * Waits for a page's first-join decision while heartbeating the group on
+   * the page's own `heartbeat()` every {@link FIRST_JOIN_HEARTBEAT_MS}, so a
+   * slow decision (a coordinator move, an admin call that hangs to its
+   * timeout) does not outlast the session timeout and evict the member. The
+   * ticks stop once the decision settles or the consumer is released; a
+   * heartbeat that fails (a rebalance) rejects the page, as it does between
+   * records.
+   *
+   * @param decision - The first-join decision; it never rejects
+   * @param heartbeat - The page's heartbeat
+   * @param isRunning - Reports whether the consumer is still wanted
+   * @returns Resolves once the decision has settled
+   */
+  async #awaitHeartbeating(
+    decision: Promise<void>,
+    heartbeat: () => Promise<void>,
+    isRunning: () => boolean,
+  ): Promise<void> {
+    let settled = false;
+    const done = decision.then(() => {
+      settled = true;
+    });
+    while (!settled && isRunning()) {
+      let handle: TimerHandle = undefined;
+      const tick = new Promise<void>((resolve) => {
+        handle = this.#runtime.setTimeout(resolve, FIRST_JOIN_HEARTBEAT_MS);
+      });
+      await Promise.race([done, tick]);
+      this.#runtime.clearTimeout(handle);
+      if (!settled && isRunning()) await heartbeat();
+    }
+    await done;
+  }
+
+  /**
+   * Installs the first-join rewind shared by `subscribe` and `subscribeBatch`
+   * (V10-5). A fresh group's first assignment starts at the topic's latest
+   * offset, so records published between the captured start watermark and the
+   * join would never be delivered. On the group's FIRST join only, partitions
+   * that are still uncommitted are sought back to the group's minimum start
+   * offsets.
+   *
+   * kafkajs only QUEUES a seek: it takes effect, and is committed, at the
+   * next fetch. A page fetched before the decision settles would otherwise
+   * be handled and committed past the start offset first, and a consumer
+   * that stopped before that next fetch would lose the queued seek and every
+   * record between the start offset and the page. So each page awaits the
+   * returned decision before it handles or resolves anything, and a page
+   * the decision made stale (`isStale()`) returns without resolving: the
+   * seek replays it.
+   *
+   * @param consumer - The consumer to wire, structurally kafkajs's
+   * @param topic - The topic this consumer subscribes
+   * @param groupId - The consumer group
+   * @param readStart - Reads this consumer's captured start watermark
+   * @param isRunning - Reports whether this consumer is still wanted
+   * @param generation - The broker generation captured at subscribe time
+   * @param warn - Receives each setup failure, logging the first only
+   * @returns Reads the first-join decision: a promise that settles once the
+   *   decision and its seeks are done, already settled before the first join
+   *   and when no rewind applies. It never rejects.
+   * @since 0.14.0
+   */
+  #installFirstJoinSeek(
+    consumer: {
+      on?(
+        event: string,
+        listener: (event: {
+          payload: { memberAssignment: Record<string, number[]> };
+        }) => Promise<void>,
+      ): unknown;
+      seek(options: { topic: string; partition: number; offset: string }): void;
+    },
+    topic: string,
+    groupId: string,
+    readStart: () => KafkaStartOffsets | null,
+    isRunning: () => boolean,
+    generation: number,
+    warn: (error: unknown) => void,
+  ): () => Promise<void> {
+    const startModule = this.#startModule;
+    let firstJoin = true;
+    let decision: Promise<void> = Promise.resolve();
+    const decide = async (memberAssignment: Record<string, number[]>): Promise<void> => {
+      const start = readStart();
+      if (start === null || !isRunning()) return;
+      try {
+        // `#captureGroupStart` created it before `run()`, so the first join
+        // always finds it; a missing admin fails into the warn below.
+        const admin = this.#groupAdmin!;
+        const current = await admin.fetchOffsets({ groupId, topics: [topic] });
+        let minimum = start;
+        if (startModule !== null) {
+          const { groups } = await admin.describeGroups([groupId]);
+          minimum = minimumStartOffsets(
+            start,
+            topic,
+            groups.flatMap((group) => group.members),
+            startModule,
+            warn,
+          );
+        }
+        if (!isRunning() || generation !== this.#generation) return;
+        const uncommitted = new Set(
+          current
+            .filter((entry) => entry.topic === topic)
+            .flatMap((entry) =>
+              entry.partitions.filter((p) => p.offset === '-1').map((p) => p.partition),
+            ),
+        );
+        for (const { partition, offset } of partitionsToSeek(
+          memberAssignment[topic] ?? [],
+          uncommitted,
+          minimum,
+        )) {
+          consumer.seek({ topic, partition, offset });
+        }
+      } catch (error) {
+        warn(error);
+      }
+    };
+    consumer.on?.(KAFKA_CONSUMER_GROUP_JOIN, async ({ payload }) => {
+      if (!firstJoin) return;
+      firstJoin = false;
+      // Assigned before the first await: kafkajs emits the join before its
+      // first fetch, so every page of this consumer sees the pending decision.
+      decision = decide(payload.memberAssignment);
+      await decision;
+    });
+    return () => decision;
   }
 
   /** Captures a fresh group’s watermarks before run; never writes committed offsets. */

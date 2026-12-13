@@ -38,6 +38,13 @@ export function local(): StorageProvider {
       return Promise.resolve();
     },
     rm: (path: string) => (files.delete(path) ? Promise.resolve() : Promise.reject(enoent())),
+    rename: (from: string, to: string) => {
+      const data = files.get(from);
+      if (data === undefined) return Promise.reject(enoent());
+      files.delete(from);
+      files.set(to, data);
+      return Promise.resolve();
+    },
     mkdir: () => Promise.resolve(),
     readdir: () => Promise.resolve([]),
   } as unknown as IFileSystem;

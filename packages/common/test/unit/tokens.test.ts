@@ -74,6 +74,13 @@ describe('CAPABILITIES — M98i cache diagnostics', () => {
   });
 });
 
+describe('CAPABILITIES — mail events and the notification inbox', () => {
+  it('exposes both tokens in kebab-case', () => {
+    expect(CAPABILITIES.MAIL_EVENTS).toBe('mail-events');
+    expect(CAPABILITIES.NOTIFICATION_INBOX).toBe('notification-inbox');
+  });
+});
+
 describe('CAPABILITIES — data-change hooks', () => {
   it('exposes the data-changes token in kebab-case', () => {
     expect(CAPABILITIES.DATA_CHANGES).toBe('data-changes');

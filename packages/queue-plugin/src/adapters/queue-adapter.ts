@@ -7,6 +7,7 @@
  * @module
  */
 
+import type { JobStateRecord } from '@setu-ts/common';
 import type { StoredJob, StoredRecurring } from '../interfaces/index.ts';
 
 /**
@@ -21,6 +22,20 @@ export interface QueueDepths {
   readonly processing: number;
   /** Jobs that exhausted their attempts and were dead-lettered. */
   readonly dead: number;
+}
+
+/**
+ * What the reserve call may apply on the adapter's side, passed by
+ * `QueueService` when a processor registered a `ProcessOptions.limiter`.
+ * Adapters that refuse a limiter never receive one (the service refuses at
+ * `process()`); the Memory adapter ignores it because the service enforces
+ * the window itself.
+ *
+ * @since 0.14.0
+ */
+export interface ReserveOptions {
+  /** The name's start-rate limit, global across instances sharing the backend. */
+  readonly limiter?: { readonly max: number; readonly durationMs: number };
 }
 
 /**
@@ -59,6 +74,50 @@ export interface QueueAdapter {
    * @returns The refusal text, or `null`
    */
   jobNameProblem?(name: string): string | null;
+
+  /**
+   * Whether the adapter can hold a shared rate window for
+   * `ProcessOptions.limiter`. Optional: absent means supported (Memory
+   * enforces it in process, Redis in its reserve script). `false` — RabbitMQ
+   * and SQS — makes `QueueService.process` refuse the option with a
+   * `QueueRateLimitUnsupportedError`.
+   *
+   * @since 0.14.0
+   */
+  readonly supportsRateLimit?: boolean;
+
+  /**
+   * Writes one progress value into the job's stored record. Optional: an
+   * adapter that keeps no job records omits it, and `IJob.updateProgress`
+   * then only validates the value and reaches the `onProgress` handler.
+   * Returns without writing when the claim token no longer owns the job, so
+   * a superseded or timed-out attempt cannot write (plan M149 F1).
+   *
+   * @param name - Job name
+   * @param id - Job id
+   * @param claimToken - The delivery token `runJob` settles with
+   * @param progressJson - The validated progress value, JSON-encoded
+   * @returns Resolves once the write was attempted
+   * @since 0.14.0
+   */
+  updateJobProgress?(
+    name: string,
+    id: string,
+    claimToken: string,
+    progressJson: string,
+  ): Promise<void>;
+
+  /**
+   * Reads one job's stored record. Optional: an adapter that keeps no job
+   * records (RabbitMQ, SQS) omits it, and `QueueService.getJob` then rejects
+   * with a `JobStateUnavailableError` naming the adapter.
+   *
+   * @param name - Job name
+   * @param id - Job id
+   * @returns The record, or `null` when no record exists
+   * @since 0.14.0
+   */
+  getJobRecord?(name: string, id: string): Promise<JobStateRecord | null>;
 
   /**
    * Cancels every reserve call that is waiting on the backend, and makes later
@@ -153,11 +212,18 @@ export interface QueueAdapter {
    * @param name - Job name
    * @param limit - Maximum jobs to reserve
    * @param nowMs - Caller timestamp in ms, used when there is no server clock
+   * @param options - The name's limiter, when one is registered; the Redis
+   *   adapter enforces it in the reserve script
    * @returns The reserved jobs
    * @throws {Error} If the adapter is not connected
    * @since 0.1.0
    */
-  reserve<T>(name: string, limit: number, nowMs: number): Promise<readonly StoredJob<T>[]>;
+  reserve<T>(
+    name: string,
+    limit: number,
+    nowMs: number,
+    options?: ReserveOptions,
+  ): Promise<readonly StoredJob<T>[]>;
 
   /**
    * Acknowledges a job as successfully processed.
@@ -165,11 +231,21 @@ export interface QueueAdapter {
    * @param name - Job name
    * @param id - Job ID (stable public identity)
    * @param claimToken - Opaque claim token returned from reserve (prevents stale settlement)
+   * @param resultJson - The processor's resolved value, JSON-encoded, when it
+   *   round-trips within the queue's result bound and records are kept
+   * @param failureName - The name stored under `failure` when the resolved
+   *   value was NOT kept (`JobResultNotSerializableError`)
    * @returns Resolves when acknowledged
    * @throws {Error} If the adapter is not connected
    * @since 0.1.0
    */
-  ack(name: string, id: string, claimToken: string): Promise<void>;
+  ack(
+    name: string,
+    id: string,
+    claimToken: string,
+    resultJson?: string,
+    failureName?: string,
+  ): Promise<void>;
 
   /**
    * Requeues a job with a new available timestamp.
@@ -199,6 +275,8 @@ export interface QueueAdapter {
    * @param nowMs - Current timestamp in ms (for dead-letter timestamp)
    * @param claimToken - Opaque claim token returned from reserve (prevents stale settlement)
    * @param reason - Final processor failure or dead-worker abandonment
+   * @param failureName - The thrown value's `name`, written into the job's
+   *   stored record when records are kept
    * @returns Resolves after retention, or discarded after an explicit opt-out delete
    * @throws {Error} If the adapter is not connected
    * @since 0.1.0
@@ -209,6 +287,7 @@ export interface QueueAdapter {
     nowMs: number,
     claimToken: string,
     reason?: 'attempts-exhausted' | 'abandoned',
+    failureName?: string,
   ): Promise<void | 'discarded'>;
 
   /**

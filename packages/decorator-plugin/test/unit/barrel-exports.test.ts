@@ -61,6 +61,7 @@ const EXPECTED_VALUES = [
   'Gateway',
   'OnClose',
   'OnEvent',
+  'OnJobEvent',
   'OnMessage',
   'OnOpen',
   'Processor',

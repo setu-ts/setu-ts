@@ -17,6 +17,9 @@ import { MAX_ORDERING_KEYS, PubSubOrdering } from './pubsub-ordering.ts';
  */
 
 import type {
+  BatchMessage,
+  BatchMessageHandler,
+  BatchSubscribeOptions,
   ISubscription,
   MessageHandler,
   MessageMetadata,
@@ -25,6 +28,7 @@ import type {
   RequestOptions,
   SubscribeOptions,
 } from '@setu-ts/common';
+import { parseBatchSubscribeOptions } from '@setu-ts/common';
 import type { IRuntimeServices } from '@setu-ts/common';
 import {
   createCachedProbe,
@@ -37,7 +41,11 @@ import type { ISerializer } from '../serializers/serializer.ts';
 import type { MessageBrokerAdapter } from './message-broker.ts';
 import { describeError } from './describe-error.ts';
 import type { ReplyInbox } from './inbox.ts';
-import { buildTransportHeaders, validatePublishOptions } from './publish-options.ts';
+import {
+  buildTransportHeaders,
+  refuseScheduledDelivery,
+  validatePublishOptions,
+} from './publish-options.ts';
 import { RequestReplyCore } from './request-reply-core.ts';
 import { assertNotCloudflareWorkers } from './cloud-gate.ts';
 import {
@@ -51,6 +59,7 @@ import { resolvePubSubRetry, type ResolvedConsumerRetry } from './consumer-retry
 import type { ConsumerRetryOptions } from '../interfaces/index.ts';
 import { fanOutName, markFanOut, wantsFanOut } from './fan-out.ts';
 import type { TimerHandle } from '@setu-ts/common';
+import { createBatchAccumulator, type BatchAccumulator } from './batch-accumulator.ts';
 
 /** Optional Pub/Sub subscription creation policy. @since 0.14.0 */
 export type PubSubCreateOptions = {
@@ -1047,6 +1056,9 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
       throw new Error('GcpPubSubBroker is not connected');
     }
     const validated = await validatePublishOptions(options);
+    // M149 D7: Pub/Sub has no native delayed delivery; refused before the
+    // publish, never carried as an attribute.
+    refuseScheduledDelivery('pubsub', validated);
     const wireHeaders = buildTransportHeaders(validated, headers);
     const serialized = this.#serializer.serialize(message);
     const bytes = new TextEncoder().encode(serialized);
@@ -1329,6 +1341,357 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
       ended = true;
       streamGeneration++;
       ordering?.clear();
+      for (const cancel of checks.values()) cancel();
+      if (timer !== undefined) this.#runtime.clearTimeout(timer);
+      this.#subscriptions.delete(subscriptionId);
+      throw error;
+    }
+    return markFanOut({ unsubscribe: state.close }, independent);
+  }
+
+  /**
+   * Subscribes to a topic in batches (M149 D8). Pub/Sub delivers one
+   * message per callback, so a batch subscription ACCUMULATES deliveries
+   * under `maxWaitMs` and flushes at `maxSize` or the wait bound, whichever
+   * comes first; flushes are serialized (one batch in flight at a time),
+   * which is the flow control this port can offer without the SDK's own
+   * receiver limits. Settlement is per batch: a resolved handler ACKs every
+   * message, and a throw fails every message through the SAME per-message
+   * path (classify, terminal-forward to the dead-letter topic when one is
+   * configured and the failure is not retryable, otherwise nack). An
+   * undecodable payload fails that one message while the rest of the batch
+   * still runs.
+   *
+   * The stream lifecycle matches `subscribe`: an unexpected closure is
+   * reported and re-opened behind the same backoff, and a close disposes
+   * the buffer — its unacked messages return to the platform for
+   * redelivery. Per-key ordering is NOT applied to a batch (a batch spans
+   * ordering keys by definition); a subscription configured for ordering
+   * keeps it for its per-message consumers.
+   *
+   * @typeParam T - The message payload type
+   * @param topic - The topic to subscribe to
+   * @param handler - The handler to invoke per batch
+   * @param options - Batch bounds and consumer-group options
+   * @returns The subscription handle
+   * @throws {RangeError} As a rejected promise when the batch bounds are out
+   *   of range, before anything subscribes
+   * @since 0.14.0
+   */
+  async subscribeBatch<T>(
+    topic: string,
+    handler: BatchMessageHandler<T>,
+    options?: BatchSubscribeOptions,
+  ): Promise<ISubscription> {
+    const bounds = parseBatchSubscribeOptions(options);
+    const independent = wantsFanOut(options);
+    const transport = this.#transport;
+    if (transport === null) throw new Error('GcpPubSubBroker is not connected');
+    const generation = this.#generation;
+    const queue = independent
+      ? fanOutName(this.#defaultQueue, this.#runtime.uuid())
+      : (options?.queue ?? deriveDefaultSubscription(this.#defaultQueue, topic));
+    if (queue.length > MAX_SUBSCRIPTION_NAME_LENGTH)
+      throw new Error(
+        `Pub/Sub subscription name for topic ${JSON.stringify(topic)} is ${queue.length} characters; the service allows at most ${MAX_SUBSCRIPTION_NAME_LENGTH}. Pass a shorter SubscribeOptions.queue.`,
+      );
+    const subscriptionId = this.#runtime.uuid();
+    const create: PubSubCreateOptions = {
+      ...(this.#retry.retry
+        ? {
+            retryPolicy: {
+              minimumBackoffMs: this.#retry.delaysMs[0]!,
+              maximumBackoffMs: this.#retry.delaysMs[this.#retry.delaysMs.length - 1]!,
+            },
+          }
+        : {}),
+      ...(independent
+        ? { messageRetentionSeconds: 600, expirationTtlSeconds: 86400 }
+        : this.#retry.retry && this.#deadLetterTopic !== undefined
+          ? {
+              deadLetterPolicy: {
+                deadLetterTopic: this.#deadLetterTopic,
+                maxDeliveryAttempts: this.#retry.maxAttempts,
+              },
+            }
+          : {}),
+    };
+    let streamGeneration = 0;
+    let ended = false;
+    let current: IPubSubSubscription | undefined;
+    let opened = false;
+    let closing: Promise<void> | undefined;
+    let timer: TimerHandle | undefined;
+    let failures = 0;
+    let reopening = false;
+    const checks = new Map<TimerHandle, () => void>();
+    const timing = {
+      hrtime: () => this.#runtime.hrtime(),
+      setTimer: (fn: () => void, ms: number): TimerHandle => {
+        const handle = this.#runtime.setTimeout(fn, ms);
+        checks.set(handle, fn);
+        return handle;
+      },
+      clearTimer: (handle: TimerHandle): void => {
+        this.#runtime.clearTimeout(handle);
+        checks.delete(handle);
+      },
+    };
+    /** One buffered delivery plus the stream generation that carried it. */
+    interface BufferedDelivery {
+      readonly msg: PubSubMessage;
+      readonly generation: number;
+    }
+    const accumulator: BatchAccumulator<BufferedDelivery> =
+      createBatchAccumulator<BufferedDelivery>({
+        clock: {
+          setTimeout: (fn, ms) => this.#runtime.setTimeout(fn, ms),
+          clearTimeout: (handle) => this.#runtime.clearTimeout(handle),
+        },
+        maxSize: bounds.maxSize,
+        maxWaitMs: bounds.maxWaitMs,
+        onFlush: (items) => settle(items),
+      });
+    /**
+     * The ONE per-message failure path of this subscription: log (once per
+     * batch, by the caller), classify, terminal-forward to the dead-letter
+     * topic when configured and the failure is not retryable, otherwise
+     * nack. Mirrors the per-message `dispatch`'s failure block.
+     */
+    const failMessage = async (msg: PubSubMessage, failure: unknown): Promise<void> => {
+      if (ended) return;
+      let retryable = true;
+      if (this.#retry.retry && this.#retry.isRetryable !== undefined) {
+        try {
+          retryable = this.#retry.isRetryable(failure);
+        } catch {
+          this.#write('Pub/Sub retry classifier failed', 'error');
+        }
+      }
+      if (!independent && !retryable && this.#deadLetterTopic !== undefined) {
+        const deadLetterTopic = this.#deadLetterTopic;
+        try {
+          // Terminal forwards always have a finite 15 s bound, including when
+          // ordinary publishing is unbounded, so a stalled send releases the
+          // batch (as for a single message).
+          await withDeadline(
+            () =>
+              transport.publish(
+                deadLetterTopic,
+                msg.bytes ?? new TextEncoder().encode(msg.payload),
+                { ...msg.attributes, 'setu-dead-letter-reason': 'not-retryable' },
+              ),
+            {
+              timeoutMs: 15000,
+              onTimeout: () =>
+                new PublishTimeoutError(
+                  `Pub/Sub dead-letter forward to ${JSON.stringify(deadLetterTopic)} timed out`,
+                  { topic: deadLetterTopic, timeoutMs: 15000 },
+                ),
+              timing,
+            },
+          );
+        } catch {
+          if (!ended) msg.nack();
+          return;
+        }
+        if (!ended) msg.ack();
+        return;
+      }
+      msg.nack();
+    };
+    /**
+     * Settles one flushed batch: parses every delivery (an undecodable one
+     * fails alone through {@linkcode failMessage} while the rest still run),
+     * invokes the handler ONCE, and settles per batch — a resolve ACKs every
+     * message, a throw fails every message through
+     * {@linkcode failMessage}. Deliveries of a superseded stream generation
+     * are neither ACKed nor nacked: the platform redelivers them.
+     */
+    const settle = async (items: readonly BufferedDelivery[]): Promise<void> => {
+      const live = items.filter((item) => !ended && item.generation === streamGeneration);
+      if (live.length === 0) return;
+      const batch: BatchMessage<unknown>[] = [];
+      const decodable: BufferedDelivery[] = [];
+      for (const item of live) {
+        try {
+          batch.push({
+            message: this.#serializer.deserialize<unknown>(item.msg.payload),
+            metadata: {
+              topic,
+              headers: item.msg.attributes ?? {},
+              ...(item.msg.messageId === undefined ? {} : { messageId: item.msg.messageId }),
+              ...(item.msg.timestamp === undefined ? {} : { timestamp: item.msg.timestamp }),
+            },
+          });
+          decodable.push(item);
+        } catch {
+          await failMessage(item.msg, new Error('Pub/Sub message payload is undecodable'));
+        }
+      }
+      if (batch.length === 0) return;
+      let failure: unknown;
+      let ok = true;
+      try {
+        await handler(batch as readonly BatchMessage<T>[]);
+      } catch (error) {
+        ok = false;
+        failure = error;
+      }
+      if (ok) {
+        for (const { msg, generation } of decodable) {
+          if (!ended && generation === streamGeneration) {
+            msg.ack();
+          }
+        }
+        return;
+      }
+      this.#write('Pub/Sub batch handler failed', 'error');
+      for (const { msg } of decodable) {
+        await failMessage(msg, failure);
+      }
+    };
+    const state: ActivePubSubSubscription = {
+      closed: false,
+      close: () => {
+        if (closing !== undefined) return closing;
+        ended = true;
+        for (const cancel of checks.values()) cancel();
+        streamGeneration++;
+        accumulator.dispose();
+        if (timer !== undefined) this.#runtime.clearTimeout(timer);
+        closing = (async () => {
+          try {
+            await current?.close();
+          } finally {
+            // Best effort: a fan-out subscription also expires on its own after
+            // one idle day, so a failed delete never stops the close.
+            if (independent && opened)
+              await transport.deleteSubscription(queue).catch((error: unknown) => {
+                this.#write(
+                  `Pub/Sub fan-out subscription ${JSON.stringify(queue)} was not deleted (code ${errorCode(error)}); it expires after one idle day`,
+                );
+              });
+          }
+        })().finally(() => {
+          this.#subscriptions.delete(subscriptionId);
+        });
+        return closing;
+      },
+    };
+    const schedule = (): void => {
+      if (ended || reopening || timer !== undefined) return;
+      const delay = [1000, 2000, 5000, 10000, 30000][Math.min(failures++, 4)]!;
+      timer = this.#runtime.setTimeout(() => {
+        timer = undefined;
+        void reopen();
+      }, delay);
+    };
+    const onClosed = (): void => {
+      if (ended) return;
+      const alreadyClosed = state.closed;
+      state.closed = true;
+      streamGeneration++;
+      // The buffer's deliveries belong to the superseded stream: drop them
+      // (unacked, the platform redelivers) instead of settling them into a
+      // closed receiver.
+      accumulator.dispose();
+      if (!alreadyClosed) this.#write('Pub/Sub batch subscription stream closed; re-opening');
+      // Initial setup owns its handle until it commits or disposes it. Starting
+      // recovery before that finishes could orphan a replacement on refusal.
+      if (opened) schedule();
+    };
+    const disposeClosed = async (subscription: IPubSubSubscription): Promise<never> => {
+      try {
+        await subscription.close();
+      } finally {
+        // Recovery reuses this name. Only failed initial setup owns deletion
+        // here; an established subscription is deleted by its final close.
+        if (independent && !opened && subscription.created === true)
+          await transport
+            .deleteSubscription(queue)
+            .catch((error: unknown) =>
+              this.#write(
+                `Pub/Sub fan-out subscription ${JSON.stringify(queue)} was not deleted (code ${errorCode(error)}); it expires after one idle day`,
+              ),
+            );
+      }
+      throw new Error('Pub/Sub stream closed while opening');
+    };
+    const open = async (): Promise<{
+      subscription: IPubSubSubscription;
+      closed: () => boolean;
+    }> => {
+      const openingGeneration = streamGeneration;
+      let closedDuringOpen = false;
+      const subscription = await this.#openConsumer(
+        transport,
+        topic,
+        queue,
+        (msg) => {
+          // Buffer only: settlement is per batch, so a delivery is never
+          // ACKed or nacked here.
+          accumulator.add({ msg, generation: openingGeneration });
+        },
+        {
+          create,
+          onClosed: () => {
+            if (ended || openingGeneration !== streamGeneration) return;
+            closedDuringOpen = true;
+            onClosed();
+          },
+        },
+        timing,
+      );
+      if (closedDuringOpen) return disposeClosed(subscription);
+      return { subscription, closed: () => closedDuringOpen };
+    };
+    const reopen = async (): Promise<void> => {
+      if (ended || reopening) return;
+      reopening = true;
+      try {
+        const previous = current;
+        current = undefined;
+        await previous?.close();
+        if (ended || generation !== this.#generation) return;
+        const result = await open();
+        const replacement = result.subscription;
+        if (ended || generation !== this.#generation) {
+          await replacement.close();
+          if (independent) await transport.deleteSubscription(queue);
+          return;
+        }
+        if (result.closed()) await disposeClosed(replacement);
+        current = replacement;
+        opened = true;
+        state.closed = false;
+        failures = 0;
+        this.#write('Pub/Sub batch subscription stream recovered');
+      } catch {
+        // The closure was reported once. Repeated failures only advance the schedule.
+      } finally {
+        reopening = false;
+        // A close during open/disposal leaves the consumer closed. Start the
+        // next backoff only after this attempt has finished disposing its handle.
+        if (state.closed) schedule();
+      }
+    };
+    this.#subscriptions.set(subscriptionId, state);
+    try {
+      const result = await open();
+      const initial = result.subscription;
+      if (ended || generation !== this.#generation) {
+        await initial.close();
+        if (independent) await transport.deleteSubscription(queue);
+        throw new Error('GcpPubSubBroker disconnected while subscribing');
+      }
+      if (result.closed()) await disposeClosed(initial);
+      current = initial;
+      opened = true;
+    } catch (error) {
+      ended = true;
+      streamGeneration++;
+      accumulator.dispose();
       for (const cancel of checks.values()) cancel();
       if (timer !== undefined) this.#runtime.clearTimeout(timer);
       this.#subscriptions.delete(subscriptionId);

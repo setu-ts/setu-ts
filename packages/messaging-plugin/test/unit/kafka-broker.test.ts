@@ -33,14 +33,23 @@ describe('M113a Kafka bounds and start position', () => {
         const pending = Promise.withResolvers<Awaited<ReturnType<typeof admin.fetchOffsets>>>();
         vi.spyOn(admin, 'fetchOffsets').mockReturnValueOnce(pending.promise);
         const join = consumer.join({ orders: [0] });
-        if (offset !== undefined)
-          await consumer.deliver('orders', new FakeKafkaMessage('{}', offset, '1000', {}));
+        // A record fetched while the decision is pending waits for it.
+        const delivered =
+          offset === undefined
+            ? Promise.resolve()
+            : consumer.deliver('orders', new FakeKafkaMessage('{}', offset, '1000', {}));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(handler).not.toHaveBeenCalled();
         pending.resolve([{ topic: 'orders', partitions: [{ partition: 0, offset: '-1' }] }]);
         await join;
-        expect(handler).toHaveBeenCalledTimes(offset === undefined ? 0 : 1);
-        expect(consumer.calls.filter((c) => c.method === 'seek').map((c) => c.args[0])).toEqual(
-          offset === '0' ? [] : [{ topic: 'orders', partition: 0, offset: '0' }],
-        );
+        await delivered;
+        // The seek makes that page stale: it is neither handled nor committed,
+        // and the seek replays it from the start offset.
+        expect(handler).not.toHaveBeenCalled();
+        expect(consumer.committedOffsets).toEqual([]);
+        expect(consumer.calls.filter((c) => c.method === 'seek').map((c) => c.args[0])).toEqual([
+          { topic: 'orders', partition: 0, offset: '0' },
+        ]);
       } finally {
         await broker.disconnect();
       }
@@ -2140,47 +2149,31 @@ describe('KafkaBroker — the guarded import (M113d §3.1)', () => {
   });
 });
 
-for (const earlier of [true, false]) {
-  it(`M131b review: a delivery completing after the first-join decision is not replayed (earlier=${earlier})`, async () => {
-    const factory = new FakeKafkaFactory();
-    const broker = new KafkaBroker(createFakeRuntime(), new JsonSerializer(), { client: factory });
-    await broker.connect();
-    const seen: string[] = [];
-    const held = Promise.withResolvers<void>();
-    try {
-      await broker.subscribe(
-        'orders',
-        async (_body, metadata) => {
-          seen.push(metadata.messageId!);
-          if (metadata.messageId === '0:3' && seen.length === (earlier ? 2 : 1)) await held.promise;
-        },
-        { queue: 'workers' },
-      );
-      const consumer = factory.consumer({ groupId: 'workers' });
-      const admin = factory.admins[1]!;
-      const pending = Promise.withResolvers<Awaited<ReturnType<typeof admin.fetchOffsets>>>();
-      vi.spyOn(admin, 'fetchOffsets').mockReturnValueOnce(pending.promise);
-      const join = consumer.join({ orders: [0] });
-      if (earlier) await consumer.deliver('orders', new FakeKafkaMessage('{}', '2', '1000', {}));
-      // Offset 3 is still in its handler when the first-join decision is made.
-      const inFlight = consumer.deliver('orders', new FakeKafkaMessage('{}', '3', '1000', {}));
-      pending.resolve([{ topic: 'orders', partitions: [{ partition: 0, offset: '-1' }] }]);
-      await join;
-      held.resolve();
-      await inFlight;
-      for (const offset of ['0', '1', '2', '3', '4'])
-        await consumer.deliver('orders', new FakeKafkaMessage('{}', offset, '1000', {}));
-      expect(seen).toEqual(
-        earlier ? ['0:2', '0:3', '0:0', '0:1', '0:4'] : ['0:3', '0:0', '0:1', '0:2', '0:4'],
-      );
-    } finally {
-      held.resolve();
-      await broker.disconnect();
-    }
-  });
-}
+it('an unsubscribe while a record waits for the first-join decision handles and commits nothing', async () => {
+  const factory = new FakeKafkaFactory();
+  const broker = new KafkaBroker(createFakeRuntime(), new JsonSerializer(), { client: factory });
+  await broker.connect();
+  const handler = vi.fn();
+  try {
+    const subscription = await broker.subscribe('orders', handler, { queue: 'workers' });
+    const consumer = factory.consumer({ groupId: 'workers' });
+    const admin = factory.admins[1]!;
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof admin.fetchOffsets>>>();
+    vi.spyOn(admin, 'fetchOffsets').mockReturnValueOnce(pending.promise);
+    const join = consumer.join({ orders: [0] });
+    const delivered = consumer.deliver('orders', new FakeKafkaMessage('{}', '2', '1000', {}));
+    await subscription.unsubscribe();
+    pending.resolve([{ topic: 'orders', partitions: [{ partition: 0, offset: '-1' }] }]);
+    await join;
+    await delivered;
+    expect(handler).not.toHaveBeenCalled();
+    expect(consumer.committedOffsets).toEqual([]);
+  } finally {
+    await broker.disconnect();
+  }
+});
 
-it('M131b 3.14 delivers each offset once across a first-join rewind', async () => {
+it('handles records fetched during the first-join decision only after the rewind, once each and in order', async () => {
   const factory = new FakeKafkaFactory();
   const broker = new KafkaBroker(createFakeRuntime(), new JsonSerializer(), { client: factory });
   await broker.connect();
@@ -2199,13 +2192,24 @@ it('M131b 3.14 delivers each offset once across a first-join rewind', async () =
     const pending = Promise.withResolvers<Awaited<ReturnType<typeof admin.fetchOffsets>>>();
     vi.spyOn(admin, 'fetchOffsets').mockReturnValueOnce(pending.promise);
     const join = consumer.join({ orders: [0] });
-    for (const offset of ['2', '3'])
-      await consumer.deliver('orders', new FakeKafkaMessage('{}', offset, '1000', {}));
+    // Two fetches land while the decision is pending; neither is handled yet.
+    const early = [
+      consumer.deliver('orders', new FakeKafkaMessage('{}', '2', '1000', {})),
+      consumer.deliver('orders', new FakeKafkaMessage('{}', '3', '1000', {})),
+    ];
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(seen).toEqual([]);
     pending.resolve([{ topic: 'orders', partitions: [{ partition: 0, offset: '-1' }] }]);
     await join;
+    await Promise.all(early);
+    // Nothing was committed past the start offset before the seek took
+    // effect, so a consumer stopped here would replay from '0' and lose nothing.
+    expect(seen).toEqual([]);
+    expect(consumer.committedOffsets).toEqual([]);
     for (const offset of ['0', '1', '2', '3', '4'])
       await consumer.deliver('orders', new FakeKafkaMessage('{}', offset, '1000', {}));
-    expect(seen).toEqual(['0:2', '0:3', '0:0', '0:1', '0:4']);
+    expect(seen).toEqual(['0:0', '0:1', '0:2', '0:3', '0:4']);
+    expect(consumer.committedOffsets).toEqual(['0', '1', '2', '3', '4']);
   } finally {
     await broker.disconnect();
   }

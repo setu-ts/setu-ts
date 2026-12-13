@@ -14,7 +14,7 @@
  * @module
  */
 
-import type { PutObjectOptions } from '@setu-ts/common';
+import type { PutObjectOptions, SignedUpload, SignedUploadUrlOptions } from '@setu-ts/common';
 
 // ── Provider type discriminant ────────────────────────────────────────────
 
@@ -175,7 +175,14 @@ export interface S3ProviderOptions {
    * retries: a read that does not settle in time rejects with
    * `BackendUnavailableError` (`503`), a write with `BackendOutcomeUnknownError`
    * (`504`). `0` disables the bound; anything outside `0`–`2147483647` throws
-   * `RangeError` at construction.
+   * `RangeError` at construction. For `putStream`, it is a no-progress
+   * bound, not a bound on the whole call: it restarts on each chunk read
+   * from the producer and each part the SDK finishes sending. Node reports
+   * no progress within a part, so with four 5 MiB parts in flight while the
+   * producer waits on backpressure the bound must cover sending about
+   * 20 MiB. A demanded chunk the producer holds for the bound fails as a
+   * source stall (`408`), not a backend fault. An injected backend's
+   * `putStream` is bounded from its last read of the body.
    *
    * @default 30000
    * @since 0.14.0
@@ -219,7 +226,12 @@ export interface GcsProviderOptions {
    * Bound on each backend call, in milliseconds: a read that does not settle
    * in time rejects with `BackendUnavailableError` (`503`), a write with
    * `BackendOutcomeUnknownError` (`504`). `0` disables the bound; anything
-   * outside `0`–`2147483647` throws `RangeError` at construction.
+   * outside `0`–`2147483647` throws `RangeError` at construction. For
+   * `putStream`, it is a no-progress bound, not a bound on the whole call:
+   * it restarts on each chunk read from the producer, each chunk the SDK
+   * write stream accepts and each `progress` event it emits. A demanded
+   * chunk the producer holds for the bound fails as a source stall
+   * (`408`), not a backend fault.
    *
    * @default 30000
    * @since 0.14.0
@@ -301,6 +313,14 @@ export interface IS3Backend {
   getSignedUrl(path: string, expiresIn: number): Promise<string>;
   /** `signal` (since 0.14.0) aborts obtaining the stream when the bound expires. */
   getStream(path: string, signal?: AbortSignal): Promise<ReadableStream<Uint8Array> | null>;
+  /** Signs an upload and enforces the requested options. @since 0.14.0 */
+  getSignedUploadUrl?(path: string, options: SignedUploadUrlOptions): Promise<SignedUpload>;
+  /** Uploads the body incrementally and cleans up on stream failure. @since 0.14.0 */
+  putStream?(
+    path: string,
+    body: ReadableStream<Uint8Array>,
+    options?: PutObjectOptions,
+  ): Promise<void>;
 }
 
 /**
@@ -412,6 +432,8 @@ export interface UploadMiddlewareOptions {
  * @since 0.1.0
  */
 export interface StorageProvider {
+  /** Stable backend name used in capability refusals. @since 0.14.0 */
+  readonly providerType?: StorageProviderType;
   /** Establishes any backing connection/client. No-op for stateless providers. */
   connect(): Promise<void>;
   /** Releases any backing connection/client. No-op for stateless providers. */
@@ -470,6 +492,14 @@ export interface StorageProvider {
    * @returns A `ReadableStream` of object bytes, or `null`
    */
   getStream?(path: string): Promise<ReadableStream<Uint8Array> | null>;
+  /** Creates a direct-to-provider signed upload. @since 0.14.0 */
+  getSignedUploadUrl?(path: string, options: SignedUploadUrlOptions): Promise<SignedUpload>;
+  /** Stores an object from a body stream. @since 0.14.0 */
+  putStream?(
+    path: string,
+    body: ReadableStream<Uint8Array>,
+    options?: PutObjectOptions,
+  ): Promise<void>;
   /**
    * M70c: reports whether the provider's backend is reachable right now, for
    * the plugin's health indicator.

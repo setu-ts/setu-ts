@@ -3,7 +3,13 @@
  *
  * @module
  */
-import type { Component, ILogger, MailAttachment, MailMessage } from '@setu-ts/common';
+import type {
+  Component,
+  ILogger,
+  MailAttachment,
+  MailInterceptor,
+  MailMessage,
+} from '@setu-ts/common';
 
 /**
  * An outgoing email whose sender has already been resolved by
@@ -293,6 +299,20 @@ export interface MailPluginOptions {
    * (which must then be registered; see {@linkcode MailComponentTemplate}).
    */
   templates?: Record<string, MailTemplate>;
+  /**
+   * Application-owned message interceptors. They run in array order after
+   * template rendering and before the mailer fills defaults and validates
+   * attachments, so validation applies to the final message. Each receives the
+   * previous one's output and returns the message to send (the same one or a
+   * new one) or `false` to cancel the send; an interceptor that throws, or
+   * that returns neither a message nor `false`, fails the send — the latter
+   * with a `TypeError` naming its position. Validated when the plugin is
+   * created: a non-array value or a non-function element is refused with a
+   * `TypeError`.
+   *
+   * @since 0.14.0
+   */
+  interceptors?: readonly MailInterceptor[];
 }
 
 /**

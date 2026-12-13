@@ -61,6 +61,7 @@ describe('a branded status reaches the client with its canonical title', () => {
    */
   const BRANDED: readonly (readonly [number, string])[] = [
     [400, 'Bad Request'],
+    [408, 'Request Timeout'],
     [413, 'Payload Too Large'],
     [415, 'Unsupported Media Type'],
     [501, 'Not Implemented'],

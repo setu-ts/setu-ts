@@ -287,3 +287,87 @@ describe('ServiceBusBroker — Service Bus emulator E2E', { skip: !connectionStr
     });
   });
 });
+
+describe(
+  'M149 Service Bus scheduled delivery and batch consumption on the real emulator',
+  { skip: !connectionString || !process.env['SERVICEBUS_ADMIN_CONNECTION_STRING'] },
+  () => {
+    /**
+     * Creates a fresh topic + subscription, connects a broker, and runs `body`.
+     * Self-contained (no Config.json entity), so a delayed or batched message
+     * never crosses into another case — the subscription accrues every message
+     * published to its topic whether or not a receiver is attached.
+     */
+    async function withFreshTopic(
+      body: (broker: ServiceBusBroker, topic: string) => Promise<void>,
+    ): Promise<void> {
+      const { ServiceBusAdministrationClient } = await import('@azure/service-bus');
+      const admin = new ServiceBusAdministrationClient(
+        process.env['SERVICEBUS_ADMIN_CONNECTION_STRING'] as string,
+      );
+      const topic = 'm149-' + crypto.randomUUID();
+      const broker = new ServiceBusBroker(createNodeRuntimeServices(), new JsonSerializer(), {
+        connectionString: connectionString as string,
+        adminConnectionString: process.env['SERVICEBUS_ADMIN_CONNECTION_STRING'] as string,
+        consumerRetry: false,
+      });
+      try {
+        await admin.createTopic(topic);
+        await admin.createSubscription(topic, 'consumers');
+        await broker.connect();
+        try {
+          await body(broker, topic);
+        } finally {
+          await broker.disconnect();
+        }
+      } finally {
+        await admin.deleteTopic(topic);
+      }
+    }
+
+    it(
+      'holds a delayed publish and delivers it no earlier than delayMs',
+      { timeout: 60000 },
+      async () => {
+        await withFreshTopic(async (broker, topic) => {
+          const received: number[] = [];
+          await broker.subscribe<number>(
+            topic,
+            (message) => {
+              received.push(message);
+            },
+            { queue: 'consumers' },
+          );
+          const publishedAt = Date.now();
+          // scheduledEnqueueTimeUtc holds the message: an undelayed publish is
+          // available at once, so a second without delivery proves the delay.
+          await broker.publish(topic, 1, { delayMs: 3000 });
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          expect(received).toHaveLength(0);
+          await untilReal(() => received.length === 1, 30000);
+          expect(Date.now() - publishedAt).toBeGreaterThanOrEqual(2000);
+        });
+      },
+    );
+
+    it('delivers a real batch across maxSize', { timeout: 60000 }, async () => {
+      await withFreshTopic(async (broker, topic) => {
+        const sizes: number[] = [];
+        await broker.subscribeBatch<number>(
+          topic,
+          (batch) => {
+            sizes.push(batch.length);
+          },
+          { queue: 'consumers', maxSize: 5 },
+        );
+        for (let n = 0; n < 8; n++) await broker.publish(topic, n);
+        await untilReal(() => sizes.reduce((total, size) => total + size, 0) >= 8, 45000);
+
+        // receiveMessages hands up to maxSize per pass and the adapter splits
+        // anything larger; no page exceeds maxSize and every message arrives.
+        expect(sizes.every((size) => size > 0 && size <= 5)).toBe(true);
+        expect(sizes.reduce((total, size) => total + size, 0)).toBe(8);
+      });
+    });
+  },
+);

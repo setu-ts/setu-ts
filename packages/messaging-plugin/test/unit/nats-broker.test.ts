@@ -564,9 +564,17 @@ describe('NatsBroker', () => {
     const jsm = await fakeConnection.jetstreamManager();
     const streamsAddCall = jsm.calls.find((c) => c.method === 'streams.add');
     expect(streamsAddCall).toBeDefined();
-    const config = streamsAddCall?.args[0] as { name: string; subjects: string[] };
+    const config = streamsAddCall?.args[0] as {
+      name: string;
+      subjects: string[];
+      allow_msg_schedules?: boolean;
+    };
     expect(config.name).toBe('CUSTOM-STREAM');
-    expect(config.subjects).toEqual(['custom.a.>', 'custom.b.>']);
+    // M149 D7 (R7, I9): a stream THIS broker creates captures its OWN schedule
+    // subject space and allows message schedules, so a delayed publish works
+    // without any out-of-band stream setup.
+    expect(config.subjects).toEqual(['custom.a.>', 'custom.b.>', '_setu_sched.CUSTOM-STREAM.>']);
+    expect(config.allow_msg_schedules).toBe(true);
     // The catch-all carried `no_ack` only in the REVERSED design; the fix
     // sends neither a catch-all nor a no_ack key.
     expect('no_ack' in config).toBe(false);

@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 describe('local storage on Bun', () => {
-  it('absent keys return null/false and filesystem errors retain ENOENT', (context) => {
+  it('preserves ENOENT and publishes complete streamed files through the real Bun writer', (context) => {
     const result = spawnSync(
       'bun',
       [fileURLToPath(new URL('../fixtures/bun-local-absence.ts', import.meta.url))],

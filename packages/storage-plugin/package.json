@@ -41,12 +41,20 @@
   },
   "peerDependencies": {
     "@aws-sdk/client-s3": "^3",
+    "@aws-sdk/lib-storage": "^3",
+    "@aws-sdk/s3-presigned-post": "^3",
     "@aws-sdk/s3-request-presigner": "^3",
     "@azure/storage-blob": "^12",
     "@google-cloud/storage": "^7.18.0"
   },
   "peerDependenciesMeta": {
     "@aws-sdk/client-s3": {
+      "optional": true
+    },
+    "@aws-sdk/lib-storage": {
+      "optional": true
+    },
+    "@aws-sdk/s3-presigned-post": {
       "optional": true
     },
     "@aws-sdk/s3-request-presigner": {
@@ -61,6 +69,8 @@
   },
   "devDependencies": {
     "@aws-sdk/client-s3": "^3",
+    "@aws-sdk/lib-storage": "^3",
+    "@aws-sdk/s3-presigned-post": "^3",
     "@aws-sdk/s3-request-presigner": "^3",
     "@azure/storage-blob": "^12",
     "@google-cloud/storage": "^7.18.0",

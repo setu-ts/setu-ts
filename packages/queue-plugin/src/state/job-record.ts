@@ -1,0 +1,285 @@
+/**
+ * Job record encoding, bounds and retention shared by the adapters that keep
+ * job records (Memory and Redis).
+ *
+ * A `JobStateRecord` is the stored view of one job that {@linkcode IQueue.getJob}
+ * reads. The Memory adapter keeps the record objects directly; the Redis
+ * adapter keeps one hash per job at `queue:<name>:record:<id>` whose fields are
+ * the encodings produced here. Both adapters must agree on the bounds — the
+ * progress bound, the result bound, and what counts as a storable result — so
+ * the validators and codecs live in this one module.
+ *
+ * Internal — never barrel-exported.
+ *
+ * @module
+ */
+
+import type { JobProgress, JobState, JobStateRecord } from '@setu-ts/common';
+
+/**
+ * The `failure.name` stored beside a `completed` job whose resolved value was
+ * not kept because it does not round-trip as JSON within the result bound
+ * (plan M149 R3).
+ *
+ * @since 0.14.0
+ */
+export const JOB_RESULT_NOT_SERIALIZABLE = 'JobResultNotSerializableError';
+
+/**
+ * The default bound on one stored result, in bytes of JSON
+ * (`QueuePluginOptions.results.maxBytes`).
+ *
+ * @since 0.14.0
+ */
+export const DEFAULT_RESULT_MAX_BYTES: number = 65_536;
+
+/**
+ * The bound on one stored progress value, in bytes of JSON
+ * (`JobProgress`'s object arm).
+ *
+ * @since 0.14.0
+ */
+export const PROGRESS_MAX_BYTES: number = 4_096;
+
+/**
+ * The largest `timeoutMs` a runtime timer accepts (2^31 − 1 ms), and the
+ * upper bound the queue refuses a job or processor timeout above.
+ *
+ * @since 0.14.0
+ */
+export const MAX_TIMEOUT_MS: number = 2_147_483_647;
+
+/** Depth bound for the JSON-value walk, so a cyclic value terminates. */
+const JSON_MAX_DEPTH = 64;
+
+/**
+ * Whether a value round-trips as `JsonValue` unchanged: `null`, strings,
+ * finite numbers other than `-0`, booleans, and arrays and plain objects of
+ * those. A `bigint` has no JSON form; a `Date` or a class instance encodes to
+ * a different value class than it decodes back to; a function is dropped by
+ * `JSON.stringify` — none of those round-trips, so none is stored (plan M149
+ * R3).
+ *
+ * The walk is depth-bounded so a cyclic value terminates instead of
+ * overflowing; a value deeper than the bound is refused, since such a value
+ * is beyond what a job result should be.
+ *
+ * @param value - The processor's resolved value
+ * @returns `true` when JSON encoding loses nothing
+ */
+export function isJsonValue(value: unknown, depth = 0): boolean {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
+  if (typeof value === 'number') return Number.isFinite(value) && !Object.is(value, -0);
+  if (typeof value !== 'object' || depth >= JSON_MAX_DEPTH) return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  if (Array.isArray(value)) {
+    if (proto !== Array.prototype) return false;
+    return value.every((item) => isJsonValue(item, depth + 1));
+  }
+  if (proto !== Object.prototype && proto !== null) return false;
+  for (const key of Object.keys(value)) {
+    if (!isJsonValue((value as Record<string, unknown>)[key], depth + 1)) return false;
+  }
+  return true;
+}
+
+/**
+ * Validates and encodes one progress value for storage.
+ *
+ * @param progress - The value the processor passed to `IJob.updateProgress`
+ * @returns The JSON encoding to store
+ * @throws {RangeError} When the value is a number outside 0–100 (or not
+ *   finite), not a plain JSON object, or larger than 4 KiB encoded
+ */
+export function encodeJobProgress(progress: JobProgress): string {
+  if (typeof progress === 'number') {
+    if (!Number.isFinite(progress) || progress < 0 || progress > 100) {
+      throw new RangeError('queue job progress must be a number from 0 to 100');
+    }
+    return JSON.stringify(progress);
+  }
+  if (!isJsonObject(progress)) {
+    throw new RangeError('queue job progress must be a number from 0 to 100 or a JSON object');
+  }
+  let json: string;
+  try {
+    json = JSON.stringify(progress);
+  } catch {
+    throw new RangeError('queue job progress must be a JSON object of at most 4096 bytes');
+  }
+  // The bound is BYTES when encoded: `String.length` counts UTF-16
+  // code units, which undercounts non-ASCII by up to 3×.
+  if (encodedBytes(json) > PROGRESS_MAX_BYTES) {
+    throw new RangeError('queue job progress must be a JSON object of at most 4096 bytes');
+  }
+  return json;
+}
+
+/** Whether the object arm of `JobProgress` is a plain JSON object. */
+function isJsonObject(value: object): boolean {
+  if (Array.isArray(value)) return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Validates one processor result against the result bound and the JSON
+ * round-trip rule.
+ *
+ * A value that round-trips as `JsonValue` and encodes within `maxBytes` is
+ * kept. Anything else — a `bigint`, a `Date`, a class instance, a function, a
+ * value over the bound — is refused: the job still completes, no result is
+ * stored, and the record carries
+ * `failure: { name: 'JobResultNotSerializableError' }` beside
+ * `state: 'completed'`.
+ *
+ * @param result - The processor's resolved value
+ * @param maxBytes - The bound in bytes of JSON
+ * @returns The kept value, or `ok: false` when it is not stored
+ */
+export function encodeJobResult(
+  result: unknown,
+  maxBytes: number,
+): { ok: true; value: string } | { ok: false } {
+  try {
+    if (!isJsonValue(result)) return { ok: false };
+    const json = JSON.stringify(result);
+    if (json === undefined) return { ok: false };
+    // The bound is BYTES when encoded, not UTF-16 code units.
+    if (encodedBytes(json) > maxBytes) return { ok: false };
+    return { ok: true, value: json };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/** The JSON's size in UTF-8 bytes — the unit the bounds are written in. */
+function encodedBytes(json: string): number {
+  return new TextEncoder().encode(json).length;
+}
+
+/** The record hash fields, as the Redis adapter stores and reads them. */
+export type JobRecordFields = Record<string, string>;
+
+/**
+ * Builds the record fields written when a job is enqueued.
+ *
+ * @param id - The job id
+ * @param name - The job name
+ * @param state - `waiting` when the job is due now, `delayed` otherwise
+ * @param enqueuedAtMs - The enqueue time in epoch milliseconds
+ * @returns The hash fields
+ */
+export function enqueueRecordFields(
+  id: string,
+  name: string,
+  state: JobState,
+  enqueuedAtMs: number,
+): JobRecordFields {
+  return { id, name, state, attempts: '0', enqueuedAt: String(enqueuedAtMs) };
+}
+
+/**
+ * Rebuilds the committed record from stored hash fields.
+ *
+ * @param fields - The stored fields, with `id` and `name` present
+ * @returns The record, or `null` when the fields do not describe a job
+ */
+export function decodeJobRecord(fields: JobRecordFields): JobStateRecord | null {
+  const { id, name, state, attempts, enqueuedAt } = fields;
+  if (id === undefined || name === undefined || state === undefined) return null;
+  const parsedAttempts = Number(attempts ?? '0');
+  if (!Number.isFinite(parsedAttempts)) return null;
+  return {
+    id,
+    name,
+    state: state as JobState,
+    attempts: parsedAttempts,
+    ...(fields['progress'] === undefined
+      ? {}
+      : { progress: JSON.parse(fields['progress']) as JobProgress }),
+    ...(fields['result'] === undefined ? {} : { result: JSON.parse(fields['result']) }),
+    ...(fields['failure'] === undefined || fields['failure'] === ''
+      ? {}
+      : { failure: { name: fields['failure'] } }),
+    enqueuedAt: new Date(Number(enqueuedAt ?? '0')),
+    ...(fields['finishedAt'] === undefined
+      ? {}
+      : { finishedAt: new Date(Number(fields['finishedAt'])) }),
+  };
+}
+
+/**
+ * The resolved `QueuePluginOptions.results`: the bounds the record-keeping
+ * adapters apply, or `false` when no records are kept at all.
+ *
+ * @since 0.14.0
+ */
+export interface QueueResultsOptions {
+  /**
+   * Bound on one stored result, in bytes of JSON. A whole number from 1 to
+   * 2147483647; default 65536 (64 KiB).
+   *
+   * @since 0.14.0
+   */
+  readonly maxBytes?: number;
+  /**
+   * How long a completed job's record is kept, in milliseconds. A whole
+   * number from 1 to 2147483647; default 24 hours.
+   *
+   * @since 0.14.0
+   */
+  readonly retainCompletedMs?: number;
+  /**
+   * How long a failed job's record is kept, in milliseconds. A whole number
+   * from 1 to 2147483647; default 7 days.
+   *
+   * @since 0.14.0
+   */
+  readonly retainFailedMs?: number;
+  /**
+   * Most finished records kept per job name on the Memory adapter, oldest
+   * dropped first. A whole number from 1 to 2147483647; default 1000. Redis
+   * relies on expiry instead.
+   *
+   * @since 0.14.0
+   */
+  readonly maxRecords?: number;
+}
+
+export const DEFAULT_RETAIN_COMPLETED_MS: number = 24 * 60 * 60 * 1000;
+export const DEFAULT_RETAIN_FAILED_MS: number = 7 * 24 * 60 * 60 * 1000;
+export const DEFAULT_MAX_RECORDS: number = 1000;
+
+/**
+ * Validates the `results` option at the plugin's construction entry, before
+ * any application exists.
+ *
+ * @param results - The configured bounds, `false`, or `undefined`
+ * @returns The resolved bounds, `false` when records are disabled, or
+ *   `undefined` when the option was not supplied
+ * @throws {RangeError} For any supplied value outside its declared range
+ * @since 0.14.0
+ */
+export function resolveResultsOptions(
+  results: QueueResultsOptions | false | undefined,
+): Required<QueueResultsOptions> | false | undefined {
+  if (results === undefined || results === false) return results;
+  const maxBytes = results.maxBytes ?? DEFAULT_RESULT_MAX_BYTES;
+  const retainCompletedMs = results.retainCompletedMs ?? DEFAULT_RETAIN_COMPLETED_MS;
+  const retainFailedMs = results.retainFailedMs ?? DEFAULT_RETAIN_FAILED_MS;
+  const maxRecords = results.maxRecords ?? DEFAULT_MAX_RECORDS;
+  for (const [name, value] of [
+    ['maxBytes', maxBytes],
+    ['retainCompletedMs', retainCompletedMs],
+    ['retainFailedMs', retainFailedMs],
+    ['maxRecords', maxRecords],
+  ] as const) {
+    if (!Number.isInteger(value) || value < 1 || value > MAX_TIMEOUT_MS) {
+      throw new RangeError(
+        `queue-plugin: options.results.${name} must be a whole number from 1 to ${MAX_TIMEOUT_MS}`,
+      );
+    }
+  }
+  return { maxBytes, retainCompletedMs, retainFailedMs, maxRecords };
+}

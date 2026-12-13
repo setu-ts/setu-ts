@@ -56,8 +56,24 @@ describe('Redis key prefix', () => {
         const namespace = prefix ?? 'queue:';
         expect([...actual].sort()).toEqual(
           [
-            ...(atomic ? ['email:claims', 'email:stalls', 'email:claimseq'] : []),
+            ...(atomic
+              ? [
+                  'email:claims',
+                  'email:stalls',
+                  'email:claimseq',
+                  'email:rate',
+                  'email:rate:config',
+                  // The record prefix is one KEY of every transition script;
+                  // the finished jobs' records are the keys it completes.
+                  'email:record:',
+                  'email:record:ack',
+                  'email:record:retry',
+                  'email:record:dead',
+                ]
+              : []),
+            // depths() sums every priority level on both paths (plan M149 F3).
             'email:ready',
+            ...Array.from({ length: 9 }, (_, level) => `email:ready:${level + 1}`),
             'email:processing',
             'email:jobs',
             'email:dead',

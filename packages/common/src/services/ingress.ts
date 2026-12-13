@@ -18,12 +18,14 @@
  * The ingress path a unit of non-HTTP work arrived on.
  *
  * A behaviour branches on this when its concern is transport-specific (e.g.
- * reading `headers`, which only the `'messaging'` and `'queue'` arms carry). Exhaustive over the four
- * ingress paths the behaviour chain wraps.
+ * reading `headers`, which only the `'messaging'` and `'queue'` arms carry). Exhaustive over the five
+ * ingress paths the behaviour chain wraps. `'messaging-batch'` is a whole batch
+ * from `IMessageBroker.subscribeBatch`, kept apart from `'messaging'` so a
+ * behaviour written for one message is never applied to an array of them.
  *
- * @since 0.3.0
+ * @since 0.3.0 — `'messaging-batch'` since 0.14.0
  */
-export type IngressKind = 'queue' | 'scheduler' | 'messaging' | 'websocket';
+export type IngressKind = 'queue' | 'scheduler' | 'messaging' | 'messaging-batch' | 'websocket';
 
 /**
  * Transport-neutral envelope for ONE unit of non-HTTP work.
@@ -66,13 +68,14 @@ export interface IngressContext<TPayload = unknown> {
   readonly name: string;
   /**
    * The native work item: an `IJob`, a `ScheduledJob`, the message payload,
-   * or the frame data.
+   * the frame data, or — on `'messaging-batch'` — the readonly array of
+   * `BatchMessage`s the batch handler receives.
    */
   readonly payload: TPayload;
   /**
    * 1-based delivery attempt. Present for `'queue'` (from `IJob.attempts`)
    * and `'scheduler'` (from `ScheduledJob.attempts`); ABSENT for
-   * `'messaging'` and `'websocket'`. Absent means "this ingress cannot tell
+   * `'messaging'`, `'messaging-batch'` and `'websocket'`. Absent means "this ingress cannot tell
    * you" — never "first try": brokers redeliver and none tracks a delivery
    * count, so a fabricated `1` would lie on a fifth redelivery.
    */
@@ -90,6 +93,8 @@ export interface IngressContext<TPayload = unknown> {
    *
    * ABSENT on `'websocket'` for the different reason that a frame carries no
    * per-frame headers; the upgrade request's headers are the connection's.
+   * ABSENT on `'messaging-batch'` because each message has its own headers,
+   * which the batch handler reads from each `BatchMessage.metadata`.
    *
    * @since 0.5.0 — the `'queue'` arm. Before that the member was populated on
    * `'messaging'` only, because the queue contract had no header channel to
@@ -101,7 +106,7 @@ export interface IngressContext<TPayload = unknown> {
    * state (an idempotency record) does not collide when one topic has several
    * subscribers.
    *
-   * `'messaging'`: the subscription's `SubscribeOptions.queue` when given,
+   * `'messaging'` and `'messaging-batch'`: the subscription's `SubscribeOptions.queue` when given,
    * otherwise `subscription:<instance>:<n>` — unique per subscription per
    * process. `'queue'`: the job name. ABSENT on `'scheduler'` and
    * `'websocket'`.

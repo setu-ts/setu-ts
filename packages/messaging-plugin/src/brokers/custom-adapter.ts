@@ -15,6 +15,7 @@
 
 import type { ICustomMessageBroker } from '../interfaces/index.ts';
 import type { MessageBrokerAdapter } from './message-broker.ts';
+import { BatchConsumptionUnsupportedError, parseBatchSubscribeOptions } from '@setu-ts/common';
 import {
   PUBLISH_REQUIRE_ROUTE,
   registerRoutedPublish,
@@ -100,6 +101,30 @@ export function asBrokerAdapter(
     },
     subscribe: (topic, handler, options) => instance.subscribe(topic, handler, options),
     subscribeWithHeaders: (topic, handler, options) => instance.subscribe(topic, handler, options),
+    // M149 D8: a custom broker MAY implement `subscribeBatch`; when it does,
+    // it is forwarded through the OWNER (a stateful method keeps its `this`).
+    // When it does not, the plugin's wrapper refuses with the named error —
+    // never a silent per-message fallback, which would change the settlement
+    // semantics the caller asked for. The refusal is a REJECTION: this member
+    // returns a promise, so it must never throw synchronously (M52b).
+    subscribeBatch: async (topic, handler, options) => {
+      // Out-of-range bounds are refused before the custom broker sees them,
+      // as `publish` validates its options: a custom broker that ignores
+      // them would otherwise subscribe with bounds the seam promises to
+      // refuse. The custom broker receives a frozen copy carrying the
+      // validated bounds, never the caller's object: a getter could return
+      // other bounds on a second read.
+      const bounds = parseBatchSubscribeOptions(options);
+      if (instance.subscribeBatch === undefined) {
+        throw new BatchConsumptionUnsupportedError('custom');
+      }
+      const validated = Object.freeze({
+        ...options,
+        maxSize: bounds.maxSize,
+        maxWaitMs: bounds.maxWaitMs,
+      });
+      return await instance.subscribeBatch(topic, handler, validated);
+    },
     requestWithHeaders: (topic, message, headers, options) => {
       if (instance.requestWithHeaders !== undefined)
         return instance.requestWithHeaders(topic, message, headers, options);

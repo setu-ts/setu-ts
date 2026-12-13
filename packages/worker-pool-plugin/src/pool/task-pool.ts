@@ -18,7 +18,12 @@ import type {
   WorkerErrorShape,
   WorkerTaskRequest,
 } from '@setu-ts/common';
-import { isWorkerReadySignal, isWorkerTaskReply, withDeadline } from '@setu-ts/common';
+import {
+  assertTransferList,
+  isWorkerReadySignal,
+  isWorkerTaskReply,
+  withDeadline,
+} from '@setu-ts/common';
 import {
   WorkerExitError,
   WorkerPoolUnavailableError,
@@ -85,6 +90,13 @@ interface Task {
   readonly reject: (error: unknown) => void;
   readonly signal: AbortSignal | undefined;
   readonly onAbort: (() => void) | null;
+  /**
+   * Validated copy of the caller's `transfer` list, posted with the request
+   * at dispatch; `undefined` when the call named no transfer. The buffers
+   * stay usable in the caller until that dispatch (F9): a queued, aborted or
+   * timed-out call was never posted, so nothing moved.
+   */
+  readonly transfer: readonly ArrayBuffer[] | undefined;
   /** Correlation id; `0` while still pending, assigned at dispatch. */
   id: number;
   /** Set by the one settle path; a late abort callback reads it. */
@@ -200,9 +212,36 @@ export class TaskPool {
    * bounds time spent waiting for a free/ready worker.
    * @param signal - Withdraws queued work or terminates its running worker;
    * rejects with the signal's reason without counting a task failure.
+   * @param transfer - `WorkerRunOptions.transfer`: buffers moved to the
+   * worker at dispatch instead of copied. Validated here — before the call is
+   * queued — by the one shared transfer-list rule, `assertTransferList` in
+   * `@setu-ts/common` (M149 I8), which returns the copy the dispatch posts: a
+   * queued call's buffers stay usable in the caller, and an invalid list is
+   * refused before anything is posted or timed.
    * @returns The task's output
+   * @throws {RangeError} When `transfer` is not an array of `ArrayBuffer`s,
+   * lists the same buffer twice, or lists an already-detached buffer (the
+   * call is rejected, not admitted). Like the service's `timeoutMs`/`signal`
+   * refusals this is a caller fault: not counted in the rejected-tasks metric.
    */
-  run(input: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<unknown> {
+  run(
+    input: unknown,
+    timeoutMs?: number,
+    signal?: AbortSignal,
+    transfer?: readonly ArrayBuffer[],
+  ): Promise<unknown> {
+    // Read and validate once, before any pool state: the checked list is the
+    // list the dispatch posts (the shared rule returns a copy, so a later
+    // mutation of the caller's array cannot change it), and the refusal
+    // precedes queuing, arming and posting — "nothing is posted" for a bad
+    // list is then true by construction.
+    let validatedTransfer: readonly ArrayBuffer[] | undefined;
+    try {
+      validatedTransfer =
+        transfer === undefined ? undefined : assertTransferList(transfer, 'transfer');
+    } catch (error) {
+      return Promise.reject(error);
+    }
     if (this.closed) {
       this.collector?.taskRejected(this.config.label, 'pool_closed');
       return Promise.reject(new WorkerPoolUnavailableError('Worker pool has been shut down'));
@@ -227,6 +266,7 @@ export class TaskPool {
         signal,
         onAbort:
           signal === undefined ? null : () => this.onAbort(task, abortStateOf(signal).reason),
+        transfer: validatedTransfer,
         id: 0,
         settled: false,
         timer: null,
@@ -412,6 +452,10 @@ export class TaskPool {
    * inside an `onMessage` callback it is an uncaught exception that kills the
    * host process (X8-2). Catching in one place makes both paths agree.
    *
+   * The task's validated transfer list rides along as the post's second
+   * argument. If cloning the input fails, Node and Bun leave the buffers
+   * attached. Deno can detach them even when the post throws.
+   *
    * The worker never received anything, so it stays in the pool and its slot
    * is freed for the next task — only the task is bad, not the pool.
    */
@@ -425,7 +469,7 @@ export class TaskPool {
       input: task.input,
     };
     try {
-      slot.handle.postMessage(request);
+      slot.handle.postMessage(request, task.transfer);
     } catch (error) {
       // An input getter can abort the call during the copy and then fail it:
       // the abort already settled the task (and dropped this slot).

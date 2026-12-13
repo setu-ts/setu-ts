@@ -10,6 +10,7 @@ import {
   adaptGcsModule,
   GcsProvider,
   loadGcsModule,
+  sessionRequestSignal,
   validateGcsClient,
 } from '../../src/providers/gcs-provider.ts';
 
@@ -1521,5 +1522,87 @@ describe('loadGcsModule — the guarded import (M113d §3.1)', () => {
     } finally {
       vi.doUnmock('@google-cloud/storage');
     }
+  });
+});
+
+describe('the resumable session request signal', () => {
+  /** A module whose one file records how its write stream was opened. */
+  function moduleWithFile() {
+    const file = {
+      interceptors: [] as { request(options: Record<string, unknown>): Record<string, unknown> }[],
+      opened: [] as unknown[],
+      saved: [] as unknown[],
+      createWriteStream(options: unknown): unknown {
+        this.opened.push(options);
+        return { stream: true };
+      },
+      save(_data: Uint8Array, options: unknown, cb: (error: Error | null) => void): void {
+        this.saved.push(options);
+        cb(null);
+      },
+    };
+    const mod = {
+      Storage: class {
+        bucket(): unknown {
+          return { file: () => file };
+        }
+      },
+    } as unknown as import('../../src/providers/gcs-provider.ts').GcsSdkModule;
+    const facade = adaptGcsModule(mod, { bucket: 'b' });
+    const handle = (
+      facade.bucket() as {
+        file(name: string): import('../../src/providers/gcs-provider.ts').GcsFacadeFile;
+      }
+    ).file('k');
+    return { file, handle };
+  }
+
+  /** The request options the SDK builds from a file's interceptors. */
+  function requestOptions(
+    file: ReturnType<typeof moduleWithFile>['file'],
+  ): Record<string, unknown> {
+    return file.interceptors.reduce<Record<string, unknown>>(
+      (options, interceptor) => interceptor.request(options),
+      { method: 'POST' },
+    );
+  }
+
+  it('adds the upload signal to the request options the file builds', () => {
+    const { file, handle } = moduleWithFile();
+    const abort = new AbortController();
+    expect(handle.createWriteStream?.({ resumable: true }, abort.signal)).toEqual({ stream: true });
+    expect(file.opened).toEqual([{ resumable: true }]);
+    expect(requestOptions(file)).toEqual({ method: 'POST', signal: abort.signal });
+  });
+
+  it('opens the stream unchanged without a signal', () => {
+    const { file, handle } = moduleWithFile();
+    handle.createWriteStream?.({ resumable: true });
+    expect(file.interceptors).toEqual([]);
+    expect(file.opened).toEqual([{ resumable: true }]);
+  });
+
+  it('adds the put signal to the session request a resumable save opens', () => {
+    const { file, handle } = moduleWithFile();
+    const abort = new AbortController();
+    const done = vi.fn();
+    handle.save(new Uint8Array(1), { contentType: 'text/plain' }, done, abort.signal);
+    expect(done).toHaveBeenCalledWith(null);
+    expect(file.saved).toEqual([{ contentType: 'text/plain' }]);
+    expect(requestOptions(file)).toEqual({ method: 'POST', signal: abort.signal });
+  });
+
+  it('leaves a single-request save and a save without a signal unchanged', () => {
+    const { file, handle } = moduleWithFile();
+    handle.save(new Uint8Array(1), { resumable: false }, () => {}, new AbortController().signal);
+    handle.save(new Uint8Array(1), {}, () => {});
+    expect(file.interceptors).toEqual([]);
+    expect(file.saved).toEqual([{ resumable: false }, {}]);
+  });
+
+  it('leaves a file with no interceptor list alone', () => {
+    const file = {};
+    sessionRequestSignal(file, new AbortController().signal);
+    expect(file).toEqual({});
   });
 });

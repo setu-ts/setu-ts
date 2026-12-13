@@ -81,12 +81,13 @@ describe('ProcessOptions.onFailed (X8-4)', () => {
     expect(adapter.calls.deadLetter).toBe(1);
     expect(seen).toHaveLength(1);
     expect(seen[0]!.error).toBe(boom);
-    expect(seen[0]!.job).toEqual({
-      id: 'job-1',
-      name: 'thumbnail',
-      data: { key: 'photo.png' },
-      attempts: 3,
-    });
+    // runJob was threaded no timeout or progress sink, so the job is the
+    // INERT shape (plan M149 F1).
+    expect(seen[0]!.job.id).toBe('job-1');
+    expect(seen[0]!.job.name).toBe('thumbnail');
+    expect(seen[0]!.job.data).toEqual({ key: 'photo.png' });
+    expect(seen[0]!.job.attempts).toBe(3);
+    expect(seen[0]!.job.signal.aborted).toBe(true);
   });
 
   it('should NOT fire on an attempt that will be retried', async () => {

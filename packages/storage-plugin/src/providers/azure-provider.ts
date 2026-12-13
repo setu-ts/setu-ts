@@ -6,11 +6,14 @@
  *
  * @module
  */
-import type { PutObjectOptions } from '@setu-ts/common';
-import { OptionalDependencyUnavailableError } from '@setu-ts/common';
+import type { PutObjectOptions, SignedUpload, SignedUploadUrlOptions } from '@setu-ts/common';
+import {
+  OptionalDependencyUnavailableError,
+  StorageOperationUnsupportedError,
+} from '@setu-ts/common';
 import type { IAzureBlobClient, StorageProvider } from '../interfaces/index.ts';
 import { createEagerIterableStream } from './provider-stream.ts';
-import { storageKeyRefusal } from '../services/storage-key.ts';
+import { signedUploadKeyRefusal, storageKeyRefusal } from '../services/storage-key.ts';
 import { hasMethods } from './shape.ts';
 import type { StorageDeadline, StorageOperation } from './fault.ts';
 import {
@@ -20,6 +23,11 @@ import {
   runBounded,
   toStorageError,
 } from './fault.ts';
+import { assertStreamOptions, assertUploadSigningOptions } from './upload-options.ts';
+import { idleUploadBody, uploadFailure } from './upload-stream.ts';
+import type { BlockBlobClient } from '@azure/storage-blob';
+
+const STREAM_BLOCK_BYTES = 4 * 1024 * 1024;
 
 // ── SDK module shapes ─────────────────────────────────────────────────────
 
@@ -90,6 +98,10 @@ export interface AzureBlob {
   getProperties(options?: AzureOperationOptions): Promise<unknown>;
   exists(options?: AzureOperationOptions): Promise<boolean>;
   generateSasUrl?(options: { permissions: string; expiresOn: Date }): Promise<string>;
+  /** Stages an uncommitted block. @since 0.14.0 */
+  stageBlock?: BlockBlobClient['stageBlock'];
+  /** Atomically publishes an ordered block list. @since 0.14.0 */
+  commitBlockList?: BlockBlobClient['commitBlockList'];
 }
 
 /**
@@ -284,6 +296,7 @@ export function adaptAzureModule(
       return {
         getBlockBlobClient(blobName: string): AzureFacadeBlob {
           const blob = container.getBlockBlobClient(blobName);
+          const { stageBlock, commitBlockList } = blob;
           return {
             uploadData: (data, opts) =>
               call('put', opts?.['abortSignal'], (abortSignal) =>
@@ -314,6 +327,10 @@ export function adaptAzureModule(
               }
               return bound('getSignedUrl', () => generate.call(blob, sasOptions));
             },
+            ...(typeof stageBlock === 'function' && { stageBlock: stageBlock.bind(blob) }),
+            ...(typeof commitBlockList === 'function' && {
+              commitBlockList: commitBlockList.bind(blob),
+            }),
           };
         },
       };
@@ -685,6 +702,133 @@ export class AzureBlobProvider implements StorageProvider {
       },
       { value: null },
     );
+  }
+
+  /** Creates a create-and-write SAS upload. @since 0.14.0 */
+  async getSignedUploadUrl(path: string, options: SignedUploadUrlOptions): Promise<SignedUpload> {
+    const refusal = signedUploadKeyRefusal(path);
+    if (refusal !== undefined) throw refusal;
+    if (options.contentType !== undefined) {
+      throw new StorageOperationUnsupportedError('azure', 'getSignedUploadUrl contentType');
+    }
+    if (options.maxBytes !== undefined) {
+      throw new StorageOperationUnsupportedError('azure', 'getSignedUploadUrl maxBytes');
+    }
+    assertUploadSigningOptions(options, Number.MAX_SAFE_INTEGER);
+    this.#assertConnected();
+    const now = this.#now;
+    if (now === undefined)
+      throw new StorageOperationUnsupportedError('azure', 'getSignedUploadUrl');
+    const expiresOn = new Date(now() + options.expiresIn * 1000);
+    // A whole number of seconds can still name a time past the last one a
+    // `Date` holds, which the SDK would fail on as an unclassified error.
+    if (Number.isNaN(expiresOn.getTime())) {
+      throw new RangeError('expiresIn names an expiry past the latest time a Date can hold');
+    }
+    const blob = this.#uploadBlob(path, 'getSignedUploadUrl');
+    if (typeof blob.generateSasUrl !== 'function') {
+      throw new StorageOperationUnsupportedError('azure', 'getSignedUploadUrl');
+    }
+    const generate = blob.generateSasUrl;
+    try {
+      const url = await runBounded(this.#deadline, 'azure', 'getSignedUrl', () =>
+        generate.call(blob, {
+          permissions: 'cw',
+          expiresOn,
+        }),
+      );
+      return { url, method: 'PUT', headers: { 'x-ms-blob-type': 'BlockBlob' } };
+    } catch (error) {
+      if (error instanceof RangeError && /shared key/i.test(error.message)) {
+        throw new StorageOperationUnsupportedError('azure', 'getSignedUploadUrl');
+      }
+      throw toStorageError(error, 'azure', 'getSignedUrl');
+    }
+  }
+
+  #uploadBlob(path: string, operation: string): AzureFacadeBlob {
+    const container = this.#client!.getContainerClient(this.#options.containerName);
+    if (!hasMethods(container, ['getBlockBlobClient'])) {
+      throw new StorageOperationUnsupportedError('azure', operation);
+    }
+    const blob = (container as AzureFacadeContainer).getBlockBlobClient(path);
+    if (typeof blob !== 'object' || blob === null) {
+      throw new StorageOperationUnsupportedError('azure', operation);
+    }
+    return blob;
+  }
+
+  /**
+   * Stages 4 MiB blocks and publishes their ordered list after the body ends.
+   * Failed reads or stage requests leave only uncommitted blocks.
+   * `requestTimeoutMs` bounds each demanded chunk from the producer (a stall
+   * fails with a `408` source-stall error), each 4 MiB `stageBlock` call and
+   * the final commit, not the whole upload.
+   *
+   * @since 0.14.0
+   */
+  async putStream(
+    path: string,
+    body: ReadableStream<Uint8Array>,
+    options?: PutObjectOptions,
+  ): Promise<void> {
+    const refusal = storageKeyRefusal(path);
+    if (refusal !== undefined) throw refusal;
+    assertStreamOptions(options);
+    this.#assertConnected();
+    const blob = this.#uploadBlob(path, 'putStream');
+    const { stageBlock, commitBlockList } = blob;
+    if (typeof stageBlock !== 'function' || typeof commitBlockList !== 'function') {
+      throw new StorageOperationUnsupportedError('azure', 'putStream');
+    }
+    const source = idleUploadBody(body, this.#deadline, 'azure');
+    const prefix = crypto.randomUUID();
+    const ids: string[] = [];
+    const stage = async (bytes: Uint8Array): Promise<void> => {
+      // Azure requires equal-length IDs for a blob. A per-upload prefix keeps
+      // concurrent requests, and any left-over uncommitted blocks, distinct.
+      const id = btoa(prefix + ids.length.toString(16).padStart(8, '0'));
+      await runBounded(this.#deadline, 'azure', 'put', (abortSignal) =>
+        stageBlock.call(blob, id, bytes, bytes.byteLength, { abortSignal }),
+      );
+      ids.push(id);
+    };
+    try {
+      const block = new Uint8Array(STREAM_BLOCK_BYTES);
+      let filled = 0;
+      for await (const chunk of source.stream) {
+        let offset = 0;
+        while (offset < chunk.byteLength) {
+          const count = Math.min(block.length - filled, chunk.byteLength - offset);
+          block.set(chunk.subarray(offset, offset + count), filled);
+          filled += count;
+          offset += count;
+          if (filled === block.length) {
+            await stage(block);
+            filled = 0;
+          }
+        }
+      }
+      if (filled > 0) await stage(block.subarray(0, filled));
+      await runBounded(this.#deadline, 'azure', 'put', (abortSignal) =>
+        commitBlockList.call(blob, ids, {
+          abortSignal,
+          ...(options?.contentType === undefined
+            ? {}
+            : {
+                blobHTTPHeaders: { blobContentType: options.contentType },
+              }),
+          ...(options?.metadata === undefined ? {} : { metadata: options.metadata }),
+        }),
+      );
+    } catch (error) {
+      source.stop(error);
+      // A producer failure or stall is rethrown unchanged; only a stage or
+      // commit failure is classified as a backend fault.
+      throw uploadFailure(error, source, 'azure', this.#options.client === undefined);
+    } finally {
+      source.stop();
+    }
   }
 }
 

@@ -8,6 +8,27 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — common** (M149, !26) — `IJob` requires `signal` and `updateProgress`, `IQueue`
+  requires `getJob(name, id)` returning a `JobStateRecord` (`JobState`, `JobProgress`), and
+  `JobProcessor` returns `unknown`, its resolved value being the result
+  ([upgrade step](docs/upgrading.md#a-custom-iqueue-implements-getjob-and-the-job-controls)).
+- **BREAKING — common** (M149, !26) — Exhaustive `IngressKind` switches need a `'messaging-batch'`
+  case ([upgrade step](docs/upgrading.md#ingresskind-includes-messaging-batch)).
+- **BREAKING — messaging-plugin** (M149, !26) — A NATS stream the broker creates also captures
+  `_setu_sched.<stream>.>` with `allow_msg_schedules: true`; an existing stream refuses its first
+  delayed publish until it is updated
+  ([upgrade step](docs/upgrading.md#nats-streams-capture-the-_setu_sched-subject-space)).
+- **BREAKING — common** (M149, !26) — `IWorkerHandle.postMessage` takes an optional transfer list; a
+  custom handle that ignores it copies buffers instead of moving them
+  ([upgrade step](docs/upgrading.md#a-custom-iworkerhandle-receives-a-transfer-argument)).
+- **BREAKING — queue-plugin** (M149, !26) — The RabbitMQ `.ready` queue is declared with
+  `x-max-priority: 9`, so a `.ready` queue created by an earlier release fails to redeclare with
+  `PRECONDITION_FAILED` until it is deleted
+  ([upgrade step](docs/upgrading.md#a-rabbitmq-ready-queue-is-declared-with-x-max-priority)).
+- **BREAKING — storage-plugin** (M149, !26) — The `local` provider's `put` writes a temporary file
+  and renames it into place, so it refuses an `IFileSystem` without `rename` with
+  `StorageOperationUnsupportedError`
+  ([upgrade step](docs/upgrading.md#a-custom-ifilesystem-needs-rename-for-a-local-put)).
 - **BREAKING — cli** (M143f, !25) — Full-stack `setu g module` puts every `/api/<name>` route behind
   a create-only `requireSignedIn` (`src/shared/require-signed-in.ts`): a request without a signed-in
   session answers a Problem Details 401, or 403 from the CSRF check when an unsafe one lacks the
@@ -226,9 +247,84 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#project-refusals-of-setu-add-exit-1)).
 - **BREAKING — cli** (M143e, !19) — Deno 2.8 or newer is required: generated Deno projects read
   `process.env` ([upgrade step](docs/upgrading.md#deno-projects-need-deno-28)).
+- **BREAKING — messaging** (M149, !26) — Publishing `x-opt-*` headers throws `RangeError`
+  ([upgrade step](docs/upgrading.md#the-reserved-x-opt--header-prefix)).
 
 ### Added
 
+- **common** (M149, !26) — Queue contracts: `AddJobOptions.timeoutMs` and `.priority`,
+  `ProcessOptions.timeoutMs`, `.limiter` (`QueueRateLimit`), `.onCompleted` and `.onProgress`, and
+  the refusals `JobTimeoutError`, `QueueShutdownError`, `JobStateUnavailableError`,
+  `JobPriorityUnsupportedError` and `QueueRateLimitUnsupportedError`.
+- **common** (M149, !26) — Messaging contracts: `PublishOptions.delayMs` with
+  `ScheduledDeliveryUnsupportedError`; the optional `IMessageBroker.subscribeBatch` with
+  `BatchMessage`, `BatchMessageHandler`, `BatchSubscribeOptions`, `parseBatchSubscribeOptions`,
+  `ParsedBatchBounds`, `DEFAULT_BATCH_MAX_SIZE`, `DEFAULT_BATCH_MAX_WAIT_MS`, `chunkBatch` and
+  `BatchConsumptionUnsupportedError`.
+- **common** (M149, !26) — Storage, notification, mail and worker contracts: the optional
+  `IStorage.getSignedUploadUrl` (`SignedUploadUrlOptions`, `SignedUpload`) and `IStorage.putStream`,
+  `StorageOperationUnsupportedError`; `INotificationStore`, `StoredNotification`,
+  `INotificationInbox`, `NotificationListOptions`, `NotificationPage`; `MailInterceptor`,
+  `MailEnvelope`, `MailEvent`, `IMailEventSource`; `WorkerRunOptions.transfer` and the `transfer`
+  argument of `IWorkerHandle.postMessage`.
+- **queue-plugin** (M149, !26) — `timeoutMs` bounds a running job: at the deadline its `signal`
+  aborts with `JobTimeoutError`. The attempt fails and any retry uses normal backoff. The slot stays
+  held until the processor settles. An elapsed shutdown drain aborts running jobs with
+  `QueueShutdownError`.
+- **queue-plugin** (M149, !26) — `job.updateProgress()` and the processor's resolved value are
+  stored as the job record `getJob(name, id)` reads; `onCompleted` and `onProgress` join the
+  final-attempt `onFailed`.
+- **queue-plugin** (M149, !26) — `priority` 0–9 orders due jobs and `limiter` caps starts per name.
+  Redis without `eval` refuses nonzero priorities and a configured limiter.
+- **decorator-plugin** (M149, !26) — `@OnJobEvent` (`OnJobEventType`:
+  `'completed' | 'failed' | 'progress'`) on a `@Processor` class's methods becomes the matching
+  `ProcessOptions` callback; a duplicate handler, an orphan name or a class without a processor
+  refuses `start()`.
+- **worker-pool-plugin, runtime** (M149, !26) — `WorkerRunOptions.transfer` moves `ArrayBuffer`s to
+  a worker instead of copying them, and a task returns `transferable(result, buffers)` — a branded
+  `TransferableResult` — from `@setu-ts/runtime/worker` to move its result back; both sides validate
+  the list with the shared `assertTransferList`.
+- **messaging-plugin** (M149, !26) — `delayMs` schedules delivery on Service Bus, NATS JetStream
+  2.12+, Cloudflare Queues and memory. Custom brokers receive positive delays. Kafka, Redis Streams,
+  Pub/Sub, RabbitMQ and the outbox refuse positive delays with `ScheduledDeliveryUnsupportedError`.
+- **messaging-plugin** (M149, !26) — `subscribeBatch` settles each batch together. It delivers up to
+  `maxSize` messages per handler call.
+- **messaging-plugin** (M149, !26) — a Kafka member handles and commits nothing until its first-join
+  decision settles, and heartbeats the group while it waits; a page fetched earlier is handled once
+  it settles, and only a page the rewind makes stale is replayed.
+- **idempotency-plugin** (M149, !26) — a batch-delivered LISTED topic is refused with a plain
+  `Error` naming the topic, because a batch envelope carries no per-message idempotency key; an
+  unlisted topic passes through untouched.
+- **telemetry-plugin** (M149, !26) — spans accept `links` (`SpanOptions.links`): the traced broker
+  opens one consumer span per batch with no parent and a link to every message's propagated context.
+  The OpenTelemetry SDK keeps the last 128 links by default (`OTEL_SPAN_LINK_COUNT_LIMIT`,
+  `spanLimits`).
+- **notification-plugin** (M149, !26) — the `StoreChannel`'s `{ provider: 'store', store }` config
+  (`StoreChannelConfig`) keeps each notification for `to.user` in an `INotificationStore` —
+  `MemoryNotificationStore` or a `RegistryFactory` — and registers the `NotificationInboxService`
+  inbox; calls before `onInit` resolves a factory store reject `NotificationStoreNotReadyError`.
+- **common, notification-plugin** (M149, !26) — A store channel registers `INotificationInbox` under
+  `CAPABILITIES.NOTIFICATION_INBOX`.
+- **common** (M149, !26) — `IFileSystem` adds optional `writeStream` and `rename` methods.
+- **exceptions** (M149, !26) — `STATUS_TITLES[408]` is `Request Timeout`.
+- **database-plugin** (M149, !26) — `createDatabaseNotificationStore` ships the `INotificationStore`
+  over `IDatabaseService` for the notification plugin's store channel
+  (`DatabaseNotificationStoreOptions`, `NotificationStoreUnavailableError`).
+- **storage-plugin** (M149, !26) — `getSignedUploadUrl` signs a client-direct upload (S3/B2/GCS
+  presigned PUT, S3/GCS bounded POST policy, Azure create-and-write SAS) and `putStream` stores a
+  `ReadableStream` without buffering it; memory, local and R2 refuse signing, B2 and Azure refuse
+  `maxBytes`, and Azure refuses `contentType`.
+- **mail-plugin** (M149, !26) — `MailPluginOptions.interceptors` runs app-owned hooks in order
+  before a send — each returns the message or `false` to cancel — and the plugin emits `sending`,
+  `sent`, `failed` and `cancelled` through `CAPABILITIES.MAIL_EVENTS`, carrying only the envelope,
+  never the body or attachment bytes. A list over 1000 entries keeps its first 1000;
+  `envelope.truncated` counts the rest.
+- **mail-plugin** (M149, !26) — Stop drains mail events at stopping and again at shutdown (5 s
+  each), with one warning per drain that abandons deliveries.
+- **cloudflare-plugin** (M149, !26) — `WorkersQueue` gains the job timeout and refuses a priority
+  above 0, the limiter and `getJob` by name; `WorkersBroker` gains `delayMs` (`delaySeconds`, at
+  most 86400) and platform batch consumption; `R2Storage.putStream` streams through the binding, and
+  R2 refuses signed uploads.
 - **cli** (M143f, !25) — `g module`, `g job` and `g event-handler` take `--fields name:type[,…]`: a
   type is `string`, `number` or `boolean`, and a trailing `?` marks the field optional.
 - **cli** (M143f, !25) — Unknown commands, schematics and `add` packages get a "Did you mean"
@@ -549,6 +645,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **messaging-plugin** (M149, !26) — A custom broker's `subscribeBatch` refuses out-of-range
+  `maxSize` or `maxWaitMs` with `RangeError` before the broker is called, and passes it a frozen
+  copy of the validated options.
 - **cli** (M143f, !25) — Generated tests build the application through a create-only
   `test/support/app.ts` (`createTestApplication()`), and `setu add`'s offline-test guidance names
   that file.
@@ -811,6 +910,30 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **messaging-plugin** (M149, !26) — A RabbitMQ channel the server closes under a running consumer
+  or publish is logged once and faults the broker: health reports it, and the reconnect opens a
+  fresh channel and replays every consumer. A refused subscription fails its own call and faults
+  nothing.
+- **storage-plugin** (M149, !26) — A GCS `put` past its bound cancels the request that opens its
+  resumable upload session instead of leaving it open.
+- **messaging-plugin** (M149, !26) — The Redis Streams batch fan-out handle reports `fanOut: true`.
+- **mail-plugin** (M149, !26) — A sparse `to`, `cc`, `bcc` or `attachments` array is refused with a
+  `TypeError` naming the field, instead of blocking the event loop while each empty slot is walked.
+  The mailer sends a snapshot of each recipient and attachment list, taken once the interceptors
+  have run.
+- **mail-plugin** (M149, !26) — The `sending`, `sent` and provider-failure `failed` events describe
+  the message the provider received: the checked `from` and each attachment's fields read once are
+  what is sent, and a provider failure reports the envelope `sending` carried.
+- **mail-plugin** (M149, !26) — A `to` that is neither a string nor an array, or a `cc` or `bcc`
+  that is not an array, is refused with a `TypeError` instead of being mailed while events report it
+  empty.
+- **mail-plugin** (M149, !26) — A `to`, `cc` or `bcc` entry that is not a string, a non-null `from`
+  or a `defaults.from` that is not a string, and a present `subject` that is not a string are
+  refused with a `TypeError` naming the field, instead of being mailed while events leave the entry
+  out or report the default sender.
+- **storage-plugin** (M149, !26) — the `local` provider's `put` could write outside its root through
+  a symlinked folder: it now resolves the deepest existing folder before writing and refuses a key
+  that resolves outside the root.
 - **cli** (!24) — `setu check` no longer overflows the stack on ~130,000 findings, and neither do
   commands that scan or move a project's files, on ~130,000 files, empty folders or matching lines,
   or reading `setu.workspace.json` on ~130,000 unknown `deploy` keys; a large `.setu-ts/check.json`
@@ -4304,8 +4427,8 @@ Nothing here requires an application change unless it is named **Breaking** belo
   because neither backend has anything that could read an attribute back.
 - **`ProcessOptions.onFailed`** (M70k, X8-4). Invoked once when a job has exhausted its attempts,
   immediately before it is dead-lettered — the first programmatic notice that work was permanently
-  abandoned. `IQueue` has no `getJob` and no dead-letter accessor, so before this the only way to
-  find a dead job was to open a Redis client. A callback that throws or rejects is reported and
+  abandoned. At the time, `IQueue` had neither `getJob` nor a dead-letter accessor. To find a dead
+  job, applications had to open a Redis client. A callback that throws or rejects is reported and
   swallowed; the dead-letter still happens.
 - **Queue metrics** (M70k, X8-4). With `@setu-ts/metrics-plugin` registered, the queue publishes
   `queue_jobs_total{name,outcome}` where `outcome` is `completed`, `retried` or `dead_lettered`.

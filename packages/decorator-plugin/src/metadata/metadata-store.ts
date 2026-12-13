@@ -187,6 +187,19 @@ export type IngressMetadata =
       readonly options?: ProcessOptions;
     }
   | {
+      /**
+       * One `@OnJobEvent` method, mapped onto the matching `ProcessOptions`
+       * callback of the class's `@Processor` registrations (since 0.14.0).
+       * `method` is `false` only when the decorator was applied at class
+       * level, which registration refuses.
+       */
+      readonly kind: 'job-event';
+      readonly handler: string;
+      readonly event: 'completed' | 'failed' | 'progress';
+      readonly method: boolean;
+      readonly jobName?: string;
+    }
+  | {
       readonly kind: 'scheduler-cron';
       readonly handler: string;
       readonly expression: string;

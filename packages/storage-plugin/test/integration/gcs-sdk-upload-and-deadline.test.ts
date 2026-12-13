@@ -145,7 +145,11 @@ describe('real GCS SDK drip download stops at its deadline', () => {
 describe('a GCS upload past its deadline answers outcome-unknown', () => {
   it('rejects with 504 within the bound against a stalled backend', async () => {
     let uploads = 0;
-    // Takes the upload and never answers it, as a stalled backend would.
+    let markClosed: () => void = () => {};
+    const closed = new Promise<void>((resolve) => {
+      markClosed = resolve;
+    });
+    // Takes the session request and never answers it, as a stalled backend would.
     const server = createServer((req, res) => {
       if (req.method === 'GET') {
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -154,6 +158,7 @@ describe('a GCS upload past its deadline answers outcome-unknown', () => {
       }
       uploads++;
       req.resume();
+      res.once('close', markClosed);
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     try {
@@ -176,9 +181,70 @@ describe('a GCS upload past its deadline answers outcome-unknown', () => {
       );
       expect(performance.now() - started).toBeLessThan(2_000);
       expect(uploads).toBeGreaterThan(0);
-      // The SDK gives an upload no cancellation, so its request is left to the
-      // backend: measured on 7.22, destroying the write stream does not close
-      // it. The write may still land, which is what the 504 says.
+      // The bound's signal reaches the resumable session request through the
+      // file's interceptors, so the server sees that socket close. A request
+      // left running never closes on its own, so it fails here.
+      const outcome = await Promise.race([
+        closed.then(() => 'closed'),
+        new Promise<string>((resolve) => setTimeout(() => resolve('still open'), 2_000)),
+      ]);
+      expect(outcome).toBe('closed');
+      await provider.disconnect();
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+describe('a stalled GCS stream upload session', () => {
+  it('closes the session request when the upload fails at its bound', async () => {
+    let sessions = 0;
+    let markClosed: () => void = () => {};
+    const closed = new Promise<void>((resolve) => {
+      markClosed = resolve;
+    });
+    // Takes the session request and never answers it.
+    const server = createServer((req, res) => {
+      if (req.method === 'GET') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{}');
+        return;
+      }
+      sessions++;
+      req.resume();
+      res.once('close', markClosed);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const provider = new GcsProvider(
+        {
+          bucket: 'b',
+          projectId: 'p',
+          endpoint: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+          endpointAuth: false,
+          requestTimeoutMs: 200,
+        },
+        undefined,
+        undefined,
+        {},
+      );
+      await provider.connect();
+      const body = new ReadableStream<Uint8Array>({
+        start(controller): void {
+          controller.enqueue(new Uint8Array(16));
+          controller.close();
+        },
+      });
+      await expect(provider.putStream('k', body)).rejects.toBeDefined();
+      // The server sees the socket close: the session request was aborted. A
+      // request left running never closes on its own, so it fails here.
+      const outcome = await Promise.race([
+        closed.then(() => 'closed'),
+        new Promise<string>((resolve) => setTimeout(() => resolve('still open'), 2_000)),
+      ]);
+      expect(outcome).toBe('closed');
+      expect(sessions).toBe(1);
       await provider.disconnect();
     } finally {
       server.closeAllConnections();

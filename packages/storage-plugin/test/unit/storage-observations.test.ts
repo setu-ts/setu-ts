@@ -106,6 +106,23 @@ function collector(): { c: StorageObservationCollector; clock: Clock } {
   return { c: new StorageObservationCollector('primary', clock.fn), clock };
 }
 
+it('does not observe signed uploads or streamed writes on an attached service', async () => {
+  const { c, clock } = collector();
+  const getSignedUploadUrl = (): Promise<import('@setu-ts/common').SignedUpload> =>
+    Promise.resolve({ method: 'PUT', url: 'https://example.test/signed', headers: {} });
+  const putStream = async (_path: string, body: ReadableStream<Uint8Array>): Promise<void> => {
+    await body.cancel();
+  };
+  const service = new StorageService(createFakeProvider({ getSignedUploadUrl, putStream }));
+  attachStorageCollector(service, c);
+  await service.getSignedUploadUrl('key', { expiresIn: 60 });
+  await service.putStream('key', new ReadableStream());
+  expect(clock.reads).toBe(0);
+  expect(c.snapshot().records).toEqual([]);
+  await service.get('key');
+  expect(c.snapshot().records.map(({ operation }) => operation)).toEqual(['get']);
+});
+
 /** The records of a snapshot, keyed by operation. */
 function byOp(snapshot: StorageDiagnosticsSnapshot): Map<string, Record<string, unknown>> {
   return new Map(
@@ -462,9 +479,11 @@ describe('storage diagnostics — service seam', () => {
       'delete',
       'exists',
       'get',
+      'getSignedUploadUrl',
       'getSignedUrl',
       'getStream',
       'put',
+      'putStream',
     ]);
   });
 

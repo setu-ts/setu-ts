@@ -6,8 +6,16 @@
  *
  * @module
  */
-import type { IRuntimeServices, PutObjectOptions } from '@setu-ts/common';
-import { OptionalDependencyUnavailableError } from '@setu-ts/common';
+import type {
+  IRuntimeServices,
+  PutObjectOptions,
+  SignedUpload,
+  SignedUploadUrlOptions,
+} from '@setu-ts/common';
+import {
+  OptionalDependencyUnavailableError,
+  StorageOperationUnsupportedError,
+} from '@setu-ts/common';
 import type { IGcsClient, StorageProvider } from '../interfaces/index.ts';
 import {
   createEagerEventStream,
@@ -23,7 +31,18 @@ import {
   runBounded,
   toStorageError,
 } from './fault.ts';
-import { storageKeyRefusal } from '../services/storage-key.ts';
+import { signedUploadKeyRefusal, storageKeyRefusal } from '../services/storage-key.ts';
+import { createUploadWatchdog, idleUploadBody, uploadFailure } from './upload-stream.ts';
+import { assertStreamOptions, assertUploadSigningOptions } from './upload-options.ts';
+import type {
+  CreateWriteStreamOptions,
+  File,
+  GenerateSignedPostPolicyV4Options,
+  GenerateSignedPostPolicyV4Response,
+  GetSignedUrlConfig,
+} from '@google-cloud/storage';
+
+type GcsWriteStream = ReturnType<File['createWriteStream']>;
 
 // ── SDK module shapes ─────────────────────────────────────────────────────
 
@@ -48,9 +67,31 @@ export interface GcsBucket {
 export interface GcsFacadeFile {
   getMetadata(): Promise<[Record<string, unknown>]>;
   download(signal?: AbortSignal): Promise<{ body: Uint8Array | ArrayLike<number> }>;
-  save(data: Uint8Array, options: Record<string, unknown>, cb: (error: Error | null) => void): void;
+  /**
+   * Uploads the bytes. `signal`, when given, cancels the request that opens a
+   * resumable upload session if it aborts (`@since 0.14.0`); a single-request
+   * upload (`resumable: false`) is not changed by it.
+   */
+  save(
+    data: Uint8Array,
+    options: Record<string, unknown>,
+    cb: (error: Error | null) => void,
+    signal?: AbortSignal,
+  ): void;
   delete(): Promise<boolean>;
-  getSignedUrl(config: { action: string; expires: number }): Promise<[string]>;
+  getSignedUrl(config: GetSignedUrlConfig): Promise<[string]>;
+  /** Creates a signed form policy when available. @since 0.14.0 */
+  generateSignedPostPolicyV4?(
+    options: GenerateSignedPostPolicyV4Options,
+  ): Promise<GenerateSignedPostPolicyV4Response>;
+  /**
+   * Opens a resumable write stream when available. `signal`, when given,
+   * cancels the request that opens the upload session if it aborts: the
+   * stream's own `destroy()` does not end that request.
+   *
+   * @since 0.14.0
+   */
+  createWriteStream?(options: CreateWriteStreamOptions, signal?: AbortSignal): GcsWriteStream;
   /**
    * The object's bytes as a stream. Cancelling a `getStream` result destroys
    * it, then awaits its async iterator's `return()`. A Node `Readable`'s
@@ -90,7 +131,11 @@ export interface GcsFile {
     callback: (error: Error | null) => void,
   ): void;
   delete(callback: (error: Error | null) => void): void;
-  getSignedUrl(config: { action: 'read'; expires: number }): Promise<[string]>;
+  getSignedUrl(config: GetSignedUrlConfig): Promise<[string]>;
+  /** Creates a signed form policy when available. @since 0.14.0 */
+  generateSignedPostPolicyV4?: NonNullable<GcsFacadeFile['generateSignedPostPolicyV4']>;
+  /** Opens a resumable write stream when available. @since 0.14.0 */
+  createWriteStream?: NonNullable<GcsFacadeFile['createWriteStream']>;
   /**
    * The object's bytes as a stream. Cancelling a `getStream` result destroys
    * it, then awaits its async iterator's `return()`. A Node `Readable`'s
@@ -139,7 +184,12 @@ export interface GcsProviderOptions {
    * Bound on each backend call, in milliseconds. A read that does not settle
    * in time rejects with `BackendUnavailableError` (`503`), a write with
    * `BackendOutcomeUnknownError` (`504`). `0` disables the bound; anything
-   * outside `0`–`2147483647` throws `RangeError` at construction.
+   * outside `0`–`2147483647` throws `RangeError` at construction. For
+   * `putStream`, it is a no-progress bound, not a bound on the whole call:
+   * it restarts on each chunk read from the producer, each chunk the SDK
+   * write stream accepts and each `progress` event it emits. A demanded
+   * chunk the producer holds for the bound fails as a source stall
+   * (`408`), not a backend fault.
    *
    * @default 30000
    * @since 0.14.0
@@ -209,10 +259,12 @@ export function adaptGcsModule(
       const b = storage.bucket(_name ?? bucketName);
       return {
         file(name: string) {
+          const file = b.file(name);
+          const { createWriteStream, generateSignedPostPolicyV4 } = file;
           return {
             getMetadata() {
               return new Promise<[Record<string, unknown>]>((resolve, reject) => {
-                const fileHandle = b.file(name);
+                const fileHandle = file;
                 (
                   fileHandle as {
                     getMetadata: (
@@ -226,7 +278,7 @@ export function adaptGcsModule(
               });
             },
             async download(signal?: AbortSignal) {
-              const readable = b.file(name).createReadStream();
+              const readable = file.createReadStream();
               if (signal !== undefined) destroyOnAbort(readable, signal);
               const chunks: Uint8Array[] = [];
               let size = 0;
@@ -247,12 +299,20 @@ export function adaptGcsModule(
               data: Uint8Array,
               options: Record<string, unknown>,
               cb: (error: Error | null) => void,
+              signal?: AbortSignal,
             ) {
-              // No cancellation is passed: the SDK (7.22) gives an upload none,
-              // and destroying its write stream was measured to leave the
-              // request open, so a `put` past its bound answers `504` while
-              // the request may still finish.
-              const fileHandle = b.file(name);
+              // The SDK (7.22) takes no signal for an upload, and destroying
+              // its write stream was measured to leave the request open.
+              // `save` opens its resumable session through `createWriteStream`
+              // and `startResumableUpload_`, which build that request from the
+              // file's interceptors, so the bound's signal cancels it as it
+              // does for `putStream`. A single-request upload is left as it
+              // was: a `put` past its bound answers `504` while that request
+              // may still finish.
+              if (signal !== undefined && options['resumable'] !== false) {
+                sessionRequestSignal(file, signal);
+              }
+              const fileHandle = file;
               (
                 fileHandle as {
                   save: (
@@ -265,7 +325,7 @@ export function adaptGcsModule(
             },
             delete() {
               return new Promise<boolean>((resolve, reject) => {
-                const fileHandle = b.file(name);
+                const fileHandle = file;
                 (fileHandle as { delete: (cb: (err: Error | null) => void) => void }).delete(
                   (err: Error | null) => {
                     if (err) reject(err);
@@ -274,13 +334,13 @@ export function adaptGcsModule(
                 );
               });
             },
-            getSignedUrl(config: { action: string; expires: number }) {
+            getSignedUrl(config: GetSignedUrlConfig) {
               return new Promise<[string]>((resolve, reject) => {
-                const fileHandle = b.file(name);
+                const fileHandle = file;
                 (
                   fileHandle as {
                     getSignedUrl: (
-                      config: { action: string; expires: number },
+                      config: GetSignedUrlConfig,
                       cb: (err: Error | null, url: string) => void,
                     ) => void;
                   }
@@ -290,10 +350,20 @@ export function adaptGcsModule(
                 });
               });
             },
+            ...(typeof generateSignedPostPolicyV4 === 'function' && {
+              generateSignedPostPolicyV4: generateSignedPostPolicyV4.bind(file),
+            }),
+            ...(typeof createWriteStream === 'function' && {
+              createWriteStream(
+                streamOptions: CreateWriteStreamOptions,
+                signal?: AbortSignal,
+              ): GcsWriteStream {
+                if (signal !== undefined) sessionRequestSignal(file, signal);
+                return createWriteStream.call(file, streamOptions);
+              },
+            }),
             createReadStream() {
-              return (
-                b.file(name) as { createReadStream(): NodeJS.ReadableStream }
-              ).createReadStream();
+              return (file as { createReadStream(): NodeJS.ReadableStream }).createReadStream();
             },
           };
         },
@@ -346,10 +416,11 @@ export async function loadGcsModule(): Promise<GcsSdkModule> {
 /**
  * Google Cloud Storage provider.
  *
- * Every call runs under `requestTimeoutMs`; buffered downloads destroy their
- * SDK stream when the deadline signal aborts. An upload cannot be cancelled
- * (the SDK offers no way to): a `put` past its bound rejects with
- * `BackendOutcomeUnknownError` while its request may still finish. Every
+ * Buffered downloads destroy their SDK stream when the request deadline
+ * aborts. A `put` past its bound rejects with `BackendOutcomeUnknownError`
+ * and cancels the request that opens its resumable session; an upload
+ * already streaming its data, or a single-request upload
+ * (`resumable: false`), is not cancelled and may still finish. Every
  * failure other than GCS's not-found answer is classified by `toStorageError`. `getStream` waits for the first
  * chunk before it answers, so an absent object, a refused credential or an
  * outage surfaces before a response is sent; the stream after that is pulled,
@@ -483,6 +554,18 @@ export class GcsProvider implements StorageProvider {
     return (this.#client!.bucket() as GcsFacadeBucket).file(path);
   }
 
+  #uploadFile(path: string, operation: string): GcsFacadeFile {
+    const bucket = this.#client!.bucket(this.#options.bucket);
+    if (!hasMethods(bucket, ['file'])) {
+      throw new StorageOperationUnsupportedError('gcs', operation);
+    }
+    const file = (bucket as GcsFacadeBucket).file(path);
+    if (typeof file !== 'object' || file === null) {
+      throw new StorageOperationUnsupportedError('gcs', operation);
+    }
+    return file;
+  }
+
   /**
    * Runs one call under the bound and classifies its rejection. `notFound`
    * names the value a not-found answer stands for; without it, not-found is a
@@ -540,12 +623,17 @@ export class GcsProvider implements StorageProvider {
     };
     return this.#call(
       'put',
-      () =>
+      (signal) =>
         new Promise<void>((resolve, reject) => {
-          this.#getFile(path).save(data, saveOptions, (err: Error | null) => {
-            if (err) reject(err);
-            else resolve();
-          });
+          this.#getFile(path).save(
+            data,
+            saveOptions,
+            (err: Error | null) => {
+              if (err) reject(err);
+              else resolve();
+            },
+            signal,
+          );
         }),
     );
   }
@@ -695,6 +783,106 @@ export class GcsProvider implements StorageProvider {
     );
   }
 
+  /** Creates a V4 signed upload URL or policy. @since 0.14.0 */
+  async getSignedUploadUrl(path: string, options: SignedUploadUrlOptions): Promise<SignedUpload> {
+    const refusal = signedUploadKeyRefusal(path);
+    if (refusal !== undefined) throw refusal;
+    assertUploadSigningOptions(options);
+    if (
+      options.maxBytes !== undefined &&
+      (!Number.isInteger(options.maxBytes) || options.maxBytes < 1)
+    ) {
+      throw new RangeError('maxBytes must be a whole number of at least 1');
+    }
+    this.#assertConnected();
+    const now = this.#now;
+    if (now === undefined) {
+      throw new StorageOperationUnsupportedError('gcs', 'getSignedUploadUrl');
+    }
+    const file = this.#uploadFile(path, 'getSignedUploadUrl');
+    const expires = now() + options.expiresIn * 1000;
+    if (options.maxBytes === undefined) {
+      if (typeof file.getSignedUrl !== 'function') {
+        throw new StorageOperationUnsupportedError('gcs', 'getSignedUploadUrl');
+      }
+      const [url] = await this.#call('getSignedUrl', () =>
+        file.getSignedUrl({
+          action: 'write',
+          version: 'v4',
+          expires,
+          ...(options.contentType === undefined ? {} : { contentType: options.contentType }),
+        }),
+      );
+      return {
+        url,
+        method: 'PUT',
+        headers: options.contentType === undefined ? {} : { 'content-type': options.contentType },
+      };
+    }
+    const signPolicy = file.generateSignedPostPolicyV4;
+    if (typeof signPolicy !== 'function') {
+      throw new StorageOperationUnsupportedError('gcs', 'getSignedUploadUrl maxBytes');
+    }
+    const [post] = await this.#call('getSignedUrl', () =>
+      signPolicy.call(file, {
+        expires,
+        conditions: [
+          ['content-length-range', 0, options.maxBytes],
+          ...(options.contentType === undefined
+            ? []
+            : [['eq', '$Content-Type', options.contentType]]),
+        ],
+        ...(options.contentType === undefined
+          ? {}
+          : { fields: { 'Content-Type': options.contentType } }),
+      }),
+    );
+    return { url: post.url, method: 'POST', headers: {}, fields: post.fields };
+  }
+
+  /** Uploads a stream through the GCS provider. @since 0.14.0 */
+  async putStream(
+    path: string,
+    body: ReadableStream<Uint8Array>,
+    options?: PutObjectOptions,
+  ): Promise<void> {
+    const refusal = storageKeyRefusal(path);
+    if (refusal !== undefined) throw refusal;
+    assertStreamOptions(options);
+    this.#assertConnected();
+    const file = this.#uploadFile(path, 'putStream');
+    if (typeof file.createWriteStream !== 'function') {
+      throw new StorageOperationUnsupportedError('gcs', 'putStream');
+    }
+    if (
+      this.#options.client === undefined &&
+      this.#options.endpoint !== undefined &&
+      this.#options.endpointAuth !== false
+    ) {
+      throw new StorageOperationUnsupportedError('gcs', 'putStream authenticated custom endpoint');
+    }
+    const singleAttempt = this.#options.client === undefined;
+    // Aborted when the upload fails: it also cancels the session request.
+    const abort = new AbortController();
+    let sink: GcsWriteStream;
+    try {
+      sink = file.createWriteStream(
+        {
+          resumable: true,
+          ...(options?.contentType === undefined ? {} : { contentType: options.contentType }),
+          ...(options?.metadata === undefined ? {} : { metadata: { metadata: options.metadata } }),
+        },
+        abort.signal,
+      );
+    } catch (error) {
+      // Nothing will read the body: release it. Not awaited: an
+      // application's cancel hook need not settle.
+      void body.cancel(error).catch(() => {});
+      throw toStorageError(error, 'gcs', 'put', singleAttempt);
+    }
+    await writeGcsUpload(body, sink, this.#deadline, singleAttempt, abort);
+  }
+
   /** Waits for the first chunk, then hands back a pull stream over the rest. */
   async #peekedStream(
     readable: AsyncIterable<unknown>,
@@ -751,11 +939,88 @@ export class GcsProvider implements StorageProvider {
   }
 }
 
+/**
+ * Makes one SDK file's resumable-session request abortable. The SDK sends
+ * that request with no signal and no timeout, and `destroy()` on the upload
+ * stream does not end it. Each upload builds its own `File`, and the SDK
+ * spreads the file's request interceptors into the session request's gaxios
+ * options (`customRequestOptions`), so a `signal` added here reaches that
+ * request alone: each data request sets its own signal over it.
+ *
+ * @param file - The SDK file handle this upload writes through
+ * @param signal - Aborted when the upload fails
+ */
+export function sessionRequestSignal(file: unknown, signal: AbortSignal): void {
+  const interceptors = (file as { interceptors?: unknown }).interceptors;
+  if (!Array.isArray(interceptors)) return;
+  interceptors.push({
+    request: (requestOptions: Record<string, unknown>) => ({ ...requestOptions, signal }),
+  });
+}
+
 /** Converts a stream chunk to bytes (a node `Buffer` already is one). */
 function toBytes(chunk: unknown): Uint8Array {
   if (chunk instanceof Uint8Array) return chunk;
   if (typeof chunk === 'string') return new TextEncoder().encode(chunk);
   return new Uint8Array(chunk as ArrayLike<number>);
+}
+
+/**
+ * Adapts the SDK writable with one write in flight and a finish/error race.
+ * A producer failure is rethrown unchanged; a backend failure is classified.
+ */
+async function writeGcsUpload(
+  body: ReadableStream<Uint8Array>,
+  sink: GcsWriteStream,
+  deadline: StorageDeadline,
+  singleAttempt: boolean,
+  abort: AbortController,
+): Promise<void> {
+  // No progress for the bound, neither a chunk read nor bytes accepted or
+  // sent by the SDK, destroys the stream: a stalled backend never ends it.
+  const watchdog = createUploadWatchdog(deadline, 'gcs');
+  const source = idleUploadBody(body, deadline, 'gcs', watchdog);
+  const failure = Promise.withResolvers<never>();
+  const fail = (error: unknown): void => {
+    failure.reject(error);
+    abort.abort(error);
+  };
+  const progress = (): void => watchdog.progress();
+  sink.on('error', fail);
+  sink.on('progress', progress);
+  try {
+    await Promise.race([
+      failure.promise,
+      watchdog.expired,
+      source.stream.pipeTo(
+        new WritableStream<Uint8Array>({
+          write: (chunk) =>
+            new Promise<void>((resolve, reject) => {
+              sink.write(chunk, (error) => {
+                if (error) return reject(error);
+                progress();
+                resolve();
+              });
+            }),
+          close: () =>
+            new Promise<void>((resolve, reject) => {
+              sink.end((error?: Error) => (error ? reject(error) : resolve()));
+            }),
+        }),
+        { signal: abort.signal },
+      ),
+    ]);
+  } catch (error) {
+    abort.abort(error);
+    source.stop(error);
+    sink.destroy();
+    throw uploadFailure(error, source, 'gcs', singleAttempt);
+  } finally {
+    watchdog.stop();
+    source.stop();
+    sink.removeListener('error', fail);
+    sink.removeListener('progress', progress);
+  }
 }
 
 /** Destroys a node stream when it exposes `destroy`; a no-op otherwise. */

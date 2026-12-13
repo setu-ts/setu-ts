@@ -61,16 +61,16 @@ to its siblings.
 | `orderingKey`     | non-empty string ≤ 128 UTF-8 bytes, no control characters, no edge whitespace    | Kafka message `key`, Pub/Sub `orderingKey`, and the `x-setu-ordering-key` header on every broker                            |
 | `deduplicationId` | same rule                                                                        | NATS `Nats-Msg-Id`, Service Bus `messageId`, RabbitMQ `messageId`, and the `x-setu-deduplication-id` header on every broker |
 | `headers`         | ≤ 32 entries; names 1–255 bytes of visible ASCII except `:`; values ≤ 1024 bytes | written beside the framework's own headers                                                                                  |
+| `delayMs`         | whole milliseconds from 0 up; `0` means immediately                              | delivered natively by four brokers — see [Scheduled delivery](#scheduled-delivery)                                          |
 
-Every option is carried as a transport header beside any native mapping, so it is observable through
-`MessageMetadata.headers` on every broker and never silently dropped. The constants
-`ORDERING_KEY_HEADER` and `DEDUPLICATION_ID_HEADER` (from `@setu-ts/common`) name the two headers.
-The `Cloudflare Workers` broker carries `orderingKey`, `deduplicationId` and the caller's `headers`
-as envelope fields, because a Cloudflare queue has no transport header channel; on delivery all of
-them are surfaced as the same transport headers. Invalid options are refused on publish; on
-delivery, an envelope entry failing the shared rules is dropped. A `NatsBroker` with an injected
-connection and no `headersFactory` drops caller headers and the ordering key (reported once through
-the logger) but still applies the de-duplication id as nats.js's native `msgID`.
+Every option except `delayMs` maps to `MessageMetadata.headers` alongside any native mapping. The
+constants `ORDERING_KEY_HEADER` and `DEDUPLICATION_ID_HEADER` (from `@setu-ts/common`) name the two
+headers. The `Cloudflare Workers` broker carries `orderingKey`, `deduplicationId` and the caller's
+`headers` as envelope fields, because a Cloudflare queue has no transport header channel; on
+delivery all of them are surfaced as the same transport headers. Invalid options are refused on
+publish; on delivery, an envelope entry failing the shared rules is dropped. A `NatsBroker` with an
+injected connection and no `headersFactory` drops caller headers and the ordering key (reported once
+through the logger) but still applies the de-duplication id as nats.js's native `msgID`.
 
 ### What `orderingKey` promises
 
@@ -110,10 +110,57 @@ message.
 Invalid options are rejected with a `RangeError` **as a rejected promise**, naming the field and the
 rule and never echoing the refused value. A header name a broker or its server acts on
 (`traceparent`, `tracestate`, `cc`, `bcc`, `payload`, `nats-*`, `x-setu-*`, RabbitMQ's `x-death` /
-`x-delivery-count` / `x-acquired-count` / `x-delay` and the `x-first-death-*` / `x-last-death-*`
-forms) is refused on **every** broker, compared case-insensitively. A `goog` prefix is refused too,
-as a precaution: Pub/Sub's reservation of it is stated only by third-party documentation, and the
-emulator accepts `goog` attributes.
+`x-delivery-count` / `x-acquired-count` / `x-delay`, the AMQP annotation prefixes `x-first-death-*`,
+`x-last-death-*` and `x-opt-*` — RabbitMQ quorum queues hold `x-opt-delivery-time` messages back
+until that epoch millisecond, and Azure Service Bus reads `x-opt-scheduled-enqueue-time`) is refused
+on **every** broker, compared case-insensitively. A `goog` prefix is refused too, as a precaution:
+Pub/Sub's reservation of it is stated only by third-party documentation, and the emulator accepts
+`goog` attributes.
+
+### Scheduled delivery
+
+`PublishOptions.delayMs` holds a message back until the due instant. Which brokers deliver it is a
+property of the broker, and every arm that cannot answers by name rather than delivering early:
+
+| Broker                                  | `delayMs`                                                                     |
+| --------------------------------------- | ----------------------------------------------------------------------------- |
+| Service Bus                             | native (`scheduledEnqueueTimeUtc`)                                            |
+| NATS JetStream (server 2.12+)           | native — a JetStream message schedule (see below)                             |
+| Cloudflare Queues (`WorkersBroker`)     | native — `delaySeconds`, rounded up to a whole second, at most 86400          |
+| memory                                  | native — a runtime timer, chunked above 2^31−1 ms and cleared on `disconnect` |
+| Kafka, Redis Streams, Pub/Sub, RabbitMQ | refused — `ScheduledDeliveryUnsupportedError` naming the broker               |
+| a custom broker                         | receives `delayMs` verbatim; it must honour it or throw the same error        |
+| the transactional outbox                | refused — a future-dated row blocks its ordering key                          |
+
+**NATS** publishes a delayed message to its own `_setu_sched.<stream>.<topic>.<uuid>` subject
+carrying `Nats-Schedule: @at <RFC 3339>` and `Nats-Schedule-Target: <topic>`, so the server holds it
+and redelivers it to the topic at the due instant; a consumer filtered on the topic never sees the
+scheduling message. A stream the broker creates captures `_setu_sched.<stream>.>` with
+`allow_msg_schedules: true`. The framework never updates an existing stream in place — an update
+would enable rollup and clear `DenyPurge` — so a stream without both settings refuses the first
+delayed publish with `ScheduledDeliveryUnsupportedError` naming them. The schedule space is per
+stream because NATS refuses two streams whose subjects overlap, and a stream name is one subject
+token: it may not contain `.`, `*`, `>`, `/`, `\` or whitespace. NATS and Service Bus throw
+`RangeError` before sending if the scheduled time exceeds the JavaScript `Date` range.
+
+**For a broker that refuses**, enqueue a delayed queue job that publishes when it runs — the delay
+then lives in the queue. SQS refuses delays above 900 seconds with `SqsDelayTooLongError`. Workers
+queues cap delays at 86400 seconds. The example below fits both limits:
+
+```typescript
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IMessageBroker, IQueue } from '@setu-ts/common';
+
+declare const broker: IMessageBroker;
+declare const queue: IQueue;
+
+// The publish waits for the job's delay instead of the broker's.
+await queue.add('publish-order-placed', { orderId: 'order-7' }, { delayMs: 600_000 });
+
+queue.process<{ orderId: string }>('publish-order-placed', async (job) => {
+  await broker.publish('order.placed', { orderId: job.data.orderId });
+});
+```
 
 ## Options
 
@@ -670,12 +717,14 @@ still-uncommitted partitions to the minimum start offset advertised by the curre
 message published after `subscribe()` resolves on any member is delivered to the group, including
 when several members first start together; nothing published before the first member’s `subscribe()`
 is replayed. `subscribe()` returns without waiting for the join. A group with any committed offset
-captures nothing; committed partitions and subsequent joins are left untouched. If a member has
-already delivered messages before that first join seeks backwards, it records the first/last
-successfully delivered window per partition. Historical offsets before that window still reach the
-handler; offsets inside it resolve for commit without invoking the handler again. The window is
-removed once delivery advances beyond it. This suppresses that first-join replay only; ordinary
-Kafka redelivery after failures or rebalances retains its at-least-once contract.
+captures nothing; committed partitions and subsequent joins are left untouched. A member handles and
+commits nothing until that first-join decision has settled, and heartbeats the group while it waits.
+kafkajs applies a seek only at the next fetch, so a page the seek makes stale (one fetched before
+the decision on a partition the decision rewinds) is dropped unhandled and uncommitted, and the seek
+replays it from the start offset; any other page fetched meanwhile is handled once the decision
+settles. A member that stops before the seek takes effect therefore loses no message, and the rewind
+delivers no message twice. Ordinary Kafka redelivery after failures or rebalances keeps its
+at-least-once contract.
 
 **Group members are trusted.** The minimum is taken over what every current member advertises, so
 any client able to join the group can move a new group's start earlier, which replays history to it;
@@ -785,6 +834,58 @@ Redis Streams, Pub/Sub and Service Bus already share a default group, so respond
 Pass `queue` to choose the group responders compete in. `onIntegrationEvent` with `inbox` refuses
 `fanOut` with a `RangeError`, because the inbox would drop it. A declarative subscription that asked
 for `fanOut` and got no marker back warns once.
+
+## Batch consumption
+
+`subscribeBatch(topic, handler, options)` delivers messages in batches: the handler receives
+`readonly BatchMessage<T>[]` — each entry the payload plus its own `metadata` — and settlement is
+per batch. Resolving acknowledges every message; a throw fails every message through that broker's
+existing retry and dead-letter path. One poison message fails its whole batch.
+
+```typescript
+import { BatchConsumptionUnsupportedError } from '@setu-ts/common';
+import type { IMessageBroker } from '@setu-ts/common';
+
+declare const broker: IMessageBroker;
+declare function processOrder(order: { id: string }): Promise<void>;
+
+if (broker.subscribeBatch === undefined) {
+  throw new BatchConsumptionUnsupportedError('orders broker');
+}
+
+await broker.subscribeBatch<{ id: string }>(
+  'orders.created',
+  async (batch) => {
+    for (const entry of batch) await processOrder(entry.message);
+  },
+  { maxSize: 500, maxWaitMs: 2_000 },
+);
+```
+
+`maxSize` (1–1000, default 100) caps the messages per batch. A delivery larger than `maxSize` is
+split by `chunkBatch`, so 250 messages reach the handler as 100 + 100 + 50 at the default bound.
+`maxWaitMs` accepts 1–60000 (default 1000). NATS requires at least 1000 ms for its fetch expiry.
+Out-of-range bounds throw `RangeError`.
+
+Every built-in broker implements it — natively where the client batches (Kafka `eachBatch`, Redis
+Streams `XREADGROUP COUNT`, NATS `fetch`, Service Bus `receiveMessages`, the Workers platform batch)
+and by accumulation under `maxWaitMs` for RabbitMQ (its batch subscription gets its own channel with
+prefetch `maxSize`, leaving other consumers' prefetch untouched), Pub/Sub (a serial flush; batches
+carry no per-key ordering) and memory. These accumulators make a full batch ready immediately and a
+partial batch ready when the wait bound passes. Handlers on the same subscription run serially. NATS
+and Service Bus batch receive loops retry after transient errors. NATS recreates its consumer.
+Service Bus retries on the same receiver. On the Workers broker wrangler's `max_batch_size` (at
+most 100) and `max_batch_timeout` (at most 60 s) bound the wait there, and a topic with a batch
+subscriber delivers its publishes only to batch subscribers. On the other brokers a batch
+subscription is one more consumer and does not take the topic away from its per-message subscribers.
+
+Ingress behaviours run once per batch with `kind: 'messaging-batch'`, the array as the payload and
+no `headers` member. A custom broker without the method is refused by the plugin's wrapper with
+`BatchConsumptionUnsupportedError` — never a silent per-message fallback. An
+[idempotency-plugin](https://github.com/setu-ts/setu-ts/tree/main/packages/idempotency-plugin)
+allow-listed topic delivered as a batch is refused with a plain `Error` naming the topic: a batch
+envelope carries no per-message idempotency key. Consume it per message, or take it off the
+allow-list.
 
 ## Request-reply
 
@@ -2046,6 +2147,76 @@ marker is already present; `parked` never returns the envelope; `release` writes
 `purge` deletes rows of every status, `parked` included, at most `limit` per status; `verify`
 rejects when the backend cannot serve the inbox; and every method rejects rather than throwing
 synchronously.
+
+## Process managers (sagas)
+
+A saga — a long-running cross-service process with its own state, compensation and timeouts — is not
+built: the durable-workflow libraries already do it (see the
+[durable-runs guide](https://github.com/setu-ts/setu-ts/blob/main/docs/durable-runs.md)). The recipe
+assembles the shipped pieces instead:
+
+- **Once-only handling.** `onIntegrationEvent` with `inbox: { consumer }` creates the inbox marker
+  FIRST inside the handler's transaction, so the step's writes commit at most once per delivery even
+  across redeliveries; every write goes through the supplied unit of work.
+- **State.** The process manager's state lives in an application row written with `updateVersioned`,
+  so a duplicated or late delivery cannot write over a newer version.
+- **Outgoing commands.** They are written through the transactional outbox, so a command and the
+  state advance commit together (see [Transactional outbox](#transactional-outbox)).
+- **Timeouts.** A delayed queue job (`AddJobOptions.delayMs`) publishes or compensates when the
+  deadline passes. SQS caps delays at 900 seconds and Workers queues at 86400 seconds.
+
+```typescript
+import {
+  createDatabaseInboxStore,
+  updateVersioned,
+} from '@setu-ts/database-plugin';
+import type { IUnitOfWork } from '@setu-ts/database-plugin';
+import {
+  defineIntegrationEvent,
+  MessagingPlugin,
+  onIntegrationEvent,
+} from '@setu-ts/messaging-plugin';
+
+declare interface SagaRow {
+  readonly id: string;
+  readonly step: string;
+  readonly version: number;
+}
+
+const orderAccepted = defineIntegrationEvent<{ orderId: string }>({
+  type: 'orders.accepted',
+  version: 1,
+  topic: 'orders.accepted.v1',
+  parse: (value) => {
+    const candidate = value as { orderId?: unknown };
+    if (typeof candidate?.orderId !== 'string') {
+      throw new TypeError('orderAccepted: "orderId" must be a string');
+    }
+    return { orderId: candidate.orderId };
+  },
+});
+
+MessagingPlugin({
+  inbox: { store: createDatabaseInboxStore() },
+  subscriptions: [
+    onIntegrationEvent(
+      orderAccepted,
+      async (payload, _envelope, _metadata, uow: IUnitOfWork) => {
+        // The step's state advances conditionally: a delivery that read a
+        // stale version is refused instead of overwriting the newer row.
+        const repo = uow.getRepository<SagaRow, string>('Saga');
+        const row = await repo.findById(payload.orderId);
+        if (row !== null) {
+          await updateVersioned(repo, row.id, row.version, { step: 'paid' });
+        }
+        // Outgoing commands ride the outbox in this same transaction, and a
+        // delayed queue job carries the deadline.
+      },
+      { inbox: { consumer: 'order-process-manager' } },
+    ),
+  ],
+});
+```
 
 ## Bridging in-process events
 

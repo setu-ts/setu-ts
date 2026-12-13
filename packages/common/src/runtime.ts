@@ -98,6 +98,23 @@ export interface IFileSystem {
    */
   writeFile(path: string, data: Uint8Array): Promise<void>;
   /**
+   * Writes a file incrementally without buffering the whole body. If the
+   * body fails partway, rejects with the source error and may leave a partial
+   * file at this path. If opening the file fails, cancels the body with the
+   * open error and rejects with that error. Write to a temporary path when
+   * publishing atomically.
+   *
+   * @since 0.14.0
+   */
+  writeStream?(path: string, body: ReadableStream<Uint8Array>): Promise<void>;
+  /**
+   * Renames a file. On the same filesystem this publishes a temporary file
+   * atomically at its destination.
+   *
+   * @since 0.14.0
+   */
+  rename?(from: string, to: string): Promise<void>;
+  /**
    * Returns file metadata.
    *
    * @param path - File path
@@ -160,8 +177,11 @@ export interface IWorkerHandle {
    * Posts a structured-clonable message to the worker.
    *
    * @param message - The message payload
+   * @param transfer - Buffers to move instead of copy (Node `transferList`,
+   *   the web `transfer` option); detached in the sender afterwards. The
+   *   parameter is since 0.14.0.
    */
-  postMessage(message: unknown): void;
+  postMessage(message: unknown, transfer?: readonly ArrayBuffer[]): void;
   /**
    * Registers a listener for messages from the worker.
    *

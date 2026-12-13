@@ -14,6 +14,16 @@ import type { WebWorkerLike } from '../../src/adapters/shared/web-worker-host.ts
 class FakeWebWorker implements WebWorkerLike {
   static instances: FakeWebWorker[] = [];
   readonly posted: unknown[] = [];
+  /**
+   * The options object of each post, by index into `posted`; `undefined`
+   * when the post carried none.
+   */
+  readonly postOptions: unknown[] = [];
+  /**
+   * The exact argument count of each post, so a one-argument call stays
+   * distinguishable from one that passes `undefined` explicitly.
+   */
+  readonly postArgCounts: number[] = [];
   terminated = false;
   onmessage: ((event: { data: unknown }) => void) | null = null;
   onerror: ((event: unknown) => void) | null = null;
@@ -27,8 +37,12 @@ class FakeWebWorker implements WebWorkerLike {
     FakeWebWorker.instances.push(this);
   }
 
-  postMessage(message: unknown): void {
+  // Rest parameters, not an optional second parameter: the exact argument
+  // count is asserted, and a real `Worker` sees the same difference.
+  postMessage(message: unknown, ...rest: readonly unknown[]): void {
     this.posted.push(message);
+    this.postOptions.push(rest[0]);
+    this.postArgCounts.push(rest.length + 1);
   }
 
   addEventListener(type: string, listener: (event: unknown) => void): void {
@@ -76,6 +90,28 @@ describe('createWebWorkerHost', () => {
     const handle = host.spawn('file:///x.ts');
     handle.postMessage({ hello: true });
     expect(FakeWebWorker.instances[0].posted).toEqual([{ hello: true }]);
+  });
+
+  it('should forward a transfer list as the web { transfer } option', () => {
+    const host = makeHost(1);
+    const handle = host.spawn('file:///x.ts');
+    const buffer = new ArrayBuffer(4);
+    handle.postMessage({ hello: true }, [buffer]);
+    // The web option form, which Deno and Bun both accept (the Deno-lane
+    // round-trip and the Bun child-process proof in worker-transfer.test.ts
+    // run it against real workers).
+    expect(FakeWebWorker.instances[0].postOptions[0]).toEqual({ transfer: [buffer] });
+    expect(FakeWebWorker.instances[0].postArgCounts[0]).toBe(2);
+  });
+
+  it('should post with one argument when there is no transfer list', () => {
+    // Negative test: with no transfer the post must stay the exact
+    // one-argument call it was before the parameter existed.
+    const host = makeHost(1);
+    const handle = host.spawn('file:///x.ts');
+    handle.postMessage({ hello: true });
+    expect(FakeWebWorker.instances[0].postArgCounts[0]).toBe(1);
+    expect(FakeWebWorker.instances[0].postOptions[0]).toBeUndefined();
   });
 
   it('should unwrap MessageEvent.data for onMessage listeners', () => {

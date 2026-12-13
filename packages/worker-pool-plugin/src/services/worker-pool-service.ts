@@ -181,6 +181,10 @@ export class WorkerPoolService implements IWorkerPool {
    * integer no greater than 2 147 483 647 (the call is rejected, not admitted)
    * @throws {TypeError} When `options.signal` is given and is not an
    * `AbortSignal` (the call is rejected, not admitted)
+   * @throws {RangeError} When `options.transfer` is not an array of
+   * `ArrayBuffer`s, lists the same buffer twice, or lists an already-detached
+   * buffer (the call is rejected, not admitted; the pool validates it before
+   * queuing, and nothing is posted)
    */
   run<TInput, TOutput>(
     taskModule: string,
@@ -191,9 +195,11 @@ export class WorkerPoolService implements IWorkerPool {
     // try, so a throwing getter is a rejection, not a synchronous throw.
     let timeoutMs: unknown;
     let signal: unknown;
+    let transfer: unknown;
     try {
       timeoutMs = options?.timeoutMs;
       signal = options?.signal;
+      transfer = options?.transfer;
       assertTaskTimeout(timeoutMs, 'timeoutMs');
       assertAbortSignal(signal);
     } catch (error) {
@@ -232,6 +238,7 @@ export class WorkerPoolService implements IWorkerPool {
       input,
       timeoutMs as number | undefined,
       signal as AbortSignal | undefined,
+      transfer as readonly ArrayBuffer[] | undefined,
     ) as Promise<TOutput>;
   }
 

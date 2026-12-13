@@ -21,6 +21,8 @@ import type {
 
 import { classDecorator, methodDecorator } from '../metadata/context-bridge.ts';
 import type { SetuClassDecorator, SetuMethodDecorator } from '../metadata/context-bridge.ts';
+import { defer } from '../metadata/pending.ts';
+import { requireDecoratorMetadata } from '../metadata/symbol-metadata.ts';
 
 /**
  * Registers a queue processor for a job name.
@@ -38,6 +40,66 @@ export function Processor(name: string, options?: ProcessOptions): SetuMethodDec
       ...(options !== undefined ? { options } : {}),
     });
   });
+}
+
+/**
+ * The job event an {@linkcode OnJobEvent} method observes. `'failed'` keeps
+ * `ProcessOptions.onFailed`'s meaning: the FINAL attempt only, immediately
+ * before the job is dead-lettered — not every failed attempt.
+ *
+ * @since 0.14.0
+ */
+export type OnJobEventType = 'completed' | 'failed' | 'progress';
+
+/**
+ * Observes one lifecycle event of a job this class processes, mapping onto
+ * the matching `ProcessOptions` callback — `'completed'` → `onCompleted(job,
+ * result)`, `'failed'` → `onFailed(job, error)` (final attempt only),
+ * `'progress'` → `onProgress(job, progress)`. One implementation behind both
+ * forms: the decorator and the option reach the same queue registration.
+ *
+ * Valid on METHODS of a class that has `@Processor` methods. `jobName` may be
+ * omitted only when the class registers exactly one processor. A handler with
+ * no matching processor, a second handler for the same event and name, or a
+ * handler beside the same event's explicit option refuses `start()`, naming
+ * the class and method. TypeScript rejects a class-level use at compile time;
+ * an untyped class-level use refuses `start()` too.
+ *
+ * @param event - Which lifecycle event the method observes
+ * @param jobName - The job name to observe; omitted observes the class's
+ *   only processor
+ * @returns A standard method decorator
+ * @example
+ * ```typescript
+ * class Emails {
+ *   @Processor('send-email')
+ *   async send(job: IJob<{ to: string }>) {
+ *     return mailer.send(job.data);
+ *   }
+ *
+ *   @OnJobEvent('completed')
+ *  audited(job: IJob, result: unknown): void {}
+ * }
+ * ```
+ * @since 0.14.0
+ */
+export function OnJobEvent(event: OnJobEventType, jobName?: string): SetuMethodDecorator {
+  return (_value, context): void => {
+    // A method-only decorator: the class position would record a handler
+    // that is the class itself, so the declaration is carried with a marker
+    // registration refuses at startup, naming the class.
+    const onMethod = context.kind === 'method';
+    const handler = String(context.name);
+    defer(requireDecoratorMetadata(context), (store, target) => {
+      store.addIngress(target, {
+        kind: 'job-event',
+        handler,
+        event,
+        method: onMethod,
+        ...(jobName !== undefined ? { jobName } : {}),
+      });
+    });
+  };
 }
 
 /**

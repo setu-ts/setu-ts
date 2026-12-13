@@ -292,6 +292,7 @@ export function buildTracerHost(opts: BuildTracerHostOptions): TracerHost {
         kind?: number;
         attributes?: Record<string, unknown>;
         parentContext?: TelemetryContext;
+        links?: readonly TelemetryContext[];
         root?: boolean;
       },
     ) {
@@ -301,6 +302,29 @@ export function buildTracerHost(opts: BuildTracerHostOptions): TracerHost {
       }
       if (spanOptions?.kind !== undefined) {
         otelSpanOptions.kind = spanOptions.kind;
+      }
+      // Span links (M149 I5): each context is turned into a link SpanContext
+      // exactly as `parentContext` is below — an invalid context (no trace or
+      // span id) is skipped. Links are independent of the parent, so they are
+      // attached BEFORE the root branch: a root batch span still links them.
+      if (spanOptions?.links !== undefined && spanOptions.links.length > 0) {
+        const api = getOtelApi();
+        if (api) {
+          const otelLinks: Array<{ context: unknown }> = [];
+          for (const link of spanOptions.links) {
+            if (link.traceId && link.spanId) {
+              otelLinks.push({
+                context: {
+                  traceId: link.traceId,
+                  spanId: link.spanId,
+                  traceFlags: parseInt(link.traceFlags ?? '01', 16),
+                  isRemote: true,
+                },
+              });
+            }
+          }
+          if (otelLinks.length > 0) otelSpanOptions.links = otelLinks;
+        }
       }
       // A root span ignores every parent: OTel's own `SpanOptions.root` drops
       // the ACTIVE span, and no parent context is built from `parentContext`,

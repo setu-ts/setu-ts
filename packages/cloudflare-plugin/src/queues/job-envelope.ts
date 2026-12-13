@@ -36,6 +36,14 @@ export interface JobEnvelope<T = unknown> {
   /** Attempts allowed before the job is dropped, when the caller set one. */
   readonly maxAttempts?: number;
   /**
+   * Each attempt's time limit in milliseconds, carried from
+   * `AddJobOptions.timeoutMs` and enforced at dispatch by the consumer
+   * (since 0.14.0). Additive and OPTIONAL, for the same version-skew reason
+   * as `headers`: a consumer on older code ignores it, and a consumer on
+   * newer code reads an older message as carrying no limit.
+   */
+  readonly timeoutMs?: number;
+  /**
    * Transport headers the caller passed to {@linkcode IQueue.add}, delivered
    * back as {@linkcode IJob.headers}.
    *
@@ -58,6 +66,7 @@ export interface JobEnvelope<T = unknown> {
  * @param data - The caller's payload
  * @param maxAttempts - Attempt cap, when the caller set one
  * @param headers - Transport headers the caller supplied, when any
+ * @param timeoutMs - Attempt time limit, when the caller set one
  * @returns The envelope to send as the message body
  * @internal
  */
@@ -67,6 +76,7 @@ export function encodeJobEnvelope<T>(
   data: T,
   maxAttempts?: number,
   headers?: Readonly<Record<string, string>>,
+  timeoutMs?: number,
 ): JobEnvelope<T> {
   return {
     v: ENVELOPE_VERSION,
@@ -78,6 +88,7 @@ export function encodeJobEnvelope<T>(
     // carried no channel, which a present-but-undefined property would deny.
     ...(maxAttempts === undefined ? {} : { maxAttempts }),
     ...(headers === undefined ? {} : { headers }),
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
   };
 }
 
@@ -124,6 +135,11 @@ export function readEnvelopeHeaders(value: unknown): Readonly<Record<string, str
 export function isJobEnvelope(body: unknown): body is JobEnvelope {
   if (typeof body !== 'object' || body === null) return false;
   const record = body as Record<string, unknown>;
+  // Fix L9: `timeoutMs` is deliberately NOT shape-checked here. A typed
+  // producer serializing an absent field sends `null`, and reading that as
+  // "not an envelope" would dead-letter the job unrun; the consumer's
+  // `envelopeTimeoutMs` narrows whatever arrives to a usable limit, and
+  // anything else is simply no limit.
   return (
     record.v === ENVELOPE_VERSION &&
     typeof record.name === 'string' &&

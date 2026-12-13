@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   adaptServiceBusModule,
+  type IServiceBusReceiver,
   type ServiceBusSdkModule,
 } from '../../src/brokers/service-bus-broker.ts';
 
@@ -1261,5 +1262,151 @@ describe('adaptServiceBusModule — delivered metadata (X28-4)', () => {
     const delivered = received as unknown as Record<string, unknown>;
     expect('messageId' in delivered).toBe(false);
     expect('timestamp' in delivered).toBe(false);
+  });
+
+  /** Builds a fake SDK module whose single receiver is the supplied one. */
+  function moduleWith(receiver: IServiceBusReceiver): ServiceBusSdkModule {
+    const mod = {} as ServiceBusSdkModule;
+    mod.ServiceBusClient = class {
+      createSender() {
+        return { sendMessages: () => Promise.resolve(), close: () => Promise.resolve() };
+      }
+      createReceiver(_topicName: string, _subscriptionName: string) {
+        return receiver;
+      }
+      close() {
+        return Promise.resolve();
+      }
+    };
+    mod.ServiceBusAdministrationClient = class {
+      createSubscription() {
+        return Promise.resolve();
+      }
+      deleteSubscription() {
+        return Promise.resolve();
+      }
+    };
+    return mod;
+  }
+
+  // M149 D8 (gate 6): the REAL transport's openBatch, driven through
+  // adaptServiceBusModule with the fake SDK client — the injected-transport
+  // batch tests bypass this code, so it needs its own proof.
+  it('openBatch maps receiveMessages deliveries and settles through the SDK (gate 6)', async () => {
+    const calls: Array<{ method: string; args: unknown[] }> = [];
+    const enqueued = new Date('2026-01-01T00:00:00.000Z');
+    const raw1 = {
+      body: '{"n":1}',
+      applicationProperties: { 'x-trace': '1' },
+      messageId: 'm1',
+      enqueuedTimeUtc: enqueued,
+      deliveryCount: 2,
+    };
+    const raw2 = { body: '{"n":2}' };
+    const receiver: IServiceBusReceiver = {
+      subscribe: () => ({ close: () => Promise.resolve() }),
+      completeMessage: (message) => {
+        calls.push({ method: 'completeMessage', args: [message] });
+        return Promise.resolve();
+      },
+      abandonMessage: (message) => {
+        calls.push({ method: 'abandonMessage', args: [message] });
+        return Promise.resolve();
+      },
+      deadLetterMessage: (message, options) => {
+        calls.push({ method: 'deadLetterMessage', args: [message, options] });
+        return Promise.resolve();
+      },
+      receiveMessages: (maxMessageCount, options) => {
+        calls.push({ method: 'receiveMessages', args: [maxMessageCount, options] });
+        return Promise.resolve([raw1, raw2]);
+      },
+      close: () => {
+        calls.push({ method: 'receiverClose', args: [] });
+        return Promise.resolve();
+      },
+    };
+    const transport = adaptServiceBusModule(moduleWith(receiver), {
+      connectionString: 'Endpoint=sb://demo/',
+      adminConnectionString: 'Endpoint=sb://demo/',
+    });
+    const openBatch = transport.openBatch;
+    if (openBatch === undefined) throw new Error('the real transport provides openBatch');
+    const batch = await openBatch('orders', 'workers');
+    const messages = await batch.receive(10, 1000);
+
+    // The page bound and the server wait bound ride the receiveMessages call.
+    expect(calls.find((call) => call.method === 'receiveMessages')?.args).toEqual([
+      10,
+      { maxWaitTimeInMs: 1000 },
+    ]);
+    expect(messages).toHaveLength(2);
+    // The first raw carries every optional field; the mapping preserves each.
+    expect(messages[0].payload).toBe('{"n":1}');
+    expect(messages[0].applicationProperties).toEqual({ 'x-trace': '1' });
+    expect(messages[0].messageId).toBe('m1');
+    expect(messages[0].timestamp).toEqual(enqueued);
+    expect(messages[0].deliveryCount).toBe(2);
+    // The second raw carries none: the mapping omits each optional member.
+    expect(messages[1].payload).toBe('{"n":2}');
+    expect(messages[1].messageId).toBeUndefined();
+    expect(messages[1].timestamp).toBeUndefined();
+    expect(messages[1].deliveryCount).toBeUndefined();
+
+    // Settlement routes through the SDK methods with the raw message.
+    await messages[0].complete();
+    await messages[1].abandon();
+    await messages[1].deadLetter?.('setu-not-retryable');
+    await batch.close();
+
+    expect(
+      calls.filter((call) => call.method === 'completeMessage').map((call) => call.args[0]),
+    ).toEqual([raw1]);
+    expect(
+      calls.filter((call) => call.method === 'abandonMessage').map((call) => call.args[0]),
+    ).toEqual([raw2]);
+    expect(calls.filter((call) => call.method === 'deadLetterMessage')).toEqual([
+      { method: 'deadLetterMessage', args: [raw2, { deadLetterReason: 'setu-not-retryable' }] },
+    ]);
+    expect(calls.some((call) => call.method === 'receiverClose')).toBe(true);
+  });
+
+  it('openBatch receive refuses when the receiver cannot page (gate 6)', async () => {
+    const receiver: IServiceBusReceiver = {
+      subscribe: () => ({ close: () => Promise.resolve() }),
+      completeMessage: () => Promise.resolve(),
+      abandonMessage: () => Promise.resolve(),
+      close: () => Promise.resolve(),
+    };
+    const transport = adaptServiceBusModule(moduleWith(receiver), {
+      connectionString: 'Endpoint=sb://demo/',
+      adminConnectionString: 'Endpoint=sb://demo/',
+    });
+    const openBatch = transport.openBatch;
+    if (openBatch === undefined) throw new Error('the real transport provides openBatch');
+    const batch = await openBatch('orders', 'workers');
+    await expect(batch.receive(10, 1000)).rejects.toThrow(/does not support receiveMessages/u);
+    await batch.close();
+  });
+
+  it('openBatch omits deadLetter when the receiver cannot dead-letter (gate 6)', async () => {
+    const receiver: IServiceBusReceiver = {
+      subscribe: () => ({ close: () => Promise.resolve() }),
+      completeMessage: () => Promise.resolve(),
+      abandonMessage: () => Promise.resolve(),
+      receiveMessages: () => Promise.resolve([{ body: '{"n":1}' }]),
+      close: () => Promise.resolve(),
+    };
+    const transport = adaptServiceBusModule(moduleWith(receiver), {
+      connectionString: 'Endpoint=sb://demo/',
+      adminConnectionString: 'Endpoint=sb://demo/',
+    });
+    const openBatch = transport.openBatch;
+    if (openBatch === undefined) throw new Error('the real transport provides openBatch');
+    const batch = await openBatch('orders', 'workers');
+    const messages = await batch.receive(10, 1000);
+    expect(messages[0].payload).toBe('{"n":1}');
+    expect(messages[0].deadLetter).toBeUndefined();
+    await batch.close();
   });
 });

@@ -55,6 +55,7 @@ import {
   resolveQueueServiceOptions,
 } from '../services/queue-service.ts';
 import { resolveSqsRequestTimeout } from '../adapters/sqs-faults.ts';
+import { resolveResultsOptions } from '../state/job-record.ts';
 import { withIngressBehaviors } from '../processors/job-processor.ts';
 import { QueueCollector } from '../metrics/queue-collector.ts';
 import { TracedQueue } from '../tracing/traced-queue.ts';
@@ -110,6 +111,16 @@ export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
     ) {
       throw new TypeError('queue-plugin: options.persistentMessages must be a boolean');
     }
+  }
+  // Plan M149 D2 (§4.1): the adapters without a store keep no job records, so
+  // a `results` option there is refused at construction instead of silently
+  // ignored. The bounds are validated for every adapter here.
+  const results = resolveResultsOptions(options?.results);
+  if (options?.results !== undefined && (adapterType === 'rabbitmq' || adapterType === 'sqs')) {
+    throw new Error(
+      `queue-plugin: options.results is not supported by the ${adapterType} adapter, which ` +
+        'keeps no job records; keep results from an onCompleted handler instead',
+    );
   }
 
   const diagnosticsPolicy =
@@ -192,7 +203,12 @@ export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
 
       switch (adapterType) {
         case 'memory':
-          adapter = new MemoryQueue();
+          adapter = new MemoryQueue({
+            // The clock is what timestamps the job records and applies their
+            // retention (plan M149 D2); read at call time.
+            now: () => ctx.runtime.now(),
+            ...(results === undefined ? {} : { results }),
+          });
           break;
         case 'redis': {
           const client = options?.client;
@@ -209,6 +225,10 @@ export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
             ...(options?.commandTimeoutMs === undefined
               ? {}
               : { commandTimeoutMs: options.commandTimeoutMs }),
+            ...(results === undefined ? {} : { results }),
+            // Read at call time, not captured here (the M52b rule): a logger
+            // registered after this plugin still receives the warning.
+            reportWarning: (message: string) => ctx.logger?.warn(message),
             // The built client's reconnect failures go to the logger (read at
             // call time) rather than being dropped.
             connectionErrorReporter: createConnectionErrorReporter({
@@ -289,6 +309,7 @@ export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
       const serviceOptions = {
         ...(options?.health === undefined ? {} : { health: options.health }),
         ...(options?.retryDelayMs === undefined ? {} : { retryDelayMs: options.retryDelayMs }),
+        ...(results === undefined ? {} : { results }),
         defaultMaxAttempts,
         pollIntervalMs,
         drainTimeoutMs,

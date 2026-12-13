@@ -16,6 +16,9 @@ import { registerRoutedPublish, routedPublishAvailable } from '../brokers/publis
  */
 
 import type {
+  BatchMessage,
+  BatchMessageHandler,
+  BatchSubscribeOptions,
   IIngressBehavior,
   IngressContext,
   IRuntimeServices,
@@ -233,6 +236,62 @@ export class PipelinedBroker implements MessageBrokerAdapter {
         return gate === undefined
           ? dispatch(message, metadata)
           : this.#throughGate(gate).then(() => dispatch(message, metadata));
+      },
+      options,
+    );
+  }
+
+  /**
+   * Subscribes in batches through the underlying broker with the batch handler
+   * wrapped in the behaviour chain (M149 D8, R5). The envelope is built PER
+   * BATCH and carries `kind: 'messaging-batch'`, the topic as `name`, the
+   * readonly array of {@linkcode BatchMessage}s as `payload`, and the
+   * subscription's consumer identity. There is deliberately NO `headers` (each
+   * message has its own, read from `BatchMessage.metadata`) and NO `attempt`
+   * (brokers redeliver and none tracks a delivery count). Behaviours matching
+   * `'messaging'` do not run on a batch — the envelope's `kind` is what tells
+   * them apart. Settlement stays the underlying broker's: this wrapper only
+   * runs the chain around the handler and returns its rejection unchanged.
+   *
+   * @typeParam T - The message payload type
+   * @param topic - Source topic
+   * @param handler - Invoked per batch
+   * @param options - Batch bounds and consumer group behavior
+   * @returns The active subscription
+   * @throws {RangeError} As a rejected promise when the batch bounds are out
+   *   of range, before anything subscribes
+   * @since 0.14.0
+   */
+  subscribeBatch<T>(
+    topic: string,
+    handler: BatchMessageHandler<T>,
+    options?: BatchSubscribeOptions,
+  ): Promise<ISubscription> {
+    const consumer =
+      options?.queue ?? `subscription:${this.#subscriptionIdPrefix}:${++this.#subscriptions}`;
+
+    const dispatchBatch = (messages: readonly BatchMessage<unknown>[]): void | Promise<void> => {
+      if (this.#behaviors.length === 0) {
+        return handler(messages as readonly BatchMessage<T>[]);
+      }
+      const envelope: IngressContext = {
+        kind: 'messaging-batch',
+        name: topic,
+        payload: messages as readonly BatchMessage<T>[],
+        consumer,
+      };
+      return composeBehaviorChain<IngressContext, void>(envelope, this.#behaviors, () =>
+        Promise.resolve(handler(messages as readonly BatchMessage<T>[])),
+      );
+    };
+
+    return this.#broker.subscribeBatch(
+      topic,
+      (messages) => {
+        const gate = this.#chainReady;
+        return gate === undefined
+          ? dispatchBatch(messages)
+          : this.#throughGate(gate).then(() => dispatchBatch(messages));
       },
       options,
     );

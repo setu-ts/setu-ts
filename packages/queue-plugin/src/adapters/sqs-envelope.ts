@@ -9,6 +9,14 @@ export interface ISqsEnvelope<T = unknown> {
   readonly name: string;
   readonly data: T;
   readonly maxAttempts?: number;
+  /**
+   * Each attempt's time limit in milliseconds, carried from
+   * `AddJobOptions.timeoutMs` so the limit survives redelivery. Envelope
+   * version stays at one: a consumer on older code ignores the field, and a
+   * consumer on newer code reads an older message as carrying no limit.
+   * @since 0.14.0
+   */
+  readonly timeoutMs?: number;
   readonly headers?: unknown;
 }
 
@@ -66,6 +74,14 @@ export function decodeSqsEnvelope(
       value.maxAttempts < 1)
   )
     return { ok: false, reason: 'invalid envelope maxAttempts' };
+  if (
+    value.timeoutMs !== undefined &&
+    (typeof value.timeoutMs !== 'number' ||
+      !Number.isInteger(value.timeoutMs) ||
+      value.timeoutMs < 1 ||
+      value.timeoutMs > 2147483647)
+  )
+    return { ok: false, reason: 'invalid envelope timeoutMs' };
   return { ok: true, envelope: value as unknown as ISqsEnvelope };
 }
 

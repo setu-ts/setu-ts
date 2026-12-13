@@ -465,6 +465,10 @@ export {
   MAX_PUBLISH_HEADERS,
   MAX_PUBLISH_ID_BYTES,
   ORDERING_KEY_HEADER,
+  DEFAULT_BATCH_MAX_SIZE,
+  DEFAULT_BATCH_MAX_WAIT_MS,
+  parseBatchSubscribeOptions,
+  chunkBatch,
   parsePublishOptions,
   publishHeaderNameProblem,
   publishHeaderValueProblem,
@@ -473,8 +477,12 @@ export {
   RESERVED_HEADER_PREFIXES,
 } from './services/messaging.ts';
 export type {
+  BatchMessage,
+  BatchMessageHandler,
+  BatchSubscribeOptions,
   IMessageBroker,
   ISubscription,
+  ParsedBatchBounds,
   MessageHandler,
   MessageMetadata,
   ParsedPublishOptions,
@@ -488,7 +496,11 @@ export type {
   IJob,
   IQueue,
   JobProcessor,
+  JobProgress,
+  JobState,
+  JobStateRecord,
   ProcessOptions,
+  QueueRateLimit,
   RecurringOptions,
 } from './services/queue.ts';
 export type { ISecretManager } from './services/secrets.ts';
@@ -526,9 +538,32 @@ export type {
 // Circuit-breaker trip rule (the SDK client's breaker runs on it)
 export { breakerPolicyRangeError, createBreakerWindow } from './services/breaker-window.ts';
 export type { IBreakerWindow } from './services/breaker-window.ts';
-export type { IStorage, PutObjectOptions, SignedUrlOptions } from './services/storage.ts';
-export type { IMailer, MailAttachment, MailMessage } from './services/mail.ts';
-export type { ChannelSendResult, INotifier, NotificationMessage } from './services/notification.ts';
+export type {
+  IStorage,
+  PutObjectOptions,
+  SignedUpload,
+  SignedUploadUrlOptions,
+  SignedUrlOptions,
+} from './services/storage.ts';
+export type {
+  IMailer,
+  IMailEventSource,
+  MailAttachment,
+  MailEnvelope,
+  MailEvent,
+  MailInterceptor,
+  MailMessage,
+} from './services/mail.ts';
+export type {
+  ChannelSendResult,
+  INotificationInbox,
+  INotificationStore,
+  INotifier,
+  NotificationListOptions,
+  NotificationMessage,
+  NotificationPage,
+  StoredNotification,
+} from './services/notification.ts';
 export type { FlagContext, IFeatureFlags } from './services/feature-flags.ts';
 export type {
   IMultiTenancyService,
@@ -884,6 +919,7 @@ export type {
   WorkerTaskRequest,
 } from './services/worker-pool.ts';
 export {
+  assertTransferList,
   isWorkerReadySignal,
   isWorkerTaskReply,
   isWorkerTaskRequest,
@@ -909,6 +945,20 @@ export {
 export type { BackendFault } from './errors/backend-fault.ts';
 // Storage object not found (M143r) — the 404-hinted error every storage backend throws
 export { StorageObjectNotFoundError } from './errors/storage-object-not-found.ts';
+// Background work and app services (M149): named refusals shared by the queue,
+// messaging and storage implementations
+export {
+  JobPriorityUnsupportedError,
+  JobStateUnavailableError,
+  JobTimeoutError,
+  QueueRateLimitUnsupportedError,
+  QueueShutdownError,
+} from './errors/queue.ts';
+export {
+  BatchConsumptionUnsupportedError,
+  ScheduledDeliveryUnsupportedError,
+} from './errors/messaging.ts';
+export { StorageOperationUnsupportedError } from './errors/storage-operation-unsupported.ts';
 
 export { ReconnectSupervisor, fullJitterDelay } from './reconnect/reconnect-supervisor.ts';
 export type {

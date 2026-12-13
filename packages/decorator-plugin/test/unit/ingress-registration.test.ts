@@ -52,6 +52,7 @@ function queueDouble(recorded: RecordedProcessor[]): IQueue {
     process(name, processor, options): void {
       recorded.push({ name, processor, options });
     },
+    getJob: () => Promise.resolve(null),
   };
 }
 

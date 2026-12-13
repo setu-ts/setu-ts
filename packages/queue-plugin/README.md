@@ -183,6 +183,115 @@ queue.process<SendEmail>(
 );
 ```
 
+### Job timeouts
+
+`timeoutMs` bounds one attempt, per job (`AddJobOptions.timeoutMs`) or per name
+(`ProcessOptions.timeoutMs`, the default for that name). At the deadline the queue aborts the job's
+`signal` with a `JobTimeoutError` and settles the attempt as failed — retried, or dead-lettered on
+the last attempt — while the concurrency slot stays held until the processor returns, so a processor
+that ignores the signal cannot multiply. Pass `job.signal` to `fetch`, drivers and loops so the work
+actually stops. A processor still running a full `timeoutMs` after the abort logs one warning per
+attempt. A shutdown drain that elapses (`drainTimeoutMs`) aborts every running job with a
+`QueueShutdownError` reason; such an attempt is requeued without spending an attempt and without
+`onFailed`. There is no default timeout.
+
+```typescript
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IQueue } from '@setu-ts/common';
+
+const queue = ctx.services.get<IQueue>(CAPABILITIES.QUEUE);
+
+await queue.add('report', { url: 'https://example.com' }, { timeoutMs: 30_000 });
+
+queue.process<{ url: string }>(
+  'report',
+  async (job) => {
+    const response = await fetch(job.data.url, { signal: job.signal });
+    return response.status;
+  },
+  { timeoutMs: 60_000 },
+);
+```
+
+### Progress, results and job state
+
+A processor's resolved value is the job's result, and `job.updateProgress()` reports progress (a
+number from 0 to 100, or a JSON object up to 4 KiB). The memory and Redis adapters keep a job record
+— state, progress, result, attempts and timestamps — that `getJob(name, id)` reads; completed
+records are kept 24 hours and failed ones 7 days, bounded by the `results` option (`maxBytes`
+default 64 KiB, `maxRecords`, `retainCompletedMs`, `retainFailedMs`; `results: false` keeps nothing
+and `getJob` refuses). RabbitMQ, SQS and Workers reject `getJob` with `JobStateUnavailableError`;
+progress and results still reach the lifecycle handlers there. Redis also refuses `getJob` when the
+client lacks `eval`. A result that does not round-trip as JSON, or exceeds `maxBytes`, completes the
+job without storing a result and warns once. `updateProgress` writes are not coalesced.
+
+```typescript
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IQueue, JobStateRecord } from '@setu-ts/common';
+
+const queue = ctx.services.get<IQueue>(CAPABILITIES.QUEUE);
+
+queue.process<{ rows: number }>(
+  'import',
+  async (job) => {
+    await job.updateProgress(10);
+    return { imported: job.data.rows };
+  },
+);
+
+const record: JobStateRecord | null = await queue.getJob('import', 'job-id');
+```
+
+### Lifecycle handlers
+
+`ProcessOptions` carries `onCompleted(job, result)` — after the acknowledgement and the record write
+— and `onProgress(job, progress)`, beside the existing final-attempt-only `onFailed(job, error)`.
+The handlers run in the process that ran the job; a throw is logged and swallowed, as `onFailed`
+already is.
+
+### Priorities
+
+`AddJobOptions.priority` is a whole number from 0 to 9; larger runs first, and 0 is the default.
+Priority orders jobs that are due; a delayed job joins its priority level when it becomes due.
+Memory sorts by priority then due time. Redis keeps one ready set per level with `eval`. Without
+`eval`, Redis refuses priorities above 0 with `JobPriorityUnsupportedError`. RabbitMQ declares the
+`.ready` queue with `x-max-priority: 9` — an existing non-priority `.ready` queue fails to
+redeclare, so delete it before upgrading (the upgrade guide carries the step). SQS and Workers
+refuse a priority above 0 with `JobPriorityUnsupportedError`; on SQS, use one queue name per
+priority level.
+
+### Rate limits
+
+`ProcessOptions.limiter` — `{ max, durationMs }` — is a sliding window: at most `max` jobs start in
+any `durationMs` window per job name when instances use the same settings. Memory keeps the window
+in process. Redis shares the window across instances, and each instance applies its own `limiter` on
+every reserve. Each instance warns once per job name and setting when it sees a different setting.
+During a rolling deploy that changes only `max`, the effective limit lies between the old and new
+values. A job held back keeps its attempt count. With a `limiter`, `process()` throws
+`QueueRateLimitUnsupportedError` on RabbitMQ, SQS, Workers and a Redis client without `eval`.
+
+On Redis, the shared window is pruned by the longest `durationMs` any instance has used. Once one
+instance uses a long window, the window keeps that many starts until the rate config hash expires,
+which is twice that duration after the last reserve. A shorter `durationMs` still counts only its
+own window. To reset sooner, delete the job name's rate config key, `<keyPrefix><name>:rate:config`
+(`queue:<name>:rate:config` by default).
+
+```typescript
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IQueue } from '@setu-ts/common';
+
+const queue = ctx.services.get<IQueue>(CAPABILITIES.QUEUE);
+
+queue.process<{ url: string }>(
+  'report',
+  async (job) => {
+    const response = await fetch(job.data.url, { signal: job.signal });
+    return response.status;
+  },
+  { limiter: { max: 10, durationMs: 60_000 } },
+);
+```
+
 ### Recurring Jobs
 
 ```typescript
@@ -215,15 +324,16 @@ await queue.addRecurring('cleanup', {}, { cron: '0 0 * * *' }); // Daily at midn
 | `persistentMessages` | `boolean`                                                            | `true`                     | Publish every job persistent so it survives a RabbitMQ restart (adapter `rabbitmq` only); `false` restores the pre-0.9.0 transient publishes                                                                                                                                                                                          |
 | `publishTimeoutMs`   | `number`                                                             | `15000`                    | Bound on one job publish, including its broker confirm (adapter `rabbitmq` only); `0` disables it                                                                                                                                                                                                                                     |
 | `processors`         | `readonly QueueProcessorEntry[]`                                     | —                          | Declarative `process()` registrations. A `QueueProcessorDefinition` is `{ name, processor, options? }`; factories resolve at `onInit`.                                                                                                                                                                                                |
+| `results`            | `QueueResultsOptions \| false`                                       | —                          | Job-record bounds for `getJob`: `maxBytes` (64 KiB), `retainCompletedMs` (24 h), `retainFailedMs` (7 days), `maxRecords` (memory, 1000 per name); `false` keeps no records and `getJob` refuses. A `MemoryQueue` needs a clock to keep records. RabbitMQ and SQS refuse this option at plugin construction.                           |
 | `behaviors`          | `readonly (IIngressBehavior \| RegistryFactory<IIngressBehavior>)[]` | —                          | Chain around every processor. It sees `kind: 'queue'`, job name, the delivered job, and its attempt count.                                                                                                                                                                                                                            |
 | `diagnostics`        | `QueueDiagnosticsOptions`                                            | — (disabled)               | Opt-in minimized attempt and depth observations for the diagnostics connector (M98f) — see below.                                                                                                                                                                                                                                     |
 
 Two options this table used to list do not exist and never did: `region` (SQS configuration lives
 under `sqs`) and `queues` (RabbitMQ derives its queue names from `prefix`).
 
-`QueueProcessorDefinition<T = unknown>` uses method syntax:
-`processor(job: IJob<T>): void | Promise<void>`. Typed payload processors fit the declarative list,
-and methods retain their definition as `this`. The processor member is writable.
+`QueueProcessorDefinition<T = unknown>` uses method syntax: `processor(job: IJob<T>): unknown`. Its
+resolved value is the job result. Typed payload processors fit the declarative list, and methods
+retain their definition as `this`. The processor member is writable.
 
 Declarative processors coexist with imperative `queue.process()` calls. Behaviours run in declared
 order; a short circuit acknowledges the job, while a throw follows the existing retry, final
@@ -241,6 +351,74 @@ every refusal consumes an attempt. With the default 3 attempts and the 2 s / 4 s
 span is 6 s, shorter than the default 30 s ingress lease, so a crashed holder's job is dead-lettered
 rather than retried. For a job name you make idempotent, keep the queue's retry span ABOVE the
 lease: with the default backoff that means `defaultMaxAttempts ≥ 6`.
+
+## Chains and batches
+
+Flows, chains and batches are not built: every analogue needs atomic parent-and-child state on one
+store, which RabbitMQ and SQS cannot give. Two recipes cover the common shapes with the pieces that
+ship.
+
+**A chain** enqueues its next step from inside the processor, before it returns — at-least-once, so
+a retry can duplicate the enqueue and each step's work stays idempotent:
+
+```typescript
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IQueue } from '@setu-ts/common';
+
+const queue = ctx.services.get<IQueue>(CAPABILITIES.QUEUE);
+
+interface ThumbStep {
+  readonly imageKey: string;
+  readonly width: number;
+  readonly nextWidths: readonly number[];
+}
+declare function resizeAndStore(imageKey: string, width: number): Promise<string>;
+
+queue.process<ThumbStep>('thumb', async (job) => {
+  const { imageKey, width, nextWidths } = job.data;
+  const thumbnailKey = await resizeAndStore(imageKey, width);
+  const [nextWidth, ...remainingWidths] = nextWidths;
+  if (nextWidth !== undefined) {
+    await queue.add('thumb', { imageKey, width: nextWidth, nextWidths: remainingWidths });
+  }
+  return { thumbnailKey };
+});
+```
+
+**A batch** records stable step IDs in an application row. Pass the same `stepId` on retries and
+duplicate enqueues. After a step succeeds, call `markStepDone` to record its ID. A version conflict
+re-reads the IDs before trying the update again.
+
+```typescript
+import { updateVersioned, VersionConflictError } from '@setu-ts/database-plugin';
+import type { IDatabaseService } from '@setu-ts/database-plugin';
+
+declare const database: IDatabaseService;
+interface BatchRow {
+  readonly id: string;
+  readonly finishedStepIds: readonly string[];
+  readonly version: number;
+}
+
+const repo = database.getRepository<BatchRow, string>('Batch');
+
+async function markStepDone(batchId: string, stepId: string): Promise<number> {
+  for (;;) {
+    const row = await repo.findById(batchId);
+    if (row === null) throw new Error('the batch row is missing');
+    if (row.finishedStepIds.includes(stepId)) return row.finishedStepIds.length;
+
+    try {
+      const updated = await updateVersioned(repo, row.id, row.version, {
+        finishedStepIds: [...row.finishedStepIds, stepId],
+      });
+      return updated.finishedStepIds.length;
+    } catch (error) {
+      if (!(error instanceof VersionConflictError)) throw error;
+    }
+  }
+}
+```
 
 ## Shutdown drain
 
@@ -315,12 +493,10 @@ zero.
 
 ## Seeing a job that failed for the last time
 
-A job that exhausts its attempts is dead-lettered by every adapter unless SQS explicitly discards it
-through `deadLetterQueues[name]: false` (otherwise on SQS, to the target named by `deadLetterQueues`
-or the queue's redrive policy; see [SQS Retry and DLQ](#sqs-retry-and-dlq)), and used to be
-reachable only by opening a Redis client: `IQueue` has no `getJob` and no dead-letter accessor, the
-health payload was `{"adapter":"RedisQueue"}`, and `/metrics` carried no queue series at all. Three
-surfaces answer different questions about it:
+`IQueue.getJob(name, id)` reads a failed job's retained record on memory and Redis when records are
+enabled. Redis needs a client with `eval`. The dead-letter queue itself has no accessor on `IQueue`.
+For SQS dead-letter routing, see [SQS Retry and DLQ](#sqs-retry-and-dlq). The following surfaces
+report final failures and queue depth:
 
 | Surface                                  | Answers                                                               |
 | ---------------------------------------- | --------------------------------------------------------------------- |

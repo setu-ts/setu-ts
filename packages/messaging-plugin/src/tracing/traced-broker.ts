@@ -3,6 +3,9 @@ import { registerRoutedPublish, routedPublishAvailable } from '../brokers/publis
 
 import {
   contextToTraceparent,
+  type BatchMessage,
+  type BatchMessageHandler,
+  type BatchSubscribeOptions,
   type ISubscription,
   type ITelemetryService,
   type MessageHandler,
@@ -12,6 +15,7 @@ import {
   type RequestOptions,
   type SubscribeOptions,
   TELEMETRY_CONTEXT_OPAQUE,
+  type TelemetryContext,
   TRACEPARENT_HEADER,
 } from '@setu-ts/common';
 import type { MessageBrokerAdapter } from '../brokers/message-broker.ts';
@@ -109,6 +113,52 @@ export class TracedBroker implements MessageBrokerAdapter {
     );
   }
 
+  /**
+   * Forwards {@linkcode IMessageBroker.subscribeBatch} with ONE consumer span
+   * per batch (M149 D8, R5/I5): the span wraps the whole handler invocation,
+   * not one span per message. It has NO parent — it roots its own trace — and
+   * offers one LINK per message's propagated context, so the batch is
+   * summarized by its own trace while staying linked to each message's trace.
+   * The OpenTelemetry SDK keeps at most `linkCountLimit` links per span (128
+   * by default, `OTEL_SPAN_LINK_COUNT_LIMIT` or the tracer provider's
+   * `spanLimits` to change it): each link past the limit drops the OLDEST
+   * one, so a batch larger than that limit (`maxSize` goes up to 1000)
+   * stays linked to its last messages only.
+   *
+   * @typeParam T - The message payload type
+   * @param topic - Source topic
+   * @param handler - Invoked per batch
+   * @param options - Batch bounds and consumer group behavior
+   * @returns The active subscription
+   * @since 0.14.0
+   */
+  subscribeBatch<T>(
+    topic: string,
+    handler: BatchMessageHandler<T>,
+    options?: BatchSubscribeOptions,
+  ): Promise<ISubscription> {
+    return this.#broker.subscribeBatch(
+      topic,
+      (messages: readonly BatchMessage<unknown>[]) => {
+        const links = messageContexts(messages);
+        return this.#telemetry.withSpan(
+          `receive ${topic}`,
+          async () => await handler(messages as readonly BatchMessage<T>[]),
+          {
+            kind: 'consumer',
+            attributes: this.#attributes(topic, 'receive'),
+            // The batch span has NO parent (M149 I5): it summarizes every
+            // message, so it roots its own trace and LINKS each message's
+            // propagated context instead of parenting to the first message.
+            root: true,
+            ...(links.length > 0 ? { links } : {}),
+          },
+        );
+      },
+      options,
+    );
+  }
+
   request<TReq, TRes>(topic: string, message: TReq, options?: RequestOptions): Promise<TRes> {
     return this.requestWithHeaders(topic, message, {}, options);
   }
@@ -171,4 +221,25 @@ export class TracedBroker implements MessageBrokerAdapter {
       'messaging.operation': operation,
     };
   }
+}
+
+/**
+ * The propagated contexts of EVERY message of a batch that carries a
+ * parseable `traceparent`, in delivery order — the links of the per-batch
+ * consumer span (M149 D8, R5/I5). An invalid or absent header parses to an
+ * opaque context with no span identity, which links nothing, so the search
+ * skips it.
+ *
+ * @param messages - The batch, in delivery order
+ * @returns The contexts carrying a span identity, in delivery order
+ */
+function messageContexts(messages: readonly BatchMessage<unknown>[]): TelemetryContext[] {
+  const contexts: TelemetryContext[] = [];
+  for (const message of messages) {
+    const context = parseTraceparentToContext(
+      message.metadata.headers?.[TRACEPARENT_HEADER] ?? null,
+    );
+    if (context.traceId !== undefined && context.spanId !== undefined) contexts.push(context);
+  }
+  return contexts;
 }

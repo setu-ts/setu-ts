@@ -17,13 +17,26 @@ import {
   type IJob,
   type IQueue,
   type JobProcessor,
+  type JobProgress,
+  type JobStateRecord,
+  JobStateUnavailableError,
   type ProcessOptions,
+  type QueueRateLimit,
+  QueueRateLimitUnsupportedError,
   type RecurringOptions,
 } from '@setu-ts/common';
 import type { IRuntimeServices, QueueDepthScope, TimerHandle } from '@setu-ts/common';
-import type { QueueAdapter, QueueDepths } from '../adapters/queue-adapter.ts';
+import type { QueueAdapter, QueueDepths, ReserveOptions } from '../adapters/queue-adapter.ts';
 import type { QueuePluginOptions, StoredJob, StoredRecurring } from '../interfaces/index.ts';
 import { notifyFailed, runJob, toJob } from '../processors/job-processor.ts';
+import { AttemptTimeout } from '../processors/job-timeout.ts';
+import {
+  DEFAULT_RESULT_MAX_BYTES,
+  JOB_RESULT_NOT_SERIALIZABLE,
+  encodeJobProgress,
+  encodeJobResult,
+  type QueueResultsOptions,
+} from '../state/job-record.ts';
 import { SqsDeadLetterTargetMissingError } from '../errors.ts';
 import { toReportableError } from './reportable-error.ts';
 import type { JobOutcome } from '../processors/job-processor.ts';
@@ -37,6 +50,9 @@ import type {
 
 /** Reachability outcome cache lifetime for the health probe (M90b), in ms. */
 const PROBE_TTL_MS = 5000;
+
+/** The cap on the pending-late-warning set. */
+const MAX_PENDING_LATE_WARNINGS = 1_000;
 
 /** Per-probe timeout (M90b), in milliseconds. A slower probe counts as unreachable. */
 const PROBE_TIMEOUT_MS = 2000;
@@ -93,6 +109,77 @@ export function resolveDrainTimeoutMs(value: number | undefined): number {
 }
 
 /**
+ * Validates a `timeoutMs` option (whole number from 1 to 2147483647) at
+ * `add` and `process`.
+ *
+ * @param value - The configured limit
+ * @param option - The option's name, for the refusal text
+ * @returns The validated limit
+ * @throws {RangeError} For any value outside the range
+ * @since 0.14.0
+ */
+export function resolveTimeoutMs(value: number, option: string): number {
+  if (!Number.isInteger(value) || value < 1 || value > 2147483647) {
+    throw new RangeError(
+      `queue-plugin: ${option} must be a whole number of milliseconds from 1 to 2147483647`,
+    );
+  }
+  return value;
+}
+
+/**
+ * Validates an `AddJobOptions.priority` (whole number from 0 to 9) at `add`.
+ *
+ * @param value - The configured priority
+ * @returns The validated priority
+ * @throws {RangeError} For any value outside the range
+ * @since 0.14.0
+ */
+export function resolvePriority(value: number): number {
+  if (!Number.isInteger(value) || value < 0 || value > 9) {
+    throw new RangeError('queue-plugin: options.priority must be a whole number from 0 to 9');
+  }
+  return value;
+}
+
+/**
+ * Validates a `ProcessOptions.limiter` (whole numbers of at least 1) at
+ * `process`.
+ *
+ * @param value - The configured limit
+ * @returns The validated limit
+ * @throws {RangeError} For any value outside the range
+ * @since 0.14.0
+ */
+export function resolveLimiter(value: QueueRateLimit): QueueRateLimit {
+  // `null` (a JavaScript caller) is the caller's fault, refused with the
+  // documented RangeError rather than a TypeError from reading `value.max`.
+  if (value === null || typeof value !== 'object') {
+    throw new RangeError(
+      'queue-plugin: options.limiter must be an object with whole-number `max` and `durationMs`',
+    );
+  }
+  // The values are SNAPSHOTTED once — the registration stores this copy,
+  // so a later mutation (or a getter) on the caller's object cannot send
+  // unvalidated values into the window arithmetic or the Lua script.
+  const snapshot = {
+    max: value.max,
+    durationMs: value.durationMs,
+  };
+  for (const [name, bound] of [
+    ['max', snapshot.max],
+    ['durationMs', snapshot.durationMs],
+  ] as const) {
+    if (!Number.isInteger(bound) || bound < 1 || bound > 2147483647) {
+      throw new RangeError(
+        `queue-plugin: options.limiter.${name} must be a whole number of at least 1`,
+      );
+    }
+  }
+  return Object.freeze(snapshot);
+}
+
+/**
  * Minimal logger surface the service reports through — structurally compatible
  * with `ILogger` so the plugin can pass the resolved logger capability without
  * this package depending on the logger plugin.
@@ -121,6 +208,32 @@ interface ProcessorRegistration<T> {
    * registered per processor.
    */
   onFailed?: (job: IJob<T>, error: unknown) => void | Promise<void>;
+  /**
+   * The application's `ProcessOptions.onCompleted`, per name (plan M149 D3).
+   *
+   * @since 0.14.0
+   */
+  onCompleted?: (job: IJob<T>, result: unknown) => void | Promise<void>;
+  /**
+   * The application's `ProcessOptions.onProgress`, per name (plan M149 D3).
+   *
+   * @since 0.14.0
+   */
+  onProgress?: (job: IJob<T>, progress: JobProgress) => void | Promise<void>;
+  /**
+   * This name's default attempt timeout, from `ProcessOptions.timeoutMs`
+   * (plan M149 D1). A job's own `AddJobOptions.timeoutMs` wins.
+   *
+   * @since 0.14.0
+   */
+  timeoutMs?: number;
+  /**
+   * This name's start-rate limit, from `ProcessOptions.limiter` (plan M149
+   * D5).
+   *
+   * @since 0.14.0
+   */
+  limiter?: QueueRateLimit;
 }
 
 /**
@@ -158,13 +271,17 @@ export class QueueService implements IQueue {
   /**
    * The promise returned by `processor().catch(...)` for every dispatched job,
    * removed in its own `.finally`. The drain waits for these to settle.
+   * Replaced at `disconnect`, so work still running past one stop's drain
+   * bound never holds the next connection's drain.
    */
-  readonly #running = new Set<Promise<void>>();
+  #running = new Set<Promise<void>>();
   /**
    * One promise per in-flight `#processRecurring()` call from the recurring
    * interval, maintained like `#reserveTasks`. The drain waits for these too.
+   * Replaced at `disconnect`, like `#running`: a tick still hung past one
+   * stop's drain bound never holds the next connection's drain.
    */
-  readonly #recurringTicks = new Set<Promise<void>>();
+  #recurringTicks = new Set<Promise<void>>();
   /** Set once the intake stops (the drain or the disconnect); nothing enqueues after. */
   #intakeStopped = false;
   /** The in-flight drain, memoised so concurrent and later calls share one. */
@@ -191,6 +308,46 @@ export class QueueService implements IQueue {
    * Absent, dispatch threads no diagnostics hook and calls nothing extra.
    */
   #observer: QueueAttemptObserver | undefined;
+  /**
+   * The job-record bounds, or `false` when the application disabled records
+   * (plan M149 D2, R3). `undefined` keeps the defaults.
+   */
+  readonly #results: QueueResultsOptions | false | undefined;
+  /**
+   * The live attempts' timeouts, so the drain can abort every running job's
+   * signal when its bound elapses (plan M149 R4). Removed when the attempt
+   * settles.
+   */
+  readonly #liveTimeouts = new Set<AttemptTimeout>();
+  /**
+   * Attempts whose deadline fired with the processor still running: their
+   * late-warning timer is pending. Cleared on `disconnect` (a pending
+   * late timer never keeps the process alive past stop) and bounded.
+   */
+  readonly #pendingLateWarnings = new Set<AttemptTimeout>();
+  /** Per-name sliding-window start timestamps, for the in-process limiter. */
+  readonly #rateWindows = new Map<string, number[]>();
+
+  /**
+   * Invokes the registration's `onProgress` handler, guarded: a callback that
+   * throws is reported and swallowed, and never changes the attempt's
+   * progress write or outcome (plan M149 D3).
+   */
+  async #notifyProgress<T>(
+    reg: ProcessorRegistration<T>,
+    job: IJob<T>,
+    progress: JobProgress,
+  ): Promise<void> {
+    if (reg.onProgress === undefined) return;
+    try {
+      await reg.onProgress(job, progress);
+    } catch (callbackError) {
+      this.#report('queue onProgress callback threw', callbackError, {
+        job: job.id,
+        name: job.name,
+      });
+    }
+  }
 
   constructor(
     adapter: QueueAdapter,
@@ -202,6 +359,8 @@ export class QueueService implements IQueue {
       drainTimeoutMs?: number;
       health?: QueuePluginOptions['health'];
       retryDelayMs?: QueuePluginOptions['retryDelayMs'];
+      /** The job-record bounds; `false` disables records and `getJob`. */
+      results?: QueueResultsOptions | false;
       /** Optional logger; when absent, failures are reported nowhere (see #report). */
       logger?: QueueLogger | undefined;
       /** Optional metrics collector; absent when the metrics capability is not registered. */
@@ -217,6 +376,7 @@ export class QueueService implements IQueue {
     this.#defaultMaxAttempts = options?.defaultMaxAttempts ?? 3;
     this.#pollIntervalMs = options?.pollIntervalMs ?? 1000;
     this.#drainTimeoutMs = options?.drainTimeoutMs ?? 0;
+    this.#results = options?.results;
     this.#processors = new Map();
     this.#logger = options?.logger;
     this.#collector = options?.collector;
@@ -350,6 +510,23 @@ export class QueueService implements IQueue {
 
     for (const handle of this.#renewalHandles) this.#runtime.clearInterval(handle);
     this.#renewalHandles.clear();
+    // M4: pending late-warning timers are cancelled on stop — the process
+    // must be able to exit once the queue is disconnected, and the warning
+    // names a processor that is no longer this attempt's problem.
+    for (const timeout of this.#pendingLateWarnings) timeout.cancelLateWarning();
+    this.#pendingLateWarnings.clear();
+    // An attempt still running past the drain bound is cancelled too: its
+    // deadline timer is disarmed and no late timer can arm, so nothing this
+    // queue started keeps the process alive past stop.
+    for (const timeout of this.#liveTimeouts) {
+      timeout.cancelLateWarning();
+      timeout.dispose();
+    }
+    this.#liveTimeouts.clear();
+    // That work belongs to this connection: the next connection's drain waits
+    // only on what it dispatched itself, recurring ticks included.
+    this.#running = new Set();
+    this.#recurringTicks = new Set();
 
     try {
       await this.#adapter.disconnect();
@@ -403,8 +580,12 @@ export class QueueService implements IQueue {
   }
 
   async #drainInternal(): Promise<void> {
-    // `0` does not wait — it stops intake but arms no timer.
+    // `0` does not wait — it stops intake but arms no timer, and it
+    // still aborts every running job's signal at once: a drain bound of 0
+    // elapses immediately, and the R4 shutdown abort is what spares the
+    // processors an attempt spent on a settle that races the disconnect.
     if (this.#drainTimeoutMs === 0) {
+      for (const timeout of this.#liveTimeouts) timeout.abortForShutdown();
       return;
     }
     const { promise: expiredPromise, resolve: resolveExpired } = Promise.withResolvers<void>();
@@ -421,6 +602,11 @@ export class QueueService implements IQueue {
         ]);
         if (outcome === 'expired') {
           this.#reportDrainTimeout();
+          // Plan M149 R4: when the bound elapses, every running job's signal
+          // aborts with the drain's reason before the queue disconnects, so a
+          // processor that honours the signal stops and its attempt requeues
+          // without spending an attempt.
+          for (const timeout of this.#liveTimeouts) timeout.abortForShutdown();
           return;
         }
       }
@@ -458,6 +644,14 @@ export class QueueService implements IQueue {
     const maxAttempts = options?.maxAttempts ?? this.#defaultMaxAttempts;
     const now = this.#runtime.now();
     const availableAtMs = options?.delayMs !== undefined ? now + options.delayMs : now;
+    // Whole 1–2147483647; refused before anything is enqueued (plan M149 D1).
+    const timeoutMs =
+      options?.timeoutMs === undefined
+        ? undefined
+        : resolveTimeoutMs(options.timeoutMs, 'options.timeoutMs');
+    // Whole 0–9; refused before anything is enqueued (plan M149 D4).
+    const priority =
+      options?.priority === undefined ? undefined : resolvePriority(options.priority);
 
     const job: StoredJob<T> = {
       id,
@@ -471,6 +665,8 @@ export class QueueService implements IQueue {
       // job carried no channel, which a present-but-undefined own property
       // would contradict for anything testing presence.
       ...(options?.headers === undefined ? {} : { headers: options.headers }),
+      ...(priority === undefined || priority === 0 ? {} : { priority }),
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
     };
 
     try {
@@ -485,6 +681,31 @@ export class QueueService implements IQueue {
       throw error;
     }
     return id;
+  }
+
+  /**
+   * Reads one job's stored record (plan M149 D2, R2). Refused by name on an
+   * adapter that keeps no records, when records are disabled, and — for
+   * Redis — when the client has no `eval`, since records are script-only
+   * (plan M149 F2).
+   *
+   * @param name - The job name the job was added under
+   * @param id - The id {@linkcode QueueService.add} returned
+   * @returns The record, or `null` when none exists
+   * @throws {JobStateUnavailableError} When this queue keeps no records
+   * @since 0.14.0
+   */
+  // eslint-disable-next-line require-await -- IQueue.getJob is async by contract
+  async getJob(name: string, id: string): Promise<JobStateRecord | null> {
+    if (this.#results === false) throw new JobStateUnavailableError(this.#adapterLabel());
+    const read = this.#adapter.getJobRecord;
+    if (read === undefined) throw new JobStateUnavailableError(this.#adapterLabel());
+    return read.call(this.#adapter, name, id);
+  }
+
+  /** Names the adapter in a `JobStateUnavailableError`. */
+  #adapterLabel(): string {
+    return this.#adapter.constructor.name;
   }
 
   /**
@@ -517,6 +738,16 @@ export class QueueService implements IQueue {
   process<T>(name: string, processor: JobProcessor<T>, options?: ProcessOptions): void {
     this.#refuseUnusableName(name);
     const concurrency = options?.concurrency ?? 1;
+    // Whole 1–2147483647, refused at registration (plan M149 D1).
+    const timeoutMs =
+      options?.timeoutMs === undefined
+        ? undefined
+        : resolveTimeoutMs(options.timeoutMs, 'options.timeoutMs');
+    // Whole numbers of at least 1, refused at registration (plan M149 D5).
+    const limiter = options?.limiter === undefined ? undefined : resolveLimiter(options.limiter);
+    if (limiter !== undefined && this.#adapter.supportsRateLimit === false) {
+      throw new QueueRateLimitUnsupportedError(this.#adapterLabel());
+    }
 
     this.#processors.set(name, {
       processor: processor as JobProcessor<unknown>,
@@ -525,6 +756,10 @@ export class QueueService implements IQueue {
       reserveInProgress: false,
       // Omitted rather than assigned `undefined` (`exactOptionalPropertyTypes`).
       ...(options?.onFailed === undefined ? {} : { onFailed: options.onFailed }),
+      ...(options?.onCompleted === undefined ? {} : { onCompleted: options.onCompleted }),
+      ...(options?.onProgress === undefined ? {} : { onProgress: options.onProgress }),
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      ...(limiter === undefined ? {} : { limiter }),
     } as ProcessorRegistration<unknown>);
     this.#startPreparation(name);
   }
@@ -782,8 +1017,11 @@ export class QueueService implements IQueue {
           // M131a X88-9: one warn when the failure starts, nothing per poll.
           if (generation === this.#generation) this.#loopFailed('recurring', error);
         });
-      this.#recurringTicks.add(tick);
-      void tick.finally(() => this.#recurringTicks.delete(tick));
+      // The tick removes itself from the set it joined, which a later
+      // `disconnect` may have replaced.
+      const ticks = this.#recurringTicks;
+      ticks.add(tick);
+      void tick.finally(() => ticks.delete(tick));
     }, this.#pollIntervalMs);
   }
 
@@ -807,7 +1045,21 @@ export class QueueService implements IQueue {
       }
 
       // Compute how many jobs we can reserve
-      const limit = reg.concurrency - reg.inFlight;
+      let limit = reg.concurrency - reg.inFlight;
+
+      // A registered limiter bounds how many jobs may START in its window.
+      // The service enforces the window it can see — its own starts — and
+      // hands the limiter to the reserve, where the Redis script enforces the
+      // window every replica shares (plan M149 D5).
+      const reserveOptions: ReserveOptions | undefined =
+        reg.limiter === undefined ? undefined : { limiter: reg.limiter };
+      if (reg.limiter !== undefined) {
+        const room = this.#rateRoom(name, reg.limiter);
+        if (room < limit) limit = room;
+      }
+      if (limit <= 0) {
+        continue;
+      }
 
       // Mark reserve as in progress
       reg.reserveInProgress = true;
@@ -827,7 +1079,12 @@ export class QueueService implements IQueue {
           }
           let jobs: readonly StoredJob<unknown>[];
           try {
-            jobs = await this.#adapter.reserve<unknown>(name, limit, this.#runtime.now());
+            jobs = await this.#adapter.reserve<unknown>(
+              name,
+              limit,
+              this.#runtime.now(),
+              reserveOptions,
+            );
           } catch (error) {
             // One name's failure must not stop the names after it this tick
             // (M106 audit R4-1); it is reported and retried on the next tick.
@@ -870,17 +1127,52 @@ export class QueueService implements IQueue {
     this.#loopRecovered('poll');
   }
 
+  /**
+   * How many starts the name's rate window still allows: `max` minus the
+   * starts recorded in the window that have not aged out. The timestamps are
+   * the service's own `now`, and only this instance's starts are visible —
+   * which is exactly the in-process window the Memory adapter's single
+   * process needs; the Redis reserve script holds the cross-replica one.
+   */
+  #rateRoom(name: string, limiter: QueueRateLimit): number {
+    const window = this.#rateWindows.get(name);
+    const now = this.#runtime.now();
+    const starts = window?.filter((at) => now - at < limiter.durationMs) ?? [];
+    this.#rateWindows.set(name, starts);
+    return Math.max(0, limiter.max - starts.length);
+  }
+
+  /** Records one job start in its name's window. */
+  #recordRateStart(name: string): void {
+    const reg = this.#processors.get(name);
+    if (reg?.limiter === undefined) return;
+    const starts = this.#rateWindows.get(name) ?? [];
+    starts.push(this.#runtime.now());
+    this.#rateWindows.set(name, starts);
+  }
+
   #dispatchJob<T>(storedJob: StoredJob<T>, reg: ProcessorRegistration<T>): void {
     // M98f: the attempt is observed from dispatch. The observer receives the
     // name (allowlist lookup), the raw id (alias lookup) and the attempt —
     // nothing else — and a throwing observer only costs the observation.
     const observed = this.#beginObservation(storedJob);
+    this.#recordRateStart(storedJob.name);
     const processor = async () => {
       let renewalTimer: TimerHandle | undefined;
+      // Plan M149 D1: the attempt's timeout — the job's own `timeoutMs` wins
+      // over the registration's default. The signal exists on EVERY attempt
+      // so the drain can abort it (plan M149 R4), with the deadline armed
+      // only when a limit applies. Created AFTER the over-budget check (fix
+      // M4): the abandoned-job path never runs a processor, so arming a
+      // deadline there could only fire a false "still running" warning.
+      let timeout: AttemptTimeout | undefined;
       try {
         // Renewal starts before either path: an over-budget job's onFailed runs
         // under the claim too, or a callback slower than the lease is reclaimed
-        // and handed to onFailed again on every period (M113c audit M1).
+        // and handed to onFailed again on every period (M113c audit M1). The
+        // renewal STOPS at the timeout deadline — the attempt has already
+        // settled, and extending a claim whose delivery is over is what a
+        // timed-out lease exists to end (plan M149 D1).
         const renewal = this.#adapter.claimRenewal;
         const token = storedJob.claimToken;
         if (this.#connected && renewal !== undefined && token !== undefined) {
@@ -895,7 +1187,7 @@ export class QueueService implements IQueue {
             });
           };
           renewalTimer = this.#runtime.setInterval(() => {
-            if (pending) return;
+            if (pending || timeout?.inert) return;
             pending = true;
             // The promise wrapper also catches a synchronously throwing facade.
             void Promise.resolve()
@@ -916,7 +1208,9 @@ export class QueueService implements IQueue {
             name: storedJob.name,
           });
           // The same "this job is being abandoned" signal a final failed
-          // attempt sends, BEFORE the dead-letter (the runJob order).
+          // attempt sends, BEFORE the dead-letter (the runJob order). The job
+          // is the INERT one — already-aborted signal, no-op progress (plan
+          // M149 F1). No deadline is armed on this path.
           await notifyFailed(
             reg.onFailed === undefined ? undefined : { onFailed: reg.onFailed },
             toJob(storedJob),
@@ -931,6 +1225,7 @@ export class QueueService implements IQueue {
               this.#runtime.now(),
               storedJob.claimToken ?? storedJob.id,
               'abandoned',
+              'Error',
             );
           } catch (error) {
             observed?.settled('terminal-error', 'failed');
@@ -946,6 +1241,46 @@ export class QueueService implements IQueue {
           );
           return;
         }
+        const effectiveTimeoutMs =
+          storedJob.timeoutMs !== undefined ? storedJob.timeoutMs : reg.timeoutMs;
+        timeout = new AttemptTimeout({
+          runtime: this.#runtime,
+          timeoutMs: effectiveTimeoutMs,
+          jobId: storedJob.id,
+          jobName: storedJob.name,
+          // The late-warning timer resolved (fired, disarmed or cancelled):
+          // the attempt stops being tracked, so the set holds only live timers.
+          onLateWarningDone: () => {
+            if (timeout !== undefined) this.#pendingLateWarnings.delete(timeout);
+          },
+          warn: (message, meta) => {
+            try {
+              (this.#logger?.warn ?? this.#logger?.error)?.call(this.#logger, message, meta);
+            } catch {
+              /* Diagnostics cannot change retries. */
+            }
+          },
+        });
+        this.#liveTimeouts.add(timeout);
+        // Plan M149 D3: progress reaches the record store (Memory, Redis) and
+        // the registration's `onProgress` handler. After the deadline the
+        // attempt is INERT — the call resolves without writing or calling
+        // (plan M149 F1).
+        const attemptTimeout = timeout;
+        const jobForHandlers = toJob(storedJob, {
+          signal: attemptTimeout.signal,
+          updateProgress: async (progress: JobProgress): Promise<void> => {
+            if (attemptTimeout.inert) return;
+            const progressJson = encodeJobProgress(progress);
+            await this.#adapter.updateJobProgress?.(
+              storedJob.name,
+              storedJob.id,
+              storedJob.claimToken ?? storedJob.id,
+              progressJson,
+            );
+            await this.#notifyProgress(reg, jobForHandlers, progress);
+          },
+        });
         await runJob<T>(
           this.#runtime,
           this.#adapter,
@@ -964,6 +1299,41 @@ export class QueueService implements IQueue {
               }
             },
             ...(reg.onFailed === undefined ? {} : { onFailed: reg.onFailed }),
+            ...(reg.onCompleted === undefined ? {} : { onCompleted: reg.onCompleted }),
+            timeout: attemptTimeout,
+            updateProgress: jobForHandlers.updateProgress,
+            ...(this.#results !== false && this.#adapter.getJobRecord !== undefined
+              ? {
+                  outcomeFor: (result: unknown): { resultJson?: string; failureName?: string } => {
+                    // A processor that resolves with nothing has no result to
+                    // keep — absent, not a failure.
+                    if (result === undefined) return {};
+                    const bounds = this.#results;
+                    const maxBytes =
+                      bounds === false || bounds === undefined
+                        ? DEFAULT_RESULT_MAX_BYTES
+                        : (bounds.maxBytes ?? DEFAULT_RESULT_MAX_BYTES);
+                    const encoded = encodeJobResult(result, maxBytes);
+                    if (encoded.ok) return { resultJson: encoded.value };
+                    // Warned directly: a job completes once, so there is
+                    // nothing to deduplicate. A broken logger must not lose
+                    // the settlement.
+                    try {
+                      (this.#logger?.warn ?? this.#logger?.error)?.call(
+                        this.#logger,
+                        'queue result not stored: the resolved value is not JSON within the result bound',
+                        { job: storedJob.id, name: storedJob.name, maxBytes },
+                      );
+                    } catch {
+                      /* A broken logger must not take the dispatch down. */
+                    }
+                    return { failureName: JOB_RESULT_NOT_SERIALIZABLE };
+                  },
+                }
+              : {}),
+            onAbandoned: (running: Promise<unknown>) => {
+              abandonedProcessor = running;
+            },
             onProcessorOutcome: (name: string, outcome: JobOutcome) =>
               this.#collector?.jobSettled(name, outcome),
             ...(observed === null
@@ -978,8 +1348,23 @@ export class QueueService implements IQueue {
           this.#runtime.clearInterval(renewalTimer);
           this.#renewalHandles.delete(renewalTimer);
         }
-        // Decrement in-flight when the job settles
-        reg.inFlight--;
+        timeout?.dispose();
+        this.#liveTimeouts.delete(timeout as AttemptTimeout);
+        // M4: a deadline that fired with the processor still running leaves a
+        // pending late warning whose timer must survive the dispatch (the
+        // warning names a processor STILL running after its timeout), but it
+        // is tracked so `disconnect` can clear it (nothing keeps the
+        // process alive past stop) and so the set stays bounded.
+        if (timeout?.pendingLateWarning === true) {
+          if (this.#pendingLateWarnings.size >= MAX_PENDING_LATE_WARNINGS) {
+            const oldest = this.#pendingLateWarnings.values().next().value;
+            if (oldest !== undefined) {
+              oldest.cancelLateWarning();
+              this.#pendingLateWarnings.delete(oldest);
+            }
+          }
+          this.#pendingLateWarnings.add(timeout);
+        }
         // M98f: a runner that rejected before reporting a settlement must not
         // hold its observation slot for the life of the process. A no-op when
         // the settlement was reported.
@@ -990,16 +1375,28 @@ export class QueueService implements IQueue {
     // Fire and forget. runJob handles a failing processor, but a failing adapter
     // call (ack / requeue / deadLetter) still rejects, and this promise is not
     // awaited: without a catch that rejection escapes and terminates the process.
-    // The catch must NOT decrement inFlight — the finally above already did.
+    // The catch must NOT decrement inFlight — the release below owns the slot.
     // The promise is tracked so the drain can await the job's settlement.
+    let abandonedProcessor: Promise<unknown> | undefined;
     const task = processor().catch((error: unknown) => {
       this.#report('queue job settlement failed', error, {
         job: storedJob.id,
         name: storedJob.name,
       });
     });
-    this.#running.add(task);
-    void task.finally(() => this.#running.delete(task));
+    const running = this.#running;
+    running.add(task);
+    void task.finally(() => running.delete(task));
+    // Plan M149 D1: the concurrency slot is held until the job's settlement
+    // AND — when the timeout abandoned a still-running processor — until that
+    // processor's promise settles too, so a processor that ignores the signal
+    // cannot multiply.
+    void task.then(async () => {
+      if (abandonedProcessor !== undefined) {
+        await abandonedProcessor.catch(() => undefined);
+      }
+      reg.inFlight--;
+    });
   }
 
   /**
@@ -1034,7 +1431,9 @@ export class QueueService implements IQueue {
       }
       // Enqueue a concrete job. A failure is reported and leaves this entry
       // due, so it is retried next tick, without stopping the entries after
-      // it (M106 audit R4-1).
+      // it (M106 audit R4-1). The registration's default timeout applies to
+      // the name's recurring deliveries too (plan M149 D1).
+      const reg = this.#processors.get(rec.name);
       try {
         await this.#adapter.enqueue({
           id: this.#runtime.uuid(),
@@ -1043,6 +1442,7 @@ export class QueueService implements IQueue {
           attempts: 0,
           maxAttempts: this.#defaultMaxAttempts,
           availableAtMs: now,
+          ...(reg?.timeoutMs === undefined ? {} : { timeoutMs: reg.timeoutMs }),
         });
       } catch (error) {
         if (generation === this.#generation) {

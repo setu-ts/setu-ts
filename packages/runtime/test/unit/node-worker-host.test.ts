@@ -11,6 +11,13 @@ import type { NodeWorkerLike } from '../../src/adapters/node/node-worker-host.ts
 class FakeNodeWorker implements NodeWorkerLike {
   static instances: FakeNodeWorker[] = [];
   readonly posted: unknown[] = [];
+  /** The transfer list of each post, by index into `posted`; `undefined` when the post carried none. */
+  readonly transfers: unknown[] = [];
+  /**
+   * The exact argument count of each post, so a one-argument call stays
+   * distinguishable from one that passes `undefined` explicitly.
+   */
+  readonly postArgCounts: number[] = [];
   readonly listeners = new Map<string, (arg: unknown) => void>();
   terminated = false;
 
@@ -18,8 +25,12 @@ class FakeNodeWorker implements NodeWorkerLike {
     FakeNodeWorker.instances.push(this);
   }
 
-  postMessage(value: unknown): void {
+  // Rest parameters, not an optional second parameter: the exact argument
+  // count is asserted, and a real `postMessage` sees the same difference.
+  postMessage(value: unknown, ...rest: readonly unknown[]): void {
     this.posted.push(value);
+    this.transfers.push(rest[0]);
+    this.postArgCounts.push(rest.length + 1);
   }
 
   on(event: 'message' | 'error' | 'exit', listener: (arg: unknown) => void): this {
@@ -60,6 +71,27 @@ describe('createNodeWorkerHost', () => {
     const handle = host.spawn('./x.js');
     handle.postMessage({ n: 1 });
     expect(FakeNodeWorker.instances[0].posted).toEqual([{ n: 1 }]);
+  });
+
+  it('should forward a transfer list to worker.postMessage as the second argument', () => {
+    const host = makeHost();
+    const handle = host.spawn('./x.js');
+    const buffer = new ArrayBuffer(4);
+    handle.postMessage({ n: 1 }, [buffer]);
+    expect(FakeNodeWorker.instances[0].posted).toEqual([{ n: 1 }]);
+    // `node:worker_threads` takes the bare transfer list.
+    expect(FakeNodeWorker.instances[0].transfers[0]).toEqual([buffer]);
+    expect(FakeNodeWorker.instances[0].postArgCounts[0]).toBe(2);
+  });
+
+  it('should post with one argument when there is no transfer list', () => {
+    // Negative test: with no transfer the post must stay the exact
+    // one-argument call it was before the parameter existed.
+    const host = makeHost();
+    const handle = host.spawn('./x.js');
+    handle.postMessage({ n: 1 });
+    expect(FakeNodeWorker.instances[0].postArgCounts[0]).toBe(1);
+    expect(FakeNodeWorker.instances[0].transfers[0]).toBeUndefined();
   });
 
   it('should deliver message payloads unwrapped to onMessage listeners', () => {

@@ -31,6 +31,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -79,6 +80,10 @@ export interface BunHost {
   realPath: (path: string) => string | null;
   /** Write bytes to a file. */
   writeFile: (path: string, data: Uint8Array) => void;
+  /** Streams to a file. @since 0.14.0 */
+  writeStream?: NonNullable<IFileSystem['writeStream']>;
+  /** Renames a file. @since 0.14.0 */
+  rename?: NonNullable<IFileSystem['rename']>;
   /** Get file/directory info. */
   stat: (path: string) => BunFileInfo | null;
   /** List directory entries. */
@@ -143,6 +148,8 @@ export function createBunRuntimeServices(
       }),
     writeFile: (path: string, data: Uint8Array) =>
       Promise.resolve().then(() => host.writeFile(path, data)),
+    ...(host.writeStream && { writeStream: host.writeStream.bind(host) }),
+    ...(host.rename && { rename: host.rename.bind(host) }),
     stat: (path: string) =>
       Promise.resolve().then(() => {
         const info = host.stat(path);
@@ -219,6 +226,8 @@ export interface BunModules {
     readFileSync(path: string): Uint8Array;
     realpathSync(path: string): string;
     writeFileSync(path: string, data: Uint8Array): void;
+    /** Renames a file. @since 0.14.0 */
+    renameSync?(from: string, to: string): void;
     statSync(path: string): {
       isFile(): boolean;
       isDirectory(): boolean;
@@ -244,11 +253,17 @@ export interface BunModules {
   /** Hostname function (from `node:os`). */
   hostname: () => string;
   /**
-   * The `Bun` global when running on Bun, `undefined` elsewhere — read only for
-   * its version string. Required (rather than optional) so callers and tests
+   * The `Bun` global when running on Bun, `undefined` elsewhere — supplies
+   * the version and native incremental writer. Required so callers and tests
    * state it explicitly and every version-resolution arm stays reachable.
    */
-  bunGlobal: { version?: string } | undefined;
+  bunGlobal: { version?: string; file?(path: string): { writer(): IBunWriteSink } } | undefined;
+}
+
+interface IBunWriteSink {
+  write(chunk: Uint8Array): number | Promise<number>;
+  flush(): number | Promise<number>;
+  end(): number | Promise<number>;
 }
 
 /**
@@ -267,6 +282,7 @@ export function buildBunHost(
     fs: {
       readFileSync,
       realpathSync,
+      renameSync,
       writeFileSync,
       statSync,
       readdirSync,
@@ -276,9 +292,11 @@ export function buildBunHost(
     },
     proc: process,
     hostname: osHostname,
-    bunGlobal: (globalThis as { Bun?: { version?: string } }).Bun,
+    bunGlobal: (globalThis as { Bun?: BunModules['bunGlobal'] }).Bun,
   },
 ): BunHost {
+  const openFile = mods.bunGlobal?.file?.bind(mods.bunGlobal);
+  const move = mods.fs.renameSync?.bind(mods.fs);
   return {
     version: mods.bunGlobal?.version ?? mods.proc.versions.bun ?? mods.proc.version,
     hostname: mods.hostname(),
@@ -291,6 +309,28 @@ export function buildBunHost(
     writeFile: (path: string, data: Uint8Array) => {
       mods.fs.writeFileSync(path, data);
     },
+    ...(openFile && {
+      writeStream: async (path: string, body: ReadableStream<Uint8Array>): Promise<void> => {
+        let sink: IBunWriteSink;
+        try {
+          // `writer()` opens without truncating: empty an existing file first,
+          // as Node's `'w'` and Deno's `truncate` do. Both throw synchronously.
+          mods.fs.writeFileSync(path, new Uint8Array(0));
+          sink = openFile(path).writer();
+        } catch (error) {
+          // Never opened, so nothing reads the body: release it here.
+          // Not awaited: an application's cancel hook need not settle.
+          void body.cancel(error).catch(() => {});
+          throw error;
+        }
+        await writeBunStream(sink, body);
+      },
+    }),
+    ...(move && {
+      rename: async (from: string, to: string): Promise<void> => {
+        await Promise.resolve().then(() => move(from, to));
+      },
+    }),
     stat: (path: string) => {
       const st = mods.fs.statSync(path);
       return { isFile: st.isFile(), isDirectory: st.isDirectory(), size: st.size, mtime: st.mtime };
@@ -309,6 +349,24 @@ export function buildBunHost(
     createReadStream: (path: string, options?: { start?: number; end?: number }) =>
       mods.fs.createReadStream?.(path, options) ?? null,
   };
+}
+
+async function writeBunStream(
+  sink: IBunWriteSink,
+  body: ReadableStream<Uint8Array>,
+): Promise<void> {
+  try {
+    for await (const chunk of body) {
+      await sink.write(chunk);
+      await sink.flush();
+    }
+  } catch (error) {
+    await Promise.resolve()
+      .then(() => sink.end())
+      .catch(() => {});
+    throw error;
+  }
+  await sink.end();
 }
 
 /** The error for a `null` from an injected host: a missing path, with `code: 'ENOENT'`. */

@@ -56,9 +56,9 @@ export const messaging = MessagingPlugin({
 ## Other options
 
 - `broker`: memory, redis-streams, rabbitmq, nats, kafka, pubsub, service-bus or custom.
-- Custom `instance: ICustomMessageBroker`: optional `publishWithHeaders`/`requestWithHeaders` carry
-  tracing; `subscribe` fills `MessageMetadata.headers` and confirms `fanOut`. Dropped trace headers
-  warn once. `isHealthy` feeds reachability.
+- Custom `ICustomMessageBroker`: can support `delayMs` and `subscribeBatch`. Tracing uses
+  `publishWithHeaders`/`requestWithHeaders`. `subscribe` supplies headers and confirms `fanOut`.
+  `isHealthy` feeds reachability.
 - `request`/`respond`: RPC; `behaviors`: consumers; `outbox`/`inbox`: durability.
 
 <!-- card-allow: LoggerPlugin -->
