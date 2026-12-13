@@ -367,9 +367,16 @@ describe('LocalStorageProvider', () => {
     );
     await provider.connect();
     // B1 fix: path-escape now throws instead of silently succeeding.
-    await expect(provider.put('sub/escape-real.bin', new Uint8Array([11]))).rejects.toThrow(
-      'Path traversal attempt blocked',
+    const refusal = await provider.put('sub/escape-real.bin', new Uint8Array([11])).then(
+      () => undefined,
+      (error: unknown) => error,
     );
+    expect(refusal).toBeInstanceOf(Error);
+    expect((refusal as Error).message).toBe(
+      'Path traversal attempt blocked: the key resolves outside the storage root',
+    );
+    // The refused key is caller input: the message never repeats it.
+    expect((refusal as Error).message).not.toContain('escape-real');
     expect(realPathCalls.length).toBeGreaterThan(0);
   });
 

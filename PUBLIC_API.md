@@ -11313,8 +11313,9 @@ through `CAPABILITIES.MAIL`.
   `now`): ids from `crypto.randomUUID()`, times from the injected clock, a recipient-bound cursor,
   and fresh copies in and out. For tests and single-process apps; the database store is
   `createDatabaseNotificationStore` in `@setu-ts/database-plugin`.
-- `NotificationStoreNotReadyError` — a store-channel send or inbox call made before `onInit`
-  resolved a `RegistryFactory` store.
+- `NotificationStoreNotReadyError` — the refusal of an inbox call, or of a store-channel delivery,
+  made before `onInit` resolved a `RegistryFactory` store; `send` wraps the delivery's refusal in
+  its `AggregateError`.
 - `TwilioProvider`, `FcmProvider`, `SlackProvider` — zero-dependency HTTP transports.
 - `createDefaultNotificationHttp(fetchImpl?)` — the `fetch`-backed default `INotificationHttp`.
 - `NotificationPluginOptions`, `ChannelsMap`, `ChannelConfig`, `MailChannelConfig`,
@@ -11365,12 +11366,13 @@ through `CAPABILITIES.MAIL`.
   channel per plugin — a second is refused when `NotificationPlugin(...)` is called, naming both.
   `store` is an instance used from registration on, or a `RegistryFactory` the plugin resolves in
   `onInit` (then ordering itself after `CAPABILITIES.DATABASE`); until a factory store resolves, a
-  send to the channel or an inbox call rejects with `NotificationStoreNotReadyError`. The inbox has
-  the store's methods minus `insert` (`list`, `countUnread`, `markRead`, `markAllRead`, `delete`),
-  and every call is scoped by the `recipient` it is given: an id belonging to another recipient is
-  ignored, never read, changed or deleted. Pass a `recipient` taken from the authenticated principal
-  — never from request input — and include the tenant id in it in a multi-tenant app. The `mail`
-  channel's address is `to.email`, the `store` channel's is `to.user`.
+  inbox call rejects with `NotificationStoreNotReadyError`, and a send fails the channel with it
+  (the `AggregateError` member's `cause`; `sendSettled` serializes it, `name` included). The inbox
+  has the store's methods minus `insert` (`list`, `countUnread`, `markRead`, `markAllRead`,
+  `delete`), and every call is scoped by the `recipient` it is given: an id belonging to another
+  recipient is ignored, never read, changed or deleted. Pass a `recipient` taken from the
+  authenticated principal — never from request input — and include the tenant id in it in a
+  multi-tenant app. The `mail` channel's address is `to.email`, the `store` channel's is `to.user`.
 
 ---
 

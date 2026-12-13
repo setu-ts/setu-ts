@@ -14,8 +14,9 @@ import type {
 } from '@setu-ts/common';
 
 /**
- * Raised by a store channel send or an inbox call made before the plugin's
- * `onInit` resolved its `RegistryFactory` store.
+ * Raised by an inbox call, or a store channel delivery, made before the
+ * plugin's `onInit` resolved its `RegistryFactory` store. `send` wraps the
+ * delivery's refusal as the `cause` of its `AggregateError` member.
  *
  * @since 0.14.0
  */

@@ -81,9 +81,11 @@ shipped stores refuse it too.
 `store` is an `INotificationStore` instance — `MemoryNotificationStore`, shipped for development and
 tests — or a `RegistryFactory` the plugin resolves in `onInit`, so it may sit over a database
 (`createDatabaseNotificationStore`, `@setu-ts/database-plugin`). A factory store is not ready before
-`onInit`: sends and inbox calls made before it reject with `NotificationStoreNotReadyError`. One
-store channel per plugin — a second is refused when `NotificationPlugin(...)` is called, naming
-both.
+`onInit`: an inbox call made before it rejects with `NotificationStoreNotReadyError`, and a send
+fails the store channel with it (`send` rejects with an `AggregateError` whose member for that
+channel carries it as `cause`; `sendSettled` reports the channel's error serialized, with
+`name: 'NotificationStoreNotReadyError'`). One store channel per plugin — a second is refused when
+`NotificationPlugin(...)` is called, naming both.
 
 ```typescript
 import { NotificationPlugin } from '@setu-ts/notification-plugin';
