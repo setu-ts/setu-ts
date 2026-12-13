@@ -1,6 +1,7 @@
 import { maskUrlUserinfo } from '@setu-ts/common';
 import type { ParsedArgs } from '../args.ts';
 import { stringFlag } from '../args.ts';
+import { scaffoldCdPath } from '../commands/app.ts';
 import type { NewDependencies } from '../commands/new.ts';
 import { EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, EXIT_USAGE, VERSION } from '../constants.ts';
 import { EXAMPLES, EXCLUDED_EXAMPLES, exampleTemplate } from './catalog.ts';
@@ -110,10 +111,12 @@ export function examplePaths(example: ExampleName): readonly string[] {
 
 /**
  * Downloads and rewrites all inputs before handing any bytes to the shared transactional writer.
+ * On success the next-step path is relative to the working directory.
  * @param rawName - The project name as typed.
  * @param args - Parsed flags including the example selection.
  * @param deps - Filesystem, fetch and output boundaries.
  * @returns The CLI exit status.
+ * @since 0.14.0
  */
 export async function runExampleNew(
   rawName: string,
@@ -261,7 +264,7 @@ export async function runExampleNew(
     return interrupted === undefined ? EXIT_ERROR : EXIT_INTERRUPTED;
   }
   deps.log(`Created ${names.kebab} from ${example}. Next:`);
-  deps.log(`  cd ${names.kebab} && npm install`);
+  deps.log(`  cd ${scaffoldCdPath(deps.cwd, root)} && npm install`);
   deps.log("  npm run smoke   # the example's own proof; exits when done");
   if (
     startsFromBuild(files.find((file) => file.path === joinPath(root, 'package.json'))?.contents)

@@ -1,5 +1,5 @@
 import * as nodeFs from 'node:fs/promises';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { COMMAND_INTERRUPT_CLAIMS, PLUGIN_COMMAND_ROUTE, runCli } from '../../src/cli.ts';
 import { createFakeFs, createRecorder } from '../fixtures/fake-fs.ts';
 import { createFakeApp } from '../fixtures/fake-app.ts';
@@ -240,6 +240,45 @@ describe('the interrupt claim table', () => {
     // rollback and the other an immediate exit.
     expect(COMMAND_INTERRUPT_CLAIMS['n']).toBe(COMMAND_INTERRUPT_CLAIMS['new']);
     expect(COMMAND_INTERRUPT_CLAIMS['g']).toBe(COMMAND_INTERRUPT_CLAIMS['generate']);
+  });
+
+  it('ends a claimed command interrupted during directory validation before entering its body', async () => {
+    const controller = new AbortController();
+    const error = createRecorder();
+    const base = createFakeFs({
+      '/work/setu.workspace.json':
+        '{"version":2,"name":"ws","runtime":"node","basePort":3000,"members":[]}',
+    });
+    let claimedDuringValidation = false;
+    const stat = vi.fn((path: string) => {
+      if (path === '/work') {
+        claimedDuringValidation = interruptClaimed(controller.signal);
+        controller.abort('SIGINT');
+      }
+      return base.stat(path);
+    });
+    const readFile = vi.fn(base.readFile);
+    const readRegularFile = vi.fn(base.readFile);
+    const runCommand = vi.fn(() => Promise.resolve({ code: 0, stdout: '', stderr: '' }));
+    const fs = { ...base, stat, readFile, readRegularFile };
+
+    const code = await runCli(['workspace', 'ports', '--reallocate', '--dir', '/work'], {
+      fs,
+      cwd: '/work',
+      now: () => 0,
+      log: () => {},
+      error: error.sink,
+      interrupt: controller.signal,
+      runCommand,
+    });
+
+    expect(claimedDuringValidation).toBe(true);
+    expect(code).toBe(130);
+    expect(error.lines).toEqual(['Interrupted; nothing was written.']);
+    expect(base.writes).toEqual([]);
+    expect(readFile).not.toHaveBeenCalled();
+    expect(readRegularFile).not.toHaveBeenCalled();
+    expect(runCommand).not.toHaveBeenCalled();
   });
 
   it.each([

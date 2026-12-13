@@ -65,6 +65,20 @@ describe('composition-specific rule blocks', () => {
     expect(text).toContain('wrangler dev');
     expect(text).not.toContain('start:dev');
   });
+  it('matches both full-stack rules to the template', () => {
+    for (const id of ['full-stack', 'full-stack-workers']) {
+      const text = RULE_BLOCKS.find((entry) => entry.id === id)!.text;
+      expect(text).toContain(
+        'Route middleware (`export const middleware = [requireUser]`) guards pages and actions for sign-in',
+      );
+      expect(text).toContain(
+        "`pagePolicies` map a route id to `{ middleware: [...], on: 'action' }` — kernel middleware `(ctx, next)` for kernel-level guards (rate limits, uploads) on one operation",
+      );
+      expect(text).toContain(
+        'The module’s `Map` is a sample store a repository replaces; no other module-level caches',
+      );
+    }
+  });
   it('states the absent-key default and empty-value fallback in the config rule', () => {
     const text = RULE_BLOCKS.find((rule) => rule.id === 'config')!.text;
     expect(text).toContain('`config.get(k, { default })` absent only');

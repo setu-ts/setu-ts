@@ -2,7 +2,7 @@ import { projectFiles, resolveHost } from '../../src/templates/project-files.ts'
 import { getTemplate } from '../../src/templates/registry.ts';
 import { describe, expect, it } from 'vitest';
 import { createFakeFs } from '../fixtures/fake-fs.ts';
-import { detectPlugins } from '../../src/utils/plugin-detector.ts';
+import { detectPlugins, pluginsFromManifests } from '../../src/utils/plugin-detector.ts';
 
 describe('detectPlugins', () => {
   it('reads comments, trailing commas, and deno.jsonc', async () => {
@@ -84,6 +84,42 @@ describe('detectPlugins', () => {
       }),
     });
     expect([...(await detectPlugins(fs, '/app'))]).toEqual(['cache-plugin']);
+  });
+
+  it('reads the same facts through the parsed manifests as through the filesystem', async () => {
+    const cases: readonly {
+      readonly deno?: Record<string, unknown>;
+      readonly pkg?: Record<string, unknown>;
+    }[] = [
+      { deno: { imports: { '@setu-ts/health-plugin': 'jsr:x', '@std/expect': 'jsr:y' } } },
+      { pkg: { dependencies: { '@setu-ts/metrics-plugin': '*' } } },
+      {
+        deno: { imports: { '@std/expect': 'jsr:y' } },
+        pkg: { dependencies: { '@setu-ts/cqrs-plugin': '*' } },
+      },
+      {
+        deno: {
+          imports: {
+            '@setu-ts/runtime/worker': 'jsr:x/worker',
+            '@setu-ts/': 'jsr:y',
+            '@setu-ts/cache-plugin': 'jsr:z',
+          },
+        },
+      },
+      {
+        deno: { imports: { '@setu-ts/health-plugin': 'jsr:x' } },
+        pkg: { dependencies: { '@setu-ts/metrics-plugin': '*' } },
+      },
+    ];
+    for (const { deno, pkg } of cases) {
+      const fs = createFakeFs({
+        ...(deno === undefined ? {} : { '/app/deno.json': JSON.stringify(deno) }),
+        ...(pkg === undefined ? {} : { '/app/package.json': JSON.stringify(pkg) }),
+      });
+      expect([...(await detectPlugins(fs, '/app'))].sort()).toEqual(
+        [...pluginsFromManifests(deno, pkg)].sort(),
+      );
+    }
   });
 });
 

@@ -721,3 +721,100 @@ describe('withFileTransaction directory removal', () => {
     expect(removed).toEqual(['/app/gone']);
   });
 });
+
+describe('withFileTransaction rename undo', () => {
+  it('undoes renames in reverse order, ahead of the created-directory removal', async () => {
+    const base = createFakeFs({ '/p/a.ts': 'A', '/p/b.ts': 'B' });
+    const calls: string[] = [];
+    const fs: typeof base = {
+      ...base,
+      writeFile(path, data) {
+        calls.push(`write ${path}`);
+        if (path === '/p/stop') return Promise.reject(new Error('later step failed'));
+        return base.writeFile(path, data);
+      },
+      renameFile: (from, to) => {
+        calls.push(`rename ${from} -> ${to}`);
+        return base
+          .readFile(from)
+          .then((bytes) => base.writeFile(to, bytes))
+          .then(() => base.rm(from));
+      },
+    };
+
+    const outcome = await withFileTransaction(fs, async (journaled) => {
+      // The fake carries renameFile, so the journaled filesystem defines it too.
+      const rename = journaled.renameFile!.bind(journaled);
+      await journaled.mkdir('/p/x', { recursive: true });
+      await rename('/p/a.ts', '/p/x/a.ts');
+      await rename('/p/b.ts', '/p/x/b.ts');
+      await journaled.writeFile('/p/stop', new Uint8Array());
+      return 'done';
+    }).then(
+      () => 'resolved',
+      (cause: unknown) => `rejected: ${cause instanceof Error ? cause.message : String(cause)}`,
+    );
+
+    expect(outcome).toBe('rejected: later step failed');
+    // The undo is the exact reverse of what happened, so a write onto a
+    // renamed-away source path would undo before the rename-back that restores
+    // it; the renames go back before the created directory is removed.
+    expect(calls).toEqual([
+      'rename /p/a.ts -> /p/x/a.ts',
+      'rename /p/b.ts -> /p/x/b.ts',
+      'write /p/stop',
+      'rename /p/x/b.ts -> /p/b.ts',
+      'rename /p/x/a.ts -> /p/a.ts',
+    ]);
+    expect(base.read('/p/a.ts')).toBe('A');
+    expect(base.read('/p/b.ts')).toBe('B');
+    expect(base.has('/p/x/a.ts')).toBe(false);
+    expect(base.has('/p/x/b.ts')).toBe(false);
+    expect(base.has('/p/x')).toBe(false);
+  });
+
+  // The rename drops the byte undos for both of its paths, so a write AFTER the
+  // rename records a fresh undo that runs ahead of the rename-back. Without
+  // that, the rename-back hits the later write's content and the rollback is
+  // incomplete.
+  it('records a fresh undo for a write after a rename of the same path', async () => {
+    const base = createFakeFs({ '/p/a.ts': 'FIRST' });
+    const encoder = new TextEncoder();
+    const fs: typeof base = {
+      ...base,
+      writeFile(path, data) {
+        if (path === '/p/stop') return Promise.reject(new Error('later step failed'));
+        return base.writeFile(path, data);
+      },
+      renameFile: (from, to) => {
+        if (base.has(to)) {
+          return Promise.reject(
+            Object.assign(new Error(`${to}: destination exists`), { code: 'EEXIST' }),
+          );
+        }
+        return base
+          .readFile(from)
+          .then((bytes) => base.writeFile(to, bytes))
+          .then(() => base.rm(from));
+      },
+    };
+
+    const outcome = await withFileTransaction(fs, async (journaled) => {
+      // The fake carries renameFile, so the journaled filesystem defines it too.
+      const rename = journaled.renameFile!.bind(journaled);
+      await journaled.writeFile('/p/a.ts', encoder.encode('FIRST'));
+      await rename('/p/a.ts', '/p/b.ts');
+      await journaled.writeFile('/p/a.ts', encoder.encode('SECOND'));
+      await journaled.writeFile('/p/b.ts', encoder.encode('THIRD'));
+      await journaled.writeFile('/p/stop', encoder.encode('X'));
+      return 'done';
+    }).then(
+      () => 'resolved',
+      (cause: unknown) => `rejected: ${cause instanceof Error ? cause.message : String(cause)}`,
+    );
+
+    expect(outcome).toBe('rejected: later step failed');
+    expect(base.read('/p/a.ts')).toBe('FIRST');
+    expect(base.has('/p/b.ts')).toBe(false);
+  });
+});

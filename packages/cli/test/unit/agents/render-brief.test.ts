@@ -40,6 +40,18 @@ describe('project brief rendering', () => {
     for (const text of [brief, workspace])
       expect(await format(text, { ...PRETTIER_OPTIONS, parser: 'markdown' })).toBe(text);
   });
+  it('renders the template guard and sample-store story', () => {
+    const text = renderBrief(agentFacts({ installed: new Set(['react-router-plugin']) }));
+    expect(text).toContain(
+      'Route middleware (`export const middleware = [requireUser]`) guards pages and actions for sign-in',
+    );
+    expect(text).toContain(
+      "`pagePolicies` map a route id to `{ middleware: [...], on: 'action' }` — kernel middleware `(ctx, next)` for kernel-level guards (rate limits, uploads) on one operation",
+    );
+    expect(text).toContain(
+      'The module’s `Map` is a sample store a repository replaces; no other module-level caches',
+    );
+  });
   it('V12-22 lists starter-provided queue separately from Not installed', () => {
     const text = renderBrief(agentFacts({ installed: new Set(['full-stack-starter']) }));
     const [provided, absent] = text.split('## Not installed');

@@ -196,6 +196,20 @@ export interface BrokerSpec {
   /** One line for `--help` and the workspace README. */
   readonly description: string;
   /**
+   * The one-line label the standalone `--broker`/`--queue` questions offer,
+   * where no member of a workspace shares the backend.
+   *
+   * Data beside {@linkcode description}, not derived from it: the workspace
+   * description carries the sharing language in two shapes — at the very end
+   * ("… shared by every member") and before a trailing clause ("… shared by
+   * every member (emulator by default)") — and a derivation that knows only
+   * one shape silently leaks the other into a standalone question.
+   *
+   * Omitted → {@linkcode description} as it is: the one arm whose label never
+   * claims sharing.
+   */
+  readonly standaloneDescription?: string;
+  /**
    * The `MessagingPlugin` argument literal this transport needs, rendered as
    * source. Omitted → the template's own wiring is left exactly as it is.
    *
@@ -344,6 +358,7 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
     messagingClients: ['ioredis'],
     queueClients: ['ioredis'],
     description: 'Redis Streams broker shared by every member',
+    standaloneDescription: 'Redis Streams broker',
     messagingArgs: (connection) => `{ broker: 'redis-streams', url: ${connection} }`,
     queueArgs: (connection) => `{ adapter: 'redis', url: ${connection} }`,
     cacheArgs: (connection) => `{ store: 'redis', options: { url: ${connection} } }`,
@@ -380,6 +395,7 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
     messagingClients: ['amqplib'],
     queueClients: ['amqplib'],
     description: 'RabbitMQ broker shared by every member',
+    standaloneDescription: 'RabbitMQ broker',
     messagingArgs: (connection) => `{ broker: 'rabbitmq', url: ${connection} }`,
     queueArgs: (connection) => `{ adapter: 'rabbitmq', url: ${connection} }`,
     connection: {
@@ -408,6 +424,7 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
     name: 'nats',
     messagingClients: ['nats'],
     description: 'NATS broker shared by every member',
+    standaloneDescription: 'NATS broker',
     // The stream subject set is mandatory on this arm: `NatsMessagingOptions`
     // has no default, and the broker creates the stream ONLY from the subjects
     // it is given — a NATS server with `-js` alone does not create anything.
@@ -455,6 +472,7 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
     // shape differs, which is why each spec renders its own literal instead of a
     // shared `{ broker, url }` template.
     description: 'Kafka broker shared by every member',
+    standaloneDescription: 'Kafka broker',
     // The connection goes in as rendered, inside the bracket. `deno fmt` keeps a
     // logical-or continuation at the element's own column inside an array (a
     // nullish one it indents two more), and `envRead`'s continuation already
@@ -504,6 +522,7 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
     name: 'pubsub',
     messagingClients: ['@google-cloud/pubsub'],
     description: 'GCP Pub/Sub shared by every member (emulator by default)',
+    standaloneDescription: 'GCP Pub/Sub (emulator by default)',
     // The project id, not an endpoint: the SDK takes the EMULATOR host from
     // `PUBSUB_EMULATOR_HOST` itself and skips authentication entirely when it is
     // set, so there is nothing for the plugin options to address. Verified
@@ -552,6 +571,7 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
     name: 'service-bus',
     messagingClients: ['@azure/service-bus'],
     description: 'Azure Service Bus shared by every member (emulator by default)',
+    standaloneDescription: 'Azure Service Bus (emulator by default)',
     // Read from the environment rather than interpolated: a Service Bus
     // connection string carries `SharedAccessKey=…`, so a generated literal would
     // be a secret committed to the repository. The fallback is Microsoft's
@@ -790,6 +810,18 @@ export function getBroker(
   return Object.hasOwn(BROKER_SPECS, name)
     ? brokerSpec(name as BrokerName, redisClient)
     : undefined;
+}
+
+/**
+ * The broker's description for a standalone project.
+ * @param name - The offered broker or queue backend
+ * @returns The arm's standalone label — its description as it is when the arm
+ *   declares no label of its own
+ * @since 0.14.0
+ */
+export function standaloneBrokerDescription(name: BrokerName): string {
+  const spec = brokerSpec(name);
+  return spec.standaloneDescription ?? spec.description;
 }
 
 /**

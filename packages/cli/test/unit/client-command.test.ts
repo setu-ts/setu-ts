@@ -6,6 +6,7 @@ import { runCli } from '../../src/cli.ts';
 import { runClientCommand } from '../../src/commands/client.ts';
 import { CLIENT_MARKER, generateClientFile } from '../../src/client/generate.ts';
 import type { ClientPackageLoader } from '../../src/client/generate.ts';
+import { generateOpenApiClient, OpenApiCodegenError } from '../../../sdk/src/index.ts';
 import { createFakeApp } from '../fixtures/fake-app.ts';
 import { createFakeFs } from '../fixtures/fake-fs.ts';
 
@@ -17,6 +18,14 @@ const missing = (specifier = '@setu-ts/sdk') =>
   Object.assign(new Error(`Cannot find package '${specifier}' imported from /app/package.json`), {
     code: 'ERR_MODULE_NOT_FOUND',
   });
+
+/** Loads the REAL SDK, so a codegen error is the class the CLI actually meets. */
+const realSdkLoader =
+  (h: ReturnType<typeof harness>, generate = generateOpenApiClient): ClientPackageLoader =>
+  (name) =>
+    name === '@setu-ts/sdk'
+      ? Promise.resolve({ generateOpenApiClient: generate, OpenApiCodegenError })
+      : Promise.resolve({ ...h.prettier });
 
 function harness(seed: Readonly<Record<string, string>> = {}, load?: ClientPackageLoader) {
   const fs = createFakeFs({ '/app/package.json': '{}', ...seed });
@@ -46,6 +55,7 @@ function harness(seed: Readonly<Record<string, string>> = {}, load?: ClientPacka
         )),
   );
   const deps = {
+    warnAboutAncestorManifest: () => {},
     fs,
     cwd: '/app',
     log: (s: string) => out.push(s),
@@ -516,6 +526,50 @@ describe('project client generation', () => {
       expect(await h.run()).toBe(1);
       expect(h.err.join('\n')).toContain(expected);
     }
+  });
+  it('names the operation of a real codegen error, upper-cased', async () => {
+    const h = harness();
+    await expect(
+      generateClientFile(
+        { openapi: '3.1.0', paths: { '/orders/{id}': { get: {} } } },
+        {},
+        'node',
+        '/app',
+        OUTPUT,
+        h.error,
+        realSdkLoader(h),
+      ),
+    ).rejects.toThrow('GET /orders/{id}: Missing operationId');
+  });
+  it('escapes a control character in the path a codegen error names', async () => {
+    const h = harness();
+    const rejected = generateClientFile(
+      { openapi: '3.1.0', paths: { '/bad\u001b[31m': { post: {} } } },
+      {},
+      'node',
+      '/app',
+      OUTPUT,
+      h.error,
+      realSdkLoader(h),
+    );
+    await expect(rejected).rejects.toThrow('POST /bad\\u001b[31m: Missing operationId');
+    await expect(rejected).rejects.not.toThrow('\u001b');
+  });
+  it('prints a document-level codegen error alone, with no leading separator', async () => {
+    const h = harness();
+    await expect(
+      generateClientFile(
+        DOCUMENT,
+        {},
+        'node',
+        '/app',
+        OUTPUT,
+        h.error,
+        realSdkLoader(h, () => {
+          throw new OpenApiCodegenError('the document declares no paths');
+        }),
+      ),
+    ).rejects.toMatchObject({ message: 'the document declares no paths' });
   });
   it('falls back to the CLI Prettier only when the project has none', async () => {
     const h = harness({}, (name) =>

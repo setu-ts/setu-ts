@@ -6,7 +6,7 @@
 
 import type { IFileSystem } from '@setu-ts/common';
 import { DuplicateArtifactNameError } from './utils/artifact-scanner.ts';
-import { parseArgs, type ParsedArgs } from './args.ts';
+import { parseArgs, stringFlag, type ParsedArgs } from './args.ts';
 import { escapeName, escapeTerminalControls, hasControlCharacter } from './utils/names.ts';
 import { BUILT_IN_COMMANDS, builtInFlagRefusal, builtInPositionalRefusal } from './flags.ts';
 import {
@@ -40,6 +40,11 @@ import type { ModuleLoader } from './schematics/custom.ts';
 import type { AppLoader } from './app-loader.ts';
 import type { PortProbe } from './workspace/port-probe.ts';
 import type { CommandRunner } from './utils/run-command.ts';
+import { WorkspaceManifestReadError } from './workspace/manifest.ts';
+import { resolveDir } from './utils/file-writer.ts';
+import { projectDirectoryRefusal } from './utils/project-detector.ts';
+import { memberPath } from './utils/member-path.ts';
+import type { AncestorManifestWarning } from './utils/symlinked-member.ts';
 import {
   dispatchPluginCommand,
   type PluginCommandDependencies,
@@ -111,7 +116,8 @@ export interface CliDependencies {
    * OPTIONAL by construction: when absent — as in every gate, which reaches the
    * CLI through an in-process `runCli` — no prompt is ever attempted and each
    * absent flag takes its documented default. `src/main.ts` supplies the
-   * terminal implementation only when stdin is a terminal.
+   * terminal implementation only when stdin is a terminal and `CI` is unset,
+   * empty, or `0`/`false` in any letter case.
    */
   readonly ask?: Prompter;
   /** Cooperative interruption signal supplied by the process boundary. */
@@ -339,6 +345,13 @@ export async function runCli(argv: readonly string[], rawDeps: CliDependencies):
     return EXIT_OK;
   }
 
+  const warnedManifests = new Set<string>();
+  const warnAboutAncestorManifest: AncestorManifestWarning = (path, message) => {
+    const key = memberPath(path);
+    if (warnedManifests.has(key)) return;
+    warnedManifests.add(key);
+    deps.error(message);
+  };
   const rest = {
     positionals: args.positionals.slice(1),
     flags: args.flags,
@@ -353,10 +366,14 @@ export async function runCli(argv: readonly string[], rawDeps: CliDependencies):
     // a repeat of the same signal within 100 ms counts as one delivery. A
     // command that never reads the interrupt takes no claim; the process
     // boundary ends the process at once for those.
-    const run = (): Promise<number> => dispatchCommand(command, rest, deps);
+    const run = (): Promise<number> =>
+      dispatchCommand(command, rest, { ...deps, warnAboutAncestorManifest });
     return claimsInterrupt(command) ? await withInterruptClaim(deps.interrupt, run) : await run();
   } catch (cause) {
-    if (cause instanceof DuplicateArtifactNameError) {
+    if (
+      cause instanceof DuplicateArtifactNameError ||
+      cause instanceof WorkspaceManifestReadError
+    ) {
       deps.error(cause.message);
       return EXIT_ERROR;
     }
@@ -380,12 +397,33 @@ export async function runCli(argv: readonly string[], rawDeps: CliDependencies):
 async function dispatchCommand(
   command: string,
   rest: ParsedArgs,
-  deps: CliDependencies,
+  deps: CliDependencies & { readonly warnAboutAncestorManifest: AncestorManifestWarning },
 ): Promise<number> {
+  // Directory validation touches the filesystem, so it runs inside the same
+  // interrupt claim as the command it precedes.
+  const dir = stringFlag(rest.flags, 'dir');
+  if (
+    dir !== undefined &&
+    rest.flags['help'] !== true &&
+    rest.flags['h'] !== true &&
+    BUILT_IN_COMMANDS.has(command)
+  ) {
+    const refusal = await projectDirectoryRefusal(deps.fs, resolveDir(deps.cwd, dir));
+    if (deps.interrupt?.aborted === true) {
+      deps.error('Interrupted; nothing was written.');
+      return EXIT_INTERRUPTED;
+    }
+    if (refusal !== undefined) {
+      deps.error(refusal);
+      return EXIT_ERROR;
+    }
+  }
+
   switch (command) {
     case 'new':
     case 'n':
       return await runNewCommand(rest, {
+        warnAboutAncestorManifest: deps.warnAboutAncestorManifest,
         secret: deps.secret ?? generateSecret,
         fs: deps.fs,
         cwd: deps.cwd,
@@ -400,6 +438,7 @@ async function dispatchCommand(
     case 'generate':
     case 'g':
       return await runGenerateCommand(rest, {
+        warnAboutAncestorManifest: deps.warnAboutAncestorManifest,
         ...(deps.isProcessAlive === undefined ? {} : { isProcessAlive: deps.isProcessAlive }),
         ...(deps.secret === undefined ? {} : { secret: deps.secret }),
         fs: deps.fs,
@@ -437,6 +476,7 @@ async function dispatchCommand(
 
     case 'devtool':
       return await runDevtoolCommand(rest, {
+        warnAboutAncestorManifest: deps.warnAboutAncestorManifest,
         fs: deps.fs,
         cwd: deps.cwd,
         ...(deps.logicalCwd === undefined ? {} : { logicalCwd: deps.logicalCwd }),

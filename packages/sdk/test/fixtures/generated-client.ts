@@ -5,6 +5,18 @@
 import type { ClientResponse, IHttpClient, OperationRequestOptions } from '../../src/index.ts';
 import { HttpClientError } from '../../src/index.ts';
 
+function toJsonPart(value: unknown, type: string): globalThis.Blob {
+  return value instanceof globalThis.Blob
+    ? value
+    : new globalThis.Blob([globalThis.JSON.stringify(value)], { type });
+}
+
+export type Upload = {
+  'metadata'?: {
+    'name': string;
+  };
+  'file': globalThis.Blob;
+};
 export type User = {
   'id': string;
   'name': string;
@@ -18,11 +30,28 @@ export type NotFound = {
 export type GetUserByIdError409Body = {
   'conflictingId': string;
 };
+export type CreateOrderBody = {
+  'item': string;
+};
+export type UploadBody = {
+  'metadata'?: {
+    'name': string;
+  } | globalThis.Blob;
+  'file': globalThis.Blob;
+};
 
 export interface ListUsersArgs {
   page?: number;
   limit?: number;
   xAPIKey?: string;
+}
+
+export interface CreateOrderArgs {
+  body: CreateOrderBody;
+}
+
+export interface UploadArgs {
+  body?: UploadBody | globalThis.FormData;
 }
 
 export type GetUserByIdError =
@@ -38,6 +67,12 @@ export interface Api {
     request?: OperationRequestOptions,
   ): Promise<ClientResponse<User[]>>;
   getUserById(id: string, request?: OperationRequestOptions): Promise<ClientResponse<User>>;
+  createOrder(
+    opts: CreateOrderArgs,
+    request?: OperationRequestOptions,
+  ): Promise<ClientResponse<void>>;
+  download(request?: OperationRequestOptions): Promise<ClientResponse<globalThis.Blob>>;
+  upload(opts?: UploadArgs, request?: OperationRequestOptions): Promise<ClientResponse<void>>;
 }
 
 export function createApi(client: IHttpClient): Api {
@@ -75,8 +110,58 @@ export function createApi(client: IHttpClient): Api {
     });
   }
 
+  /** createOrder */
+  function createOrder(
+    opts: CreateOrderArgs,
+    request?: OperationRequestOptions,
+  ): Promise<ClientResponse<void>> {
+    return client.request<void>({
+      method: 'POST',
+      path: 'orders',
+      idempotencyHeader: 'X-Order-Key',
+      json: opts.body,
+      ...(request?.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
+      ...(request?.signal === undefined ? {} : { signal: request.signal }),
+    });
+  }
+
+  /** download */
+  function download(request?: OperationRequestOptions): Promise<ClientResponse<globalThis.Blob>> {
+    return client.request<globalThis.Blob>({
+      method: 'GET',
+      path: 'download',
+      binaryResponse: true,
+      ...(request?.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
+      ...(request?.signal === undefined ? {} : { signal: request.signal }),
+    });
+  }
+
+  /** upload */
+  function upload(
+    opts?: UploadArgs,
+    request?: OperationRequestOptions,
+  ): Promise<ClientResponse<void>> {
+    return client.request<void>({
+      method: 'POST',
+      path: 'uploads',
+      ...(opts?.body === undefined ? {} : {
+        multipart: opts.body instanceof globalThis.FormData ? opts.body : {
+          ...opts.body,
+          metadata: opts.body.metadata === undefined
+            ? undefined
+            : toJsonPart(opts.body.metadata, 'application/json'),
+        },
+      }),
+      ...(request?.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
+      ...(request?.signal === undefined ? {} : { signal: request.signal }),
+    });
+  }
+
   return {
     listUsers,
     getUserById,
+    createOrder,
+    download,
+    upload,
   };
 }

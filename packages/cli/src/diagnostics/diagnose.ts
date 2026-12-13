@@ -170,6 +170,11 @@ export type Finding =
       readonly target: string;
     }
   | { readonly kind: 'duplicate-name'; readonly family: string; readonly paths: readonly string[] }
+  | {
+      /** The brief's AGENTS.md, relative to the checked project (setu.W008). */
+      readonly kind: 'agent-brief-stale';
+      readonly path: string;
+    }
   | { readonly kind: 'silence-unmatched'; readonly entry: string };
 
 /**

@@ -7,7 +7,8 @@ const handle = vi.hoisted(() => ({
   close: vi.fn(),
 }));
 const open = vi.hoisted(() => vi.fn());
-vi.mock('node:fs/promises', () => ({ open }));
+const lstat = vi.hoisted(() => vi.fn());
+vi.mock('node:fs/promises', () => ({ open, lstat }));
 import { readRegularFile } from '../../../src/utils/node-regular-file.ts';
 
 beforeEach(() => {

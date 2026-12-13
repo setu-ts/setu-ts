@@ -34,6 +34,7 @@ describe('signals through the command-level claim', () => {
     const err = createRecorder();
     expect(
       await runGenerateCommand(parseArgs(['controller', 'orders']), {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/app',
         now: () => 0,

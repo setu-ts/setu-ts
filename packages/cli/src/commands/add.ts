@@ -61,6 +61,7 @@ import {
 } from '../constants.ts';
 import {
   type GeneratedFile,
+  type ICliFileSystem,
   findExisting,
   joinPath,
   readExistingText,
@@ -111,7 +112,7 @@ import {
   starterLiteralEntries,
 } from './starter-options.ts';
 import { stringFlag } from '../args.ts';
-import { refuseSymlinkedMember } from '../utils/symlinked-member.ts';
+import { refuseSymlinkedMember, type AncestorManifestWarning } from '../utils/symlinked-member.ts';
 import { reportAgentsHint } from '../utils/agents-hint.ts';
 import { detectTargetRuntime, RuntimeMarkerUnreadableError } from '../utils/runtime-detector.ts';
 import { findWorkspaceMarker } from '../utils/project-detector.ts';
@@ -210,6 +211,8 @@ import { reindentLiteral } from '../templates/plugin-args.ts';
 
 /** What `runAddCommand` reaches the outside world through. */
 export interface AddCommandDependencies extends IProjectLockDependencies {
+  /** Reports skipped ancestor manifests through the current command. */
+  readonly warnAboutAncestorManifest: AncestorManifestWarning;
   /** Creates a fresh local secret when adding session support. */
   readonly secret?: () => string;
   readonly ask?: Prompter;
@@ -3356,18 +3359,19 @@ const MAX_PREFLIGHT_COMBINATIONS = 32;
  * already given. A transport backend is not asked in a workspace member (members
  * take the workspace broker) or on Workers (no wiring), and the vector-store
  * adapter is not asked on Workers, which refuses all but `memory`. A flag several packages
- * share (`--store`) is asked once, naming each. A given flag that works with only
- * one value of an open choice narrows what is offered: `--dialect sqlite` offers only
- * `--type drizzle`, and `--redis-client` offers only `redis` backends.
+ * share (`--store`) is asked once, naming each. When some combination dry-runs
+ * cleanly, a choice whose values narrow to a single one is never asked: the
+ * sole value is applied, whether it came from a given flag (`--dialect sqlite`
+ * selects `--type drizzle`; `--redis-client` selects `redis` backends), from an
+ * answer already given, or from the dry run below.
  *
  * Before asking, every combination of the offered values is dry-run silently,
  * up to {@linkcode MAX_PREFLIGHT_COMBINATIONS}. Nothing is asked when none of
  * them succeeds, so the real run reports the refusal and a question is never
  * followed by a refusal no answer could avoid. Each question offers only the
- * values a successful combination holds, given the answers already made: in a
- * Prisma project, `--dialect postgresql` offers `--type prisma` alone. Past the
- * cap only the first combination (every first value, as Enter would pick) is
- * dry-run: nothing is asked when it fails, and nothing is narrowed.
+ * values a successful combination holds, given the answers already made. Past
+ * the cap only the first combination (every first value, as Enter would pick)
+ * is dry-run: nothing is asked when it fails, and nothing is narrowed.
  *
  * @returns The flags with the answers added, or `undefined` when the user cancelled
  */
@@ -3463,6 +3467,11 @@ async function askOpenChoices(
         reachable.some((combination) => combination[choice.flag] === stored(choice, value)),
     );
     if (values.length === 0) continue;
+    if (values.length === 1) {
+      flags[choice.flag] = stored(choice, values[0]!);
+      answered.push(choice.flag);
+      continue;
+    }
     const answer = await ask.select(
       `Choose the ${choice.flag} for ${listed.join(' and ')}`,
       values.map((value) => ({ value, label: value })),
@@ -3724,8 +3733,10 @@ function printSessionRememberGuidance(
  * `run` permission.
  *
  * Several packages are validated first and added in order, stopping after the
- * first failed write.
+ * first failed write. A cancelled question reports the cancellation and
+ * exits before applying the planned edits.
  *
+ * @since 0.14.0
  * @param args - The parsed arguments after the verb
  * @param deps - Filesystem, working directory, and output sinks
  * @returns `0` on success, `1` on a runtime error or a project refusal, `2` on a usage error, and `130` (SIGINT), `143` (SIGTERM) or `129` (SIGHUP) when interrupted
@@ -3787,6 +3798,7 @@ export async function runAddCommand(
     stringFlag(args.flags, 'dir'),
     deps.cwd,
     'setu add',
+    deps.warnAboutAncestorManifest,
   );
   if (refusal !== undefined) {
     deps.error(refusal);
@@ -3795,7 +3807,10 @@ export async function runAddCommand(
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
   return await runWithProjectLock(deps, dir, args.flags['dry-run'] !== true, 'add', async () => {
     const selectedFlags = await askOpenChoices(args, deps, packages);
-    if (selectedFlags === undefined) return EXIT_INTERRUPTED;
+    if (selectedFlags === undefined) {
+      deps.error('Cancelled; nothing was written.');
+      return EXIT_INTERRUPTED;
+    }
     const requests = packages.map((bare) => ({
       positionals: [bare],
       flags: flagsFor(selectedFlags, bare),
@@ -3962,6 +3977,47 @@ async function addRequests(
     await reportAgentsHint(deps, dir, runtime);
   }
   return EXIT_OK;
+}
+
+/** Records the failing target even when the filesystem error carries no path. */
+function trackAddWrites(fs: ICliFileSystem, failed: (path: string) => void): ICliFileSystem {
+  async function track<T>(path: string, operation: () => Promise<T>): Promise<T> {
+    try {
+      return await operation();
+    } catch (cause) {
+      // Keep the original error: the writer uses it to decide whether to undo.
+      failed(path);
+      throw cause;
+    }
+  }
+  const writeRegularFile = fs.writeRegularFile?.bind(fs);
+  const createNewFile = fs.createNewFile?.bind(fs);
+  return {
+    ...fs,
+    stat: fs.stat.bind(fs),
+    readFile: fs.readFile.bind(fs),
+    readdir: fs.readdir.bind(fs),
+    rm: fs.rm.bind(fs),
+    ...(fs.realPath === undefined ? {} : { realPath: fs.realPath.bind(fs) }),
+    ...(fs.directoryOwnership === undefined
+      ? {}
+      : { directoryOwnership: fs.directoryOwnership.bind(fs) }),
+    ...(fs.readRegularFile === undefined ? {} : { readRegularFile: fs.readRegularFile.bind(fs) }),
+    mkdir: (path, options) => track(path, () => fs.mkdir(path, options)),
+    writeFile: (path, data) => track(path, () => fs.writeFile(path, data)),
+    ...(writeRegularFile === undefined
+      ? {}
+      : {
+          writeRegularFile: (path, bytes, limit, options) =>
+            track(path, () => writeRegularFile(path, bytes, limit, options)),
+        }),
+    ...(createNewFile === undefined
+      ? {}
+      : {
+          createNewFile: (path, bytes, options) =>
+            track(path, () => createNewFile(path, bytes, options)),
+        }),
+  };
 }
 
 async function addOne(
@@ -6111,6 +6167,7 @@ async function addOne(
   }
 
   let outcomes: Awaited<ReturnType<typeof writeFiles>>;
+  let failedPath: string | undefined;
   try {
     const planned = await formatForTarget(
       edits.map((edit) => ({ ...edit, managed: !createOnlyPaths.has(edit.path) })),
@@ -6123,7 +6180,9 @@ async function addOne(
     for (const path of appeared)
       deps.log(`left ${escapeName(path)} unchanged: appeared after planning.`);
     outcomes = await writeFiles(
-      deps.fs,
+      trackAddWrites(deps.fs, (path) => {
+        failedPath ??= path;
+      }),
       planned.filter((file) => !appeared.has(file.path)),
       deps.interrupt === undefined
         ? { root: writeRoot }
@@ -6136,7 +6195,7 @@ async function addOne(
       return EXIT_INTERRUPTED;
     }
     deps.error(
-      `Failed to update the manifest: ${escapeName(
+      `Failed to update the project files${failedPath === undefined ? '' : ` at ${escapeName(failedPath)}`}: ${escapeName(
         cause instanceof Error ? cause.message : String(cause),
       )}`,
     );

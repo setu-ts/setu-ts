@@ -26,6 +26,117 @@ function makeFetch(handler: (req: Request) => Response | Promise<Response>) {
 }
 
 describe('generated-client e2e', () => {
+  it('generates a required key once, reuses it on retry, and accepts a per-call key', async () => {
+    const keys: (string | null)[] = [];
+    const client = createClient({
+      baseUrl: 'https://api.example.com',
+      retry: { limit: 2, delay: 0, backoff: 'fixed' },
+      fetch: makeFetch(async (req) => {
+        expect(req.method).toBe('POST');
+        expect(await req.json()).toEqual({ item: 'book' });
+        keys.push(req.headers.get('X-Order-Key'));
+        expect(req.headers.has('Idempotency-Key')).toBe(false);
+        return keys.length === 1
+          ? new Response(null, { status: 503 })
+          : new Response(null, { status: 204 });
+      }),
+    });
+    const api = createApi(client);
+    const body = { item: 'book' };
+    expect((await api.createOrder({ body })).status).toBe(204);
+    expect((await api.createOrder({ body }, { idempotencyKey: 'k' })).status).toBe(204);
+    expect(keys[0]).toEqual(expect.any(String));
+    expect(keys[0]).not.toBe('');
+    expect(keys).toEqual([keys[0], keys[0], 'k']);
+  });
+
+  it('returns the bytes of a declared binary download as a Blob', async () => {
+    const bytes = new Uint8Array([0, 128, 255]);
+    const api = createApi(
+      createClient({
+        baseUrl: 'https://api.example.com',
+        fetch: makeFetch(
+          () => new Response(bytes, { headers: { 'Content-Type': 'application/octet-stream' } }),
+        ),
+      }),
+    );
+    const response: ClientResponse<Blob> = await api.download();
+    expect(response.data).toBeInstanceOf(Blob);
+    expect(new Uint8Array(await response.data!.arrayBuffer())).toEqual(bytes);
+  });
+
+  it('sends JSON object parts with a MIME type and preserves JSON-only file parts', async () => {
+    const file = new File(['{"file":true}'], 'data.json', { type: 'application/json' });
+    const api = createApi(
+      createClient({
+        baseUrl: 'https://api.example.com',
+        fetch: makeFetch(async (req) => {
+          const form = await req.formData();
+          const metadata = form.get('metadata');
+          const upload = form.get('file');
+          expect(metadata).toBeInstanceOf(Blob);
+          expect(upload).toBeInstanceOf(File);
+          if (!(metadata instanceof Blob) || !(upload instanceof File)) {
+            throw new Error('Expected two multipart file entries');
+          }
+          expect(metadata.type).toBe('application/json');
+          expect(await metadata.text()).toBe('{"name":"Ada"}');
+          expect(upload.name).toBe('data.json');
+          expect(upload.type).toBe('application/json');
+          expect(await upload.text()).toBe('{"file":true}');
+          return new Response(null, { status: 204 });
+        }),
+      }),
+    );
+    await api.upload({ body: { metadata: { name: 'Ada' }, file } });
+  });
+
+  it('passes FormData and caller-created JSON Blobs through unchanged', async () => {
+    const observed: RequestInit['body'][] = [];
+    const api = createApi(
+      createClient({
+        baseUrl: 'https://api.example.com',
+        fetch: (input, init) => {
+          observed.push(init?.body);
+          return makeFetch(async (req) => {
+            const metadata = (await req.formData()).get('metadata');
+            expect(metadata).toBeInstanceOf(Blob);
+            if (!(metadata instanceof Blob)) throw new Error('Expected a JSON Blob');
+            expect(metadata.type).toBe('application/vnd.example+json');
+            expect(await metadata.text()).toBe('{"original":true}');
+            return new Response(null, { status: 204 });
+          })(input, init);
+        },
+      }),
+    );
+    const metadata = new Blob(['{"original":true}'], { type: 'application/vnd.example+json' });
+    const file = new File(['{}'], 'data.json', { type: 'application/json' });
+    const form = new FormData();
+    form.append('metadata', metadata);
+    form.append('file', file);
+    await api.upload({ body: form });
+    await api.upload({ body: { metadata, file } });
+    expect(observed[0]).toBe(form);
+  });
+
+  it('omits optional multipart bodies and optional JSON fields that were not supplied', async () => {
+    const observed: Request[] = [];
+    const api = createApi(
+      createClient({
+        baseUrl: 'https://api.example.com',
+        fetch: makeFetch((req) => {
+          observed.push(req);
+          return new Response(null, { status: 204 });
+        }),
+      }),
+    );
+    await api.upload();
+    await api.upload({});
+    await api.upload({ body: { file: new Blob(['{}'], { type: 'application/json' }) } });
+    expect(observed.map((req) => req.body === null)).toEqual([true, true, false]);
+    expect((await observed[2]!.formData()).has('metadata')).toBe(false);
+  });
+
   it('keeps the per-call key in the configured header across a 503 retry', async () => {
     const keys: (string | null)[] = [];
     const client = createClient({

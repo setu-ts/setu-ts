@@ -40,6 +40,7 @@ function harness(classBased = false) {
   const err = createRecorder();
   const run = (args: readonly string[]): Promise<number> =>
     runGenerateCommand(parseArgs(args), {
+      warnAboutAncestorManifest: () => {},
       fs,
       cwd: '/app',
       now: () => 0,

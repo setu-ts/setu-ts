@@ -10,6 +10,7 @@ import type { IClientTiming } from '../../src/http/contracts.ts';
 import {
   generateIdempotencyKey,
   resolveClientIdempotencyOptions,
+  validateIdempotencyHeaderName,
   validateIdempotencyKey,
 } from '../../src/http/idempotency-key.ts';
 import { createClient } from '../../src/sdk.ts';
@@ -62,6 +63,23 @@ describe('generateIdempotencyKey (M109b §3.8)', () => {
   it('mints 32 lower-case hex characters', () => {
     expect(generateIdempotencyKey()).toMatch(/^[0-9a-f]{32}$/);
     expect(generateIdempotencyKey()).not.toBe(generateIdempotencyKey());
+  });
+});
+
+describe('validateIdempotencyHeaderName (M143k §3.1)', () => {
+  it('accepts HTTP tokens and refuses everything else', () => {
+    for (const token of ['Idempotency-Key', 'x-request-id', "!#$%&'*+-.^_`|~", 'A1']) {
+      expect(validateIdempotencyHeaderName(token)).toBe(true);
+    }
+    for (const value of ['', 'has space', 'bad:name', 'caf\u00e9', 7, undefined, null]) {
+      expect(validateIdempotencyHeaderName(value)).toBe(false);
+    }
+  });
+
+  it('is the check the header option uses, keeping its message', () => {
+    expect(() => resolveClientIdempotencyOptions({ header: 'bad header' })).toThrow(
+      'idempotency.header must be an HTTP token',
+    );
   });
 });
 

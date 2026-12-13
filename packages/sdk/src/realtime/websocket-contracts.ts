@@ -2,6 +2,13 @@
 
 import type { IClientTiming } from '../http/contracts.ts';
 
+/**
+ * Open duration in milliseconds that resets either realtime client's reconnect budget.
+ * @internal
+ * @since 0.14.0
+ */
+export const STABLE_CONNECTION_MS = 5_000;
+
 /** Lifecycle states a realtime client reports. */
 export type RealtimeClientState = 'connecting' | 'open' | 'closed';
 
@@ -9,6 +16,11 @@ export type RealtimeClientState = 'connecting' | 'open' | 'closed';
 export interface IWebSocketTransport {
   /** Browser-compatible ready-state number (`0` connecting, `1` open). */
   readonly readyState: number;
+  /**
+   * When exposed by the transport, set to `'arraybuffer'` by the client.
+   * @since 0.14.0
+   */
+  binaryType?: string;
   /** Open callback installed by the client. */
   onopen: ((event: Event) => void) | null;
   /** Message callback installed by the client. */
@@ -28,7 +40,10 @@ export type WebSocketFactory = (url: string) => IWebSocketTransport;
 
 /** Bounded reconnect policy for a realtime connection. */
 export interface RealtimeReconnectOptions {
-  /** Maximum reconnect attempts after close. Omit for unlimited attempts. */
+  /**
+   * Caps reconnect attempts for consecutive failed or short-lived (< 5 s) connections.
+   * Omit for unlimited attempts.
+   */
   readonly maxAttempts?: number;
   /** Initial reconnect delay in milliseconds. Defaults to 1,000. */
   readonly delayMs?: number;
@@ -64,7 +79,18 @@ export interface RealtimeClientOptions<TIncoming = unknown> {
   readonly parse?: (data: string) => TIncoming;
   /** Receives parsed application messages in arrival order. */
   readonly onMessage: (message: RealtimeMessage<TIncoming>) => void;
-  /** Receives socket or payload parse errors. */
+  /**
+   * Receives binary frames as ArrayBuffers in arrival order with application messages.
+   * If omitted, a binary frame is reported through `onError`.
+   * @since 0.14.0
+   */
+  readonly onBinary?: (data: ArrayBuffer) => void;
+  /**
+   * Receives socket errors, a URL or transport factory that throws while connecting,
+   * text parsing errors, unsupported frames, failed Blob reads, binary frames
+   * received without an `onBinary` handler, an `onMessage` or `onBinary` that
+   * throws, and a heartbeat reply whose send fails.
+   */
   readonly onError?: (error: unknown) => void;
   /** Receives lifecycle transitions. */
   readonly onStateChange?: (state: RealtimeClientState) => void;

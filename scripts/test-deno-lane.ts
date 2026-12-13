@@ -58,7 +58,7 @@ export async function runDenoLane(
         '--allow-read',
         '--allow-env',
         '--allow-import',
-        '--allow-sys=hostname,osRelease',
+        '--allow-sys=hostname,osRelease,cpus',
         '--allow-run=deno',
         '--allow-write',
         '--config=test/deno-lane/lane.config.json',

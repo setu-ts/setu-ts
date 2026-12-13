@@ -640,6 +640,7 @@ describe('M139d add request and backend contracts', () => {
     const h = harness();
     expect(
       await runNewCommand(parseArgs(['shop', '--template', 'full-stack', '--runtime', runtime]), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         fs: h.fs,
         cwd: '/app',
@@ -1575,6 +1576,7 @@ describe('setu add openapi Swagger UI dependency (M129)', () => {
       const h = harness();
       expect(
         await runNewCommand(parseArgs(['api', '--runtime', runtime]), {
+          warnAboutAncestorManifest: () => {},
           secret: generateSecret,
           fs: h.fs,
           cwd: '/app',
@@ -1680,6 +1682,7 @@ describe('M121 transport additions', () => {
     const h = harness();
     expect(
       await runNewCommand(parseArgs(['shop', '--template', 'full-stack', '--runtime', 'node']), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         fs: h.fs,
         cwd: '/app',
@@ -1728,6 +1731,7 @@ export function createApp(): IKernelApplication {
     const h = harness();
     expect(
       await runNewCommand(parseArgs(['shop', '--template', 'rest', '--runtime', 'node']), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         fs: h.fs,
         cwd: '/app',
@@ -1758,6 +1762,7 @@ export function createApp(): IKernelApplication {
       const h = harness();
       expect(
         await runNewCommand(parseArgs(['shop', '--template', template, '--runtime', 'node']), {
+          warnAboutAncestorManifest: () => {},
           secret: generateSecret,
           fs: h.fs,
           cwd: '/app',
@@ -1866,6 +1871,7 @@ export function createApp(): IKernelApplication {
             await runNewCommand(
               parseArgs(['portal', '--runtime', runtime, '--template', 'full-stack']),
               {
+                warnAboutAncestorManifest: () => {},
                 secret: generateSecret,
                 fs: h.fs,
                 cwd: '/app',
@@ -2030,6 +2036,7 @@ export function createApp(): IKernelApplication {
     expect(h.fs.projectWrites).toEqual([]);
     expect(
       await runNewCommand(parseArgs(['portal', '--template', 'full-stack']), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         fs: h.fs,
         cwd: '/app',
@@ -2121,6 +2128,7 @@ describe('the connection variable in the dotenv pair (X91-9)', () => {
           'config/app.env',
         ]),
         {
+          warnAboutAncestorManifest: () => {},
           secret: generateSecret,
           fs: h.fs,
           cwd: '/app',
@@ -2149,6 +2157,7 @@ describe('the connection variable in the dotenv pair (X91-9)', () => {
         await runNewCommand(
           parseArgs(['portal', '--runtime', 'node', '--template', 'full-stack']),
           {
+            warnAboutAncestorManifest: () => {},
             secret: generateSecret,
             fs: h.fs,
             cwd: '/app',
@@ -2200,6 +2209,7 @@ describe('the connection variable in the dotenv pair (X91-9)', () => {
         await runNewCommand(
           parseArgs(['portal', '--runtime', 'node', '--template', 'full-stack']),
           {
+            warnAboutAncestorManifest: () => {},
             secret: generateSecret,
             fs: h.fs,
             cwd: '/app',
@@ -2270,6 +2280,7 @@ describe('the connection variable in the dotenv pair (X91-9)', () => {
     const h = harness();
     expect(
       await runNewCommand(parseArgs(['portal', '--runtime', 'node', '--template', 'full-stack']), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         fs: h.fs,
         cwd: '/app',
@@ -2296,6 +2307,7 @@ describe('safe-default additions (M119c)', () => {
       const h = harness();
       expect(
         await runNewCommand(parseArgs(['api', '--runtime', runtime]), {
+          warnAboutAncestorManifest: () => {},
           secret: generateSecret,
           fs: h.fs,
           cwd: '/app',
@@ -2398,6 +2410,7 @@ function harness(files: Readonly<Record<string, string>> = {}) {
     // reading the wrong flag name would have passed all twelve tests.
     run: (argv: readonly string[]) =>
       runAddCommand(parseArgs(argv), {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/app',
         log: (m) => out.push(m),
@@ -3137,7 +3150,14 @@ describe('withPluginWiring', () => {
   it('renders a long factory-mode registration across the lines the project formats at', async () => {
     const { withFactoryRegistration } = await import('../../../src/commands/add.ts');
     const fs = createFakeFs();
-    const deps = { secret: generateSecret, fs, cwd: '/', log: () => {}, error: () => {} };
+    const deps = {
+      warnAboutAncestorManifest: () => {},
+      secret: generateSecret,
+      fs,
+      cwd: '/',
+      log: () => {},
+      error: () => {},
+    };
     expect(await runNewCommand(parseArgs(['shop', '--template', 'full-stack']), deps)).toBe(0);
     // A transactional registration beside agent-runs is far wider than the line
     // the project formats at: it breaks `app.register(` and the factory call onto
@@ -3160,7 +3180,14 @@ describe('withPluginWiring', () => {
   it('V12-3 refuses ambiguous full-stack loop edits and preserves an aliased binding', async () => {
     const { withFactoryRegistration } = await import('../../../src/commands/add.ts');
     const fs = createFakeFs();
-    const deps = { secret: generateSecret, fs, cwd: '/', log: () => {}, error: () => {} };
+    const deps = {
+      warnAboutAncestorManifest: () => {},
+      secret: generateSecret,
+      fs,
+      cwd: '/',
+      log: () => {},
+      error: () => {},
+    };
     expect(await runNewCommand(parseArgs(['shop', '--template', 'full-stack']), deps)).toBe(0);
     const source = fs.read('/shop/setu.config.ts');
     const loop = 'for (const generated of GENERATED_PLUGINS) app.register(generated);';
@@ -3211,6 +3238,7 @@ describe('withPluginWiring', () => {
     const quiet = { fs, log: () => {}, error: () => {} };
     expect(
       await runNewCommand(parseArgs(['demo']), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         ...quiet,
         cwd: '/',
@@ -3219,7 +3247,13 @@ describe('withPluginWiring', () => {
     const before = fs.read('/demo/setu.config.ts');
     expect(before).toMatch(/plugins: \[[\s\S]*\.\.\.\(devtool\?\.plugins \?\? \[\]\)/);
 
-    expect(await runAddCommand(parseArgs(['cache']), { ...quiet, cwd: '/demo' })).toBe(0);
+    expect(
+      await runAddCommand(parseArgs(['cache']), {
+        warnAboutAncestorManifest: () => {},
+        ...quiet,
+        cwd: '/demo',
+      }),
+    ).toBe(0);
     const after = fs.read('/demo/setu.config.ts');
     expect(after).toContain("import { CachePlugin } from '@setu-ts/cache-plugin';");
     expect(after).toMatch(/CachePlugin\(\),\s+\.\.\.\(devtool\?\.plugins \?\? \[\]\)/);
@@ -3752,6 +3786,7 @@ describe('runAddCommand', () => {
     const fs = createFakeFs({ '/app/deno.json': DENO_MANIFEST, '/app/wrangler.jsonc': '{}' });
     const err: string[] = [];
     const code = await runAddCommand(parseArgs(['cloudflare-plugin']), {
+      warnAboutAncestorManifest: () => {},
       fs: {
         ...fs,
         stat: (path: string) =>
@@ -4177,6 +4212,7 @@ describe('setu add — install command per runtime', () => {
     const err: string[] = [];
     expect(
       await runAddCommand(parseArgs(['database', '--type', 'drizzle']), {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/work/mono/packages/svc',
         log: (line) => out.push(line),
@@ -4369,7 +4405,14 @@ describe('add refusal exit codes', () => {
         const fs = createFakeFs();
         const code = await runNewCommand(
           parseArgs(['shop', '--template', 'full-stack', '--runtime', 'node']),
-          { secret: generateSecret, fs, cwd: '/app', log: () => {}, error: () => {} },
+          {
+            warnAboutAncestorManifest: () => {},
+            secret: generateSecret,
+            fs,
+            cwd: '/app',
+            log: () => {},
+            error: () => {},
+          },
         );
         if (code !== 0) throw new Error(`the full-stack scaffold refused with ${code}`);
         return { fs, cwd: '/app/shop' };
@@ -4505,6 +4548,7 @@ describe('add refusal exit codes', () => {
       const project = await row.setup();
       const err: string[] = [];
       const code = await runAddCommand(parseArgs(row.argv), {
+        warnAboutAncestorManifest: () => {},
         fs: project.fs,
         cwd: project.cwd,
         ...(project.logicalCwd === undefined ? {} : { logicalCwd: project.logicalCwd }),
@@ -4855,6 +4899,7 @@ describe('setu add view styling (M123)', () => {
       const h = harness();
       expect(
         await runNewCommand(parseArgs(['shop', '--template', 'rest', '--runtime', runtime]), {
+          warnAboutAncestorManifest: () => {},
           secret: generateSecret,
           fs: h.fs,
           cwd: '/app',
@@ -4884,6 +4929,7 @@ describe('setu add view styling (M123)', () => {
     const h = harness();
     expect(
       await runNewCommand(parseArgs(['shop', '--template', 'rest', '--runtime', 'node']), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         fs: h.fs,
         cwd: '/app',
@@ -4909,6 +4955,7 @@ describe('setu add view styling (M123)', () => {
     const h = harness();
     expect(
       await runNewCommand(parseArgs(['shop', '--template', 'rest', '--runtime', 'node']), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         fs: h.fs,
         cwd: '/app',
@@ -4936,6 +4983,7 @@ describe('setu add view styling (M123)', () => {
     const h = harness();
     expect(
       await runNewCommand(parseArgs(['shop', '--template', 'rest', '--runtime', 'node']), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         fs: h.fs,
         cwd: '/app',
@@ -5009,6 +5057,7 @@ it('does not wire either view provider through a retargeted framework import map
   const h = harness();
   expect(
     await runNewCommand(parseArgs(['shop', '--template', 'rest', '--runtime', 'node']), {
+      warnAboutAncestorManifest: () => {},
       secret: generateSecret,
       fs: h.fs,
       cwd: '/app',
@@ -5048,6 +5097,7 @@ it('preserves a view file created between planning and the writer preflight', as
   };
   expect(
     await runAddCommand(parseArgs(['view']), {
+      warnAboutAncestorManifest: () => {},
       fs,
       cwd: '/app',
       log: (line) => h.out.push(line),
@@ -5063,6 +5113,7 @@ describe('starter handler-arm wiring', () => {
     const h = harness();
     expect(
       await runNewCommand(parseArgs(['shop', '--template', 'full-stack', '--runtime', 'node']), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         fs: h.fs,
         cwd: '/app',
@@ -5568,6 +5619,7 @@ describe('M140b Workers additions', () => {
       const h = harness();
       expect(
         await runNewCommand(parseArgs(['shop', '--runtime', runtime]), {
+          warnAboutAncestorManifest: () => {},
           fs: h.fs,
           secret: generateSecret,
           cwd: '/app',
@@ -5594,6 +5646,7 @@ describe('M140b Workers additions', () => {
     const h = harness();
     expect(
       await runNewCommand(parseArgs(['shop', '--runtime', 'cloudflare-workers']), {
+        warnAboutAncestorManifest: () => {},
         fs: h.fs,
         secret: generateSecret,
         cwd: '/app',
@@ -5623,6 +5676,7 @@ it('prints the shape of a gated starter arm, with a prefix for full-stack static
   const h = harness();
   expect(
     await runNewCommand(parseArgs(['shop', '--template', 'full-stack']), {
+      warnAboutAncestorManifest: () => {},
       fs: h.fs,
       secret: generateSecret,
       cwd: '/app',
@@ -5750,6 +5804,7 @@ describe('the complete registrations are written', () => {
     const h = harness();
     expect(
       await runNewCommand(parseArgs(['shop', '--template', 'rest']), {
+        warnAboutAncestorManifest: () => {},
         fs: h.fs,
         secret: generateSecret,
         cwd: '/app',
@@ -6745,6 +6800,7 @@ describe('the complete registrations are written', () => {
     const h = harness();
     expect(
       await runNewCommand(parseArgs(['shop', '--runtime', 'cloudflare-workers', '--yes']), {
+        warnAboutAncestorManifest: () => {},
         fs: h.fs,
         secret: generateSecret,
         cwd: '/app',
@@ -6903,6 +6959,7 @@ describe('several packages are one batch', () => {
     const h = harness();
     expect(
       await runNewCommand(parseArgs(['shop', '--template', 'full-stack', '--runtime', 'node']), {
+        warnAboutAncestorManifest: () => {},
         fs: h.fs,
         secret: generateSecret,
         cwd: '/app',
@@ -6930,6 +6987,7 @@ describe('several packages are one batch', () => {
     const h = harness();
     expect(
       await runNewCommand(parseArgs(['shop', '--template', 'full-stack', '--runtime', 'node']), {
+        warnAboutAncestorManifest: () => {},
         fs: h.fs,
         secret: generateSecret,
         cwd: '/app',
@@ -7034,6 +7092,7 @@ describe('account-flow choices', () => {
     const secrets = options.secrets ?? [JWT, SIGNING];
     let drawn = 0;
     const deps = {
+      warnAboutAncestorManifest: () => {},
       fs,
       cwd: '/app',
       log: (line: string) => out.push(line),
@@ -8728,6 +8787,7 @@ describe('add --dry-run reports what the real run writes (V13-156)', () => {
     const h = harness();
     expect(
       await runNewCommand(parseArgs(['shop', '--template', 'full-stack', '--runtime', 'node']), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         fs: h.fs,
         cwd: '/app',
@@ -8866,6 +8926,7 @@ describe('a seam barrel `add` writes into an existing project (V12-85)', () => {
     const h = harness();
     expect(
       await runNewCommand(parseArgs(['shop', '--template', 'rest', '--runtime', 'node']), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         fs: h.fs,
         cwd: '/app',
@@ -8911,6 +8972,7 @@ describe('a seam barrel `add` writes into an existing project (V12-85)', () => {
     const h = harness();
     expect(
       await runNewCommand(parseArgs(['shop', '--template', 'full-stack', '--runtime', 'node']), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         fs: h.fs,
         cwd: '/app',

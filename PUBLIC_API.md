@@ -1656,8 +1656,13 @@ unreadable.
 ### JSON parts in form bodies (`@setu-ts/validation-plugin/zod`)
 
 `formJson(schema)` (since 0.14.0) parses and documents a JSON part of a form body. A string part (a
-multipart or urlencoded part) is parsed with `JSON.parse` and the result validated with `schema`; a
-non-string part (the same route's `application/json` arm, which `forms: true` also accepts) is
+multipart or urlencoded part) is parsed with `JSON.parse` and the result validated with `schema`. A
+file part — a value with the parsed `FormFile` shape (`filename`, `mimeType`, `data`) — is a JSON
+part only when its MIME essence, lower-cased with parameters dropped and checked with the same rules
+`formFile` uses, is `application/json` or ends in `+json`; its bytes are then decoded as UTF-8 with
+a fatal decoder (invalid bytes fail instead of becoming U+FFFD inside the text) and parsed like a
+string part. A file part of any other MIME type fails the same way, before its bytes are read. Any
+other non-string part (the same route's `application/json` arm, which `forms: true` also accepts) is
 validated with `schema` directly. A parse failure is a single `custom` issue on that field,
 `Expected a JSON value`. The handler receives the parsed object. The schema is branded with
 `withFormJsonMetadata` from `@setu-ts/common`; `@setu-ts/openapi-plugin` reads the brand to document
@@ -7187,23 +7192,24 @@ constructor, never wrapping it, never exporting, never throwing into OTel, and c
 provider's own shutdown — minimizes every finished SAMPLED span to the approved field set before
 retention. Only exact raw span names listed in `TraceDiagnosticsOptions.operations` are observed,
 each replaced by its approved alias (the M98d alias shape: 1–64 UTF-8 bytes, no control characters,
-unique; at most 128 operations, `serviceAlias` never derived from the OTel resource). Records carry
-sequence, the two aliases, W3C-validated trace/span/parent identifiers (all-zero rejected;
-`parentSpanId` present exactly when `parentVisibility` is `observed` or `remote-or-unobserved`), at
-most eight validated link identifier pairs, kind, outcome (`ok`/`error`/`unset`), `durationMs`,
-`ageMs` and `parentVisibility` — never the span name, attributes, events, resource labels,
-tracestate, baggage, exceptions or a status message. The batch reports `state`, `coverage`,
-`instrumentation` (the Node-only families whose registry outcome said enabled), `sampler` (the
-configured description or `unknown`), M98a's cursor contract over a 1,024-record ring (`lost` is per
-batch and exact), and a saturating `droppedSpans` counter. A parent is an identifier relationship
-only — no edge is fabricated — and `ageMs` describes arrival at ONE process, never a global
-timeline; correlation joins equal trace ids across independently authenticated sessions and grants
-no discovery authority. A source that throws or fails the exact validator is answered
-`collection-failed`; with no source the batch is `unsupported` with `coverage: 'unknown'`; a client
-whose negotiated manifest has `traces: false` answers that frozen batch, echoing its cursor, without
-sending the request. `IDiagnosticsClient.traces` is a new REQUIRED member — additive for callers; a
-structural implementation of `IDiagnosticsClient` must add it (the package has not yet been
-published).
+unique; at most 128 operations, `serviceAlias` never derived from the OTel resource). The matched
+name is each span's FINAL name: a matched server span carries its `{method} {route template}`
+rename, a request answered before dispatch the bare method. Records carry sequence, the two aliases,
+W3C-validated trace/span/parent identifiers (all-zero rejected; `parentSpanId` present exactly when
+`parentVisibility` is `observed` or `remote-or-unobserved`), at most eight validated link identifier
+pairs, kind, outcome (`ok`/`error`/`unset`), `durationMs`, `ageMs` and `parentVisibility` — never
+the span name, attributes, events, resource labels, tracestate, baggage, exceptions or a status
+message. The batch reports `state`, `coverage`, `instrumentation` (the Node-only families whose
+registry outcome said enabled), `sampler` (the configured description or `unknown`), M98a's cursor
+contract over a 1,024-record ring (`lost` is per batch and exact), and a saturating `droppedSpans`
+counter. A parent is an identifier relationship only — no edge is fabricated — and `ageMs` describes
+arrival at ONE process, never a global timeline; correlation joins equal trace ids across
+independently authenticated sessions and grants no discovery authority. A source that throws or
+fails the exact validator is answered `collection-failed`; with no source the batch is `unsupported`
+with `coverage: 'unknown'`; a client whose negotiated manifest has `traces: false` answers that
+frozen batch, echoing its cursor, without sending the request. `IDiagnosticsClient.traces` is a new
+REQUIRED member — additive for callers; a structural implementation of `IDiagnosticsClient` must add
+it (the package has not yet been published).
 
 **Authorization decision explanations (M98h).** The connector serves
 `GET /v1/authorization?after=<N>&limit=<N>` (the same canonical query grammar as `/v1/events`), read
@@ -12167,16 +12173,18 @@ bypass the lazy import entirely.
 `GET /v1/traces` operation (documented in the Diagnostics Connector section). It requires the
 LITERAL `enabled: true`, a `serviceAlias`, and an `operations` map of exact raw span name → approved
 alias (at most 128; each alias 1–64 UTF-8 bytes, no control character, unique — approving an exact
-alias IS authorizing its disclosure; `serviceAlias` is never derived from the OTel resource). Every
-option is validated at `TelemetryPlugin(...)` construction with a fixed, value-free `RangeError`.
-When present with the built-in OTel provider, the plugin appends an internal span processor AFTER
-the exporter processor in the same provider constructor: the exporter path is byte-identical
-(measured — the exporter still receives every span), the processor never exports, never throws into
-OTel, and unapproved spans are counted and dropped before anything is read. The plugin ALWAYS
-registers an `ITraceDiagnosticsSource` under `CAPABILITIES.TRACE_DIAGNOSTICS` (`provides` names it):
-without the option it answers `disabled`, with the option under a custom `tracerProviderFactory` or
-without an exporter it answers `unsupported` with the fixed coverage reason. Sampling, activation
-and export behavior are unchanged. See
+alias IS authorizing its disclosure; `serviceAlias` is never derived from the OTel resource). The
+matched name is each span's FINAL name: a matched server span carries its
+`{method} {route template}` rename, a request answered before dispatch the bare method. Every option
+is validated at `TelemetryPlugin(...)` construction with a fixed, value-free `RangeError`. When
+present with the built-in OTel provider, the plugin appends an internal span processor AFTER the
+exporter processor in the same provider constructor: the exporter path is byte-identical (measured —
+the exporter still receives every span), the processor never exports, never throws into OTel, and
+unapproved spans are counted and dropped before anything is read. The plugin ALWAYS registers an
+`ITraceDiagnosticsSource` under `CAPABILITIES.TRACE_DIAGNOSTICS` (`provides` names it): without the
+option it answers `disabled`, with the option under a custom `tracerProviderFactory` or without an
+exporter it answers `unsupported` with the fixed coverage reason. Sampling, activation and export
+behavior are unchanged. See
 [Diagnostics Connector](#diagnostics-connector-setu-tsdiagnostics-plugin) for the served contract.
 
 ### Span nesting and broker propagation
@@ -12282,9 +12290,18 @@ app.router.post('/orders', async (ctx) => {
 The plugin registers `telemetryMiddleware` at priority 30 by default. It:
 
 1. Extracts `traceparent`/`tracestate` from `ctx.request.headers` (W3C Trace Context)
-2. Starts a server span named `<METHOD> <path>`
+2. Starts a server span named `<METHOD>` (the bare method; the method part is `HTTP` for a method
+   outside the known set — GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS, CONNECT, TRACE, compared
+   case-sensitively)
 3. Stores the span on `ctx.state` under `TELEMETRY_SPAN_KEY` (`'telemetry-plugin:span'`)
-4. Sets HTTP attributes (`http.method`, `http.route`, `http.status_code`)
+4. Sets the HTTP attributes — `http.method` (`_OTHER` for a method outside the known set, following
+   the OpenTelemetry `http.request.method` rule applied to the `http.method` key this plugin emits,
+   with the raw value, cut to its first 64 characters, in `http.request.method_original`),
+   `http.url`, `http.status_code`, and `http.route` set to the matched route template once the
+   kernel matches one inside `next()`, at which point the span is renamed
+   `<METHOD> {route template}` (the rename runs on the throw path too, before the span ends). A
+   request answered before dispatch (a 404, or a later global middleware responding) gets no
+   `http.route` and keeps the bare-method name, the OpenTelemetry HTTP semantic-conventions fallback
 5. Injects `traceparent` into the response headers
 
 Downstream handlers can read the active span via:
@@ -12305,7 +12322,7 @@ its implementation seam.
 | Export                     | Kind            | Shape / description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | -------------------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ITelemetryService`        | interface       | `withSpan<T>(name: string, fn: (span: ISpan) => Promise<T>, options?: SpanOptions): Promise<T>` — the only manual span-creation API; ends the span exactly once, even if `fn` throws. Resolved under `CAPABILITIES.TELEMETRY`. Plus the OPTIONAL `activeSpanContext?(): SpanContext \| undefined` (see below).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `ISpan`                    | interface       | `setAttribute(key, value): this`, `setAttributes(attrs): this`, `setStatus(status): void`, `recordException(error): void`, `end(): void`, `spanContext(): SpanContext`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `ISpan`                    | interface       | `setAttribute(key, value): this`, `setAttributes(attrs): this`, `updateName?(name): this` (OPTIONAL since 0.14.0 — renames the span, e.g. once the matched route template is known; a span without it keeps its start name), `setStatus(status): void`, `recordException(error): void`, `end(): void`, `spanContext(): SpanContext`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `SpanContext`              | interface       | `{ readonly traceId: string; readonly spanId: string; readonly traceFlags: string }` — all lowercase hex (32/16/2 chars). Returned by `ISpan.spanContext()`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `SpanStatus`               | union           | `'ok' \| 'error' \| 'unset'` — argument to `ISpan.setStatus`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `SpanKind`                 | union           | `'internal' \| 'server' \| 'client' \| 'producer' \| 'consumer'` — `SpanOptions.kind` (default `'internal'`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -12610,8 +12627,8 @@ A route carrying `idempotent()` is also documented with its key header (`Idempot
 configured) as a header parameter on every operation except GET, HEAD and OPTIONS: `required` unless
 the route set `required: false`, a string of 1–255 characters, and never when the route declares a
 header of that name itself. The parameter carries the vendor extension
-`x-setu-idempotency-key: true`, for a generated client to read to supply the key the server
-requires. No first-party client reads it yet — the SDK half is M143k's; `required` is unchanged.
+`x-setu-idempotency-key: true`; the generated client (`@setu-ts/sdk`) reads it on a required header
+and supplies the key, and `required` is unchanged.
 
 A route carrying `validateBody(schema)` already states its request shape, from a first-party plugin,
 on the route. `deriveRequestSchemas` (default `true`) reads that schema and fills the operation's
@@ -12679,8 +12696,9 @@ by its file fields alone, with one `onWarning` naming the route. A validation bo
 `forms: true` keeps the document multipart and warns once, naming the route. A `formJson()` part
 carries an `encoding` entry (`contentType: 'application/json'`) on the multipart and urlencoded arms
 (OpenAPI 3.1.1: `encoding` applies to both), or on the multipart arm only when the body has a file
-field. A route whose multipart body has a file field and a `formJson()` field cannot yet be
-generated into a typed client: `setu client` refuses the document (the SDK half is M143k's).
+field. A route whose multipart body has a file field and a `formJson()` field generates a typed
+client: the generated client sends the `formJson()` field as a JSON part — a `Blob` with the field's
+JSON content type — beside the files.
 
 ### Deriving The Success Status From The Handler
 
@@ -13099,14 +13117,14 @@ workspace root also refuses the flag because it registers no logger. Interactive
 `Logger?` only for a host with logging; `--yes` takes the runtime default. `--dry-run` reports the
 selected logger and writes nothing.
 
-| Export          | Kind      | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| --------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `runMain`       | function  | `(runtime: MainRuntime, host: MainProcess) => Promise<number>` — runs one invocation and returns its exit code; never exits                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `nodeProcess`   | function  | `(onInterrupt?) => MainProcess` — the Node host: `process.argv`, `process.cwd()`, console output, one shared `readline` reader                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `nodeRuntime`   | function  | `() => MainRuntime` — the Node runtime both executables use: writes never follow a link, and a new file holding a generated secret is created owner-only (since 0.13.0)                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `emitInterrupt` | function  | Delivers an interrupt to this process's `SIGINT` handlers as an event, never as a real signal; `nodeProcess`'s default                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `MainRuntime`   | interface | The runtime services `runMain` reads (`fs`, the clock, the monotonic `hrtime`, `onSignal`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `MainProcess`   | interface | The host: `args`, `cwd()`, `isTerminal()`, `prompt(message, signal?) => Promise<string \| null>`, `log`, `error`, `portAvailable`, `dispose?`, `nodeVersion?`, `isProcessAlive?`, `exit?(code)` (ends the process at once for a signal no command claims, and for a second signal outside a file transaction), `runCommand?(command, args, options)` (runs an external tool for `setu workspace build` and `deploy`), `fetch?(input, init?)` (downloads example files for `setu new`; defaults to `globalThis.fetch`), `picker?` (the arrow-key option list, when the terminal can read single keys) |
+| Export          | Kind      | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| --------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `runMain`       | function  | `(runtime: MainRuntime, host: MainProcess) => Promise<number>` — runs one invocation and returns its exit code; never exits                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `nodeProcess`   | function  | `(onInterrupt?) => MainProcess` — the Node host: `process.argv`, `process.cwd()`, console output, one shared `readline` reader                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `nodeRuntime`   | function  | `() => MainRuntime` — the Node runtime both executables use: writes never follow a link, and a new file holding a generated secret is created owner-only (since 0.13.0)                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `emitInterrupt` | function  | Delivers an interrupt to this process's `SIGINT` handlers as an event, never as a real signal; `nodeProcess`'s default                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `MainRuntime`   | interface | The runtime services `runMain` reads (`fs`, the clock, the monotonic `hrtime`, `onSignal`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `MainProcess`   | interface | The host: `args`, `cwd()`, `isTerminal()`, `ci?`, `prompt(message, signal?) => Promise<string \| null>`, `log`, `error`, `portAvailable`, `dispose?`, `nodeVersion?`, `isProcessAlive?`, `exit?(code)` (ends the process at once for a signal no command claims, and for a second signal outside a file transaction), `runCommand?(command, args, options)` (runs an external tool for `setu workspace build` and `deploy`), `fetch?(input, init?)` (downloads example files for `setu new`; defaults to `globalThis.fetch`), `picker?` (the arrow-key option list, when the terminal can read single keys) |
 
 <!-- version:history -->
 
@@ -13120,6 +13138,9 @@ supported range, `runMain` writes one warning line and continues. `nodeProcess` 
 leaves it unset under Bun and Deno. `MainProcess.isProcessAlive?` (since 0.14.0) tells the project
 lock whether the process named in a held `.setu-ts/write.lock` is still running, which only chooses
 between its two refusal messages; unset, the owner is treated as running. `nodeProcess` sets it.
+`MainProcess.ci?` (since 0.14.0) is the `CI` environment value the executable reads to decide
+whether a terminal may prompt; `nodeProcess` sets it from `process.env.CI`, and the prompter is
+supplied only when stdin is a terminal and `ci` is unset, empty, or `0`/`false` in any letter case.
 
 ### `@setu-ts/cli/node-version` — the Node floor (since 0.14.0)
 
@@ -18209,19 +18230,21 @@ interface ClientRequest<TBody = unknown> {
   json?: TBody;
   multipart?: object;
   idempotencyKey?: string;
+  idempotencyHeader?: string;
+  binaryResponse?: boolean;
   signal?: AbortSignal;
 }
 ```
 
 `ClientRequest.multipart` encodes own enumerable flat fields as FormData, repeating array keys and
-skipping undefined. Blob (including File), string, number, boolean and bigint values are accepted;
-null, nested arrays and other objects throw TypeError naming the field. The runtime supplies
-File.name or the filename blob and the multipart boundary; merged Content-Type is removed. JSON plus
-multipart throws before interceptors. Generated optional multipart bodies omit the multipart key
-when no body is supplied. The body is reused for retry attempts. Codegen prefers application/json,
-otherwise multipart/form-data, maps binary strings to Blob, and throws OpenApiCodegenError with
-path/method for content containing only unsupported media types (including an empty content map). A
-requestBody without content stays bodiless.
+skipping undefined and null fields and array elements. Blob (including File), string, number,
+boolean and bigint values are accepted; nested arrays and other objects throw TypeError naming the
+field. The runtime supplies File.name or the filename blob and the multipart boundary; merged
+Content-Type is removed. JSON plus multipart throws before interceptors. Generated optional
+multipart bodies omit the multipart key when no body is supplied. The body is reused for retry
+attempts. Codegen prefers application/json, otherwise multipart/form-data, maps binary strings to
+Blob, and throws OpenApiCodegenError with path/method for content containing only unsupported media
+types (including an empty content map). A requestBody without content stays bodiless.
 
 `ClientRequest.idempotencyKey` supplies a caller-owned key. `ClientOptions.idempotency` enables
 generated keys through `ClientIdempotencyOptions`: `methods?: readonly string[]` defaults to
@@ -18235,12 +18258,31 @@ One key is set before request interceptors and reused for every retry attempt. A
 header is refused when `idempotency` is configured, as is a supplied key conflicting with a merged
 request header. When `idempotency` is configured and a request in one of its methods already carries
 the configured header, that header's value is validated and used as the key, and no key is generated
-— the path a generated operation takes when its document declares the header. Without `idempotency`,
-merely setting the header does not opt into keyed retries. With a retry policy, a keyed request can
-retry any method, including `409`, as well as the existing 408/425/429/5xx and transport failures. A
-keyed request outside the safe method set (for example, POST or PATCH) never retries a parsing or
-interceptor failure after a `2xx` arrives. Safe methods retain their existing retry behavior.
-Without either idempotency option, retry behavior is unchanged.
+— a hand-written path; a GENERATED operation carries its document's required key header as
+`idempotencyHeader` instead. Without `idempotency`, merely setting the header does not opt into
+keyed retries. With a retry policy, a keyed request can retry any method, including `409`, as well
+as the existing 408/425/429/5xx and transport failures. A keyed request outside the safe method set
+(for example, POST or PATCH) never retries a parsing or interceptor failure after a `2xx` arrives.
+Safe methods retain their existing retry behavior. Without either idempotency option, retry behavior
+is unchanged.
+
+`ClientRequest.idempotencyHeader` (since 0.14.0) names the header under which the server requires an
+idempotency key. When set, the request is keyed on EVERY method — whether or not
+`ClientOptions.idempotency` is configured or lists the method — and exactly one header carries the
+key. The key is, in order: the caller's `idempotencyKey`; else the value of this header in the
+request's own `headers` (validated; a value that comes only from `ClientOptions.headers` is never
+used, and the merged entry under that name is removed for the request); else one from
+`ClientOptions.idempotency.generateKey` or the default generator. A caller key together with the
+request's own key header is refused, and an invalid header name throws a `RangeError` before any
+network call.
+
+`ClientRequest.binaryResponse` (since 0.14.0) reads a non-JSON 2xx response body as a `Blob` and
+returns it as `data`, instead of leaving `data` undefined. JSON content types (`application/json`,
+any `+json`) are still parsed; `text/event-stream` is never read whole (the body is cancelled and
+`data` stays undefined). `data` also stays undefined for `204`, `205`, a `HEAD` request, and a
+`Content-Length: 0` response. A failed read is marked executed, so a keyed non-safe request is not
+retried. The generator sets the flag on an operation whose 2xx responses list a `Blob` arm; an
+operation declaring a redirect returns `unknown` and never gets the flag.
 
 Keyed `POST`/`PATCH` retries are safe ONLY when the server de-duplicates on that key, for example
 with `idempotent()` or `within`. Against a server that does not, a retried `POST` can execute twice.
@@ -18261,7 +18303,9 @@ The per-call options every generated operation takes as its optional trailing `r
 after the path parameters and after `opts`. `idempotencyKey` and `signal` carry the same meaning as
 the same-named fields of `ClientRequest`, and the generated code forwards only those two fields.
 `headers` is deliberately absent: header parameters the document declares are already typed fields
-of the operation's `opts`, and a free header map would conflict with the key header.
+of the operation's `opts`, and a free header map would conflict with the key header. A keyed
+operation is called as `api.op({ body }, { idempotencyKey })` or without it: the generated client
+supplies a key when the caller does not.
 
 ### ClientResponse
 
@@ -18272,6 +18316,11 @@ interface ClientResponse<T> {
   data?: T;
 }
 ```
+
+`data` is the parsed body: JSON for a JSON content type, or a `Blob` when
+`ClientRequest.binaryResponse` is set and the content type is neither JSON nor an event stream.
+`undefined` for `204`/`205`, a `HEAD` request, a `Content-Length: 0` response, an empty JSON body,
+and any non-JSON content type without `binaryResponse`.
 
 ### Interceptors
 
@@ -18485,7 +18534,11 @@ a placeholder sharing a segment with literal text such as `/files/{id}.json`); q
 headers, and the JSON body live on `opts`. `opts` is **required** when any of its fields is
 required. Query keys and header names keep their original OpenAPI spelling; only the TypeScript
 field identifier is derived, and header values are stringified so a non-`string` header schema
-compiles.
+compiles. A header parameter marked `x-setu-idempotency-key` AND required is the one header that is
+not an `opts` field: the generated method passes `idempotencyHeader` with the header's wire name,
+and the client supplies the key unless the caller passes `request.idempotencyKey`. A keyed operation
+with no body, query or other header parameter loses its `opts` argument, so `request` follows the
+path parameters. A marked header that is not required stays an ordinary optional `opts` field.
 
 Every operation ends with an optional trailing `request?: OperationRequestOptions`, after the path
 parameters and after `opts`; it is optional even when `opts` is required. The generated code
@@ -18507,7 +18560,9 @@ beside an operation `listUsers` is refused rather than emitting two declarations
 `cookie` parameter; a path placeholder with no matching `in: 'path'` parameter; an `in: 'path'`
 parameter absent from the template; two placeholders deriving onto one argument name; a document
 component named `OperationRequestOptions`, the type the generated operations' trailing `request`
-parameter claims from `sdkImport`, refused like `ClientResponse`; and a malformed local `$ref`.
+parameter claims from `sdkImport`, refused like `ClientResponse`; a header marked
+`x-setu-idempotency-key` whose name is not an HTTP token; one operation declaring more than one
+required such header; and a malformed local `$ref`.
 
 **A hoisted alias is the one emitted name that does NOT throw on a collision — it allocates.** The
 four hoisted aliases (a request body, a parameter, a success response, an error body) name an
@@ -18537,6 +18592,14 @@ generated interface member and a method JSDoc containing the escaped operation i
 only when true. TypeScript then flags a call such as `api.oldOp()` through the factory's returned
 interface. False and omitted fields preserve generated bytes. An operation absent from the input
 document has no generated method.
+
+`SdkOpenApiParameter` carries `'x-setu-idempotency-key'?: boolean` (since 0.14.0), which marks an
+idempotency-key header: when also `required`, the generated client supplies it — the header leaves
+the operation's `opts` and becomes `idempotencyHeader` on the request. `SdkOpenApiMediaType` carries
+`encoding?: Readonly<Record<string, { readonly contentType?: string }>>` (since 0.14.0): encodings
+by multipart field name; the generated client uses JSON content types to serialize non-file fields
+as JSON parts — the part typed with the first concrete JSON type in the encoding, or
+`application/json` when only a `+json` range such as `application/*+json` is listed.
 
 ---
 

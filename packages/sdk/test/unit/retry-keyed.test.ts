@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { HttpClientError } from '../../src/errors.ts';
 import type { IClientTiming } from '../../src/http/contracts.ts';
 import { markExecuted, runWithRetry } from '../../src/retry/retry-strategy.ts';
+import { createClient } from '../../src/sdk.ts';
 
 /** A no-wait timing recording each sleep. */
 function timing(): { timing: IClientTiming; sleeps: number[] } {
@@ -150,5 +151,33 @@ describe('runWithRetry keyed gate (M109b §3.9)', () => {
       ),
     ).rejects.toBeInstanceOf(HttpClientError);
     expect(calls).toBe(1);
+  });
+});
+
+describe('HttpClient idempotencyHeader keyed retries (M143k §3.1)', () => {
+  it('retries any method and a 409, reusing one key across attempts', async () => {
+    const { timing: t } = timing();
+    const keys: (string | null)[] = [];
+    let calls = 0;
+    const client = createClient({
+      baseUrl: 'https://api.example.com',
+      timing: t,
+      retry: { limit: 3, delay: 5, backoff: 'fixed' },
+      fetch: (_input, init) => {
+        keys.push(new Headers(init?.headers).get('Idempotency-Key'));
+        calls++;
+        const status = calls === 1 ? 500 : calls === 2 ? 409 : 200;
+        return Promise.resolve(
+          new Response('{}', { status, headers: { 'Content-Type': 'application/json' } }),
+        );
+      },
+    });
+
+    await client.request({ method: 'PUT', path: 'x', idempotencyHeader: 'Idempotency-Key' });
+
+    expect(calls).toBe(3);
+    expect(keys).toHaveLength(3);
+    expect(keys[0]).toMatch(/^[0-9a-f]{32}$/);
+    expect(new Set(keys).size).toBe(1);
   });
 });

@@ -68,7 +68,7 @@ describe('Deno lane invocations', () => {
       call.args.includes('packages/mcp-plugin/test/integration/mcp-deno.test.ts'),
     );
     expect(mcpGroup?.args).toContain('-P=diagnostics-plugin');
-    expect(mcpGroup?.args).toContain('--allow-sys=hostname,osRelease');
+    expect(mcpGroup?.args).toContain('--allow-sys=hostname,osRelease,cpus');
     const files = tests.flatMap((call) => call.args.filter((arg) => arg.endsWith('.test.ts')));
     expect(files.sort()).toEqual([...DENO_LANE_TESTS, 'test/deno-lane/vitest-shim.test.ts'].sort());
     const junit = new Set<string>();

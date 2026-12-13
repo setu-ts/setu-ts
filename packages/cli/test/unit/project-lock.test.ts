@@ -501,7 +501,7 @@ describe('project write lock', () => {
     const deps = { fs, cwd: '/work', now: () => 0, log: () => {}, error: () => {} };
     expect(await runCli(['add', 'cache'], deps)).toBe(1);
     expect(await runCli(['add', '--help'], deps)).toBe(0);
-    expect(await runCli(['g'], deps)).toBe(0);
+    expect(await runCli(['g'], deps)).toBe(2);
     expect(await runCli(['sync', '--dry-run'], deps)).toBe(1);
     expect(fs.mkdirs).toEqual([]);
     expect(fs.writes).toEqual([]);

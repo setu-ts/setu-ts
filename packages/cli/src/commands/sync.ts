@@ -74,6 +74,7 @@ export async function runSyncCommand(
       stringFlag(args.flags, 'dir'),
       deps.cwd,
       'setu sync',
+      deps.warnAboutAncestorManifest,
     );
     if (refusal !== undefined) {
       deps.error(refusal);

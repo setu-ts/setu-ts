@@ -145,7 +145,11 @@ describe('telemetry integration (fake TracerHost)', () => {
 
     // Verify the span was recorded
     expect(recordedSpans).toHaveLength(1);
-    expect(recordedSpans[0]!.name).toBe('GET /test');
+    // The span starts as the bare method; this context has no matched route
+    // (`ctx.route` is never set), so the name keeps it and no `http.route`
+    // attribute appears.
+    expect(recordedSpans[0]!.name).toBe('GET');
+    expect(recordedSpans[0]!.attributes['http.route']).toBeUndefined();
     expect(recordedSpans[0]!.attributes['http.method']).toBe('GET');
     expect(recordedSpans[0]!.attributes['http.status_code']).toBe(200);
 

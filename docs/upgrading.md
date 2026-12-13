@@ -12,6 +12,127 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Bare `setu generate` exits `2` again
+
+**Who:** scripts that call bare `setu generate` and branch on its exit code (`@setu-ts/cli`).
+
+The schematics list prints on stderr and the command exits `2`, a usage error. The earlier step
+[The `setu` CLI refuses unknown flags, and bare `setu generate` exits 0](#the-setu-cli-refuses-unknown-flags-and-bare-setu-generate-exits-0)
+records the `0` exit this reverses. Explicit `--help` still prints the same list on stdout and exits
+`0`.
+
+### `setu check --strict` fails on a stale brief
+
+**Who:** CI steps running `setu check --strict` or `setu agents --check` in projects with a
+`setu agents` brief (`@setu-ts/cli`).
+
+`setu check` now reports `setu.W008` when an `AGENTS.md` brief's `setu agents` section differs from
+what this CLI renders — a difference only in the heading's version stamp passes. Under `--strict`
+the warning fails the run. The full-stack brief's rules text changed, so every existing full-stack
+brief now differs and `setu agents --check` exits `1` until it is refreshed. Run `setu agents` to
+rewrite the section; that is the only remedy for `setu agents --check`, which has no silences. Under
+`setu check` you can instead silence W008 in `.setu-ts/check.json`; the
+[CI recipe](./cli.md#wiring-check-setu-check-and-setu-sync) runs with `--strict --no-silence`, so
+silences do not help there.
+
+### `--dir` naming a file is refused
+
+**Who:** scripts passing `--dir` a path that is a file, and CI checking the exit code
+(`@setu-ts/cli`).
+
+Every built-in command now refuses `--dir <file>` with a named error and exits `1`. `setu build`,
+`setu client`, `setu credentials init` and `setu commands` exited `2` (a usage error) before, so a
+script checking the code sees `1` now.
+
+### `setu adopt` refuses files it cannot inspect
+
+**Who:** `setu adopt` with an unreadable file; CI checking the code (`@setu-ts/cli`).
+
+Before moving, `setu adopt` refuses a write target, manifest, marker or config it reads and cannot
+inspect, a malformed manifest, and a non-regular move source — exit `1` where some exited `0`
+before. Link refusals are unchanged. Fix the file or replace the link and run again. Files move by
+rename at any size; only a cross-device move falls back to a copy, which needs a readable file of at
+most 1 MiB, and a dry run cannot tell a move crosses devices.
+
+### Unknown request methods are recorded as `_OTHER`
+
+**Who:** dashboards and alerts query `http.method` on spans from `@setu-ts/telemetry-plugin`.
+
+An unknown request method — `PROPFIND`, or the lower-case `patch` that `IApplication.dispatch()`
+keeps — is now recorded as `http.method: _OTHER`, with the raw value, cut to its first 64
+characters, in `http.request.method_original`. A query filtering `http.method` for the raw value
+matches nothing now; add an `_OTHER` branch or read `http.request.method_original`.
+
+### `idempotencyHeader` replaces the required key header option
+
+**Who:** projects with a generated client whose document declares a required idempotency-key header
+(`@setu-ts/sdk`).
+
+Regenerate the client, then move a key passed through `opts` to the trailing `request` parameter —
+or pass no key:
+
+```typescript
+// Before: the required key header was a field of the operation's opts
+api.createOrder({ body, idempotencyKey: 'k' });
+// After: the caller's key is the trailing request parameter's, or omitted — the client supplies one
+api.createOrder({ body }, { idempotencyKey: 'k' });
+api.createOrder({ body });
+```
+
+- The generated method sends the header itself, and the client supplies a key from
+  `ClientOptions.idempotency.generateKey` when configured, else the default generator.
+- A keyed operation with no body, query or other header parameter loses its `opts` argument:
+  `request` follows the path parameters.
+- The operation is keyed: its retries cover any method, including `409`.
+
+### Generated clients return a `Blob` for non-JSON 2xx bodies
+
+**Who:** callers of a generated client whose document declares a non-JSON 2xx media type
+(`@setu-ts/sdk`).
+
+- A non-JSON 2xx body (for example `application/octet-stream`) now arrives as a `Blob` in `data`,
+  where it was `undefined` before; read it with `blob.arrayBuffer()`.
+- `+json` 2xx media types render their schema; `*/*` and `application/*` render `unknown`; every
+  other media type, ranges such as `text/*` and `image/*` included, renders `globalThis.Blob`; an
+  event-stream body is never read whole.
+- Hand-written `client.request` calls are unchanged unless they set the new `binaryResponse` flag.
+
+### `http.route` and span names use the route template
+
+**Who:** dashboards, alerts and trace queries keyed on server span names or `http.route`
+(`@setu-ts/telemetry-plugin`).
+
+- A server span starts as the bare method (`GET`, or `HTTP` outside the known set) and is renamed
+  `{method} {route template}` (`GET /users/:id`) once the kernel matches a route; `http.route`
+  carries the template, never the raw path.
+- A request answered before dispatch — a 404, or a later global middleware responding — keeps the
+  bare method and no `http.route`.
+- Update views and alerts keyed on raw paths such as `/users/42`.
+- Trace diagnostics `operations` lists must name the final span: the template form when matched, the
+  bare method otherwise; a sampler reading the name at start sees the bare method.
+
+### Binary frames go to `onBinary` or `onError`
+
+**Who:** `createRealtimeClient` consumers whose server can send binary frames (`@setu-ts/sdk`).
+
+- A binary frame now reaches `onBinary` as an `ArrayBuffer` in arrival order; before, non-string
+  frames were dropped.
+- Without `onBinary`, the frame is reported through `onError` instead of being dropped silently.
+- Text frames and `onMessage` are unchanged, except that a text frame or heartbeat arriving while a
+  Blob frame is read waits for that read, so frames stay in arrival order; a heartbeat reply whose
+  send fails is reported through `onError`.
+
+### `maxAttempts` counts consecutive failed connections
+
+**Who:** realtime and SSE clients with a bounded `reconnect.maxAttempts` (`@setu-ts/sdk`).
+
+- `maxAttempts` now caps consecutive failed or short-lived (under 5 seconds) connections: a
+  connection that stays open at least 5 seconds resets the budget, so healthy sessions no longer
+  exhaust it, and the next delay returns to the base.
+- The SSE delay after a reset is the server's `retry:` value when one was received, else the
+  configured base, clamped by `maxDelayMs`; a connection accepted and closed at once still exhausts
+  the budget.
+
 ### A custom `IQueue` implements `getJob` and the job controls
 
 **Who:** code that implements `IQueue` or builds an `IJob` itself, test doubles included

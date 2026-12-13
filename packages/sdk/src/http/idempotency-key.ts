@@ -88,6 +88,21 @@ export function validateIdempotencyKey(value: unknown, field: string): string {
   return value as string;
 }
 
+/**
+ * Whether `value` is an HTTP header name: an RFC 9110 `token`.
+ *
+ * One check for both header-name sources — `ClientIdempotencyOptions.header`
+ * and `ClientRequest.idempotencyHeader` — so the two cannot drift. Each caller
+ * keeps its own message.
+ *
+ * @param value - The candidate header name
+ * @returns `true` when it is a non-empty HTTP token
+ * @since 0.14.0
+ */
+export function validateIdempotencyHeaderName(value: unknown): value is string {
+  return typeof value === 'string' && HTTP_TOKEN.test(value);
+}
+
 /** True when every character is in `0x21`–`0x7E`. */
 function hasOnlyPrintableChars(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
@@ -138,7 +153,7 @@ export function resolveClientIdempotencyOptions(
     upper.add(method.toUpperCase());
   }
   const header = options.header ?? IDEMPOTENCY_KEY_HEADER;
-  if (typeof header !== 'string' || !HTTP_TOKEN.test(header)) {
+  if (!validateIdempotencyHeaderName(header)) {
     throw new RangeError('idempotency.header must be an HTTP token');
   }
   const generateKey = options.generateKey ?? generateIdempotencyKey;

@@ -2,7 +2,7 @@
 import { isAbsolute } from 'node:path';
 import type { ParsedArgs } from '../args.ts';
 import { stringFlag } from '../args.ts';
-import { refuseSymlinkedMember } from '../utils/symlinked-member.ts';
+import { refuseSymlinkedMember, type AncestorManifestWarning } from '../utils/symlinked-member.ts';
 import { EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, EXIT_USAGE } from '../constants.ts';
 import { readClientDocument, type IClientDocumentDependencies } from '../client/document-source.ts';
 import { CLIENT_MARKER, generateClientFile, type ClientPackageLoader } from '../client/generate.ts';
@@ -26,6 +26,8 @@ import { escapeName } from '../utils/names.ts';
 
 /** External effects and the installed-package loading seam. */
 export interface IClientCommandDependencies extends IClientDocumentDependencies {
+  /** Reports skipped ancestor manifests through the current command. */
+  readonly warnAboutAncestorManifest: AncestorManifestWarning;
   readonly importFromProject?: ClientPackageLoader;
   /**
    * The shell's logical working directory, when it is absolute and resolves to
@@ -102,6 +104,7 @@ export async function runClientCommand(
     stringFlag(args.flags, 'dir'),
     deps.cwd,
     'setu client',
+    deps.warnAboutAncestorManifest,
   );
   if (refusal !== undefined) {
     deps.error(refusal);

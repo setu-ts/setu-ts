@@ -142,7 +142,14 @@ function harness(seed: Record<string, string> = {}, meta: Metafile = { inputs: {
       mangleCache: undefined,
     }),
   );
-  const deps = { fs, cwd: '/app', log: log.sink, error: error.sink, bundle };
+  const deps = {
+    warnAboutAncestorManifest: () => {},
+    fs,
+    cwd: '/app',
+    log: log.sink,
+    error: error.sink,
+    bundle,
+  };
   return {
     fs,
     log,
@@ -301,6 +308,79 @@ it('reports esbuild locations, plain failures and filesystem failures', async ()
   expect(h.error.text()).toContain('main.ts:3: Cannot resolve bad');
   h.bundle.mockRejectedValueOnce({ errors: [{ text: 'bad option' }] });
   expect(await h.run()).toBe(1);
+  // No location: the text alone, never a leading `:` or `::`.
+  expect(h.error.lines.at(-1)).toBe('bad option');
+  h.bundle.mockRejectedValueOnce({ errors: [{ text: 'no file', location: { line: 3 } }] });
+  expect(await h.run()).toBe(1);
+  expect(h.error.lines.at(-1)).toBe('no file');
+  h.bundle.mockRejectedValueOnce({
+    errors: [{ text: 'empty file', location: { file: '', line: 2 } }],
+  });
+  expect(await h.run()).toBe(1);
+  expect(h.error.lines.at(-1)).toBe('empty file');
+  h.bundle.mockRejectedValueOnce({
+    errors: [{ text: 'file only', location: { file: 'main.ts' } }],
+  });
+  expect(await h.run()).toBe(1);
+  expect(h.error.lines.at(-1)).toBe('main.ts: file only');
+  // A plugin throw carries the plugin's name and a location in esbuild's own
+  // lib/main.js, relative to `absWorkingDir`, which resolves inside the project
+  // when esbuild is installed there. The text is what the reader needs; the
+  // internal frame is not.
+  h.bundle.mockRejectedValueOnce({
+    errors: [
+      {
+        text: '/app/main.ts:1: worker task target is outside the project',
+        pluginName: 'setu-worker-tasks',
+        location: {
+          file: 'node_modules/.pnpm/esbuild@0.28.2/node_modules/esbuild/lib/main.js',
+          line: 1552,
+        },
+      },
+    ],
+  });
+  expect(await h.run()).toBe(1);
+  expect(h.error.lines.at(-1)).toBe('/app/main.ts:1: worker task target is outside the project');
+  // A plugin error is printed without a frame whatever its location.
+  h.bundle.mockRejectedValueOnce({
+    errors: [
+      {
+        text: 'plugin says no',
+        pluginName: 'setu-worker-tasks',
+        location: { file: 'main.ts', line: 4 },
+      },
+    ],
+  });
+  expect(await h.run()).toBe(1);
+  expect(h.error.lines.at(-1)).toBe('plugin says no');
+  // A parse error in a source outside the project keeps its location.
+  h.bundle.mockRejectedValueOnce({
+    errors: [
+      {
+        text: 'Unexpected "}"',
+        pluginName: '',
+        location: { file: '../libs/shared/src/x.ts', line: 1 },
+      },
+    ],
+  });
+  expect(await h.run()).toBe(1);
+  expect(h.error.lines.at(-1)).toBe('../libs/shared/src/x.ts:1: Unexpected "}"');
+  // An unknown option name has an EMPTY plugin name and an absolute location in
+  // that same esbuild file, which is still not the project's.
+  h.bundle.mockRejectedValueOnce({
+    errors: [
+      {
+        text: 'Invalid option in build() call: "unknownOption"',
+        pluginName: '',
+        location: {
+          file: '/home/dev/project/node_modules/.pnpm/esbuild@0.28.2/node_modules/esbuild/lib/main.js',
+          line: 540,
+        },
+      },
+    ],
+  });
+  expect(await h.run()).toBe(1);
+  expect(h.error.lines.at(-1)).toBe('Invalid option in build() call: "unknownOption"');
   h.bundle.mockRejectedValueOnce('plain failure');
   expect(await h.run()).toBe(1);
   expect(h.error.text()).toContain('plain failure');

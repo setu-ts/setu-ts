@@ -73,12 +73,14 @@ function harnessOver(fs: FakeFs): Harness {
     err,
     runNew: (argv, cwd = '/ws') =>
       runNewCommand(parseArgs(argv), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         ...deps,
         cwd,
       }),
     runApp: (argv) => runAppCommand(parseArgs(argv), { ...deps, dir: '/ws' }),
-    runDevtool: (argv, cwd = '/ws') => runDevtoolCommand(parseArgs(argv), { ...deps, cwd }),
+    runDevtool: (argv, cwd = '/ws') =>
+      runDevtoolCommand(parseArgs(argv), { warnAboutAncestorManifest: () => {}, ...deps, cwd }),
   };
 }
 

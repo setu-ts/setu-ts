@@ -32,6 +32,7 @@ function harness(seed: Readonly<Record<string, string>> = {}): Harness {
     logText: () => log.text(),
     run: (argv) =>
       runNewCommand(parseArgs(argv), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         fs,
         cwd: '/work',

@@ -334,6 +334,7 @@ export async function workspaceManifestRefusal(
     const read = await readWorkspaceManifest(fs, current);
     if (read.ok) return undefined;
     if (!underApps(current)) return undefined;
+    if (read.problem.kind === 'unreadable') return `Cannot write a secret. ${read.problem.message}`;
     const detail = manifestProblemDetail(read.problem);
     return detail === undefined
       ? `Cannot write a secret: ${escapeName(path)} is not a valid workspace manifest.`

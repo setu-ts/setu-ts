@@ -1,8 +1,14 @@
+import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
-import { describe, expect, it, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import * as nodeFs from 'node:fs/promises';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createNodeRuntimeServices } from '@setu-ts/runtime';
+import { withRegularFileReads } from '../../src/utils/node-regular-file.ts';
 import * as runtimeDetector from '../../src/utils/runtime-detector.ts';
 import type { IFileSystem } from '@setu-ts/common';
 import { createFakeFs, createRecorder, type FakeFs } from '../fixtures/fake-fs.ts';
+import { tempDir } from '../../../../test/node-helpers.ts';
 import { parseArgs } from '../../src/args.ts';
 import { runAdoptCommand } from '../../src/commands/adopt.ts';
 import {
@@ -452,7 +458,8 @@ const PROJECT: Readonly<Record<string, string>> = {
  * refuses every npm and Bun project, which is what shipped.
  */
 const NODE_PROJECT: Readonly<Record<string, string>> = {
-  '/work/svc/package.json': '{ "scripts": { "start": "tsx main.ts" } }\n',
+  '/work/svc/package.json':
+    '{ "scripts": { "start": "tsx main.ts" }, "dependencies": { "hono": "^4.6.0" } }\n',
   '/work/svc/.npmrc': '@jsr:registry=https://npm.jsr.io\n',
   '/work/svc/tsconfig.json': '{}\n',
   '/work/svc/setu.config.ts': 'export function createApp() {}\n',
@@ -462,6 +469,23 @@ const NODE_PROJECT: Readonly<Record<string, string>> = {
   '/work/svc/README.md': '# svc\n',
   '/work/svc/src/controllers/index.ts': 'export const routes = [];\n',
   '/work/svc/package-lock.json': '{}\n',
+};
+
+/**
+ * The same project on Bun.
+ *
+ * The manifest is identical to Node's — only the lockfile tells the toolchains
+ * apart, which is why the lockfile probe is the one that decides the runtime.
+ */
+const BUN_PROJECT: Readonly<Record<string, string>> = {
+  ...NODE_PROJECT,
+  '/work/svc/bun.lock': '',
+};
+
+/** A Bun project whose lockfile is the legacy binary one. */
+const BUN_LOCKB_PROJECT: Readonly<Record<string, string>> = {
+  ...NODE_PROJECT,
+  '/work/svc/bun.lockb': '',
 };
 
 interface Harness {
@@ -478,7 +502,16 @@ interface Harness {
  * @returns The harness
  */
 function harness(seed: Readonly<Record<string, string>> = PROJECT): Harness {
-  const fs = createFakeFs(seed);
+  return harnessOver(createFakeFs(seed));
+}
+
+/**
+ * Builds a harness around an already-created filesystem.
+ *
+ * @param fs - The filesystem to run the command against
+ * @returns The harness
+ */
+function harnessOver(fs: FakeFs): Harness {
   const out = createRecorder();
   const err = createRecorder();
   return {
@@ -494,6 +527,171 @@ function harness(seed: Readonly<Record<string, string>> = PROJECT): Harness {
         ...(interrupt === undefined ? {} : { interrupt }),
       }),
   };
+}
+
+/** The Node message text for the errno codes these tests simulate. */
+const ERRNO_MESSAGES = {
+  EACCES: 'permission denied',
+  ENOENT: 'no such file or directory',
+  ELOOP: 'too many symbolic links encountered',
+} as const;
+
+/**
+ * The rejection a real filesystem call produces for an errno.
+ *
+ * @param call - The syscall name Node puts in the message
+ * @param path - The path it was called with
+ * @param code - The errno to report
+ * @returns A rejected promise carrying the error
+ */
+function errnoFailure(
+  call: string,
+  path: string,
+  code: keyof typeof ERRNO_MESSAGES,
+): Promise<never> {
+  // Node's filesystem errors carry both the errno code and the path they were
+  // called with; the refusal names the file from that pair.
+  return Promise.reject(
+    Object.assign(new Error(`${code}: ${ERRNO_MESSAGES[code]}, ${call} '${path}'`), { code, path }),
+  );
+}
+
+/**
+ * An in-memory project whose `stat` fails for exactly one path.
+ *
+ * The rest of the filesystem behaves normally, so a command that inspects the
+ * denied path can only refuse or collapse the failure into "absent".
+ *
+ * @param seed - Files the project starts with
+ * @param path - The only path whose `stat` fails
+ * @param code - The failure to report for it
+ * @returns The filesystem to run the command against
+ */
+function fsRefusingStat(
+  seed: Readonly<Record<string, string>>,
+  path: string,
+  code: keyof typeof ERRNO_MESSAGES,
+): FakeFs {
+  const fs = createFakeFs(seed);
+  const stat = fs.stat.bind(fs);
+  fs.stat = (probe) => (probe === path ? errnoFailure('stat', probe, code) : stat(probe));
+  return fs;
+}
+
+/**
+ * An in-memory project whose `readFile` fails for exactly one path.
+ *
+ * `stat` still succeeds, as it does for a file that exists but cannot be read:
+ * the inspection that matters is the contents, not the metadata.
+ *
+ * @param seed - Files the project starts with
+ * @param path - The only path whose `readFile` fails
+ * @param code - The failure to report for it
+ * @returns The filesystem to run the command against
+ */
+function fsRefusingReadFile(
+  seed: Readonly<Record<string, string>>,
+  path: string,
+  code: keyof typeof ERRNO_MESSAGES,
+): FakeFs {
+  const fs = createFakeFs(seed);
+  const readFile = fs.readFile.bind(fs);
+  fs.readFile = (probe) =>
+    probe === path ? errnoFailure('readFile', probe, code) : readFile(probe);
+  return fs;
+}
+
+/**
+ * An in-memory project whose `stat` succeeds a fixed number of times for one
+ * path and fails afterwards.
+ *
+ * That is the shape of a target that changes under a running conversion: the
+ * collision check's `stat` still answers for it, and a later inspection call is
+ * the one that fails. Only an error carrying its own `path` can be named, as
+ * Node's are.
+ *
+ * @param seed - Files the project starts with
+ * @param path - The one path whose `stat` starts failing
+ * @param code - The failure to report for it
+ * @param successes - How many `stat` calls for `path` succeed first
+ * @returns The filesystem to run the command against
+ */
+function fsFailingAfter(
+  seed: Readonly<Record<string, string>>,
+  path: string,
+  code: keyof typeof ERRNO_MESSAGES,
+  successes: number,
+): FakeFs {
+  const fs = createFakeFs(seed);
+  const stat = fs.stat.bind(fs);
+  let seen = 0;
+  fs.stat = (probe) => {
+    if (probe !== path) return stat(probe);
+    seen += 1;
+    return seen > successes ? errnoFailure('stat', probe, code) : stat(probe);
+  };
+  return fs;
+}
+
+/**
+ * An in-memory project whose `readFile` succeeds a fixed number of times for one
+ * path and fails afterwards.
+ *
+ * That is the same shape for contents: the up-front classification reads the
+ * target, and the dry run's classification of the formatted bytes is the call
+ * that fails.
+ *
+ * @param seed - Files the project starts with
+ * @param path - The one path whose `readFile` starts failing
+ * @param code - The failure to report for it
+ * @param successes - How many `readFile` calls for `path` succeed first
+ * @returns The filesystem to run the command against
+ */
+function fsFailingReadAfter(
+  seed: Readonly<Record<string, string>>,
+  path: string,
+  code: keyof typeof ERRNO_MESSAGES,
+  successes: number,
+): FakeFs {
+  const fs = createFakeFs(seed);
+  const readFile = fs.readFile.bind(fs);
+  let seen = 0;
+  fs.readFile = (probe) => {
+    if (probe !== path) return readFile(probe);
+    seen += 1;
+    return seen > successes ? errnoFailure('readFile', probe, code) : readFile(probe);
+  };
+  return fs;
+}
+
+/**
+ * An in-memory project whose `readFile` fails for one numbered call to a path.
+ *
+ * That is a file that vanishes (ENOENT) for exactly one read and is back for the
+ * next: the failing read has a caller that must treat it as absence, while the
+ * move that follows still copies it.
+ *
+ * @param seed - Files the project starts with
+ * @param path - The path whose numbered read fails
+ * @param code - The failure to report for it
+ * @param call - The 1-based call to fail
+ * @returns The filesystem to run the command against
+ */
+function fsFailingReadAt(
+  seed: Readonly<Record<string, string>>,
+  path: string,
+  code: keyof typeof ERRNO_MESSAGES,
+  call: number,
+): FakeFs {
+  const fs = createFakeFs(seed);
+  const readFile = fs.readFile.bind(fs);
+  let seen = 0;
+  fs.readFile = (probe) => {
+    if (probe !== path) return readFile(probe);
+    seen += 1;
+    return seen === call ? errnoFailure('readFile', probe, code) : readFile(probe);
+  };
+  return fs;
 }
 
 describe('planAdoption', () => {
@@ -585,6 +783,15 @@ describe('pruneAdoptedDirectories', () => {
   it('removes a directory whose files have all moved', async () => {
     const fs = createFakeFs({ '/work/svc/src/a.ts': 'x' });
     await fs.rm('/work/svc/src/a.ts');
+    expect(await pruneAdoptedDirectories(fs, '/work/svc', ['src'])).toEqual([]);
+    await expect(fs.stat('/work/svc/src')).rejects.toThrow();
+  });
+
+  // The directory is still there and holds no file, which is what the move
+  // leaves when the filesystem keeps an emptied directory: it is removed.
+  it('removes an empty directory that is still present', async () => {
+    const fs = createFakeFs({});
+    await fs.mkdir('/work/svc/src');
     expect(await pruneAdoptedDirectories(fs, '/work/svc', ['src'])).toEqual([]);
     await expect(fs.stat('/work/svc/src')).rejects.toThrow();
   });
@@ -1040,9 +1247,11 @@ describe('runAdoptCommand', () => {
       if (!plan.ok) expect(plan.message).toContain('symbolic link');
     });
 
-    it('skips the pair when the config cannot be read', async () => {
-      // The config was stat-able before planning; a read failure here leaves the
-      // file where it is rather than failing the conversion.
+    it('refuses when the config cannot be read', async () => {
+      // Only a missing config means "no configured dotenv path". The config was
+      // stat-able before planning, so a read failure now is an inspection failure:
+      // skipping the pair would leave a file the rest of the conversion believes
+      // it has read.
       const fs = createFakeFs({
         ...PROJECT,
         '/work/svc/setu.config.ts': `export const config = { envFilePath: '.env', envFileOptional: true };\n`,
@@ -1055,8 +1264,11 @@ describe('runAdoptCommand', () => {
           : readFile(path);
       const plan = await planAdoption(fs, '/work/svc', 'apps/svc');
 
-      expect(plan.ok).toBe(true);
-      if (plan.ok) expect(plan.files.map((file) => file.from)).not.toContain('.env');
+      expect(plan.ok).toBe(false);
+      if (!plan.ok) {
+        expect(plan.message).toContain('/work/svc/setu.config.ts');
+        expect(plan.message).toContain('read refused');
+      }
     });
   });
 
@@ -1102,7 +1314,12 @@ describe('runAdoptCommand', () => {
       ...PROJECT,
       '/work/svc/deno.json': JSON.stringify({
         tasks: { start: 'deno run main.ts' },
-        imports: { '@setu-ts/kernel': 'jsr:@setu-ts/kernel@^0.8.0' },
+        // A subpath key is a package specifier too, and the plugin detection
+        // records only the bare package name.
+        imports: {
+          '@setu-ts/kernel': 'jsr:@setu-ts/kernel@^0.8.0',
+          '@setu-ts/common/breaker-window': 'npm:@setu-ts/common@^0.13.0',
+        },
       }),
     });
     expect(await h.run(['--port', '4000'])).toBe(0);
@@ -1163,9 +1380,42 @@ describe('runAdoptCommand', () => {
     expect(JSON.parse(h.fs.read('/work/svc/deno.json'))).toHaveProperty('workspace');
   });
 
-  it('reports a manifest it cannot read rather than skipping it silently', async () => {
+  // A manifest that reads but does not parse is a refusal, not "no plugins":
+  // recording `healthProbes:false` and no `vitePort` from a file nobody parsed
+  // persists an answer the conversion never saw.
+  it('refuses a malformed manifest instead of recording no plugins', async () => {
     const h = harness({ ...PROJECT, '/work/svc/deno.json': '{ "imports": { ' });
-    expect(await h.run(['--port', '4000'])).toBe(0);
+    const code = await h.run(['--port', '4000']);
+    expect(code, h.err.text()).toBe(1);
+    expect(h.err.text()).toContain('/work/svc/deno.json');
+    expect(h.err.text()).toContain('not valid JSON');
+    expect(h.fs.writes).toEqual([]);
+  });
+
+  // The same rule from the other side: `detectPlugins` reads `package.json` only
+  // when the Deno manifests declare no package, so this is the file the lenient
+  // detector folded into "none" while it declared a starter.
+  it('refuses a malformed package.json the Deno manifests fall through to', async () => {
+    const h = harness({
+      ...PROJECT,
+      '/work/svc/deno.json': JSON.stringify({ tasks: { start: 'deno run main.ts' } }),
+      '/work/svc/package.json': '{ "dependencies": { "@setu-ts/rest-starter": "^0.13.0" ',
+    });
+    const code = await h.run(['--port', '4000']);
+    expect(code, h.err.text()).toBe(1);
+    expect(h.err.text()).toContain('/work/svc/package.json');
+    expect(h.err.text()).toContain('not valid JSON');
+    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.has('/work/svc/setu.workspace.json')).toBe(false);
+  });
+
+  // Parsing is not the same as being a manifest: a non-object is no plugin source
+  // (the detector reads it as absent), and it cannot carry pins either, so the
+  // rewrite says so and the conversion still runs.
+  it('warns about a manifest that parses but is not a JSON object', async () => {
+    const h = harness({ ...PROJECT, '/work/svc/deno.json': 'null' });
+
+    expect(await h.run(['--port', '4000']), h.err.text()).toBe(0);
     expect(h.err.text()).toContain('to move its framework pins onto npm');
     expect(h.err.text()).toContain('by hand');
   });
@@ -1423,6 +1673,66 @@ describe('runAdoptCommand', () => {
     expect(fs.has('/work/svc/apps/svc/main.ts')).toBe(false);
   });
 
+  // The member's `.gitignore` is appended to when it already exists, so its
+  // containment is checked in planning — a repository can commit that path as a
+  // link, and following it would append outside the project.
+  it('refuses an existing member .gitignore that resolves outside the project', async () => {
+    const fs = createFakeFs({
+      ...DOTENV_PROJECT,
+      '/work/svc/apps/svc/.gitignore': 'dist/\n',
+    });
+    const realPath = fs.realPath?.bind(fs);
+    expect(realPath).toBeDefined();
+    if (realPath === undefined) return;
+    fs.realPath = (path) =>
+      path === '/work/svc/apps/svc/.gitignore'
+        ? Promise.resolve('/outside/.gitignore')
+        : realPath(path);
+    const out = createRecorder();
+    const err = createRecorder();
+    const code = await runAdoptCommand(parseArgs(['--name', 'svc']), {
+      fs,
+      cwd: '/work/svc',
+      log: out.sink,
+      error: err.sink,
+    });
+
+    expect(code, err.text()).toBe(1);
+    expect(err.text()).toContain('symbolic link');
+    expect(out.text()).not.toContain('moved ');
+    expect(fs.writes).toEqual([]);
+    expect(fs.has('/work/svc/main.ts')).toBe(true);
+    expect(fs.has('/work/svc/apps/svc/main.ts')).toBe(false);
+  });
+
+  // The member file does not exist yet, so `memberGitignore` sees no path to
+  // check; the planned create's own containment check is what refuses. Without it
+  // the transaction would follow the link and write outside the project.
+  it('refuses a planned member file whose path resolves outside the project', async () => {
+    const fs = createFakeFs(DOTENV_PROJECT);
+    const realPath = fs.realPath?.bind(fs);
+    expect(realPath).toBeDefined();
+    if (realPath === undefined) return;
+    fs.realPath = (path) =>
+      path === '/work/svc/apps/svc/.gitignore'
+        ? Promise.resolve('/outside/.gitignore')
+        : realPath(path);
+    const out = createRecorder();
+    const err = createRecorder();
+    const code = await runAdoptCommand(parseArgs(['--name', 'svc']), {
+      fs,
+      cwd: '/work/svc',
+      log: out.sink,
+      error: err.sink,
+    });
+
+    expect(code, err.text()).toBe(1);
+    expect(err.text()).toContain('symbolic link');
+    expect(out.text()).not.toContain('moved ');
+    expect(fs.writes).toEqual([]);
+    expect(fs.has('/work/svc/apps/svc/.gitignore')).toBe(false);
+  });
+
   // A MOVE's destination is not a generated file, so the up-front loop used to
   // skip it: `moveFile` refused after the earlier moves had run and the
   // transaction rolled them back, which is a real run disagreeing with a clean
@@ -1453,7 +1763,18 @@ describe('runAdoptCommand', () => {
     expect(fs.has('/work/svc/apps/svc/README.md')).toBe(false);
   });
 
-  it('reports an inspection failure before moving project files', async () => {
+  it.each([
+    {
+      label: 'refuses an unreadable workspace manifest by name before moving files',
+      deniedPath: `/work/svc/${WORKSPACE_MANIFEST}`,
+      message: 'Cannot read /work/svc/setu.workspace.json: inspection denied',
+    },
+    {
+      label: 'reports an inspection failure before moving project files',
+      deniedPath: '/work/svc/README.md',
+      message: 'Failed to inspect existing files: /work/svc/README.md (inspection denied)',
+    },
+  ])('$label', async ({ deniedPath, message }) => {
     const fs = createFakeFs(PROJECT);
     const out = createRecorder();
     const err = createRecorder();
@@ -1461,7 +1782,7 @@ describe('runAdoptCommand', () => {
       fs: {
         ...fs,
         stat(path) {
-          if (path === `/work/svc/${WORKSPACE_MANIFEST}`) {
+          if (path === deniedPath) {
             return Promise.reject(new Error('inspection denied'));
           }
           return fs.stat(path);
@@ -1473,7 +1794,7 @@ describe('runAdoptCommand', () => {
     });
 
     expect(result).toBe(1);
-    expect(err.text()).toContain('Failed to inspect existing files: inspection denied');
+    expect(err.lines).toEqual([message]);
     expect(out.text()).not.toContain('moved ');
     expect(fs.writes).toEqual([]);
   });
@@ -1915,4 +2236,769 @@ describe('walkProjectFiles on a large folder', () => {
     const files = await walkProjectFiles(createFakeFs(seed), '/app', 'src');
     expect(files).toHaveLength(130_000);
   });
+});
+
+/** A project whose own config moves a dotenv pair with the member. */
+const DOTENV_PROJECT: Readonly<Record<string, string>> = {
+  ...PROJECT,
+  '/work/svc/setu.config.ts': `export const config = { envFilePath: '.env', envFileOptional: true };\n`,
+  '/work/svc/.env': 'SECRET=1\n',
+  '/work/svc/.env.example': 'SECRET=\n',
+};
+
+/**
+ * An adoption interrupted after the Deno manifest moved into the member.
+ *
+ * The member's `deno.json` declares no `@setu-ts` package, so the plugin
+ * detector falls through to the member's `package.json` — the file whose read
+ * this seed is used to deny.
+ */
+const RESUMED_MEMBER_PROJECT: Readonly<Record<string, string>> = {
+  '/work/svc/setu.config.ts': 'export function createApp() {}\n',
+  '/work/svc/main.ts':
+    `import { createApp } from './setu.config.ts';\n` +
+    `\nconst app = await createApp();\n\nawait app.start({ port: 3000 });\n`,
+  '/work/svc/src/controllers/index.ts': 'export const routes = [];\n',
+  '/work/svc/apps/svc/deno.json': '{ "tasks": { "start": "deno run main.ts" } }\n',
+  '/work/svc/apps/svc/package.json': JSON.stringify({
+    dependencies: {
+      '@setu-ts/rest-starter': '^0.13.0',
+      '@setu-ts/react-router-plugin': '^0.13.0',
+    },
+  }),
+};
+
+/**
+ * One path per inspection `adopt` performs before it writes, with a project that
+ * has it.
+ *
+ * Every one of these fails closed: only a missing path means "absent", so a
+ * `stat` or `readFile` that fails any other way refuses the conversion. A `stat`
+ * error used to read as "absent" — the entry was dropped from the plan, the
+ * member probe was skipped, and the command wrote a workspace around a project
+ * it could not fully see.
+ */
+const INSPECTED_PATHS: readonly (readonly [string, Readonly<Record<string, string>>])[] = [
+  ['/work/svc/.npmrc', NODE_PROJECT],
+  ['/work/svc/deno.jsonc', PROJECT],
+  ['/work/svc/main.ts', PROJECT],
+  ['/work/svc/src', PROJECT],
+  ['/work/svc/apps/svc/package.json', NODE_PROJECT],
+  ['/work/svc/.gitignore', PROJECT],
+  ['/work/svc/setu.config.ts', PROJECT],
+  ['/work/svc/.env.example', DOTENV_PROJECT],
+  ['/work/svc/apps/svc/.gitignore', DOTENV_PROJECT],
+  // The root lockfiles are inspected only by the runtime probe: a project whose
+  // lockfile cannot be read is not a project proven to be Node.
+  ['/work/svc/bun.lock', BUN_PROJECT],
+  ['/work/svc/bun.lockb', BUN_LOCKB_PROJECT],
+  // Planned write targets, managed ones included: every one is classified
+  // (metadata AND contents) before the first move, not left to surface as a write
+  // failure after it.
+  ['/work/svc/scripts/dev.mjs', NODE_PROJECT],
+  ['/work/svc/.dockerignore', NODE_PROJECT],
+];
+
+/**
+ * The same paths where absence is a normal state: no template has all of them,
+ * and the member directory is new.
+ */
+const OPTIONAL_PATHS: readonly (readonly [string, Readonly<Record<string, string>>])[] = [
+  ['/work/svc/.npmrc', NODE_PROJECT],
+  ['/work/svc/deno.jsonc', PROJECT],
+  ['/work/svc/main.ts', PROJECT],
+  ['/work/svc/src', NODE_PROJECT],
+  ['/work/svc/apps/svc/package.json', NODE_PROJECT],
+  ['/work/svc/.gitignore', PROJECT],
+  ['/work/svc/.env.example', DOTENV_PROJECT],
+  ['/work/svc/apps/svc/.gitignore', DOTENV_PROJECT],
+  ['/work/svc/bun.lock', NODE_PROJECT],
+  ['/work/svc/bun.lockb', NODE_PROJECT],
+  ['/work/svc/scripts/dev.mjs', NODE_PROJECT],
+  ['/work/svc/.dockerignore', NODE_PROJECT],
+];
+
+/** A lockfile the runtime probe cannot inspect, and the loop it may report instead. */
+const UNREADABLE_LOCKFILES: readonly [
+  string,
+  Readonly<Record<string, string>>,
+  keyof typeof ERRNO_MESSAGES,
+][] = [
+  ['/work/svc/bun.lock', BUN_PROJECT, 'ELOOP'],
+  ['/work/svc/bun.lockb', BUN_LOCKB_PROJECT, 'ELOOP'],
+];
+
+/** A file whose contents the conversion reads to decide what it records. */
+const UNREADABLE_CONTENTS: readonly [string, Readonly<Record<string, string>>, string][] = [
+  ['the config contents', DOTENV_PROJECT, '/work/svc/setu.config.ts'],
+  ['the interrupted member manifest', RESUMED_MEMBER_PROJECT, '/work/svc/apps/svc/package.json'],
+];
+
+describe('an inspection failure refuses the conversion', () => {
+  it.each(INSPECTED_PATHS)('refuses when %s cannot be inspected', async (path, seed) => {
+    const h = harnessOver(fsRefusingStat(seed, path, 'EACCES'));
+
+    expect(await h.run(['--name', 'svc']), h.err.text()).toBe(1);
+    expect(h.err.text()).toContain('Failed to inspect existing files:');
+    expect(h.err.text()).toContain(path);
+    expect(h.err.text()).toContain('EACCES');
+    // Nothing was written or moved.
+    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.has('/work/svc/apps/svc/main.ts')).toBe(false);
+    expect(h.fs.read('/work/svc/main.ts')).toBe(seed['/work/svc/main.ts']);
+  });
+
+  it.each(OPTIONAL_PATHS)(
+    'treats a missing %s as absent and converts as before',
+    async (path, seed) => {
+      const h = harnessOver(fsRefusingStat(seed, path, 'ENOENT'));
+
+      expect(await h.run(['--name', 'svc']), h.err.text()).toBe(0);
+      expect(h.err.text()).not.toContain('Failed to inspect existing files:');
+    },
+  );
+
+  it.each(UNREADABLE_LOCKFILES)(
+    'refuses when %s is a link loop instead of reading it as absent',
+    async (path, seed, code) => {
+      const h = harnessOver(fsRefusingStat(seed, path, code));
+
+      expect(await h.run(['--name', 'svc']), h.err.text()).toBe(1);
+      expect(h.err.text()).toContain('Failed to inspect existing files:');
+      expect(h.err.text()).toContain(`${path} (${code})`);
+      expect(h.fs.writes).toEqual([]);
+    },
+  );
+
+  it('adopts a Bun project as Bun when the lockfile is readable', async () => {
+    const h = harness(BUN_PROJECT);
+
+    expect(await h.run(['--name', 'svc']), h.err.text()).toBe(0);
+    expect(h.fs.read('/work/svc/setu.workspace.json')).toContain('"runtime": "bun"');
+  });
+
+  it.each(UNREADABLE_CONTENTS)(
+    'refuses when %s cannot be read, in both run modes',
+    async (_label, seed, path) => {
+      for (const argv of [[], ['--dry-run']]) {
+        const h = harnessOver(fsRefusingReadFile(seed, path, 'EACCES'));
+
+        expect(await h.run(['--name', 'svc', ...argv]), h.err.text()).toBe(1);
+        expect(h.err.text()).toContain('Failed to inspect existing files:');
+        expect(h.err.text()).toContain(path);
+        expect(h.err.text()).toContain('EACCES');
+        expect(h.fs.writes).toEqual([]);
+        expect(h.fs.has('/work/svc/apps/svc/main.ts')).toBe(false);
+      }
+    },
+  );
+
+  it('reads the interrupted member manifest when it is readable', async () => {
+    const h = harness(RESUMED_MEMBER_PROJECT);
+
+    expect(await h.run(['--name', 'svc']), h.err.text()).toBe(0);
+    expect(h.fs.read('/work/svc/setu.workspace.json')).toContain('"healthProbes": true');
+  });
+
+  // The member's `.gitignore` is appended to when it exists, so its contents are
+  // read during planning — before a single move. A `stat` that succeeds and a
+  // read that does not used to be skipped, appending to contents nobody saw.
+  it('refuses an existing member .gitignore it cannot read, before any move', async () => {
+    const seed: Readonly<Record<string, string>> = {
+      ...DOTENV_PROJECT,
+      '/work/svc/apps/svc/.gitignore': 'dist/\n',
+    };
+    const h = harnessOver(fsRefusingReadFile(seed, '/work/svc/apps/svc/.gitignore', 'EACCES'));
+
+    expect(await h.run(['--name', 'svc']), h.err.text()).toBe(1);
+    expect(h.err.text()).toContain('/work/svc/apps/svc/.gitignore (EACCES)');
+    expect(h.fs.writes).toEqual([]);
+    expect(h.out.text()).not.toContain('moved ');
+    expect(h.fs.read('/work/svc/main.ts')).toBe(seed['/work/svc/main.ts']);
+    expect(h.fs.has('/work/svc/apps/svc/main.ts')).toBe(false);
+  });
+
+  // A managed target that exists is written over without a collision check, so
+  // only its classification can notice that it cannot be read. Both modes refuse
+  // before the first move: a dry run promised a clean plan for it before.
+  it('refuses an existing managed target it cannot read, in both run modes', async () => {
+    const seed: Readonly<Record<string, string>> = {
+      ...NODE_PROJECT,
+      '/work/svc/.dockerignore': 'node_modules\n',
+    };
+    for (const argv of [[], ['--dry-run']]) {
+      const h = harnessOver(fsRefusingReadFile(seed, '/work/svc/.dockerignore', 'EACCES'));
+
+      expect(await h.run(['--name', 'svc', ...argv]), h.err.text()).toBe(1);
+      expect(h.err.text()).toContain('/work/svc/.dockerignore (EACCES)');
+      expect(h.fs.writes).toEqual([]);
+      expect(h.out.text()).not.toContain('moved ');
+      expect(h.fs.has('/work/svc/apps/svc/main.ts')).toBe(false);
+    }
+  });
+
+  // A target that changes under the run after the up-front classification: the
+  // dry run's classification of the formatted bytes is the call that fails, and
+  // the refusal still names the file from the errno rather than escaping.
+  it('refuses a dry run whose target becomes unreadable after the up-front check', async () => {
+    const seed = { ...NODE_PROJECT, '/work/svc/.dockerignore': 'node_modules\n' };
+    const h = harnessOver(fsFailingReadAfter(seed, '/work/svc/.dockerignore', 'EACCES', 1));
+
+    expect(await h.run(['--name', 'svc', '--dry-run']), h.err.text()).toBe(1);
+    expect(h.err.text()).toContain('/work/svc/.dockerignore (EACCES)');
+    expect(h.fs.writes).toEqual([]);
+  });
+
+  // The same race for metadata: the collision check's stat still answers
+  // "absent", and the up-front classification's stat is the call that fails. The
+  // line names the file, not just the project, so a developer knows which path
+  // changed.
+  it('names the file when the up-front inspection fails after the collision check', async () => {
+    const h = harnessOver(fsFailingAfter(NODE_PROJECT, '/work/svc/scripts/dev.mjs', 'EACCES', 1));
+
+    expect(await h.run(['--name', 'svc']), h.err.text()).toBe(1);
+    expect(h.err.text()).toContain('/work/svc/scripts/dev.mjs (EACCES)');
+    expect(h.fs.writes).toEqual([]);
+    expect(h.out.text()).not.toContain('moved ');
+  });
+
+  // A manifest that vanishes between its stat and its read is absent — the one
+  // failure that means "declares nothing" — and the conversion still runs.
+  it('treats a manifest that vanished before its read as absent', async () => {
+    const h = harnessOver(fsFailingReadAt(NODE_PROJECT, '/work/svc/package.json', 'ENOENT', 1));
+
+    expect(await h.run(['--name', 'svc']), h.err.text()).toBe(0);
+    expect(h.err.text()).not.toContain('Failed to inspect existing files:');
+    expect(h.fs.has('/work/svc/apps/svc/package.json')).toBe(true);
+  });
+
+  // The same rule for the config: a missing read means "no configured dotenv
+  // path", so the pair is skipped rather than the plan refusing.
+  it('treats a config that vanished before its read as having no dotenv path', async () => {
+    const h = harnessOver(fsFailingReadAt(DOTENV_PROJECT, '/work/svc/setu.config.ts', 'ENOENT', 1));
+
+    expect(await h.run(['--name', 'svc']), h.err.text()).toBe(0);
+    expect(h.fs.has('/work/svc/apps/svc/.gitignore')).toBe(false);
+    expect(h.fs.has('/work/svc/apps/svc/setu.config.ts')).toBe(true);
+  });
+
+  // A collision is refused whatever its contents are: the overwrite list is
+  // built from metadata and printed before any target is read, so an unreadable
+  // collision cannot reduce the list to one inspection failure.
+  it('reports every collision before inspecting any of them, in both run modes', async () => {
+    const seed: Readonly<Record<string, string>> = {
+      ...NODE_PROJECT,
+      '/work/svc/scripts/dev.mjs': 'mine\n',
+      '/work/svc/scripts/test.mjs': 'mine\n',
+    };
+    for (const argv of [[], ['--dry-run']]) {
+      const h = harnessOver(fsRefusingReadFile(seed, '/work/svc/scripts/dev.mjs', 'EACCES'));
+
+      expect(await h.run(['--name', 'svc', ...argv]), h.err.text()).toBe(1);
+      expect(h.err.text()).toContain('/work/svc/scripts/dev.mjs');
+      expect(h.err.text()).toContain('/work/svc/scripts/test.mjs');
+      expect(h.err.text()).not.toContain('Failed to inspect existing files:');
+      expect(h.err.text()).toContain(
+        argv.length === 0 ? 'Refusing to overwrite existing files:' : 'WOULD REFUSE:',
+      );
+      expect(h.out.text()).not.toContain('moved ');
+      expect(h.fs.writes).toEqual([]);
+    }
+  });
+
+  // The writer's own refusal is not a filesystem error and carries no path, so
+  // the gate classifies one file at a time: the line names the target rather
+  // than the project the batch belongs to.
+  it('names the target the CLI itself refuses, in both run modes', async () => {
+    const shapes: readonly (readonly [string, Readonly<Record<string, string>>, string])[] = [
+      ['a directory', { '/work/svc/.dockerignore/hold': '' }, 'is not a regular file'],
+      [
+        'over the read bound',
+        { '/work/svc/.dockerignore': 'x'.repeat(1_500_000) },
+        'is 1500000 bytes, larger than the 1 MiB',
+      ],
+    ];
+    for (const [label, extra, reason] of shapes) {
+      for (const argv of [[], ['--dry-run']]) {
+        const h = harnessOver(createFakeFs({ ...NODE_PROJECT, ...extra }));
+
+        expect(
+          await h.run(['--name', 'svc', ...argv]),
+          `${label} ${argv.join(' ')}: ${h.err.text()}`,
+        ).toBe(1);
+        expect(h.err.text()).toContain(
+          `Failed to inspect existing files: /work/svc/.dockerignore (/work/svc/.dockerignore ${reason}`,
+        );
+        expect(h.out.text()).not.toContain('moved ');
+        expect(h.fs.writes).toEqual([]);
+      }
+    }
+  });
+
+  // The copy path is the only one that reads its source, so this row — whose
+  // fake has no rename capability — pins the copy rule: an unreadable source is
+  // refused before the first move, with a tree that has not changed. Where the
+  // filesystem renames, an unreadable source moves (rename never reads it).
+  it('refuses an unreadable copy-path move source the plugin detector skipped, before any move', async () => {
+    const seed: Readonly<Record<string, string>> = {
+      ...PROJECT,
+      '/work/svc/deno.json': JSON.stringify({
+        imports: { '@setu-ts/health-plugin': 'jsr:@setu-ts/health-plugin@^0.9.0' },
+      }),
+      '/work/svc/package.json': JSON.stringify({
+        dependencies: { '@setu-ts/rest-starter': 'npm:@setu-ts/rest-starter@^0.13.0' },
+      }),
+    };
+    const h = harnessOver(fsRefusingReadFile(seed, '/work/svc/package.json', 'EACCES'));
+
+    expect(await h.run(['--name', 'svc']), h.err.text()).toBe(1);
+    expect(h.err.text()).toContain(
+      'Failed to inspect existing files: /work/svc/package.json (EACCES)',
+    );
+    expect(h.out.text()).not.toContain('moved ');
+    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.read('/work/svc/deno.json')).toBe(seed['/work/svc/deno.json']);
+    expect(h.fs.has('/work/svc/apps/svc/package.json')).toBe(false);
+  });
+
+  // The Workers marker is read by the second runtime probe, not the toolchain
+  // probe. A marker that cannot be stat'ed refuses with its own path and errno,
+  // like the lockfiles do.
+  it('refuses a self-looping wrangler.jsonc by its own path and errno', async () => {
+    const h = harnessOver(
+      fsRefusingStat(
+        { ...PROJECT, '/work/svc/wrangler.jsonc': '{}' },
+        '/work/svc/wrangler.jsonc',
+        'ELOOP',
+      ),
+    );
+
+    expect(await h.run(['--name', 'svc']), h.err.text()).toBe(1);
+    expect(h.err.text()).toContain(
+      'Failed to inspect existing files: /work/svc/wrangler.jsonc (ELOOP)',
+    );
+    expect(h.out.text()).not.toContain('moved ');
+    expect(h.fs.writes).toEqual([]);
+  });
+
+  // A collision probe that fails without an errno path still refuses, naming the
+  // project: the fallback is reachable, not an assumed shape.
+  it('names the project when a collision probe fails without a path', async () => {
+    const fs = createFakeFs(NODE_PROJECT);
+    const stat = fs.stat.bind(fs);
+    fs.stat = (path) =>
+      path === '/work/svc/scripts/dev.mjs'
+        ? Promise.reject(new Error('collision probe failed'))
+        : stat(path);
+    const out = createRecorder();
+    const err = createRecorder();
+
+    expect(
+      await runAdoptCommand(parseArgs(['--name', 'svc']), {
+        fs,
+        cwd: '/work/svc',
+        log: out.sink,
+        error: err.sink,
+      }),
+      err.text(),
+    ).toBe(1);
+    expect(err.text()).toContain(
+      'Failed to inspect existing files: /work/svc (collision probe failed)',
+    );
+    expect(fs.writes).toEqual([]);
+  });
+
+  // The move applies the transaction's own rule, not just readability: where
+  // the move is a copy — this fake has no rename capability, as a cross-device
+  // fallback does not either — the journal snapshots every source through the
+  // writer's checks before it removes anything, so a fixture over the 1 MiB
+  // bound refuses here — in both run modes — instead of after earlier files
+  // have moved and been rolled back.
+  it('refuses a copy-path move source over the read bound, in both run modes', async () => {
+    const seed: Readonly<Record<string, string>> = {
+      ...PROJECT,
+      '/work/svc/test/fixtures/big.json': 'x'.repeat(1_500_000),
+    };
+    for (const argv of [[], ['--dry-run']]) {
+      const h = harness(seed);
+
+      expect(await h.run(['--name', 'svc', ...argv]), h.err.text()).toBe(1);
+      expect(h.err.text()).toContain(
+        'Failed to inspect existing files: /work/svc/test/fixtures/big.json ' +
+          '(/work/svc/test/fixtures/big.json is 1500000 bytes, larger than the 1 MiB',
+      );
+      expect(h.out.text()).not.toContain('moved ');
+      expect(h.fs.writes).toEqual([]);
+    }
+  });
+
+  // A rename refused with EXDEV — a move across devices — falls back to the
+  // copy: a small file still moves, and the copy is bounded. The bound is
+  // checked from metadata before anything is read, so an oversized file is not
+  // read and written in full before the refusal, and every earlier move is
+  // undone.
+  const crossDevice = (seed: Readonly<Record<string, string>>): FakeFs => {
+    const fs = createFakeFs(seed);
+    fs.renameFile = () =>
+      Promise.reject(
+        Object.assign(new Error('EXDEV: invalid cross-device link'), { code: 'EXDEV' }),
+      );
+    fs.lstatRegularFile = async (path) => {
+      const stat = await fs.stat(path);
+      if (!stat.isFile) throw new Error(`${path}: expected a regular file`);
+    };
+    return fs;
+  };
+
+  it('falls back to the copy after an EXDEV refusal, for better and worse', async () => {
+    const small = harnessOver(crossDevice(PROJECT));
+    expect(await small.run(['--name', 'svc']), small.err.text()).toBe(0);
+    expect(small.out.text()).toContain('moved deno.json -> apps/svc/deno.json');
+    expect(small.fs.read('/work/svc/apps/svc/deno.json')).toBe(PROJECT['/work/svc/deno.json']);
+    // The conversion succeeded, so the root holds the workspace's own manifest.
+    expect(JSON.parse(small.fs.read('/work/svc/deno.json'))).toHaveProperty('workspace');
+
+    const oversizedSeed: Readonly<Record<string, string>> = {
+      ...PROJECT,
+      '/work/svc/test/fixtures/big.json': 'x'.repeat(1_500_000),
+    };
+    const oversizedFs = crossDevice(oversizedSeed);
+    const reads: string[] = [];
+    const writes: string[] = [];
+    const readFile = oversizedFs.readFile.bind(oversizedFs);
+    oversizedFs.readFile = (path) => {
+      reads.push(path);
+      return readFile(path);
+    };
+    const writeFile = oversizedFs.writeFile.bind(oversizedFs);
+    oversizedFs.writeFile = (path, bytes) => {
+      writes.push(path);
+      return writeFile(path, bytes);
+    };
+    const oversized = harnessOver(oversizedFs);
+    expect(await oversized.run(['--name', 'svc']), oversized.err.text()).toBe(1);
+    expect(oversized.err.text()).toContain('Failed to move test/fixtures/big.json');
+    expect(oversized.err.text()).toContain('crosses devices');
+    expect(oversized.err.text()).toContain('copies at most 1 MiB');
+    // The bound is checked from metadata before anything is read or written.
+    expect(reads).not.toContain('/work/svc/test/fixtures/big.json');
+    expect(writes).not.toContain('/work/svc/apps/svc/test/fixtures/big.json');
+    expect(oversized.out.text()).toContain('moved deno.json -> apps/svc/deno.json');
+    expect(oversized.fs.read('/work/svc/deno.json')).toBe(oversizedSeed['/work/svc/deno.json']);
+    expect(oversized.fs.has('/work/svc/test/fixtures/big.json')).toBe(true);
+    expect(oversized.fs.has('/work/svc/apps/svc/test/fixtures/big.json')).toBe(false);
+  });
+
+  // The EXDEV bound is checked from metadata alone, so a source whose type
+  // changed after the up-front check is refused before any read too.
+  it('refuses a non-regular EXDEV source by metadata alone', async () => {
+    const fs = crossDevice(PROJECT);
+    fs.lstatRegularFile = () => Promise.resolve();
+    const stat = fs.stat.bind(fs);
+    fs.stat = async (path) => {
+      const resolved = await stat(path);
+      return path === '/work/svc/main.ts' ? { ...resolved, isFile: false } : resolved;
+    };
+    const h = harnessOver(fs);
+
+    expect(await h.run(['--name', 'svc']), h.err.text()).toBe(1);
+    expect(h.err.text()).toContain('Failed to move main.ts');
+    expect(h.err.text()).toContain('copies only a regular file');
+    expect(h.out.text()).not.toContain('moved main.ts');
+    expect(h.fs.read('/work/svc/main.ts')).toBe(PROJECT['/work/svc/main.ts']);
+  });
+
+  // A source that vanishes between the plan and the move check is a stale plan,
+  // not a file to skip: the move would fail on it later anyway.
+  it('refuses a move source that vanished before the move check', async () => {
+    const fs = createFakeFs(PROJECT);
+    const readFile = fs.readFile.bind(fs);
+    fs.readFile = (path) =>
+      path === '/work/svc/main.ts'
+        ? Promise.reject(
+            Object.assign(
+              new Error("ENOENT: no such file or directory, open '/work/svc/main.ts'"),
+              {
+                code: 'ENOENT',
+              },
+            ),
+          )
+        : readFile(path);
+    const h = harnessOver(fs);
+
+    expect(await h.run(['--name', 'svc']), h.err.text()).toBe(1);
+    expect(h.err.text()).toContain(
+      'Failed to inspect existing files: /work/svc/main.ts (/work/svc/main.ts is no longer there',
+    );
+    expect(h.out.text()).not.toContain('moved ');
+    expect(fs.writes).toEqual([]);
+  });
+});
+
+// Order on the real filesystem: the link-containment refusal has to run before
+// the write-target inspection, because that inspection reads through a committed
+// link. The fake filesystem has no links, so this drives the real one.
+describe('the pre-move inspection order on a real filesystem', () => {
+  /** Whether this host can create a FIFO for the named-pipe row (git never commits one). */
+  const CAN_MAKE_FIFO: boolean =
+    process.platform !== 'win32' &&
+    spawnSync('sh', ['-c', 'command -v mkfifo'], { stdio: 'ignore' }).status === 0;
+
+  let base = '';
+  let outside = '';
+
+  beforeEach(async () => {
+    base = await nodeFs.realpath(await tempDir({ prefix: 'setu-adopt-order-' }));
+    outside = `${base}/outside`;
+    await nodeFs.mkdir(outside);
+  });
+
+  afterEach(async () => {
+    await nodeFs.rm(base, { recursive: true }).catch(() => {});
+  });
+
+  it('refuses a write target linked outside before opening the file it points at', async () => {
+    const dir = `${base}/app`;
+    await nodeFs.mkdir(`${dir}/src`, { recursive: true });
+    await nodeFs.writeFile(
+      `${dir}/deno.json`,
+      JSON.stringify({ tasks: { start: 'deno run -A main.ts' } }),
+    );
+    await nodeFs.writeFile(`${dir}/setu.config.ts`, 'export function createApp() {}\n');
+    await nodeFs.writeFile(`${dir}/main.ts`, "import { createApp } from './setu.config.ts';\n");
+    const secret = `${outside}/secret.txt`;
+    await nodeFs.writeFile(secret, 'host secret\n');
+    await nodeFs.chmod(secret, 0o000);
+    await nodeFs.symlink(secret, `${dir}/.dockerignore`);
+
+    // The fake filesystem records writes, not reads; here every read is recorded
+    // so the test can prove the linked host file was never opened.
+    const fs = createNodeRuntimeServices().fs!;
+    const reads: string[] = [];
+    const recorded: IFileSystem = {
+      ...fs,
+      readFile: (path) => {
+        reads.push(path);
+        return fs.readFile(path);
+      },
+    };
+    for (const argv of [[], ['--dry-run']]) {
+      const out = createRecorder();
+      const err = createRecorder();
+
+      expect(
+        await runAdoptCommand(parseArgs(['--name', 'svc', ...argv]), {
+          fs: recorded,
+          cwd: dir,
+          log: out.sink,
+          error: err.sink,
+        }),
+        `${argv.join(' ')}: ${err.text()}`,
+      ).toBe(1);
+      expect(err.text()).toContain('through a symbolic link');
+      expect(err.text()).not.toContain('EACCES');
+      expect(err.text()).not.toContain('larger than the 1 MiB');
+      expect(out.text()).not.toContain('moved ');
+    }
+    expect(reads).not.toContain(`${dir}/.dockerignore`);
+    expect(reads).not.toContain(secret);
+  });
+
+  // A named pipe under a moved directory is a move source whose OPEN blocks
+  // until a writer appears. On the CLI's own filesystem the move renames, so
+  // the check takes the type from the leaf's own metadata — `lstat`, never an
+  // open — and both run modes refuse it promptly; the short timeout is what
+  // turns a blocked open into a failure instead of a hang.
+  it.skipIf(!CAN_MAKE_FIFO)(
+    'refuses a named pipe under a moved directory without opening it',
+    { timeout: 2000 },
+    async () => {
+      const dir = `${base}/fifo`;
+      await nodeFs.mkdir(`${dir}/src`, { recursive: true });
+      await nodeFs.mkdir(`${dir}/test`, { recursive: true });
+      await nodeFs.writeFile(
+        `${dir}/deno.json`,
+        JSON.stringify({ tasks: { start: 'deno run -A main.ts' } }),
+      );
+      await nodeFs.writeFile(`${dir}/setu.config.ts`, 'export function createApp() {}\n');
+      await nodeFs.writeFile(`${dir}/main.ts`, "import { createApp } from './setu.config.ts';\n");
+      const pipe = `${dir}/test/pipe`;
+      expect(spawnSync('mkfifo', [pipe]).status, `mkfifo ${pipe}`).toBe(0);
+
+      const fs = withRegularFileReads(createNodeRuntimeServices().fs!);
+      for (const argv of [[], ['--dry-run']]) {
+        const out = createRecorder();
+        const err = createRecorder();
+
+        expect(
+          await runAdoptCommand(parseArgs(['--name', 'svc', ...argv]), {
+            fs,
+            cwd: dir,
+            log: out.sink,
+            error: err.sink,
+          }),
+          `${argv.join(' ')}: ${err.text()}`,
+        ).toBe(1);
+        expect(err.text()).toContain(
+          `Failed to inspect existing files: ${pipe} (${pipe}: expected a regular file`,
+        );
+        expect(out.text()).not.toContain('moved ');
+      }
+    },
+  );
+
+  // The move renames where the filesystem can: sources over the copy's 1 MiB
+  // bound move whole, byte-identical, in both run modes, and the dry run moves
+  // nothing.
+  it('moves oversized sources by rename, in both run modes', { timeout: 30_000 }, async () => {
+    const dir = `${base}/big`;
+    await nodeFs.mkdir(`${dir}/src`, { recursive: true });
+    await nodeFs.mkdir(`${dir}/test`, { recursive: true });
+    await nodeFs.writeFile(
+      `${dir}/deno.json`,
+      JSON.stringify({ tasks: { start: 'deno run -A main.ts' } }),
+    );
+    await nodeFs.writeFile(`${dir}/setu.config.ts`, 'export function createApp() {}\n');
+    await nodeFs.writeFile(`${dir}/main.ts`, "import { createApp } from './setu.config.ts';\n");
+    const fixture = Uint8Array.from({ length: 1_500_000 }, (_, index) => index % 251);
+    const asset = Uint8Array.from({ length: 5_000_000 }, (_, index) => (index * 7) % 253);
+    await nodeFs.writeFile(`${dir}/test/big.bin`, fixture);
+    await nodeFs.writeFile(`${dir}/src/big.bin`, asset);
+
+    const fs = withRegularFileReads(createNodeRuntimeServices().fs!);
+
+    const dryOut = createRecorder();
+    const dryErr = createRecorder();
+    expect(
+      await runAdoptCommand(parseArgs(['--name', 'svc', '--dry-run']), {
+        fs,
+        cwd: dir,
+        log: dryOut.sink,
+        error: dryErr.sink,
+      }),
+      dryErr.text(),
+    ).toBe(0);
+    expect(dryOut.text()).toContain('would move test/big.bin -> apps/svc/test/big.bin');
+    expect(dryOut.text()).toContain('would move src/big.bin -> apps/svc/src/big.bin');
+    await expect(nodeFs.stat(`${dir}/apps`)).rejects.toThrow();
+    await expect(nodeFs.stat(`${dir}/test/big.bin`)).resolves.toBeTruthy();
+
+    const out = createRecorder();
+    const err = createRecorder();
+    expect(
+      await runAdoptCommand(parseArgs(['--name', 'svc']), {
+        fs,
+        cwd: dir,
+        log: out.sink,
+        error: err.sink,
+      }),
+      err.text(),
+    ).toBe(0);
+    expect(out.text()).toContain('moved test/big.bin -> apps/svc/test/big.bin');
+    expect(out.text()).toContain('moved src/big.bin -> apps/svc/src/big.bin');
+    expect(Buffer.from(await nodeFs.readFile(`${dir}/apps/svc/test/big.bin`)).equals(fixture)).toBe(
+      true,
+    );
+    expect(Buffer.from(await nodeFs.readFile(`${dir}/apps/svc/src/big.bin`)).equals(asset)).toBe(
+      true,
+    );
+    await expect(nodeFs.stat(`${dir}/test/big.bin`)).rejects.toThrow();
+    await expect(nodeFs.stat(`${dir}/src/big.bin`)).rejects.toThrow();
+  });
+
+  // The journal's undo for a rename is the reverse rename: a failure after the
+  // oversized file has moved puts it back at its source, byte-identical, with
+  // nothing left at the destination.
+  it('renames an oversized source back when a later step fails', { timeout: 30_000 }, async () => {
+    const dir = `${base}/rename-back`;
+    await nodeFs.mkdir(`${dir}/test`, { recursive: true });
+    await nodeFs.writeFile(
+      `${dir}/deno.json`,
+      JSON.stringify({ tasks: { start: 'deno run -A main.ts' } }),
+    );
+    await nodeFs.writeFile(`${dir}/setu.config.ts`, 'export function createApp() {}\n');
+    await nodeFs.writeFile(`${dir}/main.ts`, "import { createApp } from './setu.config.ts';\n");
+    const fixture = Uint8Array.from({ length: 1_500_000 }, (_, index) => index % 251);
+    await nodeFs.writeFile(`${dir}/test/big.bin`, fixture);
+
+    const baseFs = withRegularFileReads(createNodeRuntimeServices().fs!);
+    // Every write refuses, so the transaction fails after the moves and rolls
+    // the renames back.
+    const failing = {
+      ...baseFs,
+      writeFile: () => Promise.reject(new Error('every write is refused')),
+      writeRegularFile: () => Promise.reject(new Error('every write is refused')),
+      createNewFile: () => Promise.reject(new Error('every write is refused')),
+    };
+
+    const out = createRecorder();
+    const err = createRecorder();
+    expect(
+      await runAdoptCommand(parseArgs(['--name', 'svc']), {
+        fs: failing,
+        cwd: dir,
+        log: out.sink,
+        error: err.sink,
+      }),
+      err.text(),
+    ).toBe(1);
+    expect(err.text()).toContain('every write is refused');
+    expect(Buffer.from(await nodeFs.readFile(`${dir}/test/big.bin`)).equals(fixture)).toBe(true);
+    await expect(nodeFs.stat(`${dir}/apps/svc/test/big.bin`)).rejects.toThrow();
+    expect(await nodeFs.readFile(`${dir}/deno.json`, 'utf8')).toBe(
+      JSON.stringify({ tasks: { start: 'deno run -A main.ts' } }),
+    );
+  });
+
+  // Rename never reads the source, so an unreadable one moves on the CLI's own
+  // filesystem — the copy path's readability rule does not apply to it. Skipped
+  // as root, where no file is unreadable.
+  it.skipIf(process.getuid?.() === 0)(
+    'moves an unreadable source by rename, in both run modes',
+    { timeout: 30_000 },
+    async () => {
+      const dir = `${base}/locked`;
+      await nodeFs.mkdir(`${dir}/src`, { recursive: true });
+      await nodeFs.writeFile(
+        `${dir}/deno.json`,
+        JSON.stringify({ tasks: { start: 'deno run -A main.ts' } }),
+      );
+      await nodeFs.writeFile(`${dir}/setu.config.ts`, 'export function createApp() {}\n');
+      await nodeFs.writeFile(`${dir}/main.ts`, "import { createApp } from './setu.config.ts';\n");
+      const locked = `${dir}/src/locked.bin`;
+      await nodeFs.writeFile(locked, 'locked body');
+      await nodeFs.chmod(locked, 0o000);
+
+      const fs = withRegularFileReads(createNodeRuntimeServices().fs!);
+      const dryOut = createRecorder();
+      const dryErr = createRecorder();
+      expect(
+        await runAdoptCommand(parseArgs(['--name', 'svc', '--dry-run']), {
+          fs,
+          cwd: dir,
+          log: dryOut.sink,
+          error: dryErr.sink,
+        }),
+        dryErr.text(),
+      ).toBe(0);
+      expect(dryOut.text()).toContain('would move src/locked.bin -> apps/svc/src/locked.bin');
+
+      const out = createRecorder();
+      const err = createRecorder();
+      expect(
+        await runAdoptCommand(parseArgs(['--name', 'svc']), {
+          fs,
+          cwd: dir,
+          log: out.sink,
+          error: err.sink,
+        }),
+        err.text(),
+      ).toBe(0);
+      expect(out.text()).toContain('moved src/locked.bin -> apps/svc/src/locked.bin');
+      // Rename carries the file whole, mode included: the destination exists
+      // (unreadable to this user) and the source is gone.
+      expect((await nodeFs.stat(`${dir}/apps/svc/src/locked.bin`)).isFile()).toBe(true);
+      await expect(nodeFs.stat(locked)).rejects.toThrow();
+    },
+  );
 });

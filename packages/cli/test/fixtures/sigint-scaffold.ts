@@ -46,6 +46,8 @@ const host =
     ? {
         ...boundary,
         args: ['new', 'app'],
+        // Exercise an interactive terminal even when the test runner sets CI=true.
+        ci: 'false',
         isTerminal: () => true,
         prompt: (message: string, signal?: AbortSignal) => {
           console.log('PROMPTING');

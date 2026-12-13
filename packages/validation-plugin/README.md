@@ -162,7 +162,12 @@ body answered `400` on a validated route.
 
 `formJson(schema)` from `@setu-ts/validation-plugin/zod` parses and documents a JSON part of a form
 body. A string part (a multipart or urlencoded part) is parsed with `JSON.parse` and the result
-validated with `schema`; a non-string part (the same route's `application/json` arm, which
+validated with `schema`. A file part — a value with the parsed `FormFile` shape (`filename`,
+`mimeType`, `data`) — is a JSON part only when its MIME essence, lower-cased with parameters dropped
+and checked with the same rules `formFile` uses, is `application/json` or ends in `+json`; its bytes
+are then decoded as UTF-8 with a fatal decoder (invalid bytes fail instead of becoming U+FFFD inside
+the text) and parsed like a string part. A file part of any other MIME type fails the same way,
+before its bytes are read. Any other non-string part (the same route's `application/json` arm, which
 `forms: true` also accepts) is validated with `schema` directly. A parse failure is a single
 `custom` issue on that field, `Expected a JSON value`, reported through the route's configured 400
 error format. The handler receives the parsed object.

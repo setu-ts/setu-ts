@@ -42,6 +42,20 @@ const board = createRealtimeClient({
 });
 ```
 
+Binary frames reach the application: binary frames — `ArrayBuffer`s, views and `Blob`s — arrive at
+`onBinary` as `ArrayBuffer`s in arrival order (the client sets the socket's `binaryType` to
+`'arraybuffer'` when the transport exposes it), and without `onBinary` they are reported through
+`onError` instead of being dropped. An `onBinary` that throws is reported through `onError`, and
+later frames still arrive; a frame of any other type is reported through `onError` too, and so is a
+heartbeat reply whose send fails. Text frames and `onMessage` are unchanged, except that a text
+frame or heartbeat arriving while a Blob frame is read waits for that read, so frames stay in
+arrival order.
+
+Both realtime clients reset their reconnect budget after a connection that stays open at least 5
+seconds, so `maxAttempts` caps consecutive failed or short-lived connections: a healthy session no
+longer exhausts it, and the next delay returns to the base — for SSE, to the server's `retry:` value
+when one was received, else the configured base.
+
 ## Installation
 
 ```bash
@@ -134,6 +148,8 @@ interface ClientRequest<TBody = never> {
   json?: TBody;
   multipart?: object;
   idempotencyKey?: string;
+  idempotencyHeader?: string;
+  binaryResponse?: boolean;
   signal?: AbortSignal;
 }
 ```
@@ -147,10 +163,11 @@ interface ClientRequest<TBody = never> {
   (`URLSearchParams`, `Map`, a class instance) throws `TypeError`. In a plain object, `undefined` is
   skipped; `Blob` or `File` is appended as a file; strings are kept; numbers, booleans and bigints
   use `String()`; arrays repeat the key. A `File` keeps its name and the runtime names a bare `Blob`
-  `blob`. `null`, nested arrays and other objects throw `TypeError` naming the field. `json` and
-  `multipart` are mutually exclusive; supplying both throws `TypeError` before request interceptors
-  run. The client removes any `Content-Type` — merged, or set by a request interceptor — so the
-  runtime sets the multipart boundary, and re-sends the same `FormData` on a retry.
+  `blob`. A `null` field or array element is omitted like `undefined`, and the encoder throws a
+  `TypeError` naming the field for nested arrays or other object values. `json` and `multipart` are
+  mutually exclusive; supplying both throws `TypeError` before request interceptors run. The client
+  removes any `Content-Type` — merged, or set by a request interceptor — so the runtime sets the
+  multipart boundary, and re-sends the same `FormData` on a retry.
 - `signal` aborts fetches, queued waits, and retry attempts.
 
 ### Response
@@ -166,7 +183,11 @@ interface ClientResponse<T> {
 - `data` is parsed when the response `Content-Type` names JSON: `application/json` or any structured
   `+json` suffix (`application/problem+json`, `application/vnd.api+json`). Media-type parameters and
   casing are ignored.
-- `data` is `undefined` for `204`, for an empty body, and for a non-JSON content type.
+- `data` is `undefined` for `204`, for an empty body, and for a non-JSON content type — unless the
+  request sets `binaryResponse`, in which case a non-JSON 2xx body arrives as a `Blob`: JSON is
+  still parsed, `text/event-stream` is never read whole (the body is cancelled), and `data` stays
+  `undefined` for `204`/`205`, a `HEAD` request and a `Content-Length: 0` response. A failed read is
+  marked executed, so a keyed non-safe request is not retried.
 - Non-2xx responses throw `HttpClientError` rather than resolving.
 
 ## Authentication
@@ -245,6 +266,15 @@ request keyed, and a request carrying both `idempotencyKey` and that header is r
 either value replacing the other. The same key is reused across retry attempts, including a
 retryable `409`.
 
+`ClientRequest.idempotencyHeader` names the header under which the server requires a key: the
+request is keyed on EVERY method — whatever `ClientOptions.idempotency` lists — and exactly one
+header carries the key. The key is, in order: the caller's `idempotencyKey`; else the value of that
+header in the request's own `headers` (validated — a value from the client's static `headers` is
+never the key, and the merged entry under that name is removed); else one from
+`ClientOptions.idempotency.generateKey` or the default generator. A caller key together with the
+request's own key header is refused, and an invalid header name throws a `RangeError` before any
+network call.
+
 Keyed `POST`/`PATCH` retries are safe ONLY when the server de-duplicates on that key, for example
 with `idempotent()` or `within`. Against a server that does not, a retried `POST` can execute twice.
 A keyed request carries a non-safelisted header, so a cross-origin browser call triggers a CORS
@@ -252,9 +282,12 @@ preflight; the server must list that header in `Access-Control-Allow-Headers`. F
 the replay response, `Access-Control-Expose-Headers` must list `Idempotent-Replayed`.
 
 A generated operation takes the same key per call in its trailing `request` parameter
-(`request?: OperationRequestOptions`): `api.createOrder({ body }, { idempotencyKey })`. The
-`idempotencyKey` and `signal` fields carry the same meaning as the same-named fields of
-`ClientRequest`, and the generated code forwards only those two fields.
+(`request?: OperationRequestOptions`): `api.createOrder({ body }, { idempotencyKey })` — or without
+it, `api.createOrder({ body })`, because a generated client supplies a key when the caller does not.
+A document's required `x-setu-idempotency-key` header is not an `opts` field: the generated method
+passes `idempotencyHeader` with the header's wire name. The `idempotencyKey` and `signal` fields
+carry the same meaning as the same-named fields of `ClientRequest`, and the generated code forwards
+only those two fields.
 
 ### Circuit Breaker
 
@@ -411,7 +444,18 @@ covers the M21 vocabulary: primitives, arrays, objects with `required`, `$ref`, 
 maps to `globalThis.Blob` — qualified, so a component schema named `Blob` cannot capture it (a
 `File` is assignable). A generated method sends `json` when the request body lists
 `application/json`, otherwise `multipart` when it lists `multipart/form-data`, regardless of map
-order. Optional multipart bodies omit the request key when no body is supplied.
+order. Optional multipart bodies omit the request key when no body is supplied. A multipart field
+whose `encoding` names a JSON content type is sent as a JSON part — a `Blob` typed with the first
+concrete JSON type in the encoding, or `application/json` when only a `+json` range such as
+`application/*+json` is listed — through a generated `toJsonPart` helper, unless its schema, or an
+array's items, is a binary string (nullable included); a value that is already a `Blob` is sent as
+is, with its own type, and a `FormData` body passes through untouched.
+
+A 2xx response's type follows its media types: JSON (`application/json`, any `+json`) renders its
+schema, `*/*` and `application/*` render `unknown`, `text/event-stream` stays `void`, and every
+other media type, ranges such as `text/*` and `image/*` included, renders `globalThis.Blob` — the
+generator then sets `binaryResponse`, so a non-JSON 2xx body arrives as a `Blob` (JSON is still
+parsed, and an event stream is never read).
 
 `SdkOpenApiOperation.deprecated?: boolean` marks a deprecated operation. Only `deprecated: true`
 emits `/** @deprecated */` above its interface member, so an editor flags `api.oldOperation()`; the
@@ -531,19 +575,21 @@ their callers.
 `generateOpenApiClient` throws `OpenApiCodegenError` — carrying `path` and `method` where they apply
 — rather than emitting a client that misbehaves or does not compile:
 
-| Condition                                                                                                | Why it is rejected                                                                                                                                                                                                                       |
-| -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Missing `operationId`                                                                                    | No name to derive a method from                                                                                                                                                                                                          |
-| Two operations deriving onto one method name                                                             | Duplicate declaration; both originals are named                                                                                                                                                                                          |
-| Two emitted TYPE names colliding                                                                         | Duplicate declaration; one registry covers every emitted name. A HOISTED alias is the exception and does NOT throw — it allocates (see the naming rules above)                                                                           |
-| Parameter with `in: 'cookie'`                                                                            | Unsupported location                                                                                                                                                                                                                     |
-| Path placeholder with no matching `in: 'path'` parameter                                                 | Emitted source would reference an undeclared argument                                                                                                                                                                                    |
-| `in: 'path'` parameter absent from the path template                                                     | The caller's value would be silently dropped                                                                                                                                                                                             |
-| Two placeholders in one template deriving onto one argument name                                         | Duplicate parameter in the emitted signature                                                                                                                                                                                             |
-| Malformed local `$ref`                                                                                   | No component name to resolve                                                                                                                                                                                                             |
-| Request body content lists only unsupported media types                                                  | The generated method would drop the body; `OpenApiCodegenError` names the media types, `path` and `method`. List `application/json` or `multipart/form-data` for that body.                                                              |
-| `multipart/form-data` body schema not an object of form fields                                           | `multipart` sends a flat object, so a primitive, a missing schema, a schema that is not a plain `type: 'object'` (no top-level `anyOf`, `oneOf`, `allOf`, `enum` or `const`), or a `$ref` that does not resolve to one could not be sent |
-| `multipart/form-data` field whose schema is an object or `null`, or an array of objects, arrays or nulls | `encodeMultipart` sends only flat values, so every call would throw; the error names the field                                                                                                                                           |
+| Condition                                                                                                                                                                                                 | Why it is rejected                                                                                                                                                                                                                                                                                                                                             |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Missing `operationId`                                                                                                                                                                                     | No name to derive a method from                                                                                                                                                                                                                                                                                                                                |
+| Two operations deriving onto one method name                                                                                                                                                              | Duplicate declaration; both originals are named                                                                                                                                                                                                                                                                                                                |
+| Two emitted TYPE names colliding                                                                                                                                                                          | Duplicate declaration; one registry covers every emitted name. A HOISTED alias is the exception and does NOT throw — it allocates (see the naming rules above)                                                                                                                                                                                                 |
+| Parameter with `in: 'cookie'`                                                                                                                                                                             | Unsupported location                                                                                                                                                                                                                                                                                                                                           |
+| Path placeholder with no matching `in: 'path'` parameter                                                                                                                                                  | Emitted source would reference an undeclared argument                                                                                                                                                                                                                                                                                                          |
+| `in: 'path'` parameter absent from the path template                                                                                                                                                      | The caller's value would be silently dropped                                                                                                                                                                                                                                                                                                                   |
+| Two placeholders in one template deriving onto one argument name                                                                                                                                          | Duplicate parameter in the emitted signature                                                                                                                                                                                                                                                                                                                   |
+| Malformed local `$ref`                                                                                                                                                                                    | No component name to resolve                                                                                                                                                                                                                                                                                                                                   |
+| Request body content lists only unsupported media types                                                                                                                                                   | The generated method would drop the body; `OpenApiCodegenError` names the media types, `path` and `method`. List `application/json` or `multipart/form-data` for that body.                                                                                                                                                                                    |
+| `multipart/form-data` body schema not an object of form fields                                                                                                                                            | `multipart` sends a flat object, so a primitive, a missing schema, a schema that is not a plain `type: 'object'` (no top-level `anyOf`, `oneOf`, `allOf`, `enum` or `const`), or a `$ref` that does not resolve to one could not be sent                                                                                                                       |
+| `multipart/form-data` field whose schema is an object or `null` (a type list such as `['object','null']` counts as its non-null type), or an array of objects, arrays or nulls, without a JSON `encoding` | `encodeMultipart` sends only flat values, so an object value, or an array of objects or arrays, would throw, and a field or array element that can only be `null` would never be sent, because the encoder omits a `null` field or array element; the error names the field. A field whose `encoding` names a JSON content type is sent as a JSON part instead |
+| A header marked `x-setu-idempotency-key` whose name is not an HTTP token                                                                                                                                  | A key could never be sent under a name that is not a valid HTTP token; the error names the field                                                                                                                                                                                                                                                               |
+| One operation declaring more than one required `x-setu-idempotency-key` header                                                                                                                            | Exactly one key header can be sent; the client cannot choose between two                                                                                                                                                                                                                                                                                       |
 
 That body refusal reads
 `request body media types … are not supported: the generated method would drop the body`. Before

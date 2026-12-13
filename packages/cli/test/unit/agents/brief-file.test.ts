@@ -27,6 +27,12 @@ describe('framework section ownership', () => {
       normalizeBrief(brief),
     );
   });
+  it('keeps the stamp rewritable: a version-only section difference rewrites it', () => {
+    const old = `${begin}\n\n# Setu-TS 0.12.0 — agent brief\n\n${end}\n`;
+    const next = `${begin}\n\n# Setu-TS 0.13.0 — agent brief\n\n${end}\n`;
+    expect(normalizeBrief(old)).not.toBe(normalizeBrief(next));
+    expect(spliceBrief(old, next)).toBe(next);
+  });
   it('keeps blank lines after the end marker byte for byte (CodeRabbit #582)', () => {
     const next = `${begin}\nnew\n${end}`;
     expect(spliceBrief(`${begin}\nold\n${end}\n\n\n`, next)).toBe(`${next}\n\n\n`);

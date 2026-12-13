@@ -75,7 +75,7 @@ describe('M101f lifecycle refusals and allocation', () => {
             'deno',
             ...(member ? ['--workspace', '--port', '3000'] : ['--template', 'rest', '--devtool']),
           ]),
-          { ...deps, cwd: '/projects' },
+          { warnAboutAncestorManifest: () => {}, ...deps, cwd: '/projects' },
         ),
         error.text(),
       ).toBe(0);
@@ -96,6 +96,7 @@ describe('M101f lifecycle refusals and allocation', () => {
       for (let attempt = 0; attempt < 2; attempt++) {
         expect(
           await runDevtoolCommand(parseArgs(member ? ['enable', 'orders'] : ['enable']), {
+            warnAboutAncestorManifest: () => {},
             ...deps,
             cwd: '/projects/shop',
           }),
@@ -115,6 +116,7 @@ describe('M101f lifecycle refusals and allocation', () => {
       if (member) {
         expect(
           await runNewCommand(parseArgs(['ws', '--workspace']), {
+            warnAboutAncestorManifest: () => {},
             secret: generateSecret,
             ...deps,
             cwd: '/',
@@ -129,6 +131,7 @@ describe('M101f lifecycle refusals and allocation', () => {
       } else {
         expect(
           await runNewCommand(parseArgs(['ws', '--devtool', '--devtool-port', '5123']), {
+            warnAboutAncestorManifest: () => {},
             secret: generateSecret,
             ...deps,
             cwd: '/',
@@ -140,6 +143,7 @@ describe('M101f lifecycle refusals and allocation', () => {
       await fs.writeFile(`${project}/main.dev.ts`, new TextEncoder().encode(older));
       expect(
         await runDevtoolCommand(parseArgs(['enable', ...(member ? ['a'] : [])]), {
+          warnAboutAncestorManifest: () => {},
           ...deps,
           cwd: '/ws',
           portAvailable: () => {
@@ -162,6 +166,7 @@ describe('M101f lifecycle refusals and allocation', () => {
           await runNewCommand(
             parseArgs(['shop', '--runtime', 'deno', '--devtool', '--devtool-port', String(port)]),
             {
+              warnAboutAncestorManifest: () => {},
               secret: generateSecret,
               fs,
               cwd: '/ws',
@@ -175,6 +180,7 @@ describe('M101f lifecycle refusals and allocation', () => {
         const log = createRecorder();
         expect(
           await runDevtoolCommand(parseArgs(['enable']), {
+            warnAboutAncestorManifest: () => {},
             fs,
             cwd: '/ws/shop',
             log: log.sink,
@@ -203,6 +209,7 @@ describe('M101f lifecycle refusals and allocation', () => {
     const deps = { fs, log: () => {}, error: () => {} };
     expect(
       await runNewCommand(parseArgs(['ws', '--workspace', '--runtime', 'deno', '--port', '3000']), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         ...deps,
         cwd: '/',
@@ -222,6 +229,7 @@ describe('M101f lifecycle refusals and allocation', () => {
     const log = createRecorder();
     expect(
       await runDevtoolCommand(parseArgs(['enable', 'orders']), {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/ws',
         log: log.sink,
@@ -245,6 +253,7 @@ describe('M101f lifecycle refusals and allocation', () => {
     const deps = { fs, log: () => {}, error: () => {} };
     expect(
       await runNewCommand(parseArgs(['ws', '--workspace', '--runtime', 'deno', '--port', '3000']), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         ...deps,
         cwd: '/',
@@ -257,6 +266,7 @@ describe('M101f lifecycle refusals and allocation', () => {
     const log = createRecorder();
     expect(
       await runDevtoolCommand(parseArgs(['enable', 'orders']), {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/ws',
         log: log.sink,
@@ -271,6 +281,7 @@ describe('M101f lifecycle refusals and allocation', () => {
     const deps = { fs, log: () => {}, error: () => {} };
     expect(
       await runNewCommand(parseArgs(['ws', '--workspace', '--runtime', 'deno', '--port', '3000']), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         ...deps,
         cwd: '/',
@@ -290,6 +301,7 @@ describe('M101f lifecycle refusals and allocation', () => {
     const errors = createRecorder();
     expect(
       await runDevtoolCommand(parseArgs(['enable', 'orders']), {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/ws',
         log: () => {},
@@ -374,6 +386,7 @@ describe('M101f lifecycle refusals and allocation', () => {
       const error = createRecorder();
       expect(
         await runDevtoolCommand(parseArgs(['enable', 'orders', ...dry]), {
+          warnAboutAncestorManifest: () => {},
           fs,
           cwd: '/ws',
           log: () => {},
@@ -403,6 +416,7 @@ describe('M101f lifecycle refusals and allocation', () => {
       const error = createRecorder();
       expect(
         await runDevtoolCommand(parseArgs(['enable']), {
+          warnAboutAncestorManifest: () => {},
           fs,
           cwd: '/ws',
           log: () => {},
@@ -418,6 +432,7 @@ describe('M101f lifecycle refusals and allocation', () => {
     const fs = createFakeFs();
     expect(
       await runNewCommand(parseArgs(['shop', '--runtime', 'deno', '--devtool']), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         fs,
         cwd: '/ws',
@@ -442,6 +457,7 @@ describe('M101f lifecycle refusals and allocation', () => {
     const fs = createFakeFs(seed);
     expect(
       await runDevtoolCommand(parseArgs(['enable', 'orders']), {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/ws',
         log: () => {},
@@ -527,6 +543,7 @@ describe('M101f lifecycle refusals and allocation', () => {
     const deps = { fs, log: () => {}, error: () => {} };
     expect(
       await runNewCommand(parseArgs(['ws', '--workspace', '--runtime', 'deno', '--port', '3000']), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         ...deps,
         cwd: '/',
@@ -598,6 +615,7 @@ describe('M101f lifecycle refusals and allocation', () => {
     const error = createRecorder();
     expect(
       await runDevtoolCommand(parseArgs(['enable', 'orders']), {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/ws',
         log: log.sink,
@@ -637,6 +655,7 @@ describe('M101f lifecycle refusals and allocation', () => {
     const error = createRecorder();
     expect(
       await runDevtoolCommand(parseArgs(['enable', 'orders']), {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/ws',
         log: log.sink,

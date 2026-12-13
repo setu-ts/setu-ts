@@ -2,6 +2,7 @@
 
 import { createDefaultClientTiming } from '../http/timing.ts';
 import type { IClientTiming } from '../http/contracts.ts';
+import { STABLE_CONNECTION_MS } from './websocket-contracts.ts';
 import type {
   IRealtimeClient,
   IWebSocketTransport,
@@ -80,34 +81,145 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
       void this.#scheduleReconnect();
       return;
     }
+    try {
+      if ('binaryType' in socket) socket.binaryType = 'arraybuffer';
+    } catch {
+      // Read-only transports can still deliver Blob frames.
+    }
     this.#socket = socket;
+    let openedAt: number | undefined;
     socket.onopen = () => {
-      if (this.#closed || socket !== this.#socket) return;
+      if (!this.#isCurrentSocket(socket)) return;
+      openedAt = this.#timing.now();
       this.#setState('open');
     };
-    socket.onmessage = (event) => this.#onMessage(socket, event);
+    this.#listenForMessages(socket);
     socket.onerror = () => this.#options.onError?.(new Error('Realtime WebSocket error.'));
     socket.onclose = () => {
-      if (socket !== this.#socket || this.#closed) return;
+      if (!this.#isCurrentSocket(socket)) return;
+      if (openedAt !== undefined && this.#timing.now() - openedAt >= STABLE_CONNECTION_MS) {
+        this.#attempts = 0;
+      }
       void this.#scheduleReconnect();
     };
   }
 
-  #onMessage(socket: IWebSocketTransport, event: MessageEvent): void {
-    if (this.#closed || socket !== this.#socket || typeof event.data !== 'string') return;
+  #isCurrentSocket(socket: IWebSocketTransport): boolean {
+    return !this.#closed && socket === this.#socket;
+  }
+
+  #listenForMessages(socket: IWebSocketTransport): void {
+    let queuedFrames: unknown[] | undefined;
+    const drain = async (frames: unknown[]): Promise<void> => {
+      try {
+        // Remove each entry as it is taken, while keeping the queue active during Blob reads.
+        while (frames.length > 0) {
+          if (!this.#isCurrentSocket(socket)) return;
+          const frame = frames.shift()!;
+          try {
+            const delivery = this.#deliverFrame(socket, frame);
+            if (delivery !== undefined) await delivery;
+          } catch (error: unknown) {
+            this.#reportFrameError(error);
+          }
+        }
+      } finally {
+        queuedFrames = undefined;
+      }
+    };
+    socket.onmessage = ({ data }: MessageEvent<unknown>) => {
+      if (!this.#isCurrentSocket(socket)) return;
+      if (queuedFrames !== undefined) {
+        queuedFrames.push(data);
+      } else if (data instanceof Blob && this.#options.onBinary !== undefined) {
+        queuedFrames = [data];
+        void drain(queuedFrames);
+      } else {
+        void this.#deliverFrame(socket, data);
+      }
+    };
+  }
+
+  #deliverFrame(socket: IWebSocketTransport, data: unknown): void | Promise<void> {
+    if (typeof data === 'string') {
+      this.#deliverText(socket, data);
+      return;
+    }
+    if (!(data instanceof ArrayBuffer || ArrayBuffer.isView(data) || data instanceof Blob)) {
+      this.#reportFrameError(new Error('Realtime client received an unsupported frame type.'));
+      return;
+    }
+    const onBinary = this.#options.onBinary;
+    if (onBinary === undefined) {
+      this.#reportFrameError(
+        new Error('Realtime client received a binary frame and no onBinary handler is set.'),
+      );
+      return;
+    }
+    if (data instanceof Blob) return this.#deliverBlob(socket, data, onBinary);
+    if (data instanceof ArrayBuffer) {
+      this.#deliverBinary(data, onBinary);
+      return;
+    }
+    const bytes = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+    // A view can also be backed by shared memory. Keep the callback's ArrayBuffer contract.
+    this.#deliverBinary(
+      bytes instanceof ArrayBuffer ? bytes : new Uint8Array(bytes).slice().buffer,
+      onBinary,
+    );
+  }
+
+  async #deliverBlob(
+    socket: IWebSocketTransport,
+    blob: Blob,
+    onBinary: (data: ArrayBuffer) => void,
+  ): Promise<void> {
+    let bytes: ArrayBuffer;
+    try {
+      bytes = await blob.arrayBuffer();
+    } catch (error: unknown) {
+      if (this.#isCurrentSocket(socket)) this.#reportFrameError(error);
+      return;
+    }
+    if (this.#isCurrentSocket(socket)) this.#deliverBinary(bytes, onBinary);
+  }
+
+  #deliverBinary(bytes: ArrayBuffer, onBinary: (data: ArrayBuffer) => void): void {
+    try {
+      onBinary(bytes);
+    } catch (error: unknown) {
+      this.#reportFrameError(error);
+    }
+  }
+
+  #reportFrameError(error: unknown): void {
+    try {
+      this.#options.onError?.(error);
+    } catch {
+      // An error handler must not interrupt delivery or be called again for its own failure.
+    }
+  }
+
+  #deliverText(socket: IWebSocketTransport, text: string): void {
     const heartbeat = this.#options.heartbeatPayload ?? DEFAULT_HEARTBEAT_PAYLOAD;
-    if (event.data === heartbeat) {
-      if (socket.readyState === OPEN) socket.send(heartbeat);
+    if (text === heartbeat) {
+      if (socket.readyState === OPEN) {
+        try {
+          socket.send(heartbeat);
+        } catch (error: unknown) {
+          this.#reportFrameError(error);
+        }
+      }
       return;
     }
     try {
       const data =
         this.#options.parse === undefined
-          ? (JSON.parse(event.data) as TIncoming)
-          : this.#options.parse(event.data);
+          ? (JSON.parse(text) as TIncoming)
+          : this.#options.parse(text);
       this.#options.onMessage({ data });
     } catch (error: unknown) {
-      this.#options.onError?.(error);
+      this.#reportFrameError(error);
     }
   }
 

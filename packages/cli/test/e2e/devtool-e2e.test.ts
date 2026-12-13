@@ -358,6 +358,71 @@ describe('a scaffolded Node devtool project, driven end to end', () => {
       }
     },
   );
+
+  it(
+    'accepts the dev script a fresh Node project and app member write',
+    { timeout: 120_000 },
+    async () => {
+      // Runs the CLI with its output captured, to see "already enabled".
+      const messages: string[] = [];
+      const runLogged = (args: readonly string[], cwd = root): Promise<number> =>
+        runCli(args, {
+          fs,
+          cwd,
+          now: () => runtime.now(),
+          log: (message) => messages.push(message),
+          error: (message) => messages.push(message),
+        });
+      const projectPort = await unusedPort();
+      expect(
+        await run([
+          'new',
+          'node-fresh',
+          '--template',
+          'rest',
+          '--devtool',
+          '--devtool-port',
+          String(projectPort),
+        ]),
+      ).toBe(0);
+      const projectManifest = `${root}/node-fresh/package.json`;
+      const projectBefore = await nodeFs.readFile(projectManifest, 'utf8');
+      expect(
+        await runLogged([
+          'devtool',
+          'enable',
+          '--dir',
+          `${root}/node-fresh`,
+          '--devtool-port',
+          String(projectPort),
+        ]),
+      ).toBe(0);
+      expect(messages.join('\n')).toContain('The devtool is already enabled on this project.');
+      expect(await nodeFs.readFile(projectManifest, 'utf8')).toBe(projectBefore);
+
+      const memberPort = await unusedPort();
+      expect(await run(['new', 'node-ws', '--workspace'])).toBe(0);
+      expect(
+        await run([
+          'generate',
+          'app',
+          'orders',
+          '--devtool',
+          '--devtool-port',
+          String(memberPort),
+          '--dir',
+          `${root}/node-ws`,
+        ]),
+      ).toBe(0);
+      const memberManifest = `${root}/node-ws/apps/orders/package.json`;
+      const memberBefore = await nodeFs.readFile(memberManifest, 'utf8');
+      expect(await runLogged(['devtool', 'enable', 'orders', '--dir', `${root}/node-ws`])).toBe(0);
+      expect(messages.join('\n')).toContain(
+        'The devtool is already enabled for orders; nothing to change.',
+      );
+      expect(await nodeFs.readFile(memberManifest, 'utf8')).toBe(memberBefore);
+    },
+  );
 });
 
 interface Booted {

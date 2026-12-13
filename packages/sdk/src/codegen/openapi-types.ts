@@ -98,6 +98,12 @@ export interface SdkOpenApiParameter {
   readonly required?: boolean;
   readonly schema?: SdkOpenApiSchema;
   readonly description?: string;
+  /**
+   * Marks an idempotency-key header. When also required, the generated client supplies it.
+   *
+   * @since 0.14.0
+   */
+  readonly 'x-setu-idempotency-key'?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -122,6 +128,13 @@ export interface SdkOpenApiRequestBody {
  */
 export interface SdkOpenApiMediaType {
   readonly schema?: SdkOpenApiSchema;
+  /**
+   * Encodings by multipart field name. The generated client uses JSON content types
+   * to serialize non-file fields as JSON parts.
+   *
+   * @since 0.14.0
+   */
+  readonly encoding?: Readonly<Record<string, { readonly contentType?: string }>>;
 }
 
 // ---------------------------------------------------------------------------

@@ -107,6 +107,7 @@ function harness(seed: Readonly<Record<string, string>>): Harness {
     err,
     run: (argv) =>
       runGenerateCommand(parseArgs(argv), {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/app',
         now: () => Date.UTC(2026, 6, 28, 12, 30, 45),

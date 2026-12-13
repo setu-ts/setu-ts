@@ -2,6 +2,7 @@
 import type { TargetRuntime } from '../constants.ts';
 import type { GeneratedFile } from '../utils/file-writer.ts';
 import { importFromProject } from '../utils/ts-loader.ts';
+import { escapeName } from '../utils/names.ts';
 import { formatForTarget, loadPrettier, type PrettierApi } from '../utils/prettier-format.ts';
 
 /** The exact first line identifying a file the command owns. */
@@ -101,10 +102,18 @@ export async function generateClientFile(
     if (
       typeof codegenError === 'function' &&
       cause instanceof codegenError &&
-      cause instanceof Error &&
-      cause.message.includes("'Api'")
-    )
-      throw new Error(`${cause.message}; choose another name with --type-name.`, { cause });
+      cause instanceof Error
+    ) {
+      // The SDK reports the operation's method lower-case and leaves the prefix
+      // to the printer; the path is document text, so it is escaped below.
+      const method =
+        'method' in cause && typeof cause.method === 'string' ? cause.method : undefined;
+      const path = 'path' in cause && typeof cause.path === 'string' ? cause.path : undefined;
+      const operation =
+        method === undefined || path === undefined ? '' : `${method.toUpperCase()} ${path}: `;
+      const hint = cause.message.includes("'Api'") ? '; choose another name with --type-name.' : '';
+      throw new Error(escapeName(`${operation}${cause.message}${hint}`), { cause });
+    }
     throw cause;
   }
   const header =

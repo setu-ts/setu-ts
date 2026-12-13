@@ -293,3 +293,62 @@ it('V13-18 reports E020 for a class artifact the module declaration does not lis
   expect(fixed.err).not.toContain('setu.E020');
   expect(fixed.code).toBe(0);
 }, 120_000);
+
+it('warns on a stale brief, never on a stamp-only difference, and honours --strict and silencing', async () => {
+  expect((await run(['new', 'shop', '--template', 'rest'])).code).toBe(0);
+  const project = `${root}/shop`;
+  // No AGENTS.md at all: nothing to check, nothing reported.
+  const fresh = await run(['check', '--dir', project]);
+  expect(fresh.code).toBe(0);
+  expect(fresh.err).not.toContain('setu.W008');
+  expect((await run(['agents', '--dir', project])).code).toBe(0);
+  expect((await run(['check', '--dir', project])).err).not.toContain('setu.W008');
+  const brief = await nodeFs.readFile(`${project}/AGENTS.md`, 'utf8');
+  await nodeFs.writeFile(
+    `${project}/AGENTS.md`,
+    brief.replace('## Commands', '## Commands (edited)'),
+  );
+  const stale = await run(['check', '--dir', project]);
+  expect(stale.code).toBe(0);
+  expect(stale.err).toContain('warning setu.W008:');
+  expect((await run(['check', '--strict', '--dir', project])).code).toBe(1);
+  // A version stamp alone is not staleness — not even under --strict.
+  await nodeFs.writeFile(`${project}/AGENTS.md`, brief.replace('# Setu-TS ', '# Setu-TS old-'));
+  const stamped = await run(['check', '--strict', '--dir', project]);
+  expect(stamped.code).toBe(0);
+  expect(stamped.err).not.toContain('setu.W008');
+  // The warning is silencable like every other warning.
+  await nodeFs.mkdir(`${project}/.setu-ts`, { recursive: true });
+  await nodeFs.writeFile(
+    `${project}/.setu-ts/check.json`,
+    JSON.stringify({ silence: ['setu.W008'] }),
+  );
+  await nodeFs.writeFile(
+    `${project}/AGENTS.md`,
+    brief.replace('## Commands', '## Commands (edited)'),
+  );
+  expect((await run(['check', '--strict', '--dir', project])).code).toBe(0);
+}, 120_000);
+
+it('checks the workspace root brief only when the run targets the root', async () => {
+  expect((await run(['new', 'workspace', '--workspace'])).code).toBe(0);
+  const workspace = `${root}/workspace`;
+  expect(
+    (await run(['generate', 'app', 'orders', '--template', 'rest', '--dir', workspace])).code,
+  ).toBe(0);
+  expect((await run(['agents', '--dir', workspace])).code).toBe(0);
+  const rootBrief = await nodeFs.readFile(`${workspace}/AGENTS.md`, 'utf8');
+  await nodeFs.writeFile(
+    `${workspace}/AGENTS.md`,
+    rootBrief.replace('## Commands', '## Commands (edited)'),
+  );
+  // The member, addressed directly: its own brief is current and the root's is not checked.
+  const member = await run(['check', '--dir', `${workspace}/apps/orders`]);
+  expect(member.code).toBe(0);
+  expect(member.err).not.toContain('setu.W008');
+  // The run at the root: the root's brief is checked and reported.
+  const atRoot = await run(['check', '--dir', workspace]);
+  expect(atRoot.code).toBe(0);
+  expect(atRoot.err).toContain('warning setu.W008:');
+  expect(atRoot.err).not.toContain('orders: warning setu.W008');
+}, 120_000);

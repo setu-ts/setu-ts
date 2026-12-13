@@ -70,6 +70,7 @@ function harness(seed: Readonly<Record<string, string>> = {}, portAvailable?: Po
       runCli(['new', ...argv], { fs, cwd: '/work', now: () => 0, log: out.sink, error: err.sink }),
     run: (argv) =>
       runNewCommand(parseArgs(argv), {
+        warnAboutAncestorManifest: () => {},
         secret: () => 'a'.repeat(64),
         fs,
         cwd: '/work',
@@ -87,6 +88,7 @@ describe('new target validation', () => {
       const fs = createFakeFs({ '/work/app': 'owned file' });
       const err = createRecorder();
       const deps = {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/work',
         secret: () => 'a'.repeat(64),
@@ -110,6 +112,7 @@ describe('new target validation', () => {
       const err = createRecorder();
       expect(
         await runNewCommand(parseArgs(['app', ...(example ? ['--example', 'rest-api'] : [])]), {
+          warnAboutAncestorManifest: () => {},
           fs: { ...fs, readdir: () => Promise.resolve([]) },
           cwd: '/work',
           secret: () => 'a'.repeat(64),
@@ -134,6 +137,7 @@ describe('new target validation', () => {
             'app',
             parseArgs(['--example', 'rest-api', ...(dry ? ['--dry-run'] : [])]),
             {
+              warnAboutAncestorManifest: () => {},
               fs: {
                 ...fs,
                 stat: (path) => {
@@ -162,6 +166,7 @@ describe('new target validation', () => {
       let fetched = false;
       const args = parseArgs(direct ? ['--example', 'rest-api'] : ['app', '--example', 'rest-api']);
       const deps = {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/work',
         secret: () => 'a'.repeat(64),
@@ -204,6 +209,7 @@ describe('new target validation', () => {
         await runNewCommand(
           parseArgs(['app', '--template', 'full-stack', ...(dry ? ['--dry-run'] : [])]),
           {
+            warnAboutAncestorManifest: () => {},
             secret: () => 'b'.repeat(64),
             fs: h.fs,
             cwd: '/work',
@@ -248,6 +254,7 @@ describe('new target validation', () => {
     const err = createRecorder();
     expect(
       await runNewCommand(parseArgs(['app', '--template', 'full-stack']), {
+        warnAboutAncestorManifest: () => {},
         secret: () => 'a'.repeat(64),
         fs: h.fs,
         cwd: '/work',
@@ -265,6 +272,7 @@ describe('new target validation', () => {
     const err = createRecorder();
     expect(
       await runNewCommand(parseArgs(['app']), {
+        warnAboutAncestorManifest: () => {},
         fs: {
           ...fs,
           stat: (path: string) =>
@@ -344,6 +352,7 @@ describe('new target validation', () => {
     };
     expect(
       await runNewCommand(parseArgs(['app', ...(dry ? ['--dry-run'] : [])]), {
+        warnAboutAncestorManifest: () => {},
         fs: faultyFs,
         cwd: '/work',
         secret: () => 'a'.repeat(64),
@@ -360,6 +369,7 @@ describe('new target validation', () => {
     const err = createRecorder();
     expect(
       await runNewCommand(parseArgs(['app']), {
+        warnAboutAncestorManifest: () => {},
         fs: { ...fs, readdir: () => Promise.reject('directory unavailable') },
         cwd: '/work',
         secret: () => 'a'.repeat(64),
@@ -1221,12 +1231,14 @@ describe('runNewCommand', () => {
     const h = harness();
     expect(await h.run(['my-app', '--dir', '/tmp/sandbox'])).toBe(0);
     expect(h.fs.has('/tmp/sandbox/my-app/package.json')).toBe(true);
+    expect(h.out.lines).toContain('  cd ../tmp/sandbox/my-app');
   });
 
   it('anchors a relative --dir to the working directory', async () => {
     const h = harness();
     expect(await h.run(['my-app', '--dir', 'sandbox'])).toBe(0);
     expect(h.fs.has('/work/sandbox/my-app/package.json')).toBe(true);
+    expect(h.out.lines).toContain('  cd sandbox/my-app');
   });
 
   it('normalises the project name to kebab-case', async () => {
@@ -1595,6 +1607,7 @@ describe('runNewCommand', () => {
     const fs = createFakeFs();
     const err = createRecorder();
     const code = await runNewCommand(parseArgs(['app']), {
+      warnAboutAncestorManifest: () => {},
       secret: () => 'a'.repeat(64),
       fs: { ...fs, writeFile: () => Promise.reject(new Error('read-only fs')) },
       cwd: '/work',
@@ -1609,6 +1622,7 @@ describe('runNewCommand', () => {
     const fs = createFakeFs();
     const err = createRecorder();
     const code = await runNewCommand(parseArgs(['app']), {
+      warnAboutAncestorManifest: () => {},
       secret: () => 'a'.repeat(64),
       fs: { ...fs, writeFile: () => Promise.reject('EROFS') },
       cwd: '/work',
@@ -2017,6 +2031,7 @@ describe('the interactive seam on setu new', () => {
     const out = createRecorder();
     const err = createRecorder();
     const code = await runNewCommand(parseArgs(['svc', '--yes']), {
+      warnAboutAncestorManifest: () => {},
       secret: () => 'a'.repeat(64),
       fs,
       cwd: '/work',
@@ -2047,6 +2062,7 @@ describe('the interactive seam on setu new', () => {
     };
     const fs = createFakeFs();
     const code = await runNewCommand(parseArgs(['svc']), {
+      warnAboutAncestorManifest: () => {},
       secret: () => 'a'.repeat(64),
       fs,
       cwd: '/work',
@@ -2066,6 +2082,7 @@ describe('the interactive seam on setu new', () => {
     // and pins both worlds to one byte-identical file set.
     const enter = createFakeFs();
     const code = await runNewCommand(parseArgs(['svc']), {
+      warnAboutAncestorManifest: () => {},
       secret: () => 'a'.repeat(64),
       fs: enter,
       cwd: '/work',
@@ -2089,6 +2106,7 @@ describe('the interactive seam on setu new', () => {
     const fs = createFakeFs();
     const errors: string[] = [];
     const code = await runNewCommand(parseArgs(['svc']), {
+      warnAboutAncestorManifest: () => {},
       secret: () => 'a'.repeat(64),
       fs,
       cwd: '/work',
@@ -2100,4 +2118,166 @@ describe('the interactive seam on setu new', () => {
     expect(fs.writes).toEqual([]);
     expect(errors).toEqual(['Cancelled; nothing was written.']);
   });
+
+  it.each([
+    [['svc', '--runtime', 'bogus'], 'Unknown runtime', 2],
+    [['svc', '--redis-client', 'bogus'], 'Unknown --redis-client', 2],
+    [
+      ['svc', '--broker', 'memory', '--queue', 'memory', '--redis-client', 'ioredis'],
+      'requires a Redis arm',
+      2,
+    ],
+    [['../unsafe'], 'Invalid project name', 2],
+    [['foo.bar', '--runtime', 'cloudflare-workers'], 'Invalid Workers project name', 2],
+    [['svc', '--template', 'bogus'], 'Unknown template', 2],
+    [['svc', '--template', 'rest', '--broker', 'redis'], '--broker', 2],
+    [['svc', '--template', 'rest', '--queue', 'redis'], '--queue', 2],
+    [['svc', '--workspace', '--template', 'rest'], 'workspace root registers no plugins', 2],
+    [['taken'], 'already exists and is not empty', 1],
+  ] as const)('refuses %j before the first new question', async (argv, message, exit) => {
+    const fs = createFakeFs({ '/work/taken/owned.txt': 'mine' });
+    const err = createRecorder();
+    const tracker = refusingPrompter();
+    expect(
+      await runNewCommand(parseArgs(argv), {
+        warnAboutAncestorManifest: () => {},
+        secret: () => 'a'.repeat(64),
+        fs,
+        cwd: '/work',
+        log: () => {},
+        error: err.sink,
+        ask: tracker.prompter,
+      }),
+    ).toBe(exit);
+    expect(tracker.calls).toBe(0);
+    expect(err.text()).toContain(message);
+    expect(fs.writes).toEqual([]);
+  });
+
+  it('shows the interrupted-run hint before the first question, exactly as --yes does', async () => {
+    // An earlier scaffold, interrupted: some of its files remain, each holding
+    // the bytes a run writes there.
+    const seeded = harness();
+    expect(await seeded.run(['app', '--template', 'full-stack'])).toBe(0);
+    const seed: Record<string, string> = {};
+    for (const path of ['/work/app/main.ts', '/work/app/package.json'])
+      seed[path] = seeded.fs.read(path);
+    const err = createRecorder();
+    const tracker = refusingPrompter();
+    expect(
+      await runNewCommand(parseArgs(['app', '--template', 'full-stack']), {
+        warnAboutAncestorManifest: () => {},
+        secret: () => 'a'.repeat(64),
+        fs: createFakeFs(seed),
+        cwd: '/work',
+        log: () => {},
+        error: err.sink,
+        ask: tracker.prompter,
+      }),
+    ).toBe(1);
+    expect(tracker.calls).toBe(0);
+    expect(err.lines[0]).toContain('already exists and is not empty');
+    expect(err.lines[1]).toContain('If an earlier run was interrupted');
+    expect(err.lines[1]).toContain('delete /work/app and run this again.');
+
+    // The same target through --yes prints the same lines.
+    const yesErr = createRecorder();
+    expect(
+      await runNewCommand(parseArgs(['app', '--template', 'full-stack', '--yes']), {
+        warnAboutAncestorManifest: () => {},
+        secret: () => 'a'.repeat(64),
+        fs: createFakeFs(seed),
+        cwd: '/work',
+        log: () => {},
+        error: yesErr.sink,
+      }),
+    ).toBe(1);
+    expect(yesErr.lines).toEqual(err.lines);
+  });
+
+  it('shows the same hint for an interrupted workspace before the first question', async () => {
+    const seeded = harness();
+    expect(await seeded.run(['ws', '--workspace'])).toBe(0);
+    const seed: Record<string, string> = {};
+    for (const path of seeded.fs.writes) seed[path] = seeded.fs.read(path);
+    const err = createRecorder();
+    const tracker = refusingPrompter();
+    expect(
+      await runNewCommand(parseArgs(['ws', '--workspace']), {
+        warnAboutAncestorManifest: () => {},
+        secret: () => 'a'.repeat(64),
+        fs: createFakeFs(seed),
+        cwd: '/work',
+        log: () => {},
+        error: err.sink,
+        ask: tracker.prompter,
+      }),
+    ).toBe(1);
+    expect(tracker.calls).toBe(0);
+    expect(err.lines[0]).toContain('/work/ws already exists and is not empty');
+    expect(err.lines[1]).toContain('If an earlier run was interrupted');
+    expect(err.lines[1]).toContain('delete /work/ws and run this again.');
+  });
+
+  it('refuses a non-empty target before the first question when the supplied flags cannot plan', async () => {
+    // `--dotenv` needs a ConfigPlugin template; with no `--template` the plan
+    // is refused, so the target check holds no bytes to compare and the plain
+    // refusal stands — still before the first question.
+    const fs = createFakeFs({ '/work/svc/owned.txt': 'mine' });
+    const err = createRecorder();
+    const tracker = refusingPrompter();
+    expect(
+      await runNewCommand(parseArgs(['svc', '--dotenv', '.env']), {
+        warnAboutAncestorManifest: () => {},
+        secret: () => 'a'.repeat(64),
+        fs,
+        cwd: '/work',
+        log: () => {},
+        error: err.sink,
+        ask: tracker.prompter,
+      }),
+    ).toBe(1);
+    expect(tracker.calls).toBe(0);
+    expect(err.text()).toContain('/work/svc already exists and is not empty');
+    expect(err.text()).not.toContain('delete /work/svc');
+    expect(fs.writes).toEqual([]);
+  });
+
+  it('scaffolds the console logger on Workers without asking a one-choice question', async () => {
+    const fs = createFakeFs();
+    const err = createRecorder();
+    const tracker = refusingPrompter();
+    expect(
+      await runNewCommand(
+        parseArgs([
+          'svc',
+          '--runtime',
+          'cloudflare-workers',
+          '--template',
+          'rest',
+          '--style',
+          'functional',
+        ]),
+        {
+          warnAboutAncestorManifest: () => {},
+          secret: () => 'a'.repeat(64),
+          fs,
+          cwd: '/work',
+          log: () => {},
+          error: err.sink,
+          ask: tracker.prompter,
+        },
+      ),
+      err.text(),
+    ).toBe(0);
+    expect(tracker.calls).toBe(0);
+    expect(fs.read('/work/svc/setu.config.ts')).toContain("transport: 'console'");
+  });
+});
+
+it('escapes shell metacharacters in a relative scaffold destination', async () => {
+  const h = harness();
+  expect(await h.run(['my-app', '--dir', 'space $dir'])).toBe(0);
+  expect(h.out.lines).toContain('  cd space\\ \\$dir/my-app');
+  expect(h.fs.has('/work/space $dir/my-app/package.json')).toBe(true);
 });

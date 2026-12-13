@@ -16,7 +16,7 @@ import { deriveNames, escapeName, isIdentifierSafe } from '../utils/names.ts';
 
 import { isTargetRuntime, type TargetRuntime } from '../constants.ts';
 
-import { joinPath } from '../utils/file-writer.ts';
+import { joinPath, readExistingText } from '../utils/file-writer.ts';
 import { readEnvFilePath } from '../templates/env-file.ts';
 import { isWorkspaceRuntime } from './runtime-profile.ts';
 import { DEFAULT_BROKER, getBroker, type BrokerName } from './transport.ts';
@@ -344,7 +344,16 @@ export interface WorkspaceManifest {
 export type WorkspaceManifestProblem =
   /** No manifest at this path — the directory is not a workspace root. */
   | { readonly kind: 'absent' }
-  /** Present but unreadable as a manifest: malformed JSON, or the wrong shape. */
+  /** The manifest could not be read. A filesystem error can be propagated by a caller. */
+  | {
+      readonly kind: 'unreadable';
+      readonly message: string;
+      readonly filesystemError?: {
+        readonly code: string;
+        readonly error: WorkspaceManifestReadError;
+      };
+    }
+  /** Readable text that contains invalid JSON or has the wrong manifest shape. */
   | { readonly kind: 'malformed' }
   /** Present and well-formed, but written by a CLI this one does not understand. */
   | { readonly kind: 'unsupported-version'; readonly version: number }
@@ -526,6 +535,7 @@ export function findSecretCollision(
  * @returns The sentence, or undefined when the generic refusal says enough
  */
 export function manifestProblemDetail(problem: WorkspaceManifestProblem): string | undefined {
+  if (problem.kind === 'unreadable') return problem.message;
   if (problem.kind === 'invalid-deploy-setting') return `${problem.field} ${problem.requirement}`;
   if (problem.kind === 'invalid-name') {
     return (
@@ -549,6 +559,47 @@ export function manifestProblemDetail(problem: WorkspaceManifestProblem): string
     'a member name is the lowercase kebab-case form of itself, and every name derived from it is ' +
     `a safe identifier. ${MEMBER_NAME_RULE} Rename it${rename} in the manifest and on disk.`
   );
+}
+
+/**
+ * A workspace walk could not read a manifest. Commands can print the escaped
+ * diagnostic at their refusal boundary while retaining the original cause.
+ *
+ * @since 0.14.0
+ */
+export class WorkspaceManifestReadError extends Error {
+  /**
+   * @param message - The single-line, escaped diagnostic
+   * @param options - The original filesystem failure, when available
+   */
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'WorkspaceManifestReadError';
+  }
+}
+
+/**
+ * Prints why a command that needs a workspace cannot use its manifest.
+ *
+ * @param dir - The expected workspace root
+ * @param problem - The manifest reader's refusal
+ * @param error - The command's diagnostic sink
+ * @since 0.14.0
+ */
+export function reportUnusableWorkspace(
+  dir: string,
+  problem: WorkspaceManifestProblem,
+  error: (line: string) => void,
+): void {
+  if (problem.kind !== 'unreadable') {
+    const reason =
+      problem.kind === 'absent' || problem.kind === 'malformed'
+        ? ', so this is not a Setu workspace.'
+        : '.';
+    error(`No usable ${WORKSPACE_MANIFEST} in ${escapeName(dir)}${reason}`);
+  }
+  const detail = manifestProblemDetail(problem);
+  if (detail !== undefined) error(detail);
 }
 
 /**
@@ -1048,31 +1099,62 @@ function readBus(record: Record<string, unknown>, version: number): BusRead {
 }
 
 /**
- * Reads and validates the workspace manifest in a directory.
- *
- * Every failure is REPORTED rather than thrown, and the three kinds are told
- * apart: "this is not a workspace" and "this workspace's manifest is broken"
- * need different advice, and a version this CLI does not know must never be
- * read with a guessed shape.
+ * Reads and validates the workspace manifest in a directory using the shared
+ * bounded text reader. The executable opens only regular files and refuses
+ * links at the manifest path. Missing, unreadable and invalid manifests
+ * have distinct results.
  *
  * @param fs - The filesystem to read through
  * @param dir - The workspace root (absolute)
+ * @param options - Mark an ancestor probe so ENOTDIR remains a filesystem failure there
  * @returns The manifest, or why it could not be used
  */
 export async function readWorkspaceManifest(
   fs: IFileSystem,
   dir: string,
+  options: { readonly ancestor?: boolean } = {},
 ): Promise<WorkspaceManifestResult> {
-  let raw: Uint8Array;
+  const path = joinPath(dir, WORKSPACE_MANIFEST);
+  let source: string | undefined;
   try {
-    raw = await fs.readFile(joinPath(dir, WORKSPACE_MANIFEST));
-  } catch {
-    return { ok: false, problem: { kind: 'absent' } };
+    source = await readExistingText(fs, path);
+  } catch (cause) {
+    const failure = cause instanceof Error ? cause : new Error(String(cause));
+    const code = 'code' in failure ? failure.code : undefined;
+    if (code === 'ENOTDIR' && options.ancestor !== true)
+      return { ok: false, problem: { kind: 'absent' } };
+    const invalidUtf8 = code === 'ERR_ENCODING_INVALID_ENCODED_DATA';
+    if (typeof code === 'string' && !invalidUtf8) {
+      const message = `Cannot read ${escapeName(path)} (${escapeName(code)}).`;
+      return {
+        ok: false,
+        problem: {
+          kind: 'unreadable',
+          message,
+          filesystemError: {
+            code,
+            error: new WorkspaceManifestReadError(message, { cause: failure }),
+          },
+        },
+      };
+    }
+    const reason = invalidUtf8 ? 'is not valid UTF-8' : failure.message;
+    // The bounded reader's own refusals already prefix the path.
+    const detail = reason.startsWith(`${path}: `) ? reason.slice(path.length + 2) : reason;
+    return {
+      ok: false,
+      problem: {
+        kind: 'unreadable',
+        message: `Cannot read ${escapeName(path)}: ${escapeName(detail)}`,
+      },
+    };
   }
+  if (source === undefined) return { ok: false, problem: { kind: 'absent' } };
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(new TextDecoder().decode(raw));
+    // Preserve the previous decoder's handling of a single leading BOM.
+    parsed = JSON.parse(source.replace(/^\uFEFF/, ''));
   } catch {
     return { ok: false, problem: { kind: 'malformed' } };
   }

@@ -28,7 +28,9 @@ import { markExecuted, runWithRetry, validateRetryPolicy } from '../retry/retry-
 import type { ResolvedClientIdempotencyOptions } from './idempotency-key.ts';
 import {
   IDEMPOTENCY_KEY_HEADER,
+  generateIdempotencyKey,
   resolveClientIdempotencyOptions,
+  validateIdempotencyHeaderName,
   validateIdempotencyKey,
 } from './idempotency-key.ts';
 import { createRateLimiter } from './rate-limiter.ts';
@@ -41,6 +43,11 @@ import { createDefaultFetch } from './default-fetch.ts';
  */
 const ABSOLUTE_URL = /^(?:[A-Za-z][A-Za-z0-9+.-]*:|\/\/)/;
 
+/** The media type without parameters or case: `text/plain; q=1` → `text/plain`. */
+function mediaTypeEssence(contentType: string): string {
+  return contentType.split(';', 1)[0]!.trim().toLowerCase();
+}
+
 /**
  * Whether a `Content-Type` names a JSON payload.
  *
@@ -50,8 +57,46 @@ const ABSOLUTE_URL = /^(?:[A-Za-z][A-Za-z0-9+.-]*:|\/\/)/;
  * hand the caller `undefined` data for a perfectly good JSON body.
  */
 function isJsonMediaType(contentType: string): boolean {
-  const essence = contentType.split(';', 1)[0]!.trim().toLowerCase();
+  const essence = mediaTypeEssence(contentType);
   return essence === 'application/json' || essence.endsWith('+json');
+}
+
+/** Whether a `Content-Type` is an event stream, which never ends. */
+function isEventStreamMediaType(contentType: string): boolean {
+  return mediaTypeEssence(contentType) === 'text/event-stream';
+}
+
+/**
+ * Merges `init` into `target`, skipping undefined entries of a plain object
+ * (a `HeadersInit` object may carry them at run time from JavaScript callers).
+ */
+function mergeHeaders(target: Headers, init: HeadersInit): void {
+  if (init instanceof Headers) {
+    for (const [k, v] of init.entries()) target.set(k, v);
+  } else if (Array.isArray(init)) {
+    for (const [k, v] of init) target.set(k, v);
+  } else {
+    for (const [k, v] of Object.entries(init)) {
+      if (v !== undefined) target.set(k, v);
+    }
+  }
+}
+
+/**
+ * Reads and parses a JSON response body.
+ *
+ * @returns The parsed value, or `undefined` for an empty body
+ * @throws An executed-marked `Error` when the body is not valid JSON
+ */
+async function readJsonBody<T>(response: Response): Promise<T | undefined> {
+  const text = await response.text();
+  if (!text) return undefined;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    // The server executed; a keyed non-safe method must not repeat it.
+    throw markExecuted(new Error('Failed to parse JSON response body.'));
+  }
 }
 
 /**
@@ -202,18 +247,7 @@ export class HttpClient implements IHttpClient {
 
     // Build headers: defaults → request-specific.
     const headers = new Headers(this.#defaultHeaders);
-    if (req.headers) {
-      const init = req.headers;
-      if (init instanceof Headers) {
-        for (const [k, v] of init.entries()) headers.set(k, v);
-      } else if (Array.isArray(init)) {
-        for (const [k, v] of init) headers.set(k, v);
-      } else {
-        for (const [k, v] of Object.entries(init)) {
-          if (v !== undefined) headers.set(k, v);
-        }
-      }
-    }
+    if (req.headers !== undefined) mergeHeaders(headers, req.headers);
 
     // Build request body.
     if (req.json !== undefined && req.multipart !== undefined) {
@@ -233,7 +267,39 @@ export class HttpClient implements IHttpClient {
     // loop, so every attempt re-sends the same header (M109b §3.8).
     let keyed = false;
     const idempotency = this.#idempotency;
-    if (req.idempotencyKey !== undefined) {
+    const requiredHeader = req.idempotencyHeader;
+    if (requiredHeader !== undefined) {
+      // The server requires a key under this header, so EVERY method is keyed.
+      if (!validateIdempotencyHeaderName(requiredHeader)) {
+        throw new RangeError('ClientRequest.idempotencyHeader must be an HTTP token.');
+      }
+      // Only the request's own headers may supply the key. A client default
+      // under this name is never the key (it would key every request alike),
+      // so it is removed for this request.
+      const requestHeaders = new Headers();
+      if (req.headers !== undefined) mergeHeaders(requestHeaders, req.headers);
+      const supplied = requestHeaders.get(requiredHeader);
+      headers.delete(requiredHeader);
+      keyed = true;
+      if (req.idempotencyKey !== undefined) {
+        if (supplied !== null) throw idempotencyConflict(requiredHeader);
+        headers.set(
+          requiredHeader,
+          validateIdempotencyKey(req.idempotencyKey, 'ClientRequest.idempotencyKey'),
+        );
+      } else if (supplied !== null) {
+        headers.set(
+          requiredHeader,
+          validateIdempotencyKey(supplied, `ClientRequest.headers['${requiredHeader}']`),
+        );
+      } else {
+        const generateKey = idempotency?.generateKey ?? generateIdempotencyKey;
+        headers.set(
+          requiredHeader,
+          validateIdempotencyKey(generateKey(), 'idempotency.generateKey()'),
+        );
+      }
+    } else if (req.idempotencyKey !== undefined) {
       keyed = true;
       const headerName = idempotency?.header ?? IDEMPOTENCY_KEY_HEADER;
       setIdempotencyHeader(
@@ -332,18 +398,33 @@ export class HttpClient implements IHttpClient {
 
       // Parse response body.
       let data: TResponse | undefined;
-      if (response.status !== 204) {
-        const ct = response.headers.get('Content-Type');
-        if (ct !== null && isJsonMediaType(ct)) {
-          const text = await response.text();
-          if (text) {
+      if (req.binaryResponse === true) {
+        const emptyBody =
+          response.status === 204 ||
+          response.status === 205 ||
+          req.method.toUpperCase() === 'HEAD' ||
+          response.headers.get('Content-Length') === '0';
+        if (!emptyBody) {
+          const ct = response.headers.get('Content-Type');
+          if (ct !== null && isJsonMediaType(ct)) {
+            data = await readJsonBody<TResponse>(response);
+          } else if (ct !== null && isEventStreamMediaType(ct)) {
+            // An event stream never ends: never read it whole. Cancel it so
+            // the connection is released; `data` stays undefined.
+            await response.body?.cancel();
+          } else {
             try {
-              data = JSON.parse(text) as TResponse;
-            } catch {
+              data = (await response.blob()) as TResponse;
+            } catch (error) {
               // The server executed; a keyed non-safe method must not repeat it.
-              throw markExecuted(new Error('Failed to parse JSON response body.'));
+              throw markExecuted(error);
             }
           }
+        }
+      } else if (response.status !== 204) {
+        const ct = response.headers.get('Content-Type');
+        if (ct !== null && isJsonMediaType(ct)) {
+          data = await readJsonBody<TResponse>(response);
         }
       }
 
@@ -399,12 +480,15 @@ export class HttpClient implements IHttpClient {
   }
 }
 
+/** The refusal for a request carrying both a caller key and the key header. */
+function idempotencyConflict(headerName: string): Error {
+  return new Error(
+    `ClientRequest must not set both idempotencyKey and the '${headerName}' header.`,
+  );
+}
+
 /** Sets the key header, refusing a request that already carries it. */
 function setIdempotencyHeader(headers: Headers, headerName: string, key: string): void {
-  if (headers.has(headerName)) {
-    throw new Error(
-      `ClientRequest must not set both idempotencyKey and the '${headerName}' header.`,
-    );
-  }
+  if (headers.has(headerName)) throw idempotencyConflict(headerName);
   headers.set(headerName, key);
 }

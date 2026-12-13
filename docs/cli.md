@@ -368,14 +368,17 @@ ReactRouterPlugin: create one with `setu new <name> --template full-stack`, or i
 ## Interactive scaffolding
 
 At an interactive terminal, `setu new` asks for the choices it already accepts as flags — runtime,
-template and style on a standalone project, runtime and broker on a workspace. The style question is
-asked only for the styleable templates (`rest` and `microservice`), and the `class-based` alias is
-omitted from the template choices because two names for one project would tell a user nothing.
-Broker and queue are asked only when the answers already given can take them, which is the same test
-the flags apply: a template registering no messaging (the minimal default, `rest`) and Cloudflare
-Workers skip them; full-stack offers both. A host with logging also asks for its logger. It never
-invents a question whose answer no flag can express, and `--dry-run` stays exact because prompting
-only rewrites the flag record before the ordinary pipeline runs.
+template and style on a standalone project, runtime and broker on a workspace — and asks for the
+project name first when the name argument is omitted, re-asking an invalid one. A question whose
+answers narrow to a single one is never asked: the value is applied. The style question is asked
+only for the styleable templates (`rest` and `microservice`), and the `class-based` alias is omitted
+from the template choices because two names for one project would tell a user nothing. Broker and
+queue are asked only when the answers already given can take them, which is the same test the flags
+apply: a template registering no messaging (the minimal default, `rest`) and Cloudflare Workers skip
+them; full-stack offers both. A host with logging also asks for its logger; on Cloudflare Workers
+the single console answer is applied without a question. It never invents a question whose answer no
+flag can express, and `--dry-run` stays exact because prompting only rewrites the flag record before
+the ordinary pipeline runs.
 
 Each question is a list: ↑ and ↓ (or `j` and `k`) move the highlight and wrap, a number jumps to
 that option, Enter chooses it, and Escape or Ctrl+C cancels. The default is highlighted first. The
@@ -385,9 +388,10 @@ terminal that cannot read single keys, or one with `TERM=dumb`, gets a typed ans
 option's value, or Enter for the default. `setu add` asks its backend questions the same way.
 
 It fails closed in three layers, so scripts, CI and editors are never blocked: programmatic callers
-pass no prompter at all; the installed executable supplies one only when stdin is a terminal; and
-its line reader resolves `null` when it cannot read, which ends the question unanswered. `--yes` (or
-`-y`) is the explicit escape hatch: take every default and ask nothing.
+pass no prompter at all; the installed executable supplies one only when stdin is a terminal and
+`CI` is unset, empty, or `0`/`false` in any letter case; and its line reader resolves `null` when it
+cannot read, which ends the question unanswered. `--yes` (or `-y`) is the explicit escape hatch:
+take every default and ask nothing.
 
 ## Generating code
 
@@ -1153,10 +1157,11 @@ A path that is not a regular file, or is over 1 MiB, is refused the same way.
 
 - **`--check`** renders every brief it would write and compares it with the section on disk, writing
   nothing. Exit `0` when every file matches; exit `1` naming each file that is missing a section or
-  whose section differs, including after a framework version change. Card presence is deliberately
-  not part of the check, so the result does not depend on whether `install` has run — which is what
-  makes `setu agents --check` a CI step on a checkout before installing. Add `--strict` to include
-  card presence.
+  whose section differs in anything but the version its heading stamps. A section that differs only
+  by that version passes, and the run prints one line naming both versions. Card presence is
+  deliberately not part of the check, so the result does not depend on whether `install` has run —
+  which is what makes `setu agents --check` a CI step on a checkout before installing. Add
+  `--strict` to include card presence.
 - **`--strict`** is accepted only with `--check`; on its own it is a usage error (exit `2`,
   `--strict requires --check.`). It adds card presence to the check: after the freshness comparison
   every card warning is reported as `<AGENTS.md path>: <warning>` and the command exits `1`.
@@ -1176,9 +1181,11 @@ is a usage error (exit `2`). Outside a Setu-TS project it exits `2` with
 `<dir> holds no Setu-TS project manifest; run inside a project or pass --dir.`; an unreadable
 manifest or a runtime marker whose metadata it cannot inspect exits `1` naming the file, because a
 brief built on a guessed runtime would name the wrong commands. Manifest content must be a regular
-file at most 1 MiB; the Node executable checks the opened handle and bounds the read. Runtime-marker
-presence uses metadata only: even a FIFO or device marker counts as present and is never opened for
-content.
+file at most 1 MiB: `Setu` refuses a symbolic link
+(`Cannot read <path>: is a symbolic link; Setu does not read through links`), a non-regular file or
+one over the bound (`Cannot read <path>: expected a regular file at most 1 MiB`), invalid UTF-8 and
+an unreadable file, each naming the file. Runtime-marker presence uses metadata only: even a FIFO or
+device marker counts as present and is never opened for content.
 
 ### Workspaces
 
@@ -1313,11 +1320,11 @@ Backend choices are `--provider log|smtp|ses|sendgrid` for mail,
 out is asked, default first, and a flag two listed packages share is asked once; `--dialect` is
 asked only after Drizzle is chosen. A workspace member and a Workers project are not asked for a
 transport backend, because the command refuses one there. A given flag that works with only one
-value narrows the question to it: `--dialect sqlite` offers only `--type drizzle`, and
-`--redis-client` offers only `redis` backends. Before asking, the command dry-runs every combination
-of the offered answers, asks nothing when none would succeed, and offers each question only the
-answers some succeeding combination holds, so a question is never followed by a refusal no answer
-could avoid. Past 32 combinations only the defaults are dry-run: nothing is asked when they would be
+value has its value applied without a question: `--dialect sqlite` applies `--type drizzle`, and
+`--redis-client` applies `redis` backends. Before asking, the command dry-runs every combination of
+the offered answers, asks nothing when none would succeed, and offers each question only the answers
+some succeeding combination holds, so a question is never followed by a refusal no answer could
+avoid. Past 32 combinations only the defaults are dry-run: nothing is asked when they would be
 refused, and no question is narrowed. `--yes` or a non-terminal takes the defaults: `log` for mail,
 `postgresql` for the dialect and `memory` for everything else. Only plugin peers are recorded.
 App-owned clients such as `pg`, `@prisma/client` and `@prisma/adapter-pg` appear in the install
@@ -1460,11 +1467,13 @@ setu check: 1 error(s), 0 warning(s), 0 silenced in /work/shop.
 ```
 
 From a workspace root it checks every `apps/<member>`, prefixing each line with the member's name,
-and exits with the worst result. A member that is a symbolic link, or that is reached through a
-linked `apps/` directory, is refused by name and fails the run, so neither command reaches files
-outside the workspace through it. Inside a project, `sync` also refuses to write through a link;
-`check` reads through one. A project with no seam directories (one that has never generated
-anything) prints `No CLI-owned seams in <dir>; nothing to check.` and exits `0`.
+and exits with the worst result; a run that targets the root also checks the root's own `AGENTS.md`
+brief. A member that is a symbolic link, or that is reached through a linked `apps/` directory, is
+refused by name and fails the run, so neither command reaches files outside the workspace through
+it. Inside a project, `sync` also refuses to write through a link; `check` reads through one. A
+project with no seam directories (one that has never generated anything) prints
+`No CLI-owned seams in <dir>; nothing to check.` and exits `0` — the line prints only when the run
+has no findings at all, so a stale brief (`setu.W008`) suppresses it.
 
 | Id          | Severity | Finding                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | ----------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1495,6 +1504,7 @@ anything) prints `No CLI-owned seams in <dir>; nothing to check.` and exits `0`.
 | `setu.W005` | warning  | A plain-function service is not re-exported from `src/services/index.ts` because it lacks `describe<Name>`; or a file in `src/controllers/` or a module directory exports `register<Name>Routes` but is not a `.controller.ts` file and nothing uses it, so no barrel lists it. The finding names the `.controller.ts` file to rename it to, also the export rename when the registrar's name does not map back from that file (some all-capitals runs, such as `HTTP` in `registerHTTPRoutes`; a capital after a lowercase letter or a digit starts a word, so `registerOrdersV2Routes` maps from `orders-v2.controller.ts` and `registerOrders2FaRoutes` from `orders2-fa.controller.ts`, as written), and asks for a split when the file exports several registrars, whether declared with `export` or listed in an `export { … }`. Only a registrar the file plainly defines counts (a function declaration, or a `const` holding a function or arrow expression, exported where it is defined or by name; never a class, which the barrel cannot call); any other `register…Routes` export is left alone, a file that names another route file (a `.controller.ts` file, or a file that exports a `register…Routes` name, under `src/controllers/` or a scanned module directory) through any import that runs, `export … from`, `export *` or a string-literal `import()`, is an aggregator and is not reported; a type-only import does not count, and a file that `setu.config.ts` or any scanned file (a `.ts` file other than a test, directly in `src/controllers/` or a module directory) reaches the same ways counts as used. When `setu.config.ts` or a file in a scanned directory cannot be read, W005 reports nothing. So a registrar defined indirectly, an aggregator, or one reached only through a re-export chain that nothing lists is not reported: known gaps, chosen over advice that would register routes twice. A file named with another generated family's suffix (`.service.ts` and the like) is not judged here |
 | `setu.W006` | warning  | An installed plugin has no call in `setu.config.ts`: a zero-config provider, or one whose registration `setu add` prints (the database's Drizzle and Prisma arms, vector store, session and others; not `auth-plugin`, whose helpers work without the plugin). On a starter-composed config, a package the starter registers only when its arm is set (`graphql`, `static`, `realtime.websocket` and the like) is reported when that arm is unset. A workspace member's transport module counts for `GrpcPlugin`, and a Workers config is not asked for `CachePlugin` or `StoragePlugin`, nor for `MessagingPlugin` when its `CloudflarePlugin` call already carries the messaging arm. Silence it when another module registers the plugin. It also warns on a factory call whose result is discarded: a bare `ViewPlugin();`, or a `const` holding one that nothing reads.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `setu.W007` | warning  | A module under `app/` (except React Router `.server` files and `.server/` directories) calls `fetch` with a string or template literal starting `/api/` (bare, or through `window`, `globalThis` or `self`). A page writes through its action and reads through its loader; silence it for a page that calls an API it also publishes on purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `setu.W008` | warning  | An `AGENTS.md` holds a `setu agents` section that differs from what this CLI renders; run `setu agents` to rewrite it. A difference only in the heading's version stamp passes. Checked only when the brief's markers are present; the workspace root's own brief only when the run targets the root                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 Barrels are compared as **sets of names**, read from their import and export declarations, so a
 barrel your formatter rewrote, reordered or re-quoted still passes. When those sets agree, each
@@ -1631,10 +1641,10 @@ source natively; Workers uses Wrangler. The command never boots the application.
 
 Worker-pool tasks use a literal `new URL('./src/tasks/hash.task.ts', import.meta.url)`. `setu build`
 emits `dist/src/tasks/hash.task.js` and rewrites the URL relative to each containing bundle,
-including the migration runner. A non-literal reference naming `.task.ts` in the call is refused
-with the file and line; a path held in a variable is not detected (it builds without the task), so
-keep the literal in the call. `--dry-run` lists task outputs. Keep the `.task.ts` source suffix in
-development.
+including the migration runner. A literal reference whose target file does not exist is refused with
+the file and line, and a non-literal reference naming `.task.ts` in the call is refused the same
+way; a path held in a variable is not detected (it builds without the task), so keep the literal in
+the call. `--dry-run` lists task outputs. Keep the `.task.ts` source suffix in development.
 
 Generated Node `build` runs `tsc --noEmit && setu build`; full-stack prefixes `react-router build`.
 `npm start` defaults `NODE_ENV` to `production` (keeping a preset value), checks that `dist/main.js`

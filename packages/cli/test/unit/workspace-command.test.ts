@@ -445,7 +445,10 @@ describe('runWorkspaceCommand', () => {
     });
     const fs = {
       ...base,
-      stat: () => Promise.reject(new Error('permission denied')),
+      stat: (path: string) =>
+        path === '/ws/apps/orders'
+          ? Promise.reject(new Error('permission denied'))
+          : base.stat(path),
     };
     const err = createRecorder();
     expect(

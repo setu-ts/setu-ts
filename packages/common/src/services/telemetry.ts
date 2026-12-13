@@ -139,6 +139,17 @@ export interface ISpan {
   setAttributes(attributes: Readonly<Record<string, SpanAttributeValue>>): this;
 
   /**
+   * Renames the span, e.g. once the matched route template is known.
+   *
+   * Optional: a span without it keeps its start name.
+   *
+   * @param name - The new span name
+   * @returns This span, for chaining
+   * @since 0.14.0
+   */
+  updateName?(name: string): this;
+
+  /**
    * Sets the status of the span.
    *
    * @param status - The span status

@@ -576,7 +576,7 @@ describe('setu workspace build', () => {
     // A name generate app never writes is refused when the manifest is read.
     const unwritable = harness({ members: [{ name: 'Orders_V2', port: 3000 }] });
     expect(await unwritable.run(['build'])).toBe(1);
-    expect(unwritable.err.join('\n')).toContain('not a Setu workspace');
+    expect(unwritable.err.join('\n')).toContain('No usable setu.workspace.json in /ws.');
     expect(unwritable.err.join('\n')).toContain(
       'Its member "Orders_V2" is not a name `generate app` could write',
     );

@@ -26,7 +26,8 @@ import { deriveNames } from '../../src/utils/names.ts';
 import { gatherFacts } from '../../src/agents/facts.ts';
 import { renderBrief } from '../../src/agents/render.ts';
 import { BRIEF_BEGIN } from '../../src/agents/brief-file.ts';
-import { planNodeDevtool } from '../../src/devtool/npm-manifest.ts';
+import { nodeDevtoolEnvFileFlag, planNodeDevtool } from '../../src/devtool/npm-manifest.ts';
+import { envFileDeclaration } from '../../src/templates/env-file.ts';
 import { FRAMEWORK_RANGE } from '../../src/templates/framework-specifier.ts';
 import { CachePlugin } from '@setu-ts/cache-plugin';
 import { QueuePlugin } from '@setu-ts/queue-plugin';
@@ -551,11 +552,13 @@ describe('generated code and guidance', () => {
   });
 
   it('refuses the old dev script and uses custom env declarations in both quote styles', async () => {
-    expect(
-      planNodeDevtool(
-        JSON.stringify({ devDependencies: { tsx: '^4' }, scripts: { dev: 'tsx main.dev.ts' } }),
-      ).ok,
-    ).toBe(false);
+    const earlier = planNodeDevtool(
+      JSON.stringify({ devDependencies: { tsx: '^4' }, scripts: { dev: 'tsx main.dev.ts' } }),
+    );
+    expect(earlier.ok).toBe(false);
+    if (earlier.ok) throw new Error('expected a refusal');
+    expect(earlier.message).toContain('has the shape `setu` writes');
+    expect(earlier.message).not.toContain('A script you wrote is yours');
     for (const quote of ["'", '"']) {
       const h = harness();
       expect(await h.run(['new', 'api', '--template', 'rest', '--dotenv', 'local.env'])).toBe(0);
@@ -590,5 +593,33 @@ describe('generated code and guidance', () => {
     expect(JSON.parse(layered.fs.read('/work/api/package.json')).scripts.dev).toBe(
       'tsx --import ./instrumentation.mjs --env-file-if-exists=.env --env-file-if-exists=local.env main.dev.ts',
     );
+  });
+
+  it('a fresh project and app member write the dev script devtool enable recomputes', async () => {
+    const h = harness();
+    expect(await h.run(['new', 'api', '--template', 'rest', '--devtool'])).toBe(0);
+    const flagFromConfig = (config: string): string => {
+      const declaration = envFileDeclaration(config);
+      return nodeDevtoolEnvFileFlag(declaration.kind === 'paths' ? declaration.paths : ['.env']);
+    };
+    // One function builds the flag for new, app and devtool enable: the manifest
+    // each writer produced is already complete for the enable planner.
+    expect(
+      planNodeDevtool(
+        h.fs.read('/work/api/package.json'),
+        'package.json',
+        flagFromConfig(h.fs.read('/work/api/setu.config.ts')),
+      ),
+    ).toEqual({ ok: true });
+
+    expect(await h.run(['new', 'ws', '--workspace'])).toBe(0);
+    expect(await h.run(['g', 'app', 'orders', '--devtool'], '/work/ws')).toBe(0);
+    expect(
+      planNodeDevtool(
+        h.fs.read('/work/ws/apps/orders/package.json'),
+        'package.json',
+        flagFromConfig(h.fs.read('/work/ws/apps/orders/setu.config.ts')),
+      ),
+    ).toEqual({ ok: true });
   });
 });

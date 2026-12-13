@@ -351,12 +351,11 @@ A route carrying `idempotent()` (or `IdempotencyService.middleware()`) from
 unless configured otherwise — as a header parameter on every method except GET, HEAD and OPTIONS,
 which the middleware passes through. It is `required` unless the route set `required: false`, and
 its schema is a string of 1–255 characters. The parameter carries the vendor extension
-`x-setu-idempotency-key: true`, for a generated client to read to supply the key the server
-requires. No first-party client reads it yet — the SDK half is M143k's. A key read from a body field
-or a function has no header, so nothing is added, and a header the route declares in its own
-`headers` schema wins. Swagger UI therefore shows a field for the key, and a request sent from it is
-not refused for lacking one. This is not governed by `deriveRequestSchemas`: the middleware refuses
-the request either way.
+`x-setu-idempotency-key: true`; the generated client (`@setu-ts/sdk`) reads it on a required header
+and supplies the key. A key read from a body field or a function has no header, so nothing is added,
+and a header the route declares in its own `headers` schema wins. Swagger UI therefore shows a field
+for the key, and a request sent from it is not refused for lacking one. This is not governed by
+`deriveRequestSchemas`: the middleware refuses the request either way.
 
 ## Form bodies and file uploads
 
@@ -416,8 +415,9 @@ fields alone, with one `onWarning` naming the route. A validation body brand wit
 keeps the document multipart and warns once, naming the route: that validator answers a multipart
 request `415` until `forms: true` is added.
 
-A route whose multipart body has a file field **and** a `formJson()` field cannot yet be generated
-into a typed client: `setu client` refuses the document. The SDK half is M143k's.
+A route whose multipart body has a file field **and** a `formJson()` field generates a typed client:
+the generated client sends the `formJson()` field as a JSON part — a `Blob` with the field's JSON
+content type — beside the files.
 
 ## Derived error responses
 
