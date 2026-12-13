@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { runJob } from '../../src/processors/job-processor.ts';
+import type { IJob, JobProgress } from '@setu-ts/common';
 import type { StoredJob } from '../../src/interfaces/index.ts';
 import type { IRuntimeServices } from '@setu-ts/common';
 
@@ -167,17 +168,21 @@ describe('runJob', () => {
         availableAtMs: Date.now(),
       };
 
-      let receivedJob: unknown = null;
+      const received: IJob[] = [];
       await runJob(runtime, adapter, job, (j) => {
-        receivedJob = j;
+        received.push(j);
       });
 
-      expect(receivedJob).toEqual({
-        id: '1',
-        name: 'test',
-        data: { foo: 'bar' },
-        attempts: 1,
-      });
+      // No timeout and no progress sink were threaded: the job is the INERT
+      // shape (plan M149 F1) — an already-aborted signal and a progress call
+      // that resolves without writing or notifying.
+      const receivedJob = received[0]!;
+      expect(receivedJob.id).toBe('1');
+      expect(receivedJob.name).toBe('test');
+      expect(receivedJob.data).toEqual({ foo: 'bar' });
+      expect(receivedJob.attempts).toBe(1);
+      expect(receivedJob.signal.aborted).toBe(true);
+      await expect(receivedJob.updateProgress(50)).resolves.toBeUndefined();
     });
   });
 
@@ -439,11 +444,24 @@ describe('runJob — outcome versus settlement (M98f)', () => {
 });
 
 import { withIngressBehaviors } from '../../src/processors/job-processor.ts';
+
+/** An IJob literal with the members 0.14.0 made required. */
+function makeIJob(): IJob {
+  return {
+    id: 'j',
+    name: 'build',
+    data: {},
+    attempts: 1,
+    signal: new AbortController().signal,
+    updateProgress: (_progress: JobProgress) => Promise.resolve(),
+  };
+}
+
 it('holds dispatch until the behavior gate resolves and retains a rejected gate', async () => {
   const processor = vi.fn();
   const ready = Promise.withResolvers<void>();
   const wrapped = withIngressBehaviors(processor, [], ready.promise);
-  const job = { id: 'j', name: 'build', data: {}, attempts: 1 };
+  const job = makeIJob();
   const pending = wrapped(job);
   expect(processor).not.toHaveBeenCalled();
   ready.resolve();

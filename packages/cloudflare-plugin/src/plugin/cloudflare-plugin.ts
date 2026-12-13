@@ -205,6 +205,9 @@ export function CloudflarePlugin(options: CloudflarePluginOptions): IPlugin {
           // `undefined` until a logger is registered, so capturing its value
           // here would silence a logger that registers imperatively later.
           logger: () => ctx.logger,
+          // Plan M149 D1: the per-attempt timeout runs on the runtime's
+          // timers, the same port the broker takes for its reply timeouts.
+          timers: ctx.runtime,
           ...(queueArm.options.maxDelaySeconds === undefined
             ? {}
             : { maxDelaySeconds: queueArm.options.maxDelaySeconds }),

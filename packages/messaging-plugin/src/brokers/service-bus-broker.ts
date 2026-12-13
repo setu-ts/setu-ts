@@ -19,6 +19,9 @@ import {
   BackendOutcomeUnknownError,
   resolveProbeTiming,
   withDeadline,
+  type BatchMessage,
+  type BatchMessageHandler,
+  type BatchSubscribeOptions,
   type ISubscription,
   type MessageHandler,
   type MessageMetadata,
@@ -27,13 +30,19 @@ import {
   type RequestOptions,
   type SubscribeOptions,
 } from '@setu-ts/common';
+import { parseBatchSubscribeOptions } from '@setu-ts/common';
+import { chunkBatch } from '@setu-ts/common';
 import type { IRuntimeServices, TimerHandle } from '@setu-ts/common';
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 import type { ServiceBusRetryOptions } from '../interfaces/index.ts';
 import type { ISerializer } from '../serializers/serializer.ts';
 import type { MessageBrokerAdapter } from './message-broker.ts';
 import { normalizeTransportHeaders, type TransportHeaderValue } from './header-normalize.ts';
-import { buildTransportHeaders, validatePublishOptions } from './publish-options.ts';
+import {
+  buildTransportHeaders,
+  scheduledInstant,
+  validatePublishOptions,
+} from './publish-options.ts';
 import { describeError } from './describe-error.ts';
 import type { ReplyInbox } from './inbox.ts';
 import { RequestReplyCore } from './request-reply-core.ts';
@@ -135,6 +144,21 @@ export interface IServiceBusReceiver {
    * @since 0.14.0
    */
   deadLetterMessage?(message: unknown, options: { deadLetterReason: string }): Promise<void>;
+  /**
+   * Receives up to `maxMessageCount` deliveries in one call, waiting up to
+   * `maxWaitTimeInMs` for them (M149 D8). Optional: a minimal receiver that
+   * cannot page makes the batch path refuse with a named error rather than
+   * guess at a delivery it never asked for.
+   * @param maxMessageCount - The most deliveries to receive
+   * @param options - The wait bound
+   * @returns The received SDK messages, possibly fewer than requested
+   * @throws On receive failure
+   * @since 0.14.0
+   */
+  receiveMessages?(
+    maxMessageCount: number,
+    options?: { maxWaitTimeInMs?: number },
+  ): Promise<unknown[]>;
   close(): Promise<void>;
 }
 
@@ -160,6 +184,13 @@ export interface ServiceBusSdkModule {
           body: unknown;
           applicationProperties?: unknown;
           messageId?: string;
+          /**
+           * Schedules the message for delivery at this instant (M149 D7):
+           * Service Bus holds it and enqueues it at the scheduled time. The
+           * real SDK types this `Date | undefined` on `ServiceBusMessage`.
+           * @since 0.14.0
+           */
+          scheduledEnqueueTimeUtc?: Date;
         },
         options?: { abortSignal?: AbortSignal },
       ): Promise<void>;
@@ -218,14 +249,27 @@ export interface IServiceBusTransport {
    *
    * @param messageId - Native Service Bus message id (M106 §3.3): a repeated id
    *   is de-duplicated only on an entity configured with duplicate detection
+   * @param options - `scheduledEnqueueTimeUtc` holds the message back until
+   *   the scheduled instant (M149 D7); omitted means deliver now
    */
   send(
     topic: string,
     body: string,
     applicationProperties?: Readonly<Record<string, string>>,
     messageId?: string,
-    options?: { abortSignal?: AbortSignal },
+    options?: { abortSignal?: AbortSignal; scheduledEnqueueTimeUtc?: Date },
   ): Promise<void>;
+  /**
+   * Opens a batch receiver on a topic subscription (M149 D8). Optional: an
+   * injected transport without it makes `subscribeBatch` refuse with a named
+   * error rather than fall back silently to per-message settlement.
+   * @param topic - Owning topic
+   * @param subscription - Subscription name
+   * @returns The batch receiver
+   * @throws On receiver creation failure
+   * @since 0.14.0
+   */
+  openBatch?(topic: string, subscription: string): Promise<IServiceBusBatchReceiver>;
   /**
    * Open a receiver on a topic subscription.
    * @param onMessage - Called per delivered message
@@ -308,6 +352,65 @@ export interface IServiceBusSubscription {
 }
 
 /**
+ * One delivery from a Service Bus batch receiver (M149 D8): the payload,
+ * the platform identity, and the settlement members the batch path uses.
+ *
+ * @since 0.14.0
+ */
+export interface IServiceBusBatchMessage {
+  /** The serialized message body. */
+  readonly payload: string;
+  /** Normalized application properties, as transport headers. */
+  readonly applicationProperties?: Readonly<Record<string, string>>;
+  /** The platform-assigned message id, when the receiver carried one. */
+  readonly messageId?: string;
+  /** The platform-assigned enqueue time, when the receiver carried one. */
+  readonly timestamp?: Date;
+  /** Prior deliveries, zero on the first AMQP delivery. */
+  readonly deliveryCount?: number;
+  /**
+   * Completes the delivery.
+   * @returns Settlement completion
+   * @throws On settlement failure
+   */
+  readonly complete: () => Promise<void>;
+  /**
+   * Abandons the delivery for redelivery.
+   * @returns Settlement completion
+   * @throws On settlement failure
+   */
+  readonly abandon: () => Promise<void>;
+  /**
+   * Dead-letters the delivery with a fixed reason, when the receiver
+   * supports it.
+   * @param reason - Framework terminal reason
+   * @returns Settlement completion
+   * @throws On settlement failure
+   */
+  readonly deadLetter?: (reason: string) => Promise<void>;
+}
+
+/**
+ * A batch receiver opened on a topic subscription (M149 D8): pages of up to
+ * `maxMessages` deliveries, each waited for up to `maxWaitMs`.
+ *
+ * @since 0.14.0
+ */
+export interface IServiceBusBatchReceiver {
+  /**
+   * Receives up to `maxMessages` deliveries, waiting up to `maxWaitMs` for
+   * them; resolves with fewer when the wait expires first.
+   * @param maxMessages - The batch ceiling
+   * @param maxWaitMs - The wait bound
+   * @returns The received deliveries, possibly empty
+   * @throws On receive failure
+   */
+  receive(maxMessages: number, maxWaitMs: number): Promise<IServiceBusBatchMessage[]>;
+  /** Close the receiver. */
+  close(): Promise<void>;
+}
+
+/**
  * Options for Azure Service Bus broker.
  */
 export interface ServiceBusOptions {
@@ -371,6 +474,22 @@ const NAMESPACE_ABSENT_STATUSES: ReadonlySet<number> = new Set([404, 410]);
  * and got a considered reply — a send/listen-only credential is not an outage.
  */
 const NAMESPACE_ANSWERED_STATUSES: ReadonlySet<number> = new Set([401, 403]);
+
+/**
+ * The delivery's dead-letter settlement as a call THROUGH the delivery, never
+ * the detached method: an injected, class-based delivery whose `deadLetter`
+ * reads `this` would otherwise throw a `TypeError` on the terminal path.
+ *
+ * @param msg - The delivery, per-message or batch
+ * @returns The bound dead-letter call, or `undefined` when the transport has none
+ */
+function deadLetterOf(msg: {
+  readonly deadLetter?: ((reason: string) => Promise<void>) | undefined;
+}): ((reason: string) => Promise<void>) | undefined {
+  const deadLetter = msg.deadLetter;
+  if (deadLetter === undefined) return undefined;
+  return (reason) => deadLetter.call(msg, reason);
+}
 
 /**
  * A log-safe label for an admin or SDK failure: its code or status, never its
@@ -619,7 +738,7 @@ export function adaptServiceBusModule(
       body: string,
       applicationProperties?: Readonly<Record<string, string>>,
       messageId?: string,
-      sendOptions?: { abortSignal?: AbortSignal },
+      sendOptions?: { abortSignal?: AbortSignal; scheduledEnqueueTimeUtc?: Date },
     ): Promise<void> => {
       let sender = senders.get(topic);
       if (!sender) {
@@ -630,6 +749,11 @@ export function adaptServiceBusModule(
         body,
         ...(applicationProperties !== undefined ? { applicationProperties } : {}),
         ...(messageId !== undefined ? { messageId } : {}),
+        // M149 D7: the schedule rides the message itself — Service Bus holds
+        // it and enqueues it at the scheduled instant.
+        ...(sendOptions?.scheduledEnqueueTimeUtc !== undefined
+          ? { scheduledEnqueueTimeUtc: sendOptions.scheduledEnqueueTimeUtc }
+          : {}),
       };
       await sender.sendMessages(message, sendOptions);
     },
@@ -737,6 +861,59 @@ export function adaptServiceBusModule(
             if (handles.length === 0) receivers.delete(key);
           }
           await closeReceiver(entry);
+        },
+      };
+    },
+    // Intentionally async: the port returns a promise, and a receiver-creation
+    // failure must surface as a rejection, never a synchronous throw (M52b).
+    // eslint-disable-next-line require-await
+    openBatch: async (topic: string, subscription: string): Promise<IServiceBusBatchReceiver> => {
+      // The same explicit renewal budget as the per-message receiver: a held
+      // batch retry must survive its lock renewal.
+      const receiver = client.createReceiver(topic, subscription, {
+        maxAutoLockRenewalDurationInMs: 300000,
+      });
+      let closed = false;
+      return {
+        receive: async (maxMessages: number, maxWaitMs: number) => {
+          if (receiver.receiveMessages === undefined) {
+            throw new Error(
+              'Service Bus receiver does not support receiveMessages; batch consumption is unavailable',
+            );
+          }
+          const received = await receiver.receiveMessages(maxMessages, {
+            maxWaitTimeInMs: maxWaitMs,
+          });
+          return received.map((raw) => {
+            const msg = raw as {
+              body?: unknown;
+              applicationProperties?: Readonly<Record<string, TransportHeaderValue>>;
+              messageId?: string;
+              enqueuedTimeUtc?: Date;
+              deliveryCount?: number;
+            };
+            const body = typeof msg.body === 'string' ? msg.body : String(msg.body ?? '');
+            return {
+              payload: body,
+              ...(receiver.deadLetterMessage === undefined
+                ? {}
+                : {
+                    deadLetter: (reason: string) =>
+                      receiver.deadLetterMessage!(raw, { deadLetterReason: reason }),
+                  }),
+              complete: () => receiver.completeMessage(raw),
+              abandon: () => receiver.abandonMessage(raw),
+              applicationProperties: normalizeTransportHeaders(msg.applicationProperties),
+              ...(msg.messageId !== undefined ? { messageId: msg.messageId } : {}),
+              ...(msg.enqueuedTimeUtc !== undefined ? { timestamp: msg.enqueuedTimeUtc } : {}),
+              ...(msg.deliveryCount !== undefined ? { deliveryCount: msg.deliveryCount } : {}),
+            };
+          });
+        },
+        close: async () => {
+          if (closed) return;
+          closed = true;
+          await receiver.close();
         },
       };
     },
@@ -1226,11 +1403,20 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       throw new Error('ServiceBusBroker is not connected');
     const wireHeaders = buildTransportHeaders(validated, headers);
     const serialized = this.#serializer.serialize(message);
+    // M149 D7: Service Bus holds the message and enqueues it at the scheduled
+    // instant. The instant comes from the RUNTIME clock — never `Date.now()` —
+    // so an injected clock decides it, and one past the latest `Date` instant
+    // is refused by name before the transport is touched.
+    const scheduledEnqueueTimeUtc =
+      validated.delayMs === undefined
+        ? undefined
+        : scheduledInstant('ServiceBusBroker', this.#runtime.now(), validated.delayMs);
     try {
       await withDeadline(
         (signal) =>
           transport.send(topic, serialized, wireHeaders, validated.deduplicationId, {
             abortSignal: signal,
+            ...(scheduledEnqueueTimeUtc === undefined ? {} : { scheduledEnqueueTimeUtc }),
           }),
         {
           timeoutMs: this.#publishTimeoutMs,
@@ -1397,58 +1583,19 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
           if (!live()) return;
           if (!failed) return msg.ack();
           this.#write('Service Bus handler failed', 'error');
-          if (!this.#retry.retry) return msg.nack();
-          const count = msg.deliveryCount;
-          if (
-            count === undefined ||
-            !Number.isSafeInteger(count) ||
-            count < 0 ||
-            msg.deadLetter === undefined
-          ) {
-            warnOnce(
-              'legacy',
-              'Service Bus deliveryCount or deadLetter unavailable; abandoning without consumer retry policy',
-            );
-            return msg.nack();
-          }
-          let retryable = true;
-          if (this.#retry.isRetryable !== undefined) {
-            try {
-              retryable = this.#retry.isRetryable(failure);
-            } catch {
-              this.#write('Service Bus retry classifier failed', 'error');
-            }
-          }
-          const attempt = count + 1;
-          if (!retryable || attempt >= budget)
-            return msg.deadLetter(retryable ? 'setu-attempts-exhausted' : 'setu-not-retryable');
-          const delay =
-            this.#retry.delaysMs[Math.min(attempt - 1, this.#retry.delaysMs.length - 1)]!;
-          if (300000 - (this.#runtime.hrtime() - receivedAt) - 60000 < delay) {
-            warnOnce(
-              'lock',
-              'Service Bus retry delay exceeds remaining lock renewal budget; abandoning immediately',
-            );
-            return msg.nack();
-          }
-          const wait = new Promise<boolean>((resolve) => {
-            const cancel = async (): Promise<void> => {
-              this.#runtime.clearTimeout(timer);
-              holds.delete(cancel);
-              resolve(false);
-              try {
-                await msg.nack();
-              } catch {
-                /* Teardown abandons best effort before closing. */
-              }
-            };
-            const timer: TimerHandle = this.#runtime.setTimeout(() => {
-              holds.delete(cancel);
-              resolve(true);
-            }, delay);
-            holds.add(cancel);
+          await this.#settleFailedDelivery({
+            abandon: () => msg.nack(),
+            // Called through the delivery, never detached: an injected
+            // class-based delivery's `deadLetter` may read `this`.
+            deadLetter: deadLetterOf(msg),
+            deliveryCount: msg.deliveryCount,
+            failure,
+            receivedAt,
+            isLive: live,
+            holds,
+            budget,
+            warnOnce,
           });
-          if ((await wait) && live()) return msg.nack();
         },
         {
           maxConcurrentCalls: this.#maxConcurrentCalls,
@@ -1772,6 +1919,440 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     options?: SubscribeOptions,
   ): Promise<ISubscription> {
     return this.subscribe(topic, handler, options);
+  }
+
+  /**
+   * Settles one FAILED delivery with the single decision the per-message path
+   * makes, shared by `subscribe` and `subscribeBatch` (M149 D8 defect 3):
+   * abandon at once when consumer retry is off or the delivery's settlement
+   * members are unusable, dead-letter when the failure is terminal or the
+   * attempt budget is spent, otherwise hold for the retry backoff — within the
+   * remaining lock-renewal budget — and abandon for redelivery when the hold
+   * expires. Teardown cancels a pending hold through the shared `holds`
+   * registry, abandoning best effort so the delivery redelivers.
+   *
+   * @param options - The delivery's settlement members, failure, receipt time,
+   *   liveness, hold registry, attempt budget and warning reporter
+   * @returns A promise resolving once the delivery is settled (or dropped)
+   * @since 0.14.0
+   */
+  async #settleFailedDelivery(options: {
+    /** Settles the delivery for redelivery (the per-message path's `nack`). */
+    readonly abandon: () => void | Promise<void>;
+    /** Dead-letters the delivery, when the transport supports it. */
+    readonly deadLetter: ((reason: string) => Promise<void>) | undefined;
+    /** Prior deliveries, when the transport reported one. */
+    readonly deliveryCount: number | undefined;
+    /** The handler failure driving the decision. */
+    readonly failure: unknown;
+    /** Monotonic receipt time the lock-renewal budget is measured from. */
+    readonly receivedAt: number;
+    /** Whether the delivery's subscription is still live. */
+    readonly isLive: () => boolean;
+    /** The subscription's pending holds, cancelled on teardown. */
+    readonly holds: Set<() => Promise<void>>;
+    /** The attempt budget (`maxAttempts`, clamped to the subscription). */
+    readonly budget: number;
+    /** Logs one warning per kind per topic/queue. */
+    readonly warnOnce: (kind: string, message: string) => void;
+  }): Promise<void> {
+    const {
+      abandon,
+      deadLetter,
+      deliveryCount: count,
+      failure,
+      receivedAt,
+      isLive,
+      holds,
+      budget,
+      warnOnce,
+    } = options;
+    if (!this.#retry.retry) return abandon();
+    if (
+      count === undefined ||
+      !Number.isSafeInteger(count) ||
+      count < 0 ||
+      deadLetter === undefined
+    ) {
+      warnOnce(
+        'legacy',
+        'Service Bus deliveryCount or deadLetter unavailable; abandoning without consumer retry policy',
+      );
+      return abandon();
+    }
+    let retryable = true;
+    if (this.#retry.isRetryable !== undefined) {
+      try {
+        retryable = this.#retry.isRetryable(failure);
+      } catch {
+        this.#write('Service Bus retry classifier failed', 'error');
+      }
+    }
+    const attempt = count + 1;
+    if (!retryable || attempt >= budget)
+      return deadLetter(retryable ? 'setu-attempts-exhausted' : 'setu-not-retryable');
+    const delay = this.#retry.delaysMs[Math.min(attempt - 1, this.#retry.delaysMs.length - 1)]!;
+    if (300000 - (this.#runtime.hrtime() - receivedAt) - 60000 < delay) {
+      warnOnce(
+        'lock',
+        'Service Bus retry delay exceeds remaining lock renewal budget; abandoning immediately',
+      );
+      return abandon();
+    }
+    const wait = new Promise<boolean>((resolve) => {
+      const cancel = async (): Promise<void> => {
+        this.#runtime.clearTimeout(timer);
+        holds.delete(cancel);
+        resolve(false);
+        try {
+          await abandon();
+        } catch {
+          /* Teardown abandons best effort before closing. */
+        }
+      };
+      const timer: TimerHandle = this.#runtime.setTimeout(() => {
+        holds.delete(cancel);
+        resolve(true);
+      }, delay);
+      holds.add(cancel);
+    });
+    if ((await wait) && isLive()) return abandon();
+  }
+
+  /**
+   * Subscribes to a topic in batches through the receiver's
+   * `receiveMessages` (M149 D8): each pass receives up to `maxSize`
+   * deliveries with a server-bounded wait of `maxWaitMs`, and settles per
+   * batch — a resolved handler completes every delivery, and a throw fails
+   * every delivery through the SAME shared failure decision a single message
+   * uses (detailed below). An undecodable payload fails that one delivery
+   * while the rest still run.
+   *
+   * A refused `receive` is reported and retried on the same receiver after
+   * one second, as the per-message receiver keeps receiving; a refused
+   * settlement (a lost lock) is reported for that delivery alone, which is
+   * redelivered once its lock expires. Neither ends the subscription. The
+   * failure decision — classify, held retry with backoff within the
+   * lock-renewal budget, abandon, dead-letter when terminal or the budget is
+   * spent — is the SAME shared code the single-message path uses (M149 D8
+   * defect 3), and every delivery of a failed page is held concurrently.
+   *
+   * @typeParam T - The message payload type
+   * @param topic - The topic to subscribe to
+   * @param handler - The handler to invoke per batch
+   * @param options - Batch bounds and consumer-group options
+   * @returns The subscription handle
+   * @throws {RangeError} As a rejected promise when the batch bounds are out
+   *   of range, before anything subscribes
+   * @throws {Error} As a rejected promise when the injected transport has no
+   *   batch receiver
+   * @since 0.14.0
+   */
+  async subscribeBatch<T>(
+    topic: string,
+    handler: BatchMessageHandler<T>,
+    options?: BatchSubscribeOptions,
+  ): Promise<ISubscription> {
+    const bounds = parseBatchSubscribeOptions(options);
+    const independent = wantsFanOut(options);
+    const transport = this.#transport;
+    if (transport === null) throw new Error('ServiceBusBroker is not connected');
+    if (transport.openBatch === undefined) {
+      throw new Error(
+        'ServiceBusBroker batch consumption requires a transport implementing openBatch; the injected transport does not provide one',
+      );
+    }
+    const generation = this.#generation;
+    const subscriptionId = this.#runtime.uuid();
+    let queue = independent
+      ? fanOutName(this.#defaultQueue, this.#runtime.uuid(), true)
+      : (options?.queue ?? this.#defaultQueue);
+    let ended = false;
+    let created = false;
+    const active = (): boolean =>
+      !ended && generation === this.#generation && transport === this.#transport;
+    const warnings = independent ? new Set<string>() : this.#warnings;
+    const warnOnce = (kind: string, message: string): void => {
+      const key = kind + ':' + topic + '/' + queue;
+      if (warnings.has(key)) return;
+      warnings.add(key);
+      this.#write(message);
+    };
+    // Held per-message retries (the shared failure decision), cancelled on
+    // teardown exactly as `subscribe` cancels its holds.
+    const batchHolds = new Set<() => Promise<void>>();
+    let budget = this.#retry.maxAttempts;
+    if (independent) {
+      try {
+        await transport.createSubscription(topic, queue, {
+          autoDeleteOnIdleMs: SERVICE_BUS_MIN_AUTO_DELETE_ON_IDLE_MS,
+        });
+      } catch (error) {
+        if (!(error instanceof SubscriptionNameExistsError)) throw error;
+        if (ended || generation !== this.#generation)
+          throw new Error('ServiceBusBroker disconnected while subscribing', { cause: error });
+        queue = fanOutName(this.#defaultQueue, this.#runtime.uuid(), true);
+        await transport.createSubscription(topic, queue, {
+          autoDeleteOnIdleMs: SERVICE_BUS_MIN_AUTO_DELETE_ON_IDLE_MS,
+        });
+      }
+      created = true;
+    }
+    if (ended || generation !== this.#generation)
+      throw new Error('ServiceBusBroker disconnected while subscribing');
+    if (this.#retry.retry && transport.getSubscription !== undefined) {
+      try {
+        const { maxDeliveryCount } = await transport.getSubscription(topic, queue);
+        if (
+          maxDeliveryCount !== undefined &&
+          Number.isSafeInteger(maxDeliveryCount) &&
+          maxDeliveryCount >= 1 &&
+          maxDeliveryCount < budget
+        ) {
+          budget = maxDeliveryCount;
+          warnOnce(
+            'clamp',
+            'Service Bus consumerRetry.maxAttempts clamped to subscription maxDeliveryCount',
+          );
+        }
+      } catch {
+        warnOnce(
+          'budget',
+          'Service Bus could not inspect subscription maxDeliveryCount; configured retry budget retained',
+        );
+      }
+    }
+    if (ended || generation !== this.#generation)
+      throw new Error('ServiceBusBroker disconnected while subscribing');
+    const receiver = await transport.openBatch(topic, queue);
+    if (!active()) {
+      await receiver.close().catch(() => {});
+      if (independent && created) {
+        await transport.deleteSubscription(topic, queue).catch(() => {});
+      }
+      throw new Error('ServiceBusBroker disconnected while subscribing');
+    }
+    let closing: Promise<void> | undefined;
+    // Releases the consume loop's recovery wait, when one is pending.
+    let cancelPause: (() => void) | undefined;
+    const close = (): Promise<void> => {
+      if (closing !== undefined) return closing;
+      ended = true;
+      cancelPause?.();
+      if (independent) warnings.clear();
+      closing = (async () => {
+        // Cancel every pending held retry — abandoning best effort — BEFORE
+        // closing the receiver, so each abandon lands while it is still open.
+        await Promise.all([...batchHolds].map((cancel) => cancel()));
+        try {
+          await receiver.close();
+        } finally {
+          if (created) {
+            // Best effort: the subscription also deletes itself after 5 idle
+            // minutes, so a failed delete never stops the close.
+            await transport.deleteSubscription(topic, queue).catch((error: unknown) => {
+              if (alreadyGone(error)) return;
+              warnOnce(
+                'delete',
+                `Service Bus fan-out subscription ${JSON.stringify(queue)} was not deleted (${errorName(error)}); it is removed after 5 idle minutes`,
+              );
+            });
+          }
+        }
+      })().finally(() => {
+        this.#subscriptions.delete(subscriptionId);
+      });
+      return closing;
+    };
+    this.#subscriptions.set(subscriptionId, { close });
+
+    /**
+     * The ONE per-delivery failure path of this subscription: log (once per
+     * batch, by the caller), then take the SAME shared decision the
+     * per-message path takes — classify, held retry with backoff within the
+     * lock-renewal budget, abandon, dead-letter when terminal or the budget is
+     * spent (M149 D8 defect 3).
+     */
+    const failMessage = (
+      msg: IServiceBusBatchMessage,
+      failure: unknown,
+      receivedAt: number,
+    ): void | Promise<void> => {
+      if (!active()) return;
+      return this.#settleFailedDelivery({
+        abandon: () => msg.abandon(),
+        deadLetter: deadLetterOf(msg),
+        deliveryCount: msg.deliveryCount,
+        failure,
+        receivedAt,
+        isLive: active,
+        holds: batchHolds,
+        budget,
+        warnOnce,
+      });
+    };
+
+    /**
+     * Runs one settlement call and keeps its failure to itself: a settlement
+     * the platform refuses (a lock lost when a handler ran past the renewal
+     * budget, a link detached mid-batch) is reported, and the delivery is
+     * redelivered once its lock expires. It never ends the consume loop, as
+     * it never ends the per-message receiver.
+     */
+    const guarded = async (work: () => void | Promise<void>): Promise<void> => {
+      try {
+        await work();
+      } catch (error) {
+        if (!active()) return;
+        this.#write(
+          `Service Bus batch settlement failed (${errorName(error)}); the delivery is redelivered once its lock expires`,
+          'error',
+        );
+      }
+    };
+
+    /**
+     * Settles one received page: parses every delivery (an undecodable one
+     * fails alone through {@linkcode failMessage} while the rest still run),
+     * invokes the handler ONCE, and settles per batch — a resolve completes
+     * every delivery, a throw fails every delivery through
+     * {@linkcode failMessage}. `receivedAt` is the page's receipt time, the
+     * lock-renewal budget every delivery's held retry is measured from.
+     *
+     * Every delivery settles CONCURRENTLY, as per-message deliveries do: a
+     * held retry waits its own backoff, never the sum of the holds before it,
+     * so the retry policy and the lock-renewal budget hold for every
+     * delivery of the page.
+     */
+    const settle = async (
+      messages: readonly IServiceBusBatchMessage[],
+      receivedAt: number,
+    ): Promise<void> => {
+      const batch: BatchMessage<unknown>[] = [];
+      const decodable: IServiceBusBatchMessage[] = [];
+      const undecodable: Array<Promise<void>> = [];
+      for (const msg of messages) {
+        try {
+          batch.push({
+            message: this.#serializer.deserialize<unknown>(msg.payload),
+            metadata: {
+              topic,
+              headers: msg.applicationProperties ?? {},
+              ...(msg.messageId === undefined ? {} : { messageId: msg.messageId }),
+              ...(msg.timestamp === undefined ? {} : { timestamp: msg.timestamp }),
+            },
+          });
+          decodable.push(msg);
+        } catch {
+          undecodable.push(
+            guarded(() =>
+              failMessage(msg, new Error('Service Bus message payload is undecodable'), receivedAt),
+            ),
+          );
+        }
+      }
+      if (batch.length === 0) {
+        await Promise.all(undecodable);
+        return;
+      }
+      let failure: unknown;
+      let ok = true;
+      try {
+        await handler(batch as readonly BatchMessage<T>[]);
+      } catch (error) {
+        ok = false;
+        failure = error;
+      }
+      if (ok) {
+        await Promise.all([
+          ...undecodable,
+          ...decodable.map((msg) =>
+            guarded(async () => {
+              if (active()) await msg.complete();
+            }),
+          ),
+        ]);
+        return;
+      }
+      this.#write('Service Bus batch handler failed', 'error');
+      await Promise.all([
+        ...undecodable,
+        ...decodable.map((msg) => guarded(() => failMessage(msg, failure, receivedAt))),
+      ]);
+    };
+
+    const loop = async (): Promise<void> => {
+      // Termination argument: every pass awaits a `receive` the SDK bounds by
+      // `maxWaitMs` (its own server-side wait), so the loop either delivers a
+      // page or re-enters after a bounded wait; `unsubscribe`/`disconnect`
+      // set `ended` and the checks end the loop. No pass spins in microtasks.
+      while (active()) {
+        const messages = await receiver.receive(bounds.maxSize, bounds.maxWaitMs);
+        if (!active()) return;
+        if (messages.length === 0) continue;
+        // A delivered page is positive data-plane evidence, as each delivery
+        // is on the per-message path: it clears the outage a refused receive
+        // recorded.
+        this.#recordDataPlaneOutcome(true);
+        // The page's receipt time: every delivery's held retry measures its
+        // lock-renewal budget from it, exactly as `subscribe` does per message.
+        const receivedAt = this.#runtime.hrtime();
+        // R6: the shared splitter enforces `maxSize` on the page — the real
+        // SDK never returns more than `maxMessages`, but an injected transport
+        // answering a larger page is split here rather than over the bound,
+        // and each chunk settles on its own.
+        for (const chunk of chunkBatch(messages, bounds.maxSize)) {
+          if (!active()) return;
+          await settle(chunk, receivedAt);
+        }
+      }
+    };
+
+    /** Waits the recovery interval before the next receive; `close` ends it at once. */
+    const pause = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        const timer = this.#runtime.setTimeout(() => {
+          cancelPause = undefined;
+          resolve();
+        }, SERVICE_BUS_RECOVERY_RETRY_MS);
+        cancelPause = (): void => {
+          this.#runtime.clearTimeout(timer);
+          cancelPause = undefined;
+          resolve();
+        };
+      });
+
+    /**
+     * Runs the receive loop and RECOVERS it, as the per-message receiver keeps
+     * receiving through a transient failure: a refused `receive` is reported
+     * and retried on the same receiver after the recovery interval (the SDK
+     * re-establishes its link on the next call). Only `unsubscribe` and
+     * `disconnect` end it.
+     */
+    const consume = async (): Promise<void> => {
+      // Termination argument: every failed pass waits the recovery interval
+      // (a real timer) before the next, and `close` sets `ended` and
+      // releases the wait, which ends the loop.
+      while (active()) {
+        try {
+          await loop();
+          return;
+        } catch (error) {
+          if (!active()) return;
+          this.#onReceiveError(error, 'receive');
+          this.#write(
+            `Service Bus batch receive failed (${errorName(error)}); retrying in ${SERVICE_BUS_RECOVERY_RETRY_MS}ms`,
+            'error',
+          );
+          await pause();
+        }
+      }
+    };
+    // `consume` never rejects: every failure inside it is reported and
+    // retried, so nothing escapes as an unhandled rejection.
+    void consume();
+
+    return markFanOut({ unsubscribe: close }, independent);
   }
 
   request<TReq, TRes>(topic: string, message: TReq, options?: RequestOptions): Promise<TRes> {

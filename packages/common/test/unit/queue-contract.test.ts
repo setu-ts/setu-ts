@@ -1,16 +1,17 @@
 /**
- * Compile-time contract tests for the M90i queue header channel (X34-1).
+ * Compile-time contract tests for the queue header channel (X34-1), and for
+ * the members 0.14.0 made required (`IJob.signal`, `IJob.updateProgress`,
+ * `IQueue.getJob`).
  *
  * These assertions are decided by `pnpm run check`: if `IJob.headers` or
  * `AddJobOptions.headers` becomes required, changes shape, or loses its
  * `readonly`, this file stops compiling. Runtime expectations are asserted
  * alongside so it also fails loudly under `pnpm run test`.
  *
- * The point of the file is the OPTIONALITY. A required member would break every
- * out-of-repo `IQueue` implementor with no deprecation path, and it would also
- * destroy the three-state distinction the channel is worth having for: absent
- * means "this queue has no channel", `{}` means "the channel was read and was
- * empty".
+ * The header channel stays OPTIONAL: absent means "this queue has no
+ * channel", `{}` means "the channel was read and was empty". The job-control
+ * members are REQUIRED since 0.14.0 (a breaking change in a minor, the 0.x
+ * rule): a processor can always pass `job.signal` on and report progress.
  *
  * @module
  */
@@ -20,6 +21,8 @@ import type {
   IJob,
   IQueue,
   JobProcessor,
+  JobProgress,
+  JobStateRecord,
   ProcessOptions,
   RecurringOptions,
 } from '../../src/services/queue.ts';
@@ -51,15 +54,35 @@ const addOptionsHeadersOptionalReadonly: Equals<
   Readonly<Record<string, string>> | undefined
 > = true;
 
-// An implementation predating the channel still satisfies the contract: no
-// member became required (the M42 `signal?` / M44 `fs?` precedent).
-const preM90iQueue: IQueue = {
+// The job-control members are required.
+const signalRequired: Equals<IJob['signal'], AbortSignal> = true;
+const updateProgressRequired: Equals<
+  IJob['updateProgress'],
+  (progress: JobProgress) => Promise<void>
+> = true;
+const getJobRequired: Equals<
+  IQueue['getJob'],
+  (name: string, id: string) => Promise<JobStateRecord | null>
+> = true;
+// A processor's resolved value is the job's result, so any return type fits.
+const processorReturnsUnknown: Equals<ReturnType<JobProcessor>, unknown> = true;
+
+const jobControl = {
+  signal: new AbortController().signal,
+  updateProgress: (_progress: JobProgress): Promise<void> => Promise.resolve(),
+};
+
+// A queue implementing every member, the channel included.
+const fullQueue: IQueue = {
   add<T>(_name: string, _data: T, _options?: AddJobOptions): Promise<string> {
     return Promise.resolve('id');
   },
   process<T>(_n: string, _p: JobProcessor<T>, _o?: ProcessOptions): void {},
   addRecurring<T>(_n: string, _d: T, _o: RecurringOptions): Promise<void> {
     return Promise.resolve();
+  },
+  getJob(_name: string, _id: string): Promise<JobStateRecord | null> {
+    return Promise.resolve(null);
   },
 };
 
@@ -69,6 +92,7 @@ const withoutChannel: IJob<{ id: number }> = {
   name: 'orders',
   data: { id: 1 },
   attempts: 1,
+  ...jobControl,
 };
 
 // … and so is one carrying it.
@@ -77,6 +101,7 @@ const withChannel: IJob<{ id: number }> = {
   name: 'orders',
   data: { id: 1 },
   attempts: 1,
+  ...jobControl,
   headers: { traceparent: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01' },
 };
 
@@ -88,6 +113,10 @@ describe('IJob / AddJobOptions header channel', () => {
     expect(addOptionsHeadersMirrorMessageMetadata).toBe(true);
     expect(jobHeadersOptionalReadonly).toBe(true);
     expect(addOptionsHeadersOptionalReadonly).toBe(true);
+    expect(signalRequired).toBe(true);
+    expect(updateProgressRequired).toBe(true);
+    expect(getJobRequired).toBe(true);
+    expect(processorReturnsUnknown).toBe(true);
   });
 
   it('is optional on both types', () => {
@@ -96,8 +125,9 @@ describe('IJob / AddJobOptions header channel', () => {
     expect(withChannel.headers?.traceparent).toBeDefined();
   });
 
-  it('keeps a pre-M90i IQueue implementation valid', async () => {
-    expect(await preM90iQueue.add('orders', {})).toBe('id');
+  it('accepts a full IQueue implementation', async () => {
+    expect(await fullQueue.add('orders', {})).toBe('id');
+    expect(await fullQueue.getJob('orders', 'id')).toBeNull();
   });
 
   it('accepts headers on AddJobOptions beside the existing members', () => {
@@ -110,7 +140,7 @@ describe('IJob / AddJobOptions header channel', () => {
   });
 
   it('distinguishes an empty channel from no channel', () => {
-    const empty: IJob = { id: 'j', name: 'n', data: null, attempts: 1, headers: {} };
+    const empty: IJob = { id: 'j', name: 'n', data: null, attempts: 1, ...jobControl, headers: {} };
     // `=== undefined` is satisfied by BOTH; only a presence test separates them.
     expect('headers' in empty).toBe(true);
     expect('headers' in withoutChannel).toBe(false);

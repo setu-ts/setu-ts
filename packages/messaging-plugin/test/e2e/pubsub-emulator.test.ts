@@ -644,3 +644,54 @@ describe('GcpPubSubBroker — Pub/Sub emulator E2E', { skip: !emulatorHost }, ()
     expect(received).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
   });
 });
+
+describe('M149 D8 Pub/Sub batch consumption on the real emulator', { skip: !emulatorHost }, () => {
+  it('delivers a real batch across maxSize', { timeout: 60000 }, async () => {
+    const { PubSub } = await import('@google-cloud/pubsub');
+    const admin = new PubSub({ projectId });
+    const topic = `m149batch-${crypto.randomUUID()}`;
+    const queue = topic + '-consumer';
+    const broker = new GcpPubSubBroker(createNodeRuntimeServices(), new JsonSerializer(), {
+      projectId,
+      consumerRetry: false,
+    });
+    let created = false;
+    try {
+      await admin.createTopic(topic);
+      created = true;
+      await broker.connect();
+      const sizes: number[] = [];
+      await broker.subscribeBatch<number>(
+        topic,
+        (batch) => {
+          sizes.push(batch.length);
+        },
+        { queue, maxSize: 5 },
+      );
+      for (let n = 0; n < 8; n++) await broker.publish(topic, n);
+      await untilReal(() => sizes.reduce((total, size) => total + size, 0) >= 8, 45000);
+
+      // Pub/Sub has no native batch, so the accumulator splits the stream to
+      // at most maxSize; the trailing partial page waits out maxWaitMs.
+      expect(sizes.every((size) => size > 0 && size <= 5)).toBe(true);
+      expect(sizes.reduce((total, size) => total + size, 0)).toBe(8);
+    } finally {
+      try {
+        await Promise.allSettled([broker.disconnect()]);
+        if (created)
+          await Promise.allSettled([
+            (async () => {
+              try {
+                const [subs] = await admin.topic(topic).getSubscriptions();
+                await Promise.allSettled(subs.map((sub) => sub.delete()));
+              } finally {
+                await admin.topic(topic).delete();
+              }
+            })(),
+          ]);
+      } finally {
+        await Promise.allSettled([admin.close()]);
+      }
+    }
+  });
+});

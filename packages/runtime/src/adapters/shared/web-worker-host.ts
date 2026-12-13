@@ -16,8 +16,12 @@ import type { IWorkerHandle, IWorkerHost } from '@setu-ts/common';
  * Minimal shape of a web `Worker` instance as used by this host.
  */
 export interface WebWorkerLike {
-  /** Posts a structured-clonable message to the worker. */
-  postMessage(message: unknown): void;
+  /**
+   * Posts a structured-clonable message to the worker. `options.transfer`
+   * moves the listed buffers to the worker instead of copying them (the web
+   * option form; Deno and Bun both accept it — the parameter is since 0.14.0).
+   */
+  postMessage(message: unknown, options?: { readonly transfer?: readonly ArrayBuffer[] }): void;
   /** Message handler slot; events carry the payload in `data`. */
   onmessage: ((event: { data: unknown }) => void) | null;
   /** Error handler slot; events carry a `message` when available. */
@@ -123,7 +127,19 @@ export function createWebWorkerHost(
       }
       const worker = new WorkerCtor(specifier, { type: 'module' });
       return {
-        postMessage: (message: unknown) => worker.postMessage(message),
+        postMessage: (message: unknown, transfer?: readonly ArrayBuffer[]): void => {
+          // The web option form (`{ transfer }`), which Deno and Bun accept.
+          // One argument when there is no transfer list: with no transfer the
+          // post must stay the exact one-argument call it was before the
+          // parameter existed, so a runtime that reads a present-but-empty
+          // second argument cannot change behaviour for existing callers.
+          if (transfer === undefined) {
+            worker.postMessage(message);
+          } else {
+            // Deno can detach the buffers even when cloning the message fails.
+            worker.postMessage(message, { transfer });
+          }
+        },
         onMessage: (listener: (message: unknown) => void) => {
           worker.onmessage = (event) => listener(event.data);
         },

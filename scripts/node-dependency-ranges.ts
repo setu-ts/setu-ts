@@ -60,6 +60,8 @@ export const EXTERNAL_RANGES: Readonly<Record<string, string>> = {
   '@aws-sdk/client-sesv2': '^3',
   '@aws-sdk/client-sns': '^3',
   '@aws-sdk/client-sqs': '^3',
+  '@aws-sdk/lib-storage': '^3',
+  '@aws-sdk/s3-presigned-post': '^3',
   '@aws-sdk/s3-request-presigner': '^3',
   '@azure/cosmos': '^4',
   '@azure/identity': '^4',

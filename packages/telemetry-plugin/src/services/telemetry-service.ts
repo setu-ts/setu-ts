@@ -147,6 +147,7 @@ export class TelemetryService implements ITelemetryService {
       kind?: number;
       attributes?: Record<string, unknown>;
       parentContext?: TelemetryContext;
+      links?: readonly TelemetryContext[];
       root?: boolean;
     } = {};
     if (options?.kind) {
@@ -158,6 +159,12 @@ export class TelemetryService implements ITelemetryService {
     // Use parentContext directly from SpanOptions (F5: no bridge).
     if (options?.parentContext) {
       startSpanOptions.parentContext = options.parentContext;
+    }
+    // Span links ride the same seam: the host converts each context exactly as
+    // it converts `parentContext`. Omitted when absent or empty so a caller
+    // that never asked for links hands the host the options it always did.
+    if (options?.links !== undefined && options.links.length > 0) {
+      startSpanOptions.links = options.links;
     }
     // Omitted rather than assigned `false`, so a caller that never asked for a
     // root span hands the host exactly the options it always did.

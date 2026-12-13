@@ -39,10 +39,10 @@ import type { IHealthService, IHealthIndicator } from './services/health.ts';
 import type { IIdempotencyService } from './services/idempotency.ts';
 import type { ILocalizer } from './services/localization.ts';
 import type { ILogger } from './services/logger.ts';
-import type { IMailer } from './services/mail.ts';
+import type { IMailEventSource, IMailer } from './services/mail.ts';
 import type { IMessageBroker } from './services/messaging.ts';
 import type { IMetricsService } from './services/metrics.ts';
-import type { INotifier } from './services/notification.ts';
+import type { INotificationInbox, INotifier } from './services/notification.ts';
 import type { IOpenApiService } from './services/openapi.ts';
 import type { IQueue } from './services/queue.ts';
 import type { IRealtimeBackplane } from './services/realtime.ts';
@@ -136,8 +136,12 @@ export interface CapabilityServices {
   storage: IStorage;
   /** Contract for `mail`. @since 0.13.0 */
   mail: IMailer;
+  /** Contract for `mail-events`. @since 0.14.0 */
+  'mail-events': IMailEventSource;
   /** Contract for `notification`. @since 0.13.0 */
   notification: INotifier;
+  /** Contract for `notification-inbox`. @since 0.14.0 */
+  'notification-inbox': INotificationInbox;
   /** Contract for `feature-flags`. @since 0.13.0 */
   'feature-flags': IFeatureFlags;
   /** Contract for `queue`. @since 0.13.0 */

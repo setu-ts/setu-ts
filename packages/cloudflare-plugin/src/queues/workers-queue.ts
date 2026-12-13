@@ -16,9 +16,12 @@ import type {
   IJob,
   IQueue,
   JobProcessor,
+  JobProgress,
+  JobStateRecord,
   LogMetadata,
   ProcessOptions,
   RecurringOptions,
+  TimerHandle,
 } from '@setu-ts/common';
 import type { LoggerSource } from '../background/wait-until.ts';
 import type {
@@ -27,7 +30,13 @@ import type {
   IQueueProducer,
   QueueSendOptions,
 } from '../bindings/facades.ts';
-import { describeError } from '@setu-ts/common';
+import {
+  describeError,
+  JobPriorityUnsupportedError,
+  JobStateUnavailableError,
+  JobTimeoutError,
+  QueueRateLimitUnsupportedError,
+} from '@setu-ts/common';
 import { CloudflareUnsupportedError } from '../errors.ts';
 import { runBounded } from './bounded-map.ts';
 import type { JobEnvelope } from './job-envelope.ts';
@@ -111,6 +120,30 @@ const MAX_RETRIES_LIMIT = 100;
 export type RetryDelaySeconds = number | ((attempts: number) => number);
 
 /**
+ * The timer port the per-attempt timeout needs, so no timer API outside
+ * `packages/runtime` is called directly. `IRuntimeServices` satisfies it,
+ * which is what the plugin passes.
+ *
+ * @since 0.14.0
+ */
+export interface QueueTimers {
+  /**
+   * Schedules the deadline (or the one late-settle warning).
+   *
+   * @param fn - Invoked when the delay elapses
+   * @param ms - The delay
+   * @returns The handle to cancel with
+   */
+  setTimeout(fn: () => void, ms: number): TimerHandle;
+  /**
+   * Cancels a scheduled deadline.
+   *
+   * @param handle - The handle from {@linkcode QueueTimers.setTimeout}
+   */
+  clearTimeout(handle: TimerHandle): void;
+}
+
+/**
  * The id source this queue needs. {@linkcode IRuntimeServices} satisfies it.
  *
  * A source rather than a direct `crypto.randomUUID()` call, because
@@ -192,6 +225,22 @@ export interface WorkersQueueOptions {
    * @since 0.14.0
    */
   readonly now?: () => number;
+  /**
+   * Timers for the per-attempt timeout (`ProcessOptions.timeoutMs` and
+   * `AddJobOptions.timeoutMs`). The plugin passes `ctx.runtime`; omitted, a
+   * `timeoutMs` on `add` or `process` refuses, since no timer API may be
+   * called directly here.
+   * @since 0.14.0
+   */
+  readonly timers?: QueueTimers;
+  /**
+   * Never accepted: Cloudflare Queues keeps no job records, so
+   * `IQueue.getJob` always rejects with a `JobStateUnavailableError`. The
+   * member exists to refuse the option by name at construction instead of
+   * silently ignoring it.
+   * @since 0.14.0
+   */
+  readonly results?: unknown;
 }
 
 /** A registered processor and the options its registration asked for. */
@@ -199,6 +248,12 @@ interface Registration {
   readonly processor: JobProcessor<unknown>;
   readonly concurrency: number;
   readonly onFailed: ProcessOptions['onFailed'];
+  /** Runs after the acknowledgement, with the processor's resolved value. */
+  readonly onCompleted: ProcessOptions['onCompleted'];
+  /** Runs on every reported progress value. */
+  readonly onProgress: ProcessOptions['onProgress'];
+  /** This name's default attempt timeout in milliseconds, when configured. */
+  readonly timeoutMs?: number;
   /** Where this name's exhausted jobs go, fixed when `process()` accepted it. */
   readonly deadLetter: IQueueProducer | false;
 }
@@ -255,20 +310,42 @@ export class WorkersQueue implements IQueue {
   /** Job names already warned about, so each warning fires once per isolate. */
   readonly #capWarned = new Set<string>();
   readonly #pastBudgetWarned = new Set<string>();
+  readonly #timers: QueueTimers | undefined;
+  #noTimersWarned = false;
   #retryDelayWarned = false;
+
+  /** Says once per isolate that a sent timeout cannot be armed here. */
+  #warnNoTimers(): void {
+    if (this.#noTimersWarned) return;
+    this.#noTimersWarned = true;
+    this.#reportQuietly(
+      'warn',
+      'cloudflare-queue: a job carried timeoutMs but the queue was built without timers; ' +
+        'running WITHOUT the bound — build the queue with the `timers` option to enforce it',
+    );
+  }
 
   /**
    * @param producer - The Queues producer binding
    * @param ids - Unique id source; pass `IRuntimeServices`
-   * @param options - Logger and delay cap
+   * @param options - Logger, delay cap, dead-letter target and timers
    * @throws {RangeError} When `maxRetries` is not a whole number from 1 to
    *   100, `retryDelaySeconds` is a negative or non-finite number, or
    *   `maxDelaySeconds` is not a number from 0 to 86400
+   * @throws {CloudflareUnsupportedError} When `results` is supplied — the
+   *   platform keeps no job records
    */
   constructor(producer: IQueueProducer, ids: JobIdSource, options?: WorkersQueueOptions) {
     this.#producer = producer;
     this.#ids = ids;
     this.#logger = options?.logger;
+    this.#timers = options?.timers;
+    if (options?.results !== undefined) {
+      throw new CloudflareUnsupportedError(
+        'WorkersQueue: results is not supported — Cloudflare Queues keeps no job records, so ' +
+          "IQueue.getJob always rejects. Keep results from an onCompleted handler instead, or use QueuePlugin's memory or redis adapter.",
+      );
+    }
     const maxDelaySeconds = options?.maxDelaySeconds ?? PLATFORM_MAX_DELAY_SECONDS;
     // A fraction is allowed and floored where it caps a retry; a value outside
     // the platform's range would reach `retry()` or `send()` as one it refuses.
@@ -319,20 +396,59 @@ export class WorkersQueue implements IQueue {
    * @typeParam T - The payload type
    * @param name - Job name; a processor must be registered under it to consume
    * @param data - Job payload, serialized as JSON by the platform
-   * @param options - `delayMs` (converted to whole seconds, rounded up) and
+   * @param options - `delayMs` (converted to whole seconds, rounded up),
    * `maxAttempts` (enforced at dispatch, since Cloudflare's `max_retries` is
-   * queue-wide configuration rather than per message)
+   * queue-wide configuration rather than per message), `timeoutMs` (carried
+   * in the envelope, enforced at dispatch) and `priority`
    * @returns The job id
    * @throws {CloudflareUnsupportedError} When `delayMs` exceeds the configured
    * cap
+   * @throws {RangeError} When `timeoutMs` is not a whole number from 1 to
+   * 2147483647, or `priority` is not a whole number from 0 to 9
+   * @throws {JobPriorityUnsupportedError} When `priority` is above 0 — the
+   * platform has no message priority; use one job name per priority
    */
   async add<T>(name: string, data: T, options?: AddJobOptions): Promise<string> {
     // Validated before an id is minted, so a refused send does not consume one
     // and a retrying caller sees a clean sequence.
     const sendOptions = this.#sendOptions(name, options?.delayMs);
+    // Whole 0–9, then the platform's refusal above 0 (plan M149 D4).
+    const priority = options?.priority;
+    if (priority !== undefined) {
+      if (!Number.isInteger(priority) || priority < 0 || priority > 9) {
+        throw new RangeError('add(): options.priority must be a whole number from 0 to 9');
+      }
+      if (priority > 0) throw new JobPriorityUnsupportedError('cloudflare-queues');
+    }
+    // Whole 1–2147483647, carried in the envelope for the consumer (plan M149 D1).
+    const timeoutMs = options?.timeoutMs;
+    if (
+      timeoutMs !== undefined &&
+      (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647)
+    ) {
+      throw new RangeError(
+        'add(): options.timeoutMs must be a whole number of milliseconds from 1 to 2147483647',
+      );
+    }
+    // M2: a queue built without timers cannot enforce the limit, and a
+    // silently-unenforced timeout would be worse than the refusal.
+    if (timeoutMs !== undefined && this.#timers === undefined) {
+      throw new CloudflareUnsupportedError(
+        'WorkersQueue: add() with timeoutMs needs timers, which the queue was built without. ' +
+          'Construct it with the `timers` option (CloudflarePlugin passes runtime timers) ' +
+          'or drop the timeoutMs.',
+      );
+    }
 
     const id = this.#ids.uuid();
-    const envelope = encodeJobEnvelope(name, id, data, options?.maxAttempts, options?.headers);
+    const envelope = encodeJobEnvelope(
+      name,
+      id,
+      data,
+      options?.maxAttempts,
+      options?.headers,
+      timeoutMs,
+    );
 
     await this.#producer.send(envelope, sendOptions);
     return id;
@@ -350,9 +466,19 @@ export class WorkersQueue implements IQueue {
    * @param processor - Invoked per delivered job
    * @param options - `concurrency` bounds how many of one batch's messages for
    * this name run at a time; `onFailed` runs once when a job of this name
-   * exhausts its attempts, before it is dead-lettered or discarded
+   * exhausts its attempts, before it is dead-lettered or discarded;
+   * `onCompleted` runs after the acknowledgement; `onProgress` runs on every
+   * reported progress value; `timeoutMs` bounds every attempt, aborting
+   * `job.signal` with a `JobTimeoutError` and settling the attempt as failed
+   * at the deadline
    * @throws {CloudflareUnsupportedError} When the queue has no dead-letter
    * producer and no `deadLetterQueue: false`
+   * @throws {QueueRateLimitUnsupportedError} When `options.limiter` is
+   * supplied — the platform has no shared window; bound throughput with
+   * concurrency times the instance count
+   * @throws {RangeError} When `options.timeoutMs` is not a whole number from
+   * 1 to 2147483647, or a timeout is configured but the queue was built
+   * without timers
    */
   process<T>(name: string, processor: JobProcessor<T>, options?: ProcessOptions): void {
     const deadLetter = this.#deadLetter;
@@ -365,10 +491,32 @@ export class WorkersQueue implements IQueue {
           'false to discard exhausted jobs.',
       );
     }
+    if (options?.limiter !== undefined) {
+      throw new QueueRateLimitUnsupportedError('cloudflare-queues');
+    }
+    const timeoutMs = options?.timeoutMs;
+    if (
+      timeoutMs !== undefined &&
+      (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647)
+    ) {
+      throw new RangeError(
+        'process(): options.timeoutMs must be a whole number of milliseconds from 1 to 2147483647',
+      );
+    }
+    if (timeoutMs !== undefined && this.#timers === undefined) {
+      throw new CloudflareUnsupportedError(
+        'WorkersQueue: a timeoutMs needs timers, which the queue was built without. ' +
+          'Construct it with the `timers` option (CloudflarePlugin passes runtime timers) ' +
+          'or drop the timeoutMs.',
+      );
+    }
     this.#processors.set(name, {
       processor: processor as JobProcessor<unknown>,
       concurrency: options?.concurrency ?? DEFAULT_CONCURRENCY,
       onFailed: options?.onFailed,
+      onCompleted: options?.onCompleted,
+      onProgress: options?.onProgress,
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
       deadLetter,
     });
   }
@@ -392,6 +540,19 @@ export class WorkersQueue implements IQueue {
         'export createScheduledHandler(cron) as `scheduled` — that handler can call ' +
         `queue.add('${name}', …) itself if the work belongs on the queue.`,
     );
+  }
+
+  /**
+   * Never resolves: Cloudflare Queues keeps no job records (plan M149 D2).
+   *
+   * @param _name - The job name the job was added under
+   * @param _id - The id {@linkcode WorkersQueue.add} returned
+   * @returns Never
+   * @throws {JobStateUnavailableError} Always
+   */
+  // eslint-disable-next-line require-await -- IQueue.getJob is async by contract
+  async getJob(_name: string, _id: string): Promise<JobStateRecord | null> {
+    throw new JobStateUnavailableError('cloudflare-queues');
   }
 
   /**
@@ -510,17 +671,76 @@ export class WorkersQueue implements IQueue {
     // processor and onFailed get `job.data` itself and may change it.
     const arrived = message.attempts >= budget ? cloneOf(envelope) : envelope;
     const headers = readEnvelopeHeaders(envelope.headers);
-    const job: IJob = {
-      id: envelope.id,
-      name,
-      data: envelope.data,
-      attempts: message.attempts,
-      ...(headers === undefined ? {} : { headers }),
-    };
-
+    // Plan M149 D1: the attempt's timeout — the job's own `timeoutMs` from the
+    // envelope wins over the registration's default. It aborts `job.signal`
+    // with a `JobTimeoutError` at the deadline and settles the attempt as
+    // failed then, while the processor keeps running until it notices the
+    // signal. After the deadline the attempt is INERT: a late resolve or
+    // reject runs nothing, and `updateProgress` resolves without notifying.
+    // The deadline is built INSIDE the try: a timeout on a queue
+    // built without timers must fail through the settle path — retried or
+    // dead-lettered — never as a throw that rejects the whole dispatch.
+    const effectiveTimeoutMs = envelopeTimeoutMs(envelope) ?? registration.timeoutMs;
+    let deadline: AttemptDeadline | undefined;
+    let running: Promise<unknown> | undefined;
+    let resolved: unknown;
+    let job: IJob | undefined;
     try {
-      await registration.processor(job);
+      if (effectiveTimeoutMs !== undefined) {
+        if (this.#timers === undefined) {
+          // A producer in another Worker sent a timeoutMs to a queue that
+          // cannot arm a deadline: run WITHOUT the bound, said once.
+          this.#warnNoTimers();
+        } else {
+          // M5: no per-id dedupe here — `AttemptDeadline` warns once per
+          // ATTEMPT (the timer fires once and the settle disarms it), so an
+          // unbounded per-isolate id set would buy nothing.
+          deadline = new AttemptDeadline(
+            this.#timers,
+            effectiveTimeoutMs,
+            envelope.id,
+            name,
+            (text, meta) => this.#reportQuietly('warn', text, meta),
+          );
+        }
+      }
+      const liveDeadline = deadline;
+      const attemptJob: IJob = {
+        id: envelope.id,
+        name,
+        data: envelope.data,
+        attempts: message.attempts,
+        ...(headers === undefined ? {} : { headers }),
+        // H1: a job WITHOUT a timeout gets a live signal — `IJob.signal`
+        // aborts only at the timeout (or a queue shutdown), and a processor
+        // passing it to `fetch` must never see an already-aborted one.
+        signal: liveDeadline === undefined ? new AbortController().signal : liveDeadline.signal,
+        updateProgress: async (progress: JobProgress): Promise<void> => {
+          if (liveDeadline?.inert) return;
+          validateProgress(progress);
+          await this.#notifyProgress(registration.onProgress, attemptJob, progress);
+        },
+      };
+      job = attemptJob;
+
+      if (liveDeadline === undefined) {
+        resolved = await registration.processor(attemptJob);
+      } else {
+        // The processor's settle is reported to the deadline either way, so a
+        // settle after the deadline disarms the late warning, and a late
+        // REJECTION is handled here rather than surfacing unhandled. The
+        // race's rejection is awaited by the outer try, so the catch below
+        // sees it — and that catch (M3) awaits the abandoned processor
+        // before the concurrency slot frees.
+        running = Promise.resolve().then(() => registration.processor(attemptJob));
+        running.then(
+          () => liveDeadline.processorSettled(),
+          () => liveDeadline.processorSettled(),
+        );
+        resolved = await liveDeadline.race(running);
+      }
     } catch (error: unknown) {
+      deadline?.dispose();
       if (message.attempts >= budget) {
         this.#reportQuietly('warn', 'cloudflare-queue: job exhausted its attempts', {
           queue,
@@ -529,8 +749,13 @@ export class WorkersQueue implements IQueue {
           attempts: message.attempts,
           budget,
         });
-        await this.#notifyFailed(registration, job, error);
+        if (job !== undefined) await this.#notifyFailed(registration, job, error);
         await this.#settleExhausted(registration.deadLetter, queue, message, arrived, error);
+        // M3: the concurrency slot is held until the attempt settles — the
+        // abandoned processor's promise is awaited before this delivery
+        // returns and frees the slot, so a processor that ignores the signal
+        // cannot multiply.
+        await running?.catch(() => undefined);
         return;
       }
       this.#reportQuietly('error', 'cloudflare-queue: processor failed, message retried', {
@@ -541,10 +766,45 @@ export class WorkersQueue implements IQueue {
         error: failureText(error),
       });
       this.#retry(message);
+      await running?.catch(() => undefined);
       return;
     }
+    // The processor settled under its own power; the deadline is over.
+    deadline?.dispose();
 
     message.ack();
+    // Plan M149 F4: onCompleted runs AFTER the acknowledgement. A callback
+    // that throws is logged and swallowed, and never changes the disposition.
+    if (registration.onCompleted !== undefined) {
+      try {
+        await registration.onCompleted(job, resolved);
+      } catch (callbackError: unknown) {
+        this.#reportQuietly('error', 'cloudflare-queue: onCompleted callback threw', {
+          queue,
+          job: name,
+          id: envelope.id,
+          error: failureKind(callbackError),
+        });
+      }
+    }
+  }
+
+  /** Runs the registration's `onProgress`, guarded: a throw is logged. */
+  async #notifyProgress(
+    onProgress: ProcessOptions['onProgress'],
+    job: IJob,
+    progress: JobProgress,
+  ): Promise<void> {
+    if (onProgress === undefined) return;
+    try {
+      await onProgress(job, progress);
+    } catch (callbackError: unknown) {
+      this.#reportQuietly('error', 'cloudflare-queue: onProgress callback threw', {
+        job: job.name,
+        id: job.id,
+        error: failureKind(callbackError),
+      });
+    }
   }
 
   /**
@@ -834,5 +1094,163 @@ function cloneOf<T extends object>(value: T): T {
     return structuredClone(value);
   } catch {
     return { ...value };
+  }
+}
+
+/**
+ * Validates one progress value the way `IJob.updateProgress` documents it: a
+ * number from 0 to 100, or a JSON object of at most 4 KiB encoded.
+ *
+ * This is the queue arm's own copy of the bound: plugins may not import one
+ * another (AI_GUIDELINES §2.2), and the contract in `common` is the shared
+ * definition both copies implement.
+ *
+ * @param progress - The value the processor passed
+ * @throws {RangeError} When the value is out of range, not a plain JSON
+ *   object, or larger than 4096 bytes encoded
+ */
+function validateProgress(progress: JobProgress): void {
+  if (typeof progress === 'number') {
+    if (!Number.isFinite(progress) || progress < 0 || progress > 100) {
+      throw new RangeError('queue job progress must be a number from 0 to 100');
+    }
+    return;
+  }
+  if (typeof progress !== 'object' || progress === null || Array.isArray(progress)) {
+    throw new RangeError('queue job progress must be a number from 0 to 100 or a JSON object');
+  }
+  const proto: unknown = Object.getPrototypeOf(progress);
+  if (proto !== Object.prototype && proto !== null) {
+    throw new RangeError('queue job progress must be a number from 0 to 100 or a JSON object');
+  }
+  let encoded: string;
+  try {
+    encoded = JSON.stringify(progress);
+  } catch {
+    throw new RangeError('queue job progress must be a JSON object of at most 4096 bytes');
+  }
+  // Bytes when encoded, not UTF-16 code units.
+  if (new TextEncoder().encode(encoded).length > 4096) {
+    throw new RangeError('queue job progress must be a JSON object of at most 4096 bytes');
+  }
+}
+
+/**
+ * The attempt timeout an envelope carries, when it is one a delivery can
+ * honour: a whole number from 1 to 2147483647. Anything else another producer
+ * wrote is read as no limit, the same leniency the headers field applies to
+ * its observability data.
+ */
+function envelopeTimeoutMs(envelope: JobEnvelope): number | undefined {
+  const value = (envelope as { timeoutMs?: unknown }).timeoutMs;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 2147483647) {
+    return undefined;
+  }
+  return value;
+}
+
+/**
+ * One attempt's deadline for a Workers delivery — the queue arm's own copy of
+ * the deadline contract `queue-plugin`'s `AttemptTimeout` implements, minus
+ * the lease this platform does not have: the signal aborts with a
+ * `JobTimeoutError` at the deadline, the attempt's result race rejects so the
+ * normal retry path settles at once, the attempt goes inert, and one warning
+ * per ATTEMPT names a processor still running a full `timeoutMs` after the
+ * abort.
+ */
+class AttemptDeadline {
+  readonly #timers: QueueTimers;
+  readonly #timeoutMs: number;
+  readonly #jobId: string;
+  readonly #jobName: string;
+  readonly #warn: (message: string, meta?: LogMetadata) => void;
+  readonly #controller = new AbortController();
+  readonly #deadline: Promise<never> & { reject: (reason?: unknown) => void };
+  #deadlineHandle: TimerHandle | undefined;
+  #lateHandle: TimerHandle | undefined;
+  #elapsed = false;
+  #processorSettled = false;
+  #lateWarned = false;
+
+  constructor(
+    timers: QueueTimers,
+    timeoutMs: number,
+    jobId: string,
+    jobName: string,
+    warn: (message: string, meta?: LogMetadata) => void,
+  ) {
+    this.#timers = timers;
+    this.#timeoutMs = timeoutMs;
+    this.#jobId = jobId;
+    this.#jobName = jobName;
+    this.#warn = warn;
+    this.signal = this.#controller.signal;
+    const deadline = Promise.withResolvers<never>();
+    this.#deadline = deadline.promise as Promise<never> & { reject: (reason?: unknown) => void };
+    this.#deadline.reject = (reason?: unknown) => deadline.reject(reason);
+    this.#deadlineHandle = timers.setTimeout(() => this.#fire(), timeoutMs);
+  }
+
+  /** The signal the processor receives as `IJob.signal`. */
+  readonly signal: AbortSignal;
+
+  /** Whether the deadline fired — the attempt is inert from here on. */
+  get inert(): boolean {
+    return this.#elapsed;
+  }
+
+  /**
+   * Races the processor against the deadline: resolves with its value, or
+   * rejects with the deadline's `JobTimeoutError` at the deadline while the
+   * processor keeps running.
+   *
+   * @param running - The processor's promise
+   * @returns The processor's value
+   */
+  race<T>(running: Promise<T>): Promise<T> {
+    return Promise.race([running, this.#deadline]);
+  }
+
+  /** Marks the processor settled, so the late warning does not fire. */
+  processorSettled(): void {
+    this.#processorSettled = true;
+    if (this.#deadlineHandle !== undefined) {
+      this.#timers.clearTimeout(this.#deadlineHandle);
+      this.#deadlineHandle = undefined;
+    }
+    this.#clearLateHandle();
+  }
+
+  /** Disarms the deadline timer once the attempt finished on its own. */
+  dispose(): void {
+    if (this.#deadlineHandle !== undefined) {
+      this.#timers.clearTimeout(this.#deadlineHandle);
+      this.#deadlineHandle = undefined;
+    }
+  }
+
+  #fire(): void {
+    this.#deadlineHandle = undefined;
+    this.#elapsed = true;
+    this.#controller.abort(new JobTimeoutError(this.#jobName, this.#timeoutMs));
+    this.#deadline.reject(new JobTimeoutError(this.#jobName, this.#timeoutMs));
+    if (this.#processorSettled) return;
+    this.#lateHandle = this.#timers.setTimeout(() => {
+      this.#lateHandle = undefined;
+      if (this.#processorSettled || this.#lateWarned) return;
+      this.#lateWarned = true;
+      this.#warn('cloudflare-queue: processor still running after its timeout elapsed', {
+        job: this.#jobName,
+        id: this.#jobId,
+        timeoutMs: this.#timeoutMs,
+      });
+    }, this.#timeoutMs);
+  }
+
+  #clearLateHandle(): void {
+    if (this.#lateHandle !== undefined) {
+      this.#timers.clearTimeout(this.#lateHandle);
+      this.#lateHandle = undefined;
+    }
   }
 }

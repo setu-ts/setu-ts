@@ -8,7 +8,13 @@
  * @module
  */
 
-import type { IMailer, IRuntimeServices, NotificationMessage } from '@setu-ts/common';
+import type {
+  IMailer,
+  INotificationStore,
+  IRuntimeServices,
+  NotificationMessage,
+  RegistryFactory,
+} from '@setu-ts/common';
 
 /**
  * Supplies OAuth2 access tokens for FCM HTTP v1.
@@ -235,6 +241,29 @@ export interface SlackChannelConfig {
 }
 
 /**
+ * Store channel configuration — keeps each notification in an
+ * `INotificationStore` for the recipient `to.user`, and makes the plugin
+ * register an `INotificationInbox` under `CAPABILITIES.NOTIFICATION_INBOX`.
+ *
+ * `store` is an instance, used from registration on, or a `RegistryFactory`
+ * resolved in `onInit` (the plugin then orders itself after
+ * `CAPABILITIES.DATABASE`). One store channel per plugin.
+ *
+ * @since 0.14.0
+ */
+export interface StoreChannelConfig {
+  /** The channel kind discriminant: always `'store'`. @since 0.14.0 */
+  readonly provider: 'store';
+  /**
+   * The store each notification is inserted into: an instance used from
+   * registration on, or a {@linkcode RegistryFactory} the plugin resolves in
+   * `onInit` (ordering itself after `CAPABILITIES.DATABASE` when the factory
+   * needs a database). One store channel per plugin. @since 0.14.0
+   */
+  readonly store: INotificationStore | RegistryFactory<INotificationStore>;
+}
+
+/**
  * Per-channel configuration, discriminated on `provider`.
  *
  * Each arm names the exact options its provider consumes, so a missing or
@@ -243,7 +272,11 @@ export interface SlackChannelConfig {
  * @since 0.1.0
  */
 export type ChannelConfig =
-  MailChannelConfig | TwilioChannelConfig | FcmChannelConfig | SlackChannelConfig;
+  | MailChannelConfig
+  | TwilioChannelConfig
+  | FcmChannelConfig
+  | SlackChannelConfig
+  | StoreChannelConfig;
 
 /**
  * Provider type selector — the `ChannelConfig` discriminant.
@@ -267,7 +300,8 @@ export type ChannelsMap = Readonly<Record<string, ChannelConfig>>;
  *
  * @since 0.1.0
  */
-export type NotificationTransport = IMailer | SmsTransport | PushTransport | SlackTransport;
+export type NotificationTransport =
+  IMailer | SmsTransport | PushTransport | SlackTransport | INotificationStore;
 
 /**
  * Options for {@linkcode NotificationPlugin}.

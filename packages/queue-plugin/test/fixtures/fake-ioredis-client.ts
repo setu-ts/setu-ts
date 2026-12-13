@@ -11,10 +11,14 @@ import type { IRedisQueueClient } from '../../src/interfaces/index.ts';
 import {
   ACK_SCRIPT,
   DEAD_LETTER_SCRIPT,
+  DEPTHS_SCRIPT,
   ENQUEUE_SCRIPT,
   EXTEND_SCRIPT,
+  GET_RECORD_SCRIPT,
+  RATE_CONFIG_CONFLICT,
   REQUEUE_SCRIPT,
   RESERVE_SCRIPT,
+  UPDATE_PROGRESS_SCRIPT,
 } from '../../src/adapters/redis-queue-scripts.ts';
 
 /**
@@ -304,6 +308,42 @@ export class FakeRedisClient implements IRedisQueueClient {
 
     return this.#zsets.has(key) || this.#hashes.has(key) ? 1 : 0;
   }
+
+  /**
+   * Reads every field of a hash as `HGETALL` does, or `{}` for a key that
+   * does not exist — Redis's own behaviour. Used by the fake's eval mirror
+   * for the record-read script.
+   */
+  // eslint-disable-next-line require-await
+  async hgetall(key: string): Promise<Record<string, string>> {
+    this.#record('hgetall', [key]);
+
+    if (!this.#connected) {
+      throw new Error('Not connected');
+    }
+
+    const hash = this.#hashes.get(key);
+    if (hash === undefined) return {};
+    return Object.fromEntries(hash.entries());
+  }
+
+  /**
+   * Records a `PEXPIRE`, with the same non-expiring semantics as
+   * {@linkcode expire}: the tests assert the command was issued with the
+   * right millisecond TTL, which is what the adapter controls.
+   *
+   * @returns `1` when the key exists, `0` otherwise, matching Redis
+   */
+  // eslint-disable-next-line require-await
+  async pexpire(key: string, milliseconds: number): Promise<number> {
+    this.#record('pexpire', [key, milliseconds]);
+
+    if (!this.#connected) {
+      throw new Error('Not connected');
+    }
+
+    return this.#zsets.has(key) || this.#hashes.has(key) ? 1 : 0;
+  }
 }
 
 /**
@@ -319,6 +359,18 @@ export class FakeEvalRedisClient extends FakeRedisClient {
   serverNowMs = 100;
   #sequences = new Map<string, number>();
 
+  /** The job's priority level, clamped to the declared 0-9 range. */
+  #priorityOf(raw: string | null): number {
+    if (raw === null) return 0;
+    try {
+      const decoded = JSON.parse(raw) as { priority?: unknown };
+      const n = typeof decoded.priority === 'number' ? Math.floor(decoded.priority) : 0;
+      return Math.min(9, Math.max(0, n));
+    } catch {
+      return 0;
+    }
+  }
+
   async eval(
     script: string,
     numKeys: number,
@@ -328,87 +380,212 @@ export class FakeEvalRedisClient extends FakeRedisClient {
     const keys = keysAndArgs.slice(0, numKeys).map(String);
     const args = keysAndArgs.slice(numKeys).map(String);
     switch (script) {
-      case ENQUEUE_SCRIPT:
-        await this.hset(keys[0], args[0], args[1]);
-        await this.zadd(keys[1], Number(args[2]), args[0]);
+      case ENQUEUE_SCRIPT: {
+        // KEYS: jobs, ready levels 0-9, record prefix. ARGV: id, payload,
+        // availableAtMs, priority, recordsEnabled, name.
+        await this.hset(keys[0]!, args[0]!, args[1]!);
+        const prio = Math.min(9, Math.max(0, Math.floor(Number(args[3]) || 0)));
+        await this.zadd(keys[1 + prio]!, Number(args[2]), args[0]!);
+        if (args[4] === '1') {
+          const state = Number(args[2]) > this.serverNowMs ? 'delayed' : 'waiting';
+          const recordKey = `${keys[11]!}${String(args[0])}`;
+          await this.hset(recordKey, 'id', String(args[0]));
+          await this.hset(recordKey, 'name', String(args[5]));
+          await this.hset(recordKey, 'state', state);
+          await this.hset(recordKey, 'attempts', '0');
+          await this.hset(recordKey, 'enqueuedAt', String(this.serverNowMs));
+        }
         return 1;
+      }
       case RESERVE_SCRIPT: {
+        // KEYS: ready levels 0-9, processing, jobs, claims, stalls, claimseq,
+        // rate, rate config, record prefix. ARGV: limit, visibilityTimeoutMs,
+        // nowMs, limiterActive, limiterMax, limiterDurationMs, recordsEnabled.
+        const limit = Number(args[0]);
+        const out: unknown[] = [];
         const expired = await this.zrangebyscore(
-          keys[1],
+          keys[10]!,
           '-inf',
           this.serverNowMs,
           'LIMIT',
           0,
-          Number(args[0]),
+          limit,
         );
         for (const id of expired) {
-          await this.zrem(keys[1], id);
-          await this.hdel(keys[3], id);
-          if ((await this.hget(keys[2], id)) !== null) {
-            const stalls = Number((await this.hget(keys[4], id)) ?? '0') + 1;
-            await this.hset(keys[4], id, String(stalls));
-            await this.zadd(keys[0], this.serverNowMs, id);
+          await this.zrem(keys[10]!, id);
+          await this.hdel(keys[12]!, id);
+          const raw = await this.hget(keys[11]!, id);
+          if (raw !== null) {
+            const stalls = Number((await this.hget(keys[13]!, id)) ?? '0') + 1;
+            await this.hset(keys[13]!, id, String(stalls));
+            await this.zadd(keys[this.#priorityOf(raw)]!, this.serverNowMs, id);
           } else {
-            await this.zrem(keys[0], id);
-            await this.hdel(keys[4], id);
+            for (let p = 0; p < 10; p++) await this.zrem(keys[p]!, id);
+            await this.hdel(keys[13]!, id);
           }
         }
-        const ids = await this.zrangebyscore(
-          keys[0],
-          '-inf',
-          this.serverNowMs,
-          'LIMIT',
-          0,
-          Number(args[0]),
-        );
-        const out: [string, number, string][] = [];
-        for (const id of ids) {
-          await this.zrem(keys[0], id);
-          const raw = await this.hget(keys[2], id);
-          if (raw !== null) {
-            const sequence = (this.#sequences.get(keys[5]) ?? 0) + 1;
-            this.#sequences.set(keys[5], sequence);
-            const token = String(sequence);
-            await this.zadd(keys[1], this.serverNowMs + Number(args[1]), id);
-            await this.hset(keys[3], id, token);
-            out.push([raw, Number((await this.hget(keys[4], id)) ?? '0'), token]);
-          } else {
-            await this.zrem(keys[1], id);
-            await this.hdel(keys[3], id);
-            await this.hdel(keys[4], id);
+        let conflict = false;
+        let budget = limit;
+        if (args[3] === '1') {
+          // Mirrors the script: count the CALLER'S window; prune only entries
+          // older than the LONGEST duration any instance has used, kept as
+          // 'maxDurationMs' until the hash expires.
+          const now = this.serverNowMs;
+          const cfgMax = await this.hget(keys[16]!, 'max');
+          const cfgDur = await this.hget(keys[16]!, 'durationMs');
+          const cfgMaxDur = Number((await this.hget(keys[16]!, 'maxDurationMs')) ?? '0');
+          if (cfgMax !== null && (cfgMax !== String(args[4]) || cfgDur !== String(args[5]))) {
+            conflict = true;
+          }
+          let longest = Number(args[5]);
+          if (cfgMaxDur > longest) longest = cfgMaxDur;
+          await this.hset(keys[16]!, 'max', String(args[4]));
+          await this.hset(keys[16]!, 'durationMs', String(args[5]));
+          await this.hset(keys[16]!, 'maxDurationMs', String(longest));
+          const inWindow = (await this.zrangebyscore(keys[15]!, now - Number(args[5]), '+inf'))
+            .length;
+          const pruneList = await this.zrangebyscore(keys[15]!, '-inf', now - longest);
+          if (pruneList.length > 0) await this.zrem(keys[15]!, ...pruneList);
+          const room = Number(args[4]) - inWindow;
+          budget = Math.min(budget, Math.max(0, room));
+        }
+        if (conflict) out.push(RATE_CONFIG_CONFLICT);
+        let remaining = budget;
+        for (let p = 9; p >= 0 && remaining > 0; p--) {
+          const ids = await this.zrangebyscore(
+            keys[p]!,
+            '-inf',
+            this.serverNowMs,
+            'LIMIT',
+            0,
+            remaining,
+          );
+          for (const id of ids) {
+            if (remaining <= 0) break;
+            await this.zrem(keys[p]!, id);
+            const raw = await this.hget(keys[11]!, id);
+            if (raw !== null) {
+              const sequence = (this.#sequences.get(keys[14]!) ?? 0) + 1;
+              this.#sequences.set(keys[14]!, sequence);
+              const token = String(sequence);
+              await this.zadd(keys[10]!, this.serverNowMs + Number(args[1]), id);
+              await this.hset(keys[12]!, id, token);
+              if (args[3] === '1') await this.zadd(keys[15]!, this.serverNowMs, token);
+              const stalls = Number((await this.hget(keys[13]!, id)) ?? '0');
+              let payloadAttempts = 0;
+              try {
+                const decoded = JSON.parse(raw) as { attempts?: unknown };
+                payloadAttempts = typeof decoded.attempts === 'number' ? decoded.attempts : 0;
+              } catch {
+                // A payload that does not decode counts as attempts 0.
+              }
+              if (args[6] === '1') {
+                const recordKey = `${keys[17]!}${id}`;
+                await this.hset(recordKey, 'state', 'active');
+                // The SAME rule the script and the adapter apply:
+                // max(payloadAttempts, 1) + stalls (the stalls were
+                // seeded into the base and then added again).
+                await this.hset(
+                  recordKey,
+                  'attempts',
+                  String(Math.max(payloadAttempts, 1) + stalls),
+                );
+                if ((await this.hget(recordKey, 'enqueuedAt')) === null) {
+                  await this.hset(recordKey, 'enqueuedAt', String(this.serverNowMs));
+                }
+              }
+              out.push([raw, stalls, token]);
+              remaining--;
+            } else {
+              await this.zrem(keys[10]!, id);
+              await this.hdel(keys[12]!, id);
+              await this.hdel(keys[13]!, id);
+            }
           }
         }
         return out;
       }
-      case ACK_SCRIPT:
-        if ((await this.hget(keys[2], args[0])) !== args[1]) return 0;
-        await this.zrem(keys[0], args[0]);
-        await this.hdel(keys[1], args[0]);
-        await this.hdel(keys[2], args[0]);
-        await this.hdel(keys[3], args[0]);
+      case ACK_SCRIPT: {
+        // KEYS: processing, jobs, claims, stalls, record prefix. ARGV: id,
+        // token, resultJson, failureName, recordsEnabled, retainCompletedMs.
+        if ((await this.hget(keys[2]!, args[0]!)) !== args[1]) return 0;
+        await this.zrem(keys[0]!, String(args[0]));
+        await this.hdel(keys[1]!, String(args[0]));
+        await this.hdel(keys[2]!, String(args[0]));
+        await this.hdel(keys[3]!, String(args[0]));
+        if (args[4] === '1') {
+          const recordKey = `${keys[4]!}${String(args[0])}`;
+          await this.hset(recordKey, 'state', 'completed');
+          await this.hset(recordKey, 'finishedAt', String(this.serverNowMs));
+          if (args[2] !== '') await this.hset(recordKey, 'result', String(args[2]));
+          if (args[3] !== '') await this.hset(recordKey, 'failure', String(args[3]));
+          await this.pexpire(recordKey, Number(args[5]));
+        }
         return 1;
-      case REQUEUE_SCRIPT:
-        if ((await this.hget(keys[3], args[0])) !== args[3]) return 0;
-        await this.hset(keys[0], args[0], args[1]);
-        await this.zrem(keys[1], args[0]);
-        await this.zadd(keys[2], Number(args[2]), args[0]);
-        await this.hdel(keys[3], args[0]);
-        await this.hdel(keys[4], args[0]);
+      }
+      case REQUEUE_SCRIPT: {
+        // KEYS: jobs, processing, ready levels 0-9, claims, stalls, record
+        // prefix. ARGV: id, payload, availableAtMs, token, recordsEnabled,
+        // attempts.
+        if ((await this.hget(keys[12]!, args[0]!)) !== args[3]) return 0;
+        const prio = this.#priorityOf(String(args[1]));
+        await this.hset(keys[0]!, args[0]!, String(args[1]));
+        await this.zrem(keys[1]!, String(args[0]));
+        await this.zadd(keys[2 + prio]!, Number(args[2]), String(args[0]));
+        await this.hdel(keys[12]!, String(args[0]));
+        await this.hdel(keys[13]!, String(args[0]));
+        if (args[4] === '1') {
+          const recordKey = `${keys[14]!}${String(args[0])}`;
+          await this.hset(recordKey, 'state', 'delayed');
+          await this.hset(recordKey, 'attempts', String(args[5]));
+        }
         return 1;
+      }
       case DEAD_LETTER_SCRIPT: {
-        if ((await this.hget(keys[4], args[0])) !== args[3]) return 0;
-        await this.zrem(keys[0], args[0]);
-        await this.hdel(keys[4], args[0]);
-        await this.hdel(keys[5], args[0]);
+        // KEYS: processing, dead, jobs, dead-jobs, claims, stalls, record
+        // prefix. ARGV: id, nowMs, move, token, recordsEnabled, failureName,
+        // retainFailedMs.
+        if ((await this.hget(keys[4]!, args[0]!)) !== args[3]) return 0;
+        await this.zrem(keys[0]!, String(args[0]));
+        await this.hdel(keys[4]!, String(args[0]));
+        await this.hdel(keys[5]!, String(args[0]));
         if (args[2] === '1') {
-          const raw = await this.hget(keys[2], args[0]);
+          const raw = await this.hget(keys[2]!, String(args[0]));
           if (raw !== null) {
-            await this.hset(keys[3], args[0], raw);
-            await this.hdel(keys[2], args[0]);
+            await this.hset(keys[3]!, String(args[0]), raw);
+            await this.hdel(keys[2]!, String(args[0]));
           }
         }
-        await this.zadd(keys[1], Number(args[1]), args[0]);
+        await this.zadd(keys[1]!, Number(args[1]), String(args[0]));
+        if (args[4] === '1') {
+          const recordKey = `${keys[6]!}${String(args[0])}`;
+          await this.hset(recordKey, 'state', 'failed');
+          await this.hset(recordKey, 'finishedAt', String(args[1]));
+          if (args[5] !== '') await this.hset(recordKey, 'failure', String(args[5]));
+          await this.pexpire(recordKey, Number(args[6]));
+        }
         return 1;
+      }
+      case UPDATE_PROGRESS_SCRIPT: {
+        // KEYS: claims, record prefix. ARGV: id, token, progressJson.
+        if ((await this.hget(keys[0]!, args[0]!)) !== args[1]) return 0;
+        await this.hset(`${keys[1]!}${String(args[0])}`, 'progress', String(args[2]));
+        return 1;
+      }
+      case DEPTHS_SCRIPT: {
+        // KEYS: ready levels 0-9, processing, dead.
+        let ready = 0;
+        for (let p = 0; p < 10; p++) ready += await this.zcard(keys[p]!);
+        return [ready, await this.zcard(keys[10]!), await this.zcard(keys[11]!)];
+      }
+      case GET_RECORD_SCRIPT: {
+        // KEYS: the record hash. Returns the flat HGETALL list.
+        const hash = await this.hgetall(keys[0]!);
+        const flat: string[] = [];
+        for (const [field, value] of Object.entries(hash)) {
+          flat.push(field, value);
+        }
+        return flat;
       }
       case EXTEND_SCRIPT:
         if ((await this.hget(keys[1], args[0])) !== args[1]) return 0;

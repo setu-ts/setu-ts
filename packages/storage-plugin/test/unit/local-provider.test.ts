@@ -4,10 +4,71 @@
  *
  * @module
  */
+import { lstat, mkdir, readdir, rm, symlink } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
+import { createNodeRuntimeServices } from '@setu-ts/runtime';
+import { tempDir } from '../../../../test/node-helpers.ts';
 import { LocalStorageProvider } from '../../src/providers/local-provider.ts';
 
 describe('LocalStorageProvider', () => {
+  it('replaces a dangling file symlink and leaves its target absent', async () => {
+    const directory = await tempDir({ prefix: 'setu-local-put-' });
+    const root = `${directory}/root`;
+    const path = `${root}/object`;
+    const outside = `${directory}/outside`;
+    const runtime = await createNodeRuntimeServices();
+    const provider = new LocalStorageProvider(runtime.fs, { rootDir: root });
+    try {
+      await mkdir(outside);
+      await provider.connect();
+      await symlink(`${outside}/missing`, path);
+      const data = new Uint8Array([1, 2, 3]);
+      await provider.put('object', data);
+      expect(await readdir(outside)).toEqual([]);
+      expect((await lstat(path)).isFile()).toBe(true);
+      expect(new Uint8Array((await provider.get('object'))!)).toEqual(data);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses buffered writes when the filesystem cannot rename', async () => {
+    const { fs, store } = makeFakeFs();
+    const withoutRename = { ...fs };
+    delete withoutRename.rename;
+    const provider = new LocalStorageProvider(withoutRename, { rootDir: '/root' });
+    await expect(provider.put('object', new Uint8Array([1]))).rejects.toMatchObject({
+      provider: 'local',
+      operation: 'put',
+    });
+    expect(store.size).toBe(0);
+  });
+
+  it.each([false, true])(
+    'preserves the rename error when cleanup failure is %s',
+    async (failCleanup) => {
+      const { fs, store } = makeFakeFs();
+      const failure = new Error('rename failed');
+      const provider = new LocalStorageProvider(
+        {
+          ...fs,
+          rename: () => Promise.reject(failure),
+          rm: (file) => {
+            if (failCleanup) return Promise.reject(new Error('cleanup failed'));
+            return fs.rm(file);
+          },
+        },
+        { rootDir: '/root' },
+      );
+      const key = '/root/object';
+      const original = new Uint8Array([1]);
+      store.set(key, original);
+      await expect(provider.put('object', new Uint8Array([2]))).rejects.toBe(failure);
+      expect(store.get(key)).toBe(original);
+      expect(store.size).toBe(failCleanup ? 2 : 1);
+    },
+  );
+
   function makeFakeFs(options?: { readonly writable?: boolean }) {
     const store = new Map<string, Uint8Array>();
     /** Directories `mkdir` has created — a real fs reports these to `stat`. */
@@ -52,6 +113,14 @@ describe('LocalStorageProvider', () => {
           if (!store.has(path))
             throw Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' });
           store.delete(path);
+          return Promise.resolve();
+        },
+        rename(from: string, to: string): Promise<void> {
+          const data = store.get(from);
+          if (data === undefined)
+            throw Object.assign(new Error(`ENOENT: ${from}`), { code: 'ENOENT' });
+          store.delete(from);
+          store.set(to, data);
           return Promise.resolve();
         },
         realPath(p: string): Promise<string> {
@@ -229,6 +298,11 @@ describe('LocalStorageProvider', () => {
       rm(path: string) {
         if (!store.has(path)) throw Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' });
         store.delete(path);
+        return Promise.resolve();
+      },
+      rename(from: string, to: string) {
+        store.set(to, store.get(from)!);
+        store.delete(from);
         return Promise.resolve();
       },
       // No realPath method — forces lexical containment.

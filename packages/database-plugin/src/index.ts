@@ -221,6 +221,14 @@ export { createDatabaseInboxStore } from './inbox/database-inbox-store.ts';
 export type { DatabaseInboxStoreOptions } from './inbox/database-inbox-store.ts';
 export { InboxStoreUnavailableError } from './inbox/errors.ts';
 
+// Notification store bridge (M149) — the shipped `INotificationStore` over
+// `IDatabaseService`, for the notification plugin's `{ provider: 'store' }`
+// channel. The store class stays internal: it reaches an application only as
+// `INotificationStore`.
+export { createDatabaseNotificationStore } from './notifications/database-notification-store.ts';
+export type { DatabaseNotificationStoreOptions } from './notifications/database-notification-store.ts';
+export { NotificationStoreUnavailableError } from './notifications/errors.ts';
+
 // Tier-C idempotency store bridge (M109b) — the shipped
 // `ITransactionalIdempotencyStore` over `IDatabaseService`, for the idempotency
 // plugin's `transactional.store` option. The store class stays internal: it

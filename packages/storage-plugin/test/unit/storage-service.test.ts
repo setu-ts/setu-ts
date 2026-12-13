@@ -39,6 +39,21 @@ function createFakeProvider(partial?: Partial<StorageProvider>): StorageProvider
 }
 
 describe('StorageService', () => {
+  it('names missing upload capabilities on an unlabelled custom provider', async () => {
+    const provider = createFakeProvider();
+    const storage = new StorageService(provider);
+    const body = new ReadableStream<Uint8Array>();
+    await expect(storage.putStream('key', body)).rejects.toMatchObject({
+      provider: 'unknown',
+      operation: 'putStream',
+    });
+    await expect(storage.getSignedUploadUrl('key', { expiresIn: 60 })).rejects.toMatchObject({
+      provider: 'unknown',
+      operation: 'getSignedUploadUrl',
+    });
+    expect(body.locked).toBe(false);
+  });
+
   describe('get', () => {
     it('delegates to provider.get when present', async () => {
       const data = new Uint8Array([1, 2, 3]);

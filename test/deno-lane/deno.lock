@@ -12,6 +12,8 @@
     "npm:@aws-sdk/client-secrets-manager@3": "3.1149.0",
     "npm:@aws-sdk/client-sns@3": "3.1149.0",
     "npm:@aws-sdk/client-sqs@3": "3.1149.0",
+    "npm:@aws-sdk/lib-storage@3": "3.1149.0_@aws-sdk+client-s3@3.1149.0",
+    "npm:@aws-sdk/s3-presigned-post@3": "3.1149.0",
     "npm:@aws-sdk/s3-request-presigner@3": "3.1149.0",
     "npm:@azure/cosmos@4": "4.10.1",
     "npm:@azure/identity@4": "4.14.1",
@@ -305,6 +307,18 @@
         "tslib@2.8.1"
       ]
     },
+    "@aws-sdk/lib-storage@3.1149.0_@aws-sdk+client-s3@3.1149.0": {
+      "integrity": "sha512-VMEpCenNXsw246DcJwgru+hCMJox4/l5S5CdxdUuRv4Tw4dNZQ9twNZJe7Vg6tc+X0nKvD5H5S9Udp+TKD7NEg==",
+      "dependencies": [
+        "@aws-sdk/client-s3",
+        "@smithy/core",
+        "@smithy/types",
+        "buffer",
+        "events",
+        "stream-browserify",
+        "tslib"
+      ]
+    },
     "@aws-sdk/middleware-endpoint-discovery@3.972.32": {
       "integrity": "sha512-SshKt+B6n8Nn7EHs8aRs1Ye+GJmgeX0lq1lIIV7R5tRZdTGBMzO+nXqvWMTxfN5UmNYYfSBRJbbwbl0xevusFg==",
       "dependencies": [
@@ -346,6 +360,18 @@
         "@smithy/node-http-handler",
         "@smithy/types",
         "tslib@2.8.1"
+      ]
+    },
+    "@aws-sdk/s3-presigned-post@3.1149.0": {
+      "integrity": "sha512-QIHgXjkhOt48E+YFfQ8DSm/jtvrvUWvxwTDBIC4zpNtMb8V/CqYgXx5vO2UdhamiaQN6+hXV3tC1dq1m0PaJzw==",
+      "dependencies": [
+        "@aws-sdk/client-s3",
+        "@aws-sdk/core",
+        "@aws-sdk/types",
+        "@smithy/core",
+        "@smithy/signature-v4",
+        "@smithy/types",
+        "tslib"
       ]
     },
     "@aws-sdk/s3-request-presigner@3.1149.0": {
@@ -1929,6 +1955,13 @@
     "buffer-more-ints@1.0.0": {
       "integrity": "sha512-EMetuGFz5SLsT0QTnXzINh4Ksr+oo4i+UGTXEshiGCQWnsgSs7ZhJ8fzlwQ+OzEMs0MpDAMr1hxnblp5a4vcHg=="
     },
+    "buffer@5.6.0": {
+      "integrity": "sha512-/gDYp/UtU0eA1ys8bOs9J6a+E/KWIY+DZ+Q2WESNUA0jFRsJOc0SNUO6xJ5SGA1xueg3NL65W6s+NY5l9cunuw==",
+      "dependencies": [
+        "base64-js",
+        "ieee754"
+      ]
+    },
     "bundle-name@4.1.1": {
       "integrity": "sha512-DdH81/zPLVS11EUgWq3tEu/xn+EzljlMYooDNdzWEnFha3R3NBMpMV1UqYIpjYHV/SgpFKMIX1Oh7o06SjM/oA==",
       "dependencies": [
@@ -2554,6 +2587,9 @@
         "agent-base@7.1.4",
         "debug"
       ]
+    },
+    "ieee754@1.2.1": {
+      "integrity": "sha512-dcyqhDvX1C46lXZcVqCpK+FtMRQVdIMN6/Df5js2zouUsqG7I6sFxitIC+7KYK29KdXOLHdu9zL4sFnoVQnqaA=="
     },
     "import-in-the-middle@3.5.2": {
       "integrity": "sha512-WseIA/4o56+GYO3RmlOPvejYi771OFeJEeK/ejROsr9bdjW+E5NXTOD1Di8TL40Qgg3JJX9aa97Hf8iiSVIKZw==",
@@ -3375,6 +3411,13 @@
     "std-env@4.3.0": {
       "integrity": "sha512-OtU/EgQ1kIm5KwqQpBC6ZEMXrZRui11w8zgfTWp8cdO9B8OaPsbA8bTHO2P+HNo1VlUTGMVBwPhydu6poeXiag=="
     },
+    "stream-browserify@3.0.0": {
+      "integrity": "sha512-H73RAHsVBapbim0tU2JwwOiXUj+fikfiaoYAKHF3VJfA0pe2BCzkhAHBlLG6REzE+2WNZcxOXjK7lkso+9euLA==",
+      "dependencies": [
+        "inherits",
+        "readable-stream"
+      ]
+    },
     "stream-events@1.0.5": {
       "integrity": "sha512-E1GUzBSgvct8Jsb3v2X15pjzN1tYebtbLaMg+eBOUOAxgbLoSbT2NS91ckc5lJD1KfLjId+jXJRgo0qnV5Nerg==",
       "dependencies": [
@@ -4077,6 +4120,8 @@
       "jsr:@setu-ts/storage-plugin@0.13.0": {
         "dependencies": [
           "npm:@aws-sdk/client-s3@3",
+          "npm:@aws-sdk/lib-storage@3",
+          "npm:@aws-sdk/s3-presigned-post@3",
           "npm:@aws-sdk/s3-request-presigner@3",
           "npm:@azure/storage-blob@12",
           "npm:@google-cloud/storage@^7.18.0",

@@ -1,6 +1,9 @@
 import { wantsFanOut, markFanOut, fanOutName } from './fan-out.ts';
 import { createCachedProbe, withDeadline, resolveProbeTiming } from '@setu-ts/common';
 import type {
+  BatchMessage,
+  BatchMessageHandler,
+  BatchSubscribeOptions,
   ISubscription,
   MessageHandler,
   MessageMetadata,
@@ -9,13 +12,18 @@ import type {
   RequestOptions,
   SubscribeOptions,
 } from '@setu-ts/common';
+import { parseBatchSubscribeOptions, ScheduledDeliveryUnsupportedError } from '@setu-ts/common';
 import type { IRuntimeServices } from '@setu-ts/common';
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 import type { ISerializer } from '../serializers/serializer.ts';
 import type { MessageBrokerAdapter } from './message-broker.ts';
 import { createTopicInbox, REPLY_INBOX_TRANSIENT } from './inbox.ts';
 import type { InternalSubscribeOptions } from './inbox.ts';
-import { buildTransportHeaders, validatePublishOptions } from './publish-options.ts';
+import {
+  buildTransportHeaders,
+  scheduledInstant,
+  validatePublishOptions,
+} from './publish-options.ts';
 import { RequestReplyCore } from './request-reply-core.ts';
 import { ReconnectSupervisor } from '@setu-ts/common';
 import type { INatsConnection, INatsHeaders, NatsOptions } from '../interfaces/index.ts';
@@ -44,6 +52,58 @@ const NATS_MSG_ID_HEADER = 'Nats-Msg-Id';
 
 /** JetStream API error code for "consumer already exists" (probed, nats-server 2.14). */
 const CONSUMER_EXISTS_ERR_CODE = 10148;
+
+/**
+ * The shortest `expires` a JetStream pull `fetch` accepts: nats 2.29.3's
+ * `PullConsumerMessagesImpl` refuses a shorter one in its constructor
+ * (`lib/jetstream/consumer.js`, "expires should be at least 1000ms").
+ */
+const NATS_MIN_FETCH_EXPIRES_MS = 1000;
+
+/**
+ * The subject space JetStream message schedules occupy for ONE stream (M149
+ * D7 R7, I9): `_setu_sched.<stream>.`. A delayed publish goes to its OWN
+ * subject here, never to the topic itself, so a consumer filtered on the topic
+ * never sees the scheduling message. The space is per stream because NATS
+ * refuses two streams whose subjects overlap: one fixed `_setu_sched.>` let
+ * only one broker-created stream exist per server. A stream name cannot
+ * contain `.`, `*`, `>`, `/`, `\` or whitespace (nats.js refuses them before the wire,
+ * and so does the server), so `<stream>` is always one subject token.
+ *
+ * @param streamName - The broker's JetStream stream name
+ * @returns The stream's wildcard (what the stream captures) and the subject
+ *   builder for one delayed publish (`_setu_sched.<stream>.<topic>.<uuid>`)
+ * @since 0.14.0
+ * @internal
+ */
+export function scheduleSubjects(streamName: string): {
+  readonly wildcard: string;
+  readonly subject: (topic: string, id: string) => string;
+} {
+  const space = `_setu_sched.${streamName}.`;
+  return { wildcard: `${space}>`, subject: (topic, id) => `${space}${topic}.${id}` };
+}
+
+/** The JetStream header carrying the schedule trigger. @since 0.14.0 */
+const NATS_SCHEDULE_HEADER = 'Nats-Schedule';
+
+/** The JetStream header naming the subject a scheduled message is redelivered to. @since 0.14.0 */
+const NATS_SCHEDULE_TARGET_HEADER = 'Nats-Schedule-Target';
+
+/**
+ * The two stream settings scheduled delivery requires, named together in the
+ * refusal so the operator knows exactly what an existing stream lacks (R7):
+ * the stream's own schedule subject space (I9) and `allow_msg_schedules`.
+ *
+ * @param streamName - The broker's JetStream stream name
+ * @returns The refusal detail naming both settings
+ * @since 0.14.0
+ */
+function scheduleSettingsDetail(streamName: string): string {
+  return `scheduled delivery needs both the ${JSON.stringify(
+    scheduleSubjects(streamName).wildcard,
+  )} subject and allow_msg_schedules: true`;
+}
 
 /** The fields of a consumer's config that decide whether this queue may attach. */
 interface ConsumerIdentity {
@@ -211,6 +271,31 @@ function describePublishRefusal(topic: string, error: unknown): string {
 }
 
 /**
+ * Reads a stream's config and answers whether scheduled delivery (M149 D7,
+ * R7) works on it: the stream must capture its own `_setu_sched.<stream>.>`
+ * subject space (I9) AND allow message schedules. A config that cannot be read
+ * is `unsupported` — fail closed, never guess.
+ *
+ * @param info - The value `streams.info` (or `streams.add`) resolved to
+ * @param streamName - The broker's JetStream stream name
+ * @returns `'supported'` when both settings are present, else `'unsupported'`
+ * @since 0.14.0
+ */
+function streamScheduleSupport(info: unknown, streamName: string): 'supported' | 'unsupported' {
+  const config = (info as { config?: unknown } | null)?.config;
+  if (typeof config !== 'object' || config === null) return 'unsupported';
+  const { subjects, allow_msg_schedules } = config as {
+    subjects?: unknown;
+    allow_msg_schedules?: unknown;
+  };
+  if (allow_msg_schedules !== true) return 'unsupported';
+  if (!Array.isArray(subjects) || !subjects.includes(scheduleSubjects(streamName).wildcard)) {
+    return 'unsupported';
+  }
+  return 'supported';
+}
+
+/**
  * NATS JetStream message broker implementation.
  *
  * @since 0.1.0
@@ -235,6 +320,15 @@ export class NatsBroker implements MessageBrokerAdapter {
   #ready = false;
   #activeConsumers: Map<string, ActiveConsumer>;
   #generation = 0;
+  /**
+   * Whether the stream allows scheduled delivery (M149 D7, R7): `supported`
+   * only when the config of the stream the SERVER created — read from the
+   * `streams.add` result (or one `streams.info` when that result carries no
+   * config), or an existing stream's config — carries both schedule settings;
+   * otherwise `unsupported`, and the FIRST delayed publish is refused. Set at
+   * connect, read at publish — an existing stream is never updated in place.
+   */
+  #scheduleSupport: 'supported' | 'unsupported' = 'unsupported';
   /** Consumer name → raw queue for this broker's own subscriptions (M101b collision refusal). */
   #consumerQueues = new Map<string, string>();
   #rr: RequestReplyCore;
@@ -372,7 +466,11 @@ export class NatsBroker implements MessageBrokerAdapter {
     const jsmTyped = jsm as unknown as {
       streams: {
         info(name: string): Promise<unknown>;
-        add(config: { name: string; subjects: string[] }): Promise<unknown>;
+        add(config: {
+          name: string;
+          subjects: string[];
+          allow_msg_schedules?: boolean;
+        }): Promise<unknown>;
       };
     };
 
@@ -381,8 +479,9 @@ export class NatsBroker implements MessageBrokerAdapter {
     // a warm server exercises nothing (X28-2: that is how the catch-all
     // subject shipped and stayed).
     let streamExists = false;
+    let existingInfo: unknown;
     try {
-      await jsmTyped.streams.info(this.#streamName);
+      existingInfo = await jsmTyped.streams.info(this.#streamName);
       streamExists = true;
     } catch (err) {
       const e = err as Error;
@@ -403,14 +502,37 @@ export class NatsBroker implements MessageBrokerAdapter {
       if (this.#streamSubjects === undefined) {
         throw new JetStreamStreamError(this.#streamName);
       }
+      let added: unknown;
       try {
-        await jsmTyped.streams.add({
+        added = await jsmTyped.streams.add({
           name: this.#streamName,
-          subjects: [...this.#streamSubjects],
+          // M149 D7 (R7): a stream THIS broker creates captures the schedule
+          // subject space and allows message schedules, so a delayed publish
+          // works without any out-of-band stream setup.
+          subjects: [...this.#streamSubjects, scheduleSubjects(this.#streamName).wildcard],
+          allow_msg_schedules: true,
         });
       } catch (err) {
         throw new JetStreamStreamError(this.#streamName, err);
       }
+      // M149 D7 (R7): support is derived from what the SERVER actually created,
+      // never from the config this broker requested — a server that ignores
+      // `allow_msg_schedules` would otherwise hold every delayed message on a
+      // `_setu_sched.<stream>.*` subject forever. `add` resolves to a StreamInfo
+      // carrying a config; a result with no config falls back to one
+      // `streams.info` read.
+      const addedConfig = (added as { config?: unknown } | null)?.config;
+      this.#scheduleSupport =
+        addedConfig === undefined
+          ? streamScheduleSupport(await jsmTyped.streams.info(this.#streamName), this.#streamName)
+          : streamScheduleSupport(added, this.#streamName);
+    } else {
+      // M149 D7 (R7): an EXISTING stream is never updated in place — an
+      // update would enable rollup and clear `DenyPurge`. Whether scheduled
+      // delivery works is READ from its config once, here, and the first
+      // delayed publish refuses with the named error when both settings are
+      // absent. An app that never delays is unaffected either way.
+      this.#scheduleSupport = streamScheduleSupport(existingInfo, this.#streamName);
     }
 
     // Get JetStream instance unconditionally
@@ -553,13 +675,24 @@ export class NatsBroker implements MessageBrokerAdapter {
   /**
    * Publishes a message to a subject (topic).
    *
+   * A `delayMs` above 0 (M149 D7) is delivered through a JetStream message
+   * schedule: the message rides its own `_setu_sched.<stream>.<topic>.<uuid>` subject
+   * and the server redelivers it to the topic at the scheduled instant. The
+   * stream must capture the schedule space and allow schedules — an existing
+   * stream without both is never updated in place.
+   *
    * @typeParam T - The message payload type
    * @param topic - The subject to publish to
    * @param message - The message payload
-   * @param options - Optional publish headers, ordering key and de-duplication id
+   * @param options - Optional publish headers, ordering key, de-duplication id
+   *   and delay
    * @returns Resolves when published
    * @throws {PublishTimeoutError} When the acknowledgement exceeds publishTimeoutMs;
    *   the message may still be delivered
+   * @throws {ScheduledDeliveryUnsupportedError} When `delayMs` is above 0 and
+   *   the stream does not both capture `_setu_sched.<stream>.>` and allow message schedules
+   * @throws {RangeError} As a rejected promise when `delayMs` puts the scheduled
+   *   instant past the latest instant a `Date` can hold
    * @since 0.1.0
    */
   publish<T>(topic: string, message: T, options?: PublishOptions): Promise<void> {
@@ -586,7 +719,32 @@ export class NatsBroker implements MessageBrokerAdapter {
       throw new Error('NatsBroker is not connected');
     }
     const validated = await validatePublishOptions(options);
-    const wireHeaders = buildTransportHeaders(validated, headers);
+
+    // M149 D7 (R7): a delayed publish does NOT go to the topic. It goes to its
+    // OWN `_setu_sched.<stream>.<topic>.<uuid>` subject carrying `Nats-Schedule: @at
+    // <RFC 3339 UTC>` and `Nats-Schedule-Target: <topic>`, so the server holds
+    // it and redelivers it to the topic at the scheduled instant. A consumer
+    // filtered on the topic never sees the scheduling message. The schedule
+    // headers are framework-owned (`nats-` is reserved from callers).
+    let publishSubject = topic;
+    let frameworkHeaders = headers;
+    if (validated.delayMs !== undefined) {
+      if (this.#scheduleSupport !== 'supported') {
+        throw new ScheduledDeliveryUnsupportedError(
+          'nats',
+          `the stream ${JSON.stringify(this.#streamName)} ${scheduleSettingsDetail(this.#streamName)}; the stream ` +
+            'is never updated in place — an update would enable rollup and clear DenyPurge',
+        );
+      }
+      const at = scheduledInstant('NatsBroker', this.#runtime.now(), validated.delayMs);
+      publishSubject = scheduleSubjects(this.#streamName).subject(topic, this.#runtime.uuid());
+      frameworkHeaders = {
+        ...headers,
+        [NATS_SCHEDULE_HEADER]: `@at ${at.toISOString()}`,
+        [NATS_SCHEDULE_TARGET_HEADER]: topic,
+      };
+    }
+    const wireHeaders = buildTransportHeaders(validated, frameworkHeaders);
     const serialized = this.#serializer.serialize(message);
     const encoder = new TextEncoder();
     const data = encoder.encode(serialized);
@@ -605,6 +763,19 @@ export class NatsBroker implements MessageBrokerAdapter {
       ): Promise<unknown>;
     };
     const natsHeaders = this.#headersFactory?.();
+    // A delayed publish is meaningless without the header channel: the
+    // schedule trigger and target ride `Nats-Schedule`/`Nats-Schedule-Target`,
+    // and an injected client with no `headersFactory` cannot carry them, so the
+    // message would be stored on a `_setu_sched.<stream>.*` subject no consumer filters
+    // and never redelivered. Refuse rather than lose it silently.
+    if (validated.delayMs !== undefined && natsHeaders === undefined) {
+      throw new ScheduledDeliveryUnsupportedError(
+        'nats',
+        'an injected NATS client without a headersFactory cannot carry the Nats-Schedule ' +
+          'headers a delayed publish needs; pass NatsOptions.headersFactory (for example ' +
+          '`() => nats.headers()`)',
+      );
+    }
     const publishOptions: { timeout: number; headers?: INatsHeaders; msgID?: string } = {
       timeout: this.#publishTimeoutMs || 2147483647,
     };
@@ -634,7 +805,7 @@ export class NatsBroker implements MessageBrokerAdapter {
         { topic, timeoutMs: this.#publishTimeoutMs },
       );
     try {
-      await withDeadline(() => realJs.publish(topic, data, publishOptions), {
+      await withDeadline(() => realJs.publish(publishSubject, data, publishOptions), {
         timeoutMs: this.#publishTimeoutMs,
         onTimeout: timeoutError,
         timing: resolveProbeTiming(this.#runtime),
@@ -814,18 +985,7 @@ export class NatsBroker implements MessageBrokerAdapter {
           const content = new TextDecoder().decode(msgTyped.data);
           const deserialized = this.#serializer.deserialize<T>(content);
 
-          const nanos = msgTyped.info?.timestampNanos;
-          const metadata: MessageMetadata = {
-            topic,
-            messageId: String(msgTyped.seq),
-            // Divide through BigInt: the nanosecond epoch exceeds the float
-            // safe-integer range, and an Invalid Date must never reach a
-            // handler as `metadata.timestamp`.
-            ...(nanos !== undefined
-              ? { timestamp: new Date(Number(BigInt(nanos) / 1_000_000n)) }
-              : {}),
-            headers: toHeaderRecord(msgTyped.headers),
-          };
+          const metadata = natsDeliveryMetadata(topic, msgTyped);
 
           const handlerResult = handler(deserialized, metadata);
           if (handlerResult instanceof Promise) {
@@ -972,6 +1132,325 @@ export class NatsBroker implements MessageBrokerAdapter {
   }
 
   /**
+   * Subscribes to a topic in batches through a pull consumer's `fetch`
+   * (M149 D8). Each pass fetches up to `maxSize` messages with a server-bounded
+   * wait of `maxWaitMs` (`expires`), so a partial batch is delivered after the
+   * wait instead of blocking until the batch is full. The server's
+   * `max_messages` bound — and the read loop's `maxSize` skip — keep every
+   * delivered batch within `maxSize`, so R6's splitter is not needed here.
+   *
+   * The consumer is filtered on the TOPIC subject only, so a message
+   * published through the stream's `_setu_sched.<stream>.*` schedule space (M149 D7, I9) never
+   * reaches it before its scheduled instant — the server redelivers a
+   * scheduled message to its `Nats-Schedule-Target` subject at the scheduled
+   * time, and only then does this consumer see it.
+   *
+   * Settlement is per batch: a resolved handler acknowledges every message; a
+   * throw (or an undecodable payload) fails every message through this
+   * broker's existing failure path — one error report, then `nak`, which
+   * redelivers while the stream retains the message.
+   *
+   * `maxWaitMs` must be at least 1000 on NATS: it is the fetch's `expires`,
+   * and the nats client refuses an `expires` below 1000 ms. A shorter wait is
+   * refused here, before anything subscribes, rather than accepted and then
+   * never consuming.
+   *
+   * The fetch loop recovers the way the per-message consumer does: a fetch
+   * that ends with an error (JetStream restarting, the consumer deleted) or a
+   * refused acknowledgement is reported, and after `reconnect.waitMs` the
+   * consumer is re-created and read again, until `unsubscribe` or
+   * `disconnect`. A `fanOut` subscription's consumer is transient, as
+   * `subscribe`'s is: ephemeral, reaped by the server once idle, and deleted
+   * on `unsubscribe`.
+   *
+   * @typeParam T - The message payload type
+   * @param topic - The subject to subscribe to
+   * @param handler - The handler to invoke per batch
+   * @param options - Batch bounds and consumer-group options
+   * @returns The subscription handle
+   * @throws {RangeError} As a rejected promise when the batch bounds are out
+   *   of range, or `maxWaitMs` is below 1000, before anything subscribes
+   * @throws {NatsConsumerNameCollisionError} When the queue's consumer name
+   *   already belongs to a different queue or topic
+   * @since 0.14.0
+   */
+  async subscribeBatch<T>(
+    topic: string,
+    handler: BatchMessageHandler<T>,
+    options?: BatchSubscribeOptions,
+  ): Promise<ISubscription> {
+    const bounds = parseBatchSubscribeOptions(options);
+    if (bounds.maxWaitMs < NATS_MIN_FETCH_EXPIRES_MS) {
+      throw new RangeError(
+        `NatsBroker: batch subscribe options maxWaitMs must be at least ${NATS_MIN_FETCH_EXPIRES_MS} on NATS, the shortest JetStream fetch expiry`,
+      );
+    }
+    const independent = wantsFanOut(options);
+    const generation = this.#generation;
+    if (!this.#connection) {
+      throw new Error('NatsBroker is not connected');
+    }
+
+    const subscriptionId = this.#runtime.uuid();
+    const queue = independent
+      ? fanOutName(this.#defaultQueue, this.#runtime.uuid())
+      : (options?.queue ?? `${this.#defaultQueue}.${topic}`);
+    const consumerName = toJetStreamConsumerName(queue);
+    const mappedQueue = this.#consumerQueues.get(consumerName);
+    if (!independent && mappedQueue !== undefined && mappedQueue !== queue) {
+      throw new NatsConsumerNameCollisionError(queue, mappedQueue, consumerName);
+    }
+
+    const realConn = this.#connection as unknown as { jetstreamManager(): Promise<unknown> };
+    const jsm = await realConn.jetstreamManager();
+    const jsmTyped = jsm as unknown as {
+      consumers: {
+        add(stream: string, config: unknown): Promise<unknown>;
+        info(stream: string, name: string): Promise<{ config: ConsumerIdentity }>;
+        delete(stream: string, name: string): Promise<unknown>;
+      };
+    };
+
+    // The same consumer shapes `subscribe` creates, read through `fetch`
+    // instead of a push callback: a group's consumer is durable, filtered on
+    // the topic, with explicit acks; a fan-out consumer is TRANSIENT exactly as
+    // `subscribe`'s is — ephemeral, reaped by the server after
+    // `inactive_threshold`, deleted on close, and never mapped to a queue — so
+    // each fan-out subscription leaves no durable consumer behind.
+    const consumerConfig = {
+      name: consumerName,
+      filter_subject: topic,
+      ack_policy: 'explicit',
+      ...(independent
+        ? { deliver_policy: 'new', inactive_threshold: INBOX_INACTIVE_THRESHOLD_NS }
+        : {
+            durable_name: consumerName,
+            metadata: { [QUEUE_METADATA_KEY]: queue },
+            ...(options?.queue === undefined ? { deliver_policy: 'new' } : {}),
+          }),
+    };
+    /**
+     * Creates the consumer, or for a group adopts the durable already holding
+     * the name, only when it belongs to the same queue and filters the same
+     * topic; anything else is a name collision. Both the subscribe and every
+     * recovery run this one check.
+     */
+    const ensureConsumer = async (): Promise<void> => {
+      try {
+        await jsmTyped.consumers.add(this.#streamName, consumerConfig);
+      } catch (err) {
+        if (independent || !isConsumerExistsError(err)) throw err;
+        const { config } = await jsmTyped.consumers.info(this.#streamName, consumerName);
+        const owner = config.metadata?.[QUEUE_METADATA_KEY] ?? config.durable_name ?? consumerName;
+        if (owner !== queue || config.filter_subject !== topic) {
+          throw new NatsConsumerNameCollisionError(queue, owner, consumerName);
+        }
+      }
+    };
+    await ensureConsumer();
+    if (!independent) this.#consumerQueues.set(consumerName, queue);
+
+    const realJsTyped = this.#js as unknown as {
+      consumers: { get(stream: string, consumer: string): Promise<unknown> };
+    };
+    type Fetchable = {
+      fetch(opts: { max_messages: number; expires: number }): Promise<NatsFetchHandle>;
+    };
+    const consumer = await realJsTyped.consumers.get(this.#streamName, consumerName);
+    let fetchable = consumer as unknown as Fetchable;
+
+    let active = true;
+    let current: NatsFetchHandle | undefined;
+    let cancelRetry: (() => void) | undefined;
+
+    const closeHandle = async (handle: NatsFetchHandle | undefined): Promise<void> => {
+      if (handle === undefined) return;
+      try {
+        await handle.close();
+      } catch {
+        // Best effort: the loop exits on `active` either way.
+      }
+    };
+
+    const deleteConsumer = async (): Promise<void> => {
+      try {
+        await withDeadline(() => jsmTyped.consumers.delete(this.#streamName, consumerName), {
+          timeoutMs: 2000,
+          onTimeout: () => new Error('NATS fan-out batch consumer delete exceeded 2000 ms'),
+          timing: resolveProbeTiming(this.#runtime),
+        });
+      } catch (error) {
+        this.#reportLifecycleError('fan-out batch consumer delete', error);
+      }
+    };
+
+    const settle = async (msgs: readonly NatsDelivery[]): Promise<void> => {
+      // ONE disposition path for the whole batch: one error report, then every
+      // message nacked — the per-message path's `fail`, applied per batch.
+      const failAll = (error: unknown): void => {
+        try {
+          this.#logger?.error(
+            `Message batch handler failed for ${msgs.length} message(s) on ${JSON.stringify(
+              topic,
+            )}: ${describeError(error)}`,
+          );
+        } catch {
+          // Last-resort logging must not interrupt the loop.
+        }
+        for (const msg of msgs) msg.nak();
+      };
+      const batch: BatchMessage<unknown>[] = [];
+      try {
+        for (const msg of msgs) {
+          const content = new TextDecoder().decode(msg.data);
+          const deserialized = this.#serializer.deserialize<unknown>(content);
+          batch.push({ message: deserialized, metadata: natsDeliveryMetadata(topic, msg) });
+        }
+      } catch (error) {
+        failAll(error);
+        return;
+      }
+      try {
+        await handler(batch as readonly BatchMessage<T>[]);
+      } catch (error) {
+        failAll(error);
+        return;
+      }
+      // Acknowledged OUTSIDE the handler's `try`: an ack the connection
+      // refuses is a transport failure, never a handler failure, so it reaches
+      // the loop's recovery instead of nacking messages the handler processed.
+      for (const msg of msgs) msg.ack();
+    };
+
+    const loop = async (): Promise<void> => {
+      // Termination argument: every pass awaits a `fetch` the SERVER bounds by
+      // `expires` (= maxWaitMs, 1–60 s), so the loop either delivers a batch,
+      // re-enters after a bounded wait, or exits — `unsubscribe`/`disconnect`
+      // clear `active` and close the current handle, and the checks below end
+      // the loop. No pass spins in microtasks: the await is real I/O.
+      while (active) {
+        const handle = await fetchable.fetch({
+          max_messages: bounds.maxSize,
+          expires: bounds.maxWaitMs,
+        });
+        if (!active) {
+          await closeHandle(handle);
+          return;
+        }
+        current = handle;
+        const msgs: NatsDelivery[] = [];
+        // Never `break` out of the page: nats 2.29's fetch `close()` never
+        // resolves once its iterator was left early (measured against
+        // nats-server 2.14), which hung the loop before `settle` and hung
+        // unsubscribe and disconnect. The page ends on its own — the server
+        // delivers at most `max_messages`, and a closed handle ends at once —
+        // so a delivery after unsubscribe, or past the bound, is skipped
+        // unsettled and redelivered after the ack wait.
+        for await (const msg of handle) {
+          if (!active || msgs.length >= bounds.maxSize) continue;
+          msgs.push(msg);
+        }
+        await closeHandle(handle);
+        if (current === handle) current = undefined;
+        if (!active) return;
+        if (msgs.length === 0) continue;
+        await settle(msgs);
+      }
+    };
+
+    /** Waits the reconnect interval before a recovery attempt; `close` ends it at once. */
+    const pause = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        const timer = this.#runtime.setTimeout(() => {
+          cancelRetry = undefined;
+          resolve();
+        }, this.#reconnect.reconnectTimeWait);
+        cancelRetry = (): void => {
+          this.#runtime.clearTimeout(timer);
+          cancelRetry = undefined;
+          resolve();
+        };
+      });
+
+    /**
+     * Runs the fetch loop and RECOVERS it, as the per-message path's `consume`
+     * re-pulls: a fetch ended with an error (a 503 "no responders" while
+     * JetStream restarts, a 409 "consumer deleted"), a refused fetch, or a
+     * refused ack is reported, and after the reconnect interval the consumer
+     * is re-created — idempotent for an identical config — and read again.
+     * Only `unsubscribe`/`disconnect` end it.
+     */
+    const consume = async (): Promise<void> => {
+      let recovering = false;
+      // Termination argument: every failed pass waits `reconnectTimeWait`
+      // (a real timer) before the next, and `close` clears `active` and
+      // releases the wait, which ends the loop.
+      while (active) {
+        try {
+          if (recovering) {
+            // A group's durable whose stored config differs (one created by an
+            // older version without the queue metadata, or one an operator
+            // tuned) answers "already exists" (10148). It is adopted only after
+            // the same owner and filter check the subscribe ran: the durable
+            // may have been deleted and re-created by another queue meanwhile.
+            // A refusal is reported, and the next pass tries again.
+            await ensureConsumer();
+            const replacement = await realJsTyped.consumers.get(this.#streamName, consumerName);
+            if (!active) {
+              // `close` ran while the consumer was being re-created: the
+              // re-created transient consumer is deleted here, as the
+              // per-message recovery deletes it, rather than left on the server.
+              if (independent) await deleteConsumer();
+              return;
+            }
+            fetchable = replacement as unknown as Fetchable;
+            recovering = false;
+          }
+          await loop();
+          return;
+        } catch (error) {
+          this.#reportLifecycleError('batch consume', error);
+          const failed = current;
+          current = undefined;
+          await closeHandle(failed);
+          if (!active) return;
+          recovering = true;
+          await pause();
+        }
+      }
+    };
+
+    const activeConsumer: ActiveConsumer = {
+      id: subscriptionId,
+      consumer,
+      // A fetch loop has no push handle to stop: `close` (which `disconnect`
+      // also calls) ends the loop and closes the current page.
+      subscription: undefined,
+      active: true,
+      close: async (): Promise<void> => {
+        if (!activeConsumer.active) return;
+        activeConsumer.active = false;
+        active = false;
+        cancelRetry?.();
+        await closeHandle(current);
+        current = undefined;
+        this.#activeConsumers.delete(subscriptionId);
+        if (independent) await deleteConsumer();
+      },
+    };
+    this.#activeConsumers.set(subscriptionId, activeConsumer);
+    if (generation !== this.#generation) {
+      await activeConsumer.close();
+      throw new Error('NatsBroker disconnected while subscribing');
+    }
+    // `consume` never rejects: every failure inside it is reported and
+    // recovered, so nothing escapes as an unhandled rejection.
+    void consume();
+
+    return markFanOut({ unsubscribe: activeConsumer.close }, independent);
+  }
+
+  /**
    * Sends a request and awaits a single correlated reply.
    *
    * @typeParam TReq - The request payload type
@@ -1052,4 +1531,44 @@ function toHeaderRecord(headers: unknown): Readonly<Record<string, string>> {
   // `Object.prototype.__proto__` setter, which would swallow a delivered
   // `__proto__` header (M106 §10 obligation 4).
   return Object.fromEntries(entries);
+}
+
+/** One JetStream delivery as the per-message and batch paths read it. */
+interface NatsDelivery {
+  data: Uint8Array;
+  seq: number;
+  info?: { timestampNanos?: number | bigint };
+  headers: unknown;
+  ack(): void;
+  nak(): void;
+}
+
+/**
+ * One `fetch` page of a pull consumer: an async iterable of deliveries the
+ * server bounds by `max_messages` and `expires`, closed once the page is done.
+ */
+interface NatsFetchHandle {
+  [Symbol.asyncIterator](): AsyncIterator<NatsDelivery>;
+  close(): Promise<void | Error> | void;
+}
+
+/**
+ * Builds the delivery metadata of one JetStream message — the ONE shape both
+ * the per-message callback and the batch consumer hand a handler (M149 D8).
+ *
+ * @param topic - The subject filter the consumer was created with
+ * @param msg - The delivery
+ * @returns The metadata
+ */
+function natsDeliveryMetadata(topic: string, msg: NatsDelivery): MessageMetadata {
+  const nanos = msg.info?.timestampNanos;
+  return {
+    topic,
+    messageId: String(msg.seq),
+    // Divide through BigInt: the nanosecond epoch exceeds the float
+    // safe-integer range, and an Invalid Date must never reach a
+    // handler as `metadata.timestamp`.
+    ...(nanos !== undefined ? { timestamp: new Date(Number(BigInt(nanos) / 1_000_000n)) } : {}),
+    headers: toHeaderRecord(msg.headers),
+  };
 }

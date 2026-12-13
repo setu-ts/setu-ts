@@ -1,9 +1,72 @@
 /**
  * Background job queue contract, implemented by the QueuePlugin's adapters
- * (Redis, RabbitMQ, Memory) under `CAPABILITIES.QUEUE`.
+ * (Memory, Redis, RabbitMQ, SQS) and by the Cloudflare plugin's `WorkersQueue`,
+ * under `CAPABILITIES.QUEUE`.
  *
  * @module
  */
+import type { JsonValue } from '../types.ts';
+
+/**
+ * Progress a processor reports through {@linkcode IJob.updateProgress}: a
+ * percentage from 0 to 100, or a JSON object of at most 4 KiB when encoded.
+ *
+ * @since 0.14.0
+ */
+export type JobProgress = number | { readonly [key: string]: JsonValue | undefined };
+
+/**
+ * Where a job stands, as {@linkcode IQueue.getJob} reports it.
+ *
+ * - `waiting` — due and not yet reserved
+ * - `delayed` — enqueued with a delay, or waiting out a retry backoff
+ * - `active` — reserved by a processor
+ * - `completed` — its processor resolved
+ * - `failed` — dead-lettered after its last attempt
+ *
+ * @since 0.14.0
+ */
+export type JobState = 'waiting' | 'delayed' | 'active' | 'completed' | 'failed';
+
+/**
+ * The stored record of one job, read with {@linkcode IQueue.getJob}.
+ *
+ * A failure is kept as the thrown value's `name` only: an error message can
+ * carry anything the processor saw, and this record may be shown to a user.
+ *
+ * @since 0.14.0
+ */
+export interface JobStateRecord {
+  /** The job's id, as {@linkcode IQueue.add} returned it. */
+  readonly id: string;
+  /** The job name it was enqueued under. */
+  readonly name: string;
+  /** Where the job stands. */
+  readonly state: JobState;
+  /** Attempts made so far (0 before the first delivery). */
+  readonly attempts: number;
+  /** The last progress the processor reported, when it reported any. */
+  readonly progress?: JobProgress;
+  /**
+   * The processor's resolved value for a `completed` job, when it was JSON
+   * within the queue's result bound; absent otherwise.
+   */
+  readonly result?: JsonValue;
+  /**
+   * The error name for a `failed` job: the thrown `Error`'s `name`, or the
+   * `typeof` of a thrown value that is not an `Error`. A name is kept only when
+   * it matches `/^[A-Za-z_$][\w$.]{0,63}$/` (identifier-shaped, dots allowed, at
+   * most 64 characters); any other name, or one that cannot be read, is stored
+   * as `'Error'`. A `completed` job records `JobResultNotSerializableError`
+   * here if its result fails JSON validation or exceeds the configured result
+   * size.
+   */
+  readonly failure?: { readonly name: string };
+  /** When the job was enqueued. */
+  readonly enqueuedAt: Date;
+  /** When the job completed or failed; absent while it is still pending. */
+  readonly finishedAt?: Date;
+}
 
 /**
  * A queued job delivered to a processor.
@@ -40,16 +103,53 @@ export interface IJob<T = unknown> {
    * @since 0.5.0
    */
   readonly headers?: Readonly<Record<string, string>>;
+  /**
+   * Aborted when the attempt runs past its `timeoutMs` (reason: a
+   * `JobTimeoutError`) or when the queue's shutdown drain runs out of time
+   * (reason: a `QueueShutdownError`). Pass it to `fetch`, drivers and loops so
+   * the work actually stops: the queue settles a timed-out attempt as failed at
+   * the deadline, but cannot stop a processor that ignores the signal.
+   *
+   * @since 0.14.0
+   */
+  readonly signal: AbortSignal;
+  /**
+   * Reports progress. The value reaches every `onProgress` handler and, on an
+   * adapter that keeps job records (Memory, Redis), the record
+   * {@linkcode IQueue.getJob} reads.
+   *
+   * @param progress - A number from 0 to 100, or a JSON object of at most 4 KiB
+   * @returns Resolves once the progress is recorded
+   * @throws {RangeError} When the value is out of range, not JSON, or too large
+   * @since 0.14.0
+   */
+  updateProgress(progress: JobProgress): Promise<void>;
 }
 
 /**
- * Processes jobs of one name.
+ * Processes jobs of one name. The resolved value is the job's result: it
+ * reaches `onCompleted` and, when it is JSON within the queue's result bound,
+ * the record {@linkcode IQueue.getJob} reads.
  *
  * @typeParam T - The job payload type
  * @param job - The delivered job
+ * @returns The job's result (anything, including nothing)
  * @since 0.1.0
  */
-export type JobProcessor<T = unknown> = (job: IJob<T>) => void | Promise<void>;
+export type JobProcessor<T = unknown> = (job: IJob<T>) => unknown;
+
+/**
+ * A per-name start-rate limit, global across every instance sharing the
+ * queue's backend.
+ *
+ * @since 0.14.0
+ */
+export interface QueueRateLimit {
+  /** Most jobs started in any window; a whole number of at least 1. */
+  readonly max: number;
+  /** The window's length in milliseconds; a whole number of at least 1. */
+  readonly durationMs: number;
+}
 
 /**
  * Options accepted when enqueueing a job.
@@ -61,6 +161,21 @@ export interface AddJobOptions {
   readonly delayMs?: number;
   /** Maximum attempts before the job is dead-lettered. */
   readonly maxAttempts?: number;
+  /**
+   * Time limit for each attempt of this job, in milliseconds; overrides
+   * {@linkcode ProcessOptions.timeoutMs}. A whole number from 1 to 2147483647.
+   *
+   * @since 0.14.0
+   */
+  readonly timeoutMs?: number;
+  /**
+   * A whole number from 0 to 9; among due jobs, a larger number starts first.
+   * Defaults to 0. SQS, Cloudflare Queues and Redis clients without `eval`
+   * refuse a value above 0 with `JobPriorityUnsupportedError`.
+   *
+   * @since 0.14.0
+   */
+  readonly priority?: number;
   /**
    * Transport headers to carry with the job, delivered to the processor as
    * {@linkcode IJob.headers}.
@@ -85,13 +200,55 @@ export interface ProcessOptions {
   /** Jobs processed concurrently by this worker (default 1). */
   readonly concurrency?: number;
   /**
+   * Default time limit for each attempt of this name's jobs, in milliseconds;
+   * {@linkcode AddJobOptions.timeoutMs} overrides it. A whole number from 1 to
+   * 2147483647. Absent means no limit.
+   *
+   * At the deadline the queue aborts {@linkcode IJob.signal} and settles the
+   * attempt as failed with a `JobTimeoutError` (retried, or dead-lettered on
+   * the last attempt). The concurrency slot stays held until the processor
+   * returns, so a processor that ignores the signal cannot multiply.
+   *
+   * @since 0.14.0
+   */
+  readonly timeoutMs?: number;
+  /**
+   * A start-rate limit for this name. Redis shares the window across instances.
+   * Memory enforces the limit in process. A job held back keeps its attempt count.
+   * RabbitMQ, SQS, Cloudflare Queues and Redis clients without `eval`
+   * refuse this option with `QueueRateLimitUnsupportedError`.
+   *
+   * @since 0.14.0
+   */
+  readonly limiter?: QueueRateLimit;
+  /**
+   * Invoked in the process that ran the job, after its processor resolved and
+   * the job was acknowledged. A callback that throws is reported through the
+   * application's logger and swallowed.
+   *
+   * @param job - The job as its processor received it
+   * @param result - The processor's resolved value
+   * @since 0.14.0
+   */
+  readonly onCompleted?: (job: IJob, result: unknown) => void | Promise<void>;
+  /**
+   * Invoked in the process that ran the job, each time its processor calls
+   * {@linkcode IJob.updateProgress}. A callback that throws is reported through
+   * the application's logger and swallowed.
+   *
+   * @param job - The job reporting progress
+   * @param progress - The validated progress value
+   * @since 0.14.0
+   */
+  readonly onProgress?: (job: IJob, progress: JobProgress) => void | Promise<void>;
+  /**
    * Invoked once when a job has exhausted its attempts, immediately before it
    * is dead-lettered — the only programmatic notice that work was permanently
    * abandoned. It does NOT fire on an attempt that will be retried.
    *
-   * Without it a dead-lettered job is reachable only by opening a Redis client:
-   * {@linkcode IQueue} has no `getJob` and no dead-letter accessor, and the
-   * adapters' dead-letter structures are internal.
+   * Without it a dead-lettered job is reachable only through
+   * {@linkcode IQueue.getJob}, which reads it on the adapters that keep job
+   * records (Memory, Redis); the adapters' dead-letter structures are internal.
    *
    * A callback that throws is reported through the application's logger and
    * swallowed; the dead-letter still happens, because losing the job as well as
@@ -157,4 +314,18 @@ export interface IQueue {
    * @param options - Cron schedule
    */
   addRecurring<T>(name: string, data: T, options: RecurringOptions): Promise<void>;
+  /**
+   * Reads a job's stored record. Completed records are kept 24 hours and
+   * failed ones 7 days unless the queue is configured otherwise.
+   *
+   * @param name - The job name the job was added under
+   * @param id - The id {@linkcode IQueue.add} returned
+   * @returns The record, or `null` when no record exists (never enqueued, or
+   *   past its retention)
+   * @throws {JobStateUnavailableError} On an adapter that keeps no job records
+   *   (RabbitMQ, SQS, Cloudflare Queues), with `results: false`, or on a Redis
+   *   client without `eval`
+   * @since 0.14.0
+   */
+  getJob(name: string, id: string): Promise<JobStateRecord | null>;
 }

@@ -38,6 +38,89 @@ export interface WorkerRunOptions {
    * @since 0.14.0
    */
   readonly signal?: AbortSignal;
+  /**
+   * Buffers moved when the task is posted. Include each buffer in the task
+   * input so the worker can access it. On a built-in worker host, a successful
+   * post detaches listed buffers even when the input omits them. On an open pool
+   * with a worker host, a duplicate or detached buffer rejects with
+   * `RangeError` before queueing.
+   *
+   * @since 0.14.0
+   */
+  readonly transfer?: readonly ArrayBuffer[];
+}
+
+/** `ArrayBuffer.prototype.detached`'s getter, when the runtime has one. */
+const DETACHED_GETTER: (() => unknown) | undefined = Object.getOwnPropertyDescriptor(
+  ArrayBuffer.prototype,
+  'detached',
+)?.get;
+
+/**
+ * The one transfer-list rule (M149 I8): an array of `ArrayBuffer`s only, each
+ * buffer listed once, none already detached. Both sides of the worker protocol
+ * call it — `WorkerRunOptions.transfer` on the host side (label `transfer`)
+ * and the runtime's `transferable()` on the worker side (label
+ * `transferable() buffers`) — so the two cannot drift apart.
+ *
+ * @param list - The list as the caller gave it. A JavaScript caller can pass
+ * anything, so this takes `unknown` and checks.
+ * @param label - Names the list in every error message, e.g. `transfer`
+ * @returns A COPY of the validated list: callers post the copy, so a later
+ * mutation of the caller's array cannot change what is transferred.
+ * @throws {RangeError} When `list` is not an array, holds an entry that is not
+ * an `ArrayBuffer` (a `SharedArrayBuffer` included — it is shared, never
+ * moved), lists the same buffer twice, or lists an already-detached buffer. A
+ * zero-length buffer that is NOT detached is a valid transfer and is accepted.
+ * @example
+ * ```typescript
+ * import { assertTransferList } from '@setu-ts/common';
+ *
+ * // Throws RangeError: transfer[1] must be an ArrayBuffer
+ * assertTransferList([new ArrayBuffer(4), 'nope'], 'transfer');
+ * ```
+ * @since 0.14.0
+ */
+export function assertTransferList(list: unknown, label: string): readonly ArrayBuffer[] {
+  if (!Array.isArray(list)) {
+    throw new RangeError(`${label} must be an array of ArrayBuffer`);
+  }
+  const seen = new Set<ArrayBuffer>();
+  const validated: ArrayBuffer[] = [];
+  for (let index = 0; index < list.length; index++) {
+    const buffer: unknown = list[index];
+    if (!(buffer instanceof ArrayBuffer)) {
+      throw new RangeError(`${label}[${index}] must be an ArrayBuffer`);
+    }
+    if (seen.has(buffer)) {
+      throw new RangeError(
+        `${label}[${index}] duplicates an earlier entry; a buffer may be listed only once`,
+      );
+    }
+    seen.add(buffer);
+    // The `detached` getter (typed by the es2024 lib; Node, Deno and Bun all
+    // implement it) is the only proof of detachment: on a runtime that lacks
+    // it the read is `undefined`, which means "not proven detached" and the
+    // buffer is accepted. A detached buffer always reports
+    // `byteLength === 0`, so the property alone carries the whole check.
+    // A forged (`Object.setPrototypeOf`) or proxied buffer passes
+    // `instanceof`. The prototype's own getter is called directly, so an own
+    // `detached` property or a proxy trap cannot answer for it: the getter
+    // throws `TypeError` on anything without the internal slot, which is
+    // still "not an ArrayBuffer" and gets the documented `RangeError`.
+    let detached: unknown;
+    try {
+      detached =
+        DETACHED_GETTER === undefined ? undefined : Reflect.apply(DETACHED_GETTER, buffer, []);
+    } catch {
+      throw new RangeError(`${label}[${index}] must be an ArrayBuffer`);
+    }
+    if (detached === true) {
+      throw new RangeError(`${label}[${index}] is already detached`);
+    }
+    validated.push(buffer);
+  }
+  return validated;
 }
 
 /**

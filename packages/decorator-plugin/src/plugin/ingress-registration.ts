@@ -3,12 +3,16 @@ import type {
   Constructor,
   ICommandBus,
   IEventBus,
+  IJob,
   IMessageBroker,
   IPluginContext,
   IQueryBus,
   IQueue,
   IScheduler,
   IWebSocketService,
+  IngressContext,
+  JobProgress,
+  ProcessOptions,
   WebSocketHandlers,
 } from '@setu-ts/common';
 import { CAPABILITIES, composeBehaviorChain } from '@setu-ts/common';
@@ -48,22 +52,24 @@ function requireCapability<T extends object>(
   );
 }
 
-function primaryFor(
-  entries: readonly IngressMetadata[],
-  handler: string,
-): IngressMetadata | undefined {
-  return entries.find(
-    (entry) => 'handler' in entry && entry.handler === handler && !entry.kind.endsWith('behaviors'),
-  );
-}
-
 function isPrimaryIngressEntry(
   entry: IngressMetadata,
 ): entry is Exclude<
   IngressMetadata,
-  { readonly kind: 'gateway' | 'ingress-behaviors' | 'pipeline-behaviors' }
+  { readonly kind: 'gateway' | 'ingress-behaviors' | 'pipeline-behaviors' | 'job-event' }
 > {
-  return 'handler' in entry && !entry.kind.endsWith('behaviors');
+  return 'handler' in entry && !entry.kind.endsWith('behaviors') && entry.kind !== 'job-event';
+}
+
+/**
+ * The ingress a method's behaviours wrap. A behaviour entry and a job-event
+ * observer are never the primary, whatever order the decorators ran in.
+ */
+function primaryFor(
+  entries: readonly IngressMetadata[],
+  handler: string,
+): IngressMetadata | undefined {
+  return entries.find((entry) => isPrimaryIngressEntry(entry) && entry.handler === handler);
 }
 
 /** Refuses one method being registered into incompatible ingress lifecycles. */
@@ -257,6 +263,151 @@ function refuseHttpGuards(target: Constructor, entries: readonly IngressMetadata
 }
 
 /**
+ * The `ProcessOptions` callback each `@OnJobEvent` event maps onto: one
+ * implementation behind the decorator and the option (plan M149 D3).
+ */
+const JOB_EVENT_OPTION: Readonly<
+  Record<'completed' | 'failed' | 'progress', keyof ProcessOptions>
+> = {
+  completed: 'onCompleted',
+  failed: 'onFailed',
+  progress: 'onProgress',
+};
+
+interface JobEventBinding {
+  readonly event: 'completed' | 'failed' | 'progress';
+  readonly handler: string;
+}
+
+function isJobEventEntry(
+  entry: IngressMetadata,
+): entry is Extract<IngressMetadata, { readonly kind: 'job-event' }> {
+  return entry.kind === 'job-event';
+}
+
+/**
+ * Resolves the class's `@OnJobEvent` methods into per-job-name event
+ * bindings, refusing everything the plan refuses at startup, with the class
+ * and method named: class-level use, a class without `@Processor`, a handler
+ * for a name no processor registers, an ambiguous unnamed handler, and two
+ * handlers for one event and name.
+ *
+ * @param target - The decorated class
+ * @param entries - The class's ingress metadata
+ * @returns The bindings by `event` and job name
+ */
+function resolveJobEventBindings(
+  target: Constructor,
+  entries: readonly IngressMetadata[],
+): Map<string, JobEventBinding> {
+  const bindings = new Map<string, JobEventBinding>();
+  const jobEvents = entries.filter(isJobEventEntry);
+  if (jobEvents.length === 0) return bindings;
+  const processors = entries
+    .filter(isPrimaryIngressEntry)
+    .filter((entry) => entry.kind === 'queue');
+  const names = [...new Set(processors.map((entry) => entry.name))];
+  for (const entry of jobEvents) {
+    if (!entry.method) {
+      throw new Error(
+        `${className(target)}.${entry.handler} uses @OnJobEvent at class level. Put it on a ` +
+          'method of the class; the method observes one event of one job.',
+      );
+    }
+    if (processors.length === 0) {
+      throw new Error(
+        `${className(target)}.${entry.handler} is decorated with @OnJobEvent, but the class ` +
+          'has no @Processor method. Declare it on a class that registers a queue processor.',
+      );
+    }
+    const name = entry.jobName ?? (names.length === 1 ? names[0] : undefined);
+    if (name === undefined) {
+      throw new Error(
+        `${className(target)}.${entry.handler} declares @OnJobEvent('${entry.event}') without a ` +
+          `job name, but the class registers ${names.length} processors (${names.join(', ')}). ` +
+          'Pass the job name.',
+      );
+    }
+    if (!names.includes(name)) {
+      throw new Error(
+        `${className(target)}.${entry.handler} declares @OnJobEvent('${entry.event}') for ` +
+          `${JSON.stringify(name)}, which no @Processor in the class registers. Registered: ` +
+          `${names.join(', ')}.`,
+      );
+    }
+    const key = `${entry.event}\u0000${name}`;
+    const existing = bindings.get(key);
+    if (existing !== undefined) {
+      throw new Error(
+        `${className(target)} declares two @OnJobEvent('${entry.event}') handlers for ` +
+          `${JSON.stringify(name)} (${existing.handler}, ${entry.handler}). Declare one ` +
+          'handler per event and job name.',
+      );
+    }
+    bindings.set(key, { event: entry.event, handler: entry.handler });
+  }
+  return bindings;
+}
+
+/**
+ * Builds the `ProcessOptions` one `@Processor` registration receives: the
+ * declared options with the class's `@OnJobEvent` methods for that job name
+ * mapped onto the matching callbacks. An event whose explicit option already
+ * exists refuses, naming the class and both methods.
+ *
+ * @param target - The decorated class
+ * @param instance - The class instance the handlers bind to
+ * @param entry - The `@Processor` metadata being registered
+ * @param bindings - The class's resolved job-event bindings
+ * @returns The options to pass to `queue.process`
+ */
+function queueOptionsWithJobEvents(
+  target: Constructor,
+  instance: unknown,
+  entry: Extract<IngressMetadata, { readonly kind: 'queue' }>,
+  bindings: ReadonlyMap<string, JobEventBinding>,
+): ProcessOptions {
+  const declared = entry.options ?? {};
+  const callbacks: {
+    onCompleted?: (job: IJob, result: unknown) => void | Promise<void>;
+    onFailed?: (job: IJob, error: unknown) => void | Promise<void>;
+    onProgress?: (job: IJob, progress: JobProgress) => void | Promise<void>;
+  } = {};
+  for (const event of ['completed', 'failed', 'progress'] as const) {
+    const binding = bindings.get(`${event}\u0000${entry.name}`);
+    if (binding === undefined) continue;
+    const option = JOB_EVENT_OPTION[event];
+    if (declared[option] !== undefined) {
+      throw new Error(
+        `${className(target)}.${entry.handler} passes ${String(option)} in its @Processor ` +
+          `options and ${className(target)}.${binding.handler} declares @OnJobEvent('${event}') ` +
+          `for ${JSON.stringify(entry.name)}. Use one of the two.`,
+      );
+    }
+    const bound = methodOf(instance, target, binding.handler);
+    if (event === 'completed') {
+      callbacks.onCompleted = async (job, result) => {
+        await bound(job, result);
+      };
+    } else if (event === 'failed') {
+      callbacks.onFailed = async (job, error) => {
+        await bound(job, error);
+      };
+    } else {
+      callbacks.onProgress = async (job, progress) => {
+        await bound(job, progress);
+      };
+    }
+  }
+  return {
+    ...declared,
+    ...(callbacks.onCompleted === undefined ? {} : { onCompleted: callbacks.onCompleted }),
+    ...(callbacks.onFailed === undefined ? {} : { onFailed: callbacks.onFailed }),
+    ...(callbacks.onProgress === undefined ? {} : { onProgress: callbacks.onProgress }),
+  };
+}
+
+/**
  * Registers the non-HTTP declarations of one explicit class list.
  *
  * This is intentionally a push pass: no ingress plugin reads decorator metadata,
@@ -281,12 +432,14 @@ export async function registerIngresses(
       if (entry.kind === 'ingress-behaviors') ingressBehaviors(entries, target, entry.handler);
       if (entry.kind === 'pipeline-behaviors') pipelineBehaviors(entries, target, entry.handler);
     }
+    const jobEventBindings = resolveJobEventBindings(target, entries);
 
     for (const entry of entries) {
       if (
         entry.kind === 'ingress-behaviors' ||
         entry.kind === 'pipeline-behaviors' ||
         entry.kind === 'gateway' ||
+        entry.kind === 'job-event' ||
         entry.kind.startsWith('websocket-')
       )
         continue;
@@ -301,10 +454,16 @@ export async function registerIngresses(
             entry.handler,
           );
           const behaviors = ingressBehaviors(entries, target, entry.handler);
+          const options = queueOptionsWithJobEvents(target, instance, entry, jobEventBindings);
           queue.process(
             entry.name,
             async (job) => {
-              await composeBehaviorChain(
+              // The terminal's resolved value is kept OUTSIDE the chain (plan
+              // M149 R1): a behaviour that returns without calling `next`
+              // short-circuits, and its own return value must never be read
+              // as the processor's result.
+              let result: unknown;
+              return await composeBehaviorChain<IngressContext<IJob>, unknown>(
                 {
                   kind: 'queue',
                   name: entry.name,
@@ -313,10 +472,13 @@ export async function registerIngresses(
                   ...(job.headers !== undefined ? { headers: job.headers } : {}),
                 },
                 behaviors,
-                async () => await method(job),
-              );
+                async () => {
+                  result = await method(job);
+                  return result;
+                },
+              ).then(() => result);
             },
-            entry.options,
+            options,
           );
           break;
         }

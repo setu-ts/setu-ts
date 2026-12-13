@@ -28,7 +28,8 @@ export interface PreparedIntegrationPublish<T> {
   readonly envelope: IntegrationEventEnvelope<T>;
   /**
    * The validated, frozen effective options: the resolved ordering key (when
-   * any), the de-duplication id (always present), and the caller's headers.
+   * any), the de-duplication id (always present), the caller's headers, and
+   * the caller's delay (M149 D7) when one was supplied above 0.
    */
   readonly options: ParsedPublishOptions;
 }
@@ -69,6 +70,11 @@ export async function prepareIntegrationPublish<T>(
     ...(orderingKey !== undefined ? { orderingKey } : {}),
     deduplicationId: validated.deduplicationId ?? envelope.id,
     headers: validated.headers,
+    // M149 D7: the caller's delay rides the effective options — a direct
+    // publish hands it to the broker (which honours or refuses it), and the
+    // outbox `write` refuses it here, because a future-dated row blocks its
+    // ordering key. Dropping it silently would deliver early.
+    ...(validated.delayMs !== undefined ? { delayMs: validated.delayMs } : {}),
   });
   return { envelope, options: effective };
 }

@@ -4,6 +4,8 @@
  * @module
  */
 import type { PutObjectOptions } from '@setu-ts/common';
+import { collectUploadStream } from './upload-stream.ts';
+import { assertStreamOptions } from './upload-options.ts';
 import type { StorageProvider } from '../interfaces/index.ts';
 
 /**
@@ -15,6 +17,8 @@ import type { StorageProvider } from '../interfaces/index.ts';
  * @since 0.1.0
  */
 export class MemoryProvider implements StorageProvider {
+  /** @since 0.14.0 */
+  readonly providerType = 'memory' as const;
   readonly #store = new Map<string, Uint8Array>();
   readonly #now: () => number;
   #connected = false;
@@ -115,6 +119,17 @@ export class MemoryProvider implements StorageProvider {
     const encoded = encodeURIComponent(path);
     const expires = Math.floor(this.#now() / 1000) + options.expiresIn;
     return Promise.resolve(`memory://${encoded}?expires=${expires}`);
+  }
+
+  /** Buffers the stream because memory storage itself is a byte store. @since 0.14.0 */
+  async putStream(
+    path: string,
+    body: ReadableStream<Uint8Array>,
+    options?: PutObjectOptions,
+  ): Promise<void> {
+    assertStreamOptions(options);
+    const bytes = await collectUploadStream(body);
+    await this.put(path, bytes, options);
   }
 
   // No native getStream — service falls back to buffered wrapping.

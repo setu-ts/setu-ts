@@ -17,7 +17,11 @@ import type {
   IRuntimeServices,
   ITelemetryService,
 } from '@setu-ts/common';
-import { contextToTraceparent, publishIdProblem } from '@setu-ts/common';
+import {
+  contextToTraceparent,
+  publishIdProblem,
+  ScheduledDeliveryUnsupportedError,
+} from '@setu-ts/common';
 
 import { describeError } from '../brokers/describe-error.ts';
 import type { IntegrationEventDefinition } from '../integration/definition.ts';
@@ -202,6 +206,16 @@ export class OutboxService implements IOutbox {
       metadata,
       options,
     );
+    // M149 D7: a future-dated row blocks its ordering key — every later row
+    // with that key waits behind it — so a delay through the outbox is
+    // refused at the write, before anything is appended. The remedy is the
+    // one the error names: a delayed queue job that writes the row when due.
+    if (prepared.options.delayMs !== undefined) {
+      throw new ScheduledDeliveryUnsupportedError(
+        'outbox',
+        'a future-dated row would block its ordering key; enqueue a delayed queue job that writes the row instead',
+      );
+    }
     const active = telemetry?.activeSpanContext?.();
     const traceparent = active === undefined ? null : contextToTraceparent(active);
     const tenantId = validateTenantId(rawTenantId);

@@ -128,6 +128,44 @@ remains invalid on non-HTTP ingress. On a class that also serves HTTP routes, on
 handler methods are checked, and class-level authorization, which applies to those routes, is
 accepted only when `@Gateway(path, { guards })` declares the handshake's own guards.
 
+### Job event handlers
+
+`@OnJobEvent('completed' | 'failed' | 'progress', jobName?)` goes on methods of a class whose other
+methods carry `@Processor`. The plugin turns each one into the matching `ProcessOptions` callback —
+`onCompleted(job, result)`, `onFailed(job, error)`, `onProgress(job, progress)` — and passes it
+through the same `queue.process(name, fn, options)` call, so `queue.process`,
+`QueuePlugin({ processors })` and the decorator all reach one implementation. `'failed'` keeps its
+meaning: the final attempt only, before the job is dead-lettered.
+
+```typescript
+import { DecoratorPlugin, OnJobEvent, Processor } from '@setu-ts/decorator-plugin';
+import { QueuePlugin } from '@setu-ts/queue-plugin';
+import type { IJob, JobProgress } from '@setu-ts/common';
+
+class ReportJobs {
+  @Processor('report')
+  async run(_job: IJob<{ url: string }>): Promise<number> {
+    return 200;
+  }
+
+  @OnJobEvent('completed', 'report')
+  onDone(_job: IJob<unknown>, _result: unknown): void {}
+
+  @OnJobEvent('progress', 'report')
+  onProgress(_job: IJob<unknown>, _progress: JobProgress): void {}
+}
+
+app.register(QueuePlugin());
+app.register(DecoratorPlugin({ ingress: [ReportJobs] }));
+```
+
+`jobName` may be omitted only when the class has exactly one `@Processor`. A class without a
+`@Processor`, a handler for a name no processor registers, an ambiguous unnamed handler, two
+handlers for one event and name, or a handler whose `@Processor` options already set the callback
+for the same event all fail startup with an `Error` naming the class and method. TypeScript rejects
+`@OnJobEvent` on a class at compile time; from untyped JavaScript, a class-level use fails startup
+the same way.
+
 ## Validation is enforced
 
 `@ValidateBody(schema)` (and `@ValidateQuery` / `@ValidateParams`) do not merely describe a route
@@ -510,6 +548,7 @@ checked through the permissions it bundles). They run after `@Roles`/`@Permissio
 | `McpTool`                    | function  |
 | `Module`                     | function  |
 | `OnEvent`                    | function  |
+| `OnJobEvent`                 | function  |
 | `Optional`                   | function  |
 | `Param`                      | function  |
 | `Params`                     | function  |
@@ -569,6 +608,7 @@ checked through the permissions it bundles). They run after `@Roles`/`@Permissio
 | `InjectToken`                | type      |
 | `MiddlewareLike`             | type      |
 | `ModuleImporter`             | type      |
+| `OnJobEventType`             | type      |
 | `ParameterType`              | type      |
 | `PolicyClassAbility`         | type      |
 | `PolicyClassTarget`          | type      |

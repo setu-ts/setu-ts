@@ -76,6 +76,7 @@ export interface TracerHost {
       kind?: number;
       attributes?: Record<string, unknown>;
       parentContext?: TelemetryContext;
+      links?: readonly TelemetryContext[];
       root?: boolean;
     },
   ): unknown;

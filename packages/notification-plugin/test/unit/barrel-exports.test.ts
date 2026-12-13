@@ -17,10 +17,14 @@ const VALUE_EXPORTS = [
   'createChannel',
   'createProvider',
   'NotificationService',
+  'NotificationInboxService',
+  'MemoryNotificationStore',
+  'NotificationStoreNotReadyError',
   'EmailChannel',
   'SmsChannel',
   'PushChannel',
   'SlackChannel',
+  'StoreChannel',
   'TwilioProvider',
   'FcmProvider',
   'SlackProvider',
@@ -40,8 +44,8 @@ describe('barrel exports', () => {
 
   it('exposes ProviderType as the ChannelConfig discriminant', () => {
     // Type-level: each literal must remain assignable to the derived union.
-    const providers: ProviderType[] = ['mail', 'twilio', 'fcm', 'slack'];
-    expect(providers).toHaveLength(4);
+    const providers: ProviderType[] = ['mail', 'twilio', 'fcm', 'slack', 'store'];
+    expect(providers).toHaveLength(5);
   });
 
   // Type-only exports are verified at compile time by the `import type` uses in

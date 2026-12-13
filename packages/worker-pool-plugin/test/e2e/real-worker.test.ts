@@ -27,6 +27,8 @@ const errorTaskUrl = new URL('../fixtures/error-task.ts', import.meta.url).href;
 const noHandlerTaskUrl = new URL('../fixtures/no-handler-task.ts', import.meta.url).href;
 const importThrowsTaskUrl = new URL('../fixtures/import-throws-task.ts', import.meta.url).href;
 const lateThrowTaskUrl = new URL('../fixtures/late-throw-task.ts', import.meta.url).href;
+const transferTaskUrl = new URL('../fixtures/transfer-task.ts', import.meta.url).href;
+const uncloneableTaskUrl = new URL('../fixtures/uncloneable-task.ts', import.meta.url).href;
 
 describe('WorkerPoolPlugin — e2e on real worker threads', () => {
   it('aborts a running real task by terminating its worker, then serves the module again', async () => {
@@ -112,6 +114,69 @@ describe('WorkerPoolPlugin — e2e on real worker threads', () => {
       });
       expect(result).toEqual({ doubled: 42, from: 'worker' });
       expect(pool.stats()[0]).toMatchObject({ taskModule: echoTaskUrl, completed: 1 });
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('moves a 1 MiB input buffer to a real worker and receives a transferred result intact', async () => {
+    // D10 end to end on real threads: the input rides the request's transfer
+    // list (detached in the caller at dispatch — F9: "still live while
+    // queued, gone after"), and the task's `transferable()` output rides the
+    // reply's transfer list back.
+    const SIZE = 1024 * 1024;
+    const FILL = 9;
+    const app = createApplication({
+      plugins: [RuntimePlugin(), WorkerPoolPlugin({ maxWorkers: 1 })],
+    });
+    await app.start();
+    try {
+      const pool = app.services.get<IWorkerPool>(CAPABILITIES.WORKER_POOL);
+      const input = new Uint8Array(SIZE).fill(FILL).buffer;
+      const result = await pool.run<
+        { bytes: ArrayBuffer; fill: number },
+        { sum: number; output: ArrayBuffer }
+      >(transferTaskUrl, { bytes: input, fill: FILL }, { transfer: [input] });
+
+      // The caller's buffer is detached once `run` dispatched the call.
+      expect(input.byteLength).toBe(0);
+      expect(input.detached).toBe(true);
+
+      // The transferred result arrived intact: the worker summed the moved
+      // bytes and moved a same-size output buffer back.
+      expect(result.sum).toBe(FILL * SIZE);
+      const output = new Uint8Array(result.output);
+      expect(output).toHaveLength(SIZE);
+      expect(output.every((byte) => byte === FILL)).toBe(true);
+      expect(pool.stats()[0]).toMatchObject({ completed: 1 });
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('reports a reply that cannot be posted as the task error and keeps the worker alive', async () => {
+    // I8 on real threads (Node): the task returns a result holding a
+    // function, so the worker's reply post throws DataCloneError inside the
+    // worker. The caller must receive THAT as the task's error while the
+    // SAME worker serves the next call. Before the fix the throw escaped the
+    // worker's handler: the caller got a generic crash and the worker was
+    // replaced.
+    const app = createApplication({
+      plugins: [RuntimePlugin(), WorkerPoolPlugin({ maxWorkers: 1 })],
+    });
+    await app.start();
+    try {
+      const pool = app.services.get<IWorkerPool>(CAPABILITIES.WORKER_POOL);
+      const poisoned = pool.run(uncloneableTaskUrl, { mode: 'poison' });
+      await expect(poisoned).rejects.toBeInstanceOf(WorkerTaskError);
+      await expect(poisoned).rejects.toMatchObject({ remoteName: 'DataCloneError' });
+      await expect(poisoned).rejects.toThrow('could not be cloned');
+
+      // The worker survived the refused reply and serves the next call.
+      await expect(pool.run(uncloneableTaskUrl, { mode: 'good' })).resolves.toEqual({
+        n: 'good',
+      });
+      expect(pool.stats()[0]).toMatchObject({ completed: 1, failed: 1 });
     } finally {
       await app.stop();
     }

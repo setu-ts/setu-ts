@@ -252,6 +252,41 @@ On all four resolver implementations (default and chosen-server), `resolveHost` 
 AAAA. When both fail, the outer error has an `AggregateError` cause with `errors` in A-then-AAAA
 order. A single successful family still wins, even if it returns an empty list.
 
+## Worker transfer (since 0.14.0)
+
+The runtime's worker hosts move buffers instead of copying them. `IWorkerHandle.postMessage`'s
+optional second argument is the transfer list: the Node host passes it as Node's `transferList`, the
+web host (Deno, Bun) as the web `{ transfer }` option, and a handle posts with one argument when
+there is no list. `worker-pool-plugin`'s `WorkerRunOptions.transfer` fills it from the host side; a
+task module fills it from the worker side by returning `transferable(result, buffers)` from
+`@setu-ts/runtime/worker`:
+
+```typescript
+// tasks/sum-chunks.task.ts — runs on a worker thread
+import { defineWorkerTask, transferable } from '@setu-ts/runtime/worker';
+import type { TransferableResult } from '@setu-ts/runtime/worker';
+
+defineWorkerTask<{ bytes: ArrayBuffer }, TransferableResult<{ sum: number }>>((input) => {
+  const bytes = new Uint8Array(input.bytes);
+  let sum = 0;
+  for (const byte of bytes) sum += byte;
+  // The caller receives the plain `{ sum }`; the buffer moves back with it
+  // and is detached in the worker afterwards.
+  return transferable({ sum }, [input.bytes]);
+});
+```
+
+`transferable()` validates the list at wrap time with the shared `assertTransferList`
+(`@setu-ts/common`) — the one rule both sides of the protocol use — so a bad list is the task's
+error, thrown at the task's own call site. A worker reply that cannot be posted (a result that does
+not clone, a buffer the task detached after wrapping) is reported to the caller as the task's error,
+and the worker keeps serving. Transfer is verified on real threads on Node, in the Deno lane, and
+under Bun (host side and worker side).
+
+The filesystem also gained two optional methods the local storage provider's streaming writes need:
+`IFileSystem.writeStream(path, body)` and `IFileSystem.rename(from, to)`, implemented by the Node,
+Deno and Bun runtimes. A runtime without either refuses the local `putStream` by name.
+
 ## Architecture
 
 Cross-runtime operations (UUID, random bytes, SubtleCrypto, `now`, `hrtime`, timers) are identical
@@ -457,9 +492,11 @@ returning null for absent read/stat/resolve operations yield an `ENOENT` error.
 
 ### `@setu-ts/runtime/worker`
 
-| Export             | Kind     |
-| ------------------ | -------- |
-| `defineWorkerTask` | function |
+| Export               | Kind      |
+| -------------------- | --------- |
+| `defineWorkerTask`   | function  |
+| `transferable`       | function  |
+| `TransferableResult` | interface |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.

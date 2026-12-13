@@ -57,12 +57,16 @@ const SCRATCH_DIR = '.tmp/package-readme-fences';
  * the same protection the guide gate's inventory table gives.
  */
 const READMES: Readonly<Record<string, number>> = {
-  'packages/storage-plugin/README.md': 3,
+  // M149: +2 for the signed-upload and image-variant recipe fences (the
+  // browser multipart fence is a ```js fence the engine skips).
+  'packages/storage-plugin/README.md': 5,
   // M93b: +4 for the integration-event producer/consumer, correlation,
   // dual-publish and domain-mapping examples.
   // M107: +3 for the outbox usage, the backend mappings and the Workers wiring.
   // M108: +2 for the inbox usage and the operator release loop.
-  'packages/messaging-plugin/README.md': 17,
+  // M149: +3 for the delayed-publish recipe, the batch consumption example and
+  // the process-manager recipe.
+  'packages/messaging-plugin/README.md': 20,
   // M89c: the tenant-in-a-behaviour recipe (`getRepositoryFor`) is the one new
   // fence — gated so it cannot ship uncompilable.
   // M148: +2 for the schema-arm and database-arm examples of the tenant
@@ -72,8 +76,11 @@ const READMES: Readonly<Record<string, number>> = {
   // Scheduler time zones: +3 for the decorators, time-zones and presets examples.
   'packages/scheduler-plugin/README.md': 6,
   // M90i: +1 for the trace-propagation example.
-  'packages/queue-plugin/README.md': 11,
-  'packages/worker-pool-plugin/README.md': 4,
+  // M149: +5 for the job-timeout, progress/results, rate-limit, chain-recipe
+  // and batch-recipe examples.
+  'packages/queue-plugin/README.md': 16,
+  // M149: +3 for the transfer-run, assertTransferList and task-module examples.
+  'packages/worker-pool-plugin/README.md': 7,
   // M98b: +1 for the development-only composition example, which must
   // really compile — it is the answer to "how do I keep this out of
   // production" and a broken one would be worse than none.
@@ -117,7 +124,8 @@ const READMES: Readonly<Record<string, number>> = {
   // previously documented nowhere).
   // M110a: +1 for the Authorization policies (@Policy/@RequirePolicy) example.
   // M110b: +1 for the Scoped roles (@ScopedRoles/@ScopedPermissions) example.
-  'packages/decorator-plugin/README.md': 9,
+  // M149: +1 for the @OnJobEvent job-event handler example.
+  'packages/decorator-plugin/README.md': 10,
   // M92: the new package's README is born gated — usage, functional renderView,
   // the @Render decorator and the raw() opt-out.
   'packages/view-plugin/README.md': 6,
@@ -168,11 +176,13 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/kernel/README.md': 3,
   'packages/logger-plugin/README.md': 4,
   // M102: +1 for the component-template example rendered through the view engine.
-  // M140e: the Installation bash fence is skipped, so the compilable count stays 4.
-  'packages/mail-plugin/README.md': 4,
+  // M140e: the Installation bash fence is skipped, so it adds no compilable
+  // fence. M149: +2 for the interceptors and the mail-events examples.
+  'packages/mail-plugin/README.md': 6,
   'packages/metrics-plugin/README.md': 2,
   // +1 for the chosen-name-server resolver example.
-  'packages/runtime/README.md': 5,
+  // M149: +1 for the transferable() task-module example.
+  'packages/runtime/README.md': 6,
   // M98n: +1 for the devtool-gated observed-fetch composition.
   // Circuit breaker follow-up: +1 for the rate-arm circuitBreaker example.
   'packages/sdk/README.md': 16,
@@ -188,8 +198,11 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/cloudflare-plugin/README.md': 11,
   'packages/cqrs-plugin/README.md': 2,
   // M148: +1 for the data-change-hooks subscription example.
-  'packages/database-plugin/README.md': 23,
-  'packages/notification-plugin/README.md': 3,
+  // M149: +1 for the createDatabaseNotificationStore example (the SQL table
+  // fence beside it is not compilable and does not count).
+  'packages/database-plugin/README.md': 24,
+  // M149: +1 for the store-channel and inbox example.
+  'packages/notification-plugin/README.md': 4,
   // M143l: +1 for the `documents` + `swagger` (urls/primaryName/persistAuthorization) example.
   'packages/openapi-plugin/README.md': 8,
   // M147: +2 for the credentials-file option and the editing script.

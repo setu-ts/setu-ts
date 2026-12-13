@@ -16,6 +16,7 @@ import {
   type IQueue,
   type ITelemetryService,
   type JobProcessor,
+  type JobStateRecord,
   parseTraceparentToContext,
   type ProcessOptions,
   type RecurringOptions,
@@ -157,6 +158,21 @@ export class TracedQueue implements IQueue {
    */
   addRecurring<T>(name: string, data: T, options: RecurringOptions): Promise<void> {
     return this.#queue.addRecurring(name, data, options);
+  }
+
+  /**
+   * Reads a job's stored record, untraced: a read is a lookup, not a hop in
+   * any trace that exists, and the adapters that keep no records reject here
+   * exactly as the inner queue does.
+   *
+   * @param name - The job name the job was added under
+   * @param id - The id {@linkcode TracedQueue.add} returned
+   * @returns The record, or `null` when none exists
+   * @throws {JobStateUnavailableError} On an adapter that keeps no job records
+   * @since 0.14.0
+   */
+  getJob(name: string, id: string): Promise<JobStateRecord | null> {
+    return this.#queue.getJob(name, id);
   }
 }
 

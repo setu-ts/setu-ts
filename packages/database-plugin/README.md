@@ -768,6 +768,75 @@ CREATE TABLE `setu_inbox` (
 Map it with `drizzleTables: { Inbox: pgTable('setu_inbox', { … }) }` (JS keys `envelopeId`,
 `updatedAt`, `lastError` over the snake_case columns; `updated_at` in `{ mode: 'number' }`).
 
+## Notification store
+
+`createDatabaseNotificationStore` is the shipped `INotificationStore` (the port in
+`@setu-ts/common`) over `IDatabaseService`. Pass it to the notification plugin's
+`{ provider: 'store', store }` channel: the store channel inserts each notification as a row, and
+the inbox the plugin registers lists, counts, marks and deletes them through it.
+
+```typescript
+import { createApplication } from '@setu-ts/kernel';
+import { RuntimePlugin } from '@setu-ts/runtime';
+import { createDatabaseNotificationStore, DatabasePlugin } from '@setu-ts/database-plugin';
+import { NotificationPlugin } from '@setu-ts/notification-plugin';
+
+const app = createApplication({
+  plugins: [
+    RuntimePlugin(),
+    DatabasePlugin({ type: 'memory' }),
+    NotificationPlugin({
+      channels: { inbox: { provider: 'store', store: createDatabaseNotificationStore() } },
+    }),
+  ],
+});
+await app.start();
+```
+
+The factory resolves `CAPABILITIES.DATABASE` (or `database.<name>` with `database`) in `onInit`, so
+the two plugins may be registered in either order. If the database is missing, startup rejects with
+an error whose cause is `NotificationStoreUnavailableError`. Options: `entity` (default
+`'Notification'`) and `database`. `list` pages newest first (`createdAt`, then `id`, descending)
+with `limit` 1–100 (default 20); its cursor is opaque base64url carrying an unkeyed SHA-256 digest
+of the recipient and the last row's `createdAt` and `id`. The digest does not reveal the recipient,
+but whoever holds the cursor can test a guessed recipient against it. A cursor is refused with
+`RangeError` for any other recipient, and when malformed. Cursors are not portable between stores.
+
+**The recipient is the application's.** Every call is scoped by `recipient`: an id belonging to
+another recipient is ignored, never read, changed or deleted, and a recipient that is not a
+non-empty string is refused with `TypeError` before any query. Take the recipient from the
+authenticated principal — never from request input — and include the tenant id in it in a
+multi-tenant app.
+
+**Retention is the app's.** The store never deletes or expires a row on its own; remove
+notifications that have outlived their use with `delete`, or your own sweep over the entity.
+
+Create the table yourself; for PostgreSQL:
+
+```sql
+CREATE TABLE setu_notification (
+  id         text PRIMARY KEY,
+  recipient  text NOT NULL,
+  subject    text,
+  body       text NOT NULL,
+  data       text,
+  created_at text NOT NULL,
+  read_at    text
+);
+CREATE INDEX setu_notification_recipient ON setu_notification (recipient, created_at DESC, id DESC);
+```
+
+`data` is stored as the JSON string it was written from and `created_at`/`read_at` as ISO-8601 text,
+so the row is the same shape on every backend; absent optional columns are written as `NULL` and
+read back as absent. Map it with
+`drizzleTables: { Notification: pgTable('setu_notification', { … }) }` (JS keys `createdAt`,
+`readAt` over the snake_case columns).
+
+`markRead` and `markAllRead` read candidates, then write `readAt` for each unread row. They use a
+conditional update scoped to the recipient when supported, with a plain update as the fallback. Two
+concurrent calls can both count the same row, and the later write wins. `markAllRead` reads up to
+100 rows per pass and selects only `id` and `readAt`.
+
 ### Tier-C idempotency store
 
 `createDatabaseIdempotencyStore()` uses the default entity name `Idempotency`. Create the PostgreSQL
@@ -2249,6 +2318,7 @@ string `'[encrypted]'`; the value the write returns to its caller still carries 
 | `createDatabaseGrantSource`               | function  |
 | `createDatabaseIdempotencyStore`          | function  |
 | `createDatabaseInboxStore`                | function  |
+| `createDatabaseNotificationStore`         | function  |
 | `createDatabaseOutboxStore`               | function  |
 | `createDatabaseRoleSource`                | function  |
 | `createDatabaseTenantDataStore`           | function  |
@@ -2296,6 +2366,7 @@ string `'[encrypted]'`; the value the write returns to its caller still carries 
 | `MongoAdapter`                            | class     |
 | `MongoTransactionUnavailableError`        | class     |
 | `NestedTransactionOptionsError`           | class     |
+| `NotificationStoreUnavailableError`       | class     |
 | `NotNullViolationError`                   | class     |
 | `OutboxStoreUnavailableError`             | class     |
 | `OuterWriteInTransactionError`            | class     |
@@ -2357,6 +2428,7 @@ string `'[encrypted]'`; the value the write returns to its caller still carries 
 | `DatabaseGrantSourceOptions`              | interface |
 | `DatabaseIdempotencyStoreOptions`         | interface |
 | `DatabaseInboxStoreOptions`               | interface |
+| `DatabaseNotificationStoreOptions`        | interface |
 | `DatabaseOutboxStoreOptions`              | interface |
 | `DatabasePoolCapacity`                    | interface |
 | `DatabaseReadinessOptions`                | interface |

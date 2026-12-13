@@ -115,6 +115,26 @@ export class FakeKafkaMessage {
 }
 
 /**
+ * One `eachBatch` page as the fake delivers it (M149 D8): one partition's
+ * records plus the settlement members real kafkajs hands the handler.
+ *
+ * `resolveOffset(offset)` marks the offset RESOLVED — real kafkajs commits
+ * `offset + 1` on the next auto-commit, i.e. the record and every record
+ * before it. `commitOffsetsIfNecessary` commits the resolved offsets (the
+ * fake commits unconditionally; the real client gates on its auto-commit
+ * budget). A throw from `eachBatch` commits the resolved offsets and
+ * rethrows — the crash the broker's restart path answers — leaving the
+ * unresolved records for redelivery.
+ */
+export interface FakeEachBatchPage {
+  batch: { topic: string; partition: number; messages: FakeKafkaMessage[] };
+  resolveOffset(offset: string): void;
+  heartbeat(): Promise<void>;
+  commitOffsetsIfNecessary(): Promise<void>;
+  isStale(): boolean;
+}
+
+/**
  * Fake Kafka consumer.
  */
 export class FakeKafkaConsumer {
@@ -134,21 +154,31 @@ export class FakeKafkaConsumer {
       this.#joinListeners.map((listener) => listener({ payload: { memberAssignment } })),
     );
   }
+  /**
+   * Seeks kafkajs has QUEUED: real kafkajs applies a seek at the partition's
+   * next fetch, and until then a page fetched before it reports `isStale()`.
+   */
+  #pendingSeeks = new Set<string>();
   seek(options: { topic: string; partition: number; offset: string }): void {
     this.#record('seek', [options]);
+    this.#pendingSeeks.add(`${options.topic}/${options.partition}`);
   }
 
   #subscribedTopics: string[];
   #runOptions: {
-    eachMessage: (data: {
+    eachMessage?: (data: {
       topic: string;
       partition: number;
       message: FakeKafkaMessage;
     }) => Promise<void>;
+    eachBatch?: (page: FakeEachBatchPage) => Promise<void>;
+    eachBatchAutoResolve?: boolean;
   } | null;
   #running: boolean;
   #calls: Array<{ method: string; args: unknown[] }>;
   #committedOffsets: string[];
+  /** Heartbeats sent through a page's `heartbeat()`. */
+  #heartbeats = 0;
   #rejectStop: boolean;
   #unknownTopics: readonly string[];
   #runRejection: { value: unknown } | null;
@@ -204,6 +234,11 @@ export class FakeKafkaConsumer {
     return [...this.#committedOffsets];
   }
 
+  /** How many times a page's `heartbeat()` was called. */
+  get heartbeats(): number {
+    return this.#heartbeats;
+  }
+
   /**
    * Runs one message through `eachMessage`, modelling kafkajs auto-commit:
    * commit the offset only when `eachMessage` resolves; on rejection, do not
@@ -221,12 +256,86 @@ export class FakeKafkaConsumer {
     if (!this.#runOptions) {
       return;
     }
+    const eachMessage = this.#runOptions.eachMessage;
+    if (eachMessage === undefined) {
+      // This consumer runs `eachBatch`: the record arrives as a page of one.
+      await this.#deliverBatchAndTrack(topic, partition, [message]);
+      return;
+    }
     try {
-      await this.#runOptions.eachMessage({ topic, partition, message });
+      await eachMessage({ topic, partition, message });
       this.#committedOffsets.push(message.offset);
     } catch {
       // eachMessage rejected → kafkajs does NOT commit the offset (redelivery).
     }
+  }
+
+  /**
+   * Runs one page through `eachBatch`, modelling kafkajs's per-page commit:
+   * resolved offsets commit on the success path AND on a throw (kafkajs's
+   * `autoCommitOffsets` runs before the rethrow), so a chunk that threw is
+   * absent from {@linkcode committedOffsets} and redelivers, while the
+   * chunks resolved before it commit.
+   *
+   * A NORMAL return models kafkajs 2.2.4's `eachBatchAutoResolve` (on by
+   * default, `runner.js` 336-337): the page's LAST offset is resolved and
+   * committed, whether or not the handler resolved it — so an `eachBatch`
+   * that returns early commits every record of the page. A consumer run
+   * with `eachBatchAutoResolve: false` gets no such resolve. The page is a
+   * fetch: it applies any seek queued for its partition before it starts,
+   * and `isStale()` reports a seek queued while it is being handled.
+   */
+  async #deliverBatchAndTrack(
+    topic: string,
+    partition: number,
+    messages: FakeKafkaMessage[],
+  ): Promise<void> {
+    const eachBatch = this.#runOptions?.eachBatch;
+    if (eachBatch === undefined || messages.length === 0) {
+      return;
+    }
+    const key = `${topic}/${partition}`;
+    this.#pendingSeeks.delete(key);
+    const autoResolve = this.#runOptions?.eachBatchAutoResolve !== false;
+    const resolved = new Set<string>();
+    // The highest offset this page committed, so the auto-resolve of a
+    // normal return does not record an offset the handler already committed.
+    let committedThrough: string | undefined;
+    const commit = (): void => {
+      for (const offset of resolved) {
+        this.#committedOffsets.push(offset);
+        committedThrough = offset;
+      }
+      resolved.clear();
+    };
+    const page: FakeEachBatchPage = {
+      batch: { topic, partition, messages },
+      resolveOffset: (offset) => {
+        // Resolving an offset this page already committed changes nothing,
+        // as in kafkajs, whose resolved offset is a per-partition position.
+        if (offset !== committedThrough) resolved.add(offset);
+      },
+      heartbeat: () => {
+        this.#heartbeats++;
+        return Promise.resolve();
+      },
+      commitOffsetsIfNecessary: () => {
+        commit();
+        return Promise.resolve();
+      },
+      isStale: () => this.#pendingSeeks.has(key),
+    };
+    try {
+      await eachBatch(page);
+      // kafkajs `eachBatchAutoResolve`: a normal return resolves the page's
+      // last offset.
+      const lastOffset = messages[messages.length - 1]!.offset;
+      if (autoResolve && committedThrough !== lastOffset) resolved.add(lastOffset);
+    } catch {
+      // A throw commits the RESOLVED offsets, then propagates (the crash the
+      // broker's restart path answers). Unresolved records stay uncommitted.
+    }
+    commit();
   }
 
   connect(): Promise<void> {
@@ -244,11 +353,13 @@ export class FakeKafkaConsumer {
   }
 
   run(options: {
-    eachMessage: (data: {
+    eachMessage?: (data: {
       topic: string;
       partition: number;
       message: FakeKafkaMessage;
     }) => Promise<void>;
+    eachBatch?: (page: FakeEachBatchPage) => Promise<void>;
+    eachBatchAutoResolve?: boolean;
   }): Promise<void> {
     this.#record('run', [options]);
     if (this.#runRejection !== null) {
@@ -256,6 +367,29 @@ export class FakeKafkaConsumer {
     }
     this.#runOptions = options;
     this.#running = true;
+    if (options.eachBatch !== undefined) {
+      // Seeded records are delivered as ONE page per (topic, partition) —
+      // the way a real consumer delivers a partition's records together.
+      const groups = new Map<
+        string,
+        { topic: string; partition: number; messages: FakeKafkaMessage[] }
+      >();
+      for (const msg of this.#seededMessages) {
+        if (!this.#subscribedTopics.includes(msg.topic)) continue;
+        const key = `${msg.topic}/${msg.partition}`;
+        const record = new FakeKafkaMessage(msg.value, msg.offset, msg.timestamp, msg.headers);
+        const group = groups.get(key);
+        if (group === undefined) {
+          groups.set(key, { topic: msg.topic, partition: msg.partition, messages: [record] });
+        } else {
+          group.messages.push(record);
+        }
+      }
+      for (const group of groups.values()) {
+        void this.#deliverBatchAndTrack(group.topic, group.partition, group.messages);
+      }
+      return Promise.resolve();
+    }
     // Auto-deliver seeded messages to the handler, tracking commit-on-resolve.
     // The seeded record's partition feeds the OUTER eachMessage payload, the
     // way a real consumer reports the partition it fetched from.
@@ -301,6 +435,17 @@ export class FakeKafkaConsumer {
   async deliver(topic: string, message: FakeKafkaMessage, partition = 0): Promise<void> {
     if (this.#running && this.#runOptions) {
       await this.#deliverAndTrack(topic, partition, message);
+    }
+  }
+
+  /**
+   * Deliver one page of records to the `eachBatch` handler (M149 D8), tracking
+   * the per-chunk commit model. No-op when the consumer runs `eachMessage`
+   * instead, or when it is not running.
+   */
+  async deliverBatch(topic: string, messages: FakeKafkaMessage[], partition = 0): Promise<void> {
+    if (this.#running && this.#runOptions?.eachBatch !== undefined) {
+      await this.#deliverBatchAndTrack(topic, partition, messages);
     }
   }
 }

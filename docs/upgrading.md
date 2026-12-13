@@ -12,6 +12,106 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### A custom `IQueue` implements `getJob` and the job controls
+
+**Who:** code that implements `IQueue` or builds an `IJob` itself, test doubles included
+(`@setu-ts/common`).
+
+- Give every `IJob` a `signal: AbortSignal` and an `updateProgress(progress)` returning a promise.
+- Add `getJob(name, id)` to the queue; reject with `JobStateUnavailableError` when it keeps no job
+  records.
+- A processor may now return a value; type a wrapper that forwards it as `unknown`, not `void`.
+
+### `IngressKind` includes `messaging-batch`
+
+**Who:** custom `IIngressBehavior` implementations with exhaustive ingress-kind switches.
+
+Add a `'messaging-batch'` case to the switch. It receives a batch array as the payload.
+
+### NATS streams capture the `_setu_sched` subject space
+
+**Who:** applications using scheduled delivery (`PublishOptions.delayMs`) with the NATS broker
+(`@setu-ts/messaging-plugin`).
+
+A stream the broker creates now also captures the stream's own schedule subject space,
+`_setu_sched.<stream>.>`, with `allow_msg_schedules: true`. The framework never updates an existing
+stream in place, so a stream created before this release refuses its first delayed publish with
+`ScheduledDeliveryUnsupportedError`, naming both settings. Add `_setu_sched.<stream>.>` and
+`allow_msg_schedules: true` to the existing stream's configuration, or delete the stream and let the
+broker recreate it. A stream name is one subject token — it may not contain `.`, `*`, `>`, `/`, `\`
+or whitespace — because the schedule space embeds it.
+
+### The reserved `x-opt-` header prefix
+
+**Who:** applications publishing headers whose names start with `x-opt-`
+(`@setu-ts/messaging-plugin`).
+
+`x-opt-` is now a reserved publish-header prefix — the AMQP message-annotation space that RabbitMQ
+quorum queues (`x-opt-delivery-time`) and Azure Service Bus (`x-opt-scheduled-enqueue-time`) read —
+so `publish` refuses those names with `RangeError: publish options header "…" is reserved`. Rename
+the headers. Workers also drop reserved headers on messages already in flight.
+
+### A custom `IWorkerHandle` receives a `transfer` argument
+
+**Who:** applications implementing `IWorkerHandle` or a custom worker host (`@setu-ts/common`,
+`@setu-ts/runtime`, `@setu-ts/worker-pool-plugin`).
+
+`IWorkerHandle.postMessage` gained an optional second parameter, the transfer list. An
+implementation that ignores it still compiles and runs — buffers are then copied, never moved — so
+`WorkerRunOptions.transfer` silently does nothing there. To support transfer, post the list as the
+second argument (Node's `transferList`, the web `{ transfer }` option), and accept the transfer list
+a task's `transferable()` reply carries.
+
+### A RabbitMQ `.ready` queue is declared with `x-max-priority`
+
+**Who:** every application using the RabbitMQ queue adapter (`@setu-ts/queue-plugin`).
+
+The `<prefix>.<job>.ready` queue is now asserted with `x-max-priority: 9`, so a `.ready` queue
+created before this release fails to redeclare with `PRECONDITION_FAILED` and the consumer refuses
+to start. Delete each `.ready` queue before upgrading — the jobs waiting in it are lost. The
+`.delay` and `.dead` queues are unchanged and keep their jobs.
+
+### A custom `IFileSystem` needs `rename` for a local `put`
+
+**Who:** applications that give the runtime their own `IFileSystem` and store through the `local`
+storage provider (`@setu-ts/common`, `@setu-ts/storage-plugin`).
+
+The `local` provider's `put` now writes a temporary file beside the object and renames it into
+place, so a file system without the optional `rename(from, to)` fails every `put` with
+`StorageOperationUnsupportedError`. Add a `rename` that moves a file and replaces an existing
+destination, as the Node, Deno and Bun adapters do.
+
+### A sparse `to`, `cc`, `bcc` or `attachments` list is refused
+
+**Who:** code that sends mail with a `to`, `cc`, `bcc` or `attachments` array that has missing
+entries (`@setu-ts/mail-plugin`).
+
+`send` and `sendTemplate` now refuse such an array with
+`TypeError: Mail <field> must be a list without holes`. Compact the list first:
+`list.filter(() => true)` keeps every present entry and drops the holes, since `filter` skips them.
+
+### A mail `cc` or `bcc` must be an array
+
+**Who:** code that sends mail with a `cc` or `bcc` that is a `Set`, another iterable, a lone string
+or `null`, or a `to` that is neither a string nor an array (`@setu-ts/mail-plugin`).
+
+`send` and `sendTemplate` now refuse such a `to` with
+`TypeError: Mail to must be a string or a list` and such a `cc` or `bcc` with
+`TypeError: Mail <field> must be a list`. Pass an array: `Array.from(value)` for an iterable,
+`[address]` for a lone address.
+
+### Mail recipients, `from` and `subject` must be strings
+
+**Who:** code that sends mail with a `to`, `cc` or `bcc` entry that is not a string, a non-null
+`from` or a configured default sender (`defaults.from`) that is not a string, or a present `subject`
+that is not a string (`@setu-ts/mail-plugin`).
+
+`send` and `sendTemplate` now refuse such an entry with
+`TypeError: Mail <field> entries must be strings`, such a `from` with
+`TypeError: Mail from must be a string`, and such a `subject` with
+`TypeError: Mail subject must be a string`. Pass strings: convert each entry to its address string,
+pass the sender's bare address, and pass `String(subject)`.
+
 ### Generated `/api` routes are behind sign-in
 
 **Who:** callers of a generated full-stack `/api/<name>` route, and tests that call one anonymously

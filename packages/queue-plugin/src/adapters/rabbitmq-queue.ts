@@ -311,6 +311,9 @@ function fitsAmqpShortString(value: string): boolean {
   return new TextEncoder().encode(value).length <= 255;
 }
 
+/** The highest job priority the queue declares and forwards (plan M149 D4). */
+export const RABBITMQ_MAX_PRIORITY = 9;
+
 /**
  * RabbitMQ queue adapter implementation.
  *
@@ -319,7 +322,7 @@ function fitsAmqpShortString(value: string): boolean {
  * (NOT push consume) and per-message TTL + DLX for delayed re-delivery.
  *
  * Key topology per job name `<n>`:
- * - `he.queue.<n>.ready` - Ready queue (polling via basicGet)
+ * - `he.queue.<n>.ready` - Ready queue (polling via basicGet), `x-max-priority: 9`
  * - `he.queue.<n>.delay` - Delay queue (TTL + DLX → ready)
  * - `he.queue.<n>.dead` - Dead queue (final resting place)
  *
@@ -346,6 +349,14 @@ export class RabbitMqQueue implements QueueAdapter {
   #closing = false;
   #disposeConnectionFault: () => void = () => {};
   #disposeChannelFault: () => void = () => {};
+  /**
+   * No shared state to hold a global rate window, so `QueueService.process`
+   * refuses a `ProcessOptions.limiter` with a `QueueRateLimitUnsupportedError`
+   * (plan M149 D5).
+   *
+   * @since 0.14.0
+   */
+  readonly supportsRateLimit = false;
   /**
    * M70c: present only when the connection exposes `on?`; its absence is
    * *unknown* reachability, not `false`.
@@ -460,8 +471,18 @@ export class RabbitMqQueue implements QueueAdapter {
               deadLetterExchange: '',
               deadLetterRoutingKey: readyQ,
             });
+          } else if (q === readyQ) {
+            // Ready queue: durable, and a priority queue — RabbitMQ's native
+            // direction is larger-is-higher, matching `AddJobOptions.priority`
+            // (plan M149 D4). An existing non-priority `.ready` queue fails
+            // this redeclare (PRECONDITION_FAILED); the upgrade step is to
+            // delete it.
+            await this.#channel.assertQueue(q, {
+              durable: true,
+              maxPriority: RABBITMQ_MAX_PRIORITY,
+            });
           } else {
-            // Ready and dead queues: durable only
+            // Dead queue: durable only
             await this.#channel.assertQueue(q, { durable: true });
           }
         } catch (cause) {
@@ -772,6 +793,13 @@ export class RabbitMqQueue implements QueueAdapter {
     // Check if delayed (availableAtMs > now)
     const now = this.#runtime.now();
     const delayed = job.availableAtMs > now;
+    // The message priority is set on BOTH publishes: on the ready queue it is
+    // what orders due jobs; on the delay queue it is what the dead-letter
+    // exchange carries back to the ready queue when the delay expires. A job
+    // without a priority publishes exactly what every release before 0.14.0
+    // published.
+    const priorityOption: Record<string, unknown> =
+      job.priority === undefined ? {} : { priority: job.priority };
     await this.#bounded(delayed ? delayQ : readyQ, source, async () => {
       await this.#assertQueues(job.name, 'enqueue');
       await this.#publish(
@@ -779,7 +807,9 @@ export class RabbitMqQueue implements QueueAdapter {
         delayed ? delayQ : readyQ,
         content,
         source,
-        delayed ? { expiration: job.availableAtMs - now } : {},
+        delayed
+          ? { expiration: job.availableAtMs - now, ...priorityOption }
+          : { ...priorityOption },
       );
     });
   }
@@ -895,7 +925,8 @@ export class RabbitMqQueue implements QueueAdapter {
     // Update job
     const updated = { ...entry.job, availableAtMs, attempts } as StoredJob<T>;
 
-    // Publish to delay queue with fresh TTL
+    // Publish to delay queue with fresh TTL, re-setting the message priority
+    // so the retried job keeps its position among due jobs (plan M149 F3).
     const content = Buffer.from(JSON.stringify(updated), 'utf8');
     const delayQ = this.#delayQueue(name);
     const now = this.#runtime.now();
@@ -906,7 +937,10 @@ export class RabbitMqQueue implements QueueAdapter {
     const source = this.#publishSource('requeue');
     await this.#bounded(delayQ, source, async () => {
       await this.#assertQueues(name, 'requeue');
-      await this.#publish(channel, delayQ, content, source, { expiration });
+      await this.#publish(channel, delayQ, content, source, {
+        expiration,
+        ...(entry.job.priority === undefined ? {} : { priority: entry.job.priority }),
+      });
     });
 
     // Ack the original message
@@ -916,7 +950,14 @@ export class RabbitMqQueue implements QueueAdapter {
     processing.delete(id);
   }
 
-  async deadLetter(name: string, id: string, nowMs: number, claimToken?: string): Promise<void> {
+  async deadLetter(
+    name: string,
+    id: string,
+    nowMs: number,
+    claimToken?: string,
+    _reason?: 'attempts-exhausted' | 'abandoned',
+    _failureName?: string,
+  ): Promise<void> {
     if (!this.#channel) {
       throw new Error('RabbitMqQueue is not connected');
     }

@@ -261,6 +261,51 @@ describe('TelemetryService', () => {
     });
   });
 
+  // M149 I5: span links ride the same seam as parentContext — the service
+  // forwards them to the host, which converts each context to an OTel link.
+  it('should pass SpanOptions.links to startSpan', async () => {
+    const fakeHost = createFakeTracerHost();
+    const service = new TelemetryService(fakeHost);
+
+    await service.withSpan('linked-span', () => Promise.resolve(), {
+      links: [
+        {
+          _opaque: TELEMETRY_CONTEXT_OPAQUE,
+          traceId: 'abc123',
+          spanId: 'def456',
+          traceFlags: '01',
+        },
+        {
+          _opaque: TELEMETRY_CONTEXT_OPAQUE,
+          traceId: '999888',
+          spanId: '777666',
+          traceFlags: '01',
+        },
+      ],
+    });
+
+    expect(fakeHost.recordedCalls).toHaveLength(1);
+    const callArgs = fakeHost.recordedCalls[0]!.args[1] as Record<string, unknown> | undefined;
+    const links = callArgs?.links as ReadonlyArray<Record<string, unknown>> | undefined;
+    expect(links).toHaveLength(2);
+    expect(links?.[0]).toMatchObject({ traceId: 'abc123', spanId: 'def456' });
+    expect(links?.[1]).toMatchObject({ traceId: '999888', spanId: '777666' });
+  });
+
+  it('should omit links when none are provided or the list is empty', async () => {
+    const fakeHost = createFakeTracerHost();
+    const service = new TelemetryService(fakeHost);
+
+    await service.withSpan('no-links', () => Promise.resolve());
+    let callArgs = fakeHost.recordedCalls[0]!.args[1] as Record<string, unknown> | undefined;
+    expect(callArgs).not.toHaveProperty('links');
+
+    fakeHost.recordedCalls.length = 0;
+    await service.withSpan('empty-links', () => Promise.resolve(), { links: [] });
+    callArgs = fakeHost.recordedCalls[0]!.args[1] as Record<string, unknown> | undefined;
+    expect(callArgs).not.toHaveProperty('links');
+  });
+
   // A2: parentSpan removed from SpanOptions — these tests are deleted:
   // - "should prefer parentContext over parentSpan when both are set"
   // - "should skip parentContext when parentSpan bridge has no _context"

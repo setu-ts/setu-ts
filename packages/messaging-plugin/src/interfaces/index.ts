@@ -1324,6 +1324,9 @@ export interface OutboxWriteInput {
    * Publish options, resolved with the same precedence as
    * `publishIntegrationEvent`: the caller's `orderingKey` beats the
    * definition's selector, and `deduplicationId` defaults to the envelope id.
+   * A `delayMs` above 0 is refused with a
+   * `ScheduledDeliveryUnsupportedError` naming `outbox`: a future-dated row
+   * blocks its ordering key (M149 D7).
    */
   readonly options?: PublishOptions;
   /**

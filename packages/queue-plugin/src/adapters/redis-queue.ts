@@ -9,17 +9,31 @@
 
 import { deadlineRangeError, watchConnection } from '@setu-ts/common';
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
+import { JobPriorityUnsupportedError, QueueRateLimitUnsupportedError } from '@setu-ts/common';
 import { StaleClaimError } from '../errors.ts';
 import type { ConnectionErrorReporter, ConnectionWatch } from '@setu-ts/common';
-import type { QueueAdapter, QueueDepths } from './queue-adapter.ts';
+import type { JobStateRecord, QueueRateLimit } from '@setu-ts/common';
+import type { QueueAdapter, QueueDepths, ReserveOptions } from './queue-adapter.ts';
 import {
   ACK_SCRIPT,
   DEAD_LETTER_SCRIPT,
+  DEPTHS_SCRIPT,
   ENQUEUE_SCRIPT,
   EXTEND_SCRIPT,
+  GET_RECORD_SCRIPT,
+  RATE_CONFIG_CONFLICT,
   REQUEUE_SCRIPT,
   RESERVE_SCRIPT,
+  UPDATE_PROGRESS_SCRIPT,
 } from './redis-queue-scripts.ts';
+import {
+  DEFAULT_MAX_RECORDS,
+  DEFAULT_RESULT_MAX_BYTES,
+  DEFAULT_RETAIN_COMPLETED_MS,
+  DEFAULT_RETAIN_FAILED_MS,
+  decodeJobRecord,
+  type QueueResultsOptions,
+} from '../state/job-record.ts';
 import type {
   IRedisQueueClient,
   RedisQueueOptions,
@@ -257,13 +271,16 @@ async function quitOrForce(client: { quit(): Promise<unknown> }): Promise<void> 
  * pattern to prevent double-dispatch.
  *
  * Key structure per job name:
- * - `queue:<name>:ready` - ZSET (score = availableAtMs, member = jobId)
+ * - `queue:<name>:ready` - ZSET (score = availableAtMs) — priority level 0
+ * - `queue:<name>:ready:<p>` - ZSET per priority level 1–9 (same score)
  * - `queue:<name>:processing` - ZSET (score = lease deadline on the Redis clock)
  * - `queue:<name>:claims` / `stalls` - HASH (delivery tokens / abandoned attempts)
  * - `queue:<name>:claimseq` - persistent INCR sequence shared across replicas
  * - `queue:<name>:dead` - ZSET (score = deadLetterAtMs, member = jobId)
  * - `queue:<name>:jobs` - HASH (field = jobId, value = JSON job)
  * - `queue:<name>:dead:jobs` - HASH (dead payloads; only when a TTL is configured)
+ * - `queue:<name>:record:<id>` - HASH (the job's stored record; records need eval)
+ * - `queue:<name>:rate` / `rate:config` - the shared start-rate window (eval only)
  *
  * Recurring jobs:
  * - `queue:recurring:due` - ZSET (score = nextRunAtMs, member = recurringId)
@@ -283,9 +300,33 @@ export class RedisQueue implements QueueAdapter {
   #commandTimeoutMs: number;
   #keyPrefix: string;
   #visibilityTimeoutMs: number;
+  /** The job-record bounds; `false` keeps no records. */
+  #results: Required<QueueResultsOptions> | false;
+  /** Receives the one warning a differing limiter registration emits. */
+  #reportWarning: ((message: string) => void) | undefined;
+  /**
+   * Name-and-value keys whose differing-limiter warning already fired (once
+   * per name and setting — a NEW different setting warns again).
+   */
+  readonly #rateConflictWarned = new Set<string>();
   #warnedInactiveLease = false;
   /** Renewed lease, present only while connected to an eval-capable client. */
   claimRenewal?: NonNullable<QueueAdapter['claimRenewal']>;
+  /**
+   * Whether the adapter can hold a SHARED start-rate window right now (fix
+   * M1): the window lives in the reserve script, so it needs the client's
+   * `eval`. Read at call time — the client is resolved at `connect`, and an
+   * injected facade without `eval` reports `false`, which makes
+   * `QueueService.process` refuse a limiter by name (plan M149 F2) instead of
+   * silently enforcing a per-instance window.
+   */
+  get supportsRateLimit(): boolean {
+    // The injected client is known in the CONSTRUCTOR, so a limiter
+    // registered before `connect` is refused there too, not silently
+    // downgraded to a per-instance window after it.
+    const client = this.#client ?? this.#injectedClient;
+    return client === undefined || client === null || typeof client.eval === 'function';
+  }
   #ready = false;
   /**
    * M70c: present only when the client exposes `ping()`; its absence is
@@ -297,7 +338,7 @@ export class RedisQueue implements QueueAdapter {
   isHealthy?: () => Promise<boolean>;
 
   /**
-   * @param options - Connection, client and retention options
+   * @param options - Connection, client, retention and record options
    * @throws {RangeError} For an invalid key prefix, a non-positive lease, or
    *   a duration outside the finite timer range (`0` disables only commandTimeoutMs)
    */
@@ -309,10 +350,39 @@ export class RedisQueue implements QueueAdapter {
     this.#injectedClient = options?.client;
     this.#deadLetterTtlMs = options?.deadLetterTtlMs;
     this.#reporter = options?.connectionErrorReporter;
+    this.#reportWarning = options?.reportWarning;
+    const results = options?.results;
+    this.#results =
+      results === false
+        ? false
+        : {
+            maxBytes: results?.maxBytes ?? DEFAULT_RESULT_MAX_BYTES,
+            retainCompletedMs: results?.retainCompletedMs ?? DEFAULT_RETAIN_COMPLETED_MS,
+            retainFailedMs: results?.retainFailedMs ?? DEFAULT_RETAIN_FAILED_MS,
+            maxRecords: results?.maxRecords ?? DEFAULT_MAX_RECORDS,
+          };
   }
 
   #key(...parts: readonly string[]): string {
     return this.#keyPrefix + parts.join(':');
+  }
+
+  /** The ready-set key of one priority level: level 0 keeps the legacy key. */
+  #readyKey(name: string, priority: number): string {
+    return priority <= 0 ? this.#key(name, 'ready') : this.#key(name, 'ready', String(priority));
+  }
+
+  /** The per-priority ready-set keys, level 0 first. */
+  #readyKeys(name: string): string[] {
+    return [
+      this.#key(name, 'ready'),
+      ...Array.from({ length: 9 }, (_, i) => this.#readyKey(name, i + 1)),
+    ];
+  }
+
+  /** The record-hash key PREFIX; the job id completes it in the scripts. */
+  #recordPrefix(name: string): string {
+    return this.#key(name, 'record:');
   }
 
   async connect(): Promise<void> {
@@ -352,6 +422,7 @@ export class RedisQueue implements QueueAdapter {
     this.#ready = true;
     this.#installProbe();
     this.#installDepths();
+    this.#installGetJobRecord();
     if (typeof this.#client.eval === 'function') {
       this.claimRenewal = {
         intervalMs: Math.floor(this.#visibilityTimeoutMs / 3),
@@ -427,6 +498,7 @@ export class RedisQueue implements QueueAdapter {
     this.#ready = false;
     delete this.isHealthy;
     delete this.depths;
+    delete this.getJobRecord;
     delete this.claimRenewal;
   }
 
@@ -439,11 +511,22 @@ export class RedisQueue implements QueueAdapter {
       throw new Error('RedisQueue is not connected');
     }
 
-    const readyKey = this.#key(job.name, 'ready');
+    const priority = job.priority ?? 0;
+    // The per-priority ready sets are script-only: without `eval` every job
+    // would land in level 0 regardless, so a priority above 0 is refused
+    // before anything is written (plan M149 F2).
+    if (priority > 0 && typeof this.#client.eval !== 'function') {
+      throw new JobPriorityUnsupportedError('redis (the client has no eval; priorities need it)');
+    }
+
+    const readyKeys = this.#readyKeys(job.name);
     const jobsKey = this.#key(job.name, 'jobs');
     const payload = JSON.stringify(job);
 
-    const atomic = this.#atomic([jobsKey, readyKey], [job.id, payload, job.availableAtMs]);
+    const atomic = this.#atomic(
+      [jobsKey, ...readyKeys, this.#recordPrefix(job.name)],
+      [job.id, payload, job.availableAtMs, priority, this.#recordsKept() ? '1' : '0', job.name],
+    );
     if (atomic !== null) {
       await atomic(ENQUEUE_SCRIPT);
       return;
@@ -452,40 +535,82 @@ export class RedisQueue implements QueueAdapter {
     // Store job payload
     await this.#client.hset(jobsKey, job.id, payload);
 
-    // Add to ready set with score = availableAtMs
-    await this.#client.zadd(readyKey, job.availableAtMs, job.id);
+    // Add to the level-0 ready set with score = availableAtMs (the non-atomic
+    // path never carries a priority above 0; `add` refuses those earlier)
+    await this.#client.zadd(this.#readyKey(job.name, 0), job.availableAtMs, job.id);
   }
 
-  async reserve<T>(name: string, limit: number, nowMs: number): Promise<readonly StoredJob<T>[]> {
+  async reserve<T>(
+    name: string,
+    limit: number,
+    nowMs: number,
+    options?: ReserveOptions,
+  ): Promise<readonly StoredJob<T>[]> {
     if (!this.#client) {
       throw new Error('RedisQueue is not connected');
     }
 
-    const readyKey = this.#key(name, 'ready');
+    const limiter: QueueRateLimit | undefined = options?.limiter;
+    // The limiter is a GLOBAL limit, and without `eval` there is
+    // no shared state to hold it — a per-instance window would multiply with
+    // the replica count. Refused by name, never silently downgraded.
+    if (limiter !== undefined && typeof this.#client.eval !== 'function') {
+      throw new QueueRateLimitUnsupportedError(
+        'redis (the client has no eval; the limiter needs it)',
+      );
+    }
+    const readyKeys = this.#readyKeys(name);
     const processingKey = this.#key(name, 'processing');
     const jobsKey = this.#key(name, 'jobs');
 
     const atomic = this.#atomic(
       [
-        readyKey,
+        ...readyKeys,
         processingKey,
         jobsKey,
         this.#key(name, 'claims'),
         this.#key(name, 'stalls'),
         this.#key(name, 'claimseq'),
+        this.#key(name, 'rate'),
+        this.#key(name, 'rate', 'config'),
+        this.#recordPrefix(name),
       ],
-      [limit, this.#visibilityTimeoutMs, nowMs],
+      [
+        limit,
+        this.#visibilityTimeoutMs,
+        nowMs,
+        limiter === undefined ? '0' : '1',
+        limiter === undefined ? 0 : limiter.max,
+        limiter === undefined ? 0 : limiter.durationMs,
+        this.#recordsKept() ? '1' : '0',
+      ],
     );
     if (atomic !== null) {
-      const rows = (await atomic(RESERVE_SCRIPT)) as readonly (readonly [string, number, string])[];
-      return rows.map(([raw, stalls, claimToken]) => {
+      const rows = (await atomic(RESERVE_SCRIPT)) as unknown[];
+      // The conflict marker precedes the rows; the warning runs AFTER the
+      // rows are mapped and GUARDED: a throwing warn sink must
+      // never reject the reserve and strand the leased jobs in processing.
+      const conflict = typeof rows[0] === 'string' && rows[0] === RATE_CONFIG_CONFLICT;
+      if (conflict) rows.shift();
+      const leased = rows.map((row) => {
+        const [raw, stalls, claimToken] = row as readonly [string, number, string];
         const job = JSON.parse(raw) as StoredJob<T>;
         return { ...job, attempts: Math.max(job.attempts, 1) + stalls, claimToken };
       });
+      if (conflict) this.#warnRateConflict(name, limiter);
+      return leased;
     }
 
-    // Get due jobs (score <= nowMs)
-    const dueIds = await this.#client.zrangebyscore(readyKey, '-inf', nowMs, 'LIMIT', 0, limit);
+    // Get due jobs (score <= nowMs) — level 0 only, since without `eval` a
+    // priority above 0 is refused at `add` (plan M149 F2).
+    const dueIds = await this.#client.zrangebyscore(
+      this.#readyKey(name, 0),
+      '-inf',
+      nowMs,
+      'LIMIT',
+      0,
+      limit,
+    );
 
     if (dueIds.length === 0) {
       return [];
@@ -496,7 +621,7 @@ export class RedisQueue implements QueueAdapter {
     // For each due job: remove from ready, add to processing, fetch payload
     for (const id of dueIds) {
       // Remove from ready
-      await this.#client.zrem(readyKey, id);
+      await this.#client.zrem(this.#readyKey(name, 0), id);
 
       // Add to processing with score = nowMs (reserved timestamp)
       await this.#client.zadd(processingKey, nowMs, id);
@@ -512,7 +637,36 @@ export class RedisQueue implements QueueAdapter {
     return jobs as readonly StoredJob<T>[];
   }
 
-  async ack(name: string, id: string, claimToken?: string): Promise<void> {
+  /**
+   * Warns once per name AND differing value that the registered limiter
+   * differs from the last-seen one (the
+   * window holds no authoritative setting — every reserve enforces its own
+   * values, and this is the visibility that a fleet disagrees). Guarded:
+   * a throwing sink must not reject the reserve.
+   */
+  #warnRateConflict(name: string, limiter: QueueRateLimit | undefined): void {
+    if (limiter === undefined) return;
+    const key = `${name}\u0000${limiter.max}\u0000${limiter.durationMs}`;
+    if (this.#rateConflictWarned.has(key)) return;
+    this.#rateConflictWarned.add(key);
+    try {
+      this.#reportWarning?.(
+        `RedisQueue: the limiter registered for ${JSON.stringify(name)} ` +
+          `({max: ${limiter.max}, durationMs: ${limiter.durationMs}}) differs from the last-seen ` +
+          "setting another instance used on this window; enforcing the caller's own values",
+      );
+    } catch {
+      // A throwing warn sink must not reject the reserve.
+    }
+  }
+
+  async ack(
+    name: string,
+    id: string,
+    claimToken?: string,
+    resultJson?: string,
+    failureName?: string,
+  ): Promise<void> {
     if (!this.#client) {
       throw new Error('RedisQueue is not connected');
     }
@@ -521,8 +675,21 @@ export class RedisQueue implements QueueAdapter {
     const jobsKey = this.#key(name, 'jobs');
 
     const atomic = this.#atomic(
-      [processingKey, jobsKey, this.#key(name, 'claims'), this.#key(name, 'stalls')],
-      [id, claimToken ?? ''],
+      [
+        processingKey,
+        jobsKey,
+        this.#key(name, 'claims'),
+        this.#key(name, 'stalls'),
+        this.#recordPrefix(name),
+      ],
+      [
+        id,
+        claimToken ?? '',
+        resultJson ?? '',
+        failureName ?? '',
+        this.#recordsKept() ? '1' : '0',
+        this.#results === false ? 0 : this.#results.retainCompletedMs,
+      ],
     );
     if (atomic !== null) {
       if ((await atomic(ACK_SCRIPT)) === 0) throw new StaleClaimError();
@@ -548,7 +715,6 @@ export class RedisQueue implements QueueAdapter {
     }
 
     const processingKey = this.#key(name, 'processing');
-    const readyKey = this.#key(name, 'ready');
     const jobsKey = this.#key(name, 'jobs');
 
     // Fetch current job
@@ -567,8 +733,15 @@ export class RedisQueue implements QueueAdapter {
     // The read above changes nothing, so a timeout there is harmless; the three
     // writes are the transition and run as one script.
     const atomic = this.#atomic(
-      [jobsKey, processingKey, readyKey, this.#key(name, 'claims'), this.#key(name, 'stalls')],
-      [id, payload, availableAtMs, claimToken ?? ''],
+      [
+        jobsKey,
+        processingKey,
+        ...this.#readyKeys(name),
+        this.#key(name, 'claims'),
+        this.#key(name, 'stalls'),
+        this.#recordPrefix(name),
+      ],
+      [id, payload, availableAtMs, claimToken ?? '', this.#recordsKept() ? '1' : '0', attempts],
     );
     if (atomic !== null) {
       if ((await atomic(REQUEUE_SCRIPT)) === 0) throw new StaleClaimError();
@@ -581,11 +754,19 @@ export class RedisQueue implements QueueAdapter {
     // Remove from processing
     await this.#client.zrem(processingKey, id);
 
-    // Add back to ready with new score
-    await this.#client.zadd(readyKey, availableAtMs, id);
+    // Add back to the level-0 ready set with new score (priority stays in the
+    // payload; without `eval` no priority above 0 was ever accepted)
+    await this.#client.zadd(this.#readyKey(name, 0), availableAtMs, id);
   }
 
-  async deadLetter(name: string, id: string, nowMs: number, claimToken?: string): Promise<void> {
+  async deadLetter(
+    name: string,
+    id: string,
+    nowMs: number,
+    claimToken?: string,
+    _reason?: 'attempts-exhausted' | 'abandoned',
+    failureName?: string,
+  ): Promise<void> {
     if (!this.#client) {
       throw new Error('RedisQueue is not connected');
     }
@@ -601,8 +782,17 @@ export class RedisQueue implements QueueAdapter {
         this.#key(name, 'dead', 'jobs'),
         this.#key(name, 'claims'),
         this.#key(name, 'stalls'),
+        this.#recordPrefix(name),
       ],
-      [id, nowMs, this.#retention() === null ? '0' : '1', claimToken ?? ''],
+      [
+        id,
+        nowMs,
+        this.#retention() === null ? '0' : '1',
+        claimToken ?? '',
+        this.#recordsKept() ? '1' : '0',
+        failureName ?? '',
+        this.#results === false ? 0 : this.#results.retainFailedMs,
+      ],
     );
     if (atomic !== null) {
       // The move and the dead-set insert land together, so a concurrent sweep
@@ -773,6 +963,83 @@ export class RedisQueue implements QueueAdapter {
   }
 
   /**
+   * Whether the adapter's script writes maintain job records: records need
+   * `eval` (the scripts are the only writer) and must not be disabled.
+   */
+  #recordsKept(): boolean {
+    return this.#results !== false;
+  }
+
+  /**
+   * Writes one validated progress value into the job's record, through the
+   * claim-checked script. Resolves without writing when records are off or
+   * the client has no `eval` — records are script-only (plan M149 F1, F2).
+   *
+   * @param name - Job name
+   * @param id - Job id
+   * @param claimToken - The delivery token `runJob` settles with
+   * @param progressJson - The validated progress value, JSON-encoded
+   * @since 0.14.0
+   */
+  async updateJobProgress(
+    name: string,
+    id: string,
+    claimToken: string,
+    progressJson: string,
+  ): Promise<void> {
+    if (!this.#recordsKept()) return;
+    const atomic = this.#atomic(
+      [this.#key(name, 'claims'), this.#recordPrefix(name)],
+      [id, claimToken, progressJson],
+    );
+    if (atomic === null) return;
+    await atomic(UPDATE_PROGRESS_SCRIPT);
+  }
+
+  /**
+   * Reads one job's record hash and rebuilds the committed record. Installed
+   * at `connect` only when the client has `eval` and records are enabled —
+   * records are script-only, so a client without `eval` keeps none (plan M149
+   * F2), and the presence of this member is exactly how `QueueService.getJob`
+   * tells "no records" from "no record for this id". The whole hash is read
+   * with one script, so a concurrent settle or expiry cannot return
+   * a torn half-record.
+   *
+   * @param name - Job name
+   * @param id - Job id
+   * @returns The record, or `null` when none exists
+   * @since 0.14.0
+   */
+  getJobRecord?: (name: string, id: string) => Promise<JobStateRecord | null>;
+
+  /** Installs {@link getJobRecord} for the current client, or removes it. */
+  #installGetJobRecord(): void {
+    const client = this.#client;
+    if (client === null || !this.#recordsKept() || typeof client.eval !== 'function') {
+      delete this.getJobRecord;
+      return;
+    }
+    const evaluate = client.eval;
+    this.getJobRecord = async (name: string, id: string): Promise<JobStateRecord | null> => {
+      const flat = (await evaluate.call(
+        client,
+        GET_RECORD_SCRIPT,
+        1,
+        this.#recordPrefix(name) + id,
+      )) as string[];
+      if (!Array.isArray(flat) || flat.length === 0) return null;
+      const fields: Record<string, string> = {};
+      for (let i = 0; i + 1 < flat.length; i += 2) {
+        fields[flat[i]!] = flat[i + 1]!;
+      }
+      // The key names the job, so the call's own name and id are its identity:
+      // a record the reserve script created (a producer that keeps no
+      // records) holds no `id` or `name` field of its own.
+      return decodeJobRecord({ ...fields, id, name });
+    };
+  }
+
+  /**
    * M70k (X8-4): counts this name's three states with one `ZCARD` each.
    *
    * Absent on a client that does not expose `zcard`, which is why the member is
@@ -782,6 +1049,9 @@ export class RedisQueue implements QueueAdapter {
    * captures the client it was installed for, so leaving it in place would
    * answer a depth read with that dead client's rejection instead of the
    * absence that says the adapter cannot count right now.
+   *
+   * Since M149 D4 `ready` is the sum of every priority level's ready set: one
+   * script when the client has `eval`, one `ZCARD` per level otherwise.
    *
    * @param name - Job name
    * @returns The depth of each state
@@ -802,15 +1072,39 @@ export class RedisQueue implements QueueAdapter {
       return;
     }
     const zcard = client.zcard;
+    if (typeof client.eval === 'function') {
+      const evaluate = client.eval;
+      this.depths = async (name: string): Promise<QueueDepths> => {
+        const keys = [
+          ...this.#readyKeys(name),
+          this.#key(name, 'processing'),
+          this.#key(name, 'dead'),
+        ];
+        // Bound to the client for the same reason M70c bound `ping`.
+        const counts = (await evaluate.call(
+          client,
+          DEPTHS_SCRIPT,
+          keys.length,
+          ...keys,
+        )) as number[];
+        return { ready: counts[0] ?? 0, processing: counts[1] ?? 0, dead: counts[2] ?? 0 };
+      };
+      return;
+    }
     this.depths = async (name: string): Promise<QueueDepths> => {
-      // Bound to the client for the same reason M70c bound `ping`: ioredis
-      // reads `this.options` and an unbound call throws.
-      const [ready, processing, dead] = await Promise.all([
-        zcard.call(client, this.#key(name, 'ready')),
+      const levelKeys = this.#readyKeys(name);
+      // Bound to the client for the same reason M70c bound `ping`.
+      const counts = await Promise.all([
+        ...levelKeys.map((key) => zcard.call(client, key)),
         zcard.call(client, this.#key(name, 'processing')),
         zcard.call(client, this.#key(name, 'dead')),
       ]);
-      return { ready, processing, dead };
+      const ready = counts.slice(0, levelKeys.length).reduce((sum, n) => sum + n, 0);
+      return {
+        ready,
+        processing: counts[levelKeys.length] ?? 0,
+        dead: counts[levelKeys.length + 1] ?? 0,
+      };
     };
   }
 

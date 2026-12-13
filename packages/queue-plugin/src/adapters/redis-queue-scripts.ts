@@ -10,22 +10,43 @@
  * runs entirely or not at all, so a timeout can leave only the whole
  * transition applied or none of it.
  *
+ * Since M149 the scripts also maintain the per-job record hash
+ * (`queue:<name>:record:<id>`, plan R2), the per-priority ready sets (plan D4:
+ * level 0 stays in the legacy `queue:<name>:ready` key, levels 1–9 in
+ * `queue:<name>:ready:<p>`), and the shared start-rate window (plan D5). Every
+ * key derives from the job name, so all of them share one hash slot. Record
+ * writes only run when the adapter passes its records flag, and the settle-side
+ * writes run only after the claim check, so a superseded or timed-out attempt
+ * can never write (plan F1).
+ *
  * @module
  */
 
 /**
- * `enqueue`: store the payload and make the job due.
+ * `enqueue`: store the payload, make the job due at its priority level, and
+ * create the job's record.
  *
- * KEYS: jobs hash, ready set. ARGV: id, payload, availableAtMs.
+ * KEYS: jobs, ready levels 0–9 (level `p` at index `2 + p`), record prefix.
+ * ARGV: id, payload, availableAtMs, priority, recordsEnabled, name.
  */
 export const ENQUEUE_SCRIPT = `
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+local prio = tonumber(ARGV[4]) or 0
+if prio < 0 or prio > 9 then prio = 0 end
+local state = 'waiting'
+if tonumber(ARGV[3]) > now then state = 'delayed' end
 redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
-redis.call('ZADD', KEYS[2], ARGV[3], ARGV[1])
+redis.call('ZADD', KEYS[2 + prio], ARGV[3], ARGV[1])
+if ARGV[5] == '1' then
+  redis.call('HSET', KEYS[12] .. ARGV[1], 'id', ARGV[1], 'name', ARGV[6], 'state', state, 'attempts', '0', 'enqueuedAt', tostring(now))
+end
 return 1
 `;
 
 /**
- * `reserve`: reclaim expired claims, then lease due jobs. TIME requires Redis 5+
+ * `reserve`: reclaim expired claims, honour the shared start-rate window, then
+ * lease due jobs from the highest priority level down. TIME requires Redis 5+
  * script-effects replication. Payload bytes are returned unchanged, beside the
  * stall count and new token; Lua never re-encodes job data.
  *
@@ -35,48 +56,125 @@ return 1
  * replica's `nowMs` (as before M113c) and a reclaimed job is rescored to it.
  * Server time there would shift every delay by the app's skew (audit L2).
  *
- * KEYS: ready, processing, jobs, claims, stalls, claimseq.
- * ARGV: limit, visibilityTimeoutMs, nowMs (the caller's clock).
+ * KEYS: ready levels 0–9 (level `p` at index `1 + p`), processing, jobs,
+ * claims, stalls, claimseq, rate, rate config, record prefix.
+ * ARGV: limit, visibilityTimeoutMs, nowMs, limiterActive, limiterMax,
+ * limiterDurationMs, recordsEnabled.
+ *
+ * Returns the leased rows as `{payload, stalls, token}` tables. The rate
+ * window is shared across instances, and each reserve enforces ITS OWN
+ * limiter on it: the count is `ZCOUNT` over [now − its durationMs, now], so
+ * a shorter window never empties the window for other instances. The prune
+ * removes only entries older than the LONGEST duration any instance has used
+ * (`maxDurationMs` in the config hash), so the sorted set holds at most the
+ * starts inside that longest window. The hash expires after twice that
+ * duration with no reserve; only then can the window shrink to a shorter
+ * duration.
+ * The config hash stores the last-seen setting; when it differs from the
+ * caller's values, the string `RATE_CONFIG_CONFLICT` precedes the rows and
+ * the caller warns once per differing value.
  */
 export const RESERVE_SCRIPT = `
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
-local expired = redis.call('ZRANGEBYSCORE', KEYS[2], '-inf', now, 'LIMIT', 0, ARGV[1])
+local expired = redis.call('ZRANGEBYSCORE', KEYS[11], '-inf', now, 'LIMIT', 0, ARGV[1])
 for _, id in ipairs(expired) do
-  redis.call('ZREM', KEYS[2], id)
-  redis.call('HDEL', KEYS[4], id)
-  if redis.call('HEXISTS', KEYS[3], id) == 1 then
-    redis.call('HINCRBY', KEYS[5], id, 1)
-    redis.call('ZADD', KEYS[1], ARGV[3], id)
+  redis.call('ZREM', KEYS[11], id)
+  redis.call('HDEL', KEYS[13], id)
+  if redis.call('HEXISTS', KEYS[12], id) == 1 then
+    local prio = 0
+    local ok, decoded = pcall(cjson.decode, redis.call('HGET', KEYS[12], id))
+    if ok and type(decoded) == 'table' and decoded['priority'] ~= nil then
+      local n = tonumber(decoded['priority']) or 0
+      if n >= 0 and n <= 9 then prio = math.floor(n) end
+    end
+    redis.call('HINCRBY', KEYS[14], id, 1)
+    redis.call('ZADD', KEYS[1 + prio], ARGV[3], id)
   else
-    redis.call('ZREM', KEYS[1], id)
-    redis.call('HDEL', KEYS[5], id)
+    for p = 0, 9 do redis.call('ZREM', KEYS[1 + p], id) end
+    redis.call('HDEL', KEYS[14], id)
   end
 end
-local ids = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[3], 'LIMIT', 0, ARGV[1])
+local conflict = nil
+local budget = tonumber(ARGV[1])
+if ARGV[4] == '1' then
+  -- The shared window is counted with the CALLER'S OWN duration
+  -- (ZCOUNT over [now - durationMs, now]), and pruned only with the LONGEST
+  -- duration any instance has used ('maxDurationMs'), so a shorter window
+  -- cannot empty the window for other instances. That longest duration is
+  -- kept until the hash expires, twice its length after the last reserve.
+  local cfgMax = redis.call('HGET', KEYS[17], 'max')
+  local cfgDur = redis.call('HGET', KEYS[17], 'durationMs')
+  local cfgMaxDur = tonumber(redis.call('HGET', KEYS[17], 'maxDurationMs') or '0') or 0
+  if cfgMax and (cfgMax ~= ARGV[5] or cfgDur ~= ARGV[6]) then
+    conflict = 'RATE_CONFIG_CONFLICT'
+  end
+  local longest = tonumber(ARGV[6])
+  if cfgMaxDur > longest then longest = cfgMaxDur end
+  redis.call('ZREMRANGEBYSCORE', KEYS[16], 0, now - longest)
+  redis.call('HSET', KEYS[17], 'max', ARGV[5], 'durationMs', ARGV[6],
+    'maxDurationMs', tostring(longest))
+  redis.call('PEXPIRE', KEYS[17], longest * 2)
+  local room = tonumber(ARGV[5]) -
+    tonumber(redis.call('ZCOUNT', KEYS[16], now - tonumber(ARGV[6]), '+inf'))
+  if room < budget then budget = room end
+  if budget < 0 then budget = 0 end
+end
 local out = {}
-for _, id in ipairs(ids) do
-  redis.call('ZREM', KEYS[1], id)
-  local raw = redis.call('HGET', KEYS[3], id)
-  if raw then
-    redis.call('INCR', KEYS[6])
-    local token = redis.call('GET', KEYS[6])
-    redis.call('ZADD', KEYS[2], now + tonumber(ARGV[2]), id)
-    redis.call('HSET', KEYS[4], id, token)
-    table.insert(out, {raw, tonumber(redis.call('HGET', KEYS[5], id) or '0'), token})
-  else
-    redis.call('ZREM', KEYS[2], id)
-    redis.call('HDEL', KEYS[4], id)
-    redis.call('HDEL', KEYS[5], id)
+if conflict then table.insert(out, conflict) end
+if budget > 0 then
+  local remaining = budget
+  for p = 9, 0, -1 do
+    if remaining <= 0 then break end
+    local ids = redis.call('ZRANGEBYSCORE', KEYS[1 + p], '-inf', ARGV[3], 'LIMIT', 0, remaining)
+    for _, id in ipairs(ids) do
+      redis.call('ZREM', KEYS[1 + p], id)
+      local raw = redis.call('HGET', KEYS[12], id)
+      if raw then
+        redis.call('INCR', KEYS[15])
+        local token = redis.call('GET', KEYS[15])
+        redis.call('ZADD', KEYS[11], now + tonumber(ARGV[2]), id)
+        redis.call('HSET', KEYS[13], id, token)
+        if ARGV[4] == '1' then redis.call('ZADD', KEYS[16], now, token) end
+        local stalls = tonumber(redis.call('HGET', KEYS[14], id) or '0')
+        local payloadAttempts = 0
+        local ok, decoded = pcall(cjson.decode, raw)
+        if ok and type(decoded) == 'table' and decoded['attempts'] ~= nil then
+          local n = tonumber(decoded['attempts']) or 0
+          payloadAttempts = n
+        end
+        if ARGV[7] == '1' then
+          local rk = KEYS[18] .. id
+          -- The SAME rule the adapter applies to the returned rows:
+          -- max(payloadAttempts, 1) + stalls (the stalls were
+          -- seeded into the base and then added again).
+          redis.call('HSET', rk, 'state', 'active', 'attempts',
+            tostring(math.max(payloadAttempts, 1) + stalls))
+          if redis.call('HGET', rk, 'enqueuedAt') == false then
+            redis.call('HSET', rk, 'enqueuedAt', tostring(now))
+          end
+        end
+        table.insert(out, {raw, stalls, token})
+        remaining = remaining - 1
+        if remaining <= 0 then break end
+      else
+        redis.call('ZREM', KEYS[11], id)
+        redis.call('HDEL', KEYS[13], id)
+        redis.call('HDEL', KEYS[14], id)
+      end
+    end
   end
 end
 return out
 `;
 
 /**
- * `ack`: drop a finished job from processing and delete its payload.
+ * `ack`: drop a finished job from processing, delete its payload, and finish
+ * its record with the stored result — or the not-stored failure name.
  *
- * KEYS: processing, jobs, claims, stalls. ARGV: id, token.
+ * KEYS: processing, jobs, claims, stalls, record prefix.
+ * ARGV: id, token, resultJson (empty when none), failureName (empty when
+ * none), recordsEnabled, retainCompletedMs.
  */
 export const ACK_SCRIPT = `
 if redis.call('HGET', KEYS[3], ARGV[1]) ~= ARGV[2] then return 0 end
@@ -84,32 +182,53 @@ redis.call('ZREM', KEYS[1], ARGV[1])
 redis.call('HDEL', KEYS[2], ARGV[1])
 redis.call('HDEL', KEYS[3], ARGV[1])
 redis.call('HDEL', KEYS[4], ARGV[1])
+if ARGV[5] == '1' then
+  local clock = redis.call('TIME')
+  local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+  local rk = KEYS[5] .. ARGV[1]
+  redis.call('HSET', rk, 'state', 'completed', 'finishedAt', tostring(now))
+  if ARGV[3] ~= '' then redis.call('HSET', rk, 'result', ARGV[3]) end
+  if ARGV[4] ~= '' then redis.call('HSET', rk, 'failure', ARGV[4]) end
+  redis.call('PEXPIRE', rk, ARGV[6])
+end
 return 1
 `;
 
 /**
  * `requeue`: write the updated payload and move the job from processing back
- * to ready. The payload is computed by the caller from a prior read, so the
- * script never re-encodes job data.
+ * to the ready level its payload carries. The payload is computed by the
+ * caller from a prior read, so the script never re-encodes job data.
  *
- * KEYS: jobs, processing, ready, claims, stalls. ARGV: id, payload, availableAtMs, token.
+ * KEYS: jobs, processing, ready levels 0–9 (level `p` at index `3 + p`),
+ * claims, stalls, record prefix.
+ * ARGV: id, payload, availableAtMs, token, recordsEnabled, attempts.
  */
 export const REQUEUE_SCRIPT = `
-if redis.call('HGET', KEYS[4], ARGV[1]) ~= ARGV[4] then return 0 end
+if redis.call('HGET', KEYS[13], ARGV[1]) ~= ARGV[4] then return 0 end
+local prio = 0
+local ok, decoded = pcall(cjson.decode, ARGV[2])
+if ok and type(decoded) == 'table' and decoded['priority'] ~= nil then
+  local n = tonumber(decoded['priority']) or 0
+  if n >= 0 and n <= 9 then prio = math.floor(n) end
+end
 redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
 redis.call('ZREM', KEYS[2], ARGV[1])
-redis.call('ZADD', KEYS[3], ARGV[3], ARGV[1])
-redis.call('HDEL', KEYS[4], ARGV[1])
-redis.call('HDEL', KEYS[5], ARGV[1])
+redis.call('ZADD', KEYS[3 + prio], ARGV[3], ARGV[1])
+redis.call('HDEL', KEYS[13], ARGV[1])
+redis.call('HDEL', KEYS[14], ARGV[1])
+if ARGV[5] == '1' then
+  redis.call('HSET', KEYS[15] .. ARGV[1], 'state', 'delayed', 'attempts', ARGV[6])
+end
 return 1
 `;
 
 /**
  * `deadLetter`: move a job from processing into the dead set, first moving
- * its payload into the dead-jobs hash when retention is active (`move` = `1`).
+ * its payload into the dead-jobs hash when retention is active (`move` = `1`),
+ * and finish its record with the thrown value's name.
  *
- * KEYS: processing, dead, jobs, dead-jobs, claims, stalls.
- * ARGV: id, nowMs, move, token.
+ * KEYS: processing, dead, jobs, dead-jobs, claims, stalls, record prefix.
+ * ARGV: id, nowMs, move, token, recordsEnabled, failureName, retainFailedMs.
  */
 export const DEAD_LETTER_SCRIPT = `
 if redis.call('HGET', KEYS[5], ARGV[1]) ~= ARGV[4] then return 0 end
@@ -124,7 +243,52 @@ if ARGV[3] == '1' then
   end
 end
 redis.call('ZADD', KEYS[2], ARGV[2], ARGV[1])
+if ARGV[5] == '1' then
+  local rk = KEYS[7] .. ARGV[1]
+  redis.call('HSET', rk, 'state', 'failed', 'finishedAt', ARGV[2])
+  if ARGV[6] ~= '' then redis.call('HSET', rk, 'failure', ARGV[6]) end
+  redis.call('PEXPIRE', rk, ARGV[7])
+end
 return 1
+`;
+
+/**
+ * `updateProgress`: write one validated progress value into the job's record,
+ * only for the delivery that still owns the claim (plan F1).
+ *
+ * KEYS: claims, record prefix. ARGV: id, token, progressJson.
+ */
+export const UPDATE_PROGRESS_SCRIPT = `
+if redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
+redis.call('HSET', KEYS[2] .. ARGV[1], 'progress', ARGV[3])
+return 1
+`;
+
+/**
+ * `getRecord`: read the job's whole record hash in ONE server-side call, so
+ * a concurrent ack, requeue or expiry cannot tear the fields apart.
+ * Records already require `eval`, so the read uses the same path.
+ *
+ * KEYS: the record hash (`queue:<name>:record:<id>`). Returns the flat
+ * `{field, value, …}` list, empty for a missing key.
+ */
+export const GET_RECORD_SCRIPT = `
+return redis.call('HGETALL', KEYS[1])
+`;
+
+/**
+ * `depths`: count each state, with `ready` the sum of every priority level
+ * (plan F3).
+ *
+ * KEYS: ready levels 0–9 (level `p` at index `1 + p`), processing, dead.
+ * Returns `{ready, processing, dead}`.
+ */
+export const DEPTHS_SCRIPT = `
+local ready = 0
+for p = 0, 9 do
+  ready = ready + redis.call('ZCARD', KEYS[1 + p])
+end
+return {ready, redis.call('ZCARD', KEYS[11]), redis.call('ZCARD', KEYS[12])}
 `;
 
 /**
@@ -138,3 +302,6 @@ local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
 redis.call('ZADD', KEYS[1], now + tonumber(ARGV[3]), ARGV[1])
 return 1
 `;
+
+/** The string that precedes the rows when the registered limiter differs. */
+export const RATE_CONFIG_CONFLICT = 'RATE_CONFIG_CONFLICT';

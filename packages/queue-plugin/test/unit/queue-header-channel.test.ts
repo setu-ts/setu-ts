@@ -8,7 +8,23 @@
  * contract-only change ships in.
  */
 import { describe, expect, it } from 'vitest';
-import type { IIngressBehavior, IJob, IngressContext } from '@setu-ts/common';
+import type { IIngressBehavior, IJob, IngressContext, JobProgress } from '@setu-ts/common';
+
+/** An IJob literal with the members 0.14.0 made required. */
+function jobWith(
+  data: { id: number },
+  headers?: Readonly<Record<string, string>>,
+): IJob<{ id: number }> {
+  return {
+    id: 'j-1',
+    name: 'orders',
+    data,
+    attempts: headers === undefined ? 1 : 2,
+    ...(headers === undefined ? {} : { headers }),
+    signal: new AbortController().signal,
+    updateProgress: (_progress: JobProgress) => Promise.resolve(),
+  };
+}
 
 import { QueueService } from '../../src/services/queue-service.ts';
 import { MemoryQueue } from '../../src/adapters/memory-queue.ts';
@@ -111,13 +127,7 @@ describe('queue header channel — end to end', () => {
         },
       };
       const wrapped = withIngressBehaviors<{ id: number }>(() => {}, [behavior]);
-      await wrapped({
-        id: 'j-1',
-        name: 'orders',
-        data: { id: 1 },
-        attempts: 2,
-        headers: { traceparent: 'tp' },
-      });
+      await wrapped(jobWith({ id: 1 }, { traceparent: 'tp' }));
 
       expect(observed?.kind).toBe('queue');
       expect(observed?.headers).toEqual({ traceparent: 'tp' });
@@ -135,7 +145,7 @@ describe('queue header channel — end to end', () => {
         },
       };
       const wrapped = withIngressBehaviors<{ id: number }>(() => {}, [behavior]);
-      await wrapped({ id: 'j-1', name: 'orders', data: { id: 1 }, attempts: 1 });
+      await wrapped(jobWith({ id: 1 }));
 
       expect(observed).toBeDefined();
       expect('headers' in (observed as object)).toBe(false);
@@ -150,7 +160,7 @@ describe('queue header channel — end to end', () => {
         },
       };
       const wrapped = withIngressBehaviors<{ id: number }>(() => {}, [behavior]);
-      await wrapped({ id: 'j-1', name: 'orders', data: { id: 1 }, attempts: 1, headers: {} });
+      await wrapped(jobWith({ id: 1 }, {}));
 
       expect(observed?.headers).toEqual({});
       expect('headers' in (observed as object)).toBe(true);

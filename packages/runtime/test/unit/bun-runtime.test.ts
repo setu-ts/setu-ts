@@ -1,8 +1,116 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { buildBunHost, createBunRuntimeServices } from '../../src/adapters/bun/bun-runtime.ts';
 import type { BunHost, BunModules } from '../../src/adapters/bun/bun-runtime.ts';
 import type { RuntimeSignal } from '@setu-ts/common';
+
+/** Default-host modules with a scripted `writeFileSync` and Bun writer. */
+function writerModules(
+  file: (path: string) => { writer(): { write: unknown; flush: unknown; end: unknown } },
+  writeFileSync: (path: string, data: Uint8Array) => void,
+): BunModules {
+  return {
+    fs: {
+      readFileSync: () => new Uint8Array(),
+      realpathSync: (p: string) => p,
+      writeFileSync,
+      statSync: () => ({
+        isFile: () => true,
+        isDirectory: () => false,
+        size: 0,
+        mtime: new Date(0),
+      }),
+      readdirSync: () => [],
+      mkdirSync: () => undefined,
+      rmSync: () => {},
+    },
+    proc: { version: 'v22.0.0', versions: {}, env: {}, exit: () => process.exit(), on: () => {} },
+    hostname: () => 'fake-host',
+    bunGlobal: { version: '1.4.5', file } as unknown as BunModules['bunGlobal'],
+  };
+}
+
+it('Bun filesystem truncates, flushes incremental chunks and closes its writer after a producer failure', async () => {
+  const write = vi.fn((_chunk: Uint8Array) => 1);
+  const flush = vi.fn(() => 1);
+  const end = vi.fn(() => 1);
+  const order: string[] = [];
+  const file = vi.fn((path: string) => {
+    order.push(`open:${path}`);
+    return { writer: () => ({ write, flush, end }) };
+  });
+  const truncate = vi.fn((path: string, data: Uint8Array) => {
+    order.push(`truncate:${path}:${data.byteLength}`);
+  });
+  const fs = createBunRuntimeServices(buildBunHost(writerModules(file, truncate))).fs!;
+  const text = new ReadableStream<Uint8Array>({
+    start(controller): void {
+      controller.enqueue(new Uint8Array([1]));
+      controller.enqueue(new Uint8Array([2]));
+      controller.close();
+    },
+  });
+  await fs.writeStream!('stage', text);
+  // `writer()` does not truncate: the file is emptied before it opens.
+  expect(order).toEqual(['truncate:stage:0', 'open:stage']);
+  expect(write.mock.calls.map(([chunk]) => [...chunk])).toEqual([[1], [2]]);
+  expect(flush).toHaveBeenCalledTimes(2);
+  expect(end).toHaveBeenCalledOnce();
+  const cause = new Error('Bun source failed');
+  end.mockImplementationOnce(() => {
+    throw new Error('close failed');
+  });
+  await expect(
+    fs.writeStream!(
+      'failed',
+      new ReadableStream({
+        start: (controller) => controller.error(cause),
+      }),
+    ),
+  ).rejects.toBe(cause);
+  expect(end).toHaveBeenCalledTimes(2);
+});
+
+it('Bun writeStream rejects, never throws, when the file cannot be opened, and cancels the body', async () => {
+  const refused = Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' });
+  for (const [label, file, truncate] of [
+    [
+      'truncate',
+      vi.fn(),
+      () => {
+        throw refused;
+      },
+    ],
+    [
+      'writer',
+      () => ({
+        writer: () => {
+          throw refused;
+        },
+      }),
+      () => {},
+    ],
+  ] as const) {
+    const fs = createBunRuntimeServices(
+      buildBunHost(
+        writerModules(
+          file as unknown as Parameters<typeof writerModules>[0],
+          truncate as unknown as Parameters<typeof writerModules>[1],
+        ),
+      ),
+    ).fs!;
+    // A hook that never settles must not hold the rejection.
+    const cancel = vi.fn(() => new Promise<void>(() => {}));
+    const body = new ReadableStream<Uint8Array>({ cancel });
+    let pending: Promise<void> | undefined;
+    expect(() => {
+      pending = fs.writeStream!('missing/file', body);
+    }, label).not.toThrow();
+    await expect(pending).rejects.toBe(refused);
+    expect(cancel, label).toHaveBeenCalledWith(refused);
+    expect(body.locked).toBe(false);
+  }
+});
 
 function createFakeBunHost(overrides: Partial<BunHost> = {}): BunHost {
   const files = new Map<string, Uint8Array>();

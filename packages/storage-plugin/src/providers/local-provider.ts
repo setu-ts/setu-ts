@@ -4,7 +4,10 @@
  * @module
  */
 import type { IFileSystem, PutObjectOptions } from '@setu-ts/common';
+import { StorageOperationUnsupportedError } from '@setu-ts/common';
 import type { StorageProvider } from '../interfaces/index.ts';
+import { storageKeyRefusal } from '../services/storage-key.ts';
+import { assertStreamOptions } from './upload-options.ts';
 
 /**
  * Local file-system storage provider.
@@ -17,6 +20,8 @@ import type { StorageProvider } from '../interfaces/index.ts';
  * @since 0.1.0
  */
 export class LocalStorageProvider implements StorageProvider {
+  /** @since 0.14.0 */
+  readonly providerType = 'local' as const;
   readonly #fs: IFileSystem | null;
   readonly #root: string;
   /**
@@ -149,30 +154,44 @@ export class LocalStorageProvider implements StorageProvider {
     }
   }
 
+  /**
+   * Resolves a key to its file path and refuses one that lands outside the
+   * root. The deepest folder that exists decides: a symlinked folder inside
+   * the root can point outside it even when the leaf, or the folders below
+   * it, do not exist yet, and nothing here creates a folder.
+   */
   async #resolvePath(path: string): Promise<string> {
     if (this.#fs === null) {
       throw new Error('LocalStorageProvider is not connected');
     }
     const joined = this.#joinPath(this.#root, path);
-    // Containment check via realPath when available, else lexical.
-    if (this.#fs.realPath) {
-      // Resolve real paths (IO that can fail) inside a try/catch block.
-      let realRoot: string;
-      let resolvedRealPath: string;
-      try {
-        realRoot = await this.#fs!.realPath!(this.#root);
-        resolvedRealPath = await this.#fs!.realPath!(joined);
-      } catch {
-        // realPath IO failed — fall back to lexical join.
-        return joined;
-      }
-      // Containment check OUTSIDE the try/catch so traversal throws are not swallowed.
-      if (resolvedRealPath !== realRoot && !resolvedRealPath.startsWith(realRoot + '/')) {
-        throw new Error(`Path traversal attempt blocked: ${path}`);
-      }
-      return resolvedRealPath;
+    const fs = this.#fs;
+    if (!fs.realPath) return joined;
+    let realRoot: string;
+    try {
+      realRoot = await fs.realPath(this.#root);
+    } catch {
+      // The root itself cannot be resolved: fall back to the lexical join.
+      return joined;
     }
-    return joined;
+    let existing = joined;
+    let rest = '';
+    let real: string | undefined;
+    while (real === undefined) {
+      try {
+        real = await fs.realPath(existing);
+      } catch {
+        if (existing.length <= this.#root.length) return joined;
+        const slash = existing.lastIndexOf('/');
+        rest = existing.slice(slash) + rest;
+        existing = existing.slice(0, slash);
+      }
+    }
+    // Containment check OUTSIDE the try/catch so traversal throws are not swallowed.
+    if (real !== realRoot && !real.startsWith(realRoot + '/')) {
+      throw new Error(`Path traversal attempt blocked: ${path}`);
+    }
+    return real + rest;
   }
 
   #joinPath(base: string, relative: string): string {
@@ -193,6 +212,13 @@ export class LocalStorageProvider implements StorageProvider {
   /**
    * Stores an object on disk.
    *
+   * Writes a sibling temporary file and renames it into place, as
+   * `putStream` does: a failed write leaves the destination unchanged, and a
+   * symlink already at the object's own path is replaced by the rename rather
+   * than followed, so a dangling link cannot carry the write outside the root.
+   * A file system without `rename` is refused with
+   * `StorageOperationUnsupportedError` before anything is written.
+   *
    * Object attributes are ACCEPTED AND NOT PERSISTED: a file system stores
    * bytes and has nowhere to record a content type, and this provider's
    * `getSignedUrl` throws, so nothing could ever read one back. Documented per
@@ -201,20 +227,89 @@ export class LocalStorageProvider implements StorageProvider {
    * @param path - Object path/key
    * @param data - Object bytes
    * @param _options - Accepted for interface parity; see above
+   * @throws {StorageOperationUnsupportedError} When the file system has no
+   *   `rename`
    */
   async put(path: string, data: Uint8Array, _options?: PutObjectOptions): Promise<void> {
-    const resolved = await this.#resolvePath(path);
+    const target = await this.#resolvePath(path);
+    const fs = this.#fs!;
+    if (!fs.rename) throw new StorageOperationUnsupportedError('local', 'put');
     // Ensure parent directory exists for nested keys (e.g. "a/b/c.txt").
-    const slashIdx = resolved.lastIndexOf('/');
-    if (slashIdx > 0) {
-      const parentDir = resolved.slice(0, slashIdx);
-      try {
-        await this.#fs!.mkdir(parentDir, { recursive: true });
-      } catch {
-        // mkdir with recursive=true can fail if parent is root or doesn't exist — ignore.
-      }
+    try {
+      await fs.mkdir(target.slice(0, target.lastIndexOf('/')), { recursive: true });
+    } catch {
+      // mkdir with recursive=true can fail if parent is root or doesn't exist — ignore.
     }
-    await this.#fs!.writeFile(resolved, data);
+    // Resolved again once the folders exist, as `putStream` does, so a folder
+    // that became a symlink in between is still checked.
+    const resolved = await this.#resolvePath(path);
+    const slash = resolved.lastIndexOf('/');
+    const temp = `${resolved.slice(0, slash)}/.setu-upload-${crypto.randomUUID()}`;
+    try {
+      await fs.writeFile(temp, data);
+      await fs.rename(temp, resolved);
+    } catch (error) {
+      try {
+        await fs.rm(temp);
+      } catch {
+        // Preserve the write or rename error if cleanup also fails.
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Streams to a sibling temporary file and renames it once the write ends.
+   * A failed write leaves the destination unchanged. Attributes are ignored.
+   *
+   * @since 0.14.0
+   */
+  async putStream(
+    path: string,
+    body: ReadableStream<Uint8Array>,
+    options?: PutObjectOptions,
+  ): Promise<void> {
+    const refusal = storageKeyRefusal(path);
+    if (refusal !== undefined) throw refusal;
+    if (path.includes('\\')) throw new Error('Local storage keys must use forward slashes');
+    assertStreamOptions(options);
+    const fs = this.#fs;
+    if (!fs || !fs.writeStream || !fs.rename) {
+      throw new StorageOperationUnsupportedError('local', 'putStream');
+    }
+    // Containment is checked before any folder is created, and again once
+    // the folders exist, through the same resolver `put` and `get` use. A
+    // refusal leaves the body untouched; a failure once writing starts (a
+    // folder or the file cannot be created) cancels it.
+    const target = await this.#resolvePath(path);
+    try {
+      await fs.mkdir(target.slice(0, target.lastIndexOf('/')), { recursive: true });
+    } catch (error) {
+      // Not awaited: an application's cancel hook need not settle.
+      void body.cancel(error).catch(() => {});
+      throw error;
+    }
+    const resolved = await this.#resolvePath(path);
+    const slash = resolved.lastIndexOf('/');
+    const parent = resolved.slice(0, slash);
+    const leaf = resolved.slice(slash + 1);
+    const temp = `${parent}/.setu-upload-${crypto.randomUUID()}`;
+    try {
+      await fs.writeStream(temp, body);
+      await fs.rename(temp, `${parent}/${leaf}`);
+    } catch (error) {
+      // The runtime cancels the body on its own failures; this covers a
+      // filesystem that does not. A cancel of a body the write still holds
+      // or already finished is a no-op.
+      // Not awaited: an application's cancel hook need not settle.
+      void body.cancel(error).catch(() => {});
+      try {
+        await fs.rm(temp);
+      } catch {
+        // Preserve the write or rename error if cleanup also fails.
+      }
+      throw error;
+    }
   }
 
   /**

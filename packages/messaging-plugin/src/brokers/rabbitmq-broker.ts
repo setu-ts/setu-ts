@@ -3,6 +3,9 @@ import { PUBLISH_REQUIRE_ROUTE, registerRoutedPublish } from './publish-options.
 import { resolveConsumerRetry } from './consumer-retry.ts';
 import { wantsFanOut, markFanOut } from './fan-out.ts';
 import type {
+  BatchMessage,
+  BatchMessageHandler,
+  BatchSubscribeOptions,
   ISubscription,
   MessageHandler,
   MessageMetadata,
@@ -11,6 +14,7 @@ import type {
   RequestOptions,
   SubscribeOptions,
 } from '@setu-ts/common';
+import { parseBatchSubscribeOptions } from '@setu-ts/common';
 import type { IRuntimeServices } from '@setu-ts/common';
 import {
   createCachedProbe,
@@ -22,12 +26,17 @@ import type { MessageBrokerAdapter } from './message-broker.ts';
 import { describeError, describeLogText } from './describe-error.ts';
 import { IntegrationEventRejectedError, PublishTimeoutError } from '../errors.ts';
 import { normalizeTransportHeaders, type TransportHeaderValue } from './header-normalize.ts';
-import { buildTransportHeaders, validatePublishOptions } from './publish-options.ts';
+import {
+  buildTransportHeaders,
+  refuseScheduledDelivery,
+  validatePublishOptions,
+} from './publish-options.ts';
 import { createTopicInbox, type InternalSubscribeOptions, REPLY_INBOX_TRANSIENT } from './inbox.ts';
 import { RequestReplyCore } from './request-reply-core.ts';
 import { resolvePublishTimeoutMs } from './publish-timeout.ts';
 import { ReconnectSupervisor } from '@setu-ts/common';
 import type { IAmqpConnection, RabbitMqOptions } from '../interfaces/index.ts';
+import { createBatchAccumulator, type BatchAccumulator } from './batch-accumulator.ts';
 // amqplib's frame codec requires a Node Buffer for message content (it throws
 // `TypeError('content is not a buffer')` for a string or a Uint8Array). This is
 // the sanctioned cross-runtime static `node:` import (Deno/Node/Bun all support
@@ -387,10 +396,9 @@ async function resolveClient(
  * old channel is dead, so replay re-derives the consumer on the fresh
  * channel from this spec.
  */
-interface ActiveConsumer {
+interface ActiveConsumerBase {
   id: string;
   topic: string;
-  handler: MessageHandler<unknown>;
   queue: string | undefined; // undefined means exclusive server-named queue
   /**
    * The `assertQueue` declaration this subscription's shape demands —
@@ -402,6 +410,70 @@ interface ActiveConsumer {
   declareOptions: QueueDeclareOptions;
   consumerTag: string;
   channel: unknown;
+}
+
+/** A per-message consumer entry. @internal */
+interface MessageConsumer extends ActiveConsumerBase {
+  readonly batch?: undefined;
+  /** Absent for per-message consumers; the member exists so shared cleanup
+   * code can read it off the union without narrowing. */
+  readonly accumulator?: undefined;
+  handler: MessageHandler<unknown>;
+}
+
+/** A batch consumer entry (M149 D8): its own channel, its accumulate buffer. @internal */
+interface BatchConsumer extends ActiveConsumerBase {
+  readonly batch: BatchConsumerSpec;
+  handler?: undefined;
+  /** The subscription's buffer; rebuilt by the replay on a fresh channel. */
+  accumulator?: BatchAccumulator<BatchDelivery>;
+}
+
+type ActiveConsumer = MessageConsumer | BatchConsumer;
+
+/** One raw AMQP delivery as the consume callbacks read it. @internal */
+interface DeliveredMessage {
+  content: Uint8Array;
+  properties?: Record<string, unknown>;
+}
+
+/**
+ * The channel members the consume paths and their dispositions use — the
+ * shared channel and every dedicated batch channel present them.
+ *
+ * @internal
+ */
+interface ConsumeChannel extends PublishingChannel {
+  assertExchange(exchange: string, type: string, options?: unknown): Promise<void>;
+  assertQueue(queue: string, options?: unknown): Promise<{ queue: string }>;
+  bindQueue(queue: string, source: string, pattern: string): Promise<void>;
+  consume(
+    queue: string,
+    onMessage: (msg: unknown) => void,
+    options?: unknown,
+  ): Promise<{ consumerTag: string }>;
+  ack(msg: unknown): void;
+  nack(msg: unknown, allUpTo: boolean, requeue: boolean): void;
+}
+
+/** One delivery buffered by a batch subscription. @internal */
+interface BatchDelivery {
+  readonly msg: unknown;
+  readonly delivered: DeliveredMessage;
+}
+
+/** The outcome of running the handler for one delivery or one batch. @internal */
+interface DeliveryDisposition {
+  readonly failed: boolean;
+  readonly failure: unknown;
+  readonly deterministic: boolean;
+}
+
+/** A batch subscription's spec (M149 D8). @internal */
+interface BatchConsumerSpec {
+  readonly handler: BatchMessageHandler<unknown>;
+  readonly maxSize: number;
+  readonly maxWaitMs: number;
 }
 
 /**
@@ -452,6 +524,13 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
   #supervisor: ReconnectSupervisor;
   /** Channels a failed disposition is already closing (one close each). */
   #closingChannels = new WeakSet<object>();
+  /**
+   * The dedicated channels batch subscriptions own (M149 D8). Tracked so a
+   * failed disposition on one closes it and starts recovery exactly as on
+   * the shared channel — the originals it leaves unacked return to the
+   * queue with the channel.
+   */
+  #batchChannels = new WeakSet<object>();
   /**
    * The cached, bounded reachability probe (M95b review), built at
    * `connect()` and dropped at `disconnect()`.
@@ -569,8 +648,21 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
   async disconnect(): Promise<void> {
     this.#supervisor.stop();
     await this.#rr.close();
-    // Close all active consumers
-    for (const consumer of this.#activeConsumers.values()) {
+    // Close all active consumers. The map is emptied BEFORE the first await:
+    // a replay still opening a replacement channel checks the map once that
+    // channel is open, and must find its consumer gone and retire it.
+    const consumers = [...this.#activeConsumers.values()];
+    this.#activeConsumers.clear();
+    for (const consumer of consumers) {
+      if (consumer.batch !== undefined) {
+        // A batch buffer's wait timer must not fire into a stopped broker
+        // (M149 D8), and its DEDICATED channel is closed: with an injected
+        // connection, which outlives the broker, an open channel would keep
+        // the buffered deliveries unacked and never redelivered. Closing it
+        // returns them to the queue.
+        await this.#retireBatchConsumer(consumer);
+        continue;
+      }
       try {
         const realChannel = consumer.channel as unknown as { cancel(tag: string): Promise<void> };
         await realChannel.cancel(consumer.consumerTag);
@@ -578,7 +670,6 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
         // Ignore errors during shutdown
       }
     }
-    this.#activeConsumers.clear();
     this.#channel = null;
     if (this.#connection && !this.#injectedClient) {
       try {
@@ -748,6 +839,10 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
         PUBLISH_REQUIRE_ROUTE
       ] === true;
     const validated = await validatePublishOptions(options);
+    // M149 D7: RabbitMQ 4.4 ignores `x-opt-delivery-time` on classic and
+    // exclusive queues and delivers at once (probed 2026-12-11), so a delay
+    // above 0 is refused before the publish rather than delivered early.
+    refuseScheduledDelivery('rabbitmq', validated);
     const wireHeaders = buildTransportHeaders(validated, headers);
     const serialized = this.#serializer.serialize(message);
     const realChannel = this.#channel as unknown as PublishingChannel & {
@@ -963,13 +1058,15 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
         unsubscribe: async (): Promise<void> => {
           const consumer = this.#activeConsumers.get(subscriptionId);
           if (consumer) {
+            // Removed before the first await, so a replay in flight sees the
+            // subscription gone and does not re-establish it.
+            this.#activeConsumers.delete(subscriptionId);
             try {
               const realCh = consumer.channel as unknown as { cancel(tag: string): Promise<void> };
               await realCh.cancel(consumer.consumerTag);
             } catch {
               // Ignore errors
             }
-            this.#activeConsumers.delete(subscriptionId);
             // Delete exclusive queue on unsubscribe
             if (isExclusive && this.#channel) {
               try {
@@ -995,6 +1092,123 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
     options?: SubscribeOptions,
   ): Promise<ISubscription> {
     return this.subscribe(topic, handler, options);
+  }
+
+  /**
+   * Subscribes to a topic in batches (M149 D8). RabbitMQ delivers one
+   * message per callback, so a batch subscription ACCUMULATES deliveries
+   * under `maxWaitMs` on its OWN channel with prefetch `maxSize` (R6): the
+   * channel holds at most one full batch of unacked deliveries, and no
+   * other consumer's prefetch changes. Settlement is per batch: a resolved
+   * handler ACKs every message; a throw fails every message through the
+   * broker's existing per-message retry and dead-letter path — the SAME
+   * disposition a single message already fails through.
+   *
+   * @typeParam T - The message payload type
+   * @param topic - The topic to subscribe to
+   * @param handler - The handler to invoke per batch
+   * @param options - Batch bounds and consumer group behavior
+   * @returns The subscription handle
+   * @throws {RangeError} As a rejected promise when the batch bounds are out
+   *   of range, before anything subscribes
+   * @since 0.14.0
+   */
+  async subscribeBatch<T>(
+    topic: string,
+    handler: BatchMessageHandler<T>,
+    options?: BatchSubscribeOptions,
+  ): Promise<ISubscription> {
+    const bounds = parseBatchSubscribeOptions(options);
+    const independent = wantsFanOut(options);
+    validateConsumerQueue(options?.queue, this.#consumerOptions, false);
+    // Checked before any channel operation: an oversized name would leave the
+    // channel's RPC slot waiting forever (M106 re-audit O1, as for `subscribe`).
+    if (!fitsAmqpShortString(topic)) {
+      throw new RangeError(
+        "RabbitMQ cannot subscribe: the topic exceeds AMQP's 255 UTF-8 byte limit",
+      );
+    }
+    if (options?.queue !== undefined && !fitsAmqpShortString(options.queue)) {
+      throw new RangeError(
+        "RabbitMQ cannot subscribe: the queue name exceeds AMQP's 255 UTF-8 byte limit",
+      );
+    }
+    if (!this.#channel) {
+      throw new Error('RabbitMqBroker is not connected');
+    }
+
+    const queueName = options?.queue ?? `${this.#defaultQueue}-${this.#runtime.uuid()}`;
+    const isExclusive = options?.queue === undefined;
+    const declareOptions: QueueDeclareOptions = isExclusive
+      ? { exclusive: true, autoDelete: true }
+      : { durable: true };
+
+    // The same confirm-channel requirement as `subscribe`: without confirms
+    // and return listeners no failure can be disposed of.
+    if (
+      this.#consumerOptions.retry &&
+      'durable' in declareOptions &&
+      (!this.#confirmed || !isCloseObservable(this.#channel) || !isCloseableChannel(this.#channel))
+    ) {
+      throw new Error(
+        'RabbitMQ consumer retries need a confirm channel with on/off return listeners and ' +
+          'close(); inject a connection providing createConfirmChannel() or set ' +
+          'consumerRetry: false',
+      );
+    }
+
+    const subscriptionId = this.#runtime.uuid();
+    const batch: BatchConsumerSpec = {
+      handler: handler as BatchMessageHandler<unknown>,
+      maxSize: bounds.maxSize,
+      maxWaitMs: bounds.maxWaitMs,
+    };
+    const { consumerTag, channel, accumulator } = await this.#consumeBatchOn(
+      queueName,
+      topic,
+      batch,
+      declareOptions,
+    );
+
+    this.#activeConsumers.set(subscriptionId, {
+      id: subscriptionId,
+      topic,
+      queue: isExclusive ? undefined : queueName,
+      declareOptions,
+      consumerTag,
+      channel,
+      batch,
+      accumulator,
+    });
+
+    return markFanOut(
+      {
+        unsubscribe: async (): Promise<void> => {
+          const consumer = this.#activeConsumers.get(subscriptionId);
+          if (consumer?.batch !== undefined) {
+            // The batch channel is dedicated: cancel and close it. The shared
+            // channel serving the per-message consumers is untouched (R6).
+            // The consumer leaves the map BEFORE the first await: a replay
+            // opening a replacement channel meanwhile then finds it gone and
+            // retires that replacement itself.
+            this.#activeConsumers.delete(subscriptionId);
+            await this.#retireBatchConsumer(consumer);
+            // Delete exclusive queue on unsubscribe
+            if (isExclusive && this.#channel) {
+              try {
+                const ch = this.#channel as unknown as {
+                  deleteQueue(queue: string): Promise<void>;
+                };
+                await ch.deleteQueue(queueName);
+              } catch {
+                // Ignore errors
+              }
+            }
+          }
+        },
+      },
+      independent,
+    );
   }
 
   /**
@@ -1055,17 +1269,19 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    * broker says so once: publishes on it resolve before RabbitMQ has stored
    * anything.
    */
-  async #createChannel(): Promise<unknown> {
+  async #createChannel(prefetch?: number): Promise<unknown> {
     const connection = this.#connection as IAmqpConnection;
     if (typeof connection.createConfirmChannel === 'function') {
       const channel = await connection.createConfirmChannel();
+      this.#observeChannelErrors(channel);
       this.#confirmed = true;
-      await this.#applyPrefetch(channel);
+      await this.#applyPrefetch(channel, prefetch);
       return channel;
     }
     const channel = await connection.createChannel();
+    this.#observeChannelErrors(channel);
     this.#confirmed = false;
-    await this.#applyPrefetch(channel);
+    await this.#applyPrefetch(channel, prefetch);
     if (!this.#warnedUnconfirmed) {
       this.#warnedUnconfirmed = true;
       const message =
@@ -1083,11 +1299,54 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
     return channel;
   }
 
-  /** Injected minimal facades may omit QoS; real amqplib always supplies it. */
-  async #applyPrefetch(channel: unknown): Promise<void> {
+  /**
+   * Gives a channel this broker opened an `'error'` listener that logs once
+   * and starts drive-mode recovery.
+   *
+   * amqplib emits `'error'` on a channel the server closes (a refused
+   * declaration, a publish to a deleted exchange, an unknown delivery tag),
+   * and the channel is dead from then on. A channel is an `EventEmitter`, so
+   * with no listener that emit throws, and amqplib's frame handler turns the
+   * throw into a protocol error that tears down the WHOLE connection. With
+   * the listener the error is logged once, the call that caused it rejects
+   * on its own, and a closed shared channel, or the dedicated channel of a
+   * batch subscription that is consuming, faults the supervisor:
+   * health reports the fault, and the reconnect opens a fresh shared channel
+   * and replays every consumer, each batch subscription on a fresh dedicated
+   * channel. A channel this broker is already closing or has replaced is
+   * left alone. Applied to every channel the shared factory opens.
+   *
+   * @param channel - The channel just opened
+   */
+  #observeChannelErrors(channel: unknown): void {
+    const emitter = channel as {
+      on?: (event: string, listener: (error: unknown) => void) => unknown;
+    } | null;
+    if (typeof emitter?.on !== 'function') return;
+    let reported = false;
+    emitter.on('error', (error: unknown) => {
+      if (reported) return;
+      reported = true;
+      this.#logger?.error(`RabbitMQ channel error: ${describeError(error)}`);
+      // The channel is NOT closed here: amqplib emits before it marks the
+      // channel closed, and a close sent now would follow its CloseOk.
+      this.#startChannelRecovery(channel as object);
+    });
+  }
+
+  /**
+   * Injected minimal facades may omit QoS; real amqplib always supplies it.
+   *
+   * @param channel - The channel to bound
+   * @param prefetch - The window this channel carries; the broker default
+   *   when absent. A batch subscription passes its `maxSize` (R6), so the
+   *   channel holds at most one full batch of unacked deliveries; every
+   *   other channel keeps the default.
+   */
+  async #applyPrefetch(channel: unknown, prefetch?: number): Promise<void> {
     const qos = channel as { prefetch?: (count: number) => Promise<unknown> };
     if (typeof qos.prefetch === 'function') {
-      await qos.prefetch(this.#consumerOptions.prefetch);
+      await qos.prefetch(prefetch ?? this.#consumerOptions.prefetch);
     } else {
       this.#logger?.error(
         'RabbitMqBroker: injected channel has no prefetch(); deliveries are unbounded',
@@ -1116,18 +1375,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
     handler: MessageHandler<unknown>,
     declareOptions: QueueDeclareOptions,
   ): Promise<{ consumerTag: string; channel: unknown }> {
-    const realChannel = this.#channel as unknown as PublishingChannel & {
-      assertExchange(exchange: string, type: string, options?: unknown): Promise<void>;
-      assertQueue(queue: string, options?: unknown): Promise<{ queue: string }>;
-      bindQueue(queue: string, source: string, pattern: string): Promise<void>;
-      consume(
-        queue: string,
-        onMessage: (msg: unknown) => void,
-        options?: unknown,
-      ): Promise<{ consumerTag: string }>;
-      ack(msg: unknown): void;
-      nack(msg: unknown, allUpTo: boolean, requeue: boolean): void;
-    };
+    const realChannel = this.#channel as unknown as ConsumeChannel;
 
     // Assert topic exchange
     await realChannel.assertExchange(this.#exchangeName, 'topic', { durable: true });
@@ -1141,37 +1389,14 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
     const retry = policy.retry && 'durable' in declareOptions;
     const confirmed = this.#confirmed;
     if (retry) {
-      for (const delay of new Set(policy.delaysMs)) {
-        // The original is acked once this copy is confirmed, so the copy must
-        // survive its own expiry. Classic dead-lettering is at-most-once and
-        // drops the copy when Q cannot take it (measured on RabbitMQ 4: Q
-        // absent at expiry, created a second later, received nothing in 240 s).
-        // A quorum queue with at-least-once dead-lettering holds it and
-        // redelivers once Q exists; reject-publish overflow is what that
-        // strategy requires.
-        await realChannel.assertQueue(`${queueName}.retry.${delay}ms`, {
-          durable: true,
-          arguments: {
-            'x-queue-type': 'quorum',
-            'x-dead-letter-strategy': 'at-least-once',
-            'x-overflow': 'reject-publish',
-            'x-message-ttl': delay,
-            'x-dead-letter-exchange': '',
-            'x-dead-letter-routing-key': queueName,
-          },
-        });
-      }
-      await realChannel.assertQueue(`${queueName}.dead`, {
-        durable: true,
-        arguments: { 'x-max-length': policy.deadLetterMaxLength },
-      });
+      await this.#assertRetryTopology(realChannel, queueName);
     }
 
     const result = await realChannel.consume(
       queueName,
       async (msg) => {
         if (!msg) return;
-        const delivered = msg as { content: Uint8Array; properties?: Record<string, unknown> };
+        const delivered = msg as DeliveredMessage;
         const properties = delivered.properties ?? {};
         let failed = false;
         let failure: unknown;
@@ -1188,110 +1413,394 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
         }
         if (!failed) {
           try {
-            const metadata: MessageMetadata = {
-              topic,
-              messageId: (properties.messageId as string) ?? this.#runtime.uuid(),
-              timestamp: (properties.timestamp as Date) ?? new Date(this.#runtime.now()),
-              headers: Object.fromEntries(
-                Object.entries(
-                  normalizeTransportHeaders(
-                    properties.headers as
-                      Readonly<Record<string, TransportHeaderValue>> | undefined,
-                  ),
-                ).filter(([name]) => name !== DISPOSITION_ID),
-              ),
-            };
-            await handler(deserialized, metadata);
+            await handler(deserialized, this.#deliveryMetadata(topic, properties));
           } catch (error) {
             failed = true;
             failure = error;
             deterministic = error instanceof IntegrationEventRejectedError;
           }
         }
-
-        // Disposition is outside the handler try: ack/publish failures never
-        // become handler failures and never trigger a second disposition.
-        try {
-          if (!failed) {
-            realChannel.ack(msg);
-            return;
-          }
-          if (!retry) {
-            realChannel.nack(msg, false, false);
-            this.#logger?.error(`Message handler failed: ${describeError(failure)}`);
-            return;
-          }
-          const incoming = properties.headers as Record<string, unknown> | undefined;
-          const attemptHeader = incoming?.['x-setu-attempt'];
-          const validAttempt =
-            attemptHeader === undefined ||
-            (Number.isSafeInteger(attemptHeader) && (attemptHeader as number) >= 1);
-          const attempt =
-            validAttempt && attemptHeader !== undefined ? (attemptHeader as number) : 1;
-          let retryable = !deterministic && validAttempt;
-          if (retryable && policy.isRetryable !== undefined) {
-            try {
-              retryable = policy.isRetryable(failure) !== false;
-            } catch (error) {
-              this.#logger?.error(`RabbitMQ retry classifier failed: ${describeError(error)}`);
-            }
-          }
-          const dead = !retryable || attempt >= policy.maxAttempts;
-          const delay = policy.delaysMs[Math.min(attempt - 1, policy.delaysMs.length - 1)]!;
-          const target = dead ? `${queueName}.dead` : `${queueName}.retry.${delay}ms`;
-          // fromEntries keeps even "__proto__" as an own data property.
-          // CC/BCC are sender-selected routing keys: re-published to the
-          // default exchange they deliver the copy to any queue they name.
-          const headers = Object.fromEntries([
-            ...Object.entries(incoming ?? {}).filter(([key]) => key !== 'CC' && key !== 'BCC'),
-            ...(dead
-              ? [
-                  ['x-setu-attempts', attempt],
-                  ['x-setu-topic', topic],
-                  ['x-setu-error', deadLetterError(failure)],
-                ]
-              : [['x-setu-attempt', attempt + 1]]),
-          ]);
-          // RabbitMQ validates user_id against the publishing connection, so
-          // another user's ID closes the channel and redelivers in a loop.
-          const copied = Object.fromEntries(
-            Object.entries(properties).filter(([key]) => key !== 'expiration' && key !== 'userId'),
-          );
-          copied.headers = headers;
-          copied.persistent = true;
-          await this.#publishOn(
-            realChannel,
-            confirmed,
-            '',
-            target,
-            delivered.content,
-            copied,
-            true,
-          );
-          realChannel.ack(msg);
-          if (dead) {
-            this.#logger?.error(
-              describeLogText(
-                `RabbitMQ dead-lettered to "${target}", topic "${topic}", attempts ${attempt}: ${deadLetterError(
-                  failure,
-                )}`,
-              ),
-            );
-          }
-        } catch (error) {
-          // Leave the original unacked when disposition fails; channel closure
-          // returns it to Q. A timed-out confirm can arrive late, so requeueing
-          // immediately would create an unbounded duplicate loop.
-          this.#logger?.error(
-            `RabbitMQ disposition failed; original remains unacked: ${describeError(error)}`,
-          );
-          await this.#recoverAfterDispositionFailure(realChannel);
-        }
+        await this.#disposeDelivery(
+          realChannel,
+          msg,
+          delivered,
+          queueName,
+          topic,
+          { failed, failure, deterministic },
+          retry,
+          confirmed,
+        );
       },
       { noAck: false },
     );
 
-    return { consumerTag: result.consumerTag, channel: this.#channel };
+    // The channel the consumer was registered on, not the field: a
+    // `disconnect` during the awaits above has already nulled the field.
+    return { consumerTag: result.consumerTag, channel: realChannel };
+  }
+
+  /**
+   * Builds the delivery metadata of one AMQP message — the ONE shape both
+   * the per-message consume callback and the batch settle path hand a
+   * handler (M149 D8).
+   *
+   * @param topic - The topic the message was published to
+   * @param properties - The delivery's AMQP properties
+   * @returns The metadata
+   */
+  #deliveryMetadata(topic: string, properties: Record<string, unknown>): MessageMetadata {
+    return {
+      topic,
+      messageId: (properties.messageId as string) ?? this.#runtime.uuid(),
+      timestamp: (properties.timestamp as Date) ?? new Date(this.#runtime.now()),
+      headers: Object.fromEntries(
+        Object.entries(
+          normalizeTransportHeaders(
+            properties.headers as Readonly<Record<string, TransportHeaderValue>> | undefined,
+          ),
+        ).filter(([name]) => name !== DISPOSITION_ID),
+      ),
+    };
+  }
+
+  /**
+   * Asserts the retry and dead-letter topology a durable subscription's
+   * shape demands — the ONE implementation shared by the per-message and
+   * batch consume paths, so a batch replay re-declares exactly the shapes
+   * RabbitMQ 4 expects.
+   *
+   * @param realChannel - The channel to assert on
+   * @param queueName - The consumer's queue
+   */
+  async #assertRetryTopology(realChannel: ConsumeChannel, queueName: string): Promise<void> {
+    const policy = this.#consumerOptions;
+    for (const delay of new Set(policy.delaysMs)) {
+      // The original is acked once this copy is confirmed, so the copy must
+      // survive its own expiry. Classic dead-lettering is at-most-once and
+      // drops the copy when Q cannot take it (measured on RabbitMQ 4: Q
+      // absent at expiry, created a second later, received nothing in 240 s).
+      // A quorum queue with at-least-once dead-lettering holds it and
+      // redelivers once Q exists; reject-publish overflow is what that
+      // strategy requires.
+      await realChannel.assertQueue(`${queueName}.retry.${delay}ms`, {
+        durable: true,
+        arguments: {
+          'x-queue-type': 'quorum',
+          'x-dead-letter-strategy': 'at-least-once',
+          'x-overflow': 'reject-publish',
+          'x-message-ttl': delay,
+          'x-dead-letter-exchange': '',
+          'x-dead-letter-routing-key': queueName,
+        },
+      });
+    }
+    await realChannel.assertQueue(`${queueName}.dead`, {
+      durable: true,
+      arguments: { 'x-max-length': policy.deadLetterMaxLength },
+    });
+  }
+
+  /**
+   * The ONE per-delivery disposition path: ack a success, nack a failure
+   * when retries are off, or — with the retry topology — re-publish the
+   * original to its retry or dead queue and ack it. Shared by the
+   * per-message consume callback and every message of a failed batch
+   * (M149 D8), so batch settlement fails messages through exactly the path
+   * a single message already fails through.
+   *
+   * Disposition runs outside the handler's try: ack/publish failures never
+   * become handler failures and never trigger a second disposition. A
+   * failed disposition leaves the original unacked and starts recovery —
+   * channel closure returns it to the queue.
+   *
+   * @param realChannel - The channel the delivery arrived on
+   * @param msg - The raw AMQP delivery
+   * @param delivered - The decoded delivery
+   * @param queueName - The consumer's queue (retry/dead targets derive from it)
+   * @param topic - The topic the message was published to
+   * @param disposition - The handler's outcome for this delivery or batch
+   * @param retry - Whether the retry topology is in play
+   * @param confirmed - Whether the channel carries publisher confirms
+   */
+  async #disposeDelivery(
+    realChannel: ConsumeChannel,
+    msg: unknown,
+    delivered: DeliveredMessage,
+    queueName: string,
+    topic: string,
+    disposition: DeliveryDisposition,
+    retry: boolean,
+    confirmed: boolean,
+  ): Promise<void> {
+    const { failed, failure, deterministic } = disposition;
+    const properties = delivered.properties ?? {};
+    const policy = this.#consumerOptions;
+    try {
+      if (!failed) {
+        realChannel.ack(msg);
+        return;
+      }
+      if (!retry) {
+        realChannel.nack(msg, false, false);
+        this.#logger?.error(`Message handler failed: ${describeError(failure)}`);
+        return;
+      }
+      const incoming = properties.headers as Record<string, unknown> | undefined;
+      const attemptHeader = incoming?.['x-setu-attempt'];
+      const validAttempt =
+        attemptHeader === undefined ||
+        (Number.isSafeInteger(attemptHeader) && (attemptHeader as number) >= 1);
+      const attempt = validAttempt && attemptHeader !== undefined ? (attemptHeader as number) : 1;
+      let retryable = !deterministic && validAttempt;
+      if (retryable && policy.isRetryable !== undefined) {
+        try {
+          retryable = policy.isRetryable(failure) !== false;
+        } catch (error) {
+          this.#logger?.error(`RabbitMQ retry classifier failed: ${describeError(error)}`);
+        }
+      }
+      const dead = !retryable || attempt >= policy.maxAttempts;
+      const delay = policy.delaysMs[Math.min(attempt - 1, policy.delaysMs.length - 1)]!;
+      const target = dead ? `${queueName}.dead` : `${queueName}.retry.${delay}ms`;
+      // fromEntries keeps even "__proto__" as an own data property.
+      // CC/BCC are sender-selected routing keys: re-published to the
+      // default exchange they deliver the copy to any queue they name.
+      const headers = Object.fromEntries([
+        ...Object.entries(incoming ?? {}).filter(([key]) => key !== 'CC' && key !== 'BCC'),
+        ...(dead
+          ? [
+              ['x-setu-attempts', attempt],
+              ['x-setu-topic', topic],
+              ['x-setu-error', deadLetterError(failure)],
+            ]
+          : [['x-setu-attempt', attempt + 1]]),
+      ]);
+      // RabbitMQ validates user_id against the publishing connection, so
+      // another user's ID closes the channel and redelivers in a loop.
+      const copied = Object.fromEntries(
+        Object.entries(properties).filter(([key]) => key !== 'expiration' && key !== 'userId'),
+      );
+      copied.headers = headers;
+      copied.persistent = true;
+      await this.#publishOn(realChannel, confirmed, '', target, delivered.content, copied, true);
+      realChannel.ack(msg);
+      if (dead) {
+        this.#logger?.error(
+          describeLogText(
+            `RabbitMQ dead-lettered to "${target}", topic "${topic}", attempts ${attempt}: ${deadLetterError(
+              failure,
+            )}`,
+          ),
+        );
+      }
+    } catch (error) {
+      // Leave the original unacked when disposition fails; channel closure
+      // returns it to Q. A timed-out confirm can arrive late, so requeueing
+      // immediately would create an unbounded duplicate loop.
+      this.#logger?.error(
+        `RabbitMQ disposition failed; original remains unacked: ${describeError(error)}`,
+      );
+      await this.#recoverAfterDispositionFailure(realChannel);
+    }
+  }
+
+  /**
+   * Settles one flushed batch (M149 D8): deserializes every buffered
+   * delivery — an undecodable one fails deterministically through the
+   * existing per-message path while the rest of the batch still runs —
+   * invokes the handler ONCE with the parsed batch, and settles per batch:
+   * a resolve ACKs every message, a throw fails every message through the
+   * SAME per-message retry and dead-letter path.
+   *
+   * @param realChannel - The batch subscription's dedicated channel
+   * @param queueName - The consumer's queue
+   * @param topic - The topic the messages were published to
+   * @param items - The flushed deliveries, at least one and at most `maxSize`
+   * @param handler - The subscription's batch handler
+   * @param retry - Whether the retry topology is in play
+   * @param confirmed - Whether the channel carries publisher confirms
+   */
+  async #settleBatch(
+    realChannel: ConsumeChannel,
+    queueName: string,
+    topic: string,
+    items: readonly BatchDelivery[],
+    handler: BatchMessageHandler<unknown>,
+    retry: boolean,
+    confirmed: boolean,
+  ): Promise<void> {
+    const parsed: Array<{
+      delivery: BatchDelivery;
+      message: unknown;
+      metadata: MessageMetadata;
+    }> = [];
+    for (const { msg, delivered } of items) {
+      const properties = delivered.properties ?? {};
+      let message: unknown;
+      try {
+        message = this.#serializer.deserialize<unknown>(
+          new TextDecoder().decode(delivered.content),
+        );
+      } catch (error) {
+        // Undecodable: this message fails deterministically through the
+        // existing path; the rest of the batch still runs.
+        await this.#disposeDelivery(
+          realChannel,
+          msg,
+          delivered,
+          queueName,
+          topic,
+          { failed: true, failure: error, deterministic: true },
+          retry,
+          confirmed,
+        );
+        continue;
+      }
+      parsed.push({
+        delivery: { msg, delivered },
+        message,
+        metadata: this.#deliveryMetadata(topic, properties),
+      });
+    }
+    if (parsed.length === 0) {
+      return;
+    }
+    const batch: BatchMessage<unknown>[] = parsed.map(({ message, metadata }) => ({
+      message,
+      metadata,
+    }));
+    let disposition: DeliveryDisposition = {
+      failed: false,
+      failure: undefined,
+      deterministic: false,
+    };
+    try {
+      await handler(batch);
+    } catch (error) {
+      disposition = {
+        failed: true,
+        failure: error,
+        deterministic: error instanceof IntegrationEventRejectedError,
+      };
+    }
+    // Settlement is per batch: a throw fails EVERY message through the
+    // existing per-message retry and dead-letter path.
+    for (const { delivery } of parsed) {
+      await this.#disposeDelivery(
+        realChannel,
+        delivery.msg,
+        delivery.delivered,
+        queueName,
+        topic,
+        disposition,
+        retry,
+        confirmed,
+      );
+    }
+  }
+
+  /**
+   * Establishes a batch consumer (M149 D8) on its OWN channel with prefetch
+   * `maxSize` (R6): the accumulator can then hold at most one full batch of
+   * unacked deliveries, and no other consumer's prefetch changes. The
+   * topology assertions match {@linkcode RabbitMqBroker.#consumeOn} exactly,
+   * so the drive-mode replay re-declares the SAME shapes RabbitMQ 4 demands.
+   *
+   * @param queueName - The consumer's queue
+   * @param topic - The topic to consume
+   * @param batch - The subscription's spec: handler and bounds
+   * @param declareOptions - The queue declaration shape the spec demands
+   * @returns The fresh consumer tag, the dedicated channel, and the
+   *   subscription's accumulate buffer
+   * @throws The server's error when it refuses a declaration or the consume;
+   *   the dedicated channel is then closed and the broker is not faulted
+   */
+  async #consumeBatchOn(
+    queueName: string,
+    topic: string,
+    batch: BatchConsumerSpec,
+    declareOptions: QueueDeclareOptions,
+  ): Promise<{
+    consumerTag: string;
+    channel: unknown;
+    accumulator: BatchAccumulator<BatchDelivery>;
+  }> {
+    const channel = await this.#createChannel(batch.maxSize);
+    const realChannel = channel as unknown as ConsumeChannel;
+    try {
+      return await this.#startBatchConsumer(realChannel, queueName, topic, batch, declareOptions);
+    } catch (error) {
+      // A refused declaration (406, 403) or consume fails this call alone: the
+      // channel never carried a consumer, so it is closed and dropped rather
+      // than faulting the broker, and the error reaches the caller unchanged.
+      // A channel is always an object (amqplib returns one, or the injected
+      // client's stand-in); the cast satisfies WeakSet's constraint.
+      this.#closingChannels.add(channel as object);
+      if (isCloseableChannel(channel)) {
+        try {
+          await channel.close();
+        } catch {
+          // Already closed by the server's refusal.
+        }
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Declares the batch consumer's topology on its fresh dedicated channel and
+   * starts consuming. The channel joins the batch channels — whose server
+   * close faults the broker — only once `consume` resolves: before that it
+   * carries no subscription, and its failure belongs to the call alone.
+   */
+  async #startBatchConsumer(
+    realChannel: ConsumeChannel,
+    queueName: string,
+    topic: string,
+    batch: BatchConsumerSpec,
+    declareOptions: QueueDeclareOptions,
+  ): Promise<{
+    consumerTag: string;
+    channel: unknown;
+    accumulator: BatchAccumulator<BatchDelivery>;
+  }> {
+    await realChannel.assertExchange(this.#exchangeName, 'topic', { durable: true });
+    await realChannel.assertQueue(queueName, declareOptions);
+    await realChannel.bindQueue(queueName, this.#exchangeName, topic);
+
+    const policy = this.#consumerOptions;
+    const retry = policy.retry && 'durable' in declareOptions;
+    const confirmed = this.#confirmed;
+    if (retry) {
+      await this.#assertRetryTopology(realChannel, queueName);
+    }
+
+    // AMQP delivers one message per callback, so deliveries ACCUMULATE under
+    // `maxWaitMs`; the shared accumulator flushes at `maxSize` or the wait
+    // bound, and its flushes are serialized (one batch in flight at a time).
+    const accumulator = createBatchAccumulator<BatchDelivery>({
+      clock: {
+        setTimeout: (fn, ms) => this.#runtime.setTimeout(fn, ms),
+        clearTimeout: (handle) => this.#runtime.clearTimeout(handle),
+      },
+      maxSize: batch.maxSize,
+      maxWaitMs: batch.maxWaitMs,
+      onFlush: (items) =>
+        this.#settleBatch(realChannel, queueName, topic, items, batch.handler, retry, confirmed),
+    });
+
+    // A failed consume leaves the accumulator empty, so it holds no timer.
+    const result = await realChannel.consume(
+      queueName,
+      (msg) => {
+        if (!msg) return;
+        accumulator.add({ msg, delivered: msg as DeliveredMessage });
+      },
+      { noAck: false },
+    );
+    this.#batchChannels.add(realChannel);
+
+    return { consumerTag: result.consumerTag, channel: realChannel, accumulator };
   }
 
   /**
@@ -1302,14 +1811,14 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    * Closing returns the originals to `Q`; the replay re-declares the retry and
    * dead queues before consuming, so a deleted destination is repaired too.
    * Concurrent failures on one channel close it once, and a channel already
-   * replaced by an earlier recovery is left alone.
+   * replaced by an earlier recovery is left alone. Batch channels (M149 D8)
+   * are recovered the same way: the replay re-establishes them on a fresh
+   * dedicated channel.
    */
   async #recoverAfterDispositionFailure(channel: object): Promise<void> {
-    if (this.#channel !== channel || this.#closingChannels.has(channel)) {
+    if (!this.#startChannelRecovery(channel)) {
       return;
     }
-    this.#closingChannels.add(channel);
-    this.#supervisor.fault();
     if (isCloseableChannel(channel)) {
       try {
         await channel.close();
@@ -1320,8 +1829,33 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
   }
 
   /**
+   * Faults the supervisor for a channel that can no longer carry work: the
+   * current shared channel, or a batch subscription's dedicated channel. A
+   * batch channel faults the whole broker rather than reopening just its own
+   * subscription, so one recovery path serves both: the replay retires and
+   * re-establishes every consumer, and no channel is left dead without
+   * recovery. Each channel starts recovery once; one already closing, or a
+   * shared channel an earlier recovery replaced, starts none.
+   *
+   * @param channel - The channel that failed
+   * @returns Whether this call started recovery for the channel
+   */
+  #startChannelRecovery(channel: object): boolean {
+    if (this.#closingChannels.has(channel)) {
+      return false;
+    }
+    if (this.#channel !== channel && !this.#batchChannels.has(channel)) {
+      return false;
+    }
+    this.#closingChannels.add(channel);
+    this.#supervisor.fault();
+    return true;
+  }
+
+  /**
    * Drive-mode reconnect: re-establish the connection (when the broker owns
-   * it) and a fresh channel.
+   * it) and a fresh channel, closing the old shared channel of an injected
+   * connection.
    */
   async #reconnect(): Promise<void> {
     if (this.#injectedClient === undefined && this.#connection !== null) {
@@ -1331,24 +1865,109 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
         // The old connection is already gone; ignore close failures
       }
       this.#connection = await resolveClient(this.#url, undefined);
+    } else if (isCloseableChannel(this.#channel)) {
+      // An injected connection is the application's and stays open, so the
+      // old shared channel does too unless it is closed here: every
+      // per-message consumer on it would keep consuming beside its replayed
+      // successor. Closing it returns their unacked deliveries to the queue.
+      const previous = this.#channel;
+      this.#closingChannels.add(previous);
+      try {
+        await previous.close();
+      } catch {
+        // Already closed by the broker or a failed disposition.
+      }
     }
     this.#channel = await this.#createChannel();
+  }
+
+  /**
+   * Retires a batch consumer's current dedicated channel (M149 D8): drops
+   * its buffer without flushing, cancels its consumer and closes the channel,
+   * each best effort. The unacked deliveries return to the queue with the
+   * channel. Shared by `unsubscribe`, `disconnect` and the replay, so no path
+   * leaves an old batch consumer feeding a buffer nothing settles.
+   *
+   * @param consumer - The batch consumer whose channel is retired
+   */
+  async #retireBatchConsumer(consumer: BatchConsumer): Promise<void> {
+    consumer.accumulator?.dispose();
+    const channel = consumer.channel;
+    try {
+      await (channel as { cancel(tag: string): Promise<void> }).cancel(consumer.consumerTag);
+    } catch {
+      // Already cancelled, or the channel is already closed.
+    }
+    if (isCloseableChannel(channel)) {
+      this.#closingChannels.add(channel);
+      try {
+        await channel.close();
+      } catch {
+        // Already closed by the broker or a failed disposition.
+      }
+    }
   }
 
   /**
    * Drive-mode replay: re-subscribe every active consumer on the fresh
    * channel. This is why X2-1's queues showed no consumers after a broker
    * restart and never recovered — without it the subscriptions are lost.
+   * Batch consumers (M149 D8) are re-established on a fresh DEDICATED
+   * channel; the old consumer is retired first — buffer disposed, consumer
+   * cancelled, channel closed — so its unacked deliveries return to the
+   * queue and are redelivered.
    */
   async #replayConsumers(): Promise<void> {
     for (const consumer of [...this.#activeConsumers.values()]) {
       const queueName = consumer.queue ?? `${this.#defaultQueue}-${consumer.id}`;
+      if (consumer.batch !== undefined) {
+        // The OLD consumer is retired first: with an injected connection its
+        // channel may still be open (a failed disposition on the shared
+        // channel starts this replay), and a live old consumer would keep
+        // receiving into a buffer nothing settles, beside its successor.
+        await this.#retireBatchConsumer(consumer);
+        // An `unsubscribe` that landed while this replay awaited has already
+        // retired the consumer and removed it: nothing is re-established.
+        if (this.#activeConsumers.get(consumer.id) !== consumer) continue;
+        const replayed = await this.#consumeBatchOn(
+          queueName,
+          consumer.topic,
+          consumer.batch,
+          consumer.declareOptions,
+        );
+        if (this.#activeConsumers.get(consumer.id) !== consumer) {
+          // Unsubscribed while the replacement was opening: retire the
+          // replacement too, or it would keep consuming for a subscription
+          // that is gone, beyond the reach of `disconnect()`.
+          await this.#retireBatchConsumer({ ...consumer, ...replayed });
+          continue;
+        }
+        consumer.consumerTag = replayed.consumerTag;
+        consumer.channel = replayed.channel;
+        consumer.accumulator = replayed.accumulator;
+        continue;
+      }
+      // An `unsubscribe` or `disconnect` that landed while an earlier
+      // consumer in this replay was being re-established has already removed
+      // this one: nothing is re-created for it.
+      if (this.#activeConsumers.get(consumer.id) !== consumer) continue;
       const { consumerTag, channel } = await this.#consumeOn(
         queueName,
         consumer.topic,
         consumer.handler,
         consumer.declareOptions,
       );
+      if (this.#activeConsumers.get(consumer.id) !== consumer) {
+        // Removed while the consumer was being re-created: cancel it, or it
+        // would keep consuming for a subscription that is gone. A private
+        // queue is exclusive and auto-deleted, so the cancel removes it too.
+        try {
+          await (channel as { cancel(tag: string): Promise<void> }).cancel(consumerTag);
+        } catch {
+          // The channel is already closed: the consumer went with it.
+        }
+        continue;
+      }
       consumer.consumerTag = consumerTag;
       consumer.channel = channel;
     }

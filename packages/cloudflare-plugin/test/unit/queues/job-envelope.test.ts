@@ -118,4 +118,13 @@ describe('isJobEnvelope', () => {
     expect(isJobEnvelope({ v: 1, name: 'j', id: 8, data: null })).toBe(false);
     expect(isJobEnvelope({ v: 1, name: 'j', id: 'i', data: null, maxAttempts: 'two' })).toBe(false);
   });
+
+  it('a null timeoutMs from a typed producer is still an envelope', () => {
+    // A producer serializing an absent field sends null; reading that as "not
+    // an envelope" would dead-letter the job unrun. The consumer's
+    // `envelopeTimeoutMs` narrows whatever arrives to a usable limit.
+    expect(isJobEnvelope({ v: 1, name: 'j', id: 'id-1', data: {}, timeoutMs: null })).toBe(true);
+    expect(isJobEnvelope({ v: 1, name: 'j', id: 'id-1', data: {}, timeoutMs: 500 })).toBe(true);
+    expect(isJobEnvelope({ v: 1, name: 'j', id: 'id-1', data: {} })).toBe(true);
+  });
 });

@@ -15,11 +15,14 @@ import * as nodeFs from 'node:fs/promises';
  * @module
  */
 
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { buildNodeHost, createNodeRuntimeServices } from '../../src/adapters/node/node-runtime.ts';
 import { buildBunHost, createBunRuntimeServices } from '../../src/adapters/bun/bun-runtime.ts';
 import { createDenoRuntimeServices } from '../../src/adapters/deno/deno-runtime.ts';
+import type { IFileSystem } from '@setu-ts/common';
 
 /** Deterministic body: 256 bytes, each equal to its own index. */
 const BODY = new Uint8Array(256).map((_, i) => i);
@@ -28,6 +31,84 @@ const fixtures: string[] = [];
 afterEach(async () => {
   for (const directory of fixtures.splice(0)) await nodeFs.rm(directory, { recursive: true });
 });
+
+for (const [name, filesystem] of [
+  ['Node', () => createNodeRuntimeServices().fs],
+  ['Deno', () => createDenoRuntimeServices().fs],
+] as const) {
+  it.skipIf(name === 'Deno' && typeof Deno === 'undefined')(
+    `${name} writeStream publishes chunked bytes and propagates a producer error`,
+    async () => {
+      const path = await writeFixture();
+      const fs: IFileSystem = filesystem()!;
+      const data = new ReadableStream<Uint8Array>({
+        start(controller): void {
+          controller.enqueue(new Uint8Array([3, 1]));
+          controller.enqueue(new Uint8Array([4]));
+          controller.close();
+        },
+      });
+      await fs.writeStream!(path, data);
+      const next = `${path}.published`;
+      await fs.rename!(path, next);
+      expect([...(await fs.readFile(next))]).toEqual([3, 1, 4]);
+      const cause = new Error('file source failed');
+      let reads = 0;
+      const broken = new ReadableStream<Uint8Array>(
+        {
+          pull(controller): void {
+            if (reads++ === 0) controller.enqueue(new Uint8Array([2]));
+            else controller.error(cause);
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      await expect(fs.writeStream!(path, broken)).rejects.toBe(cause);
+      expect(broken.locked).toBe(false);
+      // The file exists when the failure settles, so the caller's cleanup
+      // cannot race a late open that recreates it.
+      await expect(fs.stat(path)).resolves.toMatchObject({ isFile: true });
+      // The failed writer has released the file handle, so it can be removed.
+      await fs.rm(path);
+      await expect(fs.stat(path)).rejects.toThrow();
+      // A file that cannot be opened rejects and cancels the body nothing
+      // will read.
+      let cancelled: unknown;
+      const unread = new ReadableStream<Uint8Array>({
+        // A hook that never settles must not hold the rejection.
+        cancel(reason): Promise<void> {
+          cancelled = reason;
+          return new Promise<void>(() => {});
+        },
+      });
+      const failure = await fs.writeStream!(`${path}.missing/dir/file`, unread).catch(
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(Error);
+      expect(cancelled).toBe(failure);
+      expect(unread.locked).toBe(false);
+    },
+  );
+}
+
+// The real Bun writer runs only under Bun, so its checks run in a child; the
+// Deno lane has no Bun proof to run.
+const bunPresent =
+  typeof Deno === 'undefined' && spawnSync('bun', ['--version']).error === undefined;
+
+it.skipIf(!bunPresent)(
+  'Bun writeStream truncates an existing file, rejects an open failure and cancels its body',
+  () => {
+    const result = spawnSync(
+      'bun',
+      [fileURLToPath(new URL('../fixtures/bun-write-stream.ts', import.meta.url))],
+      { encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+  },
+);
 
 /** Writes {@link BODY} to a fresh temp file and returns its path. */
 async function writeFixture(): Promise<string> {

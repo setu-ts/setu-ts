@@ -51,6 +51,23 @@ export interface SpanOptions {
    */
   readonly parentContext?: TelemetryContext;
   /**
+   * Optional linked contexts, each attached to the started span as an
+   * OpenTelemetry span link.
+   *
+   * Use it for a span that summarizes many causally independent inputs — a
+   * batch consumer span linking every message's propagated context, for one —
+   * instead of parenting to one of them. The real implementation converts each
+   * context exactly as it converts {@linkcode SpanOptions.parentContext} and
+   * passes them to the tracer's `startSpan`, skipping an invalid context; an
+   * implementation that ignores them starts the span without links. The
+   * OpenTelemetry SDK keeps at most `linkCountLimit` links per span (128 by
+   * default): each link past the limit drops the OLDEST, so only the last
+   * contexts of a longer list stay linked.
+   *
+   * @since 0.14.0
+   */
+  readonly links?: readonly TelemetryContext[];
+  /**
    * Starts the span as the ROOT of a new trace, ignoring both
    * {@linkcode SpanOptions.parentContext} and whatever span is active.
    *

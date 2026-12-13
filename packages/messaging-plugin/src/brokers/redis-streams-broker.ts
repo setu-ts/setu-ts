@@ -10,21 +10,28 @@ import type { ConnectionWatch } from '@setu-ts/common';
 import { OptionalDependencyUnavailableError, toBackendFault } from '@setu-ts/common';
 import type { ConnectionErrorReporter } from '@setu-ts/common';
 import type {
+  BatchMessage,
+  BatchMessageHandler,
+  BatchSubscribeOptions,
   ISubscription,
   MessageHandler,
-  MessageMetadata,
   PublishOptions,
   RequestHandler,
   RequestOptions,
   SubscribeOptions,
 } from '@setu-ts/common';
+import { parseBatchSubscribeOptions } from '@setu-ts/common';
 import type { IRuntimeServices, TimerHandle } from '@setu-ts/common';
 import type { ISerializer } from '../serializers/serializer.ts';
 import type { MessageBrokerAdapter } from './message-broker.ts';
 import { IntegrationEventRejectedError, PublishTimeoutError } from '../errors.ts';
 import { describeError } from './describe-error.ts';
 import { createTopicInbox } from './inbox.ts';
-import { buildTransportHeaders, validatePublishOptions } from './publish-options.ts';
+import {
+  buildTransportHeaders,
+  refuseScheduledDelivery,
+  validatePublishOptions,
+} from './publish-options.ts';
 import { RequestReplyCore } from './request-reply-core.ts';
 import type { IRedisStreamsClient, RedisStreamsOptions } from '../interfaces/index.ts';
 
@@ -359,6 +366,246 @@ function createConsumerLoop(deps: ConsumerLoopDeps): ConsumerLoop {
   return { pollTick, reclaimTick, unsubscribe };
 }
 
+/** Dependencies of the batch consumer loop (M149 D8). @internal */
+interface BatchConsumerLoopDeps {
+  readonly runtime: IRuntimeServices;
+  readonly client: IRedisStreamsClient;
+  readonly topic: string;
+  readonly groupId: string;
+  readonly consumerId: string;
+  readonly deliverBatch: BatchMessageHandler;
+  readonly maxSize: number;
+  readonly maxWaitMs: number;
+  readonly blockSizeMs: number;
+  readonly maxAttempts: number;
+  readonly delaysMs: readonly number[];
+  readonly logger: { error: (msg: string) => void } | undefined;
+  readonly parse: (topic: string, entry: [string, string[]]) => BatchMessage<unknown> | null;
+  readonly fail: (
+    client: IRedisStreamsClient,
+    topic: string,
+    groupId: string,
+    entry: [string, string[]],
+    deliveries: number,
+    error: unknown,
+    active: () => boolean,
+  ) => Promise<void>;
+  readonly deadLetter: (
+    client: IRedisStreamsClient,
+    topic: string,
+    groupId: string,
+    entry: [string, string[]],
+    deliveries: number,
+    active: () => boolean,
+  ) => Promise<void>;
+  readonly cleanConsumers: (
+    client: IRedisStreamsClient,
+    topic: string,
+    groupId: string,
+    consumerId: string,
+    final: boolean,
+    active: () => boolean,
+  ) => Promise<void>;
+}
+
+/**
+ * Builds the batch consumer loop (M149 D8): one poll reads up to `maxSize`
+ * entries with `XREADGROUP ... COUNT maxSize`, delivers them as ONE batch,
+ * and settles per batch — a resolve ACKs every message, a throw fails every
+ * message through the SAME per-entry failure path (`fail`) the per-message
+ * loop uses. The reclaim tick is the per-message reclaim with the claimed
+ * entries delivered as one batch; entries beyond the attempt budget are
+ * dead-lettered individually and never handed to the handler.
+ *
+ * BLOCK is capped by `maxWaitMs`, so a PARTIAL batch is delivered after the
+ * wait — the bound `maxWaitMs` documents — instead of the longer poll
+ * interval. The per-message loop's one-entry-at-a-time lease rule does not
+ * apply here: batch consumption trades that tighter lease for the batch
+ * delivery the caller asked for.
+ */
+function createBatchConsumerLoop(deps: BatchConsumerLoopDeps): ConsumerLoop {
+  const {
+    runtime,
+    client,
+    topic,
+    groupId,
+    consumerId,
+    deliverBatch,
+    maxSize,
+    maxWaitMs,
+    blockSizeMs,
+    maxAttempts,
+    delaysMs,
+    logger,
+    parse: parseFn,
+    fail: failFn,
+    deadLetter: deadLetterFn,
+    cleanConsumers: cleanConsumersFn,
+  } = deps;
+  let stopped = false;
+  let abandoned = false;
+  const active = (): boolean => !abandoned;
+  let pollFlight: Promise<void> | undefined;
+  let reclaimFlight: Promise<void> | undefined;
+  const delivering = new Set<string>();
+  // Rotate through the PEL so a high-tier first batch cannot starve later entries.
+  let pendingStart = '-';
+
+  const deliverTracked = async (tracked: Array<[[string, string[]], number]>): Promise<void> => {
+    const batch: BatchMessage<unknown>[] = [];
+    const kept: Array<[[string, string[]], number]> = [];
+    for (const [entry, deliveries] of tracked) {
+      if (stopped) return;
+      const parsed = parseFn(topic, entry);
+      if (parsed === null) {
+        // Undecodable: the deterministic dead-letter path, never a handler
+        // call (the per-message loop's bad-payload behaviour).
+        await deadLetterFn(client, topic, groupId, entry, deliveries, active);
+        continue;
+      }
+      batch.push(parsed);
+      kept.push([entry, deliveries]);
+    }
+    if (batch.length === 0) return;
+    for (const [entry] of kept) delivering.add(entry[0]);
+    try {
+      try {
+        await deliverBatch(batch);
+      } catch (error) {
+        // A throw fails EVERY message through the per-entry failure path.
+        for (const [entry, deliveries] of kept) {
+          await failFn(client, topic, groupId, entry, deliveries, error, active);
+        }
+        return;
+      }
+      if (!active()) return;
+      // A resolve ACKs every message of the batch. The ACKs sit OUTSIDE the
+      // handler's `catch`, as in the per-message `#deliver`: an ACK error is a
+      // transport failure, never a handler/classifier failure. It propagates
+      // to the poll's report, and the unacked entries stay pending for the
+      // reclaim — never dead-lettered or offered to `isRetryable` for work the
+      // handler already did.
+      for (const [entry] of kept) {
+        await client.xack(topic, groupId, entry[0]);
+      }
+    } finally {
+      for (const [entry] of kept) delivering.delete(entry[0]);
+    }
+  };
+
+  const poll = async (): Promise<void> => {
+    // Terminates: every pass either awaits an XREADGROUP the server bounds by
+    // BLOCK (real I/O, never a microtask spin) or exits on `stopped`; an empty
+    // read returns to the next shared-timer tick.
+    while (!stopped) {
+      const result = await client.xreadgroup(
+        'GROUP',
+        groupId,
+        consumerId,
+        'COUNT',
+        String(maxSize),
+        'BLOCK',
+        String(Math.min(blockSizeMs, maxWaitMs)),
+        'STREAMS',
+        topic,
+        '>',
+      );
+      if (!result) return;
+      const entries = result[0][1] as Array<[string, string[]]>;
+      if (entries.length === 0) return;
+      await deliverTracked(entries.map((entry): [[string, string[]], number] => [entry, 1]));
+    }
+  };
+
+  const reclaim = async (): Promise<void> => {
+    const pending = await client.xpending(
+      topic,
+      groupId,
+      'IDLE',
+      String(delaysMs[0]),
+      pendingStart,
+      '+',
+      '10',
+    );
+    pendingStart = pending.length === 10 ? `(${pending[pending.length - 1][0]}` : '-';
+    const claimed: Array<[[string, string[]], number]> = [];
+    for (const [id, , idle, deliveries] of pending) {
+      if (stopped) break;
+      const delay = delaysMs[Math.min(deliveries - 1, delaysMs.length - 1)];
+      if (idle < delay || delivering.has(id)) continue;
+      // The server rechecks min-idle atomically. An empty reply can mean a
+      // lost race OR a trimmed entry: never ACK it (that could ACK the winner).
+      const entries = await client.xclaim(topic, groupId, consumerId, String(delay), id);
+      for (const entry of entries) {
+        if (stopped) break;
+        // Redis 6.2 claims a trimmed PEL entry and returns null; Redis 7
+        // drops it server-side and returns no entry. Only null proves a
+        // successful claim of missing data; an empty reply may be a race.
+        if (entry === null) {
+          await client.xack(topic, groupId, id);
+          continue;
+        }
+        if (deliveries >= maxAttempts) {
+          // Acquire fields/ownership, but never invoke the handler beyond its budget.
+          await deadLetterFn(client, topic, groupId, entry, deliveries, active);
+        } else {
+          claimed.push([entry, deliveries + 1]);
+        }
+      }
+    }
+    if (claimed.length > 0) await deliverTracked(claimed);
+    if (!stopped) await cleanConsumersFn(client, topic, groupId, consumerId, false, active);
+  };
+
+  const observe = (work: () => Promise<void>, label: string): Promise<void> =>
+    work().catch((error: unknown) => {
+      logger?.error(`${label} error: ${describeError(error)}`);
+    });
+  const pollTick = (): void => {
+    if (stopped || pollFlight !== undefined) return;
+    pollFlight = observe(poll, 'Poll').finally(() => {
+      pollFlight = undefined;
+    });
+  };
+  const reclaimTick = (): void => {
+    if (stopped || reclaimFlight !== undefined) return;
+    reclaimFlight = observe(reclaim, 'Reclaim').finally(() => {
+      reclaimFlight = undefined;
+    });
+  };
+  let closing: Promise<void> | undefined;
+  const unsubscribe = (): Promise<void> => {
+    closing ??= (async () => {
+      stopped = true;
+      // The shared poll/reclaim timers are cleared by `disconnect()`, not here:
+      // one subscription stopping must not stop the timers serving its siblings.
+      let timeoutHandle: TimerHandle;
+      const deadline = new Promise<void>((resolve) => {
+        timeoutHandle = runtime.setTimeout(() => {
+          abandoned = true;
+          logger?.error('Redis batch subscription shutdown drain timed out; pending work retained');
+          resolve();
+        }, SHUTDOWN_DRAIN_MS);
+      });
+      try {
+        await Promise.race([
+          observe(async () => {
+            await Promise.all([pollFlight, reclaimFlight]);
+            if (!abandoned) {
+              await cleanConsumersFn(client, topic, groupId, consumerId, true, active);
+            }
+          }, 'Batch consumer cleanup'),
+          deadline,
+        ]);
+      } finally {
+        runtime.clearTimeout(timeoutHandle);
+      }
+    })();
+    return closing;
+  };
+  return { pollTick, reclaimTick, unsubscribe };
+}
+
 /**
  * Internal subscription entry: its id, the shared-timer ticks, and the drain.
  */
@@ -674,6 +921,9 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
       throw new Error('RedisStreamsBroker is not connected');
     }
     const validated = await validatePublishOptions(options);
+    // M149 D7: Redis Streams has no native delayed delivery; refused before
+    // the XADD, never carried as a field.
+    refuseScheduledDelivery('redis-streams', validated);
     const wireHeaders = buildTransportHeaders(validated, headers);
     const serialized = this.#serializer.serialize(message);
     // XADD with '*' for auto-generated ID. Headers ride as extra field/value
@@ -790,6 +1040,201 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     };
   }
 
+  /**
+   * Subscribes to a topic in batches through `XREADGROUP ... COUNT maxSize`
+   * (M149 D8). One poll reads up to `maxSize` entries and delivers them as
+   * ONE batch; `maxWaitMs` caps the read's BLOCK so a partial batch is
+   * delivered after the wait. Settlement is per batch: a resolved handler
+   * ACKs every message, and a throw fails every message through the SAME
+   * per-entry retry and dead-letter path a single message already fails
+   * through (reclaim redelivers the retryable ones within the attempt
+   * budget, then dead-letters them).
+   *
+   * @typeParam T - The message payload type
+   * @param topic - The topic (stream name) to subscribe to
+   * @param handler - The handler to invoke per batch
+   * @param options - Batch bounds and consumer group behavior
+   * @returns The subscription handle
+   * @throws {RangeError} As a rejected promise when the batch bounds are out
+   *   of range, before anything subscribes
+   * @since 0.14.0
+   */
+  async subscribeBatch<T>(
+    topic: string,
+    handler: BatchMessageHandler<T>,
+    options?: BatchSubscribeOptions,
+  ): Promise<ISubscription> {
+    const bounds = parseBatchSubscribeOptions(options);
+    const independent = wantsFanOut(options);
+    if (!this.#client) {
+      throw new Error('RedisStreamsBroker is not connected');
+    }
+    if (this.#disconnecting) throw new Error('RedisStreamsBroker disconnected while subscribing');
+    if (independent) return this.#subscribeBatchFanOut(topic, handler, bounds);
+
+    const groupId = options?.queue ?? this.#defaultQueue;
+    const consumerId = this.#runtime.uuid();
+    const subscriptionId = this.#runtime.uuid();
+
+    // Ensure the consumer group exists (swallow BUSYGROUP error)
+    try {
+      await this.#client.xgroup('CREATE', topic, groupId, '$', 'MKSTREAM');
+    } catch (error) {
+      // BUSYGROUP means the group already exists - that's fine
+      const err = error as Error;
+      if (!err.message.includes('BUSYGROUP')) {
+        throw error;
+      }
+    }
+
+    const client = this.#client;
+    const deliverBatch: BatchMessageHandler = (messages) =>
+      handler(messages as readonly BatchMessage<T>[]);
+    // M131a X88-7: the batch loop rides the broker's ONE shared poll/reclaim
+    // timers, started in connect() — exactly as the per-message loop does.
+    const loop = createBatchConsumerLoop({
+      runtime: this.#runtime,
+      client,
+      topic,
+      groupId,
+      consumerId,
+      deliverBatch,
+      maxSize: bounds.maxSize,
+      maxWaitMs: bounds.maxWaitMs,
+      blockSizeMs: this.#blockSizeMs,
+      maxAttempts: this.#maxAttempts,
+      delaysMs: this.#delaysMs,
+      logger: this.#logger,
+      parse: (parseTopic, entry) => this.#parseEntry(parseTopic, entry),
+      fail: (client, topic, group, entry, deliveries, error, active) =>
+        this.#failDelivery(client, topic, group, entry, deliveries, error, active),
+      deadLetter: (client, topic, group, entry, deliveries, active) =>
+        this.#deadLetter(client, topic, group, entry, deliveries, active),
+      cleanConsumers: (client, topic, group, consumerId, final, active) =>
+        this.#cleanConsumers(client, topic, group, consumerId, final, active),
+    });
+    const unsubscribe = (): Promise<void> => {
+      const done = loop.unsubscribe();
+      // The shared timers keep running; this subscription is removed so the
+      // next tick no longer serves it.
+      return done.finally(() => {
+        this.#activeSubscriptions.delete(subscriptionId);
+      });
+    };
+
+    const subscription: ActiveSubscription = {
+      id: subscriptionId,
+      pollTick: loop.pollTick,
+      reclaimTick: loop.reclaimTick,
+      unsubscribe,
+    };
+    this.#activeSubscriptions.set(subscriptionId, subscription);
+
+    return {
+      unsubscribe,
+    };
+  }
+
+  /**
+   * A plain batch reader: no group, no pending list, never redelivered — the
+   * fan-out counterpart of {@linkcode RedisStreamsBroker.subscribeBatch},
+   * mirroring the per-message fan-out reader's semantics at batch scale.
+   *
+   * @typeParam T - The message payload type
+   * @param topic - The topic (stream name) to read
+   * @param handler - The handler to invoke per batch
+   * @param bounds - The validated batch bounds
+   * @returns The subscription handle
+   */
+  async #subscribeBatchFanOut<T>(
+    topic: string,
+    handler: BatchMessageHandler<T>,
+    bounds: { readonly maxSize: number; readonly maxWaitMs: number },
+  ): Promise<ISubscription> {
+    const client = this.#client!;
+    const generation = this.#generation;
+    if (typeof client.xread !== 'function')
+      throw new TypeError('RedisStreamsBroker fanOut requires client.xread');
+    if (typeof client.xrevrange !== 'function')
+      throw new TypeError('RedisStreamsBroker fanOut requires client.xrevrange');
+    const latest = await client.xrevrange(topic, '+', '-', 'COUNT', '1');
+    if (this.#disconnecting || generation !== this.#generation)
+      throw new Error('RedisStreamsBroker disconnected while subscribing');
+    let lastId = latest[0]?.[0] ?? '0-0';
+    let stopped = false;
+    let flight: Promise<void> | undefined;
+    let readFailing = false;
+    const id = this.#runtime.uuid();
+    // A throwing logger must never escape the reader (it would reject unhandled).
+    const log = (message: string): void => {
+      try {
+        this.#logger?.error(message);
+      } catch {
+        /* Diagnostic sinks cannot stop the reader. */
+      }
+    };
+    const poll = async (): Promise<void> => {
+      const result = await client.xread!(
+        'COUNT',
+        String(bounds.maxSize),
+        'BLOCK',
+        String(Math.min(this.#blockSizeMs, bounds.maxWaitMs)),
+        'STREAMS',
+        topic,
+        lastId,
+      );
+      readFailing = false;
+      if (stopped || result === null) return;
+      const batch: BatchMessage<unknown>[] = [];
+      for (const stream of result) {
+        for (const [entryId, fields] of stream[1] as Array<[string, string[]]>) {
+          if (stopped) return;
+          lastId = entryId;
+          const parsed = this.#parseEntry(topic, [entryId, fields]);
+          if (parsed === null) {
+            log('Redis fanOut batch frame undecodable; frame is not redelivered');
+            continue;
+          }
+          batch.push(parsed);
+        }
+      }
+      if (batch.length === 0) return;
+      try {
+        await handler(batch as readonly BatchMessage<T>[]);
+      } catch {
+        log('Redis fanOut batch handler failed; frame is not redelivered');
+      }
+    };
+    const unsubscribe = async (): Promise<void> => {
+      stopped = true;
+      this.#activeSubscriptions.delete(id);
+      await withDeadline(() => flight ?? Promise.resolve(), {
+        timeoutMs: SHUTDOWN_DRAIN_MS,
+        onTimeout: () => new Error('Redis fanOut shutdown drain timed out'),
+        timing: resolveProbeTiming(this.#runtime),
+      }).catch(() => log('Redis fanOut shutdown drain timed out'));
+    };
+    this.#activeSubscriptions.set(id, {
+      id,
+      pollTick: () => {
+        if (stopped || flight !== undefined) return;
+        flight = poll()
+          .catch((error: unknown) => {
+            // Once per failing state, with the Redis error code, not every tick.
+            if (stopped || readFailing) return;
+            readFailing = true;
+            log(`Redis fanOut read failed (${redisErrorCode(error)}); retaining last stream ID`);
+          })
+          .finally(() => {
+            flight = undefined;
+          });
+      },
+      reclaimTick: () => {},
+      unsubscribe,
+    });
+    return { fanOut: true, unsubscribe };
+  }
+
   /** A plain reader owns no group or pending list and never reclaims failures. */
   async #subscribeFanOut<T>(topic: string, handler: MessageHandler<T>): Promise<ISubscription> {
     const client = this.#client!;
@@ -888,6 +1333,81 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     deliveries: number,
     active: () => boolean,
   ): Promise<void> {
+    const parsed = this.#parseEntry(topic, entry);
+    if (parsed === null) {
+      await this.#deadLetter(client, topic, group, entry, deliveries, active);
+      return;
+    }
+    try {
+      await handler(parsed.message, parsed.metadata);
+    } catch (error) {
+      await this.#failDelivery(client, topic, group, entry, deliveries, error, active);
+      return;
+    }
+    // An ACK error is a transport failure, never a handler/classifier failure.
+    if (active()) await client.xack(topic, group, entry[0]);
+  }
+
+  /**
+   * The ONE per-entry handler-failure path: log, classify, and dead-letter
+   * when the failure is terminal — an integration rejection, a non-retryable
+   * error, or the attempt budget spent — leaving the entry unacked (and
+   * therefore redelivered by reclaim) otherwise. Shared by the per-message
+   * delivery and every message of a failed batch (M149 D8), so batch
+   * settlement fails messages through exactly the path a single message
+   * already fails through.
+   *
+   * @param client - The connected Redis client
+   * @param topic - The stream the entry was read from
+   * @param group - The consumer group
+   * @param entry - The delivered entry
+   * @param deliveries - This entry's delivery count, 1-based
+   * @param error - The handler's failure
+   * @param active - False once the subscription is abandoning
+   * @returns Resolves when the failure is handled
+   */
+  async #failDelivery(
+    client: IRedisStreamsClient,
+    topic: string,
+    group: string,
+    entry: [string, string[]],
+    deliveries: number,
+    error: unknown,
+    active: () => boolean,
+  ): Promise<void> {
+    if (!active()) return;
+    this.#logger?.error(`Message handler failed: ${describeError(error)}`);
+    let retryable = true;
+    if (this.#isRetryable !== undefined) {
+      try {
+        retryable = this.#isRetryable(error);
+      } catch (classifierError) {
+        this.#logger?.error(`Retry classifier failed: ${describeError(classifierError)}`);
+      }
+    }
+    let integrationRejected = false;
+    try {
+      integrationRejected = error instanceof IntegrationEventRejectedError;
+    } catch {
+      // A hostile thrown value may reject prototype inspection. Keep the
+      // classifier result and the rest of this delivery batch intact.
+    }
+    if (integrationRejected || !retryable || deliveries >= this.#maxAttempts) {
+      await this.#deadLetter(client, topic, group, entry, deliveries, active);
+    }
+  }
+
+  /**
+   * Parses one stream entry into the message-plus-metadata shape the batch
+   * handler receives, or `null` when the entry is undecodable — the caller
+   * dead-letters a `null` immediately, the deterministic path the per-message
+   * loop already takes for a bad payload.
+   *
+   * @param topic - The stream the entry was read from
+   * @param entry - The raw stream entry
+   * @returns The parsed message, or null
+   */
+  #parseEntry(topic: string, entry: [string, string[]]): BatchMessage<unknown> | null {
     const [id, fields] = entry;
     let payload: string | null = null;
     const headerPairs: Array<[string, string]> = [];
@@ -895,47 +1415,21 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
       if (fields[i] === PAYLOAD_FIELD) payload ??= fields[i + 1];
       else headerPairs.push([fields[i], fields[i + 1]]);
     }
-    let message: unknown;
+    if (payload === null) return null;
     try {
-      if (payload === null) throw new Error('Missing message payload');
-      message = this.#serializer.deserialize(payload);
+      const message = this.#serializer.deserialize<unknown>(payload);
+      return {
+        message,
+        metadata: {
+          topic,
+          messageId: id,
+          timestamp: new Date(parseInt(id.split('-')[0])),
+          headers: Object.fromEntries(headerPairs),
+        },
+      };
     } catch {
-      await this.#deadLetter(client, topic, group, entry, deliveries, active);
-      return;
+      return null;
     }
-    const metadata: MessageMetadata = {
-      topic,
-      messageId: id,
-      timestamp: new Date(parseInt(id.split('-')[0])),
-      headers: Object.fromEntries(headerPairs),
-    };
-    try {
-      await handler(message, metadata);
-    } catch (error) {
-      if (!active()) return;
-      this.#logger?.error(`Message handler failed: ${describeError(error)}`);
-      let retryable = true;
-      if (this.#isRetryable !== undefined) {
-        try {
-          retryable = this.#isRetryable(error);
-        } catch (classifierError) {
-          this.#logger?.error(`Retry classifier failed: ${describeError(classifierError)}`);
-        }
-      }
-      let integrationRejected = false;
-      try {
-        integrationRejected = error instanceof IntegrationEventRejectedError;
-      } catch {
-        // A hostile thrown value may reject prototype inspection. Keep the
-        // classifier result and the rest of this delivery batch intact.
-      }
-      if (integrationRejected || !retryable || deliveries >= this.#maxAttempts) {
-        await this.#deadLetter(client, topic, group, entry, deliveries, active);
-      }
-      return;
-    }
-    // An ACK error is a transport failure, never a handler/classifier failure.
-    if (active()) await client.xack(topic, group, id);
   }
 
   async #deadLetter(

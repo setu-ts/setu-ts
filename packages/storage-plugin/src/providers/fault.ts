@@ -64,6 +64,25 @@ export function resolveRequestTimeout(value: number | undefined): number {
 }
 
 /**
+ * The error a bounded call, or a stalled upload, rejects with when its bound
+ * expires. One builder, so both read the same.
+ *
+ * @param deadline - The provider's bound
+ * @param provider - The provider name
+ * @param operation - The call
+ * @returns The expiry error
+ */
+export function storageDeadlineError(
+  deadline: StorageDeadline,
+  provider: string,
+  operation: StorageOperation,
+): StorageDeadlineError {
+  return new StorageDeadlineError(
+    `storage-plugin (${provider}): ${operation} did not answer within ${deadline.timeoutMs} ms`,
+  );
+}
+
+/**
  * Runs one backend call under the provider's bound.
  *
  * The call receives the deadline's signal, to hand to an SDK that accepts one;
@@ -83,10 +102,7 @@ export function runBounded<T>(
 ): Promise<T> {
   return withDeadline(run, {
     timeoutMs: deadline.timeoutMs,
-    onTimeout: () =>
-      new StorageDeadlineError(
-        `storage-plugin (${provider}): ${operation} did not answer within ${deadline.timeoutMs} ms`,
-      ),
+    onTimeout: () => storageDeadlineError(deadline, provider, operation),
     ...(deadline.timing !== undefined && { timing: deadline.timing }),
   });
 }

@@ -17,8 +17,12 @@ import { availableParallelism as osAvailableParallelism } from 'node:os';
  * Minimal shape of a `node:worker_threads` `Worker` as used by this host.
  */
 export interface NodeWorkerLike {
-  /** Posts a structured-clonable message to the worker. */
-  postMessage(value: unknown): void;
+  /**
+   * Posts a structured-clonable message to the worker. `transferList` moves
+   * the listed buffers to the worker instead of copying them; the sender's
+   * copies are detached afterwards (the parameter is since 0.14.0).
+   */
+  postMessage(value: unknown, transferList?: readonly ArrayBuffer[]): void;
   /**
    * Registers an event listener (`'message'` payloads arrive unwrapped;
    * `'exit'` receives the numeric exit code).
@@ -64,7 +68,17 @@ export function createNodeWorkerHost(
       const target = specifier.startsWith('file:') ? new URL(specifier) : specifier;
       const worker = new mods.Worker(target);
       return {
-        postMessage: (message: unknown) => worker.postMessage(message),
+        postMessage: (message: unknown, transfer?: readonly ArrayBuffer[]): void => {
+          // One argument when there is no transfer list: with no transfer the
+          // post must stay the exact one-argument call it was before the
+          // parameter existed, so a runtime that reads a present-but-empty
+          // second argument cannot change behaviour for existing callers.
+          if (transfer === undefined) {
+            worker.postMessage(message);
+          } else {
+            worker.postMessage(message, transfer);
+          }
+        },
         onMessage: (listener: (message: unknown) => void) => {
           worker.on('message', listener);
         },

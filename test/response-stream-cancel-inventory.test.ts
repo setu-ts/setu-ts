@@ -216,6 +216,23 @@ const CONSTRUCTIONS: readonly Row[] = [
     evidence: /new ReadableStream\(\{\s*start\(controller\) \{\s*controller\.enqueue\(body\);/,
   },
   {
+    // A pull stream bounding each demanded read of the wrapped upload body by
+    // the per-read deadline. `cancel()` is the shared `stop`: it releases the
+    // wrapped body's reader synchronously — settling any pending bounded read
+    // at once (put-stream.test.ts, "releases a pending input read when the
+    // backend stops before consuming it") — and fires the body's own
+    // `cancel()` unawaited with its rejection swallowed, because a source's
+    // cancel hook need not settle.
+    file: 'packages/storage-plugin/src/providers/upload-stream.ts',
+    count: 1,
+    cancelSettles: 'always',
+    kind: 'cancel-does-not-await',
+    evidence:
+      /void reader\.cancel\(error\)\.catch\(\(\) => \{\}\);\s*release\(\);[\s\S]*cancel: \(reason: unknown\) => stop\(reason\),/,
+    handOver:
+      "M149 (storage): cancel() settles at once and releases the pending read synchronously, but the wrapped body's own cancel hook is fired unawaited — a hook that hangs is the body's contract, not this wrapper's; the body is the application's upload source (an HTTP request body's cancel is the kernel wrapper's)",
+  },
+  {
     file: 'packages/storage-plugin/src/services/storage-service.ts',
     count: 1,
     cancelSettles: 'always',

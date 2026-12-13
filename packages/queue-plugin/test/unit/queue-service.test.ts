@@ -1006,7 +1006,8 @@ describe('QueueService drain (D8, D9)', () => {
       drainTimeoutMs: 50,
       logger: { error: vi.fn(), warn },
     });
-    service.process('slow', () => new Promise(() => {}));
+    // Room for a second job while the first, which never settles, holds a slot.
+    service.process('slow', () => new Promise(() => {}), { concurrency: 2 });
     await service.connect();
     await service.add('slow', {});
     await runtime.advanceMs(100);
@@ -1015,6 +1016,9 @@ describe('QueueService drain (D8, D9)', () => {
     await stopped1;
     expect(warn).toHaveBeenCalledTimes(1);
     await service.connect();
+    // The next connection's drain waits on the work it dispatched itself.
+    await service.add('slow', {});
+    await runtime.advanceMs(100);
     const stopped2 = service.disconnect();
     await runtime.advanceMs(60);
     await stopped2;

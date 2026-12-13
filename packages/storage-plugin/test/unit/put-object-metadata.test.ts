@@ -329,6 +329,11 @@ describe('memory and local providers — accepted and not persisted (X8-6)', () 
         written.delete(path);
         return Promise.resolve();
       },
+      rename: (from: string, to: string) => {
+        written.set(to, written.get(from)!);
+        written.delete(from);
+        return Promise.resolve();
+      },
     } as unknown as IFileSystem;
     const provider = new LocalStorageProvider(fs, { rootDir: '/data' });
     await provider.connect();

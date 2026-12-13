@@ -14,10 +14,12 @@
 import type { IRuntimeServices } from '@setu-ts/common';
 import {
   BackendOutcomeUnknownError,
+  JobPriorityUnsupportedError,
   OptionalDependencyUnavailableError,
   resolveProbeTiming,
   withDeadline,
 } from '@setu-ts/common';
+import type { ReserveOptions } from './queue-adapter.ts';
 import { resolveSqsRequestTimeout, toSqsFault } from './sqs-faults.ts';
 import { decodeSqsEnvelope, encodeSqsEnvelope } from './sqs-envelope.ts';
 import { SqsRedrive } from './sqs-redrive.ts';
@@ -409,6 +411,14 @@ export class SqsQueue implements QueueAdapter {
   #targets = new Map<string, ISqsRedriveTarget>();
   #clampWarned = new Set<string>();
   /**
+   * No shared state to hold a global rate window, so `QueueService.process`
+   * refuses a `ProcessOptions.limiter` with a `QueueRateLimitUnsupportedError`
+   * (plan M149 D5).
+   *
+   * @since 0.14.0
+   */
+  readonly supportsRateLimit = false;
+  /**
    * Per-receipt renewal, driven and cleared by QueueService.
    * @since 0.14.0
    */
@@ -615,6 +625,13 @@ export class SqsQueue implements QueueAdapter {
   async enqueue<T>(job: StoredJob<T>): Promise<void> {
     if (!this.#transport) throw new Error('SqsQueue is not connected');
 
+    // SQS has no message priority; AWS's advice is one queue name per
+    // priority, so a priority above 0 is refused rather than silently dropped
+    // (plan M149 D4).
+    if ((job.priority ?? 0) > 0) {
+      throw new JobPriorityUnsupportedError('sqs');
+    }
+
     const queueUrl = this.#getQueueUrl(job.name);
 
     // Calculate delay seconds from availableAtMs
@@ -634,6 +651,7 @@ export class SqsQueue implements QueueAdapter {
       name: job.name,
       data: job.data,
       maxAttempts: job.maxAttempts,
+      ...(job.timeoutMs === undefined ? {} : { timeoutMs: job.timeoutMs }),
       ...(job.headers === undefined ? {} : { headers: job.headers }),
     });
 
@@ -688,7 +706,12 @@ export class SqsQueue implements QueueAdapter {
     await preparation;
   }
 
-  async reserve<T>(name: string, limit: number, nowMs: number): Promise<readonly StoredJob<T>[]> {
+  async reserve<T>(
+    name: string,
+    limit: number,
+    nowMs: number,
+    _options?: ReserveOptions,
+  ): Promise<readonly StoredJob<T>[]> {
     if (!this.#transport) throw new Error('SqsQueue is not connected');
     const connection = this.#connection;
     await this.prepareConsumer(name);
@@ -789,6 +812,7 @@ export class SqsQueue implements QueueAdapter {
         maxAttempts,
         availableAtMs: nowMs,
         claimToken,
+        ...(envelope.timeoutMs === undefined ? {} : { timeoutMs: envelope.timeoutMs }),
         ...(headers === undefined ? {} : { headers }),
       });
     }
@@ -853,6 +877,7 @@ export class SqsQueue implements QueueAdapter {
     _nowMs: number,
     claimToken: string,
     reason: 'attempts-exhausted' | 'abandoned' = 'attempts-exhausted',
+    _failureName?: string,
   ): Promise<void | 'discarded'> {
     return this.#settle(name, id, claimToken, (entry, fence) =>
       this.#retire(

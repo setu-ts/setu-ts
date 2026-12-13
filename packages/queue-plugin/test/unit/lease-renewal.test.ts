@@ -178,7 +178,7 @@ describe('QueueService lease renewal', () => {
         await s.runtime.advanceMs(200);
         expect(s.processor).not.toHaveBeenCalled();
         expect(s.extend).not.toHaveBeenCalled();
-        expect(s.dead).toHaveBeenCalledWith('email', 'j', 100, 'delivery', 'abandoned');
+        expect(s.dead).toHaveBeenCalledWith('email', 'j', 100, 'delivery', 'abandoned', 'Error');
         expect(s.log.mock.calls.map(([message]) => message)).toContain(
           'queue job abandoned by a dead worker — dead-lettered',
         );
@@ -281,7 +281,7 @@ describe('QueueService lease renewal', () => {
         availableAtMs: 0,
       });
       await runtime.advanceMs(100);
-      expect(dead).toHaveBeenCalledWith('email', 'j', 100, 'j', 'abandoned');
+      expect(dead).toHaveBeenCalledWith('email', 'j', 100, 'j', 'abandoned', 'Error');
     } finally {
       await service.disconnect();
     }

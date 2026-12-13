@@ -8,13 +8,16 @@
 import type {
   IStorage,
   PutObjectOptions,
+  SignedUpload,
+  SignedUploadUrlOptions,
   SignedUrlOptions,
   StorageDiagnosticsOperation,
 } from '@setu-ts/common';
-import { StorageObjectNotFoundError } from '@setu-ts/common';
-import { assertStorageKey } from './storage-key.ts';
+import { StorageObjectNotFoundError, StorageOperationUnsupportedError } from '@setu-ts/common';
+import { assertStorageKey, signedUploadKeyRefusal } from './storage-key.ts';
 import type { StorageProvider } from '../interfaces/index.ts';
 import type { StorageObservationCollector } from '../diagnostics/storage-observations.ts';
+import { assertStreamOptions } from '../providers/upload-options.ts';
 
 /**
  * The M98m collector attachment: a module-local WeakMap keyed by the service
@@ -156,8 +159,9 @@ function observeStorageCall<T>(
  * `IStorage` before the promise exists, where a caller using `.catch()` can
  * never see it. `async` turns it into a rejection.
  *
- * When its StoragePlugin was opted into diagnostics (M98m), each public
- * operation settlement is additionally counted under one approved alias. The
+ * When its StoragePlugin was opted into diagnostics (M98m), the existing
+ * operations are counted under one approved alias. Signed uploads and
+ * streamed writes are excluded. The
  * `getStream` buffered fallback shares the private unobserved buffered read
  * with `get`, so one fallback is exactly ONE `getStream` observation — the
  * internal read is never counted as a second public `get`, and a concurrent
@@ -337,6 +341,52 @@ export class StorageService implements IStorage {
       () => this.#readBufferedStream(path),
       null,
     );
+  }
+
+  /**
+   * Creates a direct signed upload, when the selected provider can honour it.
+   * This operation intentionally bypasses storage diagnostics (M149 R11).
+   *
+   * @since 0.14.0
+   */
+  async getSignedUploadUrl(path: string, options: SignedUploadUrlOptions): Promise<SignedUpload> {
+    const refusal = signedUploadKeyRefusal(path);
+    if (refusal !== undefined) throw refusal;
+    const signer = this.#provider.getSignedUploadUrl;
+    if (signer === undefined) {
+      throw new StorageOperationUnsupportedError(
+        this.#provider.providerType ?? 'unknown',
+        'getSignedUploadUrl',
+      );
+    }
+    return await signer.call(this.#provider, path, options);
+  }
+
+  /**
+   * Stores a body stream, when the selected provider can honour it. This
+   * operation intentionally bypasses storage diagnostics (M149 R11).
+   *
+   * @since 0.14.0
+   */
+  async putStream(
+    path: string,
+    body: ReadableStream<Uint8Array>,
+    options?: PutObjectOptions,
+  ): Promise<void> {
+    assertStorageKey(path);
+    assertStreamOptions(options);
+    const putStream = this.#provider.putStream;
+    if (putStream === undefined) {
+      throw new StorageOperationUnsupportedError(
+        this.#provider.providerType ?? 'unknown',
+        'putStream',
+      );
+    }
+    if (options === undefined) {
+      await putStream.call(this.#provider, path, body);
+      return;
+    }
+    await putStream.call(this.#provider, path, body, options);
   }
 
   /**

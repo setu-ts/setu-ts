@@ -1,8 +1,8 @@
 # @setu-ts/notification-plugin — fan out notifications across channels
 
-**Add it:** `setu add notification` adds it and prints the registration for `setu.config.ts`;
-configure `NotificationPlugin({ channels: { email: { provider: 'mail' } } })` with mail already
-registered. It provides `CAPABILITIES.NOTIFICATION` (`INotifier`).
+**Add it:** `setu add notification`. `NotificationPlugin` provides `CAPABILITIES.NOTIFICATION`
+(`INotifier`). A store channel adds `CAPABILITIES.NOTIFICATION_INBOX` (`INotificationInbox`).
+Register mail first when using the mail channel.
 
 ## Send a notification and inspect each outcome
 

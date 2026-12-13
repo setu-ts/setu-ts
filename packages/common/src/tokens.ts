@@ -182,8 +182,12 @@ export const CAPABILITIES = {
   STORAGE: 'storage' as StandardCapabilityToken<'storage'>,
   /** Email sending. */
   MAIL: 'mail' as StandardCapabilityToken<'mail'>,
+  /** Mail lifecycle events (`IMailEventSource`). @since 0.14.0 */
+  MAIL_EVENTS: 'mail-events' as StandardCapabilityToken<'mail-events'>,
   /** Multi-channel notifications. */
   NOTIFICATION: 'notification' as StandardCapabilityToken<'notification'>,
+  /** Stored notifications and their read state (`INotificationInbox`). @since 0.14.0 */
+  NOTIFICATION_INBOX: 'notification-inbox' as StandardCapabilityToken<'notification-inbox'>,
   /** Feature flag evaluation. */
   FEATURE_FLAGS: 'feature-flags' as StandardCapabilityToken<'feature-flags'>,
   /** Background job queue. */

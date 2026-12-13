@@ -13,11 +13,15 @@
 
 import { describe, expect, it } from 'vitest';
 import type {
+  BatchMessage,
+  BatchMessageHandler,
+  BatchSubscribeOptions,
   IIngressBehavior,
   IngressContext,
   ISubscription,
   MessageHandler,
   MessageMetadata,
+  PublishOptions,
   RequestHandler,
   RequestOptions,
   SubscribeOptions,
@@ -42,15 +46,22 @@ interface RecordedResponse {
   readonly options?: SubscribeOptions;
 }
 
+interface RecordedBatchSubscription {
+  readonly topic: string;
+  readonly handler: BatchMessageHandler<unknown>;
+  readonly options?: BatchSubscribeOptions;
+}
+
 interface FakeAdapter {
   readonly adapter: MessageBrokerAdapter;
   readonly log: string[];
   readonly connects: { connect: number; disconnect: number };
-  readonly publishes: { topic: string; message: unknown }[];
+  readonly publishes: { topic: string; message: unknown; options?: PublishOptions }[];
   readonly publishesWithHeaders: {
     topic: string;
     message: unknown;
     headers: Readonly<Record<string, string>>;
+    options?: PublishOptions;
   }[];
   readonly requests: { topic: string; message: unknown; options?: RequestOptions }[];
   readonly requestsWithHeaders: {
@@ -60,9 +71,12 @@ interface FakeAdapter {
     options?: RequestOptions;
   }[];
   readonly subscriptions: RecordedSubscription[];
+  readonly batchSubscriptions: RecordedBatchSubscription[];
   readonly responses: RecordedResponse[];
   /** Delivers one message to the first recorded subscription. */
   deliver(message: unknown, metadata: MessageMetadata): Promise<void>;
+  /** Delivers one batch to the first recorded batch subscription. */
+  deliverBatch(batch: readonly BatchMessage<unknown>[]): Promise<void>;
 }
 
 /**
@@ -78,11 +92,12 @@ function createFakeAdapter(options?: {
 }): FakeAdapter {
   const log: string[] = [];
   const connects = { connect: 0, disconnect: 0 };
-  const publishes: { topic: string; message: unknown }[] = [];
+  const publishes: { topic: string; message: unknown; options?: PublishOptions }[] = [];
   const publishesWithHeaders: {
     topic: string;
     message: unknown;
     headers: Readonly<Record<string, string>>;
+    options?: PublishOptions;
   }[] = [];
   const requests: { topic: string; message: unknown; options?: RequestOptions }[] = [];
   const requestsWithHeaders: {
@@ -92,6 +107,7 @@ function createFakeAdapter(options?: {
     options?: RequestOptions;
   }[] = [];
   const subscriptions: RecordedSubscription[] = [];
+  const batchSubscriptions: RecordedBatchSubscription[] = [];
   const responses: RecordedResponse[] = [];
 
   const subscribe = <T>(
@@ -123,16 +139,22 @@ function createFakeAdapter(options?: {
     ...(options?.withIsHealthy
       ? { isHealthy: () => Promise.resolve(options.healthy ?? true) }
       : {}),
-    publish: <T>(topic: string, message: T) => {
-      publishes.push({ topic, message });
+    publish: <T>(topic: string, message: T, options?: PublishOptions) => {
+      publishes.push({ topic, message, ...(options === undefined ? {} : { options }) });
       return Promise.resolve();
     },
     publishWithHeaders: <T>(
       topic: string,
       message: T,
       headers: Readonly<Record<string, string>>,
+      options?: PublishOptions,
     ) => {
-      publishesWithHeaders.push({ topic, message, headers });
+      publishesWithHeaders.push({
+        topic,
+        message,
+        headers,
+        ...(options === undefined ? {} : { options }),
+      });
       return Promise.resolve();
     },
     subscribe: <T>(topic: string, handler: MessageHandler<T>, recordOptions?: SubscribeOptions) =>
@@ -142,6 +164,18 @@ function createFakeAdapter(options?: {
       handler: MessageHandler<T>,
       recordOptions?: SubscribeOptions,
     ) => subscribe(topic, handler, 'subscribeWithHeaders', recordOptions),
+    subscribeBatch: <T>(
+      topic: string,
+      handler: BatchMessageHandler<T>,
+      recordOptions?: BatchSubscribeOptions,
+    ): Promise<ISubscription> => {
+      batchSubscriptions.push({
+        topic,
+        handler: handler as BatchMessageHandler<unknown>,
+        ...(recordOptions !== undefined ? { options: recordOptions } : {}),
+      });
+      return Promise.resolve({ unsubscribe: () => Promise.resolve() });
+    },
     request: <TReq, TRes>(topic: string, message: TReq, reqOptions?: RequestOptions) => {
       requests.push({
         topic,
@@ -187,6 +221,7 @@ function createFakeAdapter(options?: {
     requests,
     requestsWithHeaders,
     subscriptions,
+    batchSubscriptions,
     responses,
     deliver: (message, metadata) => {
       const first = subscriptions[0];
@@ -194,6 +229,13 @@ function createFakeAdapter(options?: {
         throw new Error('no subscription recorded');
       }
       return Promise.resolve(first.handler(message, metadata));
+    },
+    deliverBatch: (batch) => {
+      const first = batchSubscriptions[0];
+      if (first === undefined) {
+        throw new Error('no batch subscription recorded');
+      }
+      return Promise.resolve(first.handler(batch));
     },
   };
 }
@@ -251,6 +293,17 @@ describe('PipelinedBroker forwards every MessageBrokerAdapter member', () => {
     ]);
   });
 
+  it('forwards PublishOptions (delayMs) verbatim to the underlying broker (M149 D7)', async () => {
+    const fake = createFakeAdapter();
+    const wrapped = new PipelinedBroker(fake.adapter, []);
+
+    await wrapped.publish('orders', { id: 1 }, { delayMs: 5000 });
+    await wrapped.publishWithHeaders('orders', { id: 2 }, {}, { delayMs: 2500 });
+
+    expect(fake.publishes[0]?.options).toEqual({ delayMs: 5000 });
+    expect(fake.publishesWithHeaders[0]?.options).toEqual({ delayMs: 2500 });
+  });
+
   it('request and requestWithHeaders reach the underlying broker verbatim', async () => {
     const fake = createFakeAdapter();
     const wrapped = new PipelinedBroker(fake.adapter, []);
@@ -281,6 +334,18 @@ describe('PipelinedBroker forwards every MessageBrokerAdapter member', () => {
     expect(fake.subscriptions[0]?.via).toBe('subscribeWithHeaders');
     expect(fake.subscriptions[0]?.topic).toBe('orders');
     expect(fake.subscriptions[0]?.options).toEqual({ queue: 'workers' });
+  });
+
+  it('subscribeBatch reaches the underlying broker with its bounds (M149 D8)', async () => {
+    const fake = createFakeAdapter();
+    const wrapped = new PipelinedBroker(fake.adapter, []);
+    const handler: BatchMessageHandler<string> = () => {};
+
+    await wrapped.subscribeBatch('orders', handler, { queue: 'workers', maxSize: 50 });
+
+    expect(fake.batchSubscriptions).toHaveLength(1);
+    expect(fake.batchSubscriptions[0]?.topic).toBe('orders');
+    expect(fake.batchSubscriptions[0]?.options).toEqual({ queue: 'workers', maxSize: 50 });
   });
 
   it('is NOT exported from the package barrel', () => {
@@ -341,6 +406,49 @@ describe('PipelinedBroker composes the behaviour chain around subscribe handlers
 
     expect(envelopes).toHaveLength(1);
     expect('headers' in (envelopes[0] as object)).toBe(false);
+  });
+
+  it('delivers the messaging-batch envelope around batch handlers (M149 D8)', async () => {
+    const fake = createFakeAdapter();
+    const envelopes: IngressContext[] = [];
+    const wrapped = new PipelinedBroker(fake.adapter, [
+      {
+        handle: (ctx, next) => {
+          envelopes.push(ctx);
+          return next();
+        },
+      },
+    ]);
+    const batch: BatchMessage<number>[] = [
+      { message: 1, metadata: { topic: 'orders', headers: { 'x-trace': 'abc' } } },
+      { message: 2, metadata: { topic: 'orders' } },
+    ];
+
+    await wrapped.subscribeBatch('orders', () => {});
+    await fake.deliverBatch(batch);
+
+    expect(envelopes).toHaveLength(1);
+    expect(envelopes[0]?.kind).toBe('messaging-batch');
+    expect(envelopes[0]?.name).toBe('orders');
+    expect(envelopes[0]?.payload).toEqual(batch);
+    // The batch arm carries NO headers member (each message has its own), and
+    // a `consumer` exactly as the per-message arm does.
+    expect('headers' in (envelopes[0] as object)).toBe(false);
+    expect(envelopes[0]?.consumer).toBeDefined();
+  });
+
+  it('invokes the batch handler directly when there are no behaviours', async () => {
+    const fake = createFakeAdapter();
+    const wrapped = new PipelinedBroker(fake.adapter, []);
+    const received: BatchMessage<number>[] = [];
+
+    await wrapped.subscribeBatch<number>('orders', (messages) => {
+      received.push(...messages);
+    });
+    await fake.deliverBatch([{ message: 1, metadata: { topic: 'orders' } }]);
+
+    // No behaviour chain: the handler runs on the delivered batch as-is.
+    expect(received.map((item) => item.message)).toEqual([1]);
   });
 
   it('runs behaviours in declared order, handler last', async () => {

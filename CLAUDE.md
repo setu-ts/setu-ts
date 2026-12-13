@@ -998,6 +998,11 @@ here.
   read with `@babel/parser`, dry runs that match the real run, rollback and 143/129 on SIGTERM and
   SIGHUP with a per-command interrupt claim, and `add queue` listing existing jobs; 15 V13/V12 rows)
   — complete (MR !25).
+- **Milestone 149** (`queue-plugin`, `messaging-plugin`, `worker-pool-plugin`,
+  `notification-plugin`, `storage-plugin`, `mail-plugin`, `common` and 7 more — background work and
+  app services: job timeouts, progress, results, priorities and rate limits; delayed publish and
+  batch consumption; worker transfer lists; a notification inbox; signed and streamed uploads; mail
+  interceptors and lifecycle events; security-audited) — complete (MR !26).
 - **Next milestone** — Milestone 143, the `v0.13.0` smoke closeout: 248 rows in eighteen letters
   (M143a–M143r) cut into eight lanes that can be built in parallel sessions, all shipping in
   `0.14.0`; the first wave (M143a, b, c, i, o, p, q and r) is complete. The 2026-12-04 plugin gap

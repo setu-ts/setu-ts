@@ -42,6 +42,90 @@ export interface MailMessage {
 }
 
 /**
+ * Changes an outgoing message, or cancels it by returning `false`. Interceptors
+ * run in order after template rendering and before the mailer fills defaults
+ * and validates, so validation applies to the final message. A throwing
+ * interceptor fails the send.
+ *
+ * @param message - The message as the previous interceptor left it
+ * @returns The message to send (the same one or a new one), or `false`
+ * @since 0.14.0
+ */
+export type MailInterceptor = (
+  message: MailMessage,
+) => MailMessage | false | Promise<MailMessage | false>;
+
+/**
+ * The envelope of a message, as mail events carry it — never the body or
+ * attachment bytes. `bcc` is included: every listener sees it.
+ *
+ * @since 0.14.0
+ */
+export interface MailEnvelope {
+  /** Sender, when known. */
+  readonly from?: string;
+  /** Recipients. */
+  readonly to: readonly string[];
+  /** Carbon-copy recipients. */
+  readonly cc: readonly string[];
+  /** Blind-carbon-copy recipients. */
+  readonly bcc: readonly string[];
+  /** Subject line. */
+  readonly subject: string;
+  /** Attachment names and sizes in bytes. */
+  readonly attachments: readonly { readonly filename: string; readonly size: number }[];
+  /**
+   * Present only when a list was cut. Each list keeps its first 1000 entries;
+   * a member is present only for a cut list and counts the entries left out
+   * (its length minus 1000), so a send to 1001 recipients carries the first
+   * 1000 in `to` and `truncated.to === 1`. The message itself goes to every
+   * entry.
+   *
+   * @since 0.14.0
+   */
+  readonly truncated?: {
+    readonly to?: number;
+    readonly cc?: number;
+    readonly bcc?: number;
+    readonly attachments?: number;
+  };
+}
+
+/**
+ * One mail lifecycle event. `failed` carries the error's `name` only.
+ *
+ * @since 0.14.0
+ */
+export type MailEvent =
+  | { readonly type: 'sending'; readonly envelope: MailEnvelope }
+  | { readonly type: 'sent'; readonly envelope: MailEnvelope }
+  | { readonly type: 'failed'; readonly envelope: MailEnvelope; readonly error: string }
+  | { readonly type: 'cancelled'; readonly envelope: MailEnvelope };
+
+/**
+ * Mail lifecycle events, registered under `CAPABILITIES.MAIL_EVENTS`. A
+ * throwing listener is logged and never changes a send's outcome.
+ *
+ * @example
+ * ```typescript
+ * const events = ctx.services.get(CAPABILITIES.MAIL_EVENTS);
+ * const stop = events.subscribe((event) => {
+ *   if (event.type === 'failed') alerts.raise(event.error);
+ * });
+ * ```
+ * @since 0.14.0
+ */
+export interface IMailEventSource {
+  /**
+   * Adds a listener.
+   *
+   * @param listener - Called for every event, in send order
+   * @returns A function that removes the listener
+   */
+  subscribe(listener: (event: MailEvent) => void | Promise<void>): () => void;
+}
+
+/**
  * Email sender.
  *
  * @example

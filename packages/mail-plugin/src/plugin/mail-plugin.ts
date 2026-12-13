@@ -7,9 +7,11 @@
 import type {
   HealthCheckResult,
   IMailer,
+  IMailEventSource,
   IPlugin,
   IPluginContext,
   IViewEngine,
+  MailInterceptor,
 } from '@setu-ts/common';
 import { CAPABILITIES, PLUGIN_PRIORITY, resolveProbeTiming } from '@setu-ts/common';
 import type {
@@ -18,6 +20,7 @@ import type {
   MailProviderType,
   MailTemplate,
 } from '../interfaces/index.ts';
+import { MailEventSource } from '../events/mail-event-source.ts';
 import { MailService } from '../services/mail-service.ts';
 import { isComponentTemplate, TemplateEngine } from '../templates/template-engine.ts';
 import { LogProvider, type LogProviderOptions } from '../providers/log-provider.ts';
@@ -93,9 +96,46 @@ export function createProvider(
 }
 
 /**
+ * Validates the `interceptors` option when the plugin is created. A non-array
+ * value or a non-function element is a configuration error, refused here with a
+ * `TypeError` — before any provider connects and long before the first send.
+ * Returns a snapshot copy, so a later edit to the caller's array cannot change
+ * what the service runs.
+ *
+ * @param value - The raw `MailPluginOptions.interceptors` value
+ * @returns A copy of the interceptors, or `undefined` when none were configured
+ * @throws {TypeError} When the value is not an array or an element is not a function
+ */
+function validateInterceptors(value: unknown): readonly MailInterceptor[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) {
+    throw new TypeError(
+      'MailPlugin options.interceptors must be an array of interceptor functions',
+    );
+  }
+  // `Array.isArray` narrows `value` to `any[]`; rebinding it as `readonly
+  // unknown[]` keeps every element `unknown`, so the typeof check below is the
+  // real gate rather than a formality over `any`.
+  const items: readonly unknown[] = value;
+  const interceptors: MailInterceptor[] = [];
+  for (const interceptor of items) {
+    if (typeof interceptor !== 'function') {
+      throw new TypeError(
+        'MailPlugin options.interceptors must contain only interceptor functions',
+      );
+    }
+    // The check proves it is a function; the option's declared type is
+    // `MailInterceptor`, so this cast bridges the runtime fact and the type.
+    interceptors.push(interceptor as MailInterceptor);
+  }
+  return interceptors;
+}
+
+/**
  * Creates the MailPlugin.
  *
- * Registers an {@linkcode IMailer} under `CAPABILITIES.MAIL`. The default
+ * Registers an {@linkcode IMailer} under `CAPABILITIES.MAIL` and an
+ * {@linkcode IMailEventSource} under `CAPABILITIES.MAIL_EVENTS`. The default
  * provider is `'log'` (zero dependency, every runtime).
  *
  * @example
@@ -110,11 +150,15 @@ export function createProvider(
  * ```
  * @param options - Plugin configuration
  * @returns The plugin instance
+ * @throws {TypeError} When `options.interceptors` is not an array of functions
  * @since 0.1.0
  */
 export function MailPlugin(options?: MailPluginOptions): IPlugin {
   const providerType = options?.provider ?? DEFAULT_PROVIDER;
   const providerOptions = options?.options ?? {};
+  // Refused at creation, before the plugin can be registered: a malformed
+  // interceptor list is a configuration error, not a first-send surprise.
+  const interceptors = validateInterceptors(options?.interceptors);
 
   return {
     name: PLUGIN_NAME,
@@ -124,7 +168,7 @@ export function MailPlugin(options?: MailPluginOptions): IPlugin {
     // dependency first (`plugin-resolver.ts`), and `view-plugin` declares no
     // edge of its own, so this cannot form a cycle (the M90i P1 class).
     optionalDependencies: [CAPABILITIES.LOGGER, CAPABILITIES.VIEW],
-    provides: [CAPABILITIES.MAIL],
+    provides: [CAPABILITIES.MAIL, CAPABILITIES.MAIL_EVENTS],
     priority: PLUGIN_PRIORITY.NORMAL,
 
     async register(ctx: IPluginContext): Promise<void> {
@@ -140,13 +184,29 @@ export function MailPlugin(options?: MailPluginOptions): IPlugin {
 
       const provider = createProvider(providerType, providerOptions, ctx);
       await provider.connect();
+      // The event source is created before the mailer and handed to it as the
+      // `onEvent` sink, so every lifecycle event a send produces is dispatched
+      // through the ONE source registered under CAPABILITIES.MAIL_EVENTS. The
+      // logger capability (optional, ordered before this plugin) is captured
+      // here; a failing listener is then reported through it at `warn`. The
+      // runtime is captured too: it supplies the timers that bound each
+      // listener call, so a listener that never settles cannot stop the mail.
+      const eventSource = new MailEventSource(ctx.logger, ctx.runtime);
+      ctx.services.register<IMailEventSource>(CAPABILITIES.MAIL_EVENTS, eventSource);
+      // Drain before the kernel waits on in-flight requests, then again for
+      // events those requests emitted before services are closed.
+      ctx.lifecycle.onStopping(() => eventSource.drain());
+      ctx.lifecycle.onShutdown(() => eventSource.drain());
       // The runtime's clock and timers reach the service, which is where the
       // reachability probe is cached and bounded: this indicator and every
       // email channel in `notification-plugin` ask the same question, and the
       // cache has to sit where they meet or each caller hits the transport.
       const service = new MailService(provider, templates, {
         ...buildServiceOptions(options),
+        ...(interceptors === undefined ? {} : { interceptors }),
+        onEvent: (event) => eventSource.dispatch(event),
         probeTiming: resolveProbeTiming(ctx.runtime),
+        ...(ctx.logger === undefined ? {} : { logger: ctx.logger }),
       });
       ctx.services.register<IMailer>(CAPABILITIES.MAIL, service);
 

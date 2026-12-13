@@ -35,6 +35,16 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const unique = (): string => `standin-${Math.floor(performance.now() * 1000)}`;
 
+function chunks(): ReadableStream<Uint8Array> {
+  return new ReadableStream({
+    start(controller): void {
+      controller.enqueue(encoder.encode('first '));
+      controller.enqueue(encoder.encode('second'));
+      controller.close();
+    },
+  });
+}
+
 /** Upload, read back by both paths, exists, delete, exists again. */
 async function roundTrip(provider: StorageProvider, key: string): Promise<void> {
   const body = encoder.encode(`hello ${key}`);
@@ -70,6 +80,25 @@ describe.skipIf(GCS === undefined)('gcs on fake-gcs-server', () => {
     await roundTrip(provider, 'docs/a.txt');
     expect(await provider.delete('docs/a.txt')).toBe(false);
     expect(await provider.isHealthy!()).toBe(true);
+  });
+
+  it('stores a resumable stream and reads it back', async () => {
+    const bucket = unique();
+    const created = await fetch(`${GCS}/storage/v1/b?project=p`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: bucket }),
+    });
+    expect(created.ok).toBe(true);
+    const provider = new GcsProvider(
+      { bucket, projectId: 'p', endpoint: GCS, endpointAuth: false },
+      NOW,
+      undefined,
+      {},
+    );
+    await provider.connect();
+    await provider.putStream('stream.txt', chunks(), { contentType: 'text/plain' });
+    expect(decoder.decode((await provider.get('stream.txt'))!)).toBe('first second');
   });
 
   it('signs a URL that expires in the future (V13-234)', async () => {
@@ -117,6 +146,19 @@ describe.skipIf(GCS === undefined)('gcs on fake-gcs-server', () => {
       const answer = await fetch(url);
       expect(answer.status).toBe(200);
       expect(await answer.text()).toBe('signed body');
+
+      const signed = await provider.getSignedUploadUrl('new.txt', {
+        expiresIn: 60,
+        contentType: 'text/plain',
+      });
+      expect(signed.method).toBe('PUT');
+      const upload = new URL(signed.url);
+      expect(upload.origin).toBe(new URL(GCS!).origin);
+      expect(upload.searchParams.get('X-Goog-SignedHeaders')).toContain('content-type');
+      const post = await provider.getSignedUploadUrl('new.txt', { expiresIn: 60, maxBytes: 42 });
+      expect(post.method).toBe('POST');
+      const policy = JSON.parse(atob(post.fields?.['policy'] ?? '')) as { conditions: unknown[] };
+      expect(policy.conditions).toContainEqual(['content-length-range', 0, 42]);
     } finally {
       if (previous === undefined) delete process.env['GOOGLE_APPLICATION_CREDENTIALS'];
       else process.env['GOOGLE_APPLICATION_CREDENTIALS'] = previous;
@@ -193,6 +235,39 @@ describe.skipIf(AZURITE === undefined)('azure on Azurite', () => {
     expect(
       (await fetch(await provider.getSignedUrl('injected-sas.txt', { expiresIn: 60 }))).status,
     ).toBe(200);
+  });
+
+  it('stores a blob through the signed PUT and reads it back', async () => {
+    const containerName = await container();
+    const provider = new AzureBlobProvider({ containerName, connectionString: AZURITE }, NOW);
+    await provider.connect();
+    const signed = await provider.getSignedUploadUrl('upload.txt', { expiresIn: 60 });
+    expect(new URL(signed.url).searchParams.get('sp')).toBe('cw');
+    const response = await fetch(signed.url, {
+      method: signed.method,
+      headers: signed.headers,
+      body: 'signed upload',
+    });
+    expect(response.status).toBe(201);
+    expect(decoder.decode((await provider.get('upload.txt'))!)).toBe('signed upload');
+  });
+
+  it('commits staged upload blocks with metadata and reads them back', async () => {
+    const containerName = await container();
+    const provider = new AzureBlobProvider({ containerName, connectionString: AZURITE }, NOW);
+    await provider.connect();
+    await provider.putStream('staged.txt', chunks(), {
+      contentType: 'text/plain',
+      metadata: { proof: 'staged' },
+    });
+    expect(decoder.decode((await provider.get('staged.txt'))!)).toBe('first second');
+    const sdk = await import('@azure/storage-blob');
+    const blob = sdk.BlobServiceClient.fromConnectionString(AZURITE!)
+      .getContainerClient(containerName)
+      .getBlockBlobClient('staged.txt');
+    const properties = await blob.getProperties();
+    expect(properties.contentType).toBe('text/plain');
+    expect(properties.metadata).toEqual({ proof: 'staged' });
   });
 
   it('a refused credential is a provider-named error; an unreachable endpoint a 503', async () => {
