@@ -188,8 +188,9 @@ export class LocalStorageProvider implements StorageProvider {
       }
     }
     // Containment check OUTSIDE the try/catch so traversal throws are not swallowed.
+    // The message names no key: a refused key is caller input and never repeated.
     if (real !== realRoot && !real.startsWith(realRoot + '/')) {
-      throw new Error(`Path traversal attempt blocked: ${path}`);
+      throw new Error('Path traversal attempt blocked: the key resolves outside the storage root');
     }
     return real + rest;
   }

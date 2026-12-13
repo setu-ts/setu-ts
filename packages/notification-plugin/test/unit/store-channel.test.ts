@@ -399,6 +399,17 @@ describe('NotificationPlugin with a store channel', () => {
       ok: false,
       error: { name: 'NotificationStoreNotReadyError' },
     });
+    // `send` fans out, so the refusal is the cause of the channel's AggregateError member.
+    const refusal = await notifier
+      .send({ channels: ['inbox'], to: { user: 'u1' }, body: 'early' })
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+    expect(refusal).toBeInstanceOf(AggregateError);
+    const [member] = (refusal as AggregateError).errors as Error[];
+    expect(member!.message).toBe("channel 'inbox' failed");
+    expect(member!.cause).toBeInstanceOf(NotificationStoreNotReadyError);
     await expect(inbox.list('u1')).rejects.toBeInstanceOf(NotificationStoreNotReadyError);
     await expect(inbox.countUnread('u1')).rejects.toBeInstanceOf(NotificationStoreNotReadyError);
     await expect(inbox.markRead('u1', ['x'])).rejects.toBeInstanceOf(

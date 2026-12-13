@@ -174,8 +174,12 @@ for (const arm of arms) {
         expect(starts.length).toBeLessThanOrEqual(10);
       } else {
         expect(starts).toHaveLength(maxAttempts);
+        // Redis Streams redelivers once the server's idle time reaches the delay, counted from
+        // its delivery, not from the handler start measured here, so client scheduling jitter
+        // can show a shorter gap (399.58 ms was measured). A retry that ignores the delay
+        // lands near 0 ms and still fails.
         for (let index = 1; index < starts.length; index++)
-          expect(starts[index]! - starts[index - 1]!).toBeGreaterThanOrEqual(delay);
+          expect(starts[index]! - starts[index - 1]!).toBeGreaterThanOrEqual(delay - 25);
       }
     },
   );

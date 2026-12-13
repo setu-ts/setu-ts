@@ -67,8 +67,9 @@ export { NotificationInboxService } from './services/notification-inbox-service.
 export { MemoryNotificationStore } from './stores/memory-notification-store.ts';
 
 /**
- * `NotificationStoreNotReadyError` — a store channel send or inbox call made
- * before `onInit` resolved a `RegistryFactory` store.
+ * `NotificationStoreNotReadyError` — the refusal of an inbox call, or of a
+ * store channel delivery, made before `onInit` resolved a `RegistryFactory`
+ * store; `send` wraps the delivery's refusal in its `AggregateError`.
  *
  * @since 0.14.0
  */

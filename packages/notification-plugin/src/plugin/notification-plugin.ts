@@ -62,8 +62,11 @@ const PLUGIN_NAME = 'notification-plugin';
  * `CAPABILITIES.NOTIFICATION_INBOX`, registering a `NotificationInboxService`
  * over the same store. A `RegistryFactory` store is resolved in `onInit`, and
  * the plugin then lists `CAPABILITIES.DATABASE` among its optional
- * dependencies; until then a send to the store channel or an inbox call
- * rejects with `NotificationStoreNotReadyError`.
+ * dependencies. Until then an inbox call rejects with
+ * `NotificationStoreNotReadyError`, and a send to the store channel fails
+ * that channel with it: `send` rejects with an `AggregateError` whose member
+ * for the channel carries it as `cause`, and `sendSettled` reports the
+ * channel's error serialized, with `name: 'NotificationStoreNotReadyError'`.
  *
  * @example
  * ```typescript

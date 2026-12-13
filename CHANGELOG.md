@@ -302,7 +302,8 @@ All notable changes to this project are documented here. The format follows
 - **notification-plugin** (M149, !26) — the `StoreChannel`'s `{ provider: 'store', store }` config
   (`StoreChannelConfig`) keeps each notification for `to.user` in an `INotificationStore` —
   `MemoryNotificationStore` or a `RegistryFactory` — and registers the `NotificationInboxService`
-  inbox; calls before `onInit` resolves a factory store reject `NotificationStoreNotReadyError`.
+  inbox; inbox calls before `onInit` resolves a factory store reject
+  `NotificationStoreNotReadyError`, and a send fails the store channel with it.
 - **common, notification-plugin** (M149, !26) — A store channel registers `INotificationInbox` under
   `CAPABILITIES.NOTIFICATION_INBOX`.
 - **common** (M149, !26) — `IFileSystem` adds optional `writeStream` and `rename` methods.
@@ -910,6 +911,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **storage-plugin** (!27) — The `local` provider's path-traversal refusal no longer repeats the
+  refused key in its message.
 - **messaging-plugin** (M149, !26) — A RabbitMQ channel the server closes under a running consumer
   or publish is logged once and faults the broker: health reports it, and the reconnect opens a
   fresh channel and replays every consumer. A refused subscription fails its own call and faults
