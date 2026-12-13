@@ -86,6 +86,7 @@ describe('M113i review regressions', () => {
     const out = createRecorder();
     const error = createRecorder();
     const deps = {
+      warnAboutAncestorManifest: () => {},
       secret: generateSecret,
       fs,
       cwd: '/work',
@@ -132,6 +133,7 @@ describe('M113i review regressions', () => {
     const error = createRecorder();
     expect(
       await runNewCommand(parseArgs(['app', '--dry-run']), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         fs: createNodeRuntimeServices().fs!,
         cwd,
@@ -162,6 +164,7 @@ describe('M113i review regressions', () => {
       const error = createRecorder();
       expect(
         await runGenerateCommand(parseArgs(['custom', 'example', 'widget', ...flags]), {
+          warnAboutAncestorManifest: () => {},
           fs,
           cwd: '/app',
           now: () => 0,
@@ -194,6 +197,7 @@ describe('M113i review regressions', () => {
       const error = createRecorder();
       expect(
         await runAddCommand(parseArgs(['diagnostics']), {
+          warnAboutAncestorManifest: () => {},
           fs,
           cwd: '/app',
           log: () => {},

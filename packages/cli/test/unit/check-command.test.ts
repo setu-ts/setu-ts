@@ -7,6 +7,8 @@ import { CHECK_FINDINGS } from '../fixtures/check-findings.ts';
 import { createFakeFs, createRecorder } from '../fixtures/fake-fs.ts';
 import { CONTROLLERS_SEAM } from '../../src/seams/http.ts';
 import { renderModuleBarrel } from '../../src/schematics/module-barrel.ts';
+import { renderBrief } from '../../src/agents/render.ts';
+import { gatherFacts } from '../../src/agents/facts.ts';
 
 function harness(seed: Readonly<Record<string, string>> = { '/app/package.json': '{}' }) {
   const fs = createFakeFs(seed);
@@ -356,6 +358,7 @@ it('renders each stable id with its severity and strict counts', () => {
     'src/modules/orders/index.ts differs from what setu sync writes:',
     'src/controllers/legacy.ts is not a `.controller.ts` file, so no barrel lists it; rename it to `legacy.controller.ts`, the file name its export registerLegacyRoutes matches.',
     'src/modules/orders/x.service.ts: XService is not listed in @Module({ providers }) in src/modules/orders/orders.module.ts; add it there.',
+    'AGENTS.md holds a stale setu agents section; this CLI renders different content.',
   ];
   for (const [index, finding] of CHECK_FINDINGS.entries()) {
     for (const strict of [false, true]) {
@@ -507,6 +510,332 @@ it('refuses a page value import as setu.E017 and lets .setu-ts/check.json silenc
   );
 });
 
+it('warns on a stale agent brief, fails only under --strict, and silences by id', async () => {
+  const h = harness();
+  expect(await h.run(['agents'])).toBe(0);
+  expect(await h.run(['check'])).toBe(0);
+  expect(h.err.text()).not.toContain('setu.W008');
+  const brief = h.fs.read('/app/AGENTS.md');
+  await h.fs.writeFile(
+    '/app/AGENTS.md',
+    new TextEncoder().encode(brief.replace('## Commands', '## Commands (edited)')),
+  );
+  const start = h.err.lines.length;
+  expect(await h.run(['check'])).toBe(0);
+  expect(h.err.lines.slice(start)).toEqual([
+    'warning setu.W008: AGENTS.md holds a stale setu agents section; this CLI renders different content.',
+    '  Run `setu agents` to rewrite it.',
+  ]);
+  expect(await h.run(['check', '--strict'])).toBe(1);
+  await h.fs.mkdir('/app/.setu-ts', { recursive: true });
+  await h.fs.writeFile(
+    '/app/.setu-ts/check.json',
+    new TextEncoder().encode(JSON.stringify({ silence: ['setu.W008'] })),
+  );
+  const silencedStart = h.err.lines.length;
+  expect(await h.run(['check', '--strict'])).toBe(0);
+  expect(h.err.lines.slice(silencedStart)).toEqual([]);
+  expect(h.log.text()).toContain('1 silenced');
+});
+
+it('stays quiet without markers, on unreadable briefs, and on a stamp-only difference', async () => {
+  const personal = harness({ '/app/package.json': '{}', '/app/AGENTS.md': '# My notes\n' });
+  expect(await personal.run(['check'])).toBe(0);
+  expect(personal.err.text()).toBe('');
+  const directory = harness({ '/app/package.json': '{}', '/app/AGENTS.md/inner': 'x' });
+  expect(await directory.run(['check'])).toBe(0);
+  expect(directory.err.text()).toBe('');
+  const malformed = harness({
+    '/app/package.json': '{}',
+    '/app/AGENTS.md':
+      '<!-- setu-agents:begin -->\nx\n<!-- setu-agents:begin -->\n<!-- setu-agents:end -->\n',
+  });
+  expect(await malformed.run(['check'])).toBe(0);
+  expect(malformed.err.text()).toBe('');
+  // Every refusal of the bounded reader stays quiet too: oversized, not UTF-8,
+  // a link, and a half-present marker.
+  const oversized = harness({
+    '/app/package.json': '{}',
+    '/app/AGENTS.md': 'x'.repeat(1024 * 1024 + 1),
+  });
+  expect(await oversized.run(['check'])).toBe(0);
+  expect(oversized.err.text()).toBe('');
+  const binary = harness({ '/app/package.json': '{}' });
+  await binary.fs.writeFile('/app/AGENTS.md', new Uint8Array([0xff, 0xfe, 0x41]));
+  expect(await binary.run(['check'])).toBe(0);
+  expect(binary.err.text()).toBe('');
+  const linkedBase = createFakeFs({
+    '/app/package.json': '{}',
+    '/app/AGENTS.md': '<!-- setu-agents:begin -->\nx\n<!-- setu-agents:end -->\n',
+  });
+  const linkedReal = linkedBase.readFile.bind(linkedBase);
+  const linked = {
+    ...linkedBase,
+    readFile: (path: string) =>
+      path === '/app/AGENTS.md'
+        ? Promise.reject(new Error(`${path}: is a symbolic link; Setu does not read through links`))
+        : linkedReal(path),
+  };
+  const linkedErr = createRecorder();
+  const linkedLog = createRecorder();
+  expect(
+    await runCli(['check'], {
+      fs: linked,
+      cwd: '/app',
+      now: () => 0,
+      log: linkedLog.sink,
+      error: linkedErr.sink,
+    }),
+  ).toBe(0);
+  expect(linkedErr.text()).toBe('');
+  const halfMarker = harness({
+    '/app/package.json': '{}',
+    '/app/AGENTS.md': '<!-- setu-agents:begin -->\nx\n',
+  });
+  expect(await halfMarker.run(['check'])).toBe(0);
+  expect(halfMarker.err.text()).toBe('');
+  // A version stamp alone is not a finding, not even under --strict.
+  const h = harness();
+  expect(await h.run(['agents'])).toBe(0);
+  const brief = h.fs.read('/app/AGENTS.md');
+  await h.fs.writeFile(
+    '/app/AGENTS.md',
+    new TextEncoder().encode(brief.replace('# Setu-TS ', '# Setu-TS old-')),
+  );
+  const start = h.err.lines.length;
+  expect(await h.run(['check', '--strict'])).toBe(0);
+  expect(h.err.lines.slice(start)).toEqual([]);
+});
+
+it('renders a member brief with the member flag and checks the root brief only at the root', async () => {
+  const h = harness({
+    '/app/setu.workspace.json': JSON.stringify({
+      version: 1,
+      runtime: 'node',
+      basePort: 3000,
+      members: [{ name: 'api', port: 3000 }],
+    }),
+    '/app/apps/api/package.json': '{}',
+  });
+  expect(await h.run(['agents', '--dir', '/app'])).toBe(0);
+  // Every brief `setu agents` just wrote is current, at the root and per member.
+  expect(await h.run(['check', '--dir', '/app'])).toBe(0);
+  expect(h.err.text()).not.toContain('setu.W008');
+  // A stale member brief is reported with the member prefix…
+  const memberBrief = h.fs.read('/app/apps/api/AGENTS.md');
+  await h.fs.writeFile(
+    '/app/apps/api/AGENTS.md',
+    new TextEncoder().encode(memberBrief.replace('## Commands', '## Commands (edited)')),
+  );
+  const memberStart = h.err.lines.length;
+  expect(await h.run(['check', '--dir', '/app'])).toBe(0);
+  expect(h.err.lines.slice(memberStart)).toContain(
+    'api: warning setu.W008: AGENTS.md holds a stale setu agents section; this CLI renders different content.',
+  );
+  // …while the same member, addressed directly, reports it without the prefix.
+  const directStart = h.err.lines.length;
+  expect(await h.run(['check', '--dir', 'apps/api'])).toBe(0);
+  expect(h.err.lines.slice(directStart)).toContain(
+    'warning setu.W008: AGENTS.md holds a stale setu agents section; this CLI renders different content.',
+  );
+  // The root brief is checked only when the run targets the root: restore the
+  // member, stale the root, and address the member directly.
+  await h.fs.writeFile('/app/apps/api/AGENTS.md', new TextEncoder().encode(memberBrief));
+  const rootBrief = h.fs.read('/app/AGENTS.md');
+  await h.fs.writeFile(
+    '/app/AGENTS.md',
+    new TextEncoder().encode(rootBrief.replace('## Commands', '## Commands (edited)')),
+  );
+  const memberOnly = h.err.lines.length;
+  expect(await h.run(['check', '--dir', 'apps/api'])).toBe(0);
+  expect(h.err.lines.slice(memberOnly).join('\n')).not.toContain('setu.W008');
+  const rootRun = h.err.lines.length;
+  expect(await h.run(['check', '--dir', '/app'])).toBe(0);
+  expect(h.err.lines.slice(rootRun)).toContain(
+    'warning setu.W008: AGENTS.md holds a stale setu agents section; this CLI renders different content.',
+  );
+});
+
+it('reads the workspace manifest through the bounded reader at the root and refuses a linked manifest once', async () => {
+  const manifestPath = '/app/setu.workspace.json';
+  const base = createFakeFs({
+    '/app/package.json': '{}',
+    [manifestPath]: JSON.stringify({
+      version: 1,
+      runtime: 'node',
+      basePort: 3000,
+      members: [{ name: 'api', port: 3000 }],
+    }),
+    '/app/apps/api/package.json': '{}',
+  });
+  // A link AS the manifest: the production bounded reader refuses it with
+  // O_NOFOLLOW before reading a byte. Record plain reads to check that neither
+  // the project pass nor the root brief follows the link.
+  const rawReadFile = base.readFile.bind(base);
+  const fileReads: string[] = [];
+  const fs = {
+    ...base,
+    readFile: (path: string) => {
+      fileReads.push(path);
+      return rawReadFile(path);
+    },
+    readRegularFile: async (path: string, maxBytes: number) => {
+      if (path === manifestPath)
+        throw new Error(`${path}: is a symbolic link; Setu does not read through links`);
+      const bytes = await rawReadFile(path);
+      if (bytes.length > maxBytes)
+        throw new Error(`${path}: expected a regular file at most 1 MiB`);
+      return bytes;
+    },
+  };
+  const err = createRecorder();
+  const log = createRecorder();
+  const code = await runCli(['check'], {
+    fs,
+    cwd: '/app',
+    now: () => 0,
+    log: log.sink,
+    error: err.sink,
+  });
+  expect(code).toBe(1);
+  expect(err.lines).toEqual([
+    'Cannot read /app/setu.workspace.json: is a symbolic link; Setu does not read through links',
+  ]);
+  expect(fileReads).not.toContain(manifestPath);
+});
+
+it('fails loudly when rendering the brief section throws unexpectedly', async () => {
+  const h = harness({
+    '/app/package.json': '{}',
+    '/app/AGENTS.md': '<!-- setu-agents:begin -->\nold section\n<!-- setu-agents:end -->\n',
+  });
+  // gatherFacts probes the devtool entry; a failure there is a programming
+  // error or a filesystem failure; either fails the gate loudly instead of
+  // silencing W008.
+  const realStat = h.fs.stat.bind(h.fs);
+  vi.spyOn(h.fs, 'stat').mockImplementation((path) =>
+    path.endsWith('main.dev.ts')
+      ? Promise.reject(new Error('unexpected devtool probe failure'))
+      : realStat(path),
+  );
+  await expect(h.run(['check'])).rejects.toThrow('unexpected devtool probe failure');
+});
+
+it('surfaces a filesystem failure reading the brief instead of silencing it', async () => {
+  const seed = {
+    '/app/package.json': '{}',
+    '/app/AGENTS.md': '<!-- setu-agents:begin -->\nx\n<!-- setu-agents:end -->\n',
+  };
+  const deniedError = () =>
+    Object.assign(new Error("EACCES: permission denied, open '/app/AGENTS.md'"), {
+      code: 'EACCES',
+    });
+  // The first read is refused with an errno code: it surfaces.
+  const deniedBase = createFakeFs(seed);
+  const deniedReal = deniedBase.readFile.bind(deniedBase);
+  const deniedFs = {
+    ...deniedBase,
+    readFile: (path: string) =>
+      path === '/app/AGENTS.md' ? Promise.reject(deniedError()) : deniedReal(path),
+  };
+  await expect(
+    runCli(['check'], {
+      fs: deniedFs,
+      cwd: '/app',
+      now: () => 0,
+      log: createRecorder().sink,
+      error: createRecorder().sink,
+    }),
+  ).rejects.toThrow('EACCES');
+  // The comparison's own re-read is refused the same way: it also surfaces.
+  const flakyBase = createFakeFs(seed);
+  const flakyReal = flakyBase.readFile.bind(flakyBase);
+  let reads = 0;
+  const flakyFs = {
+    ...flakyBase,
+    readFile: (path: string) => {
+      if (path !== '/app/AGENTS.md') return flakyReal(path);
+      reads += 1;
+      return reads === 1 ? flakyReal(path) : Promise.reject(deniedError());
+    },
+  };
+  await expect(
+    runCli(['check'], {
+      fs: flakyFs,
+      cwd: '/app',
+      now: () => 0,
+      log: createRecorder().sink,
+      error: createRecorder().sink,
+    }),
+  ).rejects.toThrow('EACCES');
+});
+
+it('stays quiet when the brief resolves outside the project through a link', async () => {
+  const base = createFakeFs({
+    '/app/package.json': '{}',
+    '/app/AGENTS.md': '<!-- setu-agents:begin -->\nx\n<!-- setu-agents:end -->\n',
+  });
+  // The file reads as a regular file but resolves outside the project: the
+  // staleness comparison refuses it, and the read-only gate stays quiet.
+  // The fake always installs realPath (it resolves a path to itself when it
+  // exists), so the binding cannot be undefined.
+  const realRealPath = base.realPath!.bind(base);
+  const fs = {
+    ...base,
+    realPath: (path: string) =>
+      path === '/app/AGENTS.md' ? Promise.resolve('/elsewhere/AGENTS.md') : realRealPath(path),
+  };
+  const err = createRecorder();
+  const log = createRecorder();
+  expect(
+    await runCli(['check'], { fs, cwd: '/app', now: () => 0, log: log.sink, error: err.sink }),
+  ).toBe(0);
+  expect(err.text()).toBe('');
+  expect(log.text()).not.toContain('setu.W008');
+});
+
+it('fails --strict at the root on a stale root brief, reports it under --no-silence, and silences it in the root check.json', async () => {
+  const h = harness({
+    '/app/setu.workspace.json': JSON.stringify({
+      version: 1,
+      runtime: 'node',
+      basePort: 3000,
+      members: [{ name: 'api', port: 3000 }],
+    }),
+    '/app/apps/api/package.json': '{}',
+  });
+  expect(await h.run(['agents', '--dir', '/app'])).toBe(0);
+  // Stale the ROOT brief only; the member's stays current.
+  const rootBrief = h.fs.read('/app/AGENTS.md');
+  await h.fs.writeFile(
+    '/app/AGENTS.md',
+    new TextEncoder().encode(rootBrief.replace('## Commands', '## Commands (edited)')),
+  );
+  // The root warning counts under --strict even though every member passed.
+  const strictStart = h.err.lines.length;
+  expect(await h.run(['check', '--strict'])).toBe(1);
+  expect(h.err.lines.slice(strictStart)).toContain(
+    'warning setu.W008: AGENTS.md holds a stale setu agents section; this CLI renders different content.',
+  );
+  // Silencing setu.W008 in the ROOT's own check.json silences it.
+  await h.fs.mkdir('/app/.setu-ts', { recursive: true });
+  await h.fs.writeFile(
+    '/app/.setu-ts/check.json',
+    new TextEncoder().encode(JSON.stringify({ silence: ['setu.W008'] })),
+  );
+  const silencedStart = h.err.lines.length;
+  expect(await h.run(['check'])).toBe(0);
+  expect(h.err.lines.slice(silencedStart)).toEqual([]);
+  expect(h.log.lines).toContain('setu check: 0 error(s), 0 warning(s), 1 silenced in /app.');
+  // --no-silence at the root reports it even though the root file silences it.
+  const loudStart = h.err.lines.length;
+  expect(await h.run(['check', '--no-silence'])).toBe(0);
+  expect(h.err.lines.slice(loudStart)).toContain(
+    'warning setu.W008: AGENTS.md holds a stale setu agents section; this CLI renders different content.',
+  );
+  expect(h.log.lines).toContain('setu check: 0 error(s), 1 warning(s), 0 silenced in /app.');
+});
+
 it('points a skipped or hand-registered global middleware at setu generate policy', () => {
   const hint =
     '  A middleware used per route or per page (pagePolicies) belongs in src/policies/: run setu generate policy <name>.';
@@ -538,4 +867,66 @@ it('points a skipped or hand-registered global middleware at setu generate polic
       wiredIn: 'setu.config.ts',
     }),
   ).not.toContain(hint);
+});
+
+it('agrees with setu agents on workspace membership when the bounded reader refuses the workspace manifest', async () => {
+  const seed = {
+    '/app/setu.workspace.json': JSON.stringify({
+      version: 1,
+      runtime: 'node',
+      basePort: 3000,
+      members: [{ name: 'api', port: 3000 }],
+    }),
+    '/app/apps/api/package.json': '{}',
+  };
+  // The root manifest is a link: the bounded reader refuses it, exactly as it
+  // does for `setu agents`, so both commands must see a standalone project.
+  const base = createFakeFs(seed);
+  const rawReadFile = base.readFile.bind(base);
+  const fs = {
+    ...base,
+    readRegularFile: async (path: string, maxBytes: number) => {
+      if (path === '/app/setu.workspace.json')
+        throw new Error(`${path}: is a symbolic link; Setu does not read through links`);
+      const bytes = await rawReadFile(path);
+      if (bytes.length > maxBytes)
+        throw new Error(`${path}: expected a regular file at most 1 MiB`);
+      return bytes;
+    },
+  };
+  const err = createRecorder();
+  const log = createRecorder();
+  const run = (args: readonly string[]) =>
+    runCli(args, { fs, cwd: '/app', now: () => 0, log: log.sink, error: err.sink });
+  // `setu agents` walks up with the bounded reader: the refused manifest does
+  // not make `apps/api` a member, so it writes the standalone brief.
+  expect(await run(['agents', '--dir', 'apps/api'])).toBe(0);
+  const facts = await gatherFacts(fs, '/app/apps/api');
+  expect(fs.read('/app/apps/api/AGENTS.md').replace(/\n+$/, '')).toBe(
+    renderBrief(facts).replace(/\n+$/, ''),
+  );
+  // `setu check` on that member renders the same standalone brief: no W008,
+  // even under --strict. Pre-fix the render callback read the manifest through
+  // the plain reader, rendered the member variant, and disagreed with agents.
+  expect(await run(['check', '--dir', 'apps/api', '--strict'])).toBe(0);
+  expect(err.text()).not.toContain('setu.W008');
+  // A listed member still renders with the member flag: with the manifest
+  // readable, agents writes the member variant and check agrees with it.
+  const listed = createFakeFs(seed);
+  const listedErr = createRecorder();
+  const listedRun = (args: readonly string[]) =>
+    runCli(args, {
+      fs: listed,
+      cwd: '/app',
+      now: () => 0,
+      log: createRecorder().sink,
+      error: listedErr.sink,
+    });
+  expect(await listedRun(['agents', '--dir', 'apps/api'])).toBe(0);
+  const listedFacts = await gatherFacts(listed, '/app/apps/api');
+  expect(listed.read('/app/apps/api/AGENTS.md').replace(/\n+$/, '')).toBe(
+    renderBrief(listedFacts, true).replace(/\n+$/, ''),
+  );
+  expect(await listedRun(['check', '--dir', 'apps/api', '--strict'])).toBe(0);
+  expect(listedErr.text()).not.toContain('setu.W008');
 });

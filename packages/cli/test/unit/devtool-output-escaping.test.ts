@@ -97,7 +97,7 @@ describe('project-controlled text stays on one output line', () => {
             error: out.sink,
           }),
         ).not.toBe(0);
-        expect(out.text()).toContain('not a Setu workspace');
+        expect(out.text()).toContain('No usable setu.workspace.json in /ws.');
         expect(out.text()).toContain('is not a name `generate app` could write');
         expectNoForgedLine(out);
       }
@@ -107,6 +107,7 @@ describe('project-controlled text stays on one output line', () => {
       const fs = workspace(name, { devtoolPort: 6500 });
       const error = createRecorder();
       await runDevtoolCommand(parseArgs(['enable', name, '--devtool-port', '6501']), {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/ws',
         log: () => {},
@@ -121,6 +122,7 @@ describe('project-controlled text stays on one output line', () => {
       for (const argv of [['enable'], ['enable', 'missing']]) {
         const error = createRecorder();
         await runDevtoolCommand(parseArgs(argv), {
+          warnAboutAncestorManifest: () => {},
           fs: workspace(name),
           cwd: '/ws',
           log: () => {},
@@ -155,6 +157,7 @@ describe('project-controlled text stays on one output line', () => {
     const error = createRecorder();
     expect(
       await runDevtoolCommand(parseArgs(['enable']), {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/p',
         log: () => {},
@@ -175,6 +178,7 @@ describe('project-controlled text stays on one output line', () => {
     });
     const error = createRecorder();
     await runDevtoolCommand(parseArgs(['enable']), {
+      warnAboutAncestorManifest: () => {},
       fs,
       cwd: '/p',
       log: () => {},
@@ -207,12 +211,19 @@ describe('project-controlled text stays on one output line', () => {
     const add = createRecorder();
     const addFs = createFakeFs({ [`${dir}/deno.json`]: JSON.stringify({ imports: {} }) });
     for (const argv of [['cache', '--dry-run'], ['cache'], ['cache']]) {
-      await runAddCommand(parseArgs(argv), { fs: addFs, cwd: dir, log: add.sink, error: add.sink });
+      await runAddCommand(parseArgs(argv), {
+        warnAboutAncestorManifest: () => {},
+        fs: addFs,
+        cwd: dir,
+        log: add.sink,
+        error: add.sink,
+      });
     }
     expectNoForgedLine(add);
 
     const generate = createRecorder();
     await runGenerateCommand(parseArgs(['service', 'x']), {
+      warnAboutAncestorManifest: () => {},
       fs: createFakeFs({
         [`${dir}/deno.json`]: JSON.stringify({ workspace: ['./apps/*'] }),
         [`${dir}/setu.workspace.json`]: '{}',
@@ -268,6 +279,7 @@ describe('project-controlled text stays on one output line', () => {
       ]) {
         const out = createRecorder();
         await runGenerateCommand(parseArgs(argv), {
+          warnAboutAncestorManifest: () => {},
           fs: createFakeFs({
             [`${dir}/deno.json`]: JSON.stringify({ imports: {} }),
             [`${dir}/src/services/x\nsetu: FORGED.service.ts`]: 'export const nothing = 1;\n',
@@ -293,6 +305,7 @@ describe('project-controlled text stays on one output line', () => {
     ]) {
       const out = createRecorder();
       await runAddCommand(parseArgs(['cache']), {
+        warnAboutAncestorManifest: () => {},
         fs: createFakeFs(files),
         cwd: dir,
         log: out.sink,

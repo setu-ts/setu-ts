@@ -234,6 +234,11 @@ function lines(finding: Finding): readonly string[] {
         `Two ${escapeName(f.family)} files share a base name and would bind one symbol: ${escapeName(f.paths.join(', '))}.`,
         '  Rename one of them.',
       ];
+    case 'agent-brief-stale':
+      return [
+        `${escapeName(f.path)} holds a stale setu agents section; this CLI renders different content.`,
+        '  Run `setu agents` to rewrite it.',
+      ];
     case 'silence-unmatched':
       return [
         `Silence entry ${escapeName(f.entry)} matched no finding.`,

@@ -82,6 +82,7 @@ describe('refuseSymlinkedMember', () => {
       undefined,
       '/real',
       'setu agents',
+      () => {},
     );
     expect(refusal).toBe(
       '/logical/apps/a is a symlinked member of the workspace at /logical; Setu will not ' +
@@ -102,6 +103,7 @@ describe('refuseSymlinkedMember', () => {
       '/work/apps/a',
       '/work',
       'setu sync',
+      () => {},
     );
     expect(refusal).toBe(
       '/work/apps/a is a symlinked member of the workspace at /work; Setu will not ' +
@@ -120,10 +122,10 @@ describe('refuseSymlinkedMember', () => {
     // The fake filesystem resolves every path to itself, so both members are
     // physically inside the workspaces that list them.
     expect(
-      await refuseSymlinkedMember(fs, undefined, '/work/apps/a', '/work', 'setu sync'),
+      await refuseSymlinkedMember(fs, undefined, '/work/apps/a', '/work', 'setu sync', () => {}),
     ).toBeUndefined();
     expect(
-      await refuseSymlinkedMember(fs, undefined, '/other/apps/a', '/other', 'setu sync'),
+      await refuseSymlinkedMember(fs, undefined, '/other/apps/a', '/other', 'setu sync', () => {}),
     ).toBeUndefined();
   });
 
@@ -146,6 +148,7 @@ describe('refuseSymlinkedMember', () => {
         undefined,
         '/var/home/u/ws/apps/a',
         'setu add',
+        () => {},
       ),
     ).toBeUndefined();
   });
@@ -157,7 +160,7 @@ describe('refuseSymlinkedMember', () => {
       '/work/apps/b/package.json': '{}',
     });
     expect(
-      await refuseSymlinkedMember(fs, undefined, '/work/apps/b', '/work', 'setu sync'),
+      await refuseSymlinkedMember(fs, undefined, '/work/apps/b', '/work', 'setu sync', () => {}),
     ).toBeUndefined();
   });
 
@@ -176,6 +179,7 @@ describe('refuseSymlinkedMember', () => {
       '../x',
       '/real/ws/apps/a',
       'setu sync',
+      () => {},
     );
     expect(refusal).toBe(
       '/real/ws/apps/x is a symlinked member of the workspace at /real/ws; Setu will not ' +
@@ -194,7 +198,14 @@ describe('refuseSymlinkedMember', () => {
       { '/logical/ws': '/real/ws' },
     );
     expect(
-      await refuseSymlinkedMember(fs, '/logical/ws/apps/a', '../x', '/real/ws/apps/a', 'setu sync'),
+      await refuseSymlinkedMember(
+        fs,
+        '/logical/ws/apps/a',
+        '../x',
+        '/real/ws/apps/a',
+        'setu sync',
+        () => {},
+      ),
     ).toBeUndefined();
   });
 
@@ -207,7 +218,7 @@ describe('refuseSymlinkedMember', () => {
       '/real/package.json': '{}',
     });
     expect(
-      await refuseSymlinkedMember(fs, undefined, undefined, '/real', 'setu agents'),
+      await refuseSymlinkedMember(fs, undefined, undefined, '/real', 'setu agents', () => {}),
     ).toBeUndefined();
   });
 });

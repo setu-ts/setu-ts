@@ -542,6 +542,7 @@ describe('setu generate module --page', () => {
     const err = createRecorder();
     const run = (argv: readonly string[]) =>
       runGenerateCommand(parseArgs(argv), {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/app',
         now: () => 0,

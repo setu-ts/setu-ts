@@ -82,6 +82,14 @@ describe('NoopTelemetryService', () => {
     });
     expect(receivedSpan).not.toBeNull();
   });
+
+  it('should return the span itself from NoopSpan.updateName', async () => {
+    const service = new NoopTelemetryService();
+    await service.withSpan('noop-update-name', async (span) => {
+      expect(typeof span.updateName).toBe('function');
+      expect(span.updateName?.('renamed')).toBe(span);
+    });
+  });
 });
 
 describe('TelemetryService', () => {
@@ -186,6 +194,62 @@ describe('TelemetryService', () => {
     });
 
     expect(fakeHost.recordedSpans[0]!.attributes).toEqual({ x: 10, y: 20, z: 30 });
+  });
+
+  it('should delegate updateName to the wrapped OTel span when it has one', async () => {
+    const renamed: string[] = [];
+    const fakeHost = {
+      startSpan() {
+        return {
+          setAttribute(_key: string, _value: unknown) {
+            /* no-op */
+          },
+          setStatus(_status: unknown) {
+            /* no-op */
+          },
+          recordException(_error: Error) {
+            /* no-op */
+          },
+          end() {
+            /* no-op */
+          },
+          updateName(name: string) {
+            renamed.push(name);
+            return this;
+          },
+        };
+      },
+      extractContext() {
+        return { _opaque: TELEMETRY_CONTEXT_OPAQUE };
+      },
+      injectContext() {
+        return {};
+      },
+      shutdown: async () => {},
+      forceFlush: async () => {},
+    } as never;
+
+    const service = new TelemetryService(fakeHost);
+    let returnsSelf = false;
+    await service.withSpan('start-name', async (span) => {
+      returnsSelf = span.updateName?.('GET /users/:id') === span;
+    });
+
+    expect(renamed).toEqual(['GET /users/:id']);
+    expect(returnsSelf).toBe(true);
+  });
+
+  it('should keep the start name without throwing when the wrapped span has no updateName', async () => {
+    // The fake tracer host's spans have no `updateName` member at all.
+    const fakeHost = createFakeTracerHost();
+    const service = new TelemetryService(fakeHost);
+    let returnsSelf = false;
+    await service.withSpan('start-name', async (span) => {
+      returnsSelf = span.updateName?.('renamed') === span;
+    });
+
+    expect(returnsSelf).toBe(true);
+    expect(fakeHost.recordedSpans[0]!.name).toBe('start-name');
   });
 
   it('should pass SpanOptions.kind to startSpan', async () => {

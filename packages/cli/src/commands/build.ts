@@ -142,6 +142,7 @@ export async function runBuildCommand(args: ParsedArgs, deps: IBuildDependencies
     stringFlag(args.flags, 'dir'),
     deps.cwd,
     'setu build',
+    deps.warnAboutAncestorManifest,
   );
   if (refusal !== undefined) {
     deps.error(refusal);
@@ -242,11 +243,33 @@ export async function runBuildCommand(args: ParsedArgs, deps: IBuildDependencies
       for (const item of error['errors']) {
         const message = record(item);
         const location = record(message['location']);
-        deps.error(
-          escapeTerminalControls(
-            `${location['file'] ?? ''}:${location['line'] ?? ''}: ${message['text']}`,
-          ),
-        );
+        const file =
+          typeof location['file'] === 'string' && location['file'] !== ''
+            ? location['file']
+            : undefined;
+        const line = typeof location['line'] === 'number' ? location['line'] : undefined;
+        // Probed on esbuild 0.28.2 with this build's options and plugin: an
+        // invalid option VALUE throws with no `errors[]`; an unknown option
+        // name arrives with an empty `pluginName` and an ABSOLUTE location in
+        // esbuild's lib/main.js; a plugin throw arrives with the plugin's name
+        // and a location in that same file, relative to `absWorkingDir` (the
+        // project directory);
+        // a plugin error without a location has `location: null`. A plugin
+        // error's text does not always carry a project location (a rethrown
+        // filesystem error names the file but no line, and the containment refusal names the
+        // path itself), but esbuild's own frame never helps the reader, so it
+        // is dropped by `pluginName` or by the path ending in
+        // `esbuild/lib/main.js`. No probe produced `file: ''`; that guard is
+        // defensive only.
+        const pluginName = typeof message['pluginName'] === 'string' ? message['pluginName'] : '';
+        const located = file === undefined ? undefined : resolveDir(dir, file);
+        const esbuildInternal =
+          located !== undefined && /(?:^|\/)esbuild\/lib\/main\.js$/.test(located);
+        const prefix =
+          pluginName !== '' || esbuildInternal || file === undefined
+            ? ''
+            : `${file}:${line === undefined ? '' : `${line}:`} `;
+        deps.error(escapeTerminalControls(`${prefix}${message['text']}`));
       }
     } else {
       deps.error(escapeTerminalControls(cause instanceof Error ? cause.message : String(cause)));

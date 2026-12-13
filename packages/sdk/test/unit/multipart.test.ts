@@ -44,8 +44,21 @@ describe('encodeMultipart', () => {
     expect(files.map((file) => file.name)).toEqual(['one.txt', 'blob']);
     expect(await Promise.all(files.map((file) => file.text()))).toEqual(['one', 'two']);
   });
-  it('refuses null, nested arrays, other objects, functions and symbols, naming the field', () => {
-    for (const value of [null, {}, new Date(0), [[]], [null], [{}], () => {}, Symbol('file')]) {
+  it('omits a top-level null field and keeps the other fields', () => {
+    const form = encodeMultipart({ file: null, name: 'x' });
+    expect(form.has('file')).toBe(false);
+    expect(form.get('name')).toBe('x');
+  });
+
+  it('omits a null array element and keeps the other elements', async () => {
+    const form = encodeMultipart({ files: [new Blob(['file']), null] });
+    const files = form.getAll('files') as File[];
+    expect(files).toHaveLength(1);
+    expect(await files[0]!.text()).toBe('file');
+  });
+
+  it('refuses nested arrays, other objects, functions and symbols, naming the field', () => {
+    for (const value of [{}, new Date(0), [[]], [{}], () => {}, Symbol('file')]) {
       expect(() => encodeMultipart({ upload: value })).toThrow(/upload/);
     }
   });

@@ -1273,3 +1273,19 @@ it('warns about an unknown deploy key, once, before the member is added', async 
   );
   expect(h.err.text().split('warning:').length - 1).toBe(1);
 });
+
+it('prints a cd hint relative to the caller for an absolute workspace path', async () => {
+  const h = harness([], 3000, 'memory', undefined, 'node');
+  expect(
+    await runCli(['g', 'app', 'api', '--dir', '/ws'], {
+      fs: h.fs,
+      cwd: '/elsewhere',
+      now: () => 0,
+      log: h.out.sink,
+      error: h.err.sink,
+    }),
+    h.err.text(),
+  ).toBe(0);
+  expect(h.out.lines).toContain('  Run `npm install` in ../ws first.');
+  expect(h.out.lines).toContain('  cd ../ws/apps/api && npm run start:dev');
+});

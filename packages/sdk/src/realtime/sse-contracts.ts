@@ -20,7 +20,10 @@ export type SseClientState = 'connecting' | 'open' | 'closed';
 
 /** Reconnection policy for an SSE stream. */
 export interface SseReconnectOptions {
-  /** Maximum reconnect attempts after a stream failure. Omit for unlimited attempts. */
+  /**
+   * Caps reconnect attempts for consecutive failed or short-lived (< 5 s) connections.
+   * Omit for unlimited attempts.
+   */
   readonly maxAttempts?: number;
   /** Default reconnect delay in milliseconds. Defaults to 1,000. */
   readonly delayMs?: number;

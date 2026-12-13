@@ -24,6 +24,7 @@ import {
   EXIT_OK,
   EXIT_USAGE,
   PROGRAM_NAME,
+  type TargetRuntime,
 } from '../constants.ts';
 import {
   awaitInterruptibly,
@@ -34,10 +35,14 @@ import { isMissingPath } from '../utils/filesystem-errors.ts';
 import { asciiNameHint, deriveNames, escapeName, IDENTIFIER_NAME_RULE } from '../utils/names.ts';
 import {
   assertInsideProject,
+  assertMovableSource,
+  classifyFiles,
   findExisting,
+  formatDryRunOutcome,
   readExistingText,
   type GeneratedFile,
   type WriteOutcome,
+  type ICliFileSystem,
   joinPath,
   resolveDir,
   withFileTransaction,
@@ -45,15 +50,17 @@ import {
 } from '../utils/file-writer.ts';
 import {
   ADOPTED_DIRECTORIES,
+  inspectionFailureMessage,
   moveFile,
   planAdoption,
   probeSupport,
   pruneAdoptedDirectories,
   rewriteEntryPort,
 } from '../workspace/adopt.ts';
-import { detectPlugins } from '../utils/plugin-detector.ts';
-import { detectTargetRuntime } from '../utils/runtime-detector.ts';
-import { dryRunLine, logPreloadCreated, workspaceContainerFiles } from '../workspace/compose.ts';
+import { detectTargetRuntime, RuntimeMarkerUnreadableError } from '../utils/runtime-detector.ts';
+import { detectPluginsWith } from '../utils/plugin-detector.ts';
+import { parseJsonc } from '../utils/manifest-reader.ts';
+import { logPreloadCreated, workspaceContainerFiles } from '../workspace/compose.ts';
 import { workspaceK8sFiles } from '../workspace/k8s.ts';
 import {
   DISCOVERY_MODULE,
@@ -116,7 +123,7 @@ class AdoptAbortedError extends Error {
 /** Everything `runAdoptCommand` reaches the outside world through. */
 export interface AdoptDependencies {
   /** The filesystem to read the project through and write the workspace with. */
-  readonly fs: IFileSystem;
+  readonly fs: ICliFileSystem;
   /** The working directory `--dir` resolves against (absolute). */
   readonly cwd: string;
   /** Writes a line of normal output. */
@@ -161,42 +168,204 @@ function printUsage(log: (message: string) => void): void {
 const MEMBER_PROBE_FILES = ['deno.json', 'deno.jsonc', 'package.json', 'bun.lock', 'bun.lockb'];
 
 /**
- * Whether an interrupted adoption's member directory may feed the probes.
+ * Where an interrupted adoption's member directory stands with the probes.
+ *
+ * `memberDir` is the directory the probes may read, or `undefined` when it may
+ * not. `ok: false` carries a refusal line: a marker that exists but cannot be
+ * inspected is not an absent marker.
+ */
+type MemberProbe =
+  | { readonly ok: true; readonly memberDir: string | undefined }
+  | { readonly ok: false; readonly message: string };
+
+/**
+ * Whether a path resolves exactly to its place in the project.
+ *
+ * A link refusal is not an inspection failure: it only drops the member
+ * directory from the probes, and the planning that follows still refuses the
+ * move on its own terms.
+ *
+ * @param fs - The filesystem to resolve through
+ * @param project - The project directory (absolute)
+ * @param path - The path to verify
+ * @returns Whether the path may be read
+ */
+async function resolvesInsideProject(
+  fs: IFileSystem,
+  project: string,
+  path: string,
+): Promise<boolean> {
+  try {
+    await assertInsideProject(fs, project, path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Decides whether an interrupted adoption's member directory may feed the probes.
  *
  * The directory and every marker file present in it must resolve exactly to its
  * place in the project: a link planted at `apps/<member>`, or at a manifest
  * inside it, would otherwise feed a foreign manifest into the persisted runtime
- * and probe support. An absent marker is simply absent. Any refusal drops the
- * member directory from the probes; the planning that follows still refuses the
- * move on its own terms.
+ * and probe support. An absent marker is simply absent; a marker whose `stat`
+ * fails for any other reason refuses the conversion, because probing around it
+ * would record a runtime and probe support from a directory it could not read.
  *
  * @param fs - The filesystem to probe
  * @param project - The project directory (absolute)
  * @param memberRoot - The planned member, relative to the project
- * @returns Whether the member directory may be probed
+ * @returns The member directory to probe, or the refusal to print
  */
 async function memberProbeInsideProject(
   fs: IFileSystem,
   project: string,
   memberRoot: string,
-): Promise<boolean> {
+): Promise<MemberProbe> {
   const member = joinPath(project, memberRoot);
-  try {
-    await assertInsideProject(fs, project, member);
-    for (const name of MEMBER_PROBE_FILES) {
-      const path = joinPath(member, name);
-      try {
-        await fs.stat(path);
-      } catch (cause) {
-        if (isMissingPath(cause)) continue;
-        return false;
-      }
-      await assertInsideProject(fs, project, path);
-    }
-    return true;
-  } catch {
-    return false;
+  if (!(await resolvesInsideProject(fs, project, member))) {
+    return { ok: true, memberDir: undefined };
   }
+  for (const name of MEMBER_PROBE_FILES) {
+    const path = joinPath(member, name);
+    try {
+      await fs.stat(path);
+    } catch (cause) {
+      if (isMissingPath(cause)) continue;
+      return { ok: false, message: inspectionFailureMessage(path, cause) };
+    }
+    if (!(await resolvesInsideProject(fs, project, path))) {
+      return { ok: true, memberDir: undefined };
+    }
+  }
+  return { ok: true, memberDir: member };
+}
+
+/** What reading one plugin manifest produced: its parsed value, absence, or a refusal. */
+type ManifestInspection =
+  | { readonly ok: true; readonly value: Record<string, unknown> | undefined }
+  | { readonly ok: false; readonly message: string };
+
+/**
+ * Narrows a parsed manifest to a keyed record.
+ *
+ * @param value - A parsed JSON value
+ * @returns Whether manifest keys can be read from it
+ */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+/**
+ * Reads one manifest the plugin detection consults, once.
+ *
+ * `detectPlugins` is lenient by design: a missing or malformed manifest
+ * contributes no packages, which is right for a command that only reports what a
+ * project declares. Adoption RECORDS the answer — probe support in the workspace
+ * manifest, the transport module's plugin set — so a manifest it cannot read or
+ * parse refuses the conversion instead of being recorded as "none".
+ *
+ * @param fs - The filesystem to read through
+ * @param path - The manifest path
+ * @returns Its parsed object, `undefined` when absent, or the refusal line
+ */
+async function inspectManifest(fs: IFileSystem, path: string): Promise<ManifestInspection> {
+  let text: string | undefined;
+  try {
+    // The bounded reader answers `undefined` for a path that is not there, even
+    // one that vanishes between its stat and its read, so only a real failure
+    // reaches this catch.
+    text = await readExistingText(fs, path);
+  } catch (cause) {
+    return { ok: false, message: inspectionFailureMessage(path, cause) };
+  }
+  if (text === undefined) return { ok: true, value: undefined };
+  let value: unknown;
+  try {
+    // The bounded reader keeps a byte-order mark; the manifest reader strips it.
+    value = parseJsonc(text.replace(/^\uFEFF/, ''));
+  } catch (cause) {
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    return {
+      ok: false,
+      message: `${inspectionFailureMessage(
+        path,
+        `not valid JSON: ${reason}`,
+      )}. Fix it, then run setu adopt again.`,
+    };
+  }
+  return { ok: true, value: isRecord(value) ? value : undefined };
+}
+
+/**
+ * The plugin facts one directory's manifests declare, from one read per file.
+ *
+ * The read order and the collection are the detector's
+ * ({@linkcode detectPluginsWith}), so a later change to either reaches adoption
+ * without a second copy to keep in step. Adoption supplies a reader that refuses
+ * a manifest it cannot read or parse, where the lenient detector folds one into
+ * "declares no packages": the refusal stops the conversion instead of recording
+ * `healthProbes:false` and a transport module from a file nobody read.
+ *
+ * @param fs - The filesystem to read through
+ * @param dir - The project or member directory to inspect
+ * @returns The bare package names, or the refusal to print
+ */
+async function pluginFacts(
+  fs: IFileSystem,
+  dir: string,
+): Promise<
+  | { readonly ok: true; readonly plugins: ReadonlySet<string> }
+  | { readonly ok: false; readonly message: string }
+> {
+  try {
+    const plugins = await detectPluginsWith(async (name) => {
+      const inspected = await inspectManifest(fs, joinPath(dir, name));
+      if (!inspected.ok) throw new Error(inspected.message);
+      return inspected.value;
+    });
+    return { ok: true, plugins };
+  } catch (cause) {
+    // The reader throws only the refusal line `inspectManifest` produced; any
+    // other failure still refuses rather than recording facts from a read it
+    // could not complete.
+    return { ok: false, message: cause instanceof Error ? cause.message : String(cause) };
+  }
+}
+
+/**
+ * The refusal line for a runtime probe that could not decide the project's
+ * runtime.
+ *
+ * A marker the probe could not inspect names its own path and carries the errno
+ * that refused it, so the line reads `<marker> (ELOOP)` like every other
+ * inspection refusal. Any other failure needs the project root named.
+ *
+ * @param cause - The failure
+ * @param project - The project root
+ * @returns The refusal line
+ */
+function runtimeRefusal(cause: unknown, project: string): string {
+  return cause instanceof RuntimeMarkerUnreadableError
+    ? inspectionFailureMessage(cause.path, cause.cause ?? cause.reason)
+    : inspectionFailureMessage(project, cause);
+}
+
+/**
+ * The path a filesystem failure names.
+ *
+ * A `stat` or read error carries the path it was called with, as Node's and the
+ * test filesystems' do. A failure that carries none names the project instead.
+ *
+ * @param cause - The failure
+ * @param fallback - The path to name when the failure carries none
+ * @returns The path to print
+ */
+function inspectionPath(cause: unknown, fallback: string): string {
+  return cause instanceof Error && 'path' in cause && typeof cause.path === 'string'
+    ? cause.path
+    : fallback;
 }
 
 /**
@@ -217,6 +386,10 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
   // Refused before anything is planned: converting a workspace into a workspace
   // would write a second root over the first.
   const existing = await readWorkspaceManifest(deps.fs, project);
+  if (!existing.ok && existing.problem.kind === 'unreadable') {
+    deps.error(existing.problem.message);
+    return EXIT_ERROR;
+  }
   if (existing.ok) {
     deps.error(
       `${escapeName(joinPath(project, WORKSPACE_MANIFEST))} already exists: this IS a workspace.`,
@@ -265,19 +438,37 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
   // union is the root's own answer. The member is read only when it is really
   // inside the project: a link planted at `apps/<member>` must not feed a foreign
   // manifest into the probes, so it is ignored here and the planning below refuses.
-  const memberDir = (await memberProbeInsideProject(deps.fs, project, memberRoot))
-    ? joinPath(project, memberRoot)
-    : undefined;
-  const plugins = new Set([
-    ...(await detectPlugins(deps.fs, project)),
-    ...(memberDir === undefined ? [] : await detectPlugins(deps.fs, memberDir)),
-  ]);
+  const memberProbe = await memberProbeInsideProject(deps.fs, project, memberRoot);
+  if (!memberProbe.ok) {
+    deps.error(memberProbe.message);
+    return EXIT_ERROR;
+  }
+  const memberDir = memberProbe.memberDir;
+  // Recorded before anything is planned or written: a manifest the detector
+  // reads but cannot parse would otherwise be persisted as "no plugins", and the
+  // member's probe support and transport module rendered from facts nobody read.
+  const plugins = new Set<string>();
+  for (const dir of memberDir === undefined ? [project] : [project, memberDir]) {
+    const facts = await pluginFacts(deps.fs, dir);
+    if (!facts.ok) {
+      deps.error(facts.message);
+      return EXIT_ERROR;
+    }
+    for (const plugin of facts.plugins) plugins.add(plugin);
+  }
   const support = probeSupport(plugins);
 
   // The toolchain the project already uses, not a choice: a project with a
   // package.json is a Node or Bun one, and converting it into a Deno workspace
   // would leave a root whose members its toolchain cannot install.
-  const profile = workspaceProfile(await detectProjectRuntime(deps.fs, project, memberDir));
+  let detectedRuntime: TargetRuntime;
+  try {
+    detectedRuntime = await detectProjectRuntime(deps.fs, project, memberDir);
+  } catch (cause) {
+    deps.error(runtimeRefusal(cause, project));
+    return EXIT_ERROR;
+  }
+  const profile = workspaceProfile(detectedRuntime);
   // The same refusal `new --workspace` gives: a Worker is its own deploy unit,
   // so a workspace cannot host it. Checked here, after the runtime is detected
   // and before anything is planned, so a refused conversion writes nothing.
@@ -288,7 +479,7 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
       (memberDir !== undefined &&
         !isWorkspaceRuntime(await detectTargetRuntime(deps.fs, memberDir)));
   } catch (cause) {
-    deps.error(cause instanceof Error ? cause.message : String(cause));
+    deps.error(runtimeRefusal(cause, project));
     return EXIT_ERROR;
   }
   if (unhostable) {
@@ -349,11 +540,18 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
   const keepExisting = new Set(['.gitignore']);
   const present = new Set<string>();
   for (const path of keepExisting) {
+    const keptPath = joinPath(project, path);
     try {
-      await deps.fs.stat(joinPath(project, path));
+      await deps.fs.stat(keptPath);
       present.add(path);
-    } catch {
-      // Absent: the workspace root's own copy is written instead.
+    } catch (cause) {
+      // Only a positively missing file is absent, so the workspace root's own
+      // copy is written instead. Anything else is a file adopt cannot inspect,
+      // and it refuses rather than write over what it could not read.
+      if (!isMissingPath(cause)) {
+        deps.error(inspectionFailureMessage(keptPath, cause));
+        return EXIT_ERROR;
+      }
     }
   }
 
@@ -410,6 +608,9 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
   // set for a Deno project and misses `package.json` and `.npmrc`, so converting
   // any npm or Bun project refused every time.
   const vacated = new Set(plan.files.map((file) => joinPath(project, file.from)));
+  // Metadata only: an unmanaged target's `stat` decides it is a collision, and a
+  // managed one is skipped. Nothing here opens a file, which is what lets the
+  // collision refusal stay ahead of every read below.
   let collisions: readonly string[];
   try {
     collisions = await findExisting(
@@ -417,11 +618,10 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
       planned.filter((file) => !vacated.has(file.path)),
     );
   } catch (cause) {
-    deps.error(
-      `Failed to inspect existing files: ${escapeName(
-        cause instanceof Error ? cause.message : String(cause),
-      )}`,
-    );
+    // Only a stat that failed reaches here: the list is built from metadata
+    // alone. Name the errno's own path so the line says which file, falling back
+    // to the project when the failure carries none.
+    deps.error(inspectionFailureMessage(inspectionPath(cause, project), cause));
     return EXIT_ERROR;
   }
 
@@ -434,6 +634,10 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
   // `findExisting` reports the link as absent — so the world would learn about it
   // only after the moves had started, and a dry run would have promised a clean
   // plan for it. That would be worse than no dry run.
+  //
+  // This loop also runs before the write-target inspection below: that
+  // inspection READS each target, and a read follows a committed link out of the
+  // project, so the refusal that exists to stop exactly that has to come first.
   for (const path of [
     ...planned.map((file) => file.path),
     ...plan.files.map((file) => joinPath(project, file.to)),
@@ -446,14 +650,61 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
     }
   }
 
-  if (args.flags['dry-run'] === true) {
-    // A collision refuses the whole conversion before it moves anything, so the
-    // plan promises no move and no write: the refusals only, on the error sink
-    // like every refused run's output.
-    if (collisions.length > 0) {
+  // A collision refuses the whole conversion before anything is inspected, moved
+  // or written: the file is reported whatever its contents are, and an
+  // unreadable, directory or oversized collision cannot replace the overwrite
+  // refusal the developer needs. Both run modes keep the writer's own lines.
+  if (collisions.length > 0) {
+    if (args.flags['dry-run'] === true) {
       for (const path of collisions) deps.error(`WOULD REFUSE: ${escapeName(path)} already exists`);
+    } else {
+      deps.error('Refusing to overwrite existing files:');
+      for (const path of collisions) deps.error(`  ${escapeName(path)}`);
+    }
+    return EXIT_ERROR;
+  }
+
+  // Every write target is inspected BEFORE the first move, and not only its
+  // metadata: `classifyFiles` applies the writer's own checks — readable, a
+  // regular file, under the read bound — so a target that `stat` succeeds on but
+  // `readFile` refuses stops the conversion here instead of failing in
+  // `writeFiles`' `previousBytes` after the moves. One file at a time, so a
+  // refusal the CLI raises itself (a directory where a file belongs, a file over
+  // the read bound) names that file rather than the batch. The managed files
+  // (`.dockerignore`, `docker/*`, `k8s/*`, the transport module) are covered too,
+  // though `findExisting` keeps them out of its collision list.
+  for (const file of planned) {
+    try {
+      await classifyFiles(deps.fs, [file]);
+    } catch (cause) {
+      deps.error(inspectionFailureMessage(file.path, cause));
       return EXIT_ERROR;
     }
+  }
+
+  // Every file this MOVES is checked before the first move with the rule the
+  // move itself applies. The planner proves each source stays inside the
+  // project. Where the filesystem renames, the move and the journal's undo
+  // never read the source, so a source only has to be an existing regular
+  // file — checked from its own metadata, without following a link and
+  // without opening it, so a FIFO under a moved directory is refused rather
+  // than opened (an open of one blocks until a writer appears) — and size
+  // does not matter. Without the rename the move is a journaled copy whose
+  // `rm` snapshots the source through the writer's own checks: an existing
+  // regular file, at most 1 MiB, readable. Either way a source the move would
+  // refuse fails here, before the first earlier move, instead of after them
+  // and rolled back.
+  for (const file of plan.files) {
+    const source = joinPath(project, file.from);
+    try {
+      await assertMovableSource(deps.fs, source);
+    } catch (cause) {
+      deps.error(inspectionFailureMessage(source, cause));
+      return EXIT_ERROR;
+    }
+  }
+
+  if (args.flags['dry-run'] === true) {
     for (const file of plan.files) {
       deps.log(`would move ${escapeName(file.from)} -> ${escapeName(file.to)}`);
     }
@@ -467,18 +718,26 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
       deps.error,
       deps.loadPrettier ?? loadPrettier,
     );
+    const outcomes: WriteOutcome[] = [];
     for (const file of formatted) {
+      try {
+        // One classified file yields exactly one outcome, so the first is present.
+        const [outcome] = await classifyFiles(deps.fs, [file]);
+        outcomes.push(outcome!);
+      } catch (cause) {
+        // The gate above already read every target; this one classifies the bytes
+        // the real run would write, and a file that changed under the run refuses
+        // here — named by the file — rather than escaping as an uncaught throw.
+        deps.error(inspectionFailureMessage(file.path, cause));
+        return EXIT_ERROR;
+      }
+    }
+    for (const [index, file] of formatted.entries()) {
       // A move landing on this path is the file's own line — the move line covers it.
       if (movedDestinations.has(file.path)) continue;
-      deps.log(await dryRunLine(deps.fs, file));
+      deps.log(formatDryRunOutcome(outcomes[index]!));
     }
     return EXIT_OK;
-  }
-
-  if (collisions.length > 0) {
-    deps.error('Refusing to overwrite existing files:');
-    for (const path of collisions) deps.error(`  ${escapeName(path)}`);
-    return EXIT_ERROR;
   }
 
   const originalDeps = deps;
@@ -487,7 +746,7 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
   // claim: a signal aborts it (and the moves roll back) instead of ending the
   // process with the project half-moved, and one Ctrl-C arriving twice does
   // nothing while a move or a formatter load is in flight.
-  const perform = async (fs: IFileSystem): Promise<number> => {
+  const perform = async (fs: ICliFileSystem): Promise<number> => {
     const deps = { ...originalDeps, fs };
     // Moves first, so the root's `deno.json` is written into a directory the
     // project's own has already left.

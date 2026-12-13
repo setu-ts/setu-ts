@@ -13,6 +13,7 @@ import {
   WORKSPACE_RUNTIMES,
   workspaceProfile,
 } from '../../../src/workspace/runtime-profile.ts';
+import { RuntimeMarkerUnreadableError } from '../../../src/utils/runtime-detector.ts';
 import { workspaceRootFiles } from '../../../src/workspace/root-files.ts';
 import { libraryFiles } from '../../../src/workspace/library.ts';
 import { renderDiscoveryModule } from '../../../src/workspace/discovery-module.ts';
@@ -135,6 +136,23 @@ describe('detectProjectRuntime', () => {
 
   it('defaults a directory with neither manifest to node', async () => {
     expect(await detectProjectRuntime(createFakeFs({}), '/p')).toBe('node');
+  });
+
+  // Only a missing lockfile means "absent". A refusal carries the path, and the
+  // original errno as `cause`, so the command can print `<path> (<code>)` like
+  // every other inspection refusal instead of a sentence nobody can grep.
+  it('refuses an unreadable lockfile and keeps the original error', async () => {
+    const fs = createFakeFs({ '/p/package.json': '{}' });
+    const cause = Object.assign(new Error("EACCES: permission denied, stat '/p/bun.lock'"), {
+      code: 'EACCES',
+      path: '/p/bun.lock',
+    });
+    const stat = fs.stat.bind(fs);
+    fs.stat = (probe) => (probe === '/p/bun.lock' ? Promise.reject(cause) : stat(probe));
+
+    const failure = await detectProjectRuntime(fs, '/p').catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(RuntimeMarkerUnreadableError);
+    expect(failure).toMatchObject({ path: '/p/bun.lock', cause });
   });
 });
 

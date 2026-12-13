@@ -19,7 +19,7 @@ import {
 } from '../diagnostics/render.ts';
 import type { ParsedArgs } from '../args.ts';
 import { stringFlag } from '../args.ts';
-import { refuseSymlinkedMember } from '../utils/symlinked-member.ts';
+import { refuseSymlinkedMember, type AncestorManifestWarning } from '../utils/symlinked-member.ts';
 import {
   APP_VERB,
   EXIT_ERROR,
@@ -102,6 +102,8 @@ import { cliInvocation } from '../templates/project-files.ts';
  * Everything `runGenerateCommand` reaches the outside world through.
  */
 export interface GenerateDependencies extends IProjectLockDependencies {
+  /** Reports skipped ancestor manifests through the current command. */
+  readonly warnAboutAncestorManifest: AncestorManifestWarning;
   /** Creates a fresh secret for a new workspace member. */
   readonly secret?: () => string;
   /** The filesystem to detect plugins on and write generated files through. */
@@ -202,9 +204,9 @@ function printSchematics(installed: ReadonlySet<string>, log: (message: string) 
  *
  * @param args - Arguments after the `generate` verb, already parsed
  * @param deps - Filesystem, clock, and output sinks
- * @returns `0` on success — including the bare `generate` listing, which is
- *   informational rather than an error — `1` on a runtime error, `2` on a usage
- *   error
+ * @returns `0` on success or explicit help, `1` on a runtime error,
+ *   or `2` on a usage error, including a missing schematic
+ * @since 0.14.0
  */
 export async function runGenerateCommand(
   args: ParsedArgs,
@@ -235,6 +237,7 @@ export async function runGenerateCommand(
       stringFlag(args.flags, 'dir'),
       deps.cwd,
       'setu generate',
+      deps.warnAboutAncestorManifest,
     );
     if (refusal !== undefined) {
       deps.error(refusal);
@@ -267,6 +270,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     return await runAppCommand(args, {
       ...(deps.secret === undefined ? {} : { secret: deps.secret }),
       fs: deps.fs,
+      cwd: deps.cwd,
       dir,
       log: deps.log,
       error: deps.error,
@@ -372,13 +376,10 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     fields = parsed.fields;
   }
   if (schematicName === undefined) {
-    // Informational, exactly like the `--help` branch above: the listing is
-    // ordinary output (identical text, same log sink), so an error exit
-    // contradicted the guidance it carried. Everything that genuinely fails —
-    // an invalid `--runtime` (refused above), a missing name, an unknown
-    // schematic, over-arity — still exits 2.
-    printSchematics(await detectPlugins(deps.fs, dir), deps.log);
-    return EXIT_OK;
+    // A missing schematic is a usage error. Explicit help prints the same
+    // listing on stdout and succeeds.
+    printSchematics(await detectPlugins(deps.fs, dir), deps.error);
+    return EXIT_USAGE;
   }
 
   let schematic: Schematic | undefined;
@@ -412,7 +413,9 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
         `Unknown schematic: ${escapeName(schematicName)}.` +
           (suggestion === undefined ? '' : ` Did you mean \`${suggestion}\`?`),
       );
-      printSchematics(await detectPlugins(deps.fs, dir), deps.log);
+      // The listing follows the bare form's stderr path: a usage error prints
+      // its guidance where the exit code sends it.
+      printSchematics(await detectPlugins(deps.fs, dir), deps.error);
       return EXIT_USAGE;
     }
 

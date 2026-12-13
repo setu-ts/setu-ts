@@ -1,11 +1,24 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdir, mkdtemp, open, rm, symlink, writeFile, type FileHandle } from 'node:fs/promises';
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+  type FileHandle,
+} from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
+  lstatRegularFile,
   readRegularFile,
   regularFileFlags,
+  renameFile,
   withRegularFileReads,
 } from '../../../src/utils/node-regular-file.ts';
 import { MAX_EXISTING_FILE_BYTES } from '../../../src/utils/file-writer.ts';
@@ -69,12 +82,12 @@ describe('Node bounded reader', () => {
   );
 
   it.skipIf(process.platform === 'win32')(
-    'refuses a symlink to /dev/zero promptly',
+    'refuses a symbolic link without reading the target',
     async () => {
       const path = `${root}/device`;
-      await symlink('/dev/zero', path);
       const probePath = `${root}/handle-probe`;
       await writeFile(probePath, '');
+      await symlink(probePath, path);
       const probe = await open(probePath, 'r');
       const prototype = Object.getPrototypeOf(probe) as Pick<FileHandle, 'read'>;
       await probe.close();
@@ -123,5 +136,172 @@ describe('Node bounded reader', () => {
     expect(withRegularFileReads(withoutOptionals).realPath).toBeUndefined();
     expect(withRegularFileReads(withoutOptionals).readStream).toBeUndefined();
     expect(wrapped.readRegularFile).toBe(readRegularFile);
+  });
+});
+
+describe('renameFile and the regular-leaf check', () => {
+  it('moves a regular file and leaves nothing at the source', async () => {
+    const from = `${root}/movable`;
+    const to = `${root}/sub/moved`;
+    await mkdir(`${root}/sub`, { recursive: true });
+    await writeFile(from, 'moved body');
+    await renameFile(from, to);
+    await expect(lstat(from)).rejects.toThrow();
+    expect(await readFile(to, 'utf8')).toBe('moved body');
+  });
+
+  it('refuses an existing destination with EEXIST and replaces nothing', async () => {
+    const from = `${root}/incoming`;
+    const to = `${root}/kept`;
+    await writeFile(from, 'incoming');
+    await writeFile(to, 'kept');
+    const refusal = await renameFile(from, to).catch((cause: unknown) => cause);
+    expect(refusal).toBeInstanceOf(Error);
+    expect((refusal as { code?: string }).code).toBe('EEXIST');
+    expect(await readFile(to, 'utf8')).toBe('kept');
+    expect(await readFile(from, 'utf8')).toBe('incoming');
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses a FIFO at the source without opening it',
+    { timeout: 1500 },
+    async () => {
+      const path = `${root}/move-pipe`;
+      const target = `${root}/move-target`;
+      await exec('mkfifo', [path]);
+      await renameFile(path, target).catch(() => undefined);
+      await expect(lstat(target)).rejects.toThrow();
+      expect((await lstat(path)).isFile()).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses a symbolic link at the source without following it',
+    { timeout: 1500 },
+    async () => {
+      const target = `${root}/link-body`;
+      const from = `${root}/link`;
+      const to = `${root}/link-moved`;
+      await writeFile(target, 'body');
+      await symlink(target, from);
+      await renameFile(from, to).catch(() => undefined);
+      await expect(lstat(to)).rejects.toThrow();
+      expect((await lstat(from)).isSymbolicLink()).toBe(true);
+      expect(await readFile(target, 'utf8')).toBe('body');
+    },
+  );
+
+  it('checks the leaf by its own metadata, never opening it', async () => {
+    const regular = `${root}/leaf-regular`;
+    await writeFile(regular, 'x');
+    await expect(lstatRegularFile(regular)).resolves.toBeUndefined();
+    await expect(lstatRegularFile(`${root}/leaf-missing`)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    const injected = { lstat: () => Promise.resolve({ isFile: () => false }) };
+    await expect(lstatRegularFile(`${root}/leaf-special`, injected)).rejects.toThrow(
+      'expected a regular file',
+    );
+    await expect(
+      renameFile(`${root}/leaf-special`, `${root}/leaf-moved`, {
+        lstat: injected.lstat,
+        rename: () => Promise.reject(new Error('rename must not be reached')),
+      }),
+    ).rejects.toThrow('expected a regular file to move');
+    const refusingDestination = {
+      lstat: (path: string) =>
+        path === `${root}/leaf-dest`
+          ? Promise.reject(
+              Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }),
+            )
+          : Promise.resolve({ isFile: () => true }),
+      rename: () => Promise.reject(new Error('rename must not be reached')),
+    };
+    await expect(
+      renameFile(`${root}/leaf-regular`, `${root}/leaf-dest`, refusingDestination),
+    ).rejects.toMatchObject({ code: 'EACCES' });
+  });
+});
+
+describe('readRegularFile ENXIO mapping', () => {
+  const enxio = Object.assign(new Error('ENXIO: no such device or address'), { code: 'ENXIO' });
+  const injectedIo = (lstat: () => Promise<{ isFile: () => boolean }>) =>
+    ({
+      open: () => Promise.reject(enxio),
+      lstat,
+    }) as unknown as {
+      open: (path: string, flags: number) => Promise<FileHandle>;
+      lstat: (path: string) => Promise<{ isFile(): boolean }>;
+    };
+
+  it('refuses a special file that answered ENXIO', async () => {
+    await expect(
+      readRegularFile(
+        `${root}/enxio-special`,
+        10,
+        injectedIo(() => Promise.resolve({ isFile: () => false })),
+      ),
+    ).rejects.toThrow('expected a regular file at most 1 MiB');
+  });
+
+  it('keeps the ENXIO of a regular file', async () => {
+    await expect(
+      readRegularFile(
+        `${root}/enxio-regular`,
+        10,
+        injectedIo(() => Promise.resolve({ isFile: () => true })),
+      ),
+    ).rejects.toBe(enxio);
+  });
+
+  it('keeps the ENXIO when the leaf metadata cannot be read', async () => {
+    await expect(
+      readRegularFile(
+        `${root}/enxio-unreadable`,
+        10,
+        injectedIo(() => Promise.reject(new Error('metadata refused'))),
+      ),
+    ).rejects.toBe(enxio);
+  });
+});
+
+describe('canWrite and directoryOwnership on the wrapped filesystem', () => {
+  it('answers writable, creatable and unwritable paths', { timeout: 1500 }, async () => {
+    const wrapped = withRegularFileReads(createFakeFs());
+    const writableFile = `${root}/writable.txt`;
+    await writeFile(writableFile, 'x');
+    expect(await wrapped.canWrite!(writableFile)).toBe(true);
+    // A missing file in a writable directory is created, so it is writable.
+    expect(await wrapped.canWrite!(`${root}/absent.txt`)).toBe(true);
+    const owned = await wrapped.directoryOwnership!(writableFile);
+    expect(owned.uid).toBe(process.getuid?.());
+    expect(owned.isSymbolicLink).toBe(false);
+    expect(owned.isDirectory).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'answers false for a file in an unwritable directory',
+    { timeout: 1500 },
+    async () => {
+      const wrapped = withRegularFileReads(createFakeFs());
+      const dir = `${root}/locked-dir`;
+      await mkdir(dir);
+      await chmod(dir, 0o500);
+      try {
+        expect(await wrapped.canWrite!(`${dir}/file`)).toBe(false);
+      } finally {
+        await chmod(dir, 0o700);
+      }
+    },
+  );
+
+  it('describes a link as a link and a directory as a directory', async () => {
+    const wrapped = withRegularFileReads(createFakeFs());
+    const file = `${root}/owned.txt`;
+    await writeFile(file, 'x');
+    const link = `${root}/owned-link`;
+    await symlink(file, link);
+    expect((await wrapped.directoryOwnership!(link)).isSymbolicLink).toBe(true);
+    expect((await wrapped.directoryOwnership!(root)).isDirectory).toBe(true);
   });
 });

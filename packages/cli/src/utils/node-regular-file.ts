@@ -24,21 +24,44 @@ export function regularFileFlags(flags: {
  * refused rather than followed (M120 audit F1 — a pull request linking a
  * manifest to a host file made the CLI read it and echo part of it in a parse
  * error). Linked DIRECTORIES above it are the callers' `assertInsideProject`.
+ * A non-blocking open also lets the handle check refuse a FIFO without a writer.
+ * When a special file fails to open, a no-follow metadata check distinguishes
+ * a file-type refusal from an errno on a regular file.
+ *
+ * @param path - The file to open
+ * @param maxBytes - The maximum number of bytes to accept
+ * @param io - Open and metadata operations, defaulting to the Node filesystem
+ * @returns The bytes read through the regular file handle
  */
-export async function readRegularFile(path: string, maxBytes: number): Promise<Uint8Array> {
-  const handle = await open(path, regularFileFlags(constants) | (constants.O_NOFOLLOW ?? 0)).catch(
-    (cause: unknown) => {
-      if (cause instanceof Error && 'code' in cause && cause.code === 'ELOOP') {
-        throw new Error(`${path}: is a symbolic link; Setu does not read through links`, {
-          cause,
-        });
+export async function readRegularFile(
+  path: string,
+  maxBytes: number,
+  io: {
+    readonly open: (path: string, flags: number) => Promise<FileHandle>;
+    readonly lstat: (path: string) => Promise<{ isFile(): boolean }>;
+  } = { open, lstat },
+): Promise<Uint8Array> {
+  const regularFileRefusal = `${path}: expected a regular file at most 1 MiB`;
+  const handle = await io
+    .open(path, regularFileFlags(constants) | (constants.O_NOFOLLOW ?? 0))
+    .catch(async (cause: unknown) => {
+      if (cause instanceof Error && 'code' in cause) {
+        if (cause.code === 'ELOOP') {
+          throw new Error(`${path}: is a symbolic link; Setu does not read through links`, {
+            cause,
+          });
+        }
+        if (cause.code === 'ENXIO' || cause.code === 'EOPNOTSUPP') {
+          // Some filesystems also reject regular files with these codes.
+          const stat = await io.lstat(path).catch(() => undefined);
+          if (stat !== undefined && !stat.isFile()) throw new Error(regularFileRefusal, { cause });
+        }
       }
       throw cause;
-    },
-  );
+    });
   try {
     const stat = await handle.stat();
-    if (!stat.isFile()) throw new Error(`${path}: expected a regular file at most 1 MiB`);
+    if (!stat.isFile()) throw new Error(regularFileRefusal);
     const bytes = new Uint8Array(maxBytes + 1);
     let length = 0;
     while (length < bytes.length) {
@@ -46,7 +69,7 @@ export async function readRegularFile(path: string, maxBytes: number): Promise<U
       if (bytesRead === 0) break;
       length += bytesRead;
     }
-    if (length > maxBytes) throw new Error(`${path}: expected a regular file at most 1 MiB`);
+    if (length > maxBytes) throw new Error(regularFileRefusal);
     return bytes.subarray(0, length);
   } finally {
     await handle.close();
@@ -395,6 +418,72 @@ async function removeTemp(temp: string): Promise<void> {
   });
 }
 
+/**
+ * Moves a regular file by rename.
+ *
+ * Rules, from metadata only — nothing is opened: `lstat` on the source refuses
+ * anything that is not a regular file, so a link at the source is never followed
+ * and a FIFO is never opened, and `lstat` on the destination refuses with EEXIST
+ * when anything is already there, so an existing entry is never replaced. Race
+ * limits, honestly: both checks are plain metadata reads, and between them and
+ * the rename another process can still create the destination, which POSIX
+ * rename then replaces, remove the source, which the rename then reports with
+ * its ENOENT, or replace the source, whose replacement the rename then moves.
+ * The journal's undo is this same checked reverse rename, so it puts a moved
+ * regular file back when the original path is still free, and otherwise refuses
+ * and reports the failure; its checks have the same race as the move's. Nothing
+ * here locks.
+ *
+ * @param from - The file to move
+ * @param to - The destination that must not exist
+ * @param io - Metadata and rename operations, defaulting to the Node filesystem
+ * @throws {Error} With errno EEXIST when the destination exists, and a plain
+ *   refusal when the source is not a regular file; the filesystem's own EXDEV is
+ *   surfaced for the caller's copy fallback.
+ */
+export async function renameFile(
+  from: string,
+  to: string,
+  io: {
+    readonly lstat: (path: string) => Promise<{ isFile(): boolean }>;
+    readonly rename: (from: string, to: string) => Promise<void>;
+  } = { lstat, rename },
+): Promise<void> {
+  const source = await io.lstat(from);
+  if (!source.isFile()) {
+    throw new Error(`${from}: expected a regular file to move; Setu does not move anything else`);
+  }
+  const destination = await io.lstat(to).catch((cause: unknown) => {
+    if (cause instanceof Error && 'code' in cause && cause.code === 'ENOENT') return undefined;
+    throw cause;
+  });
+  if (destination !== undefined) {
+    throw Object.assign(new Error(`${to}: destination exists; Setu does not replace it`), {
+      code: 'EEXIST',
+    });
+  }
+  await io.rename(from, to);
+}
+
+/**
+ * Refuses anything whose own metadata is not a regular file's.
+ *
+ * The leaf's `lstat`, never a link's target and never an open, so a FIFO is
+ * refused without the open that would block on a writer, and a link at the path
+ * is refused rather than followed. A missing path surfaces its ENOENT.
+ *
+ * @param path - The path to check
+ * @param io - Metadata operations, defaulting to the Node filesystem
+ * @throws The ENOENT of a missing path, or the not-a-regular-file refusal
+ */
+export async function lstatRegularFile(
+  path: string,
+  io: { readonly lstat: (path: string) => Promise<{ isFile(): boolean }> } = { lstat },
+): Promise<void> {
+  const stat = await io.lstat(path);
+  if (!stat.isFile()) throw new Error(`${path}: expected a regular file`);
+}
+
 /** Keeps adapter methods bound to their original receiver when adding the CLI capability. */
 export function withRegularFileReads(fs: IFileSystem): ICliFileSystem {
   return {
@@ -410,6 +499,8 @@ export function withRegularFileReads(fs: IFileSystem): ICliFileSystem {
     readRegularFile,
     writeRegularFile,
     createNewFile,
+    renameFile,
+    lstatRegularFile,
     canWrite: async (path: string) => {
       // The writer always creates a temp file beside the target and renames it
       // over, so the directory must be writable even when the target is.

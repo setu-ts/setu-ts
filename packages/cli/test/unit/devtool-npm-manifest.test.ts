@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { planNodeDevtool, nodeDevtoolDevScript } from '../../src/devtool/npm-manifest.ts';
+import {
+  nodeDevtoolEnvFileFlag,
+  nodeDevtoolDevScript,
+  planNodeDevtool,
+} from '../../src/devtool/npm-manifest.ts';
 import { FRAMEWORK_RANGE } from '../../src/templates/framework-specifier.ts';
 
 const plugin = '@setu-ts/diagnostics-plugin';
@@ -9,6 +13,88 @@ const complete = {
   scripts: { dev: NODE_DEVTOOL_DEV_SCRIPT },
   devDependencies: { ...base.devDependencies, [plugin]: FRAMEWORK_RANGE },
 };
+
+describe('nodeDevtoolEnvFileFlag', () => {
+  it('defaults to .env and reverses the list, because a later Node flag wins', () => {
+    expect(nodeDevtoolEnvFileFlag()).toBe('--env-file-if-exists=.env ');
+    expect(nodeDevtoolEnvFileFlag(['.env'])).toBe('--env-file-if-exists=.env ');
+    // ConfigPlugin: the first file wins. Node: the last flag wins. Reversed.
+    expect(nodeDevtoolEnvFileFlag(['local.env', '.env'])).toBe(
+      '--env-file-if-exists=.env --env-file-if-exists=local.env ',
+    );
+    expect(nodeDevtoolEnvFileFlag([])).toBe('');
+  });
+});
+
+describe('planNodeDevtool setu-shaped dev scripts', () => {
+  // Rows 1 and 4 are shapes git history shows the CLI writing (M126c: the bare
+  // tsx line; M140d: the preload and the dotenv flags). Rows 2-3 and 5 are
+  // hand-written lines in the same grammar, or the M140d shape checked against
+  // a flag list this run does not compute: the shape alone does not say who
+  // wrote it, which is the point.
+  const earlier: readonly { script: string; envFileFlag?: string }[] = [
+    { script: 'tsx main.dev.ts' },
+    { script: 'tsx --import ./instrumentation.mjs main.dev.ts' },
+    { script: 'tsx --env-file-if-exists=.env main.dev.ts' },
+    {
+      script:
+        'tsx --import ./instrumentation.mjs --env-file-if-exists=.env --env-file-if-exists=.env.local main.dev.ts',
+    },
+    {
+      script: 'tsx --import ./instrumentation.mjs --env-file-if-exists=.env main.dev.ts',
+      envFileFlag: '--env-file-if-exists=local.env ',
+    },
+  ];
+  for (const { script, envFileFlag } of earlier) {
+    it(`refuses ${script} as a setu-shaped script, showing the line to use`, () => {
+      const result = planNodeDevtool(
+        JSON.stringify({ ...base, scripts: { dev: script } }),
+        'package.json',
+        envFileFlag ?? '--env-file-if-exists=.env ',
+      );
+      expect(result.ok).toBe(false);
+      if (result.ok) throw new Error('expected a refusal');
+      expect(result.message).toContain(`current: ${script}`);
+      expect(result.message).toContain('has the shape `setu` writes');
+      expect(result.message).toContain(
+        `use instead: ${nodeDevtoolDevScript(envFileFlag ?? '--env-file-if-exists=.env ')}`,
+      );
+      expect(result.message).not.toContain('A script you wrote is yours');
+    });
+  }
+
+  it('refuses the current script when envFilePath changed since it was written', () => {
+    // The current CLI wrote this line for `.env`; the config now lists two
+    // files, so the recomputed line differs. The refusal must not claim the
+    // developer hand-wrote it.
+    const current = nodeDevtoolDevScript(nodeDevtoolEnvFileFlag(['.env']));
+    const needed = nodeDevtoolDevScript(nodeDevtoolEnvFileFlag(['local.env', '.env']));
+    const result = planNodeDevtool(
+      JSON.stringify({ ...base, scripts: { dev: current } }),
+      'package.json',
+      nodeDevtoolEnvFileFlag(['local.env', '.env']),
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error('expected a refusal');
+    expect(result.message).toContain(`current: ${current}`);
+    expect(result.message).toContain('change to `envFilePath`');
+    expect(result.message).toContain(`use instead: ${needed}`);
+    expect(result.message).not.toContain('A script you wrote is yours');
+  });
+
+  it('keeps the developer-owned wording byte for byte', () => {
+    expect(
+      planNodeDevtool(JSON.stringify({ ...base, scripts: { dev: 'my-server' } })),
+    ).toStrictEqual({
+      ok: false,
+      message:
+        `Refusing to replace the existing "dev" script in package.json:\n` +
+        `  current: my-server\n` +
+        `  would write: ${NODE_DEVTOOL_DEV_SCRIPT}\n` +
+        `A script you wrote is yours to change; update it to match, or remove it, and run this again.`,
+    });
+  });
+});
 
 describe('planNodeDevtool manifest shapes', () => {
   const rows: readonly {

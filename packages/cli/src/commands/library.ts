@@ -47,11 +47,7 @@ import {
   BUNFIG_FILE,
   planBunWorkspaceLinker,
 } from '../workspace/library.ts';
-import {
-  manifestProblemDetail,
-  readWorkspaceManifest,
-  WORKSPACE_MANIFEST,
-} from '../workspace/manifest.ts';
+import { reportUnusableWorkspace, readWorkspaceManifest } from '../workspace/manifest.ts';
 import { planRootWorkspaceGlob } from '../workspace/root-manifest.ts';
 import { workspaceProfile } from '../workspace/runtime-profile.ts';
 
@@ -148,17 +144,12 @@ export async function runLibraryCommand(
   // refused outside one rather than producing a directory nothing can reach.
   const read = await readWorkspaceManifest(deps.fs, deps.dir);
   if (!read.ok) {
-    deps.error(
-      `No usable ${WORKSPACE_MANIFEST} in ${escapeName(
-        deps.dir,
-      )}, so this is not a Setu workspace.`,
-    );
-    const detail = manifestProblemDetail(read.problem);
-    if (detail !== undefined) deps.error(detail);
-    deps.error(
-      `A library is resolved by the workspace, so it needs one: create it with ` +
-        `\`${PROGRAM_NAME} new <name> --workspace\`.`,
-    );
+    reportUnusableWorkspace(deps.dir, read.problem, deps.error);
+    if (read.problem.kind === 'absent' || read.problem.kind === 'malformed')
+      deps.error(
+        `A library is resolved by the workspace, so it needs one: create it with ` +
+          `\`${PROGRAM_NAME} new <name> --workspace\`.`,
+      );
     return EXIT_ERROR;
   }
 

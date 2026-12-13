@@ -56,6 +56,7 @@ function harness(seed: Readonly<Record<string, string>> = {}): Harness {
     err,
     run: (argv, load) =>
       runGenerateCommand(parseArgs(argv), {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/app',
         // Fixed clock: the migration schematic's filename must be deterministic.
@@ -77,6 +78,7 @@ function bareHarness(seed: Readonly<Record<string, string>> = {}): Harness {
     err,
     run: (argv, load) =>
       runGenerateCommand(parseArgs(argv), {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/app',
         now: () => 0,
@@ -346,13 +348,17 @@ describe('runGenerateCommand', () => {
   });
 
   describe('usage errors', () => {
-    it('lists the schematics on the log sink and exits 0 when none is named', async () => {
-      // Bare `generate` is informational by decision: it prints exactly the
-      // text `--help` prints, so the error exit contradicted its own output.
-      // A missing name, an unknown schematic, and over-arity still exit 2.
+    it('prints bare generate usage and the schematic list on stderr with exit 2', async () => {
       const h = harness();
-      expect(await h.run([]), h.err.text()).toBe(0);
-      expect(h.out.text()).toContain('Usage: setu generate <schematic> <name>');
+      expect(await h.run([])).toBe(2);
+      expect(h.err.text()).toContain('Usage: setu generate <schematic> <name>');
+      expect(h.err.text()).toContain('Schematics:');
+      expect(h.out.text()).toBe('');
+    });
+
+    it.each(['--help', '-h'])('prints generate %s on stdout with exit 0', async (flag) => {
+      const h = harness();
+      expect(await h.run([flag])).toBe(0);
       expect(h.out.text()).toContain('Schematics:');
       expect(h.err.text()).toBe('');
     });
@@ -375,10 +381,11 @@ describe('runGenerateCommand', () => {
       });
     }
 
-    it('still lists on the bare arm when --runtime is a valid target', async () => {
+    it('prints bare usage on stderr when --runtime is a valid target', async () => {
       const h = harness();
-      expect(await h.run(['--runtime', 'bun'])).toBe(0);
-      expect(h.out.text()).toContain('Schematics:');
+      expect(await h.run(['--runtime', 'bun'])).toBe(2);
+      expect(h.err.text()).toContain('Schematics:');
+      expect(h.out.text()).toBe('');
     });
 
     it('returns 0 for --help', async () => {
@@ -418,6 +425,10 @@ describe('runGenerateCommand', () => {
       const h = harness();
       expect(await h.run(['nonsense', 'thing'])).toBe(2);
       expect(h.err.text()).toContain('Unknown schematic: nonsense');
+      // The listing follows the bare form's stderr path: a usage error prints
+      // its guidance where the exit code sends it.
+      expect(h.err.text()).toContain('Schematics:');
+      expect(h.out.text()).toBe('');
     });
 
     it('returns 2 for an inherited property name rather than crashing', async () => {
@@ -551,6 +562,7 @@ describe('runGenerateCommand', () => {
     const fs = createFakeFs({ '/app/deno.json': '{}' });
     const err = createRecorder();
     const code = await runGenerateCommand(parseArgs(['service', 'billing']), {
+      warnAboutAncestorManifest: () => {},
       fs: {
         ...fs,
         writeFile: (path, bytes) =>
@@ -571,6 +583,7 @@ describe('runGenerateCommand', () => {
     const fs = createFakeFs({ '/app/package.json': '{}', '/app/bun.lock': '' });
     const err = createRecorder();
     const code = await runGenerateCommand(parseArgs(['service', 'billing']), {
+      warnAboutAncestorManifest: () => {},
       fs: {
         ...fs,
         stat: (path: string) =>
@@ -691,6 +704,7 @@ describe('runGenerateCommand', () => {
     const fs = createFakeFs({ '/app/deno.json': '{}' });
     const err = createRecorder();
     const code = await runGenerateCommand(parseArgs(['service', 'billing']), {
+      warnAboutAncestorManifest: () => {},
       fs: {
         ...fs,
         writeFile: (path, bytes) =>
@@ -868,6 +882,7 @@ describe('the app verb', () => {
     });
     expect(await h.run(['app', 'orders', '--dir', '/elsewhere'])).toBe(0);
     expect(h.fs.has('/elsewhere/apps/orders/main.ts')).toBe(true);
+    expect(h.out.text()).toContain('cd ../elsewhere/apps/orders');
   });
 
   it('prints its own usage under --help, not the schematic list', async () => {
@@ -1077,6 +1092,7 @@ describe('bounded read of a managed file (L1 audit)', () => {
       err,
       run: (argv, load) =>
         runGenerateCommand(parseArgs(argv), {
+          warnAboutAncestorManifest: () => {},
           fs: {
             ...fs,
             stat: (path) =>

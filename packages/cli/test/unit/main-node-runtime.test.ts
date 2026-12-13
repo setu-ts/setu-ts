@@ -234,3 +234,117 @@ it.skipIf('Deno' in globalThis || 'bun' in process.versions)(
     }
   },
 );
+
+it.each([
+  [true, undefined, true],
+  [true, '', true],
+  [true, '0', true],
+  [true, 'false', true],
+  [true, 'FaLsE', true],
+  [true, 'true', false],
+  [true, 'TRUE', false],
+  [true, '1', false],
+  [false, '', false],
+])('gates both commands with TTY %s and CI %j (prompts %s)', async (tty, ci, prompts) => {
+  for (const args of [
+    ['new', 'demo'],
+    ['add', 'cache'],
+  ]) {
+    const prompt = vi.fn(() => Promise.resolve(''));
+    const host = {
+      args,
+      cwd: () => '/work',
+      isTerminal: () => tty,
+      prompt,
+      log: () => {},
+      error: () => {},
+      portAvailable: () => Promise.resolve(true),
+      ...(ci === undefined ? {} : { ci }),
+    };
+    const fs = createFakeFs({ '/work/package.json': '{}' });
+    expect(await runMain({ fs, now: () => 0, hrtime: () => 0 }, host)).toBe(0);
+    expect(prompt.mock.calls.length > 0).toBe(prompts);
+  }
+});
+
+it('rejects an invalid typed Workers name at the name question and accepts the retry', async () => {
+  const fs = createFakeFs();
+  const messages: string[] = [];
+  const answers = ['bad.name', 'good-name'];
+  const prompt = vi.fn((question: string) => {
+    messages.push(question);
+    return Promise.resolve(answers.shift() ?? null);
+  });
+  const host: MainProcess = {
+    args: ['new', '--runtime', 'cloudflare-workers', '--template', 'rest', '--style', 'functional'],
+    cwd: () => '/work',
+    isTerminal: () => true,
+    prompt,
+    log: () => {},
+    error: (line) => messages.push(line),
+    portAvailable: () => Promise.resolve(true),
+  };
+  expect(await runMain({ fs, now: () => 0, hrtime: () => 0 }, host)).toBe(0);
+  expect(messages).toEqual([
+    'Project name? ',
+    expect.stringContaining('Invalid Workers project name: "bad.name"'),
+    'Project name? ',
+  ]);
+  expect(fs.has('/work/good-name/wrangler.toml')).toBe(true);
+});
+
+it('refuses a Workers name as soon as that runtime is chosen', async () => {
+  const fs = createFakeFs();
+  const err = createRecorder();
+  const prompt = vi.fn(() => Promise.resolve('cloudflare-workers'));
+  const host: MainProcess = {
+    args: ['new', 'bad.name'],
+    cwd: () => '/work',
+    isTerminal: () => true,
+    prompt,
+    log: () => {},
+    error: err.sink,
+    portAvailable: () => Promise.resolve(true),
+  };
+  expect(await runMain({ fs, now: () => 0, hrtime: () => 0 }, host)).toBe(2);
+  expect(prompt.mock.calls).toHaveLength(1);
+  expect(err.text()).toContain('Invalid Workers project name');
+  expect(fs.writes).toEqual([]);
+});
+
+it('cancels an unanswered project name without asking later questions', async () => {
+  const fs = createFakeFs();
+  const err = createRecorder();
+  const prompt = vi.fn(() => Promise.resolve(null));
+  const host: MainProcess = {
+    args: ['new'],
+    cwd: () => '/work',
+    isTerminal: () => true,
+    prompt,
+    log: () => {},
+    error: err.sink,
+    portAvailable: () => Promise.resolve(true),
+  };
+  expect(await runMain({ fs, now: () => 0, hrtime: () => 0 }, host)).toBe(130);
+  expect(prompt.mock.calls).toHaveLength(1);
+  expect(err.lines).toEqual(['Cancelled; nothing was written.']);
+  expect(fs.writes).toEqual([]);
+});
+
+it('takes the CI value from the real Node environment', () => {
+  vi.stubEnv('CI', 'TRUE');
+  const set = nodeProcess();
+  try {
+    expect(set.ci).toBe('TRUE');
+    vi.stubEnv('CI', undefined);
+    const unset = nodeProcess();
+    try {
+      expect(unset.ci).toBeUndefined();
+    } finally {
+      unset.dispose?.();
+    }
+  } finally {
+    set.dispose?.();
+    vi.unstubAllEnvs();
+  }
+});

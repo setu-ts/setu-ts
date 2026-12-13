@@ -55,7 +55,13 @@ function harness(rootDev: string) {
     log,
     err,
     run: (argv: readonly string[]) =>
-      runDevtoolCommand(parseArgs(argv), { fs, cwd: '/ws', log: log.sink, error: err.sink }),
+      runDevtoolCommand(parseArgs(argv), {
+        warnAboutAncestorManifest: () => {},
+        fs,
+        cwd: '/ws',
+        log: log.sink,
+        error: err.sink,
+      }),
   };
 }
 
@@ -92,7 +98,13 @@ describe('the devtool manifest merge', () => {
       const log = createRecorder();
       const error = createRecorder();
       const args = ['enable', ...(member ? ['a'] : [])];
-      const deps = { fs, cwd: '/ws', log: log.sink, error: error.sink };
+      const deps = {
+        warnAboutAncestorManifest: () => {},
+        fs,
+        cwd: '/ws',
+        log: log.sink,
+        error: error.sink,
+      };
       expect(await runDevtoolCommand(parseArgs([...args, '--dry-run']), deps), error.text()).toBe(
         0,
       );
@@ -141,6 +153,7 @@ describe('the devtool manifest merge', () => {
     const err = createRecorder();
     expect(
       await runDevtoolCommand(parseArgs(['enable']), {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/ws',
         log: log.sink,

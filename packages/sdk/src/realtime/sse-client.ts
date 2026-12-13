@@ -12,6 +12,7 @@ import type {
   SseReconnectOptions,
 } from './sse-contracts.ts';
 import { SseFrameParser } from './sse-frame-parser.ts';
+import { STABLE_CONNECTION_MS } from './websocket-contracts.ts';
 
 const DEFAULT_RECONNECT_DELAY_MS = 1_000;
 const DEFAULT_MAX_RECONNECT_DELAY_MS = 30_000;
@@ -31,6 +32,7 @@ class SseClient<TEvents extends SseEventMap> implements ISseClient {
   #state: SseClientState = 'connecting';
   #lastEventId: string | undefined;
   #serverRetryMs: number | undefined;
+  #openedAt: number | undefined;
 
   constructor(options: SseClientOptions<TEvents>, timing: IClientTiming) {
     this.#validate(options.reconnect);
@@ -55,23 +57,30 @@ class SseClient<TEvents extends SseEventMap> implements ISseClient {
   }
 
   async #run(): Promise<void> {
+    const baseDelay = this.#options.reconnect?.delayMs ?? DEFAULT_RECONNECT_DELAY_MS;
+    const maxDelay = this.#options.reconnect?.maxDelayMs ?? DEFAULT_MAX_RECONNECT_DELAY_MS;
     let attempts = 0;
-    let delay = this.#options.reconnect?.delayMs ?? DEFAULT_RECONNECT_DELAY_MS;
+    let delay = baseDelay;
     while (!this.#isClosed()) {
+      this.#openedAt = undefined;
+      let failed = false;
+      let failure: unknown;
       try {
         await this.#consume();
-        // The server controls `retry:` and the parser accepts any safe integer,
-        // so an unclamped hint both breaks the documented `maxDelayMs` bound and
-        // overflows a 32-bit timer, which fires immediately — a hot reconnect
-        // loop driven by the peer. The configured ceiling governs it.
-        delay = Math.min(
-          this.#serverRetryMs ?? this.#options.reconnect?.delayMs ?? DEFAULT_RECONNECT_DELAY_MS,
-          this.#options.reconnect?.maxDelayMs ?? DEFAULT_MAX_RECONNECT_DELAY_MS,
-        );
       } catch (error: unknown) {
         if (this.#isClosed() || isAbortError(error)) return;
-        this.#options.onError?.(error);
+        failed = true;
+        failure = error;
       }
+
+      const stable =
+        this.#openedAt !== undefined && this.#timing.now() - this.#openedAt >= STABLE_CONNECTION_MS;
+      if (stable) attempts = 0;
+      if (stable || !failed) {
+        // A server retry hint can exceed native timer bounds. Apply the configured ceiling.
+        delay = Math.min(this.#serverRetryMs ?? baseDelay, maxDelay);
+      }
+      if (failed) this.#options.onError?.(failure);
 
       if (this.#isClosed() || !this.#canReconnect(attempts)) {
         this.close();
@@ -84,10 +93,7 @@ class SseClient<TEvents extends SseEventMap> implements ISseClient {
       } catch {
         return;
       }
-      delay = Math.min(
-        delay * 2,
-        this.#options.reconnect?.maxDelayMs ?? DEFAULT_MAX_RECONNECT_DELAY_MS,
-      );
+      delay = Math.min(delay * 2, maxDelay);
     }
   }
 
@@ -109,6 +115,7 @@ class SseClient<TEvents extends SseEventMap> implements ISseClient {
       await response.body.cancel().catch(() => {});
       return;
     }
+    this.#openedAt = this.#timing.now();
     this.#setState('open');
     const reader = response.body.getReader();
     const decoder = new TextDecoder();

@@ -31,6 +31,8 @@ import type { IFileSystem } from '@setu-ts/common';
 
 import type { TargetRuntime } from '../constants.ts';
 import { GENERATED_LINE_WIDTH } from '../templates/root-settings.ts';
+import { isMissingPath } from '../utils/filesystem-errors.ts';
+import { RuntimeMarkerUnreadableError } from '../utils/runtime-detector.ts';
 
 /** The root manifest shape a workspace is defined by. */
 export type WorkspaceManifestKind = 'deno' | 'npm';
@@ -407,6 +409,7 @@ export function isWorkspaceRuntime(runtime: TargetRuntime): boolean {
  * @param project - The project directory (absolute)
  * @param member - The planned member directory to probe beside it (absolute)
  * @returns The runtime it is built with
+ * @throws {RuntimeMarkerUnreadableError} When a marker's metadata cannot be inspected
  */
 export async function detectProjectRuntime(
   fs: IFileSystem,
@@ -415,11 +418,24 @@ export async function detectProjectRuntime(
 ): Promise<TargetRuntime> {
   const has = async (name: string): Promise<boolean> => {
     for (const dir of member === undefined ? [project] : [project, member]) {
+      const path = `${dir}/${name}`;
       try {
-        await fs.stat(`${dir}/${name}`);
+        await fs.stat(path);
         return true;
-      } catch {
-        // Absent here; the other directory may still hold it.
+      } catch (cause) {
+        // Absent here; the other directory may still hold it. Only a missing
+        // path is absence: an access error or a link loop decides nothing, and
+        // reading it as absent adopts a Bun project as a Node one. The original
+        // failure rides along as `cause`, so the refusal can print its errno code
+        // in the same shape as every other inspection refusal.
+        if (!isMissingPath(cause)) {
+          const failure = new RuntimeMarkerUnreadableError(
+            path,
+            cause instanceof Error ? cause.message : String(cause),
+          );
+          failure.cause = cause;
+          throw failure;
+        }
       }
     }
     return false;

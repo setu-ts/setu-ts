@@ -29,6 +29,7 @@ function scaffold(host: TemplateHost, extra: Readonly<Record<string, string>> = 
   const err = createRecorder();
   const run = (argv: readonly string[]): Promise<number> =>
     runGenerateCommand(parseArgs(argv), {
+      warnAboutAncestorManifest: () => {},
       fs,
       cwd: '/app',
       now: () => 0,

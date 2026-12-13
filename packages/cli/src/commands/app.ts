@@ -12,9 +12,10 @@
  * @module
  */
 
-import { planNodeDevtool } from '../devtool/npm-manifest.ts';
+import { posix } from 'node:path';
+import { nodeDevtoolEnvFileFlag, planNodeDevtool } from '../devtool/npm-manifest.ts';
 import { reportAgentsHint } from '../utils/agents-hint.ts';
-import { formatForTarget } from '../utils/prettier-format.ts';
+import { formatForWriter } from '../devtool/dev-entry.ts';
 import type { IFileSystem } from '@setu-ts/common';
 
 import type { ParsedArgs } from '../args.ts';
@@ -124,6 +125,8 @@ export interface AppDependencies {
   readonly fs: IFileSystem;
   /** The workspace root to operate on (absolute, already `--dir`-resolved). */
   readonly dir: string;
+  /** Working directory for next-step paths; defaults to the workspace root. @since 0.14.0 */
+  readonly cwd?: string;
   /** Writes a line of normal output. */
   readonly log: (message: string) => void;
   /** Writes a line of error output. */
@@ -132,6 +135,27 @@ export interface AppDependencies {
   readonly portAvailable?: PortProbe;
   /** Cooperative interruption signal checked at write boundaries. */
   readonly interrupt?: AbortSignal;
+}
+
+/**
+ * Renders a scaffold's destination as a path relative to the caller, for the
+ * next-step `cd` line.
+ *
+ * Shell metacharacters are backslash-escaped and a leading `-` is prefixed
+ * with `./`, so the result is normally one working shell word. Characters
+ * that could move the cursor, break the line, or reorder the display are left
+ * to {@linkcode escapeName}, which prints them as `\uXXXX` rather than quoting
+ * them for a shell: the line is display-safe, but the result is not always a
+ * word a shell can run.
+ * @param cwd - The caller's working directory
+ * @param root - The scaffold destination
+ * @returns The relative path for the next-step cd command
+ * @since 0.14.0
+ */
+export function scaffoldCdPath(cwd: string, root: string): string {
+  const path = posix.relative(cwd, root) || '.';
+  const word = path.startsWith('-') ? `./${path}` : path;
+  return escapeName(word.replace(/[^\w./\p{L}\p{N}\p{Cc}\p{Cf}\p{Zl}\p{Zp}-]/gu, '\\$&'));
 }
 
 /**
@@ -270,6 +294,10 @@ function reportNoWorkspace(
       'Refused rather than defaulted: quietly moving every member off the bus this workspace ' +
         'asked for would leave services that cannot reach each other and nothing saying why.',
     );
+    return EXIT_ERROR;
+  }
+  if (problem.kind === 'unreadable') {
+    error(problem.message);
     return EXIT_ERROR;
   }
   const detail = manifestProblemDetail(problem);
@@ -419,7 +447,7 @@ function planMember(
     const plan = planNodeDevtool(
       manifest.contents,
       manifest.path,
-      `--env-file-if-exists=${devHost.manifest?.envFilePath ?? '.env'} `,
+      nodeDevtoolEnvFileFlag([devHost.manifest?.envFilePath ?? '.env']),
     );
     if (!plan.ok) return plan;
     if (plan.contents !== undefined) files[index] = { ...manifest, contents: plan.contents };
@@ -465,9 +493,11 @@ function planMember(
  * planned path for an existing file BEFORE the first write. The regenerated
  * discovery modules and the manifest are {@linkcode GeneratedFile.managed}, so
  * rewriting them is not an overwrite; the member's own source is not, so a name
- * that already has files on disk is still refused.
+ * that already has files on disk is still refused. The next-step path is
+ * relative to the directory the command was invoked from.
  *
  * @param args - Arguments after the `generate` verb, already parsed
+ * @since 0.14.0
  * @param deps - Filesystem, workspace root, and output sinks
  * @returns `0` on success, `1` on a runtime error, `2` on a usage error
  */
@@ -1027,7 +1057,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
     // write the real run does not perform.
     return reportDryRunPlan(
       deps,
-      await formatForTarget(files, profile.runtime, deps.dir, deps.error),
+      await formatForWriter(files, profile.runtime, deps.dir, deps.error),
       deps.dir,
     );
   }
@@ -1044,7 +1074,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
   try {
     const outcomes = await writeFiles(
       deps.fs,
-      await formatForTarget(files, profile.runtime, deps.dir, deps.error),
+      await formatForWriter(files, profile.runtime, deps.dir, deps.error),
       deps.interrupt === undefined
         ? { root: deps.dir }
         : { root: deps.dir, signal: deps.interrupt },
@@ -1069,10 +1099,14 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
   // member has no `deno task`, and a Bun one — which shares npm's manifest shape
   // and none of its commands — would otherwise be told to run `npm start` right
   // after being told to run `bun install`.
-  deps.log(
-    `  ${profile.install} && cd ${joinPath(MEMBERS_DIR, name)} && ` +
-      `${profile.runScript('start:dev')}`,
-  );
+  const cwd = deps.cwd ?? deps.dir;
+  const workspacePath = posix.relative(cwd, deps.dir);
+  const memberPath = scaffoldCdPath(cwd, joinPath(deps.dir, MEMBERS_DIR, name));
+  if (workspacePath !== '') {
+    deps.log(`  Run \`${profile.install}\` in ${escapeName(workspacePath)} first.`);
+  }
+  const install = workspacePath === '' ? `${profile.install} && ` : '';
+  deps.log(`  ${install}cd ${memberPath} && ${profile.runScript('start:dev')}`);
   // The member's `dev` entry exits without the launcher's session pair, so the
   // devtool instruction runs the workspace root's runner, as `devtool enable` prints.
   if (devtoolRequested) {

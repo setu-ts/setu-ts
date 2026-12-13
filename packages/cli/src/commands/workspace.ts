@@ -1,7 +1,12 @@
 /** Workspace maintenance commands. */
 
 import { formatForTarget } from '../utils/prettier-format.ts';
-import { DEVTOOL_ENTRY_MODULE, isDevEntry, renderDevEntry } from '../devtool/dev-entry.ts';
+import {
+  DEVTOOL_ENTRY_MODULE,
+  formatForWriter,
+  isDevEntry,
+  renderDevEntry,
+} from '../devtool/dev-entry.ts';
 import type { IFileSystem } from '@setu-ts/common';
 
 import type { ParsedArgs } from '../args.ts';
@@ -34,7 +39,7 @@ import {
   renderWorkspaceManifest,
   WORKSPACE_MANIFEST,
   type WorkspaceManifest,
-  manifestProblemDetail,
+  reportUnusableWorkspace,
 } from '../workspace/manifest.ts';
 import { assumePortAvailable, type PortProbe } from '../workspace/port-probe.ts';
 import { workspaceProfile } from '../workspace/runtime-profile.ts';
@@ -310,11 +315,7 @@ export async function applyTransportChange(
 ): Promise<number> {
   const manifest = await readWorkspaceManifest(deps.fs, dir);
   if (!manifest.ok) {
-    deps.error(
-      `No usable ${WORKSPACE_MANIFEST} in ${escapeName(dir)}, so this is not a Setu workspace.`,
-    );
-    const detail = manifestProblemDetail(manifest.problem);
-    if (detail !== undefined) deps.error(detail);
+    reportUnusableWorkspace(dir, manifest.problem, deps.error);
     return EXIT_ERROR;
   }
   warn(manifest.warnings);
@@ -439,11 +440,7 @@ export async function runWorkspaceCommand(
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
   const read = await readWorkspaceManifest(deps.fs, dir);
   if (!read.ok) {
-    deps.error(
-      `No usable ${WORKSPACE_MANIFEST} in ${escapeName(dir)}, so this is not a Setu workspace.`,
-    );
-    const detail = manifestProblemDetail(read.problem);
-    if (detail !== undefined) deps.error(detail);
+    reportUnusableWorkspace(dir, read.problem, deps.error);
     return EXIT_ERROR;
   }
   for (const warning of read.warnings) deps.error(`warning: ${warning}`);
@@ -542,14 +539,14 @@ export async function runWorkspaceCommand(
     // Classified from the FORMATTED bytes the real run writes.
     if (await refusedDryRunContainment(deps, files, dir)) return EXIT_ERROR;
     for (const line of advice) deps.log(line);
-    for (const file of await formatForTarget(files, next.runtime, dir, deps.error))
+    for (const file of await formatForWriter(files, next.runtime, dir, deps.error))
       deps.log(await dryRunLine(deps.fs, file));
     return EXIT_OK;
   }
   try {
     const outcomes = await writeFiles(
       deps.fs,
-      await formatForTarget(files, next.runtime, dir, deps.error),
+      await formatForWriter(files, next.runtime, dir, deps.error),
       deps.interrupt === undefined ? { root: dir } : { root: dir, signal: deps.interrupt },
     );
     for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);

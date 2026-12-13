@@ -72,6 +72,7 @@ function harness(seed: Readonly<Record<string, string>> = WIRED): Harness {
     err,
     run: (argv) =>
       runGenerateCommand(parseArgs(argv), {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/app',
         now: () => Date.UTC(2026, 6, 28, 12, 30, 45),
@@ -341,7 +342,14 @@ describe('setu generate, with seams', () => {
     const err = createRecorder();
     const code = await runGenerateCommand(
       parseArgs(['health-indicator', 'external-api', '--dir', '/other']),
-      { fs, cwd: '/app', now: () => 0, log: createRecorder().sink, error: err.sink },
+      {
+        warnAboutAncestorManifest: () => {},
+        fs,
+        cwd: '/app',
+        now: () => 0,
+        log: createRecorder().sink,
+        error: err.sink,
+      },
     );
 
     expect(code).toBe(0);

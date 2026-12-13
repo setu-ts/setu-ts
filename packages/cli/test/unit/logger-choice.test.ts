@@ -164,7 +164,7 @@ describe('scaffold logger choice', () => {
   });
 
   for (const runtime of ['node', 'deno', 'bun', 'cloudflare-workers']) {
-    it(`asks the logger prompt with the ${runtime} default first`, async () => {
+    it(`uses the ${runtime} logger default and asks only when there is a choice`, async () => {
       const menus = new Map<string, readonly string[]>();
       const resolved = await resolveNewChoices(
         parseArgs(['svc', '--runtime', runtime, '--template', 'full-stack']),
@@ -180,7 +180,7 @@ describe('scaffold logger choice', () => {
         () => {},
       );
       expect(menus.get('Logger?')).toEqual(
-        runtime === 'cloudflare-workers' ? ['console'] : ['pino', 'console'],
+        runtime === 'cloudflare-workers' ? undefined : ['pino', 'console'],
       );
       expect(resolved.kind === 'resolved' && resolved.args.flags['logger']).toBe(
         runtime === 'cloudflare-workers' ? 'console' : 'pino',

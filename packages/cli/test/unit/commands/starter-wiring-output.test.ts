@@ -19,6 +19,7 @@ async function scaffold(runtime: 'node' | 'deno' = 'node') {
   const fs = createFakeFs();
   const out: string[] = [];
   const deps = {
+    warnAboutAncestorManifest: () => {},
     secret: generateSecret,
     fs,
     cwd: '/app',

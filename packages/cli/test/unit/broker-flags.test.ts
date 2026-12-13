@@ -86,6 +86,7 @@ function harness(seed: Readonly<Record<string, string>> = {}, portAvailable?: Po
     errText: () => err.text(),
     run: (argv) =>
       runNewCommand(parseArgs(argv), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         fs,
         cwd: '/work',

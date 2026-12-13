@@ -31,6 +31,11 @@ interface SpanHandle {
   recordException(error: Error): void;
   end(): void;
   spanContext?(): SpanContext;
+  /**
+   * OTel's `Span.updateName`, present when the wrapped span can be renamed.
+   * A span without it keeps its start name.
+   */
+  updateName?(name: string): void;
 }
 
 /**
@@ -95,6 +100,19 @@ class OtelSpan implements ISpan {
       for (const [key, value] of Object.entries(attributes)) {
         this.#span.setAttribute(key, value);
       }
+    }
+    return this;
+  }
+
+  /**
+   * Delegates to the wrapped OTel span's `updateName` when it has one (the
+   * OTel API `Span.updateName`), and returns this span for chaining. A
+   * wrapped span without the method keeps its start name — the rename is an
+   * enhancement, never a requirement.
+   */
+  updateName(name: string): this {
+    if (typeof this.#span.updateName === 'function') {
+      this.#span.updateName(name);
     }
     return this;
   }
@@ -233,6 +251,10 @@ class NoopSpan implements ISpan {
   }
 
   setAttributes(_attributes: Readonly<Record<string, SpanAttributeValue>>): this {
+    return this;
+  }
+
+  updateName(_name: string): this {
     return this;
   }
 

@@ -51,6 +51,17 @@ describe('http/contracts — compile-time type fixture', () => {
     expect(req.method).toEqual('POST');
   });
 
+  it('ClientRequest accepts the keyed-header and binary-response fields', () => {
+    const req: ClientRequest = {
+      method: 'POST',
+      path: 'x',
+      idempotencyHeader: 'Idempotency-Key',
+      binaryResponse: true,
+    };
+    expect(req.idempotencyHeader).toEqual('Idempotency-Key');
+    expect(req.binaryResponse).toBe(true);
+  });
+
   it('ClientResponse shape is correct', () => {
     const resp: ClientResponse<{ id: number }> = {
       status: 200,

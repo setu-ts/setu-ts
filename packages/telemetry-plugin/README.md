@@ -208,6 +208,20 @@ Request spans omit query strings and fragments from `http.url` by default. Set
 the supplied policy to each value (`query.<name>`). If redact mode has no policy, the plugin warns
 at registration and continues to omit the query string.
 
+## Server span names
+
+A server span starts as the bare method — `GET` — and is renamed `{method} {route template}`
+(`GET /users/:id`) once the kernel matches a route; `http.route` carries the template, never the raw
+path. The `{method}` part is the request method only when it is one of the known methods — GET,
+HEAD, POST, PUT, PATCH, DELETE, OPTIONS, CONNECT, TRACE, compared case-sensitively — and `HTTP`
+otherwise. A request answered before route dispatch — a 404, or a later global middleware responding
+— keeps the bare-method name and gets no `http.route`, the OpenTelemetry HTTP semantic-conventions
+fallback. The rename runs on the throw path too, before the span ends, and a span whose
+implementation has no `updateName` (the optional `ISpan` member) keeps its start name. The
+`http.method` attribute follows the same rule — the OpenTelemetry `http.request.method` rule,
+applied to the `http.method` key this plugin still emits: an unknown method is recorded as `_OTHER`,
+and its raw value, cut to its first 64 characters, as `http.request.method_original`.
+
 ## Multiple backends
 
 The plugin exports to **one** endpoint. To fan a single trace stream out to several vendors, point
@@ -223,10 +237,13 @@ processor never exports and never throws into OTel — and every finished SAMPLE
 name appears in `operations` is reduced to its approved alias, W3C-validated identifiers,
 relationships, kind, outcome, duration and age before anything is retained. Attributes, events,
 resource labels, tracestate, baggage, exceptions and the raw span name never reach collector state.
-The plugin always registers an `ITraceDiagnosticsSource` under `CAPABILITIES.TRACE_DIAGNOSTICS`:
-without the option it answers `disabled`; with the option under a custom `tracerProviderFactory` or
-without an exporter it answers `unsupported` with the fixed coverage reason. Sampling, context
-activation and export behavior are unchanged. See
+`operations` matches each span's FINAL name: a matched server span carries its
+`{method} {route template}` rename, a request answered before dispatch the bare method — so list
+both forms, not raw paths. A sampler that reads the name at span start sees the bare method. The
+plugin always registers an `ITraceDiagnosticsSource` under `CAPABILITIES.TRACE_DIAGNOSTICS`: without
+the option it answers `disabled`; with the option under a custom `tracerProviderFactory` or without
+an exporter it answers `unsupported` with the fixed coverage reason. Sampling, context activation
+and export behavior are unchanged. See
 [PUBLIC_API.md](https://github.com/setu-ts/setu-ts/blob/main/PUBLIC_API.md#telemetry-setu-tstelemetry-plugin)
 and `docs/diagnostics-protocol.md`.
 

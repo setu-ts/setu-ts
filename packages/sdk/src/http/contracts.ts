@@ -34,7 +34,7 @@ export type ClientRetryPolicy = RetryPolicy & {
 // ---------------------------------------------------------------------------
 
 /**
- * An outbound JSON request described by application or generated code.
+ * An outbound HTTP request described by application or generated code.
  *
  * @since 0.1.0
  */
@@ -66,6 +66,36 @@ export interface ClientRequest<TBody = unknown> {
    * request retryable on any method and on `409`.
    */
   readonly idempotencyKey?: string;
+
+  /**
+   * The header name under which the server requires an idempotency key.
+   *
+   * When set, the request is keyed on EVERY method (whether or not
+   * `ClientOptions.idempotency` is configured or lists the method), and exactly
+   * one header carries the key. The key is, in order: the caller's
+   * {@linkcode idempotencyKey}; else the value of this header in `headers`
+   * (validated; a value that comes only from `ClientOptions.headers` is never
+   * used); else one from `ClientOptions.idempotency.generateKey` or the default
+   * generator. An invalid header name throws a `RangeError` before any network
+   * call.
+   *
+   * @since 0.14.0
+   */
+  readonly idempotencyHeader?: string;
+
+  /**
+   * Read a non-JSON 2xx response body as a {@linkcode Blob} and return it as
+   * `data`, instead of leaving `data` undefined.
+   *
+   * JSON content types (`application/json`, any `+json`) are still parsed;
+   * `text/event-stream` is never read whole (the body is cancelled and `data`
+   * stays undefined). `data` also stays undefined for `204`, `205`, a `HEAD`
+   * request, and a `Content-Length: 0` response. A failed read is marked
+   * executed, so a keyed non-safe request is not retried.
+   *
+   * @since 0.14.0
+   */
+  readonly binaryResponse?: boolean;
 
   /** Abort signal that cancels fetches and queued waits. */
   readonly signal?: AbortSignal;
@@ -100,7 +130,13 @@ export interface ClientResponse<T> {
   /** Response headers. */
   readonly headers: Headers;
 
-  /** Parsed JSON body. `undefined` for 204 or empty responses. */
+  /**
+   * Parsed body: JSON for a JSON content type, or a {@linkcode Blob} when
+   * {@linkcode ClientRequest.binaryResponse} is set and the content type is
+   * neither JSON nor an event stream. `undefined` for `204`/`205`, a `HEAD`
+   * request, a `Content-Length: 0` response, an empty JSON body, and any
+   * non-JSON content type without `binaryResponse`.
+   */
   readonly data: T | undefined;
 }
 
@@ -131,8 +167,9 @@ export interface ClientRequestContext {
 export type ClientRequestInterceptor = (ctx: ClientRequestContext) => void | Promise<void>;
 
 /**
- * A response interceptor called after a successful JSON parse, in registration
- * order. Skipped entirely when the request throws.
+ * A response interceptor called after a successful body read (the JSON parse,
+ * or the {@linkcode Blob} of a binary response), in registration order. Skipped
+ * entirely when the request throws.
  *
  * @typeParam T - The response data type.
  * @since 0.1.0
@@ -216,8 +253,10 @@ export interface ClientOptions {
    * Generated idempotency keys. Every request whose method is listed and that
    * has no `ClientRequest.idempotencyKey` gets ONE generated key, reused by
    * every retry attempt — which is how a GENERATED client gets one, since its
-   * operations take no per-call options. Omitted: only
-   * `ClientRequest.idempotencyKey` sets the header.
+   * operations take no per-call options. A request that sets
+   * `ClientRequest.idempotencyHeader` is keyed on every method, whatever this
+   * lists. Omitted: only `ClientRequest.idempotencyKey` (or
+   * `ClientRequest.idempotencyHeader`) sets the header.
    */
   readonly idempotency?: ClientIdempotencyOptions;
 
@@ -239,7 +278,7 @@ export interface ClientOptions {
  */
 export interface IHttpClient {
   /**
-   * Execute an outbound JSON request.
+   * Execute an outbound HTTP request.
    *
    * @typeParam TResponse - Expected response type.
    * @typeParam TBody - Optional request body type.

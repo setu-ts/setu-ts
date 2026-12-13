@@ -8,6 +8,32 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — cli** (M143k, !28) — Bare `setu generate` lists the schematics on stderr and exits
+  `2` again, reversing the `0` exit `0.5.0` introduced; a script branching on the code sees `2` now
+  ([upgrade step](docs/upgrading.md#bare-setu-generate-exits-2-again)).
+- **BREAKING — cli** (M143k, !28) — `--dir` naming a file is refused with a named error and exits
+  `1` for every built-in command; `setu build`, `setu client`, `setu credentials init` and
+  `setu commands` exited `2` before, so a script checking the code sees `1` now
+  ([upgrade step](docs/upgrading.md#--dir-naming-a-file-is-refused)).
+- **BREAKING — cli** (M143k, !28) — `setu adopt` refuses a write target, manifest, marker or config
+  it reads and cannot inspect, a malformed manifest, and a non-regular move source — exiting `1`
+  where some exited `0`; moves are any-size renames, and only a cross-device move — invisible to a
+  dry run — uses the 1 MiB copy
+  ([upgrade step](docs/upgrading.md#setu-adopt-refuses-files-it-cannot-inspect)).
+- **BREAKING — sdk** (M143k, !28) — Generated clients no longer take a required
+  `x-setu-idempotency-key` header as an `opts` field: the generated method passes
+  `idempotencyHeader`, and the client supplies the key unless the caller passes
+  `request.idempotencyKey`; regenerate
+  ([upgrade step](docs/upgrading.md#idempotencyheader-replaces-the-required-key-header-option)).
+- **BREAKING — telemetry-plugin** (M143k, !28) — Server spans are named `{method} {route template}`,
+  not the raw path: `{method}` is a known request method, or `HTTP`; `http.route` carries the
+  template; a request answered before dispatch (404s and middleware responses) keeps the bare method
+  and no `http.route` — update dashboards and alerts keyed on raw paths
+  ([upgrade step](docs/upgrading.md#httproute-and-span-names-use-the-route-template)).
+- **BREAKING — telemetry-plugin** (M143k, !28) — A server span records an unknown request method as
+  `http.method: _OTHER`, with its first 64 characters in `http.request.method_original`, so both
+  stay bounded; queries on `http.method` for an unknown method must match `_OTHER` now
+  ([upgrade step](docs/upgrading.md#unknown-request-methods-are-recorded-as-_other)).
 - **BREAKING — common** (M149, !26) — `IJob` requires `signal` and `updateProgress`, `IQueue`
   requires `getJob(name, id)` returning a `JobStateRecord` (`JobState`, `JobProgress`), and
   `JobProcessor` returns `unknown`, its resolved value being the result
@@ -252,6 +278,27 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **cli** (M143k, !28) — `setu check` reports `setu.W008` when an `AGENTS.md` brief's `setu agents`
+  section differs from what this CLI renders — a difference only in the heading's version stamp
+  passes; `setu check --strict` fails on it.
+- **sdk** (M143k, !28) — `ClientRequest.idempotencyHeader` names the header under which the server
+  requires a key: the request is keyed on every method, and the key is the caller's
+  `idempotencyKey`, the request's own header value, or a generated one.
+  `ClientRequest.binaryResponse` returns a non-JSON 2xx body as a `Blob`.
+- **sdk** (M143k, !28) — Generated clients type a 2xx response by its media types: JSON
+  (`application/json`, any `+json`) renders its schema, `*/*` and `application/*` render `unknown`,
+  `text/event-stream` stays `void`, and every other media type, ranges such as `text/*` and
+  `image/*` included, renders `globalThis.Blob` with `binaryResponse` set.
+- **sdk** (M143k, !28) — A multipart field whose `encoding` names a JSON content type, unless its
+  schema or items are a binary string (nullable included), sends a JSON part through `toJsonPart`: a
+  `Blob` of the first concrete JSON type in the encoding, or `application/json` for a `+json` range
+  alone; `FormData` passes through. `SdkOpenApiParameter` gains `'x-setu-idempotency-key'` and
+  `SdkOpenApiMediaType` gains `encoding`.
+- **sdk** (M143k, !28) — `RealtimeClientOptions.onBinary` receives binary frames as `ArrayBuffer`s
+  in arrival order, and the client sets `IWebSocketTransport.binaryType` to `'arraybuffer'` when the
+  transport exposes it.
+- **common** (M143k, !28) — `ISpan` gains an optional `updateName(name): this`, so a span can be
+  renamed once the matched route template is known; a span without it keeps its start name.
 - **common** (M149, !26) — Queue contracts: `AddJobOptions.timeoutMs` and `.priority`,
   `ProcessOptions.timeoutMs`, `.limiter` (`QueueRateLimit`), `.onCompleted` and `.onProgress`, and
   the refusals `JobTimeoutError`, `QueueShutdownError`, `JobStateUnavailableError`,
@@ -475,7 +522,7 @@ All notable changes to this project are documented here. The format follows
   `OpenApiGeneratorOptions.onWarning` receives the generator's warnings.
 - **openapi-plugin** (M143l, !3) — The derived `Idempotency-Key` header parameter (a route carrying
   `idempotent()`) now carries the vendor extension `x-setu-idempotency-key: true`; `required` is
-  unchanged, and no first-party client reads it yet — the SDK half is M143k's.
+  unchanged.
 - **openapi-plugin** (M143l, !3) — A route that uploads through `createUploadMiddleware` is
   documented as `multipart/form-data` only: the generator reads the upload brand each middleware
   carries (`uploadMetadataOf` from `@setu-ts/common`) and documents every field as a binary file;
@@ -646,6 +693,49 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **cli** (M143k, !28) — `setu new` at a terminal asks for the project name when it is omitted,
+  checks the flags before asking and each answer before the next, and applies a question with one
+  possible answer without asking it.
+- **cli** (M143k, !28) — `setu add` applies a choice narrowed to one value without asking, and a
+  cancelled question prints `Cancelled; nothing was written.`
+- **cli** (M143k, !28) — The full-stack agent brief guards pages with route middleware and describes
+  `pagePolicies` as kernel middleware for one operation; run `setu agents` to refresh it.
+- **cli** (M143k, !28) — `setu agents --check` passes a brief that differs only in the version its
+  heading stamps, printing one line naming both versions; a CLI upgrade alone no longer fails the
+  check.
+- **cli** (M143k, !28) — `setu` does not prompt when the `CI` environment variable holds a non-empty
+  value other than `0` or `false` (any letter case), even at a terminal; prompts need a terminal and
+  `CI` unset, empty, or `0`/`false`.
+- **cli** (M143k, !28) — A failed `setu add` write names the file it could not update instead of
+  naming only the manifest.
+- **cli** (M143k, !28) — The next-step `cd` hints `setu new` and `setu generate app` print name the
+  project directory relative to the working directory the command ran from.
+- **cli** (M143k, !28) — `setu client` errors name the operation they came from, prefixed with its
+  `METHOD /path`.
+- **cli** (M143k, !28) — `setu build` refuses a worker task reference whose target file does not
+  exist, naming the file and line.
+- **cli** (M143k, !28) — `setu devtool enable` refusing a `dev` script of the shape `setu` writes
+  (an earlier `setu`, a hand edit or a changed `envFilePath`) says so and prints the line to use
+  instead.
+- **cli** (M143k, !28) — `setu devtool enable` keeps a setu-shaped `dev` script as written when the
+  configuration's `envFilePath` is not literal paths; with no script, or a kept script with a
+  refused env-file value, the refusal names the `package.json`, the configuration and the line to
+  write (with a `{file}` placeholder); any other script is refused with that line.
+- **cli** (M143k, !28) — `setu check` and `setu agents` share one bounded workspace walk, and the
+  walk climbs native Windows paths.
+- **cli** (M143k, !28) — Every read of the `setu.workspace.json` a command targets is bounded and
+  regular-file-only: a link, a file over 1 MiB, a non-regular file, invalid UTF-8 or an unreadable
+  file is refused by name.
+- **cli** (M143k, !28) — The workspace walk passes an unreadable `setu.workspace.json` ancestor over
+  with one warning per path and continues; linked, oversized, non-regular and non-UTF-8 ancestors
+  are skipped quietly.
+- **cli** (M143k, !28) — An unusable `setu.workspace.json` is now named by its cause; the
+  `not a Setu workspace` conclusion prints only when the manifest is absent or malformed.
+- **sdk** (M143k, !28) — `OpenApiCodegenError` messages no longer embed the failing operation's path
+  and method; the error carries them as its `path` and `method` fields.
+- **validation-plugin** (M143k, !28) — `formJson` accepts a JSON-typed file part: its MIME essence
+  must be `application/json` or a `+json` suffix, its bytes decode as strict UTF-8 and parse like a
+  string part; a file part of any other type is the same single `Expected a JSON value` issue.
 - **messaging-plugin** (M149, !26) — A custom broker's `subscribeBatch` refuses out-of-range
   `maxSize` or `maxWaitMs` with `RangeError` before the broker is called, and passes it a frozen
   copy of the validated options.
@@ -911,6 +1001,28 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **cli** (M143k, !28) — `setu build` prefixes an error line with its file and line only when the
+  bundler reports one; a location-less error no longer prints a stray separator.
+- **cli** (M143k, !28) — `setu build` no longer prints the bundler's own error location; a prefix
+  names only a project file and line.
+- **cli** (M143k, !28) — The `main.dev.ts` that `setu devtool enable` writes on a Node project is a
+  fixed point of the project's Prettier formatting, so `fmt:check` passes after enabling, and
+  `setu devtool enable` accepts the `main.dev.ts` that `setu new --devtool` wrote instead of
+  refusing to overwrite it; it still recognizes the 0.13.0 `dev` entry.
+- **sdk** (M143k, !28) — Multipart codegen reads a nullable type list by its non-null type: a
+  nullable object field, or a nullable array of objects, arrays or nulls, without a JSON encoding is
+  refused, and a nullable binary string is sent as a file, never a JSON part.
+- **sdk** (M143k, !28) — Generated arrays parenthesize union and intersection items, as in
+  `(A | B)[]`.
+- **sdk** (M143k, !28) — A multipart request omits a `null` field or array element, like
+  `undefined`; a field sent as a JSON part (a JSON `encoding` on a non-binary field) still sends a
+  JSON `null` part.
+- **sdk** (M143k, !28) — A realtime binary frame is no longer dropped: it reaches `onBinary` in
+  arrival order, or `onError` when no handler is set; a failed `Blob` read or heartbeat reply
+  reports `onError` too.
+- **sdk** (M143k, !28) — The realtime and SSE reconnect budgets count consecutive failed or
+  short-lived connections: a connection that stays open at least 5 seconds resets `maxAttempts`, so
+  healthy sessions no longer exhaust it.
 - **storage-plugin** (!27) — The `local` provider's path-traversal refusal no longer repeats the
   refused key in its message.
 - **messaging-plugin** (M149, !26) — A RabbitMQ channel the server closes under a running consumer

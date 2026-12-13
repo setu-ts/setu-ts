@@ -146,7 +146,7 @@ describe('example scaffolding', () => {
       expect(h.fs.read(`${prefix}smoke-helpers.ts`)).not.toContain('source-register');
       expect(h.fs.read(`${prefix}README.md`)).toContain('https://setu-ts.dev/examples/grpc/');
       expect(h.fs.read(`${prefix}.gitignore`)).toBe('node_modules\ndist\n.env\n');
-      expect(h.out.text()).toContain('cd demo && npm install');
+      expect(h.out.text()).toContain('cd examples/demo && npm install');
       // The smoke check exits; `npm start` serves until stopped, so it comes last.
       expect(h.out.text().indexOf('npm run smoke')).toBeLessThan(h.out.text().indexOf('npm start'));
       // A tsx start needs no build step.
@@ -231,6 +231,7 @@ describe('example scaffolding', () => {
     const direct = harness();
     expect(
       await runExampleNew('demo', parseArgs(['--example']), {
+        warnAboutAncestorManifest: () => {},
         fs: direct.fs,
         cwd: '/work',
         log: direct.out.sink,

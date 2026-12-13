@@ -56,7 +56,8 @@ import {
   renderDevtoolSources,
   withDevtoolSourceWiring,
 } from '../devtool/sources.ts';
-import { planNodeDevtool } from '../devtool/npm-manifest.ts';
+import { nodeDevtoolEnvFileFlag, planNodeDevtool } from '../devtool/npm-manifest.ts';
+import type { NodeDevtoolEnvFileFlag } from '../devtool/npm-manifest.ts';
 import { envFileDeclaration } from '../templates/env-file.ts';
 import { reportAgentsHint } from '../utils/agents-hint.ts';
 import { devEntryPort, isDevEntry, renderDevEntry } from '../devtool/dev-entry.ts';
@@ -96,7 +97,7 @@ import { assumePortAvailable, type PortProbe } from '../workspace/port-probe.ts'
 import { LEGACY_DENO_RUN_ALL, workspaceProfile } from '../workspace/runtime-profile.ts';
 
 import { cliInvocation, cliCheckCommand } from '../templates/project-files.ts';
-import { refuseSymlinkedMember } from '../utils/symlinked-member.ts';
+import { refuseSymlinkedMember, type AncestorManifestWarning } from '../utils/symlinked-member.ts';
 
 /** The import-map key the development entry resolves the plugin through. */
 const DEVTOOL_DEPENDENCY = '@setu-ts/diagnostics-plugin';
@@ -111,6 +112,8 @@ const DEVTOOL_IMPORT = frameworkSpecifier('diagnostics-plugin', 'deno');
 
 /** Dependencies reached by the devtool command. */
 export interface DevtoolCommandDependencies {
+  /** Reports skipped ancestor manifests through the current command. */
+  readonly warnAboutAncestorManifest: AncestorManifestWarning;
   /** The filesystem all reads and writes go through. */
   readonly fs: IFileSystem;
   /** The working directory a relative `--dir` resolves against (absolute). */
@@ -165,12 +168,16 @@ async function planNodeManifestWrite(
     }
   }
   const declaration = envFileDeclaration(configSource);
-  const envFiles = declaration.kind === 'paths' ? declaration.paths : ['.env'];
-  // ConfigPlugin lets earlier files win; Node's repeated flags let later files win.
-  const envFileFlag = envFiles
-    .toReversed()
-    .map((file) => `--env-file-if-exists=${file} `)
-    .join('');
+  // A declaration that is not literal paths does not end the command here: the
+  // planner keeps an existing script of the CLI's shape with its preload and
+  // valid env-file paths (never recomputed from a guess), and every other case
+  // is refused with the line to write.
+  const envFileFlag: NodeDevtoolEnvFileFlag =
+    declaration.kind === 'paths'
+      ? nodeDevtoolEnvFileFlag(declaration.paths)
+      : declaration.kind === 'unreadable'
+        ? { unreadableConfigPath: joinPath(dir, CONFIG_MODULE) }
+        : nodeDevtoolEnvFileFlag();
   const plan = planNodeDevtool(source, path, envFileFlag);
   if (!plan.ok) return plan.message;
   if (plan.contents !== undefined) planned.push({ path, contents: plan.contents, creating: false });
@@ -459,6 +466,7 @@ export async function runDevtoolCommand(
     stringFlag(args.flags, 'dir'),
     deps.cwd,
     'setu devtool enable <member>',
+    deps.warnAboutAncestorManifest,
   );
   if (refusal !== undefined) return reportInapplicable(deps, refusal);
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
@@ -469,9 +477,9 @@ export async function runDevtoolCommand(
     for (const warning of read.warnings) deps.error(`warning: ${warning}`);
     return enableInWorkspace(read.manifest, dir, memberName, requestedPort.port, args, deps);
   }
-  // An UNREADABLE manifest is not "no workspace": guessing standalone could
-  // write devtool files beside a manifest the developer believes governs the
-  // directory. Refused with the same treatment every other command gives it.
+  // An unusable manifest may still govern this directory. Only absence allows
+  // planning standalone files.
+  if (read.problem.kind === 'unreadable') return reportInapplicable(deps, read.problem.message);
   if (read.problem.kind !== 'absent') {
     deps.error(
       `A ${WORKSPACE_MANIFEST} exists in ${escapeName(dir)} but cannot be read (version` +
@@ -547,6 +555,7 @@ async function enableInWorkspace(
     joinPath(dir, memberRoot),
     dir,
     `setu devtool enable ${escapeName(member.name)}`,
+    deps.warnAboutAncestorManifest,
   );
   if (memberRefusal !== undefined) return reportInapplicable(deps, memberRefusal);
 
@@ -782,8 +791,11 @@ async function enableInWorkspace(
     const write = planned[index]!;
     try {
       const existing = new TextDecoder().decode(await deps.fs.readFile(write.path));
-      if (existing === write.contents) {
-        // A byte-identical file is a no-op, create-only or not.
+      if (existing === write.contents || write.createOnly === true) {
+        // A byte-identical file is a no-op, create-only or not. A create-only
+        // file that already exists is never written at all — even when the
+        // project's own Prettier config laid it out differently than this
+        // rendering — so it is not a change to make either.
         planned.splice(index, 1);
       }
     } catch {

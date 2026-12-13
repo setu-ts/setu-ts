@@ -17,6 +17,7 @@ import {
   type WorkspaceManifest,
 } from '../../../src/workspace/manifest.ts';
 import { escapeName } from '../../../src/utils/names.ts';
+import { readBoundedManifest } from '../../../src/utils/symlinked-member.ts';
 
 /**
  * Seeds a workspace root holding the given manifest text.
@@ -45,6 +46,86 @@ describe('readWorkspaceManifest', () => {
     if (!result.ok) return;
     expect(result.manifest.basePort).toBe(3000);
     expect(result.manifest.members).toEqual([{ name: 'orders', port: 3000 }]);
+  });
+
+  it('keeps the original decoding of a leading UTF-8 BOM', async () => {
+    const source = '{"version":2,"name":"ws","runtime":"node","basePort":3000,"members":[]}';
+    const result = await readWorkspaceManifest(workspace(source), '/ws');
+    expect(result.ok).toBe(true);
+    expect(await readWorkspaceManifest(workspace(`\uFEFF${source}`), '/ws')).toEqual(result);
+    expect(await readWorkspaceManifest(workspace(`\uFEFF\uFEFF${source}`), '/ws')).toEqual({
+      ok: false,
+      problem: { kind: 'malformed' },
+    });
+  });
+
+  it('names and escapes a manifest refused as a symbolic link', async () => {
+    const dir = '/ws\nspoof';
+    const path = `${dir}/${WORKSPACE_MANIFEST}`;
+    const fs = {
+      ...createFakeFs({ [path]: '{}' }),
+      readRegularFile(target: string, limit: number) {
+        expect(target).toBe(path);
+        expect(limit).toBe(1024 * 1024);
+        return Promise.reject(
+          new Error(`${target}: is a symbolic link; Setu does not read through links`),
+        );
+      },
+    };
+    expect(await readWorkspaceManifest(fs, dir)).toEqual({
+      ok: false,
+      problem: {
+        kind: 'unreadable',
+        message: `Cannot read ${escapeName(path)}: is a symbolic link; Setu does not read through links`,
+      },
+    });
+    expect(await readBoundedManifest(fs, dir)).toBeUndefined();
+  });
+
+  const boundedRefusals = [
+    {
+      name: 'oversized',
+      setup: () => workspace(' '.repeat(1024 * 1024 + 1)),
+      reason: 'expected a regular file at most 1 MiB',
+    },
+    {
+      name: 'non-regular',
+      setup: () => createFakeFs({ [`/ws/${WORKSPACE_MANIFEST}/child`]: '' }),
+      reason: 'expected a regular file at most 1 MiB',
+    },
+    {
+      name: 'invalid UTF-8',
+      setup: async () => {
+        const fs = createFakeFs();
+        await fs.writeFile(`/ws/${WORKSPACE_MANIFEST}`, new Uint8Array([0xff]));
+        return fs;
+      },
+      reason: 'is not valid UTF-8',
+    },
+  ];
+
+  it.each(boundedRefusals)('reports a $name manifest as unreadable', async ({ setup, reason }) => {
+    const fs = await setup();
+    const result = await readWorkspaceManifest(fs, '/ws');
+    expect(result).toEqual({
+      ok: false,
+      problem: { kind: 'unreadable', message: `Cannot read /ws/${WORKSPACE_MANIFEST}: ${reason}` },
+    });
+    expect(await readBoundedManifest(fs, '/ws')).toBeUndefined();
+  });
+
+  it('reports a bounded read rejection that is not an Error', async () => {
+    const fs = {
+      ...createFakeFs(),
+      readRegularFile: () => Promise.reject('read refused'),
+    };
+    expect(await readWorkspaceManifest(fs, '/ws')).toEqual({
+      ok: false,
+      problem: {
+        kind: 'unreadable',
+        message: `Cannot read /ws/${WORKSPACE_MANIFEST}: read refused`,
+      },
+    });
   });
 
   it('reads dependency metadata only when every named sibling exists', async () => {

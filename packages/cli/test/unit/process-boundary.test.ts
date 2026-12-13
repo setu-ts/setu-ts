@@ -629,3 +629,36 @@ describe('the shell logical working directory', () => {
     }
   });
 });
+
+it('prints exactly one cancellation line when SIGINT stops an add question', async () => {
+  const fs = createFakeFs({ '/work/package.json': '{}' });
+  const errors = createRecorder();
+  const handlers = new Map<RuntimeSignal, () => void>();
+  const host: MainProcess = {
+    args: ['add', 'cache'],
+    cwd: () => '/work',
+    isTerminal: () => true,
+    prompt: () => {
+      handlers.get('SIGINT')!();
+      return Promise.resolve(null);
+    },
+    log: () => {},
+    error: errors.sink,
+    portAvailable: () => Promise.resolve(true),
+  };
+  expect(
+    await runMain(
+      {
+        fs,
+        now: () => 0,
+        hrtime: () => 0,
+        onSignal: (signal, handler) => {
+          handlers.set(signal, handler);
+        },
+      },
+      host,
+    ),
+  ).toBe(130);
+  expect(errors.lines).toEqual(['Cancelled; nothing was written.']);
+  expect(fs.read('/work/package.json')).toBe('{}');
+});

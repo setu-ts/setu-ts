@@ -144,6 +144,45 @@ describe('worker task entries', () => {
     });
     expect(await discoverTasks(fs, '/app', ['main.ts'])).toEqual(['hash.task.ts']);
   });
+  it('refuses a missing task target before esbuild, naming the file, line and target', async () => {
+    const fs = createFakeFs({
+      '/app/main.ts': "import './pool.ts';",
+      '/app/pool.ts': "console.log(1);\nnew URL('./gone.task.ts', import.meta.url);",
+    });
+    await expect(discoverTasks(fs, '/app', ['main.ts'])).rejects.toThrow(
+      '/app/pool.ts:2: the worker task /app/gone.task.ts does not exist.',
+    );
+  });
+  it('escapes terminal controls in a missing task target', async () => {
+    const fs = createFakeFs({
+      '/app/main.ts': "new URL('./gone\u001b[31m.task.ts', import.meta.url);",
+    });
+    const rejected = discoverTasks(fs, '/app', ['main.ts']);
+    await expect(rejected).rejects.toThrow('/app/gone\\u001b[31m.task.ts');
+    await expect(rejected).rejects.not.toThrow('\u001b');
+  });
+  it('explains a missing task reference copied into the React Router server build', async () => {
+    const fs = createFakeFs({
+      '/app/main.ts': "import './build/server/index.js';",
+      '/app/build/server/index.js': "new URL('../tasks/gone.task.ts', import.meta.url);",
+    });
+    const rejected = discoverTasks(fs, '/app', ['main.ts']);
+    await expect(rejected).rejects.toThrow(
+      '/app/build/server/index.js:1: the worker task /app/build/tasks/gone.task.ts does not exist.',
+    );
+    await expect(rejected).rejects.toThrow(
+      /copied into the React Router server bundle \(build\/server\/\), where its relative URL no longer points at the task; the page should import the service through a module that does not carry the task reference\./,
+    );
+  });
+  it('reports a task target it cannot stat rather than calling it missing', async () => {
+    const fs = createFakeFs({
+      '/app/main.ts': "new URL('./a.task.ts', import.meta.url);",
+    });
+    const stat = fs.stat;
+    fs.stat = (path) =>
+      path === '/app/a.task.ts' ? Promise.reject(new Error('EACCES')) : stat(path);
+    await expect(discoverTasks(fs, '/app', ['main.ts'])).rejects.toThrow('EACCES');
+  });
   it('rewrites the same config for main and the migration runner using the real bundler', async () => {
     const fs = createFakeFs({
       '/app/main.ts': "import './setu.config.ts';",

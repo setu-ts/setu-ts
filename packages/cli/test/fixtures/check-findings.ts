@@ -109,4 +109,5 @@ export const CHECK_FINDINGS: readonly Finding[] = [
     property: 'providers',
     moduleFile: 'src/modules/orders/orders.module.ts',
   },
+  { kind: 'agent-brief-stale', path: 'AGENTS.md' },
 ];

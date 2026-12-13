@@ -483,3 +483,29 @@ describe('rollback boundaries', () => {
     expect(fs.read('original')).toBe('original');
   });
 });
+
+it('keeps the relocation source and reports only the unlink error when permission is denied', async () => {
+  const source = '/project/src/services/greeting.service.ts';
+  const target = '/project/src/modules/billing/greeting.service.ts';
+  const base = createFakeFs({ [source]: 'original' });
+  const failure = Object.assign(new Error('EACCES: unlink greeting.service.ts'), {
+    code: 'EACCES',
+  });
+  const fs: IFileSystem = {
+    ...base,
+    rm: (path, options) => (path === source ? Promise.reject(failure) : base.rm(path, options)),
+    writeFile: (path, bytes) =>
+      path === source
+        ? Promise.reject(new Error('permission denied restoring source'))
+        : base.writeFile(path, bytes),
+  };
+  await expect(
+    withFileTransaction(fs, async (journal) => {
+      await journal.mkdir('/project/src/modules/billing', { recursive: true });
+      await journal.writeFile(target, await journal.readFile(source));
+      await journal.rm(source);
+    }),
+  ).rejects.toBe(failure);
+  expect(base.read(source)).toBe('original');
+  expect(base.has(target)).toBe(false);
+});

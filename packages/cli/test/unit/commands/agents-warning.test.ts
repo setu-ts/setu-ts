@@ -23,6 +23,7 @@ describe('agent warning output', () => {
         await runAgentsCommand(
           { positionals: [], flags: {} },
           {
+            warnAboutAncestorManifest: () => {},
             fs: createFakeFs(seed),
             cwd: '/app',
             log: () => {},
@@ -46,6 +47,7 @@ describe('agent warning output', () => {
       await runAgentsCommand(
         { positionals: [], flags: {} },
         {
+          warnAboutAncestorManifest: () => {},
           fs: createFakeFs({ '/app/package.json': '{}' }),
           cwd: '/app',
           log: () => {},

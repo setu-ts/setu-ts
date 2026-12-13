@@ -24,34 +24,63 @@
  */
 
 import type { IFileSystem } from '@setu-ts/common';
-import { canonicalPath, dirName, joinPath, readExistingText, resolveDir } from './file-writer.ts';
+import { canonicalPath, dirName, joinPath, resolveDir } from './file-writer.ts';
 import { memberPath } from './member-path.ts';
+import { escapeName } from './names.ts';
 import {
   MEMBERS_DIR,
+  WORKSPACE_MANIFEST,
   readWorkspaceManifest,
+  WorkspaceManifestReadError,
   type WorkspaceManifest,
 } from '../workspace/manifest.ts';
 
 /**
- * Reads a workspace manifest through the same bounded, regular-file-only reader
- * every command uses, and yields the manifest or undefined.
+ * Receives the pathname and stderr diagnostic for a skipped ancestor manifest.
+ *
+ * @since 0.14.0
+ */
+export type AncestorManifestWarning = (path: string, message: string) => void;
+
+/**
+ * Delegates to {@linkcode readWorkspaceManifest}, which uses the shared bounded
+ * text reader. Ancestor errno failures warn and are skipped. Linked, oversized,
+ * non-regular and non-UTF-8 ancestor manifests are skipped quietly.
  *
  * @param fs - The filesystem to read through
  * @param dir - The directory that holds the manifest
- * @returns The manifest, or undefined when there is no readable one
+ * @param options - Supply the command's warning sink for an ancestor probe or request
+ *   a refusal for unreadable target text
+ * @returns The manifest, or undefined when it is missing, refused or invalid
+ * @throws {WorkspaceManifestReadError} A target errno failure or a requested unreadable-target refusal
+ * @since 0.14.0
  */
 export async function readBoundedManifest(
   fs: IFileSystem,
   dir: string,
+  options:
+    | { readonly ancestor: true; readonly warn: AncestorManifestWarning }
+    | { readonly ancestor?: false; readonly refuseUnreadable?: boolean } = {},
 ): Promise<WorkspaceManifest | undefined> {
-  const read = await readWorkspaceManifest(
-    {
-      ...fs,
-      readFile: async (path) => new TextEncoder().encode(await readExistingText(fs, path)),
-    },
-    dir,
-  );
-  return read.ok ? read.manifest : undefined;
+  const read = await readWorkspaceManifest(fs, dir, options);
+  if (read.ok) return read.manifest;
+  if (read.problem.kind === 'unreadable') {
+    const failure = read.problem.filesystemError;
+    if (options.ancestor === true) {
+      if (failure !== undefined) {
+        const path = joinPath(dir, WORKSPACE_MANIFEST);
+        options.warn(
+          path,
+          `warning: passed over ${escapeName(path)} (${escapeName(failure.code)}): it cannot be read, so Setu cannot tell whether it lists this project.`,
+        );
+      }
+      return undefined;
+    }
+    if (failure !== undefined) throw failure.error;
+    if (options.refuseUnreadable === true)
+      throw new WorkspaceManifestReadError(read.problem.message);
+  }
+  return undefined;
 }
 
 /**
@@ -64,8 +93,11 @@ export async function readBoundedManifest(
  * - the physical directory the command will write is listed in a workspace's
  *   `setu.workspace.json` while its real path lies outside that workspace.
  *
- * No manifest that lists the target refuses — an unrelated directory is left
- * alone, as are members of another workspace. The first listing match wins.
+ * The first listing match wins. If the walk finishes without a listing, the
+ * target is left alone. An errno on the starting manifest is a refusal.
+ * Ancestor errno failures warn and the walk continues. Linked, oversized,
+ * non-regular and non-UTF-8 ancestor manifests are skipped quietly. The
+ * command's warning sink deduplicates paths across its walks.
  *
  * When `logicalCwd` is absent (the shell did not export `PWD`), and the command
  * was run from inside the link's target, there is nothing to walk up from. That
@@ -79,7 +111,9 @@ export async function readBoundedManifest(
  * @param cwd - The CLI's physical working directory
  * @param command - The invocation the refusal tells the reader to run from the
  *   workspace root (e.g. `setu add`)
- * @returns The refusal message, or undefined when the target is not a linked member
+ * @param warn - Receives ancestor errno warnings for the command
+ * @returns A link or filesystem refusal, or undefined when neither was found
+ * @since 0.14.0
  */
 export async function refuseSymlinkedMember(
   fs: IFileSystem,
@@ -87,12 +121,17 @@ export async function refuseSymlinkedMember(
   dir: string | undefined,
   cwd: string,
   command: string,
+  warn: AncestorManifestWarning,
 ): Promise<string | undefined> {
   const logicalDir = resolveDir(logicalCwd ?? cwd, dir);
   const physicalDir = resolveDir(cwd, dir);
   const check = async (start: string): Promise<string | undefined> => {
     for (let current = start; ; current = dirName(current)) {
-      const candidate = await readBoundedManifest(fs, current);
+      const candidate = await readBoundedManifest(
+        fs,
+        current,
+        current === start ? {} : { ancestor: true, warn },
+      );
       const listed = candidate?.members.find(
         (member) => memberPath(joinPath(current, MEMBERS_DIR, member.name)) === memberPath(start),
       );
@@ -120,7 +159,12 @@ export async function refuseSymlinkedMember(
       if (dirName(current) === current || dirName(current) === '') return undefined;
     }
   };
-  const logicalRefusal = await check(logicalDir);
-  if (logicalRefusal !== undefined || physicalDir === logicalDir) return logicalRefusal;
-  return await check(physicalDir);
+  try {
+    const logicalRefusal = await check(logicalDir);
+    if (logicalRefusal !== undefined || physicalDir === logicalDir) return logicalRefusal;
+    return await check(physicalDir);
+  } catch (cause) {
+    if (cause instanceof WorkspaceManifestReadError) return cause.message;
+    throw cause;
+  }
 }

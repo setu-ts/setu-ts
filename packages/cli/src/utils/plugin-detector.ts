@@ -44,6 +44,55 @@ function collectScoped(source: unknown, into: Set<string>): void {
 }
 
 /**
+ * The `@setu-ts` packages a pair of parsed manifests declares.
+ *
+ * `deno` decides when it declares any scoped package: its `imports` map is then
+ * the only source. Otherwise `pkg` decides through `dependencies` and
+ * `devDependencies`. The returned set belongs to the caller.
+ *
+ * @param deno - The parsed `deno.json`/`deno.jsonc` object, or undefined when absent
+ * @param pkg - The parsed `package.json` object, or undefined when absent
+ * @returns The bare package names, e.g. `auth-plugin`
+ */
+export function pluginsFromManifests(
+  deno: Record<string, unknown> | undefined,
+  pkg: Record<string, unknown> | undefined,
+): ReadonlySet<string> {
+  const plugins = new Set<string>();
+  if (deno !== undefined) {
+    collectScoped(deno['imports'], plugins);
+    if (plugins.size > 0) return plugins;
+  }
+  if (pkg !== undefined) {
+    collectScoped(pkg['dependencies'], plugins);
+    collectScoped(pkg['devDependencies'], plugins);
+  }
+  return plugins;
+}
+
+/**
+ * Detects the `@setu-ts` packages a directory declares, through a reader the
+ * caller supplies.
+ *
+ * This is the read order `detectPlugins` uses, shared so a command that must
+ * refuse an unreadable manifest — instead of folding it into "declares nothing"
+ * the way the lenient detector does — takes its facts from the same sequence:
+ * `deno.json`, then `deno.jsonc` when the first is absent, then `package.json`
+ * only when the Deno manifests declare no package.
+ *
+ * @param read - Reads one manifest by filename; `undefined` when it is absent
+ * @returns The bare package names found (e.g. `auth-plugin`, `cqrs-plugin`)
+ */
+export async function detectPluginsWith(
+  read: (name: string) => Promise<Record<string, unknown> | undefined>,
+): Promise<ReadonlySet<string>> {
+  const deno = (await read('deno.json')) ?? (await read('deno.jsonc'));
+  const fromDeno = pluginsFromManifests(deno, undefined);
+  if (fromDeno.size > 0) return fromDeno;
+  return pluginsFromManifests(deno, await read('package.json'));
+}
+
+/**
  * Detects the `@setu-ts` packages a project depends on.
  *
  * Reads `deno.json` (its `imports` map) and, when that is absent or carries no
@@ -59,21 +108,5 @@ function collectScoped(source: unknown, into: Set<string>): void {
  * @returns The bare package names found (e.g. `auth-plugin`, `cqrs-plugin`)
  */
 export async function detectPlugins(fs: IFileSystem, dir: string): Promise<ReadonlySet<string>> {
-  const plugins = new Set<string>();
-
-  const denoJson =
-    (await readManifest(fs, joinPath(dir, 'deno.json'))) ??
-    (await readManifest(fs, joinPath(dir, 'deno.jsonc')));
-  if (denoJson !== undefined) {
-    collectScoped(denoJson['imports'], plugins);
-    if (plugins.size > 0) return plugins;
-  }
-
-  const packageJson = await readManifest(fs, joinPath(dir, 'package.json'));
-  if (packageJson !== undefined) {
-    collectScoped(packageJson['dependencies'], plugins);
-    collectScoped(packageJson['devDependencies'], plugins);
-  }
-
-  return plugins;
+  return await detectPluginsWith((name) => readManifest(fs, joinPath(dir, name)));
 }

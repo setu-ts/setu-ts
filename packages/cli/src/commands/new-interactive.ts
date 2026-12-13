@@ -1,18 +1,12 @@
 /**
  * The interactive question set for `setu new`.
  *
- * Prompting REWRITES FLAG VALUES and then the existing pipeline runs unchanged:
- * `planWorkspace` and `planProject` stay pure functions of their arguments, so
- * `--dry-run` remains exact — what is printed is what would be written — and
- * every prompted value is expressible as a flag, which is the constraint that
- * keeps prompts from becoming a second way to configure a project.
+ * Answers fill in absent flags. Scaffold planning consumes the resulting
+ * arguments just as it consumes flags supplied on the command line.
  *
- * Questions are asked only for a flag that is ABSENT, only when `--yes` is
- * absent (checked by the caller), and only when a prompter was supplied at all.
- * The broker and queue questions are asked only when the answers already
- * collected make the flag LEGAL under the same predicate the command refuses
- * on (`standaloneOverlayRefusal`), so asking a question whose answer would then
- * be refused cannot happen.
+ * The command checks the supplied flags before asking and validates each
+ * answer before the next question. A sole choice is applied without a question.
+ * Broker and queue questions use the same overlay checks as scaffold planning.
  *
  * @module
  */
@@ -26,7 +20,13 @@ import { resolveHost } from '../templates/project-files.ts';
 import { resolveTemplateChoice } from '../templates/choice.ts';
 import { defaultLogger, hasLogger } from '../templates/logger.ts';
 import { getTemplate, listTemplates } from '../templates/registry.ts';
-import { BROKERS, brokerSpec, getBroker, listBrokers, listQueues } from '../workspace/transport.ts';
+import {
+  BROKERS,
+  brokerSpec,
+  listBrokers,
+  listQueues,
+  standaloneBrokerDescription,
+} from '../workspace/transport.ts';
 
 /**
  * The interactive template prompt's default arm.
@@ -46,21 +46,25 @@ const TEMPLATE_PROMPT_DEFAULT = 'minimal';
  * Asks the questions whose answers the caller omitted, and returns the flags
  * with the answers filled in.
  *
- * A `select` that resolves undefined — stdin not a terminal, or mid-session EOF
- * — leaves THAT flag absent and still asks the rest; the pipeline then applies
- * each documented default exactly as if the prompt had never existed.
+ * An unavailable question leaves its flag absent, so planning applies the
+ * documented default. A cancelled question stops the run.
  *
  * @param args - The parsed arguments
  * @param prompter - The prompt seam; when absent, nothing is ever asked
  * @param log - Echoes each accepted answer as normal output
- * @returns A NEW argument record carrying the answers
+ * @param validate - Checks the options after each answer, before the next question
+ * @returns The filled-in arguments, cancellation, or a refusal
+ * @since 0.14.0
  */
 export async function resolveNewChoices(
   args: ParsedArgs,
   prompter: Prompter | undefined,
   log: (message: string) => void,
+  validate?: (args: ParsedArgs, settled: ReadonlySet<string>) => boolean,
 ): Promise<
-  { readonly kind: 'resolved'; readonly args: ParsedArgs } | { readonly kind: 'cancelled' }
+  | { readonly kind: 'resolved'; readonly args: ParsedArgs }
+  | { readonly kind: 'cancelled' }
+  | { readonly kind: 'refused' }
 > {
   // The PRIMARY non-interactive guarantee lives at the call site (`ask` is
   // optional and no gate passes it); this guard is the same promise restated
@@ -71,6 +75,15 @@ export async function resolveNewChoices(
   const workspace = args.flags['workspace'] === true;
   // Narrowed once for the closure below; the guard above already returned.
   const select = prompter;
+  const settled = new Set<string>();
+  let stopped: 'cancelled' | 'refused' = 'cancelled';
+
+  function accept(flag: string): boolean {
+    settled.add(flag);
+    if (validate?.({ positionals: args.positionals, flags }, settled) !== false) return true;
+    stopped = 'refused';
+    return false;
+  }
 
   /**
    * Asks one question for an absent flag and records the answer.
@@ -85,16 +98,21 @@ export async function resolveNewChoices(
     choices: readonly PromptChoice[],
   ): Promise<boolean> {
     if (flags[flag] !== undefined) return true;
+    if (choices.length === 1) {
+      flags[flag] = choices[0]!.value;
+      return accept(flag);
+    }
     const selection = await select.select(question, choices);
     if (selection.kind === 'cancelled') return false;
-    if (selection.kind === 'unavailable') return true;
+    if (selection.kind === 'unavailable') return accept(flag);
     flags[flag] = selection.value;
+    if (!accept(flag)) return false;
     if (selection.shown !== true) log(`${question} ${selection.value}`);
     return true;
   }
 
   // A workspace cannot be hosted on Cloudflare Workers — each Worker is its own
-  // deploy unit — and `planWorkspace` refuses that pairing. Offering it here
+  // deploy unit — and workspace option validation refuses that pairing. Offering it here
   // anyway would ask a question whose answer is then rejected, which is exactly
   // what the broker and queue gates below exist to prevent; the same rule has
   // to hold for the FIRST question or a workspace session dead-ends after
@@ -109,7 +127,7 @@ export async function resolveNewChoices(
       })),
     ))
   )
-    return { kind: 'cancelled' };
+    return { kind: stopped };
 
   if (workspace) {
     if (
@@ -119,7 +137,7 @@ export async function resolveNewChoices(
         BROKERS.map((name) => ({ value: name, label: brokerSpec(name).description })),
       ))
     )
-      return { kind: 'cancelled' };
+      return { kind: stopped };
     return { kind: 'resolved', args: { positionals: args.positionals, flags } };
   }
 
@@ -142,13 +160,15 @@ export async function resolveNewChoices(
           label: template.description,
         })),
     ]);
-    if (selection.kind === 'cancelled') return { kind: 'cancelled' };
+    if (selection.kind === 'cancelled') return { kind: stopped };
     if (selection.kind === 'answer') {
       // The default arm records NOTHING: an absent flag is exactly how the
       // pipeline — and `--yes` — reach MINIMAL_HOST.
       if (selection.value !== TEMPLATE_PROMPT_DEFAULT) flags['template'] = selection.value;
-      if (selection.shown !== true) log(`Template? ${selection.value}`);
     }
+    if (!accept('template')) return { kind: stopped };
+    if (selection.kind === 'answer' && selection.shown !== true)
+      log(`Template? ${selection.value}`);
   }
 
   // The style question fires only for a styleable template that has not been
@@ -166,7 +186,7 @@ export async function resolveNewChoices(
         { value: 'class-based', label: 'Class-based — decorators and constructor injection' },
       ]))
     )
-      return { kind: 'cancelled' };
+      return { kind: stopped };
   }
 
   // The broker and queue questions fire only when the collected answers make
@@ -192,11 +212,11 @@ export async function resolveNewChoices(
           'Message broker?',
           listBrokers().map((name) => ({
             value: name,
-            label: getBroker(name)?.description ?? name,
+            label: standaloneBrokerDescription(name),
           })),
         ))
       )
-        return { kind: 'cancelled' };
+        return { kind: stopped };
     }
     if (standaloneOverlayRefusal('queue', runtime, host) === undefined) {
       if (
@@ -205,11 +225,11 @@ export async function resolveNewChoices(
           'Job queue?',
           listQueues().map((name) => ({
             value: name,
-            label: getBroker(name)?.description ?? name,
+            label: standaloneBrokerDescription(name),
           })),
         ))
       )
-        return { kind: 'cancelled' };
+        return { kind: stopped };
     }
     if (flags['broker'] === 'redis' || flags['queue'] === 'redis') {
       if (
@@ -218,7 +238,7 @@ export async function resolveNewChoices(
           { value: 'node-redis', label: 'node-redis' },
         ]))
       )
-        return { kind: 'cancelled' };
+        return { kind: stopped };
     }
     if (hasLogger(host)) {
       const choices =
@@ -236,7 +256,7 @@ export async function resolveNewChoices(
           })),
         ))
       )
-        return { kind: 'cancelled' };
+        return { kind: stopped };
     }
   }
 

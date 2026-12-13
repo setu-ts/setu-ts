@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { FormFile } from '@setu-ts/common';
 import { withFormFileMetadata } from '@setu-ts/common';
+import { isFormFileShape, PART_ESSENCE, UNSAFE_PART_TYPE } from './form-part.ts';
 
 /** Constraints on a parsed form file. @since 0.13.0 */
 export interface FormFileOptions {
@@ -12,17 +13,6 @@ export interface FormFileOptions {
 
 // RFC 9110 token characters, with a wildcard permitted only as the whole subtype.
 const MIME_ESSENCE = /^[!#$%&'+.^_`|~0-9a-z-]+\/(?:[!#$%&'+.^_`|~0-9a-z-]+|\*)$/i;
-
-// A part's own type: one `type/subtype` essence, no wildcard. A value that is
-// not one media type — a comma list (`image/png, text/html`, which the Fetch
-// MIME extraction reads as its LAST type), a control character, an empty
-// subtype — is refused before matching, so the allow-list judges the string the
-// handler receives rather than a prefix of it.
-const PART_ESSENCE = /^[!#$%&'+.^_`|~0-9a-z-]+\/[!#$%&'+.^_`|~0-9a-z-]+$/i;
-// Anything outside printable ASCII, and the comma. Non-ASCII matters twice:
-// a character such as U+212A (KELVIN SIGN) lower-cases to an ASCII letter, and
-// a non-ByteString value cannot be set as a header at all.
-const UNSAFE_PART_TYPE = /[^\u0020-\u007e]|,/;
 
 /**
  * Validates a parsed FormFile and records its constraints for documentation.
@@ -49,18 +39,7 @@ export function formFile(options?: FormFileOptions): z.ZodCustom<FormFile, FormF
     throw new TypeError(`Invalid maxBytes: ${String(maxBytes)}`);
   }
   const schema = z
-    .custom<FormFile>(
-      (value: unknown) =>
-        typeof value === 'object' &&
-        value !== null &&
-        'filename' in value &&
-        typeof value.filename === 'string' &&
-        'mimeType' in value &&
-        typeof value.mimeType === 'string' &&
-        'data' in value &&
-        value.data instanceof Uint8Array,
-      { message: 'Expected a file' },
-    )
+    .custom<FormFile>(isFormFileShape, { message: 'Expected a file' })
     .superRefine((file, ctx) => {
       const raw = file.mimeType.split(';', 1)[0]!.trim();
       const essence = raw.toLowerCase();

@@ -186,6 +186,7 @@ describe('setu check refuses a member .env that Compose would follow (re-audit N
     );
     await nodeFs.writeFile(`${root}/apps/portal/package.json`, '{"name":"portal"}');
     const code = await runCheckCommand(parseArgs(['check']), {
+      warnAboutAncestorManifest: () => {},
       fs,
       cwd: root,
       log: () => {},

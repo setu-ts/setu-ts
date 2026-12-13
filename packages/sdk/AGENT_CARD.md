@@ -37,12 +37,13 @@ export function watchUpdates(signal: AbortSignal): ISseClient {
 
 - A `deprecated: true` operation gets `@deprecated` on its generated interface member, so editors
   flag the call site.
-- `request` returns status, headers and parsed JSON data; data is `undefined` for `204` or an empty
-  body. Non-2xx responses throw `HttpClientError`.
+- `request` returns status, headers and parsed data; a Blob when `binaryResponse` is set,
+  `undefined` for `204` or an empty body. Non-2xx responses throw `HttpClientError`.
 - `retry.limit` counts total attempts, not extra retries; `delay` is milliseconds. Request
-  interceptors run once before retries, in registration order.
+  interceptors run once before retries.
 - A per-request `idempotencyKey` enables retries on any method and on `409`; client `idempotency`
-  generates one key per request and reuses it across attempts.
+  generates one key per request and reuses it across attempts; generated keyed operations supply one
+  unless you pass `request.idempotencyKey`.
 - The bearer interceptor leaves an existing authorization header alone.
 - SSE payloads default to JSON parsing. Reconnects are unlimited unless bounded by `maxAttempts`;
   `client.close()` or the abort signal stops the stream and future reconnects.
@@ -50,7 +51,7 @@ export function watchUpdates(signal: AbortSignal): ISseClient {
 
 ## Other options
 
-- `multipart` sends form fields; `generateOpenApiClient` selects JSON when listed, else multipart.
+- `multipart` sends form fields; generated clients select JSON when listed, else multipart.
 - `fetch` and `timing` inject transport and time; `circuitBreaker` and `rateLimit` add resilience.
 - `createBearerAuthInterceptor` and `createApiKeyAuthInterceptor` add credentials;
   `createTraceContextInterceptor` propagates traces.

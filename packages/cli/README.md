@@ -178,9 +178,23 @@ allocated it. A multi-segment `envFilePath` is left in place and the step to mov
 printed.
 
 Before either a dry run or a real run changes anything, `adopt` refuses a move/write overlap: a
-planned write that would overwrite a file the conversion is about to move. It exits 1, writing
-nothing, names the project's source file and its destination and says
+planned write that would overwrite a file the conversion is about to move — it lists every collision
+first. It exits 1, writing nothing, names the project's source file and its destination and says
 `Move or rename the project's file, then run setu adopt again.`
+
+Before the first move `adopt` also refuses a write target, manifest, runtime marker, config or
+plugin manifest that it reads and cannot inspect, a malformed manifest, and move sources that are
+not regular files; each names the file (`Failed to inspect existing files: <path> (<reason>)`) and
+exits 1, where some of these exited 0 before. A planned write or move target, or a move source,
+reached through any symbolic link inside the project is refused with its own message
+(`<path> resolves to <real> through a symbolic link; Setu will not read or write through links inside a project. Replace the link with the files it points at, or remove it, then run this again.`);
+that refusal already exited 1 before. Adopt moves files of any size: where the filesystem renames,
+the journaled transaction undoes the move by renaming back — refusing and reporting it instead if
+something now occupies the original path — and the bytes are never read: an unreadable file moves
+too, because rename never reads it. Only a move across devices falls back to a copy, which needs a
+readable file of at most 1 MiB, and a dry run cannot tell that a move crosses devices: it can print
+`would move` for a file the real run then refuses and rolls back — keep such assets on the same
+device as `apps/`.
 
 Rollback covers SIGINT (Ctrl+C, exit 130), SIGTERM (exit 143), SIGHUP (exit 129) and caught errors:
 each signal aborts the run of any command but those named below and removes the files it wrote. A
@@ -324,12 +338,14 @@ not list (or a barrel listing one that is gone), a barrel `setu.config.ts` does 
 artifact registered both by its barrel and by hand, an artifact or module the scan skips, a module
 nothing activates, a class-based module's decorated service or controller its `@Module` declaration
 does not list (`setu.E020`), a CLI-owned file that differs from what `setu sync` writes (listing the
-statements), a plugin the starter already registers registered again by hand (`setu.E019`), and an
-installed plugin with no call, or whose call's result is discarded (`setu.W006`). It parses
-`setu.config.ts` with `@babel/parser`. Each finding has a stable id (`setu.E003`); errors exit `1`,
-warnings print and exit `0` unless `--strict`. Silence an accepted finding in `.setu-ts/check.json`,
-by id or by id and path. From a workspace root it checks every member. Generated projects carry
-`@setu-ts/cli` as a development dependency and run `setu check` from their `check` script. See
+statements), a plugin the starter already registers registered again by hand (`setu.E019`), an
+installed plugin with no call, or whose call's result is discarded (`setu.W006`), and an `AGENTS.md`
+brief whose `setu agents` section differs from what this CLI renders (`setu.W008`; a difference only
+in the heading's version stamp passes). It parses `setu.config.ts` with `@babel/parser`. Each
+finding has a stable id (`setu.E003`); errors exit `1`, warnings print and exit `0` unless
+`--strict`. Silence an accepted finding in `.setu-ts/check.json`, by id or by id and path. From a
+workspace root it checks every member. Generated projects carry `@setu-ts/cli` as a development
+dependency and run `setu check` from their `check` script. See
 [the CLI guide](https://github.com/setu-ts/setu-ts/blob/main/docs/cli.md#wiring-check-setu-check-and-setu-sync).
 
 At a workspace root, `setu sync` also regenerates, from the manifest, every member's discovery and
@@ -621,8 +637,13 @@ CLI surface. Deno's root `dev` task grants environment access to exactly those n
 
 `setu devtool enable` merges the member's own manifest and preserves unrelated keys. On Node it
 never writes the root workspace `package.json`; it refuses mixed framework pins, a missing `tsx`
-devDependency, a different existing `dev` script, or diagnostics in production dependencies. On Deno
-it preserves developer-owned tasks and import pins. Running it twice is a no-op. A stale
+devDependency, a `dev` script it will not keep, or diagnostics in production dependencies. When the
+configuration's `envFilePath` is not literal paths the flags cannot be recomputed: a `dev` script of
+`setu`'s shape — preload included, every `--env-file-if-exists` value passing the rule a literal
+declaration applies — is kept as written. With no script, or a kept script whose env-file value is
+refused, the refusal names the `package.json`, the configuration and the line to write (with a
+`{file}` placeholder); any other existing script is refused with the same line to write. On Deno it
+preserves developer-owned tasks and import pins. Running it twice is a no-op. A stale
 `scripts/dev.mjs` or `scripts/dev.ts` without the handoff is refused: delete it and re-run to get
 the current runner. Bun and Workers, starter-composed templates, and known legacy factories are
 refused with their remedies. A legacy factory must widen its signature and pass the composition
@@ -882,13 +903,15 @@ stays testable.
 ## Interactive scaffolding
 
 When run at an interactive terminal, `setu new` asks for the choices it already accepts as flags —
-runtime and template on a standalone project, runtime and broker on a workspace. The broker and
-queue questions follow only when the answers already given can actually take them: they are skipped
-for a template registering no messaging (the minimal default, `rest`, `class-based`) and on
-Cloudflare Workers; full-stack offers both, which are the same cases the flags themselves refuse. A
-host with logging also asks `Logger?`, with the runtime's default first; Workers offers console
-only. Every prompted value is expressible as a flag, so prompts are never a second way to configure
-a project, and `--dry-run` stays exact.
+runtime and template on a standalone project, runtime and broker on a workspace — and asks for the
+project name first when the name argument is omitted, re-asking an invalid one. A question whose
+answers narrow to a single one is never asked: the value is applied. The broker and queue questions
+follow only when the answers already given can actually take them: they are skipped for a template
+registering no messaging (the minimal default, `rest`, `class-based`) and on Cloudflare Workers;
+full-stack offers both, which are the same cases the flags themselves refuse. A host with logging
+also asks `Logger?`, with the runtime's default first; on Workers the single console answer is
+applied without a question. Every prompted value is expressible as a flag, so prompts are never a
+second way to configure a project, and `--dry-run` stays exact.
 
 Each question is a list: ↑/↓ (or `j`/`k`) moves the highlight, a number jumps to that option, Enter
 chooses and Escape or Ctrl+C cancels. The highlight is a cyan-to-violet gradient on a 24-bit colour
@@ -898,8 +921,9 @@ questions the same way.
 
 Non-interactive by construction in three layers: `runCli`'s dependency bundle takes prompting as an
 OPTIONAL `ask` member no programmatic caller passes; the installed executable supplies it only when
-stdin is a terminal; and the reader answers `null` once input ends. All three fail closed to the
-documented defaults. `--yes` is the explicit escape hatch.
+stdin is a terminal and `CI` is unset, empty, or `0`/`false` in any letter case; and the reader
+answers `null` once input ends. All three fail closed to the documented defaults. `--yes` is the
+explicit escape hatch.
 
 ## Not yet supported
 
@@ -1102,6 +1126,7 @@ qualifies and the question is not asked, so pass `--remember`); `--yes` takes th
 
 Worker tasks named `*.task.ts` referenced by a literal
 `new URL('./src/tasks/hash.task.ts', import.meta.url)` are built by `setu build` and their URLs
-relocated for each output, including migrations. A non-literal reference naming `.task.ts` in the
-call is refused with the file and line; a path held in a variable is not detected (it builds without
-the task), so keep the literal in the call. `--dry-run` lists task outputs.
+relocated for each output, including migrations. A literal reference whose target file does not
+exist is refused with the file and line, and a non-literal reference naming `.task.ts` in the call
+is refused the same way; a path held in a variable is not detected (it builds without the task), so
+keep the literal in the call. `--dry-run` lists task outputs.

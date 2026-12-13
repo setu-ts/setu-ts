@@ -55,6 +55,27 @@ export interface ICliFileSystem extends IFileSystem {
     readonly isSymbolicLink: boolean;
     readonly isDirectory: boolean;
   }>;
+  /**
+   * Moves a regular file by rename. Metadata only, nothing is opened: `lstat`
+   * refuses anything that is not a regular file at `from`, so a link there is
+   * never followed and a FIFO is never opened, and `lstat` refuses with EEXIST
+   * when anything — file, directory or link — already sits at `to`, so an
+   * existing entry is never replaced. The checks are metadata reads, not a lock:
+   * between them and the rename another process can still create `to`, which
+   * POSIX rename then replaces, remove the source, which the rename then
+   * reports, or replace the source, whose replacement the rename then moves. A
+   * move across devices surfaces the filesystem's EXDEV for the caller's copy
+   * fallback. Absent on fakes and other filesystems without the
+   * capability, which keep the copy path.
+   */
+  renameFile?(from: string, to: string): Promise<void>;
+  /**
+   * Refuses anything whose own metadata is not a regular file's, read from the
+   * leaf without following a link at `path` and without opening it; a missing
+   * path refuses with its ENOENT. Installed exactly where {@linkcode renameFile}
+   * is: it is that rule, for checks that must run before the first move.
+   */
+  lstatRegularFile?(path: string): Promise<void>;
 }
 
 /** Carries undo bytes when a handle-based write or close fails after the snapshot. */
@@ -447,6 +468,14 @@ interface FileUndo {
   readonly before: Uint8Array | undefined;
 }
 
+/**
+ * One journaled mutation, in the order it happened: a snapshotted write or
+ * remove, or a rename whose undo is the reverse rename.
+ */
+type JournalUndo =
+  | ({ readonly kind: 'bytes' } & FileUndo)
+  | { readonly kind: 'rename'; readonly from: string; readonly to: string };
+
 /** The observable result of one planned file write. */
 export interface WriteOutcome {
   readonly path: string;
@@ -543,6 +572,44 @@ async function previousBytes(fs: IFileSystem, path: string): Promise<Uint8Array 
     if (!isMissingPath(cause)) throw cause;
     return undefined;
   }
+}
+
+/**
+ * Refuses a file a conversion could not move, before anything moves.
+ *
+ * The rule is the move's own. Where the filesystem renames
+ * ({@linkcode ICliFileSystem.renameFile}), the move and the journal's undo never
+ * read the source, so a source only has to be an existing regular file:
+ * {@linkcode ICliFileSystem.lstatRegularFile} checks that from the leaf's own
+ * metadata, without following a link at the path and without opening it — a
+ * FIFO, whose open blocks until a writer appears, is never opened — and size no
+ * longer matters. Without the capability the move is a copy inside the journaled
+ * transaction, whose `rm` snapshots the source through {@linkcode previousBytes}:
+ * an existing regular file of at most {@linkcode MAX_EXISTING_FILE_BYTES},
+ * readable. Either way, applying the rule up front turns a failure that would
+ * otherwise surface only after earlier files have moved — and be rolled back —
+ * into a refusal before the first move.
+ *
+ * @param fs - The filesystem the move will run through
+ * @param path - The file about to be moved
+ * @throws {Error} When the path is missing, is not a regular file, or — where
+ *   the move is a copy — is larger than {@linkcode MAX_EXISTING_FILE_BYTES} or
+ *   cannot be read
+ */
+export async function assertMovableSource(fs: ICliFileSystem, path: string): Promise<void> {
+  const leaf = fs.renameFile === undefined ? undefined : fs.lstatRegularFile;
+  try {
+    if (leaf !== undefined) {
+      // `.call` because an adapter may implement the capability on a prototype
+      // and rely on `this`.
+      await leaf.call(fs, path);
+      return;
+    }
+    if ((await previousBytes(fs, path)) !== undefined) return;
+  } catch (cause) {
+    if (!isMissingPath(cause)) throw cause;
+  }
+  throw new Error(`${escapeName(path)} is no longer there; run setu adopt again.`);
 }
 
 /**
@@ -890,10 +957,11 @@ async function writeBatch(
  */
 export async function withFileTransaction<T>(
   fs: ICliFileSystem,
-  operation: (journaled: IFileSystem) => Promise<T>,
+  operation: (journaled: ICliFileSystem) => Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
-  const files = new Map<string, FileUndo>();
+  const undos: JournalUndo[] = [];
+  const recordedBytes = new Set<string>();
   const created: string[] = [];
   const removed: string[] = [];
   const known = new Set<string>();
@@ -901,8 +969,11 @@ export async function withFileTransaction<T>(
   // implement the capability on a prototype and rely on `this`.
   const createNewFile = fs.createNewFile?.bind(fs);
   const writeRegularFile = fs.writeRegularFile?.bind(fs);
+  const renameFile = fs.renameFile?.bind(fs);
   const remember = async (path: string): Promise<void> => {
-    if (!files.has(path)) files.set(path, { path, before: await previousBytes(fs, path) });
+    if (recordedBytes.has(path)) return;
+    recordedBytes.add(path);
+    undos.push({ kind: 'bytes', path, before: await previousBytes(fs, path) });
   };
   const journaled: ICliFileSystem = {
     // Adapters may implement their methods on a prototype and rely on `this`.
@@ -950,7 +1021,10 @@ export async function withFileTransaction<T>(
             // A file this call created rolls back by removal: its undo bytes
             // are absent, exactly as `remember` records a brand-new file. On
             // `false` the entry at the path is someone else's: record nothing.
-            if (made && !files.has(path)) files.set(path, { path, before: undefined });
+            if (made && !recordedBytes.has(path)) {
+              recordedBytes.add(path);
+              undos.push({ kind: 'bytes', path, before: undefined });
+            }
             throwIfInterrupted(signal);
             return made;
           },
@@ -965,6 +1039,26 @@ export async function withFileTransaction<T>(
       }
       throwIfInterrupted(signal);
     },
+    ...(renameFile === undefined
+      ? {}
+      : {
+          // Defined only where the underlying filesystem renames, so a caller
+          // checking the journaled capability sees the same answer as it would
+          // on the underlying one. The undo is the reverse rename: the moved
+          // bytes are never read.
+          async renameFile(from: string, to: string): Promise<void> {
+            throwIfInterrupted(signal);
+            await renameFile(from, to);
+            // Both paths can be written again after the rename, and such a
+            // write must record a fresh undo: a byte undo recorded before the
+            // rename ran describes bytes that have since moved or been
+            // replaced, and the rename-back would collide with it.
+            recordedBytes.delete(from);
+            recordedBytes.delete(to);
+            undos.push({ kind: 'rename', from, to });
+            throwIfInterrupted(signal);
+          },
+        }),
     async rm(path, options) {
       throwIfInterrupted(signal);
       const stat = await fs.stat(path);
@@ -1019,8 +1113,17 @@ export async function withFileTransaction<T>(
       for (const path of [...removed].reverse()) {
         await recover(path, () => fs.mkdir(path, { recursive: true }));
       }
-      for (const undo of [...files.values()].reverse()) {
-        await recover(undo.path, () => restoreFile(fs, undo));
+      // Exactly reverse chronological order: a write onto a renamed-away source
+      // path (the root manifest moves, then the root's own is written) undoes
+      // before the rename-back that would otherwise be deleted by it.
+      for (const undo of [...undos].reverse()) {
+        await recover(undo.kind === 'rename' ? undo.to : undo.path, () =>
+          undo.kind === 'rename'
+            ? // A rename undo exists only where the rename succeeded, so the
+              // bound capability is present.
+              renameFile!(undo.to, undo.from)
+            : restoreFile(fs, undo),
+        );
       }
       for (const path of [...created].reverse()) {
         await recover(path, async () => {

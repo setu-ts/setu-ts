@@ -1003,6 +1003,12 @@ here.
   app services: job timeouts, progress, results, priorities and rate limits; delayed publish and
   batch consumption; worker transfer lists; a notification inbox; signed and streamed uploads; mail
   interceptors and lifecycle events; security-audited) — complete (MR !26).
+- **Milestone 143k** (`packages/cli` + `packages/sdk` + `packages/telemetry-plugin` — prompts,
+  devtool, briefs, client and build: `setu add` asks open choices with a dry-run preflight and one
+  cancellation line, `setu adopt` refuses what it cannot inspect and moves by rename at any size,
+  generated clients type responses by media type with `idempotencyHeader`, multipart form bodies and
+  JSON parts, a realtime client that keeps binary frames in order, and `_OTHER` for unknown HTTP
+  methods; 15 V13/V12 rows, security-audited) — complete (MR !28).
 - **Next milestone** — Milestone 143, the `v0.13.0` smoke closeout: 248 rows in eighteen letters
   (M143a–M143r) cut into eight lanes that can be built in parallel sessions, all shipping in
   `0.14.0`; the first wave (M143a, b, c, i, o, p, q and r) is complete. The 2026-12-04 plugin gap

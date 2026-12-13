@@ -220,16 +220,12 @@ describe('unchanged neighbors of the refusal', () => {
 });
 
 describe('the bare generate listing', () => {
-  it('is informational — the schematic list on the log sink, exit 0', async () => {
-    // Changed from exit 2 by decision: the listing bare `generate` prints IS
-    // the help text (`--help` returns the identical output with exit 0), so
-    // the error exit contradicted the output it carried. The refusals beside
-    // it — a missing name, an unknown schematic, over-arity — are unchanged.
+  it('reports the missing schematic on stderr and exits 2', async () => {
     const h = harness({ seed: WORKSPACE_SEED });
-    expect(await h.run(['generate']), h.err.text()).toBe(0);
-    expect(h.out.text()).toContain('Usage: setu generate <schematic> <name>');
-    expect(h.out.text()).toContain('Schematics:');
-    expect(h.err.text()).toBe('');
+    expect(await h.run(['generate'])).toBe(2);
+    expect(h.err.text()).toContain('Usage: setu generate <schematic> <name>');
+    expect(h.err.text()).toContain('Schematics:');
+    expect(h.out.text()).toBe('');
   });
 });
 

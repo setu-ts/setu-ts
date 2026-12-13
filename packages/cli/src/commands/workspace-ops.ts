@@ -39,7 +39,7 @@ import {
   readWorkspaceManifest,
   WORKSPACE_MANIFEST,
   type WorkspaceManifest,
-  manifestProblemDetail,
+  reportUnusableWorkspace,
 } from '../workspace/manifest.ts';
 import { describeReconcileFailure, reconcileMembers } from '../workspace/reconcile.ts';
 import { workspaceProfile } from '../workspace/runtime-profile.ts';
@@ -340,11 +340,7 @@ async function openWorkspace(
   }
   const read = await readWorkspaceManifest(deps.fs, options.dir);
   if (!read.ok) {
-    deps.error(
-      `No usable ${WORKSPACE_MANIFEST} in ${escapeName(options.dir)}, so this is not a Setu workspace.`,
-    );
-    const detail = manifestProblemDetail(read.problem);
-    if (detail !== undefined) deps.error(detail);
+    reportUnusableWorkspace(options.dir, read.problem, deps.error);
     return { ok: false, code: EXIT_ERROR };
   }
   for (const warning of read.warnings) deps.error(`warning: ${warning}`);

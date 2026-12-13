@@ -71,9 +71,70 @@ export const usersDocument: SdkOpenApiDocument = {
         },
       },
     },
+    '/orders': {
+      post: {
+        operationId: 'createOrder',
+        parameters: [
+          {
+            name: 'X-Order-Key',
+            in: 'header',
+            required: true,
+            'x-setu-idempotency-key': true,
+          },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: { item: { type: 'string' } },
+                required: ['item'],
+              },
+            },
+          },
+        },
+        responses: { '204': {} },
+      },
+    },
+    '/download': {
+      get: {
+        operationId: 'download',
+        responses: { '200': { content: { 'application/octet-stream': {} } } },
+      },
+    },
+    '/uploads': {
+      post: {
+        operationId: 'upload',
+        requestBody: {
+          content: {
+            'multipart/form-data': {
+              schema: { $ref: '#/components/schemas/Upload' },
+              encoding: {
+                metadata: { contentType: 'application/json' },
+                file: { contentType: 'application/json' },
+              },
+            },
+          },
+        },
+        responses: { '204': {} },
+      },
+    },
   },
   components: {
     schemas: {
+      Upload: {
+        type: 'object',
+        properties: {
+          metadata: {
+            type: 'object',
+            properties: { name: { type: 'string' } },
+            required: ['name'],
+          },
+          file: { type: 'string', format: 'binary' },
+        },
+        required: ['file'],
+      },
       User: {
         type: 'object',
         properties: {

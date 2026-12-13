@@ -29,8 +29,8 @@ class FakeSocket implements IWebSocketTransport {
     this.onopen?.(new Event('open'));
   }
 
-  receive(data: string): void {
-    this.onmessage?.({ data } as MessageEvent);
+  receive(data: unknown): void {
+    this.onmessage?.(new MessageEvent('message', { data }));
   }
 }
 
@@ -50,6 +50,27 @@ describe('createRealtimeClient', () => {
 
     expect(socket.sent).toEqual(['ping']);
     expect(received).toEqual([{ score: 2 }]);
+  });
+
+  it('reports a failed heartbeat reply through onError and keeps delivering', () => {
+    const socket = new FakeSocket();
+    const failure = new Error('heartbeat send failed');
+    socket.send = () => {
+      throw failure;
+    };
+    const received: unknown[] = [];
+    createRealtimeClient({
+      url: 'wss://example.test/events',
+      webSocket: () => socket,
+      onMessage: (message) => received.push(message.data),
+      onError: (error) => received.push(error),
+    });
+    socket.open();
+
+    expect(() => socket.receive('ping')).not.toThrow();
+    socket.receive('{"score":3}');
+
+    expect(received).toEqual([failure, { score: 3 }]);
   });
 
   it('rejoins the configured room after an unrequested close', async () => {
@@ -102,6 +123,369 @@ describe('createRealtimeClient', () => {
 
     expect(sockets).toHaveLength(2);
     expect(client.state).toBe('closed');
+  });
+
+  it.each([1_000, 60])(
+    'keeps reconnecting after stable opens with a %i ms ceiling',
+    async (ceiling) => {
+      let now = 0;
+      const delays: number[] = [];
+      const sockets: FakeSocket[] = [];
+      const client = createRealtimeClient({
+        url: 'wss://example.test/live',
+        timing: {
+          now: () => now,
+          sleep: (delay) => {
+            delays.push(delay);
+            return Promise.resolve();
+          },
+        },
+        reconnect: { maxAttempts: 3, delayMs: 100, maxDelayMs: ceiling },
+        webSocket: () => {
+          const socket = new FakeSocket();
+          sockets.push(socket);
+          return socket;
+        },
+        onMessage: () => {},
+      });
+      try {
+        for (let index = 0; index < 5; index++) {
+          sockets[index]?.open();
+          now += 5_000;
+          sockets[index]?.close();
+          await Promise.resolve();
+        }
+        expect(sockets).toHaveLength(6);
+        expect(delays).toEqual(Array<number>(5).fill(Math.min(100, ceiling)));
+      } finally {
+        client.close();
+      }
+    },
+  );
+
+  it('sets binaryType on every injected transport that exposes it', async () => {
+    const first = Object.assign(new FakeSocket(), { binaryType: 'blob' });
+    const second = Object.assign(new FakeSocket(), { binaryType: 'blob' });
+    const withoutBinaryType = new FakeSocket();
+    const sockets = [first, second, withoutBinaryType];
+    const client = createRealtimeClient({
+      url: 'wss://example.test/live',
+      timing: immediateTiming,
+      webSocket: () => sockets.shift()!,
+      onMessage: () => {},
+    });
+    try {
+      expect(first.binaryType).toBe('arraybuffer');
+      first.close();
+      await Promise.resolve();
+      expect(second.binaryType).toBe('arraybuffer');
+      second.close();
+      await Promise.resolve();
+      expect(sockets).toHaveLength(0);
+      expect('binaryType' in withoutBinaryType).toBe(false);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('keeps a getter-only binaryType transport open and delivers Blob frames', async () => {
+    class GetterOnlySocket extends FakeSocket {
+      get binaryType(): string {
+        return 'blob';
+      }
+    }
+    const sockets: GetterOnlySocket[] = [];
+    const received: number[][] = [];
+    const errors: unknown[] = [];
+    const client = createRealtimeClient({
+      url: 'wss://example.test/live',
+      timing: immediateTiming,
+      reconnect: { maxAttempts: 1 },
+      webSocket: () => {
+        const socket = new GetterOnlySocket();
+        sockets.push(socket);
+        return socket;
+      },
+      onMessage: () => {},
+      onBinary: (data) => received.push([...new Uint8Array(data)]),
+      onError: (error) => errors.push(error),
+    });
+    try {
+      const socket = sockets[0]!;
+      socket.open();
+      socket.receive(new Blob([Uint8Array.of(1, 2)]));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(client.state).toBe('open');
+      expect(sockets).toHaveLength(1);
+      expect(received).toEqual([[1, 2]]);
+      expect(errors).toEqual([]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('queues frames behind a Blob read and resumes synchronous delivery when drained', async () => {
+    const socket = new FakeSocket();
+    const received: unknown[] = [];
+    const read = Promise.withResolvers<ArrayBuffer>();
+    const blob = new Blob();
+    blob.arrayBuffer = () => read.promise;
+    createRealtimeClient({
+      url: 'wss://example.test/live',
+      webSocket: () => socket,
+      parse: (data) => data,
+      onMessage: (message) => received.push(message.data),
+      onBinary: (data: ArrayBuffer) => received.push([...new Uint8Array(data)]),
+    });
+    socket.receive(blob);
+    socket.receive('first');
+    socket.receive(new Uint8Array([2]).buffer);
+    socket.receive('last');
+    expect(received).toEqual([]);
+    read.resolve(new Uint8Array([1]).buffer);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(received).toEqual([[1], 'first', [2], 'last']);
+    socket.receive('now');
+    expect(received.at(-1)).toBe('now');
+  });
+
+  it('releases delivered Blobs while the queue is still draining', async () => {
+    const { setFlagsFromString } = await import('node:v8');
+    const { runInNewContext } = await import('node:vm');
+    setFlagsFromString('--expose-gc');
+    const gc = runInNewContext('gc') as () => void;
+
+    class DeferredBlob extends Blob {
+      readonly started = Promise.withResolvers<void>();
+      readonly read = Promise.withResolvers<ArrayBuffer>();
+
+      override arrayBuffer(): Promise<ArrayBuffer> {
+        this.started.resolve();
+        return this.read.promise;
+      }
+    }
+
+    const socket = new FakeSocket();
+    const received: number[] = [];
+    const client = createRealtimeClient({
+      url: 'wss://example.test/live',
+      webSocket: () => socket,
+      onMessage: () => {},
+      onBinary: (data) => received.push(new Uint8Array(data)[0]!),
+    });
+    const refs: WeakRef<Blob>[] = [];
+    const queueBlob = () => {
+      const blob = new DeferredBlob();
+      refs.push(new WeakRef(blob));
+      socket.receive(blob);
+      return { started: blob.started.promise, resolve: blob.read.resolve };
+    };
+
+    let pending = queueBlob();
+    try {
+      for (let index = 0; index < 19; index++) {
+        const next = queueBlob();
+        pending.resolve(Uint8Array.of(index).buffer);
+        pending = next;
+        await pending.started;
+      }
+      expect(received).toEqual(Array.from({ length: 19 }, (_, index) => index));
+      // WeakRefs keep their targets alive until the current job ends.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      gc();
+      const alive = refs
+        .slice(0, -1)
+        .flatMap((ref, index) => (ref.deref() === undefined ? [] : [index]));
+      expect(alive).toEqual([]);
+    } finally {
+      client.close();
+      pending.resolve(new ArrayBuffer(0));
+    }
+  });
+
+  it('delivers ArrayBuffers and copies only the view bytes synchronously', () => {
+    const socket = new FakeSocket();
+    const received: ArrayBuffer[] = [];
+    createRealtimeClient({
+      url: 'wss://example.test/live',
+      webSocket: () => socket,
+      onMessage: () => {},
+      onBinary: (data: ArrayBuffer) => received.push(data),
+    });
+    const bytes = new Uint8Array([0, 1, 2, 3]);
+    const shared = new Uint8Array(new SharedArrayBuffer(4));
+    shared.set(bytes);
+    socket.receive(bytes.buffer);
+    socket.receive(bytes.subarray(1, 3));
+    socket.receive(shared.subarray(1, 3));
+    expect(received[0]).toBe(bytes.buffer);
+    expect(received[1]).not.toBe(bytes.buffer);
+    expect(received[2]).toBeInstanceOf(ArrayBuffer);
+    expect(received.slice(1).map((data) => [...new Uint8Array(data)])).toEqual([
+      [1, 2],
+      [1, 2],
+    ]);
+  });
+
+  it.each([
+    ['an ArrayBuffer', Uint8Array.of(1).buffer],
+    ['a view', Uint8Array.of(1)],
+  ])('reports a throwing onBinary for %s and still delivers subsequent text', (_kind, frame) => {
+    const socket = new FakeSocket();
+    const failure = new Error('bad binary frame');
+    const received: unknown[] = [];
+    createRealtimeClient({
+      url: 'wss://example.test/live',
+      webSocket: () => socket,
+      onMessage: (message) => received.push(message.data),
+      onBinary: () => {
+        throw failure;
+      },
+      onError: (error) => received.push(error),
+    });
+    expect(() => socket.receive(frame)).not.toThrow();
+    socket.receive('"next"');
+    expect(received).toEqual([failure, 'next']);
+  });
+
+  it('reports a throwing Blob callback and drains the remaining frames in order', async () => {
+    const socket = new FakeSocket();
+    const failure = new Error('bad Blob frame');
+    const received: unknown[] = [];
+    const unhandled: unknown[] = [];
+    const recordUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    const client = createRealtimeClient({
+      url: 'wss://example.test/live',
+      webSocket: () => socket,
+      onMessage: (message) => received.push(message.data),
+      onBinary: (data) => {
+        if (data.byteLength === 1) throw failure;
+        received.push([...new Uint8Array(data)]);
+      },
+      onError: (error) => received.push(error),
+    });
+    process.on('unhandledRejection', recordUnhandled);
+    try {
+      socket.receive(new Blob([Uint8Array.of(1)]));
+      socket.receive('"next"');
+      socket.receive(new Blob([Uint8Array.of(1, 2)]));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(unhandled).toEqual([]);
+      expect(received).toEqual([failure, 'next', [1, 2]]);
+    } finally {
+      process.off('unhandledRejection', recordUnhandled);
+      client.close();
+    }
+  });
+
+  it('keeps draining after a queued heartbeat send and its error handler throw', async () => {
+    const socket = new FakeSocket();
+    const failure = new Error('heartbeat send failed');
+    socket.send = () => {
+      throw failure;
+    };
+    const received: unknown[] = [];
+    const client = createRealtimeClient({
+      url: 'wss://example.test/live',
+      webSocket: () => socket,
+      onMessage: (message) => received.push(message.data),
+      onBinary: (data) => received.push([...new Uint8Array(data)]),
+      onError: (error) => {
+        received.push(error);
+        throw new Error('error handler failed');
+      },
+    });
+    try {
+      socket.open();
+      socket.receive(new Blob([Uint8Array.of(1)]));
+      socket.receive('ping');
+      socket.receive('"next"');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(received).toEqual([[1], failure, 'next']);
+    } finally {
+      client.close();
+    }
+  });
+
+  it.each(['client closes', 'socket changes'])(
+    'drops a pending Blob and its queue when the %s',
+    async (end) => {
+      const first = new FakeSocket();
+      const next = new FakeSocket();
+      const read = Promise.withResolvers<ArrayBuffer>();
+      const blob = new Blob();
+      blob.arrayBuffer = () => read.promise;
+      const received: unknown[] = [];
+      const client = createRealtimeClient({
+        url: 'wss://example.test/live',
+        timing: immediateTiming,
+        webSocket: () => (first.readyState === 3 ? next : first),
+        parse: (data) => data,
+        onMessage: (message) => received.push(message.data),
+        onBinary: (data: ArrayBuffer) => received.push(data),
+      });
+      first.receive(blob);
+      first.receive('stale');
+      expect(received).toEqual([]);
+      if (end === 'client closes') {
+        client.close();
+      } else {
+        first.close();
+        await Promise.resolve();
+        next.receive('current');
+        expect(received).toEqual(['current']);
+      }
+      read.resolve(new ArrayBuffer(1));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(received).toEqual(end === 'client closes' ? [] : ['current']);
+      client.close();
+    },
+  );
+
+  it('reports a failed Blob read and continues draining the queue', async () => {
+    const socket = new FakeSocket();
+    const received: unknown[] = [];
+    const error = new Error('Blob read failed');
+    const blob = new Blob();
+    blob.arrayBuffer = () => Promise.reject(error);
+    createRealtimeClient({
+      url: 'wss://example.test/live',
+      webSocket: () => socket,
+      onMessage: (message) => received.push(message.data),
+      onBinary: (data: ArrayBuffer) => received.push(data),
+      onError: (failure) => received.push(failure),
+    });
+    socket.receive(blob);
+    socket.receive(new Blob([new Uint8Array([2])]));
+    socket.receive('1');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(received).toEqual([error, new Uint8Array([2]).buffer, 1]);
+  });
+
+  it('reports each unhandled binary frame once and rejects unsupported frame types', () => {
+    const socket = new FakeSocket();
+    const errors: unknown[] = [];
+    createRealtimeClient({
+      url: 'wss://example.test/live',
+      webSocket: () => socket,
+      onMessage: () => {},
+      onError: (error) => errors.push(error),
+    });
+    for (const data of [new ArrayBuffer(1), new Uint8Array(1), new Blob()]) {
+      socket.receive(data);
+    }
+    socket.receive(null);
+    const noHandler = new Error(
+      'Realtime client received a binary frame and no onBinary handler is set.',
+    );
+    expect(errors).toEqual([
+      noHandler,
+      noHandler,
+      noHandler,
+      new Error('Realtime client received an unsupported frame type.'),
+    ]);
   });
 
   it('serializes object messages and rejects sends before open', () => {
@@ -160,7 +544,6 @@ describe('createRealtimeClient', () => {
     });
     socket.open();
     socket.receive('not-json');
-    socket.onmessage?.({ data: new Uint8Array([1]) } as MessageEvent);
     socket.onerror?.(new Event('error'));
 
     expect(received).toEqual([]);

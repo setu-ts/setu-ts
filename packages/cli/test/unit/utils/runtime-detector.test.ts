@@ -80,16 +80,23 @@ describe('detectTargetRuntime', () => {
 
   describe('a marker that exists but cannot be read', () => {
     /** Wraps a fake filesystem so one path fails with a non-missing error. */
-    function denying(files: Record<string, string>, denied: string) {
+    function denying(
+      files: Record<string, string>,
+      denied: string,
+      code: 'EACCES' | 'ELOOP' = 'EACCES',
+    ) {
       const fs = createFakeFs(files);
       return {
         ...fs,
         stat: (path: string) =>
           path === denied
             ? Promise.reject(
-                Object.assign(new Error('EACCES: permission denied'), {
-                  code: 'EACCES',
-                }),
+                Object.assign(
+                  new Error(
+                    `${code}: ${code === 'ELOOP' ? 'too many symbolic links encountered' : 'permission denied'}, stat '${path}'`,
+                  ),
+                  { code, path },
+                ),
               )
             : fs.stat(path),
       };
@@ -124,6 +131,15 @@ describe('detectTargetRuntime', () => {
           RuntimeMarkerUnreadableError,
         );
       }
+    });
+
+    it('carries the errno that refused the marker as the cause', async () => {
+      const denied = '/app/wrangler.jsonc';
+      const fs = denying({ [denied]: '{}' }, denied, 'ELOOP');
+      const failure = await detectTargetRuntime(fs, '/app').catch((cause) => cause);
+      expect(failure).toBeInstanceOf(RuntimeMarkerUnreadableError);
+      expect(failure.path).toBe(denied);
+      expect(failure.cause).toMatchObject({ code: 'ELOOP' });
     });
 
     it('stringifies a non-Error failure', async () => {

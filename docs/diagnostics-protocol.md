@@ -538,7 +538,8 @@ into, answering `disabled`). When the built-in OTel provider is in use AND the a
 the plugin's `diagnostics` option, an additional span processor — appended AFTER the exporter
 processor in the same provider constructor — reduces every finished SAMPLED span to the approved
 field set before anything is retained: only exact raw span names listed in the configured
-`operations` map are observed, each replaced by its approved alias; identifiers are validated W3C
+`operations` map are observed (the span's FINAL name: the `{method} {route template}` rename for a
+matched server span), each replaced by its approved alias; identifiers are validated W3C
 lowercase-hex (all-zero rejected); at most eight validated link identifier pairs are carried; kind,
 outcome, duration and monotonic age are the only other fields. Span attributes, events, resource
 labels, tracestate, baggage, exception data, status messages and the raw span name never enter the

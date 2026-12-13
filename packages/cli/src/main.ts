@@ -54,6 +54,8 @@ export interface MainProcess {
   readonly args: readonly string[];
   readonly cwd: () => string;
   readonly isTerminal: () => boolean;
+  /** CI environment value used to decide whether a terminal may prompt. @since 0.14.0 */
+  readonly ci?: string;
   /**
    * Reads one answer, resolving `null` when there is none — EOF, an
    * interrupt, or the signal aborting first.
@@ -97,7 +99,10 @@ export function nodeRuntime(): MainRuntime {
   return { ...runtime, fs };
 }
 
-/** @ignore Runs the CLI boundary and returns the code the host should exit with. */
+/**
+ * @ignore Runs the CLI boundary, offering prompts on a TTY when CI allows them.
+ * @since 0.14.0
+ */
 export async function runMain(runtime: MainRuntime, host: MainProcess): Promise<number> {
   if (host.nodeVersion !== undefined && !isSupportedNode(host.nodeVersion)) {
     host.error(
@@ -149,15 +154,23 @@ export async function runMain(runtime: MainRuntime, host: MainProcess): Promise<
     return EXIT_ERROR;
   }
 
-  const prompter = host.isTerminal()
-    ? createTerminalPrompter(
-        host.isTerminal,
-        host.prompt,
-        host.log,
-        interruption.signal,
-        host.picker,
-      )
-    : undefined;
+  const ci = host.ci?.toLowerCase() ?? '';
+  const prompter =
+    host.isTerminal() && (ci === '' || ci === '0' || ci === 'false')
+      ? {
+          ...createTerminalPrompter(
+            host.isTerminal,
+            host.prompt,
+            host.log,
+            interruption.signal,
+            host.picker,
+          ),
+          readName: () =>
+            interruption.signal.aborted || !host.isTerminal()
+              ? Promise.resolve(null)
+              : host.prompt('Project name? ', interruption.signal),
+        }
+      : undefined;
   const cwd = host.cwd();
   const logicalCwd = logicalCwdFor(cwd);
 
@@ -199,6 +212,7 @@ export async function runMain(runtime: MainRuntime, host: MainProcess): Promise<
  * on Windows, and on any platform where no handler was registered.
  *
  * @param onInterrupt - Replaces the event; for tests
+ * @since 0.14.0
  */
 export function nodeProcess(onInterrupt: () => void = emitInterrupt): MainProcess {
   const reader = createLineReader({
@@ -222,6 +236,7 @@ export function nodeProcess(onInterrupt: () => void = emitInterrupt): MainProces
       ? {}
       : { nodeVersion: process.versions.node }),
     args: process.argv.slice(2),
+    ...(process.env.CI === undefined ? {} : { ci: process.env.CI }),
     isProcessAlive: nodeIsProcessAlive,
     cwd: () => process.cwd(),
     isTerminal: () => process.stdin.isTTY === true,
