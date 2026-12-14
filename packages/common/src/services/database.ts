@@ -424,6 +424,20 @@ export interface IDatabaseAdapter extends IOrmAdapter, Partial<ITransactionIsola
   isHealthy?(): Promise<boolean>;
 
   /**
+   * The key of the physical table (collection, container) `entity` reaches (optional).
+   * Two entity names that reach the same table MUST return equal keys; names that reach
+   * different tables MUST return different keys. Pure and synchronous: it must work before
+   * `connect()` and after `disconnect()`, and must not throw for an entity the adapter
+   * would refuse in `createDataSource`.
+   * Per-entity features (field encryption, data-change hooks) compare entity names
+   * through this key; an adapter that omits it is matched by exact name. The key reflects
+   * what the adapter can see: Drizzle keys a table object by its declared schema and name,
+   * so two objects for one case-insensitive table that differ only in case get two keys.
+   * @since 0.14.0
+   */
+  entityKey?(entity: string): string;
+
+  /**
    * Open a non-transactional data source for the named entity.
    *
    * @param entity - Entity name (for example `'User'`)

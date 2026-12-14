@@ -56,6 +56,15 @@ import { scrubDriverError } from '../../errors/scrub.ts';
 import { renderDiagnosticName } from '../../errors/diagnostic-name.ts';
 import type { DataSource } from '../../repositories/base-repository.ts';
 import { keyValues, resolveKeyColumns } from '../../query/key-target.ts';
+
+/**
+ * The symbols drizzle-orm registers every table's SQL schema and name under
+ * (`Symbol.for`, so they are readable without importing drizzle-orm, which
+ * is an optional peer). `entityKey` builds its table key from them.
+ */
+const DRIZZLE_SCHEMA_SYMBOL: symbol = Symbol.for('drizzle:Schema');
+const DRIZZLE_NAME_SYMBOL: symbol = Symbol.for('drizzle:Name');
+
 import {
   UnknownPayloadFieldError,
   MissingKeyColumnError,
@@ -782,10 +791,40 @@ export class DrizzleAdapter implements IDatabaseAdapter {
 
   /** Resolve the validated drizzleTables option. */
   private resolveTables(): Record<string, unknown> {
-    const opts = this._options as DatabaseAdapterOptions & {
-      drizzleTables?: Record<string, unknown>;
-    };
-    return opts.drizzleTables ?? {};
+    const opts = this._options as
+      (DatabaseAdapterOptions & { drizzleTables?: Record<string, unknown> }) | undefined;
+    return opts?.drizzleTables ?? {};
+  }
+
+  /**
+   * The key of the table `entity` reaches: for an entity registered in
+   * `options.drizzleTables`, the table's SQL name — the schema the table
+   * object carries under drizzle-orm's own symbol (`'public'` when it
+   * declares none) joined to the table name under the name symbol. That is
+   * the rule drizzle-orm's `getTableUniqueName` applies, read through
+   * `Symbol.for` so drizzle-orm — an optional peer — is never imported
+   * statically. Two `drizzleTables` keys naming one table object therefore
+   * share a key, and two tables never do.
+   *
+   * An entity whose key cannot be resolved keys to ITSELF, never to a
+   * shared placeholder two entries could collide on: an entity outside the
+   * registry; one whose registry entry is null or not an object — which
+   * `connect()` refuses, as it refuses an absent or empty `drizzleTables`;
+   * and one whose entry is an object that does not carry a string table
+   * name under drizzle-orm's name symbol, which nothing refuses.
+   *
+   * @param entity - The entity name passed to `getRepository()`
+   * @returns The key of the table that entity resolves to
+   * @since 0.14.0
+   */
+  entityKey(entity: string): string {
+    const table = this.resolveTables()[entity];
+    if (table === null || typeof table !== 'object') return entity;
+    const cells = table as Record<symbol, unknown>;
+    const name = cells[DRIZZLE_NAME_SYMBOL];
+    if (typeof name !== 'string') return entity;
+    const schema = cells[DRIZZLE_SCHEMA_SYMBOL];
+    return `${typeof schema === 'string' ? schema : 'public'}.${name}`;
   }
 
   /**

@@ -37,10 +37,16 @@ import type {
   IDatabaseService,
   MongoAdapterOptions,
 } from '../interfaces/index.ts';
-import { applyFieldEncryption, DatabaseService } from '../services/database-service.ts';
+import {
+  applyFieldEncryption,
+  DatabaseService,
+  indexPlansByEntityKey,
+} from '../services/database-service.ts';
 import { DataChangeHooks } from '../services/data-change-hooks.ts';
+import type { DatabaseServiceEncryption } from '../services/database-service.ts';
 import { isTransactionOpen, onSettled } from '../services/transaction-scope-registry.ts';
 import { compileEncryptionPlans, FieldCipher } from '../encryption/field-encryption.ts';
+import type { EntityEncryptionPlan } from '../encryption/field-encryption.ts';
 import { MemoryAdapter } from '../adapters/memory/memory-adapter.ts';
 import { PrismaAdapter } from '../adapters/prisma/prisma-adapter.ts';
 import { readDrizzleDatabase } from '../query/drizzle-database.ts';
@@ -109,6 +115,17 @@ export interface ConstructedDatabaseService {
   readonly service: DatabaseService;
   /** The Drizzle pool-progress observation to stop at close, when one was attached. */
   readonly stopPoolProgress: (() => void) | undefined;
+  /**
+   * The compiled field encryption with its key→plan index, when the caller
+   * passed encryption: the pair {@linkcode applyFieldEncryption} stores — the
+   * index built BEFORE the adapter connected.
+   */
+  readonly fieldEncryption:
+    | {
+        encryption: DatabaseServiceEncryption;
+        plansByKey: ReadonlyMap<string, EntityEncryptionPlan>;
+      }
+    | undefined;
 }
 
 /**
@@ -126,7 +143,15 @@ export interface ConstructedDatabaseService {
  * @param logger - The resolved logger, when one is registered
  * @param hooks - The data-change hook registry the service emits through; the
  *   tenant data store passes the `DataChangeHooks` its factory resolved
- * @returns The connected adapter, the service, and the pool-progress stopper
+ * @param encryption - The compiled field encryption, when the connection
+ *   configures it: its plans are indexed by the adapter's entity key BEFORE
+ *   the adapter connects, so two configured names the adapter keys alike
+ *   refuse with `FieldEncryptionConfigError` and never open a connection
+ * @returns The connected adapter, the service, the pool-progress stopper,
+ *   and the compiled encryption with its key→plan index, when encryption was
+ *   given
+ * @throws {FieldEncryptionConfigError} When `encryption` names two entities
+ *   whose names the adapter keys alike
  * @since 0.14.0
  */
 export async function constructDatabaseService(
@@ -134,6 +159,7 @@ export async function constructDatabaseService(
   runtime: IRuntimeServices,
   logger: ConstructionLogger | undefined,
   hooks?: DataChangeHooks | undefined,
+  encryption?: DatabaseServiceEncryption | undefined,
 ): Promise<ConstructedDatabaseService> {
   const adapterType = options?.type ?? DEFAULT_ADAPTER;
   const adapterOptions = buildAdapterOptions(options?.options);
@@ -150,6 +176,18 @@ export async function constructDatabaseService(
   const adapter = await createAdapter(options, adapterType, runtimeOptions, (message) =>
     logger?.warn(message),
   );
+
+  // The per-entity encryption index is built BEFORE the adapter connects:
+  // two configured names the adapter keys alike refuse here — with
+  // the adapter's key function, which `entityKey` contract guarantees works
+  // before connect() — so a refused configuration never opens a connection
+  // and `applyFieldEncryption` reuses this index instead of rebuilding it.
+  // One value, defined exactly when encryption is: the caller's single
+  // defined check decides.
+  const fieldEncryption =
+    encryption === undefined
+      ? undefined
+      : { encryption, plansByKey: indexPlansByEntityKey(adapter, encryption.plans) };
 
   // Connect the adapter.
   await adapter.connect();
@@ -191,7 +229,7 @@ export async function constructDatabaseService(
       : <T>() => runtime.createAsyncContext!<T>(),
     hooks,
   );
-  return { adapter, service, stopPoolProgress };
+  return { adapter, service, stopPoolProgress, fieldEncryption };
 }
 
 /**
@@ -317,14 +355,14 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
 
       // The ONE construction path — adapter, connect, Drizzle pool
       // listeners, ambient context and logger — shared with the per-tenant
-      // services the tenant data store builds.
-      const { adapter, service, stopPoolProgress } = await constructDatabaseService(
-        options,
-        ctx.runtime,
-        logger,
-        hooks,
-      );
-      if (encryption !== undefined) applyFieldEncryption(service, encryption);
+      // services the tenant data store builds. The compiled encryption rides
+      // along, so the duplicate-table refusal runs BEFORE the adapter
+      // connects and the key→plan index is built exactly once.
+      const { adapter, service, stopPoolProgress, fieldEncryption } =
+        await constructDatabaseService(options, ctx.runtime, logger, hooks, encryption);
+      if (fieldEncryption !== undefined) {
+        applyFieldEncryption(service, fieldEncryption.encryption, fieldEncryption.plansByKey);
+      }
 
       // Register the database service.
       ctx.services.register<IDatabaseService>(token, service);

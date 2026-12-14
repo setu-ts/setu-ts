@@ -22,6 +22,7 @@ import {
 } from './transaction-scope-registry.ts';
 import type { TxSettleListener } from './transaction-scope-registry.ts';
 import { encryptingDataSource } from '../encryption/encrypting-data-source.ts';
+import { FieldEncryptionConfigError } from '../encryption/errors.ts';
 import type { EntityEncryptionPlan, FieldCipher } from '../encryption/field-encryption.ts';
 
 /**
@@ -41,20 +42,100 @@ export interface DatabaseServiceEncryption {
 const FIELD_ENCRYPTION = new WeakMap<DatabaseService, DatabaseServiceEncryption>();
 
 /**
+ * Each service's encryption plans keyed by the ADAPTER'S entity key instead
+ * of the configured name — built once by
+ * {@linkcode indexPlansByEntityKey} BEFORE the adapter connects, so a write
+ * through any name that reaches the planned table finds the plan.
+ */
+const PLANS_BY_KEY = new WeakMap<DatabaseService, ReadonlyMap<string, EntityEncryptionPlan>>();
+
+/** The exact-name matching an adapter without `entityKey` falls back to. */
+function identityEntityKey(entity: string): string {
+  return entity;
+}
+
+/**
+ * The adapter key function entity names are matched through: the adapter's
+ * `entityKey`, bound to it, or the identity when the adapter omits the
+ * member. The ONE binding of that rule — the service's constructor and the
+ * pre-connect encryption index both take the key function from here, so
+ * they can never disagree.
+ *
+ * @param adapter - The adapter the service is built over
+ * @returns The key function, bound to the adapter
+ * @internal
+ */
+export function entityKeyFunctionOf(adapter: IDatabaseAdapter): (entity: string) => string {
+  return typeof adapter.entityKey === 'function'
+    ? adapter.entityKey.bind(adapter)
+    : identityEntityKey;
+}
+
+/**
+ * Indexes the validated plans by the ADAPTER'S entity key, refusing two
+ * configured names the adapter keys alike — Prisma's `'Post'` and
+ * `'post'` — because each would bind the same table's columns under a
+ * different associated-data name, and neither plan could decrypt the
+ * other's rows. The ONE build of that index: `constructDatabaseService`
+ * runs it right after the adapter is built and BEFORE it connects, so a
+ * refused configuration never opens a connection, and
+ * {@linkcode applyFieldEncryption} stores the index it is handed instead of
+ * building a second one.
+ *
+ * @param adapter - The adapter the service is being built over (not yet connected)
+ * @param plans - The validated plan per configured entity name
+ * @returns The plan per entity key
+ * @throws {FieldEncryptionConfigError} When two configured names produce one
+ *   key — the message names both
+ * @internal
+ */
+export function indexPlansByEntityKey(
+  adapter: IDatabaseAdapter,
+  plans: ReadonlyMap<string, EntityEncryptionPlan>,
+): ReadonlyMap<string, EntityEncryptionPlan> {
+  const key = entityKeyFunctionOf(adapter);
+  const byKey = new Map<string, EntityEncryptionPlan>();
+  for (const [entity, plan] of plans) {
+    const entityKey = key(entity);
+    const held = byKey.get(entityKey);
+    if (held !== undefined) {
+      throw new FieldEncryptionConfigError(
+        `encryption.entities lists '${held.entity}' and '${entity}', whose names this adapter ` +
+          'keys to one table; list one of them',
+        entity,
+      );
+    }
+    byKey.set(entityKey, plan);
+  }
+  return byKey;
+}
+
+/**
  * Gives a service field-level encryption, from `DatabasePlugin`'s `encryption`
  * option. `wrapDataSource` then applies it innermost, so every repository and
  * unit of work sees plaintext. Not
  * exported from the package barrel: the plugin is the one caller.
  *
+ * Entity names are matched through the service's adapter key against
+ * `plansByKey` — the index {@linkcode indexPlansByEntityKey} built before the
+ * adapter connected — so every name the adapter keys alike is covered by one
+ * plan. `plan.entity` stays the configured name, the name the cipher
+ * binds into its associated data and blind index, so a row written through
+ * one spelling decrypts when read through another.
+ *
  * @param service - The service
  * @param encryption - The validated plans and the cipher
+ * @param plansByKey - The key→plan index built from this encryption by
+ *   {@linkcode indexPlansByEntityKey}, before the adapter connected
  * @internal
  */
 export function applyFieldEncryption(
   service: DatabaseService,
   encryption: DatabaseServiceEncryption,
+  plansByKey: ReadonlyMap<string, EntityEncryptionPlan>,
 ): void {
   FIELD_ENCRYPTION.set(service, encryption);
+  PLANS_BY_KEY.set(service, plansByKey);
 }
 import { UnitOfWork, markUnitOfWorkEnded } from '../unitOfWork/unit-of-work.ts';
 import type { DatabaseAdapterType } from '../interfaces/index.ts';
@@ -517,6 +598,16 @@ export class DatabaseService implements IDatabaseService {
   private _closed = false;
 
   /**
+   * The adapter key function entity names are matched through — the
+   * adapter's `entityKey` bound to it, read once in the constructor, or the
+   * identity when the adapter omits the member (exact-name matching). Field
+   * encryption and data-change hooks both reach for it; per-tenant services
+   * hold their own adapter's, so shared hooks match through the WRITING
+   * service's key.
+   */
+  private readonly _entityKey: (entity: string) => string;
+
+  /**
    * The ambient transaction context, created from the injected factory
    * only when the runtime provides one: `undefined` on a runtime without
    * `AsyncLocalStorage`, where a nested `transaction()` call cannot join its
@@ -581,6 +672,13 @@ export class DatabaseService implements IDatabaseService {
     private readonly _hooks?: DataChangeHooks | undefined,
   ) {
     ADAPTER_TYPES.set(this, { type: _adapterType, adapter: _adapter });
+    // The adapter key every per-entity feature matches names through —
+    // encryption plans and data-change subscriptions alike — read ONCE, so
+    // one bound function serves both and an adapter without `entityKey`
+    // falls back to exact-name matching (identity). No per-request read.
+    // The same binding `indexPlansByEntityKey` used before the adapter
+    // connected, so the refusal and the matching can never disagree.
+    this._entityKey = entityKeyFunctionOf(_adapter);
     // One context per service, from the injected factory only. No
     // factory — a runtime without `AsyncLocalStorage` — means no context,
     // and every nested call then opens its own transaction.
@@ -1053,7 +1151,9 @@ export class DatabaseService implements IDatabaseService {
    * is conditional.
    *
    * The five write members also carry the data-change emit, keyed on
-   * `emit` and on whether the hook registry watches `entity`: `outer` runs a
+   * `emit` and on whether the hook registry watches `entity` — matched
+   * through the service's ADAPTER KEY, so every name the adapter sends to
+   * one table reaches the same subscriptions: `outer` runs a
    * watched entity's write through its own transaction (write and listeners
    * atomic) — refused with {@linkcode OuterWriteInTransactionError} when the
    * caller already has a joinable transaction open — `scoped` emits
@@ -1061,6 +1161,14 @@ export class DatabaseService implements IDatabaseService {
    * the event, and `silent` emits nothing. When no subscription watches the
    * entity, the current code runs unchanged — no extra read and no extra
    * transaction.
+   *
+   * The encryption plan is looked up by the same adapter key, against the
+   * keyed index `indexPlansByEntityKey` built once, in
+   * `constructDatabaseService`, before the adapter connects: the plan per
+   * TABLE, not
+   * per spelling. `plan.entity` stays the configured name — the name the
+   * cipher binds into its associated data and blind index — so a row
+   * written through one spelling decrypts when read through another.
    *
    * Every emit goes through the one `emitChange` arrow below, so
    * on an entity with an encryption plan the `before` and `after` rows
@@ -1077,7 +1185,12 @@ export class DatabaseService implements IDatabaseService {
    */
   private wrapDataSource(entity: string, raw: DataSource, emit: EmitMode): DataSource {
     const encryption = FIELD_ENCRYPTION.get(this);
-    const plan = encryption?.plans.get(entity);
+    // The keyed plan index (built once by `indexPlansByEntityKey`, in
+    // `constructDatabaseService`, before the adapter connects) decides by
+    // the adapter's key for the name the CALLER wrote; `plan.entity` stays
+    // the configured name, which the cipher binds into its associated data.
+    const plan =
+      encryption === undefined ? undefined : PLANS_BY_KEY.get(this)?.get(this._entityKey(entity));
     const ds =
       plan === undefined || encryption === undefined
         ? raw
@@ -1086,13 +1199,15 @@ export class DatabaseService implements IDatabaseService {
     const logger = this._logger;
     const now = this._now;
     const adapterType = this._adapterType;
-    // The hook registry, and an arrow that reaches this service's
-    // `transaction()` from the members below. The members are object-literal
+    // The hook registry, an arrow that reaches this service's
+    // `transaction()` from the members below, and this service's key
+    // function. The members are object-literal
     // methods, so their `this` is the wrapper — the arrow captures the
-    // service lexically instead of aliasing `this` into a local. Both are
+    // service lexically instead of aliasing `this` into a local. All are
     // read PER WRITE: `getRepository` caches this wrapper for the service's
     // lifetime, so a subscription added after it was built must still be seen.
     const hooks = this._hooks;
+    const entityKey = this._entityKey;
     // The outer write path opens its OWN transaction — it calls
     // `openTransaction`, never the public `transaction()`, which would JOIN an
     // ambient unit of work. When the caller already has
@@ -1181,7 +1296,7 @@ export class DatabaseService implements IDatabaseService {
                 : { after: maskEncryptedFields(plan, event.after) }),
             };
       try {
-        await hooks.emit(masked);
+        await hooks.emit(masked, entityKey);
       } catch (error) {
         // A rejected delivery marks the ENCLOSING transaction
         // rollback-only before the rejection is rethrown. A work that catches
@@ -1267,7 +1382,11 @@ export class DatabaseService implements IDatabaseService {
               // support conditional writes (memory and D1 defer them); one
               // that cannot gets the same named refusal the repository gives,
               // never a raw TypeError.
-              if (hooks !== undefined && emit.kind === 'outer' && hooks.watches(entity)) {
+              if (
+                hooks !== undefined &&
+                emit.kind === 'outer' &&
+                hooks.watches(entity, entityKey)
+              ) {
                 return await runInTransaction(
                   async (uow): Promise<Record<string, unknown> | null> => {
                     const source = scopedDataSourceOf(uow, entity);
@@ -1283,7 +1402,9 @@ export class DatabaseService implements IDatabaseService {
                 );
               }
               const wantBefore =
-                hooks !== undefined && emit.kind === 'scoped' && hooks.wantsBefore(entity);
+                hooks !== undefined &&
+                emit.kind === 'scoped' &&
+                hooks.wantsBefore(entity, entityKey);
               const before = wantBefore ? await runRead('findById', () => ds.findById(id)) : null;
               const result = await runWrite('updateWhere', () => updateWhereImpl(id, where, data));
               // A precondition that matched nothing changed nothing —
@@ -1293,7 +1414,7 @@ export class DatabaseService implements IDatabaseService {
                 result !== null &&
                 hooks !== undefined &&
                 emit.kind === 'scoped' &&
-                hooks.watches(entity)
+                hooks.watches(entity, entityKey)
               ) {
                 await emitChange({
                   entity,
@@ -1311,7 +1432,11 @@ export class DatabaseService implements IDatabaseService {
         ? {}
         : {
             async deleteWhere(id, where) {
-              if (hooks !== undefined && emit.kind === 'outer' && hooks.watches(entity)) {
+              if (
+                hooks !== undefined &&
+                emit.kind === 'outer' &&
+                hooks.watches(entity, entityKey)
+              ) {
                 return await runInTransaction(async (uow): Promise<boolean> => {
                   const source = scopedDataSourceOf(uow, entity);
                   if (source.deleteWhere === undefined) {
@@ -1325,7 +1450,9 @@ export class DatabaseService implements IDatabaseService {
                 });
               }
               const wantBefore =
-                hooks !== undefined && emit.kind === 'scoped' && hooks.wantsBefore(entity);
+                hooks !== undefined &&
+                emit.kind === 'scoped' &&
+                hooks.wantsBefore(entity, entityKey);
               const before = wantBefore ? await runRead('findById', () => ds.findById(id)) : null;
               const result = await runWrite('deleteWhere', () => deleteWhereImpl(id, where));
               // A failed precondition deleted nothing — no emit.
@@ -1333,7 +1460,7 @@ export class DatabaseService implements IDatabaseService {
                 result !== false &&
                 hooks !== undefined &&
                 emit.kind === 'scoped' &&
-                hooks.watches(entity)
+                hooks.watches(entity, entityKey)
               ) {
                 await emitChange({
                   entity,
@@ -1383,13 +1510,13 @@ export class DatabaseService implements IDatabaseService {
         // transaction — or is refused with `OuterWriteInTransactionError`
         // inside an open transaction — so the write and its listeners
         // are atomic.
-        if (hooks !== undefined && emit.kind === 'outer' && hooks.watches(entity)) {
+        if (hooks !== undefined && emit.kind === 'outer' && hooks.watches(entity, entityKey)) {
           return await runInTransaction(async (uow): Promise<Record<string, unknown>> =>
             (await scopedDataSourceOf(uow, entity)).create(data),
           );
         }
         const result = await runWrite('create', () => ds.create(data));
-        if (hooks !== undefined && emit.kind === 'scoped' && hooks.watches(entity)) {
+        if (hooks !== undefined && emit.kind === 'scoped' && hooks.watches(entity, entityKey)) {
           const key = result['id'];
           await emitChange({
             entity,
@@ -1404,16 +1531,16 @@ export class DatabaseService implements IDatabaseService {
         return result;
       },
       async update(id, data) {
-        if (hooks !== undefined && emit.kind === 'outer' && hooks.watches(entity)) {
+        if (hooks !== undefined && emit.kind === 'outer' && hooks.watches(entity, entityKey)) {
           return await runInTransaction(async (uow): Promise<Record<string, unknown>> =>
             (await scopedDataSourceOf(uow, entity)).update(id, data),
           );
         }
         const wantBefore =
-          hooks !== undefined && emit.kind === 'scoped' && hooks.wantsBefore(entity);
+          hooks !== undefined && emit.kind === 'scoped' && hooks.wantsBefore(entity, entityKey);
         const before = wantBefore ? await runRead('findById', () => ds.findById(id)) : null;
         const result = await runWrite('update', () => ds.update(id, data));
-        if (hooks !== undefined && emit.kind === 'scoped' && hooks.watches(entity)) {
+        if (hooks !== undefined && emit.kind === 'scoped' && hooks.watches(entity, entityKey)) {
           await emitChange({
             entity,
             operation: 'update',
@@ -1426,13 +1553,13 @@ export class DatabaseService implements IDatabaseService {
         return result;
       },
       async delete(id) {
-        if (hooks !== undefined && emit.kind === 'outer' && hooks.watches(entity)) {
+        if (hooks !== undefined && emit.kind === 'outer' && hooks.watches(entity, entityKey)) {
           return await runInTransaction(async (uow): Promise<boolean> =>
             (await scopedDataSourceOf(uow, entity)).delete(id),
           );
         }
         const wantBefore =
-          hooks !== undefined && emit.kind === 'scoped' && hooks.wantsBefore(entity);
+          hooks !== undefined && emit.kind === 'scoped' && hooks.wantsBefore(entity, entityKey);
         const before = wantBefore ? await runRead('findById', () => ds.findById(id)) : null;
         const result = await runWrite('delete', () => ds.delete(id));
         // A delete that matched no row changed nothing — no emit. The
@@ -1441,7 +1568,7 @@ export class DatabaseService implements IDatabaseService {
           result !== false &&
           hooks !== undefined &&
           emit.kind === 'scoped' &&
-          hooks.watches(entity)
+          hooks.watches(entity, entityKey)
         ) {
           await emitChange({
             entity,

@@ -687,6 +687,19 @@ export class MemoryAdapter implements IDatabaseAdapter {
   }
 
   /**
+   * The key of the table `entity` reaches: the entity name itself, because
+   * the memory adapter stores every entity under its exact name — `'Post'`
+   * and `'post'` are two stores here, never one.
+   *
+   * @param entity - The entity name passed to `getRepository()`
+   * @returns The entity name unchanged
+   * @since 0.14.0
+   */
+  entityKey(entity: string): string {
+    return entity;
+  }
+
+  /**
    * @inheritdoc
    *
    * Builds a non-transactional data source reading and writing the committed

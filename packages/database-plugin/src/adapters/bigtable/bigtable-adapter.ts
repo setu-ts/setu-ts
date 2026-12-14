@@ -284,6 +284,29 @@ export class BigtableAdapter implements IDatabaseAdapter {
   }
 
   /**
+   * The key of the table `entity` reaches: the target
+   * {@linkcode createBigtableDataSource} resolves — the mapping's `table`
+   * override, else the entity name. Bigtable table names are case-sensitive,
+   * so names are never case-folded here. An entity whose mapping
+   * `createDataSource` refuses (a blank identifier, an unusable row key)
+   * keys to itself, per the `IDatabaseAdapter.entityKey` contract: the
+   * write it would serve can never run.
+   *
+   * @param entity - The entity name passed to `getRepository()`
+   * @returns The table name that entity resolves to
+   * @since 0.14.0
+   */
+  entityKey(entity: string): string {
+    try {
+      return this.#target(entity).table;
+    } catch {
+      // A mapping `resolveBigtableTarget` refuses is one `createDataSource`
+      // refuses too — the entity keys to itself rather than throwing.
+      return entity;
+    }
+  }
+
+  /**
    * Opens a single-row deferred-write transaction.
    *
    * @inheritdoc

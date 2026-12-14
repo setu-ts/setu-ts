@@ -905,6 +905,14 @@ describe('DataChangeHooks — subscription order and rejection', () => {
   });
 });
 
+/**
+ * The identity adapter key — the matching an adapter without `entityKey`
+ * does, and the key function the registry's own unit tests hand in.
+ */
+function identity(entity: string): string {
+  return entity;
+}
+
 describe('DataChangeHooks — the registry itself', () => {
   it('subscribe refuses an empty or non-string entity list before registering anything', () => {
     const hooks = new DataChangeHooks();
@@ -913,7 +921,7 @@ describe('DataChangeHooks — the registry itself', () => {
     expect(() => hooks.subscribe({ entities: [42] }, () => Promise.resolve())).toThrow(TypeError);
     expect(() => hooks.subscribe({ entities: [''] }, () => Promise.resolve())).toThrow(TypeError);
     // Every refusal left the registry empty.
-    expect(hooks.watches('Widget')).toBe(false);
+    expect(hooks.watches('Widget', identity)).toBe(false);
   });
 
   it('subscribe refuses a non-array entities instead of reading it as a list of characters', () => {
@@ -925,8 +933,8 @@ describe('DataChangeHooks — the registry itself', () => {
     // @ts-expect-error — a JavaScript caller can pass null.
     expect(() => hooks.subscribe({ entities: null }, () => Promise.resolve())).toThrow(TypeError);
     // Nothing was registered — not even the string's individual characters.
-    expect(hooks.watches('Widget')).toBe(false);
-    expect(hooks.watches('W')).toBe(false);
+    expect(hooks.watches('Widget', identity)).toBe(false);
+    expect(hooks.watches('W', identity)).toBe(false);
   });
 
   it('unsubscribing stops delivery and a second unsubscribe call is a no-op', async () => {
@@ -937,7 +945,7 @@ describe('DataChangeHooks — the registry itself', () => {
     expect(seen).toHaveLength(1);
     off();
     off();
-    expect(hooks.watches('Widget')).toBe(false);
+    expect(hooks.watches('Widget', identity)).toBe(false);
     await service.getRepository('Widget').create({ id: 'b' });
     expect(seen).toHaveLength(1);
   });
@@ -959,7 +967,7 @@ describe('DataChangeHooks — the registry itself', () => {
       seen.push('widget');
       return Promise.resolve();
     });
-    await hooks.emit(event);
+    await hooks.emit(event, identity);
     expect(seen).toEqual(['widget']);
 
     // A synchronous throw is a rejection: it propagates unchanged and stops
@@ -974,7 +982,7 @@ describe('DataChangeHooks — the registry itself', () => {
       ran.push('after');
       return Promise.resolve();
     });
-    await expect(syncHooks.emit(event)).rejects.toBe(syncError);
+    await expect(syncHooks.emit(event, identity)).rejects.toBe(syncError);
     expect(ran).toEqual([]);
 
     // A subscription removed or added DURING an emit does not change that
@@ -997,8 +1005,66 @@ describe('DataChangeHooks — the registry itself', () => {
       snapRan.push('second');
       await Promise.resolve();
     });
-    await snapHooks.emit(event);
+    await snapHooks.emit(event, identity);
     expect(snapRan).toEqual(['first', 'second']);
+  });
+
+  it('matches the written name through the key function: one table, many spellings', async () => {
+    const scope: IOutboxWriteScope = {
+      getRepository: () => ({ create: (): Promise<unknown> => Promise.resolve({}) }),
+    };
+    // A case-fold key like D1's: 'Post', 'post' and 'POST' are one table.
+    const fold = (entity: string): string => entity.toLowerCase();
+    const hooks = new DataChangeHooks();
+    const seen: string[] = [];
+    hooks.subscribe({ entities: ['Post'] }, (event) => {
+      seen.push(event.entity);
+      return Promise.resolve();
+    });
+    // The listed spelling and every other spelling of the same table match;
+    // the event keeps the name the caller wrote.
+    expect(hooks.watches('post', fold)).toBe(true);
+    expect(hooks.wantsBefore('POST', fold)).toBe(false);
+    await hooks.emit({ entity: 'post', operation: 'create', after: {}, scope }, fold);
+    expect(seen).toEqual(['post']);
+    // A name reaching a DIFFERENT table does not match.
+    expect(hooks.watches('Comment', fold)).toBe(false);
+    await hooks.emit({ entity: 'Comment', operation: 'create', after: {}, scope }, fold);
+    expect(seen).toEqual(['post']);
+  });
+
+  it('memoises each subscription’s keyed names per key function, so two adapters match separately', () => {
+    const hooks = new DataChangeHooks();
+    hooks.subscribe({ entities: ['Post'] }, () => Promise.resolve());
+    let calls = 0;
+    const counting = (entity: string): string => {
+      calls++;
+      return entity;
+    };
+    expect(hooks.watches('Post', counting)).toBe(true);
+    const afterFirst = calls;
+    // The same key function hits the memo: no new computation per write.
+    expect(hooks.watches('Post', counting)).toBe(true);
+    expect(hooks.wantsBefore('Post', counting)).toBe(false);
+    expect(calls).toBe(afterFirst + 2); // 'Post' written once per call, listed names never recomputed
+    // A DIFFERENT key function (a second service over another adapter)
+    // builds its own keyed set. Folding keys `Post` as `post`, so `post`
+    // matches through it while the identity set still refuses `post`; one
+    // keyed set shared across key functions would answer both alike.
+    const fold = (entity: string): string => entity.toLowerCase();
+    expect(hooks.watches('post', fold)).toBe(true);
+    expect(hooks.watches('post', counting)).toBe(false);
+    expect(hooks.watches('Post', counting)).toBe(true);
+  });
+
+  it('lets a key function’s throw propagate instead of reading it as "not watched"', () => {
+    const hooks = new DataChangeHooks();
+    hooks.subscribe({ entities: ['Post'] }, () => Promise.resolve());
+    const refusing = (entity: string): string => {
+      throw new Error(`no key for ${entity}`);
+    };
+    expect(() => hooks.watches('Post', refusing)).toThrow('no key for Post');
+    expect(() => hooks.wantsBefore('Post', refusing)).toThrow('no key for Post');
   });
 
   it('scopedDataSourceOf returns the factory-built source, builds on demand, and refuses a foreign unit of work', async () => {

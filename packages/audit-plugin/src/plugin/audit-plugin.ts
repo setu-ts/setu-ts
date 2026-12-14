@@ -47,7 +47,7 @@ const PLUGIN_NAME = 'audit-plugin';
 /** Default storage backend. */
 const DEFAULT_STORAGE: AuditStorageType = 'memory';
 
-/** The database storage's default table, mirrored here so the audit table can be excluded from recording. */
+/** The database storage's default table, mirrored here so the audit storage's own writes are not recorded. */
 const DEFAULT_AUDIT_TABLE = 'audit_logs';
 
 /**
@@ -159,8 +159,9 @@ export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
   // connection name is refused HERE, at construction.
   const dataChangesSource: CapabilityToken =
     dataChanges === undefined ? CAPABILITIES.DATA_CHANGES : dataChangesSourceToken(dataChanges);
-  // The database storage's own table: the audit table is never recorded, even
-  // when listed. `undefined` for the other backends, which have no table.
+  // The database storage's own table: its exact name is dropped from the
+  // watch list and the audit storage's own writes (always under exactly this
+  // name) are never recorded. `undefined` for the other backends.
   const auditTable =
     storageType === 'database' ? (backendOptions.table ?? DEFAULT_AUDIT_TABLE) : undefined;
 

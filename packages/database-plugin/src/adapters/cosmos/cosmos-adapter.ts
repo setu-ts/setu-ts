@@ -261,6 +261,27 @@ export class CosmosAdapter implements IDatabaseAdapter {
   }
 
   /**
+   * The key of the container `entity` reaches: the target
+   * {@linkcode createCosmosDataSource} resolves — the mapping's `container`
+   * override, else the entity name. Cosmos container names are
+   * case-sensitive, so names are never case-folded here. A mapping the
+   * target resolution refuses (a `partitionKey` outside its type, written
+   * from JavaScript) keys the entity to itself rather than throwing, per the
+   * `IDatabaseAdapter.entityKey` contract: `createDataSource` refuses it too.
+   *
+   * @param entity - The entity name passed to `getRepository()`
+   * @returns The container name that entity resolves to
+   * @since 0.14.0
+   */
+  entityKey(entity: string): string {
+    try {
+      return this.#target(entity).container;
+    } catch {
+      return entity;
+    }
+  }
+
+  /**
    * Opens a deferred-write transaction whose buffer is flushed as one
    * transactional batch at commit.
    *

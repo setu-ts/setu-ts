@@ -21,7 +21,11 @@ import type {
   ILogger,
 } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
-import { DatabaseService, applyFieldEncryption } from '../../src/services/database-service.ts';
+import {
+  DatabaseService,
+  applyFieldEncryption,
+  indexPlansByEntityKey,
+} from '../../src/services/database-service.ts';
 import { DataChangeHooks } from '../../src/services/data-change-hooks.ts';
 import { compileEncryptionPlans, FieldCipher } from '../../src/encryption/field-encryption.ts';
 import { DatabasePlugin } from '../../src/plugin/database-plugin.ts';
@@ -417,17 +421,24 @@ describe('DatabaseService.transaction — nested calls join the caller', () => {
       },
       blindIndexKey: (): Promise<CryptoKey | undefined> => base.blindIndexKey(),
     };
-    applyFieldEncryption(service, {
-      plans: compileEncryptionPlans({ entities: { Secret: { fields: { name: true } } } }),
-      cipher: new FieldCipher(
-        keyring,
-        {
-          subtle: globalThis.crypto.subtle,
-          randomBytes: (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)),
-        },
-        'refuse',
+    applyFieldEncryption(
+      service,
+      {
+        plans: compileEncryptionPlans({ entities: { Secret: { fields: { name: true } } } }),
+        cipher: new FieldCipher(
+          keyring,
+          {
+            subtle: globalThis.crypto.subtle,
+            randomBytes: (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)),
+          },
+          'refuse',
+        ),
+      },
+      indexPlansByEntityKey(
+        adapter as unknown as IDatabaseAdapter,
+        compileEncryptionPlans({ entities: { Secret: { fields: { name: true } } } }),
       ),
-    });
+    );
     let late: Promise<unknown> | undefined;
     await service.transaction(async (uow) => {
       const repo = uow.getRepository<Record<string, unknown>>('Secret');

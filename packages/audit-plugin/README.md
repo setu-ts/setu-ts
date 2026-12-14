@@ -189,7 +189,10 @@ per write, inside the write's own transaction. Recording is opt-in per entity:
 `AuditPlugin({ storage: 'database', options: { client: myDbClient }, record: { dataChanges: { entities: ['Order', 'OrderLine'], before: true } } })`
 
 `entities` must be a non-empty list of non-empty strings — a `TypeError` when `AuditPlugin(...)` is
-called otherwise — and the audit table itself is excluded from the watch list even when listed. The
+called otherwise. The audit table's EXACT name is dropped from the watch list, and the audit
+storage's own writes — always under exactly that name — are never recorded; another NAME of the
+audit table listed here still records writes the application makes through that name (a retention
+job deleting through it, for instance), while the plugin's own audit rows stay out of the trail. The
 subscription opens at `onInit`, the first phase at which the registry holds every capability, and
 the plugin then declares `CAPABILITIES.DATA_CHANGES` an optional dependency, so `DatabasePlugin` is
 ordered before it whatever the registration order.

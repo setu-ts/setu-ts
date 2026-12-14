@@ -8,7 +8,9 @@
 
 /**
  * The `encryption` option, or a data source it is applied to, cannot be
- * honoured: a malformed field map, an encrypted key or tenant column, a
+ * honoured: a malformed field map, two `encryption.entities` entries whose
+ * names the adapter keys alike (refused at start, before the adapter connects), an
+ * encrypted key or tenant column, a
  * blind index with no blind-index key, a value the default blind-index
  * `normalize` cannot canonicalize, a blind-index value (after `normalize`)
  * that is not well-formed Unicode text, or an entity whose key is unknown.
