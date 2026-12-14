@@ -121,6 +121,10 @@ describe('npm release rules', () => {
       inCi: true,
       command: async (cmd, args, cwd) => {
         if (args[0] === '--version') return '11.16.0';
+        if (cmd === 'node') {
+          events.push(`third-party:${args.join(' ')}`);
+          return '';
+        }
         if (args[0] === 'pack') {
           dir = cwd!;
           events.push(`pack:${dir}`);
@@ -150,10 +154,27 @@ describe('npm release rules', () => {
         return Promise.resolve(new Response(null, { status: 404 }));
       },
     });
-    expect(events).toEqual(
-      PUBLISHED_PACKAGES.flatMap((dir) =>
+    expect(events).toEqual([
+      'third-party:scripts/check-third-party-code.ts',
+      ...PUBLISHED_PACKAGES.flatMap((dir) =>
         ['pack', 'check', 'lookup', 'publish'].map((step) => `${step}:${dir}`),
       ),
-    );
+    ]);
+  });
+  it('stops before packing when the third-party code check fails', async () => {
+    const calls: string[] = [];
+    await expect(
+      runNpmPublish({
+        dryRun: true,
+        inCi: false,
+        command: (cmd, args) => {
+          calls.push(`${cmd} ${args[0]}`);
+          if (args[0] === '--version') return Promise.resolve('11.16.0');
+          if (cmd === 'node') return Promise.reject(new Error('node failed (exit 1)'));
+          return Promise.resolve('');
+        },
+      }),
+    ).rejects.toThrow('node failed (exit 1)');
+    expect(calls).toEqual(['npm --version', 'node scripts/check-third-party-code.ts']);
   });
 });

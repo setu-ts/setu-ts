@@ -158,8 +158,8 @@ function fullTable(overrides: Readonly<Record<string, boolean>> = {}): string {
 }
 
 describe('script-coverage target-set completeness', () => {
-  it('has exactly twenty-six canonical targets', () => {
-    expect(SCRIPT_TARGETS.length).toBe(26);
+  it('has exactly twenty-seven canonical targets', () => {
+    expect(SCRIPT_TARGETS.length).toBe(27);
     // The example manifest generator behind `setu new --example`.
     expect(SCRIPT_TARGETS).toContain('scripts/generate-example-manifest.ts');
     // M111a: the manifest generator whole, and the boot gate's core but not
@@ -210,6 +210,9 @@ describe('script-coverage target-set completeness', () => {
     // mode is a SILENT PASS — an export ships unannounced and the gate says it
     // did not — which is why it is a target rather than a convenience.
     expect(SCRIPT_TARGETS).toContain('scripts/check-changelog-coverage.ts');
+    // The third-party code gate. Its failure mode is also a silent pass: a
+    // copied file ships with another project's notice and nothing objects.
+    expect(SCRIPT_TARGETS).toContain('scripts/check-third-party-code.ts');
   });
 
   it('rejects zero rows (no coverage data)', () => {

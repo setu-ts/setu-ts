@@ -337,11 +337,12 @@ pnpm run check:node-build --require-all
 pnpm run release:publish --dry-run
 ```
 
-The npm dry run builds once, packs all 55 with scripts disabled, checks each exact packed manifest,
-performs the packument lookup, and runs `npm publish <tarball> --dry-run`. It refuses publication
-holds, stale internal ranges, missing metadata and missing `dist` or `src` file entries. Only HTTP
-404 means a new package; registry errors fail the publisher. An existing version is skipped, so
-retries resume. A prerelease uses tag `next`; an ordinary release uses `latest`.
+The npm publisher, in a dry run or a real publish, runs `check:third-party` before it builds, then
+builds once, packs all 55 with scripts disabled, checks each exact packed manifest, performs the
+packument lookup, and runs `npm publish <tarball>`, adding `--dry-run` in a dry run. It refuses
+publication holds, stale internal ranges, missing metadata and missing `dist` or `src` file entries.
+Only HTTP 404 means a new package; registry errors fail the publisher. An existing version is
+skipped, so retries resume. A prerelease uses tag `next`; an ordinary release uses `latest`.
 
 `release:verify` checks version sites, source `workspace:^` ranges, release-list coverage, non-stub
 exports, non-empty READMEs, manifest metadata, release assets, changelog PRs, changelog link
@@ -354,6 +355,26 @@ merged yet, and fails on the tag (#452). JSR's slow-type dry run is replaced by 
 `isolatedDeclarations`; the `@module`-first rule is retired because npm renders README.md. The
 `@since` gate reads JSR through 0.8.x and later claims from npm tarball `package/src/` sources.
 `check:versions` still catches stale specifiers outside manifests; fixtures remain data.
+
+`check:third-party` also runs in CI's static shard, so `ci:local` runs it on every merge request. It
+scans every tracked text file in a published package's directory, except its top-level `test/`
+folder and its own `LICENSE`, and fails on a copyright line, an SPDX tag, a `@license` comment or
+licence wording. That includes this project's own copyright line anywhere but `LICENSE`. Rewrite
+such code, or keep its notice, add the file to `APPROVED_THIRD_PARTY` in
+`scripts/check-third-party-code.ts` with its source and SPDX licence, and add a line that is
+`` - `<path>` ``, alone or followed by whitespace, to `THIRD_PARTY_NOTICES.md` at the repository
+root, a file that may not contain `<` (write each link as a Markdown link with its text in square
+brackets), creating that file for the first approval. Only permissive licences (MIT, Apache-2.0,
+BSD, ISC and similar) can be approved, and the approved file must carry an `SPDX-License-Identifier`
+tag naming exactly that licence. An approved file that names a known copyleft or source-available
+licence, by its full name or by a short id such as GPL, MPL or BUSL, is refused unless its approval
+lists that name in `mentions`, for a file that only refers to it. The same applies to any `@license`
+value other than the approved licence or a permissive one. A tag followed on its line by more text
+after a closing `*/` or `-->` is refused; any other text after a tag counts as part of its value.
+The check cannot see code copied with its header removed, or some notices: one written as an HTML
+entity (`&copy;`) or a string escape, or one with no year such as `copyright Example` in lowercase
+or a comment such as `// (C) Example`. A UTF-16 file without a byte-order mark is read as binary and
+skipped.
 
 ### 3. Merge, tag, and let CI publish
 

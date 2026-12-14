@@ -294,6 +294,7 @@ describe('local CI plan', () => {
       { run: 'pnpm run lint', env: {} },
       { run: 'pnpm run check', env: {} },
       { run: 'pnpm run check:docs', env: {} },
+      { run: 'pnpm run check:third-party', env: {} },
       {
         run: 'pnpm run check:apps\ngit diff --exit-code -- apps\n',
         env: { ALLOW_SKIP: 'cloudflare' },

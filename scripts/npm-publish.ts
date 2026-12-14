@@ -40,6 +40,7 @@ export async function runNpmPublish(options: PublishOptions): Promise<void> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const npm = await execute('npm', ['--version']);
   if (!npmSupportsTrustedPublishing(npm)) throw new Error(`npm ${npm.trim()} is older than 11.5.1`);
+  await execute('node', ['scripts/check-third-party-code.ts']);
   await execute('pnpm', ['exec', 'tsc', '-b']);
   await mkdir('.tmp/npm-pack', { recursive: true });
   const packDir = await realpath('.tmp/npm-pack');
