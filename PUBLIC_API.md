@@ -1965,6 +1965,33 @@ string). The additional data is the length-prefixed `sfe1|entity|field|keyId|ten
 and never written directly. Every built-in data source reports its key columns, so an encrypted key
 field is refused. All three errors answer the masked 500.
 
+### Write stamps (since 0.14.0)
+
+`DatabaseConnectionOptions.stamps?: WriteStampOptions` opts the listed entities' writes into
+`createdAt`/`updatedAt` (and, with an `actor`, `createdBy`/`updatedBy`) stamping at the repository
+write layer, on every adapter — outer, unit-of-work, conditional and versioned writes included.
+`query()`, the typed Drizzle seam and a driver client used directly are not covered, as for the
+data-change hooks.
+
+| Symbol              | Kind      | Shape and behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WriteStampOptions` | interface | `{ entities: readonly string[]; fields?; actor?; value? }`. `entities` names the entities whose writes are stamped — the names `getRepository` receives (matched through the adapter's `entityKey`, so every name that reaches a listed entity's table is stamped; an adapter without one is matched by exact name); every other entity is untouched. A database-per-tenant service stamps only when its own `databases(tenantId)` options carry `stamps`. `fields` renames (a string) or disables (`false`) a stamp field; it accepts only `createdAt`, `updatedAt`, `createdBy` and `updatedBy` |
+
+`stamps` and `fields` must be plain objects, and a malformed option is refused at `DatabasePlugin`
+construction — and at a per-tenant build — never at the first write. `createdAt` and `updatedAt` are
+on by default; `createdBy` and `updatedBy` are on only when `actor` is set — the framework never
+guesses the current user — and naming one without an `actor` is refused at construction, as is two
+enabled fields mapping to one column. A `create` sets every enabled field, OVERWRITING
+caller-supplied values; an `update`/`updateWhere` sets the update fields and removes caller-supplied
+creation attribution at the ENABLED fields' names only — a disabled field's value passes through,
+because the application owns that column. `actor()` is read at most once per write; an `undefined`
+answer leaves the `*By` fields unset rather than forged. The caller's data object is never mutated:
+the layer stamps a copy.
+
+`value` is the form a timestamp is written in: `'date'` (a `Date`, the default), `'iso-string'` or
+`'epoch-ms'`. D1's `bind()` takes primitives, so a D1 deployment needs `'iso-string'` or
+`'epoch-ms'`.
+
 Provides database access with repository pattern and unit of work.
 
 ### Migration ledger and schema readiness (M113o)
@@ -2575,11 +2602,12 @@ A data source owns query evaluation end to end — it applies `where`, `orderBy`
 
 An adapter MAY implement the optional `entityKey(entity)`: the key of the physical table
 (collection, container) the entity reaches, where two names that reach one table return equal keys
-and names that reach different tables do not. Per-entity configuration — field encryption and
-data-change hooks — compares entity names through this key, so every name an adapter sends to one
-table is covered by the configuration of any one of them, as far as the adapter can see: Drizzle's
-key is a table object's declared schema and name, so two objects for one SQLite or MySQL table that
-differ only in letter case get two keys. An adapter that omits the member is matched by exact name.
+and names that reach different tables do not. Per-entity configuration — field encryption,
+data-change hooks and write stamps — compares entity names through this key, so every name an
+adapter sends to one table is covered by the configuration of any one of them, as far as the adapter
+can see: Drizzle's key is a table object's declared schema and name, so two objects for one SQLite
+or MySQL table that differ only in letter case get two keys. An adapter that omits the member is
+matched by exact name.
 
 <!-- version:history -->
 
@@ -3927,14 +3955,15 @@ keeps its record — and push other users' rows out until the flood stops (its o
 global `rateLimitMiddleware` keyed per client (a `keyGenerator`, or the resolved principal or client
 IP) and limited to the sign-in paths and `POST <basePath>/logout` — the plugin installs those
 routes, so the limiter is added with `app.middleware.add` and scoped by `exclude` or a path check —
-bounds both floods; one `'anonymous'` key shared by every caller only bounds them together. Stop
-drains the source on `onStopping` and again on `onShutdown`, after the kernel's request drain, so an
-event a request emitted while stop was draining is still waited for; a drain that reaches its 5000
-ms bound abandons the remaining deliveries with one `warn`. A failure event NEVER carries the
-submitted identifier or secret; `userId` appears only when the server knew the identity
-independently of the submission (the signed-in principal, a stored credential's owner, a pending
-record's principal). `tenantId` rides along when multi-tenancy resolved one. Which path emits which
-event:
+bounds each client's flood only while its limit stays below the listener's sustained delivery rate;
+per-client keys do not bound the total across clients, and one `'anonymous'` key shared by every
+caller bounds them together. Stop drains the source on `onStopping` and again on `onShutdown`, after
+the kernel's request drain, so an event a request emitted while stop was draining is still waited
+for; a drain that reaches its 5000 ms bound abandons the remaining deliveries with one `warn`. A
+failure event NEVER carries the submitted identifier or secret; `userId` appears only when the
+server knew the identity independently of the submission (the signed-in principal, a stored
+credential's owner, a pending record's principal). `tenantId` rides along when multi-tenancy
+resolved one. Which path emits which event:
 
 | Method     | Emission paths                                                                                                                                                                                                                                                                                                                                                 |
 | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -5287,7 +5316,9 @@ has one — while a refresh failure keeps serving the stale value, writes nothin
 entry it replaces: after the factory it re-reads the key and writes the new envelope only while that
 same stale envelope is still there, so a `delete`, a plain `set` or a `clear` landing before the
 re-read wins and the next read computes afresh; the re-read and the write are two steps with no
-compare-and-set, so a change landing between them is overwritten. A plain miss (no stale entry) is
+compare-and-set, so a change landing between them is overwritten. With a stale window a `null`
+result, or one whose JSON form is `null` (`NaN`, an invalid `Date`), is never stored, and a refresh
+that produces one deletes the stale entry under the same check. A plain miss (no stale entry) is
 last-writer-wins, a load that started before an invalidation can still write its result. Inside an
 open transaction the miss paths leave the coalescer behind — an uncommitted read must never reach
 another caller's concurrent miss: the miss registers its settle callback ONCE, before its loader
@@ -15144,7 +15175,7 @@ class UserController {
 import { Controller, createDecorator, Custom, Get, Params } from '@setu-ts/decorator-plugin';
 
 // Method decorator
-export const Cacheable = (ttl: number) => createDecorator('cacheable', { ttl });
+export const CacheHint = (ttl: number) => createDecorator('cache:hint', { ttl });
 
 // Parameter source, declared inside @Params(...)
 export const CurrentTenant = () => Custom<string>('current-tenant');
@@ -15152,8 +15183,10 @@ export const CurrentTenant = () => Custom<string>('current-tenant');
 // Usage
 @Controller('/api')
 class ApiController {
+  declare readonly service: { getDataForTenant(tenantId: string): Promise<readonly string[]> };
+
   @Get('/data')
-  @Cacheable(3600)
+  @CacheHint(3600)
   @Params(CurrentTenant())
   async getData(tenantId: string) {
     return this.service.getDataForTenant(tenantId);
@@ -16168,8 +16201,8 @@ reaches `redactors[<string>]`):
 | Health                 | `IHealthIndicator`, `HealthIndicatorFn`, `HealthIndicatorOptions`, `HealthCheckResult`, `IHealthService`, `HealthReport`, `HealthStatus`, `CachedProbeOptions`, `ProbeTiming`, `ConnectionErrorReporter`, `ConnectionErrorReporterOptions`, `ConnectionErrorLogger`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Metrics                | `IMetric`, `MetricConfig`, `IMetricsService`, `ICounter`, `IGauge`, `IHistogram`, `ISummary`, `MetricOptions`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | Auth                   | `IPrincipal`, `IPrincipalActor`, `IJwtService`, `JwtSignOptions` — `IPrincipal` is `{ id: string; roles?: readonly string[]; permissions?: readonly string[]; scopes?: readonly string[]; actor?: IPrincipalActor; claims?: Readonly<Record<string, unknown>> }`; `IPrincipalActor` is `{ id: string; claims: Readonly<Record<string, unknown>> }`, the CURRENT actor from the outermost RFC 8693 `act` claim (a nested `act` is never read). `IPrincipal.scopes` are OAuth 2.0 scopes, not the tenant grants M110b's scoped RBAC calls scopes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| Database               | `IOrmAdapter`, `ITransaction`, `IDatabaseAdapter`, `IAdapterTransaction`, `IDataSource`, `NormalizedQuery`, `OrderDirection`, `TransactionOptions`, `TransactionIsolationLevel`, `ITransactionIsolationSupport` — the data-access port, promoted from `database-plugin` in M52c so a backend can live in another package (`cloudflare-plugin`'s `D1Adapter` is the first); the last three carry portable transaction isolation (M90g); `IDatabaseAdapter.entityKey?(entity)` (0.14.0) names the physical table an entity reaches — the key per-entity matching (field encryption, data-change hooks) compares names through                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| Cache                  | `ICacheStore`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Database               | `IOrmAdapter`, `ITransaction`, `IDatabaseAdapter`, `IAdapterTransaction`, `IDataSource`, `NormalizedQuery`, `OrderDirection`, `TransactionOptions`, `TransactionIsolationLevel`, `ITransactionIsolationSupport` — the data-access port, promoted from `database-plugin` in M52c so a backend can live in another package (`cloudflare-plugin`'s `D1Adapter` is the first); the last three carry portable transaction isolation (M90g); `IDatabaseAdapter.entityKey?(entity)` (0.14.0) names the physical table an entity reaches — the key per-entity matching (field encryption, data-change hooks, write stamps) compares names through; `ITransactionRunner` (0.14.0) — `transaction<T>(work, options?)`, the seam `IDatabaseService` extends and `@setu-ts/decorator-plugin`'s `@Transactional` resolves the database token as                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Cache                  | `ICacheStore`, `ICacheService` — the store contract, and (0.14.0) `ICacheService extends ICacheStore` with `getOrSet(key, factory, ttlOrOptions?)`: the contract `@setu-ts/decorator-plugin`'s `@Cacheable` needs and `cache-plugin`'s `CacheService` implements; the `cache` token deliberately keeps typing `ICacheStore`, and a decorator over a provider without `getOrSet` is refused at start                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Events                 | `IEventBus`, `IDomainEvent<T>`, `EventHandler<T>`, `Unsubscribe`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | Messaging              | `IMessageBroker`, `PublishOptions`, `ISubscription`, `MessageHandler<T>`, `MessageMetadata`, `SubscribeOptions`, `RequestOptions`, `RequestHandler<TReq, TRes>`, `ORDERING_KEY_HEADER`, `DEDUPLICATION_ID_HEADER`, `MAX_PUBLISH_ID_BYTES`, `parsePublishOptions`, `ParsedPublishOptions`, `publishIdProblem`, `isValidPublishId`, `MAX_PUBLISH_HEADERS`, `MAX_PUBLISH_HEADER_NAME_BYTES`, `MAX_PUBLISH_HEADER_VALUE_BYTES`, `RESERVED_HEADER_NAMES`, `RESERVED_HEADER_PREFIXES`, `publishHeaderNameProblem`, `publishHeaderValueProblem`; since 0.14.0 `PublishOptions.delayMs`, `BatchMessage<T>`, `BatchMessageHandler<T>`, `BatchSubscribeOptions`, `ParsedBatchBounds`, `parseBatchSubscribeOptions`, `DEFAULT_BATCH_MAX_SIZE` (100), `DEFAULT_BATCH_MAX_WAIT_MS` (1000), `chunkBatch`, the optional `IMessageBroker.subscribeBatch`, and the reserved `x-opt-` header prefix                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Ingress                | `IngressKind`, `IngressContext<TPayload>`, `BehaviorLike<TWork, TResult>`, `IIngressBehavior`, `composeBehaviorChain`; `IngressKind` gains `'messaging-batch'` (since 0.14.0)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -17599,10 +17632,12 @@ Optional decorator and metadata system plugin. Provides decorators as syntactic 
 kernel's programmatic API. Decorators capture metadata in a plain `MetadataStore` (no
 `reflect-metadata`); the `DecoratorPlugin` reads that store at registration and registers routes,
 services, and middleware with the kernel. The store is published under `CAPABILITIES.METADATA_STORE`
-so `ctx.metadata` resolves to it. Decorators are inert unless the `DecoratorPlugin` is registered —
-they write to the shared singleton regardless, but only the plugin reads it. Implemented in
-**Milestone 9**; this section is the authoritative export list (AI_GUIDELINES §10.5). All exports
-carry full JSDoc.
+so `ctx.metadata` resolves to it. The metadata decorators are inert unless the `DecoratorPlugin` is
+registered — they write to the shared singleton regardless, but only the plugin reads it; the three
+data decorators (`@Transactional`, `@Cacheable` and `@CacheEvict`, since 0.14.0) are not: on an
+instance the plugin never built or bound they reject with `DecoratedMethodUnboundError` before the
+method body runs. Implemented in **Milestone 9**; this section is the authoritative export list
+(AI_GUIDELINES §10.5). All exports carry full JSDoc.
 
 > **TC39 standard decorators — no compiler option required.** The surface needs no
 > `experimentalDecorators`, no `emitDecoratorMetadata`, and no `compilerOptions` entry of any kind:
@@ -17661,6 +17696,10 @@ carry full JSDoc.
 | `Redirect`                                                   | function | Method decorator — sets the status and `Location`; `302` by default. The status must be an integer in `[300, 399]`, and the target must be non-blank with no control character (`U+0000`–`U+001F`, `U+007F`) — both refused at `register()`, because a blank target serves a redirect no client can follow and a control character is the header-injection shape. Any other target is sent percent-encoded by `encodeRedirectLocation`, applied once at registration (`@Redirect('/中')` sends `/%E4%B8%AD`). It does NOT short-circuit: a decorator cannot decline to call the method, so the handler still runs and a plain return is still serialised. One handler may not carry both `@Redirect` and `@HttpCode`, since both set the status. Derived into the document as its `3xx` (M97b)                                                                                                                                                                                                                       |
 | `McpTool`                                                    | function | Method-only MCP tool marker accepting common's `RouteMcpToolMetadata`. Appends one branded pass-through. Name defaults to operationId, then method name; description defaults to route description, then summary. The MCP plugin discovers the brand and enforces security intent at bootstrap.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `Idempotent`                                                 | function | Method decorator — marks an UNSAFE route idempotent. Its middleware is appended LAST in the route's chain, after guards, declarative authorization and the validation band, so a refused or invalid request consumes no key. Requires a `CAPABILITIES.IDEMPOTENCY` provider: without one `register()` fails naming the controller and handler, and `@Idempotent` on a safe method (`GET`/`HEAD`/`OPTIONS`) is refused too. The stored response is replayed by whichever store the provider serves (M109a)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `Transactional`                                              | function | Method decorator (since 0.14.0) — runs the method as `transaction()`'s work over `CAPABILITIES.DATABASE`, or `database.<name>` with `TransactionalOptions.database`. The transaction commits when the method resolves, rolls back and rethrows when it rejects, and a decorated call inside an open transaction of the same service joins it; a differing `isolation` throws `NestedTransactionOptionsError`. `TransactionalOptions`: `database?`, `isolation?`. Only `Promise`-returning methods decorate                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `Cacheable`                                                  | function | Method decorator (since 0.14.0) — reads the method's result through the cache: `getOrSet` over `CAPABILITIES.CACHE`, or `cache.<name>` with `CacheableOptions.cache`. `CacheableOptions`: a required `key` function (never derived — the method declares exactly its parameters), `ttlSeconds?`, `staleSeconds?`. Per-process coalescing, the stale-while-revalidate envelope and the transaction rules are `CacheService`'s, unchanged; its keys carry no tenant segment, so a tenant-scoped method puts the tenant in its key. A resolved type admitting `undefined` is refused at compile time; a `null` result is a miss and re-runs the method                                                                                                                                                                                                                                                                                                                                                                  |
+| `CacheEvict`                                                 | function | Method decorator (since 0.14.0) — after the method's promise resolves, deletes one key (`key`) or calls the cache instance's `clear()` (`allEntries: true`: the memory store's own entries, the Redis store's prefixed keys, but the whole wrapped store for `store: 'custom'`), then returns the method's result; a throwing method evicts nothing and an eviction failure propagates. `CacheEvictOptions` is the `CacheEvictByKeyOptions` / `CacheEvictAllEntriesOptions` union: exactly one of `key`/`allEntries`; both or neither is refused at start                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `DecoratedMethodUnboundError`                                | class    | The rejection `@Transactional`, `@Cacheable` and `@CacheEvict` throw on an instance `DecoratorPlugin` never built or bound — before the method body runs — so a decorated method never silently runs without its transaction or its cache read-through. The message names the class, the method and the remedy (since 0.14.0)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `Policy` / `Ability` / `RequirePolicy`                       | function | **Since M110a.** `@Policy(name)` marks a class as an authorization policy; `@Ability({ anonymous? })` marks each ability method (a method named `before` is the policy's `before` hook). `DecoratorPlugin({ policies })` constructs each class like a controller — with constructor injection — and registers it with AuthPlugin's `IAuthorizationPolicyService` before any controller. `@RequirePolicy(policy, ability, target?)` (repeatable, all-of, top to bottom) takes a `@Policy` class or a `definePolicy` definition and requires the ability on a route: `501` with no policy service, `401` / `403` on a denial (`503` when the scoped evaluator marked the denial as a grant outage and the target carries `context`), the same bodies as AuthPlugin's `requirePolicy`                                                                                                                                                                                                                                   |
 | `ScopedRoles` / `ScopedPermissions`                          | function | **Since M110b.** Class/method decorators requiring catalogue roles (any-of) or permissions (all-of) in the request's scope, over AuthPlugin's built-in `scoped-rbac` policy; the optional second argument is a `ScopeSource` (default `scopeFromTenant()`). Validated at `register()`; `501` / `401` / `403` / `503` (a grant source that cannot resolve) like `requireScopedRole` / `requireScopedPermission`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `RenderDecorator`                                            | type     | The type `Render` returns: a standard method decorator whose `value` parameter is narrowed to `(...args: never[]) => P \| HandlerResult \| Promise<P \| HandlerResult>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -17703,13 +17742,56 @@ carry full JSDoc.
 | `DiscoveryOptions`                                            | type | Config for `discoverControllers()` (`path`, `extensions?`, `exclude?`)                                                                                                                                                                                                                               |
 | `DiscoveryResult`                                             | type | Result of discovery (`controllers`, `services`, `errors`)                                                                                                                                                                                                                                            |
 | `ModuleImporter`                                              | type | `(specifier: string) => Promise<unknown>` — injectable module loader                                                                                                                                                                                                                                 |
+| `TransactionalOptions`                                        | type | `@Transactional`'s options: `database?` (a named `database.<name>` token) and `isolation?` (since 0.14.0)                                                                                                                                                                                            |
+| `CacheableOptions`                                            | type | `@Cacheable`'s options: `key` (required, `(...args) => string`, mirroring the method's parameters), `ttlSeconds?`, `staleSeconds?`, `cache?` (a named `cache.<name>` token) (since 0.14.0)                                                                                                           |
+| `CacheEvictOptions`                                           | type | `@CacheEvict`'s options: the `CacheEvictByKeyOptions` / `CacheEvictAllEntriesOptions` union — `key` or `allEntries: true`, never both, plus `cache?` (since 0.14.0)                                                                                                                                  |
+| `CacheEvictByKeyOptions`                                      | type | The by-key arm of `@CacheEvict`: `key` (`(...args) => string`) and `cache?`; `allEntries` is never set on it (since 0.14.0)                                                                                                                                                                          |
+| `CacheEvictAllEntriesOptions`                                 | type | The whole-instance arm of `@CacheEvict`: `allEntries: true` and `cache?`; `key` is never set on it (since 0.14.0)                                                                                                                                                                                    |
+| `InterceptingMethodDecorator`                                 | type | The decorator type `@Transactional` returns: a standard method decorator keeping the method's `this`, arguments and `Promise` result, refusing any method that does not return a `Promise` (since 0.14.0)                                                                                            |
+| `CacheableMethodDecorator`                                    | type | The decorator type `@Cacheable` returns: like `InterceptingMethodDecorator`, but the resolved type must EXCLUDE `undefined` — `Promise<void>`, `Promise<any>` and `Promise<T \| undefined>` are type errors (since 0.14.0)                                                                           |
+| `CacheEvictMethodDecorator`                                   | type | The decorator type `@CacheEvict` returns: like `InterceptingMethodDecorator`; any resolved type is accepted — an eviction's result is never stored (since 0.14.0)                                                                                                                                    |
 
 Contract notes:
 
-- **Inert without the plugin**: decorators write to the `metadataStore` singleton at
-  class-definition time regardless of whether the plugin is registered. Only
+- **The metadata decorators are inert without the plugin**: they write to the `metadataStore`
+  singleton at class-definition time regardless of whether the plugin is registered. Only
   `DecoratorPlugin.register()` reads the store and calls the kernel APIs; without it, no
   routes/services/middleware are registered.
+- **The data decorators bind per instance (since 0.14.0)**: `@Transactional`, `@Cacheable` and
+  `@CacheEvict` replace the decorated method and work only on an instance `DecoratorPlugin` built or
+  bound — classes listed in `services`, `controllers`, `ingress` or `policies`, a `@Module`
+  factory's product, or an instance the application registered under a listed class's token. For
+  singleton overrides, binding uses the instance's runtime class, including a decorated subclass.
+  For a listed class without intercepted methods, a decorated subclass resolved directly through a
+  request-scoped or transient override token is unbound. Resolve through the class token to get a
+  bound instance. For a request-scoped override, resolve within the request scope and declare the
+  listed class with `@Injectable({ scope: 'scoped' })`. DI rejects a singleton class alias that
+  depends on a scoped provider as a captive dependency. On an unbound instance, including an
+  override of a `@Module` factory token supplied outside the plugin, the call rejects with
+  `DecoratedMethodUnboundError` before the method body runs. For a factory override, list the
+  decorated class itself or resolve through its class token.
+- **Late binding**: For classes in `services` or `controllers` without intercepted methods, the
+  plugin retries a pre-registered provider during bootstrap if it failed to resolve during register.
+  A controller that still cannot resolve fails startup. A service stays unbound. Policies must
+  resolve during register and ingress classes during their `onInit` hook. Register the plugin that
+  provides their dependencies so it runs before `DecoratorPlugin` (a priority number below
+  `PLUGIN_PRIORITY.LOW`, or equal to it and registered earlier), or list a class dependency in
+  `services`; a capability token or factory dependency has only the first way. A lazy registry
+  factory for a class in `services` with intercepted methods can bind in the plugin's `onInit`. A
+  controller with intercepted methods and a registry factory must resolve during register.
+- **Start refusals for data decorators**: an error named `DecoratorCapabilityError` identifies a
+  missing, incompatible or request-scoped database or cache capability, including named
+  `database.<name>` and `cache.<name>` tokens. The capability must be a singleton or a registry
+  provider. The required methods are `transaction` for `@Transactional`, `getOrSet` for
+  `@Cacheable`, and `delete` and `clear` for `@CacheEvict`. If a DI provider cannot resolve in
+  `onInit`, the plugin retries the member check in `onBootstrap` after the container closes. An
+  error named `DecoratorScopedOverrideError` identifies a pre-registered request-scoped token for a
+  listed class with intercepted methods. Remove that override and let `DecoratorPlugin` register the
+  class, declared with `@Injectable({ scope: 'scoped' })`; each instance resolved in a scope is then
+  bound. Startup also refuses a repeated interceptor decorator on one method, `@CacheEvict` with
+  both or neither of `key` and `allEntries`, and a non-function `key`. Inherited decorations are
+  checked, and errors identify the declaring class. `@Cacheable` refuses resolved types admitting
+  `undefined` at compile time. A `null` result is a miss and re-runs the method.
 - **Modules are activation groups, not DI boundaries**: `DecoratorPlugin({ modules })` flattens
   `imports` depth-first, registers imported providers before the importing module's controllers, and
   deduplicates classes by identity. A class passed as a module without `@Module` metadata logs a
@@ -17801,10 +17883,15 @@ Contract notes:
   a built-in custom parameter type and needs no resolver registration. It is recognised by a marker
   registered with `Symbol.for`, so it keeps working if two copies of the package share a process,
   and an application's own `Custom('context')` still reaches its own resolver.
-- **Controllers and the DI container**: controllers are built once, during `register()`, and are
-  registered in the container as `singleton` whatever its `defaultScope` (M125). A `scoped` service
-  reaches a handler through `@Params(Service(token))`; an `@Injectable` class is also registered
-  under the class itself, so `resolve(UserService)` returns the same instance as its string token.
+- **Controllers and the DI container**: a controller is normally built during `register()` and
+  registered in the container as `singleton` whatever its `defaultScope`. When its provider cannot
+  resolve then, it is built on its first request; a pre-registered controller token is also resolved
+  during bootstrap, keeps the scope it was registered with, and fails the start if it still cannot
+  be built. In registry mode no controller is registered in a container. A `scoped` service reaches
+  a handler through `@Params(Service(token))`; an `@Injectable` class is also registered under the
+  class itself, resolving through its string token with the same scope, so `resolve(UserService)`
+  returns the token's instance where its scope shares one (a singleton, or within one scope) and a
+  new instance each time for a transient class.
 - **Startup diagnostics**: when a logger is registered, `DecoratorPlugin.register()` warns (never
   throws) about two silent misconfigurations. A class passed in `controllers` that carries no
   `@Controller` metadata registers no routes — the usual cause is two copies of the package, where
@@ -17900,32 +17987,40 @@ Contract notes:
 ## Testing Package (`@setu-ts/testing`)
 
 First-party testing utilities for the Setu-TS framework: a test application factory, mock plugin
-builder, request injector, mock request context, service registry double, fixture manager, and
-streaming-response reader.
+builder, request injector, mock request context, service registry double, fixture manager,
+streaming-response reader, and recording fakes for mail, queues, and notifications.
 
 ### Exports
 
-| Export                | File                               | Description                                                           |
-| --------------------- | ---------------------------------- | --------------------------------------------------------------------- |
-| `createTestApp`       | `src/test-app.ts`                  | Test application factory                                              |
-| `TestAppOptions`      | `src/test-app.ts`                  | Factory options (union of the two arms below)                         |
-| `TestAppFromPlugins`  | `src/test-app.ts`                  | Hand-assembled arm                                                    |
-| `TestAppFromApp`      | `src/test-app.ts`                  | Composition-root arm                                                  |
-| `overrideCapability`  | `src/override-capability.ts`       | Capability replacement plugin builder                                 |
-| `overrideProvider`    | `src/override-provider.ts`         | DI container provider replacement builder                             |
-| `createMockPlugin`    | `src/mock-plugin.ts`               | Mock plugin builder                                                   |
-| `MockPluginOptions`   | `src/mock-plugin.ts`               | Builder options                                                       |
-| `collectStream`       | `src/inject.ts`                    | Collect streaming response body                                       |
-| `inject`              | `src/inject.ts`                    | Inject HTTP requests into test app                                    |
-| `StreamingBody`       | `src/inject.ts`                    | Stream collector result shape                                         |
-| `createTestContext`   | `src/mock-context.ts`              | Create a mock `IRequestContext`                                       |
-| `TestContextOptions`  | `src/mock-context.ts`              | Context builder options                                               |
-| `MockResponse`        | `src/mock-context.ts`              | Fake `IResponse` double                                               |
-| `MockServiceRegistry` | `src/mock-registry.ts`             | Token-checked `IServiceRegistry` double (same overloads since 0.13.0) |
-| `FixtureManager`      | `src/fixtures/fixture-manager.ts`  | Assemble mock plugins per-test                                        |
-| `IKernelApplication`  | (re-export from `@setu-ts/kernel`) | Kernel application interface                                          |
-| `InjectRequest`       | (re-export from `@setu-ts/kernel`) | Shape for `inject()` request                                          |
-| `InjectResponse`      | (re-export from `@setu-ts/kernel`) | Shape for `inject()` response                                         |
+| Export                | File                               | Description                                                                                                                        |
+| --------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `createTestApp`       | `src/test-app.ts`                  | Test application factory                                                                                                           |
+| `TestAppOptions`      | `src/test-app.ts`                  | Factory options (union of the two arms below)                                                                                      |
+| `TestAppFromPlugins`  | `src/test-app.ts`                  | Hand-assembled arm                                                                                                                 |
+| `TestAppFromApp`      | `src/test-app.ts`                  | Composition-root arm                                                                                                               |
+| `overrideCapability`  | `src/override-capability.ts`       | Capability replacement plugin builder                                                                                              |
+| `overrideProvider`    | `src/override-provider.ts`         | DI container provider replacement builder                                                                                          |
+| `createMockPlugin`    | `src/mock-plugin.ts`               | Mock plugin builder                                                                                                                |
+| `MockPluginOptions`   | `src/mock-plugin.ts`               | Builder options                                                                                                                    |
+| `collectStream`       | `src/inject.ts`                    | Collect streaming response body                                                                                                    |
+| `inject`              | `src/inject.ts`                    | Inject HTTP requests into test app                                                                                                 |
+| `StreamingBody`       | `src/inject.ts`                    | Stream collector result shape                                                                                                      |
+| `createTestContext`   | `src/mock-context.ts`              | Create a mock `IRequestContext`                                                                                                    |
+| `TestContextOptions`  | `src/mock-context.ts`              | Context builder options                                                                                                            |
+| `MockResponse`        | `src/mock-context.ts`              | Fake `IResponse` double                                                                                                            |
+| `MockServiceRegistry` | `src/mock-registry.ts`             | Token-checked `IServiceRegistry` double (same overloads since 0.13.0)                                                              |
+| `FixtureManager`      | `src/fixtures/fixture-manager.ts`  | Assemble mock plugins per-test                                                                                                     |
+| `fakeMailer`          | `src/fakes/mailer.ts`              | Record direct and templated mail without rendering or delivery                                                                     |
+| `FakeMailer`          | `src/fakes/mailer.ts`              | `IMailer` with a read-only `sent` list, assertions, and `clear()`                                                                  |
+| `FakeMailEntry`       | `src/fakes/mailer.ts`              | One recorded mail: `kind: 'send'` with `message`, or `kind: 'template'` with `template`, `message` and `data`                      |
+| `fakeQueue`           | `src/fakes/queue.ts`               | Record jobs and run waiting jobs manually                                                                                          |
+| `FakeQueue`           | `src/fakes/queue.ts`               | `IQueue` with a read-only `added` list, assertions, `clear()`, and `runAll()`                                                      |
+| `FakeQueueEntry`      | `src/fakes/queue.ts`               | One recorded add: `kind: 'job'` with `options`, or `kind: 'recurring'` with its `RecurringOptions`; each with `id`, `name`, `data` |
+| `fakeNotifier`        | `src/fakes/notifier.ts`            | Record notifications and report ordered successes from `sendSettled()`                                                             |
+| `FakeNotifier`        | `src/fakes/notifier.ts`            | `INotifier` with a required `sendSettled()`, a read-only `sent` list, assertions, and `clear()`                                    |
+| `IKernelApplication`  | (re-export from `@setu-ts/kernel`) | Kernel application interface                                                                                                       |
+| `InjectRequest`       | (re-export from `@setu-ts/kernel`) | Shape for `inject()` request                                                                                                       |
+| `InjectResponse`      | (re-export from `@setu-ts/kernel`) | Shape for `inject()` response                                                                                                      |
 
 ### Registration
 
@@ -17943,16 +18038,37 @@ Or from the application the project already composes, which keeps the test's com
 middleware, error handling, health indicators, route ordering — the one production has:
 
 ```typescript
-import { createTestApp, overrideCapability } from '@setu-ts/testing';
+import { createTestApp, fakeMailer, overrideCapability } from '@setu-ts/testing';
 import { CAPABILITIES } from '@setu-ts/common';
 import { createApp } from '../setu.config.ts';
 
 const app = await createTestApp({
   app: createApp(),
   without: ['database'],
-  overrides: [overrideCapability(CAPABILITIES.MAIL, fakeMailer)],
+  overrides: [overrideCapability(CAPABILITIES.MAIL, fakeMailer())],
 });
 ```
+
+### Recording fakes
+
+`assertSent(predicate?, times?)` and `assertAdded(predicate?, times?)` require at least one match by
+default, or exactly `times` matches when supplied. `assertNotSent(predicate)` and
+`assertNotAdded(predicate)` require zero matches. `assertNothingSent()` and `assertNothingAdded()`
+require an empty recording. Failed assertions throw `Error` with a summary of recorded calls.
+
+`fakeQueue(now?)` accepts a clock returning epoch milliseconds and defaults to the Unix epoch.
+`runAll()` attempts waiting jobs once in add order, including one job per recurring registration.
+Jobs without a processor stay waiting and can run after registration. `getJob()` reports job state
+and any stored progress, JSON result, or sanitized failure name. The queue awaits `onProgress` after
+storing progress, `onCompleted` after storing completion, and `onFailed` before storing failure.
+Queue timing, retries, concurrency, priority, rate limits, cron scheduling, and retention are not
+simulated. `clear()` removes records and retains processors.
+
+The fakes do not validate. Options the real queue refuses (an invalid cron, or `timeoutMs`,
+`priority`, or `limiter` out of range) are recorded as given, and `sendSettled()` reports `ok: true`
+for every channel, including one no provider serves. Each entry holds a top-level copy of the
+message, the notification and its channel list, or an array or plain-object job payload; nested
+values are shared. A processor receives the payload as added, not the recorded copy.
 
 ### Options
 

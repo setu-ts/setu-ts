@@ -22,6 +22,7 @@
  *
  * @module
  */
+import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import type {
   DataChangeEvent,
@@ -49,6 +50,12 @@ import {
 import { DatabasePlugin } from '../../src/plugin/database-plugin.ts';
 import type { ConstructionLogger } from '../../src/plugin/database-plugin.ts';
 import { DEFAULT_ACQUIRE_TIMEOUT_MS, TenantDatabases } from '../../src/tenancy/tenant-databases.ts';
+import { createDrizzleDatabase } from '../../src/query/drizzle-database.ts';
+import { WriteStampConfigError } from '../../src/services/write-stamps.ts';
+import {
+  createFakeDrizzleInstance,
+  createFakeDrizzleTable,
+} from '../fixtures/fake-drizzle-instance.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 
 /**
@@ -530,7 +537,7 @@ describe('tenant database arm — the tenant id grammar', () => {
    * Ids outside the grammar, as a JavaScript caller hands them over. The
    * table IS the contract: every entry must be refused with a
    * `TenantIdRefusedError` — the 404 the registry answers an unknown tenant
-   * with (D28) — before `databases` runs and before anything is cached.
+   * with — before `databases` runs and before anything is cached.
    */
   const REFUSED: ReadonlyArray<readonly [string, unknown]> = [
     ['a query fragment', 'acme?host=evil'],
@@ -565,8 +572,8 @@ describe('tenant database arm — the tenant id grammar', () => {
         .create(id as string, 'Note', { id: '1' })
         .catch((caught: unknown): unknown => caught);
       expect(error, label).toBeInstanceOf(TenantIdRefusedError);
-      // D28 replaced the `TypeError` with a named 404 error; a caller that
-      // still branched on `TypeError` must NOT match, so the replacement is
+      // The named 404 error replaced the `TypeError`; a caller that still
+      // branched on `TypeError` must NOT match, so the replacement is
       // asserted, not assumed.
       expect(error, label).not.toBeInstanceOf(TypeError);
     }
@@ -712,10 +719,10 @@ describe('tenant database arm — close', () => {
     // A's lease is held inside its gated findAll, so B's acquire overshoots
     // the bound (every open entry is leased — the documented overshoot). B's
     // release then evicts it: its service close begins, fire-and-forget, and
-    // is held on the disconnect gate. (D36 moves an at-capacity acquire's
-    // eviction ahead of the build — where the close is awaited, not in
-    // flight — so the overshoot path is how an eviction close stays pending
-    // for close() to wait for.)
+    // is held on the disconnect gate. (An entry still closing counts against
+    // maxOpen: an at-capacity acquire's eviction moves ahead of the build —
+    // where the close is awaited, not in flight — so the overshoot path is
+    // how an eviction close stays pending for close() to wait for.)
     const opA = store.findAll('a', 'Note');
     await vi.waitFor(() => expect(adapterA.entered).toContain('findAll'));
     await store.create('b', 'Note', { id: '1' });
@@ -768,9 +775,116 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     });
   }
 
+  it('refuses invalid tenant write stamps before connecting', async () => {
+    const invalid = new RecordingDatabaseAdapter();
+    const valid = new RecordingDatabaseAdapter();
+    const tenants = pool({
+      maxOpen: 2,
+      databases: (id) => ({
+        type: 'custom',
+        adapter: id === 'invalid' ? invalid : valid,
+        stamps: {
+          entities: ['Note'],
+          ...(id === 'invalid' ? { fields: { createdAt: 'stamp', updatedAt: 'stamp' } } : {}),
+        },
+      }),
+      onClose: () => {},
+    });
+    try {
+      await expect(tenants.acquire('invalid')).rejects.toThrow(WriteStampConfigError);
+      expect(invalid.connectAttempts).toBe(0);
+      const lease = await tenants.acquire('valid');
+      try {
+        await lease.service.getRepository('Note').create({ id: 'note' });
+        expect(await lease.service.getRepository('Note').findById('note')).toMatchObject({
+          id: 'note',
+          createdAt: expect.any(Date),
+          updatedAt: expect.any(Date),
+        });
+        expect(valid.connectAttempts).toBe(1);
+      } finally {
+        lease.release();
+      }
+    } finally {
+      await tenants.close();
+    }
+  });
+
+  it.each([false, true])(
+    'disconnects a tenant adapter when service construction fails after connect (disconnect rejects: %s)',
+    async (disconnectRejects) => {
+      const adapter = new RecordingDatabaseAdapter();
+      if (disconnectRejects) adapter.disconnectError = new Error('disconnect failed');
+      const failure = new Error('ambient context failed');
+      const runtime = Object.assign(createFakeRuntime(), {
+        createAsyncContext: (): never => {
+          throw failure;
+        },
+      });
+      const attemptsAtClose: number[] = [];
+      const warn = vi.fn();
+      const tenants = pool({
+        maxOpen: 1,
+        databases: () => ({ type: 'custom', adapter }),
+        runtime,
+        logger: { debug: () => {}, warn },
+        onClose: () => {
+          attemptsAtClose.push(adapter.disconnectAttempts);
+        },
+      });
+      try {
+        await expect(tenants.acquire('tenant')).rejects.toBe(failure);
+        expect(adapter.connectAttempts).toBe(1);
+        expect(adapter.disconnectAttempts).toBe(1);
+        expect(adapter.disconnected).toBe(!disconnectRejects);
+        expect(attemptsAtClose).toEqual([1]);
+        expect(warn).toHaveBeenCalledTimes(disconnectRejects ? 1 : 0);
+      } finally {
+        await tenants.close();
+      }
+    },
+  );
+
+  it('detaches tenant pool progress observation when construction fails after connect', async () => {
+    const pgPool = Object.assign(new EventEmitter(), {
+      totalCount: 0,
+      idleCount: 0,
+      waitingCount: 0,
+    });
+    const db = Object.assign(createFakeDrizzleInstance(), { $client: pgPool });
+    const drizzleInstance = createDrizzleDatabase(db, (database, work) =>
+      database.transaction(work),
+    );
+    const failure = new Error('ambient context failed');
+    let observersAtFailure = 0;
+    const runtime = Object.assign(createFakeRuntime(), {
+      createAsyncContext: (): never => {
+        observersAtFailure = pgPool.listenerCount('release');
+        throw failure;
+      },
+    });
+    const tenants = pool({
+      maxOpen: 1,
+      databases: () => ({
+        type: 'drizzle',
+        options: { drizzleInstance, drizzleTables: { Note: createFakeDrizzleTable('note') } },
+      }),
+      runtime,
+      onClose: () => {},
+    });
+    try {
+      await expect(tenants.acquire('tenant')).rejects.toBe(failure);
+      expect(observersAtFailure).toBe(2);
+      // The pool's shared error-reporting listener remains attached.
+      expect(pgPool.listenerCount('release')).toBe(1);
+    } finally {
+      await tenants.close();
+    }
+  });
+
   /**
    * The fake runtime with REAL timers: the fake's `setTimeout` never fires,
-   * which is right for tests that gate the wait by hand, but the D39 bound
+   * which is right for tests that gate the wait by hand, but the wait bound
    * must actually fire, so its timer goes through the runtime seam for real.
    * Built over the fake by PROTOTYPE (never a spread): the fake's `subtle`
    * is a getter that throws, and spreading would evaluate it.
@@ -822,7 +936,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     return { runtime, armed };
   }
 
-  it('D36: an entry still closing counts against maxOpen — acquire waits for the close before building', async () => {
+  it('an entry still closing counts against maxOpen — acquire waits for the close before building', async () => {
     let live = 0;
     let peak = 0;
     const t = pool({
@@ -985,7 +1099,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     await t.close();
   });
 
-  it('D39 High: an acquire that waited at capacity leases the OPEN entry — one tenant never gets two services', async () => {
+  it('an acquire that waited at capacity leases the OPEN entry — one tenant never gets two services', async () => {
     // The reviewer's probe order: a waiter parked on a gated eviction close,
     // while a second acquire of the SAME tenant slips past it, builds, leases
     // and releases. When the gate opens, the waiter must lease that entry —
@@ -1034,7 +1148,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     expect(closed).toEqual(expect.arrayContaining(['p', 'l', 'b']));
   });
 
-  it('D39: builds count against maxOpen — concurrent first acquires never build more than one live service', async () => {
+  it('builds count against maxOpen — concurrent first acquires never build more than one live service', async () => {
     // The reviewer's probe order: maxOpen 1, four concurrent first acquires
     // for four different tenants, no lease held between them. Counting only
     // open and closing entries, every waiter resumed the moment the seed
@@ -1068,7 +1182,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     await t.close();
   });
 
-  it('D39: an acquire still waiting at acquireTimeoutMs refuses with DatabaseUnavailableError pool-saturated, naming no tenant', async () => {
+  it('an acquire still waiting at acquireTimeoutMs refuses with DatabaseUnavailableError pool-saturated, naming no tenant', async () => {
     const stuck = Promise.withResolvers<void>();
     const t = pool({
       maxOpen: 1,
@@ -1103,7 +1217,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     await t.close();
   });
 
-  it('D39: close() during the bounded wait refuses the waiter with the closed error', async () => {
+  it('close() during the bounded wait refuses the waiter with the closed error', async () => {
     const disconnectGate = Promise.withResolvers<void>();
     let aEntry: RecordingDatabaseAdapter | undefined;
     const t = pool({
@@ -1139,7 +1253,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     await expect(t.acquire('c')).rejects.toThrow('TenantDatabases is closed');
   });
 
-  it('D39: close() waits for an acquire-time eviction close still in flight', async () => {
+  it('close() waits for an acquire-time eviction close still in flight', async () => {
     const disconnectGate = Promise.withResolvers<void>();
     const closedIds: string[] = [];
     let aEntry: RecordingDatabaseAdapter | undefined;
@@ -1187,7 +1301,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     expect(closedIds).toEqual(['a']);
   });
 
-  it('D39: a closed pool refuses a waiter parked at capacity at once — the closed error, not pool-saturated', async () => {
+  it('a closed pool refuses a waiter parked at capacity at once — the closed error, not pool-saturated', async () => {
     // 8d63c1465: `#waitForCapacity` returns at once once the pool is closed.
     // A waiter parked at capacity wakes on the shutdown's notify and must
     // refuse with the CLOSED error — not park again on a signal that can
@@ -1242,7 +1356,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     await closing;
   });
 
-  it('D39: a waiter at capacity is served when a leased entry is released idle — before the deadline', async () => {
+  it('a waiter at capacity is served when a leased entry is released idle — before the deadline', async () => {
     // The reviewer's probe order: three leased services over maxOpen 2, the
     // evicted one's close stuck in `onClose`, and then two leases released.
     // The releases turn entries IDLE — a capacity change — and the waiter
@@ -1301,7 +1415,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     await t.close();
   });
 
-  it('D39: a younger close settling wakes the waiter while the oldest close still hangs', async () => {
+  it('a younger close settling wakes the waiter while the oldest close still hangs', async () => {
     // All three closes are IN FLIGHT before the waiter parks; the two younger
     // ones settle afterwards, one then the other. Each settle must re-evaluate
     // the waiter (the shared signal): on the old code it raced only the
@@ -1359,7 +1473,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     await t.close();
   });
 
-  it('D39: a younger build failing wakes the waiter while the oldest build still hangs', async () => {
+  it('a younger build failing wakes the waiter while the oldest build still hangs', async () => {
     // Two builds are in flight when the waiter parks. The OLDER one hangs on
     // its connect gate; the YOUNGER one fails. The failure settles a counted
     // build out of `#building` — the waiter must re-evaluate and take the
@@ -1428,10 +1542,10 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     await t.close();
   });
 
-  it('D39 I2: the deadline is armed once per acquire across wait rounds, and firing it refuses', async () => {
+  it('the maxOpen wait deadline is armed once per acquire across wait rounds, and firing it refuses', async () => {
     // Two waiters lose the same freed slot race. The loser re-enters the
     // wait — a SECOND round — and must not re-arm: the one deadline covers
-    // the whole acquire (I2). The runtime records every arm; firing the
+    // the whole acquire. The runtime records every arm; firing the
     // loser's single timer refuses the whole acquire.
     const { runtime, armed } = recordingTimerRuntime();
     const gateA = Promise.withResolvers<void>(); // a's onClose held
@@ -1473,7 +1587,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     await t.close();
   });
 
-  it('D39: a burst against a fully leased pool builds one overshoot service at a time', async () => {
+  it('a burst against a fully leased pool builds one overshoot service at a time', async () => {
     const gates = new Map<string, PromiseWithResolvers<void>>();
     const built: string[] = [];
     const t = pool({
@@ -1508,7 +1622,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     await t.close();
   });
 
-  it('D39: a wait refused by the deadline leaves no waiter behind while the pool stays stuck', async () => {
+  it('a wait refused by the deadline leaves no waiter behind while the pool stays stuck', async () => {
     const { setFlagsFromString } = await import('node:v8');
     const { runInNewContext } = await import('node:vm');
     setFlagsFromString('--expose-gc');
@@ -1554,7 +1668,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     await t.close();
   });
 
-  it('D39: the deadline timer is cleared on every exit of the acquire', async () => {
+  it('the deadline timer is cleared on every exit of the acquire', async () => {
     // Four exits, one acquire each: served after waiting, refused by the
     // fired deadline, refused by close(), and the overshoot build. On every
     // one, every armed timer is cleared before the acquire settles.
@@ -1897,7 +2011,7 @@ describe('tenant database arm — option validation and refusals', () => {
     }
   });
 
-  it('throws RangeError when acquireTimeoutMs is not an integer from 1 to 2147483647 (D39)', () => {
+  it('throws RangeError when acquireTimeoutMs is not an integer from 1 to 2147483647', () => {
     for (const acquireTimeoutMs of [0, 1.5, NaN, -1, Infinity, 2 ** 31, Number.MAX_SAFE_INTEGER]) {
       expect(() => createDatabaseTenantDataStore({ databases, acquireTimeoutMs })).toThrow(
         RangeError,
@@ -1909,7 +2023,7 @@ describe('tenant database arm — option validation and refusals', () => {
     ).not.toThrow();
   });
 
-  it('throws TypeError when acquireTimeoutMs is given without databases (D39)', () => {
+  it('throws TypeError when acquireTimeoutMs is given without databases', () => {
     expect(() => createDatabaseTenantDataStore({ acquireTimeoutMs: 1000 })).toThrow(TypeError);
     expect(() => createDatabaseTenantDataStore({ acquireTimeoutMs: 1000 })).toThrow(
       /databases option/,

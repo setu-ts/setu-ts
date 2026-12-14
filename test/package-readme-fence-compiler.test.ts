@@ -124,8 +124,9 @@ const READMES: Readonly<Record<string, number>> = {
   // previously documented nowhere).
   // M110a: +1 for the Authorization policies (@Policy/@RequirePolicy) example.
   // M110b: +1 for the Scoped roles (@ScopedRoles/@ScopedPermissions) example.
+  // Data decorators: +1 for the @Transactional/@Cacheable/@CacheEvict example.
   // M149: +1 for the @OnJobEvent job-event handler example.
-  'packages/decorator-plugin/README.md': 10,
+  'packages/decorator-plugin/README.md': 11,
   // M92: the new package's README is born gated — usage, functional renderView,
   // the @Render decorator and the raw() opt-out.
   'packages/view-plugin/README.md': 6,
@@ -187,7 +188,8 @@ const READMES: Readonly<Record<string, number>> = {
   // Circuit breaker follow-up: +1 for the rate-arm circuitBreaker example.
   'packages/sdk/README.md': 16,
   'packages/telemetry-plugin/README.md': 2,
-  'packages/testing/README.md': 10,
+  // Recording fakes: +1 for the capability override example.
+  'packages/testing/README.md': 11,
   // M111d: the npm create entry. Shell lines only, so it is gated at zero —
   // a TypeScript fence added later is then visible here rather than unchecked.
   'packages/create/README.md': 0,
@@ -200,7 +202,8 @@ const READMES: Readonly<Record<string, number>> = {
   // M148: +1 for the data-change-hooks subscription example.
   // M149: +1 for the createDatabaseNotificationStore example (the SQL table
   // fence beside it is not compilable and does not count).
-  'packages/database-plugin/README.md': 24,
+  // Write stamps: +1 for the DatabasePlugin({ stamps }) example.
+  'packages/database-plugin/README.md': 25,
   // M149: +1 for the store-channel and inbox example.
   'packages/notification-plugin/README.md': 4,
   // M143l: +1 for the `documents` + `swagger` (urls/primaryName/persistAuthorization) example.

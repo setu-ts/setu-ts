@@ -40,9 +40,11 @@ import type {
 import {
   applyFieldEncryption,
   DatabaseService,
+  entityKeyFunctionOf,
   indexPlansByEntityKey,
 } from '../services/database-service.ts';
 import { DataChangeHooks } from '../services/data-change-hooks.ts';
+import { checkWriteStampOptions, compileWriteStamps } from '../services/write-stamps.ts';
 import type { DatabaseServiceEncryption } from '../services/database-service.ts';
 import { isTransactionOpen, onSettled } from '../services/transaction-scope-registry.ts';
 import { compileEncryptionPlans, FieldCipher } from '../encryption/field-encryption.ts';
@@ -161,6 +163,8 @@ export async function constructDatabaseService(
   hooks?: DataChangeHooks | undefined,
   encryption?: DatabaseServiceEncryption | undefined,
 ): Promise<ConstructedDatabaseService> {
+  // Validate before allocating an adapter or connecting.
+  if (options?.stamps !== undefined) checkWriteStampOptions(options.stamps);
   const adapterType = options?.type ?? DEFAULT_ADAPTER;
   const adapterOptions = buildAdapterOptions(options?.options);
   // The Bigtable SDK reads both variables itself; the lazy arm needs to
@@ -175,6 +179,14 @@ export async function constructDatabaseService(
       : adapterOptions;
   const adapter = await createAdapter(options, adapterType, runtimeOptions, (message) =>
     logger?.warn(message),
+  );
+  // Keyed by the adapter's entity key, which works before connect(). Stamps
+  // use the wall clock, while the service measures query durations
+  // monotonically.
+  const writeStamps = compileWriteStamps(
+    options?.stamps,
+    () => runtime.now(),
+    entityKeyFunctionOf(adapter),
   );
 
   // The per-entity encryption index is built BEFORE the adapter connects:
@@ -192,44 +204,57 @@ export async function constructDatabaseService(
   // Connect the adapter.
   await adapter.connect();
 
-  // Every adapter — built-in or custom — exposes `createDataSource` on the
-  // promoted port, so there is no per-type switch and no cast to a concrete
-  // adapter class. That cast is what kept the seam closed.
-  const createDataSource = (entity: string): DataSource => adapter.createDataSource(entity);
-
   let stopPoolProgress: (() => void) | undefined;
-  if (adapterType === 'drizzle') {
-    const identity = (adapterOptions as DrizzleAdapterOptions).drizzleInstance;
-    const database = readDrizzleDatabase(identity).database;
-    attachPoolErrorListener(database, (message, meta) => logger?.warn(message, meta));
-    // pg-pool releases are progress for every query, the native handle's
-    // included, so they keep a hung database observable (D-9).
-    stopPoolProgress = observePoolReleases(database, adapter);
+  try {
+    // Every adapter — built-in or custom — exposes `createDataSource` on the
+    // promoted port, so there is no per-type switch and no cast to a concrete
+    // adapter class. That cast is what kept the seam closed.
+    const createDataSource = (entity: string): DataSource => adapter.createDataSource(entity);
+
+    if (adapterType === 'drizzle') {
+      const identity = (adapterOptions as DrizzleAdapterOptions).drizzleInstance;
+      const database = readDrizzleDatabase(identity).database;
+      attachPoolErrorListener(database, (message, meta) => logger?.warn(message, meta));
+      // pg-pool releases are progress for every query, the native handle's
+      // included, so they keep a hung database observable.
+      stopPoolProgress = observePoolReleases(database, adapter);
+    }
+
+    const now = (): number => runtime.hrtime();
+
+    const service = new DatabaseService(
+      adapter,
+      createDataSource,
+      adapterType,
+      adapterOptions,
+      logger,
+      now,
+      // Use the runtime's timers for the reachability bound and cached probes.
+      (fn, ms) => runtime.setTimeout(fn, ms),
+      (handle) => runtime.clearTimeout(handle as TimerHandle),
+      runtime.createAsyncContext === undefined
+        ? undefined
+        : <T>() => runtime.createAsyncContext!<T>(),
+      hooks,
+      writeStamps,
+    );
+    return { adapter, service, stopPoolProgress, fieldEncryption };
+  } catch (error) {
+    try {
+      try {
+        stopPoolProgress?.();
+      } finally {
+        await adapter.disconnect();
+      }
+    } catch {
+      try {
+        logger?.warn('A database adapter failed to clean up after service construction failed.');
+      } catch {
+        // A failing logger must not replace the original construction error.
+      }
+    }
+    throw error;
   }
-
-  // Monotonic clock from runtime (NEVER Date.now()).
-  const now = (): number => runtime.hrtime();
-
-  const service = new DatabaseService(
-    adapter,
-    createDataSource,
-    adapterType,
-    adapterOptions,
-    logger,
-    now,
-    // M95b (code review): the reachability bound's timer arms ride the
-    // runtime like the two cached probes — the module defaults are for a
-    // DIRECTLY constructed service, and a path that armed the bound on
-    // wall-clock globals would mix two clocks inside one indicator (the M51b
-    // defect class).
-    (fn, ms) => runtime.setTimeout(fn, ms),
-    (handle) => runtime.clearTimeout(handle as TimerHandle),
-    runtime.createAsyncContext === undefined
-      ? undefined
-      : <T>() => runtime.createAsyncContext!<T>(),
-    hooks,
-  );
-  return { adapter, service, stopPoolProgress, fieldEncryption };
 }
 
 /**
@@ -278,6 +303,12 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
   const encryptionOptions = options?.encryption;
   const encryptionPlans =
     encryptionOptions === undefined ? undefined : compileEncryptionPlans(encryptionOptions);
+  // Validated now, so a malformed `stamps` option — a bad member, a `*By`
+  // field without its `actor`, two enabled fields on one column — fails
+  // construction, not a request, and no forged stamp is stored; the same
+  // precedent as the encryption plans. `constructDatabaseService` recompiles
+  // and re-checks per-tenant `databases(tenant)` options under the same rule.
+  if (options?.stamps !== undefined) checkWriteStampOptions(options.stamps);
   // Without its own keyring, encryption depends on the capability: start fails
   // by name when nothing provides it, and the provider registers first.
   const needsKeyringCapability =

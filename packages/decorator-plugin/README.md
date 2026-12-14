@@ -4,7 +4,10 @@ Optional decorators as syntactic sugar over the kernel's programmatic API.
 
 Decorators capture metadata in a plain `MetadataStore` — **no `reflect-metadata`, no reflection
 polyfill**. `DecoratorPlugin` reads that store at registration time and registers routes, services,
-and middleware with the kernel. Decorators are inert unless the plugin is registered.
+and middleware with the kernel. The metadata decorators are inert unless the plugin is registered;
+the three data decorators (`@Transactional`, `@Cacheable` and `@CacheEvict`) are not — on an
+instance the plugin never built or bound they reject with `DecoratedMethodUnboundError` before the
+method body runs.
 
 The store itself is registered under `CAPABILITIES.METADATA_STORE` (`'metadata-store'`).
 
@@ -324,6 +327,119 @@ media types — for example `application/pdf` for a download route — in the ge
 `@RequirePolicy`, `@ScopedRoles` and `@ScopedPermissions` carry the `forbids` security brand, so the
 generated document lists their `401` and `403`.
 
+## Data decorators
+
+`@Transactional(options?)`, `@Cacheable(options)` and `@CacheEvict(options)` declare that a method
+runs as one transaction's work, reads its result through the cache, or evicts after success. Each is
+a call into one existing service method — `transaction()`, `getOrSet()`, `delete()`, `clear()` — so
+every rule of those services applies unchanged, and none of the three is inert without the plugin:
+on an instance `DecoratorPlugin` never built or bound the call REJECTS with
+`DecoratedMethodUnboundError` before the method body runs, so a decorated method never silently runs
+without its transaction or its cache read-through.
+
+```typescript
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IDatabaseService } from '@setu-ts/database-plugin';
+import {
+  Cacheable,
+  CacheEvict,
+  DecoratorPlugin,
+  Inject,
+  Injectable,
+  Transactional,
+} from '@setu-ts/decorator-plugin';
+
+interface Report {
+  readonly id: string;
+}
+
+@Injectable()
+@Inject(CAPABILITIES.DATABASE)
+class ReportService {
+  constructor(readonly db: IDatabaseService) {}
+
+  @Cacheable({ key: (id: string) => `report:${id}`, ttlSeconds: 60 })
+  async read(id: string): Promise<Report | null> {
+    return this.db.getRepository<Report>('Report').findById(id);
+  }
+
+  @Transactional()
+  async save(report: Report): Promise<Report> {
+    return this.db.transaction((uow) => uow.getRepository<Report>('Report').create(report));
+  }
+
+  @CacheEvict({ key: (id: string) => `report:${id}` })
+  async refresh(id: string): Promise<Report | null> {
+    return this.read(id);
+  }
+}
+
+app.register(DecoratorPlugin({ services: [ReportService] }));
+```
+
+**Binding.** The three decorators work only on an instance the plugin built or bound: classes listed
+in `services`, `controllers`, `ingress` or `policies`, a `@Module` factory's product, or an instance
+the application itself registered under a listed class's token. For singleton overrides, binding
+uses the instance's runtime class, including a subclass that adds decorated methods.
+
+For classes in `services` or `controllers` without intercepted methods, the plugin retries a
+pre-registered provider that failed to resolve during register. It retries during bootstrap, after
+`onInit` in registry mode and after the container closes in DI mode. If the retry fails, a
+controller fails startup and a service stays unbound. Policies must resolve during register and
+ingress classes during their `onInit` hook. Register the plugin that provides their dependencies so
+it runs before `DecoratorPlugin` (a priority number below `PLUGIN_PRIORITY.LOW`, or equal to it and
+registered earlier), or list a class dependency in `services`; a capability token or factory
+dependency has only the first way.
+
+For a listed class without intercepted methods, a decorated subclass resolved directly through a
+request-scoped or transient override token is unbound. Resolve through the class token to get a
+bound instance. For a request-scoped override, resolve within the request scope and declare the
+listed class with `@Injectable({ scope: 'scoped' })`. DI rejects a singleton class alias that
+depends on a scoped provider as a captive dependency. A call on an unbound instance rejects with
+`DecoratedMethodUnboundError`. This includes an override of a `@Module` factory's token supplied
+outside the plugin. For such an override, list the decorated class itself or resolve it through its
+class token.
+
+A class in `services` with intercepted methods and a lazy registry factory can bind in
+`DecoratorPlugin`'s `onInit` once its dependency is available. A controller with intercepted methods
+and a registry factory must resolve during register. An earlier plugin calling an unbound service in
+its own `onInit` gets `DecoratedMethodUnboundError`. Call it from `onBootstrap` or register
+`DecoratorPlugin` before the calling plugin.
+
+**Start refusals.** After every plugin has registered, `DecoratorPlugin` checks the database and
+cache capabilities that decorated methods use. The start fails with an error named
+`DecoratorCapabilityError` (the class is not exported) if a provider is missing, lacks a required
+method, or requires a request scope. Register a singleton or a service registry provider for the
+capability. The error identifies the class, method and token. If a DI provider cannot resolve in
+`onInit`, the plugin retries the member check during `onBootstrap` after the container closes.
+
+A pre-registered request-scoped token for a listed class with intercepted methods fails startup with
+an error named `DecoratorScopedOverrideError`. Remove that override and let `DecoratorPlugin`
+register the class, declared with `@Injectable({ scope: 'scoped' })`; each instance resolved in a
+scope is then bound.
+
+Startup also refuses repeated applications of the same interceptor decorator to one method,
+`@CacheEvict` with both or neither of `key` and `allEntries`, and a `key` that is not a function.
+Different interceptor decorators compose. Inherited decorations are checked too, and the error
+identifies the declaring class (`Sub.m (declared on Base)`).
+
+**`@Cacheable` results.** A method whose resolved type admits `undefined` is refused at COMPILE time
+— that includes `Promise<void>`, `Promise<any>`, `Promise<unknown>` and any union with `undefined`;
+give the method a concrete return type, because the cache stores have no JSON form for `undefined`.
+A `null` result is a miss, with or without `staleSeconds`, so the method runs again; so is one whose
+JSON form is `null`, such as `NaN`, on the memory and Redis stores and any custom store that
+serializes to JSON. A custom store that keeps values as given caches it unless `staleSeconds` is
+set. The key is never derived — the application's `key` function builds it from the method's own
+arguments — and the cache service's keys carry no tenant segment, so a tenant-scoped method puts the
+tenant in its key. A hit returns the stored value without running the method body, so the key must
+include every identity the result depends on, and a per-caller check belongs before the cached call
+or in a route guard, never inside the cached method.
+
+**Inheritance.** An undecorated subclass inherits its base's decorated methods; a subclass override
+WITHOUT the decorator is not intercepted (the base's replacement stays reachable through `super`). A
+subclass listed in `ingress` inherits the base's handlers and its class-level `@Roles`/ `@UseGuards`
+refusals.
+
 ## What it exports
 
 - **Routing** — `@Controller`, `@Version`,
@@ -350,6 +466,7 @@ generated document lists their `401` and `403`.
 - **Views** — `@Render(Component)` (renders through a `CAPABILITIES.VIEW` provider — see
   `@setu-ts/view-plugin`)
 - **Response shaping** — `@HttpCode`, `@ResponseHeader`, `@Redirect`
+- **Data decorators** — `@Transactional`, `@Cacheable`, `@CacheEvict` (see Data decorators)
 - **OpenAPI** — `@ApiTags`, `@ApiOperation`, `@ApiResponse` (`@ApiOperation` forwards `operationId`,
   `summary`, `description`, `deprecated` and `excludeFromDocument` into the route schema; OpenAPI
   uses a declared id verbatim and derives one from method and path when it is absent. `@ApiTags`
@@ -518,105 +635,117 @@ checked through the permissions it bundles). They run after `@Roles`/`@Permissio
 
 ## Exports
 
-| Export                       | Kind      |
-| ---------------------------- | --------- |
-| `Ability`                    | function  |
-| `ApiOperation`               | function  |
-| `ApiResponse`                | function  |
-| `ApiTags`                    | function  |
-| `Body`                       | function  |
-| `clearParameterResolvers`    | function  |
-| `CommandHandler`             | function  |
-| `Controller`                 | function  |
-| `Cookie`                     | function  |
-| `createDecorator`            | function  |
-| `Cron`                       | function  |
-| `Ctx`                        | function  |
-| `CurrentUser`                | function  |
-| `Custom`                     | function  |
-| `DecoratorPlugin`            | function  |
-| `Delay`                      | function  |
-| `discoverControllers`        | function  |
-| `Every`                      | function  |
-| `Gateway`                    | function  |
-| `getParameterResolver`       | function  |
-| `Header`                     | function  |
-| `HttpCode`                   | function  |
-| `Idempotent`                 | function  |
-| `Inject`                     | function  |
-| `Injectable`                 | function  |
-| `McpTool`                    | function  |
-| `Module`                     | function  |
-| `OnEvent`                    | function  |
-| `OnJobEvent`                 | function  |
-| `Optional`                   | function  |
-| `Param`                      | function  |
-| `Params`                     | function  |
-| `parseCookies`               | function  |
-| `Permissions`                | function  |
-| `Policy`                     | function  |
-| `Processor`                  | function  |
-| `Public`                     | function  |
-| `Query`                      | function  |
-| `QueryHandler`               | function  |
-| `Redirect`                   | function  |
-| `registerParameterResolver`  | function  |
-| `Render`                     | function  |
-| `RequirePolicy`              | function  |
-| `resolveParameter`           | function  |
-| `resolveParameters`          | function  |
-| `ResponseHeader`             | function  |
-| `Roles`                      | function  |
-| `ScopedPermissions`          | function  |
-| `ScopedRoles`                | function  |
-| `Service`                    | function  |
-| `Subscribe`                  | function  |
-| `UseFilters`                 | function  |
-| `UseGuards`                  | function  |
-| `UseIngressBehaviors`        | function  |
-| `UseInterceptors`            | function  |
-| `UsePipelineBehaviors`       | function  |
-| `ValidateBody`               | function  |
-| `ValidateParams`             | function  |
-| `ValidateQuery`              | function  |
-| `Version`                    | function  |
-| `MetadataStore`              | class     |
-| `Delete`                     | const     |
-| `Get`                        | const     |
-| `Head`                       | const     |
-| `metadataStore`              | const     |
-| `OnClose`                    | const     |
-| `OnMessage`                  | const     |
-| `OnOpen`                     | const     |
-| `Options`                    | const     |
-| `Patch`                      | const     |
-| `Post`                       | const     |
-| `Put`                        | const     |
-| `AbilityOptions`             | interface |
-| `ApiOperationConfig`         | interface |
-| `ApiResponseConfig`          | interface |
-| `DecoratorPluginOptions`     | interface |
-| `DiscoveryOptions`           | interface |
-| `DiscoveryResult`            | interface |
-| `InjectableOptions`          | interface |
-| `ModuleOptions`              | interface |
-| `OptionalToken`              | interface |
-| `ParameterMetadata`          | interface |
-| `ParamSource`                | interface |
-| `CustomParameterResolver`    | type      |
-| `HttpMethodDecorator`        | type      |
-| `InjectToken`                | type      |
-| `MiddlewareLike`             | type      |
-| `ModuleImporter`             | type      |
-| `OnJobEventType`             | type      |
-| `ParameterType`              | type      |
-| `PolicyClassAbility`         | type      |
-| `PolicyClassTarget`          | type      |
-| `RenderDecorator`            | type      |
-| `SetuClassDecorator`         | type      |
-| `SetuClassOrMethodDecorator` | type      |
-| `SetuMethodDecorator`        | type      |
-| `SourceValues`               | type      |
+| Export                        | Kind      |
+| ----------------------------- | --------- |
+| `Ability`                     | function  |
+| `ApiOperation`                | function  |
+| `ApiResponse`                 | function  |
+| `ApiTags`                     | function  |
+| `Body`                        | function  |
+| `Cacheable`                   | function  |
+| `CacheEvict`                  | function  |
+| `clearParameterResolvers`     | function  |
+| `CommandHandler`              | function  |
+| `Controller`                  | function  |
+| `Cookie`                      | function  |
+| `createDecorator`             | function  |
+| `Cron`                        | function  |
+| `Ctx`                         | function  |
+| `CurrentUser`                 | function  |
+| `Custom`                      | function  |
+| `DecoratorPlugin`             | function  |
+| `Delay`                       | function  |
+| `discoverControllers`         | function  |
+| `Every`                       | function  |
+| `Gateway`                     | function  |
+| `getParameterResolver`        | function  |
+| `Header`                      | function  |
+| `HttpCode`                    | function  |
+| `Idempotent`                  | function  |
+| `Inject`                      | function  |
+| `Injectable`                  | function  |
+| `McpTool`                     | function  |
+| `Module`                      | function  |
+| `OnEvent`                     | function  |
+| `OnJobEvent`                  | function  |
+| `Optional`                    | function  |
+| `Param`                       | function  |
+| `Params`                      | function  |
+| `parseCookies`                | function  |
+| `Permissions`                 | function  |
+| `Policy`                      | function  |
+| `Processor`                   | function  |
+| `Public`                      | function  |
+| `Query`                       | function  |
+| `QueryHandler`                | function  |
+| `Redirect`                    | function  |
+| `registerParameterResolver`   | function  |
+| `Render`                      | function  |
+| `RequirePolicy`               | function  |
+| `resolveParameter`            | function  |
+| `resolveParameters`           | function  |
+| `ResponseHeader`              | function  |
+| `Roles`                       | function  |
+| `ScopedPermissions`           | function  |
+| `ScopedRoles`                 | function  |
+| `Service`                     | function  |
+| `Subscribe`                   | function  |
+| `Transactional`               | function  |
+| `UseFilters`                  | function  |
+| `UseGuards`                   | function  |
+| `UseIngressBehaviors`         | function  |
+| `UseInterceptors`             | function  |
+| `UsePipelineBehaviors`        | function  |
+| `ValidateBody`                | function  |
+| `ValidateParams`              | function  |
+| `ValidateQuery`               | function  |
+| `Version`                     | function  |
+| `DecoratedMethodUnboundError` | class     |
+| `MetadataStore`               | class     |
+| `Delete`                      | const     |
+| `Get`                         | const     |
+| `Head`                        | const     |
+| `metadataStore`               | const     |
+| `OnClose`                     | const     |
+| `OnMessage`                   | const     |
+| `OnOpen`                      | const     |
+| `Options`                     | const     |
+| `Patch`                       | const     |
+| `Post`                        | const     |
+| `Put`                         | const     |
+| `AbilityOptions`              | interface |
+| `ApiOperationConfig`          | interface |
+| `ApiResponseConfig`           | interface |
+| `CacheableOptions`            | interface |
+| `CacheEvictAllEntriesOptions` | interface |
+| `CacheEvictByKeyOptions`      | interface |
+| `DecoratorPluginOptions`      | interface |
+| `DiscoveryOptions`            | interface |
+| `DiscoveryResult`             | interface |
+| `InjectableOptions`           | interface |
+| `ModuleOptions`               | interface |
+| `OptionalToken`               | interface |
+| `ParameterMetadata`           | interface |
+| `ParamSource`                 | interface |
+| `TransactionalOptions`        | interface |
+| `CacheableMethodDecorator`    | type      |
+| `CacheEvictMethodDecorator`   | type      |
+| `CacheEvictOptions`           | type      |
+| `CustomParameterResolver`     | type      |
+| `HttpMethodDecorator`         | type      |
+| `InjectToken`                 | type      |
+| `InterceptingMethodDecorator` | type      |
+| `MiddlewareLike`              | type      |
+| `ModuleImporter`              | type      |
+| `OnJobEventType`              | type      |
+| `ParameterType`               | type      |
+| `PolicyClassAbility`          | type      |
+| `PolicyClassTarget`           | type      |
+| `RenderDecorator`             | type      |
+| `SetuClassDecorator`          | type      |
+| `SetuClassOrMethodDecorator`  | type      |
+| `SetuMethodDecorator`         | type      |
+| `SourceValues`                | type      |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.

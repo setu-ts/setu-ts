@@ -654,3 +654,29 @@ describe('scoped RBAC source exports (M110b)', () => {
     expect(typeof roleSource.rolesFor).toBe('function');
   });
 });
+
+describe('write-stamp options barrel exports', () => {
+  it('exports the WriteStampOptions type and keeps the stamp layer internal', () => {
+    // Type-only exports leave no runtime trace, so the pin is the annotation:
+    // these fail the type check if the barrel stops exporting the name (the
+    // M56 defect class). `DatabasePluginOptions.stamps` is typed by it.
+    const stamps: database.WriteStampOptions = {
+      entities: ['Post'],
+      fields: { createdAt: 'created_on', updatedAt: false, createdBy: false },
+      actor: (): string | undefined => 'user-1',
+      value: 'iso-string',
+    };
+    expect(stamps.entities).toEqual(['Post']);
+    expect(stamps.value).toBe('iso-string');
+    // The stamp layer itself is internal: the plugin is its one caller, and
+    // the option type above is the whole public surface the feature adds.
+    for (const internal of [
+      'compileWriteStamps',
+      'checkWriteStampOptions',
+      'stampWriteData',
+      'WriteStampConfigError',
+    ]) {
+      expect(Object.hasOwn(database, internal)).toBe(false);
+    }
+  });
+});

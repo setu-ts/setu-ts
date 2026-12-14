@@ -211,8 +211,15 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
       runtime,
     });
     ctx.services.register(CAPABILITIES.ACCOUNT_FLOWS, flows);
-    // Detached reset deliveries get a bounded chance to finish while traffic drains.
+    // Detached reset deliveries get a bounded chance to finish TWICE: once
+    // in `onStopping` while traffic still flows, and again in `onShutdown` —
+    // the kernel runs `onStopping` BEFORE it drains in-flight requests
+    // (application.ts: runStopping, then the request drain, then
+    // runShutdown), so a flow a request started after `onStopping` ran and
+    // that was still pending at `onShutdown` is waited for AFTER the request
+    // drain and BEFORE any plugin's onClose closes storage.
     ctx.lifecycle.onStopping(() => flows.drain());
+    ctx.lifecycle.onShutdown(() => flows.drain());
   }
 
   if (options.http !== undefined && compiledIssuers.length === 0 && compiledSignIn === null) {

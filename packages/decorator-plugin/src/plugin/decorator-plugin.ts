@@ -2,11 +2,15 @@
  * DecoratorPlugin — reads decorator-captured metadata and registers routes,
  * services, and middleware with the kernel's programmatic APIs.
  *
- * Decorators are inert without this plugin: they write to the shared
- * {@linkcode metadataStore} at class-definition time, but only this plugin's
- * `register()` reads that store and calls `ctx.router` / `ctx.services` /
- * `ctx.middleware`. It also registers the store under
- * `CAPABILITIES.METADATA_STORE` so `ctx.metadata` resolves to it.
+ * The metadata decorators are inert without this plugin: they write to the
+ * shared {@linkcode metadataStore} at class-definition time, but only this
+ * plugin's `register()` reads that store and calls `ctx.router` /
+ * `ctx.services` / `ctx.middleware`. It also registers the store under
+ * `CAPABILITIES.METADATA_STORE` so `ctx.metadata` resolves to it. The three
+ * data decorators — `@Transactional`, `@Cacheable` and `@CacheEvict` — are
+ * NOT inert: on an instance this plugin never built they REJECT with
+ * `DecoratedMethodUnboundError`, and at start their provider walk refuses a
+ * decorated method whose capability has no provider.
  *
  * @module
  */
@@ -19,6 +23,7 @@ import type {
   HttpMethod,
   IAuthorizationPolicyService,
   IAuthorizationService,
+  IContainer,
   IPlugin,
   IPluginContext,
   IResponse,
@@ -35,6 +40,7 @@ import {
   CAPABILITIES,
   RouteRegistrationError,
   PLUGIN_PRIORITY,
+  createCapabilityToken,
   resolveViewEngine,
   withMcpToolMetadata,
   withResponseMetadata,
@@ -51,6 +57,13 @@ import {
 import { validateResponseShaping } from '../decorators/response-status.ts';
 import type { ResponseShaping } from '../decorators/response-status.ts';
 
+import {
+  bindByRuntimeConstructor,
+  bindIfDecoratedInstance,
+  carriesInterceptedMethods,
+  interceptedMethodsOf,
+} from '../metadata/method-binding.ts';
+import type { BindingResolver } from '../metadata/method-binding.ts';
 import { metadataStore } from '../metadata/metadata-store.ts';
 import type {
   ControllerMetadata,
@@ -201,19 +214,42 @@ function providedName(token: ModuleFactoryProvider['provide']): string {
  * the factory runs once against the service registry and the value is
  * registered there, which needs string tokens throughout.
  *
+ * A factory product whose RUNTIME constructor carries intercepted methods
+ * (`@Transactional`/`@Cacheable`/`@CacheEvict`) is bound like a constructed
+ * service, and its class gets the capability check. The registry arm runs
+ * the factory here, so its product's class joins the start walk. The
+ * container arm stays LAZY: the container builds the product when something
+ * first resolves it, and the wrapper binds it then and checks its class — in
+ * `onInit` when built before start, at that first build when built after.
+ *
  * @param ctx - The plugin context
  * @param entry - The factory entry
+ * @param resolver - This application's binding resolver
  * @throws {TypeError} Without a container, when the entry or one of its
  *   dependencies is a typed token, or a required dependency is not registered
  */
-function registerFactory(ctx: IPluginContext, entry: ModuleFactoryProvider): void {
+function registerFactory(
+  ctx: IPluginContext,
+  entry: ModuleFactoryProvider,
+  resolver: BindingResolver,
+): void {
   const { provide, useFactory, inject, scope } = entry;
   const container = ctx.container;
   if (container !== undefined) {
     if (container.has(provide)) return;
     container.register(
       provide,
-      { useFactory, ...(inject === undefined ? {} : { inject }) },
+      {
+        // The product's class is opaque until the factory runs, so the bind
+        // reads the product's own runtime constructor, and the capability
+        // check follows the build instead of forcing it.
+        useFactory: (...deps: never[]) => {
+          const product = useFactory(...deps);
+          bindByRuntimeConstructor(product, resolver);
+          return product;
+        },
+        ...(inject === undefined ? {} : { inject }),
+      },
       scope === undefined ? undefined : { scope },
     );
     return;
@@ -240,7 +276,48 @@ function registerFactory(ctx: IPluginContext, entry: ModuleFactoryProvider): voi
     }
     return ctx.services.get<object>(token);
   });
-  ctx.services.register<object>(provide, (useFactory as (...args: unknown[]) => object)(...deps));
+  const product = (useFactory as (...args: unknown[]) => object)(...deps);
+  ctx.services.register<object>(provide, product);
+  bindByRuntimeConstructor(product, resolver);
+}
+
+/**
+ * The capability check for classes the plugin first meets as BUILT
+ * instances: `@Module` factory products, overrides and pre-registered
+ * instances whose runtime class differs from the listed one. The binding
+ * resolver's `onBound` files each newly bound class here: queued for the
+ * start walk before `onInit`, checked on the spot after it, once per class.
+ */
+type BoundClassWalk = {
+  /** Whether `onInit` has run; a later class is checked at its bind. */
+  started: boolean;
+  /** Classes bound before `onInit`, for the start walk. */
+  readonly pending: Constructor[];
+  /** Classes whose check passed (or that the start walk covered). */
+  readonly checked: WeakSet<Constructor>;
+  /** Member checks that need the closed DI container. */
+  deferredCapabilities: Array<() => void> | undefined;
+};
+
+/**
+ * Files a newly bound class for the capability check: queued for the start
+ * walk before `onInit`, checked on the spot after it. A failed check throws
+ * out of the bind, so the resolve that built the instance fails with the
+ * same error the start walk raises, the instance stays unbound, and the next
+ * bind checks again.
+ *
+ * @param ctx - The plugin context
+ * @param walk - The application's bound-class walk
+ * @param target - The class about to be bound
+ */
+function noteBoundClass(ctx: IPluginContext, walk: BoundClassWalk, target: Constructor): void {
+  if (walk.checked.has(target)) return;
+  if (!walk.started) {
+    walk.pending.push(target);
+    return;
+  }
+  assertDecoratedCapabilities(ctx, [target], walk.deferredCapabilities);
+  walk.checked.add(target);
 }
 
 /** Default capability token for a service without an explicit `@Injectable` token. */
@@ -301,11 +378,94 @@ function resolveDeps(
   });
 }
 
+/**
+ * Binds a pre-registered token's instance if its runtime class carries
+ * intercepted methods. If the listed class is plain, resolution is a probe.
+ *
+ * @param final - Whether this is the last attempt
+ * @param controller - Whether the final attempt must resolve a controller
+ * @returns Whether no further probe is needed
+ */
+function bindOverriddenInstance(
+  container: IContainer,
+  token: string,
+  target: Constructor,
+  resolver: BindingResolver,
+  final = false,
+  controller = false,
+): boolean {
+  let instance: unknown;
+  try {
+    instance = container.resolve<unknown>(token);
+  } catch (error) {
+    const needsScope = error instanceof Error && error.name === 'ScopeRequiredError';
+    if (!carriesInterceptedMethods(target)) {
+      if (final && controller) throw error;
+      return final || needsScope;
+    }
+    if (needsScope) {
+      throw new DecoratorScopedOverrideError(
+        `Request-scoped token '${token}' overrides ${className(target)}, which has intercepted ` +
+          "methods. Remove the override and let DecoratorPlugin register the class with scope 'scoped'; each instance resolved in a scope is then bound.",
+      );
+    }
+    if (!final && error instanceof Error && error.name === 'ContainerValidationError') {
+      return false;
+    }
+    throw error;
+  }
+  bindIfDecoratedInstance(instance, target, resolver);
+  return true;
+}
+
+class DecoratorScopedOverrideError extends Error {
+  override readonly name = 'DecoratorScopedOverrideError';
+}
+
+type DeferredBinding = {
+  readonly token: string;
+  readonly target: Constructor;
+  readonly controller: boolean;
+};
+
+/**
+ * Probes plain overrides after DI closes. Decorated overrides retry in
+ * onInit, where a controller's unresolved graph can still defer to DI's
+ * bootstrap validation.
+ */
+function retryDeferredBindings(
+  ctx: IPluginContext,
+  deferred: readonly DeferredBinding[],
+  resolver: BindingResolver,
+): void {
+  const container = ctx.container;
+  if (container === undefined) return;
+  for (const { token, target, controller } of deferred) {
+    if (
+      !carriesInterceptedMethods(target) ||
+      !bindOverriddenInstance(container, token, target, resolver, !controller)
+    ) {
+      afterContainerCloses(ctx, () => {
+        bindOverriddenInstance(container, token, target, resolver, true, controller);
+      });
+    }
+  }
+}
+
+/** Queues a bootstrap check after the close hook that DiPlugin appends. */
+function afterContainerCloses(ctx: IPluginContext, check: () => void): void {
+  ctx.lifecycle.onBootstrap(() => {
+    ctx.lifecycle.onBootstrap(check);
+  });
+}
+
 /** Registers class recipes with explicit optional dependencies and class aliases. */
 function registerInContainer(
   ctx: IPluginContext,
   target: Constructor,
   meta: ServiceMetadata | undefined,
+  resolver: BindingResolver,
+  deferredBindings: DeferredBinding[],
   controller = false,
 ): void {
   const container = ctx.container;
@@ -318,21 +478,51 @@ function registerInContainer(
     : meta?.scope !== undefined
       ? { scope: meta.scope }
       : undefined;
+  // The class alias: resolves THROUGH the token, and binds the value when the
+  // class carries intercepted methods, so both tokens resolve to one bound
+  // instance. The container merges a token's and a class's entries into one
+  // instance only for `useClass`; a `useFactory` under both would build two.
+  const alias = {
+    useFactory: (value: unknown) => bindIfDecoratedInstance(value, target, resolver),
+    inject: [token],
+  };
   if (container.has(token)) {
     // Test overrides and previously registered services retain their identity.
-    if (!container.has(target))
-      container.register(target, { useFactory: (value: unknown) => value, inject: [token] }, opts);
+    if (!container.has(target)) container.register(target, alias, opts);
+    if (!bindOverriddenInstance(container, token, target, resolver)) {
+      deferredBindings.push({ token, target, controller });
+    }
+    return;
+  }
+  const injectEntries =
+    inject === undefined
+      ? undefined
+      : inject.map((token, index) =>
+          optional.has(index) ? { token, optional: true as const } : token,
+        );
+  if (carriesInterceptedMethods(target)) {
+    // A factory, not `useClass`: the ONE instance the factory builds is bound
+    // before any token can resolve it. The class entry is the alias above,
+    // which resolves through the token.
+    container.register(
+      token,
+      {
+        useFactory: (...deps: never[]) =>
+          bindIfDecoratedInstance(
+            new (target as new (...args: unknown[]) => unknown)(...deps),
+            target,
+            resolver,
+          ),
+        ...(injectEntries === undefined ? {} : { inject: injectEntries }),
+      },
+      opts,
+    );
+    container.register(target, alias, opts);
     return;
   }
   const provider: ClassProvider<unknown> = {
     useClass: target,
-    ...(inject === undefined
-      ? {}
-      : {
-          inject: inject.map((token, index) =>
-            optional.has(index) ? { token, optional: true as const } : token,
-          ),
-        }),
+    ...(injectEntries === undefined ? {} : { inject: injectEntries }),
   };
   container.register(token, provider, opts);
   container.register(target, provider, opts);
@@ -350,37 +540,46 @@ function registerInContainer(
  * so construction failed outright. `serviceToken` already defaults to the class
  * name, which is the token `registerInContainer` registered it under.
  */
-function instantiate(target: Constructor, ctx: IPluginContext): unknown {
+function resolveClassInstance(target: Constructor, ctx: IPluginContext): unknown {
   const meta = metadataStore.getService(target);
   const token = serviceToken(meta, target);
   const container = ctx.container;
-  if (container !== undefined) {
-    if (container.has(token)) {
-      return container.resolve<unknown>(token);
-    }
+  if (container !== undefined && container.has(token)) {
+    return container.resolve<unknown>(token);
   }
   if (ctx.services.has(token)) {
     return ctx.services.get<object>(token);
   }
   const inject = meta?.inject;
-  if (inject !== undefined && inject.length > 0) {
-    const optional = effectiveOptional(target, inject);
-    const deps = resolveDeps(
-      inject,
-      optional,
-      (t) => ctx.services.has(t),
-      (t) => ctx.services.get<object>(t),
-    );
-    return new (target as new (...args: unknown[]) => unknown)(...deps);
-  }
-  return new (target as new () => unknown)();
+  if (inject === undefined || inject.length === 0) return new (target as new () => unknown)();
+  const deps = resolveDeps(
+    inject,
+    effectiveOptional(target, inject),
+    (t) => ctx.services.has(t),
+    (t) => ctx.services.get<object>(t),
+  );
+  return new (target as new (...args: unknown[]) => unknown)(...deps);
+}
+
+function instantiate(target: Constructor, ctx: IPluginContext, resolver: BindingResolver): unknown {
+  // A registry instance an application registered itself, and every instance
+  // the plugin constructs, is bound here; a container-resolved instance
+  // arrives already bound by its provider factory and the bind is a no-op.
+  return bindIfDecoratedInstance(resolveClassInstance(target, ctx), target, resolver);
 }
 
 /**
  * Registers a service class — with the DI container when present, otherwise
  * instantiated directly and registered in the service registry.
  */
-function registerService(ctx: IPluginContext, target: Constructor, controller = false): void {
+function registerService(
+  ctx: IPluginContext,
+  target: Constructor,
+  resolver: BindingResolver,
+  deferredBindings: DeferredBinding[],
+  registryBindings: Map<Constructor, DeferredBinding>,
+  controller = false,
+): void {
   const meta = metadataStore.getService(target);
   if (meta?.inject === undefined && target.length > 0) {
     throw new Error(
@@ -391,13 +590,21 @@ function registerService(ctx: IPluginContext, target: Constructor, controller = 
   }
   const token = serviceToken(meta, target);
   if (ctx.container !== undefined) {
-    registerInContainer(ctx, target, meta, controller);
+    registerInContainer(ctx, target, meta, resolver, deferredBindings, controller);
     return;
   }
   if (ctx.services.has(token)) {
+    let instance: object;
+    try {
+      instance = ctx.services.get<object>(token);
+    } catch {
+      registryBindings.set(target, { token, target, controller: false });
+      return;
+    }
+    bindIfDecoratedInstance(instance, target, resolver);
     return;
   }
-  const instance = instantiate(target, ctx);
+  const instance = instantiate(target, ctx, resolver);
   ctx.services.register<object>(token, instance as object);
 }
 
@@ -623,6 +830,260 @@ function appendIdempotencyMiddleware(
     );
   }
   middleware.push(idempotency.middleware(route.idempotent));
+}
+
+class DecoratorCapabilityError extends Error {
+  override readonly name = 'DecoratorCapabilityError';
+}
+
+type ProviderLookup =
+  | { readonly state: 'absent' }
+  | { readonly state: 'scoped'; readonly cause: Error }
+  | { readonly state: 'unresolved'; readonly cause: Error }
+  | { readonly state: 'resolved'; readonly provider: unknown };
+
+/** Looks in the registry, then resolves through the root DI container. */
+function providerFor(ctx: IPluginContext, token: string): ProviderLookup {
+  if (ctx.services.has(token)) {
+    return { state: 'resolved', provider: ctx.services.get<object>(token) };
+  }
+  const container = ctx.container;
+  if (container?.has(token) === true) {
+    try {
+      return { state: 'resolved', provider: container.resolve<unknown>(token) };
+    } catch (error) {
+      if (error instanceof Error) {
+        if (error.name === 'ScopeRequiredError') return { state: 'scoped', cause: error };
+        if (error.name === 'ContainerValidationError') return { state: 'unresolved', cause: error };
+      }
+      throw error;
+    }
+  }
+  return { state: 'absent' };
+}
+
+/** The cache-with-read-through remedy a `@Cacheable` refusal names. */
+const CACHEABLE_PROVIDER_REMEDY =
+  'To reuse an application-built store — ' +
+  'a Workers KV binding, for instance — register it as a NAMED cache: CachePlugin({ name: ' +
+  "'<name>', store: { type: 'custom', store } }) and point @Cacheable({ cache: '<name>' }) " +
+  'at it.';
+
+/**
+ * Refuses one decorated method whose capability provider is absent, or whose
+ * provider exists but lacks the member the decorator calls.
+ *
+ * The refusal names the class, the method, the token and the plugin to
+ * register — the precedent `@Idempotent` and `@Render` set — and never
+ * silently leaves a decorated method to run without its decoration.
+ *
+ * @param ctx - The plugin context
+ * @param token - The capability token the decorator reads
+ * @param members - The functions the provider must carry (one check each)
+ * @param label - `ClassName.methodName`
+ * @param decorator - The decorator's name, for the message
+ * @param plugin - The first-party plugin to register, for the message
+ * @param pkg - The package that ships the plugin, for the message
+ * @param remedy - An extra sentence naming the way out, when one exists
+ * @param deferred - Member checks to retry after the DI container closes
+ * @throws {DecoratorCapabilityError} When the provider cannot serve the decorator
+ */
+function requireProviderFor(
+  ctx: IPluginContext,
+  token: string,
+  members: readonly string[],
+  label: string,
+  decorator: string,
+  plugin: string,
+  pkg: string,
+  remedy: string | undefined,
+  deferred?: Array<() => void>,
+): void {
+  const found = providerFor(ctx, token);
+  if (found.state === 'absent') {
+    throw new DecoratorCapabilityError(
+      `${label} is decorated with ${decorator}, but no provider for '${token}' is ` +
+        `registered. Register ${plugin} from '${pkg}' (or another provider of '${token}').` +
+        (remedy === undefined ? '' : ` ${remedy}`),
+    );
+  }
+  if (found.state === 'scoped') {
+    throw new DecoratorCapabilityError(
+      `${label} is decorated with ${decorator}, but '${token}' requires a request scope. ` +
+        'A decorator capability must be a singleton or registry provider.',
+      { cause: found.cause },
+    );
+  }
+  if (found.state === 'unresolved') {
+    if (deferred !== undefined) {
+      deferred.push(() =>
+        requireProviderFor(ctx, token, members, label, decorator, plugin, pkg, remedy),
+      );
+      return;
+    }
+    throw new DecoratorCapabilityError(
+      `${label} is decorated with ${decorator}, but the provider for '${token}' could not be resolved.`,
+      { cause: found.cause },
+    );
+  }
+  const provider = found.provider as Record<string, unknown> | null | undefined;
+  for (const member of members) {
+    if (typeof provider?.[member] !== 'function') {
+      throw new DecoratorCapabilityError(
+        `${label} is decorated with ${decorator}, but the provider registered for ` +
+          `'${token}' does not implement ${member}(). The decorator calls the SAME ` +
+          `method an application calls by hand, so a provider without it would ` +
+          `silently run undecorated.` +
+          (remedy === undefined ? '' : ` ${remedy}`),
+      );
+    }
+  }
+}
+
+/**
+ * The start-time walk over the registered classes' decorator metadata: every
+ * `@Transactional`, `@Cacheable` and `@CacheEvict` must find the provider it
+ * calls, under its own token, and no method may carry the SAME interceptor
+ * decorator twice.
+ *
+ * Runs in `onInit` — after every plugin has registered, so a named
+ * `database.<name>` / `cache.<name>` token registered after `DecoratorPlugin`
+ * is still seen. DI providers that still cannot be resolved are retried
+ * after the container closes.
+ *
+ * @param ctx - The plugin context
+ * @param classes - Every class the plugin registered (services, controllers,
+ *   policies, ingress classes, and `@Module` factory products' classes)
+ * @param deferred - Member checks to retry after the DI container closes
+ * @throws {Error} Naming the class, the method, the token and the plugin
+ */
+function assertDecoratedCapabilities(
+  ctx: IPluginContext,
+  classes: readonly Constructor[],
+  deferred: Array<() => void> | undefined,
+): void {
+  for (const target of classes) {
+    // Inherited decorated methods included: a subclass instance reaches its
+    // base's replacement, which reads the same capabilities.
+    for (const { owner, name: handler, meta } of interceptedMethodsOf(target)) {
+      // An inherited decoration names where it is declared: a subclass's
+      // undecorated override must not read as the decorated one.
+      const label =
+        owner === target
+          ? `${className(target)}.${handler}`
+          : `${className(target)}.${handler} (declared on ${className(owner)})`;
+      const transactional = meta.transactional;
+      if (transactional !== undefined) {
+        refuseRepeatedDecorator(label, transactional.length, '@Transactional');
+        const [options] = transactional;
+        if (options !== undefined) {
+          requireProviderFor(
+            ctx,
+            options.database === undefined
+              ? CAPABILITIES.DATABASE
+              : createCapabilityToken(`database.${options.database}`),
+            ['transaction'],
+            label,
+            '@Transactional',
+            'DatabasePlugin',
+            '@setu-ts/database-plugin',
+            undefined,
+            deferred,
+          );
+        }
+      }
+      const cacheable = meta.cacheable;
+      if (cacheable !== undefined) {
+        refuseRepeatedDecorator(label, cacheable.length, '@Cacheable');
+        const [options] = cacheable;
+        if (options !== undefined) {
+          refuseNonFunctionKey(label, '@Cacheable', options.key);
+          requireProviderFor(
+            ctx,
+            options.cache === undefined
+              ? CAPABILITIES.CACHE
+              : createCapabilityToken(`cache.${options.cache}`),
+            ['getOrSet'],
+            label,
+            '@Cacheable',
+            'CachePlugin',
+            '@setu-ts/cache-plugin',
+            CACHEABLE_PROVIDER_REMEDY,
+            deferred,
+          );
+        }
+      }
+      const evict = meta.cacheEvict;
+      if (evict !== undefined) {
+        refuseRepeatedDecorator(label, evict.length, '@CacheEvict');
+        const [options] = evict;
+        if (options !== undefined) {
+          const hasKey = 'key' in options && options.key !== undefined;
+          if (hasKey) refuseNonFunctionKey(label, '@CacheEvict', options.key);
+          const hasAllEntries = 'allEntries' in options && options.allEntries === true;
+          if (hasKey === hasAllEntries) {
+            throw new Error(
+              `${label} is decorated with @CacheEvict, but exactly one of 'key' and ` +
+                `'allEntries' is required; ${hasKey ? 'both are set.' : 'neither is set.'}`,
+            );
+          }
+          requireProviderFor(
+            ctx,
+            options.cache === undefined
+              ? CAPABILITIES.CACHE
+              : createCapabilityToken(`cache.${options.cache}`),
+            ['delete', 'clear'],
+            label,
+            '@CacheEvict',
+            'CachePlugin',
+            '@setu-ts/cache-plugin',
+            undefined,
+            deferred,
+          );
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Refuses a `key` option that is not a function — reachable only from
+ * JavaScript, where `@CacheEvict({ key: 'report:1' })` would otherwise run
+ * the method, then fail to build the key and leave the stale entry.
+ *
+ * @param label - `ClassName.methodName`
+ * @param decorator - The decorator's name, for the message
+ * @param key - The declared `key` option
+ * @throws {Error} When `key` is not a function
+ */
+function refuseNonFunctionKey(label: string, decorator: string, key: unknown): void {
+  if (typeof key !== 'function') {
+    throw new Error(
+      `${label} is decorated with ${decorator}, but its 'key' is not a function; ` +
+        'declare key as a function of the method arguments that returns the cache key.',
+    );
+  }
+}
+
+/**
+ * Refuses a method carrying the SAME interceptor decorator more than once:
+ * each application REPLACES the method with its own wrapper, so a second
+ * application would silently leave only the outermost one running.
+ * Different decorators stacked (`@Transactional` + `@Cacheable`) compose
+ * bottom-up and stay allowed.
+ *
+ * @param label - `ClassName.methodName`
+ * @param applications - How many times the decorator was applied
+ * @param decorator - The decorator's name, for the message
+ * @throws {Error} When `applications` is greater than one
+ */
+function refuseRepeatedDecorator(label: string, applications: number, decorator: string): void {
+  if (applications > 1) {
+    throw new Error(
+      `${label} carries ${applications} ${decorator} decorators; a method can carry each ` +
+        'interceptor decorator at most once (stack DIFFERENT decorators to compose them).',
+    );
+  }
 }
 
 /** Composes the post-authorization route middleware (class then method). */
@@ -1094,6 +1555,9 @@ function warnUnresolvableParameters(
 function registerController(
   ctx: IPluginContext,
   target: Constructor,
+  resolver: BindingResolver,
+  deferredBindings: DeferredBinding[],
+  registryBindings: Map<Constructor, DeferredBinding>,
   validation: IValidationService | undefined,
   enforceSchemas: boolean,
   enforceRoles: boolean,
@@ -1106,34 +1570,47 @@ function registerController(
   if (ctrlMeta === undefined) {
     return;
   }
-  registerInContainer(ctx, target, metadataStore.getService(target), true);
+  const meta = metadataStore.getService(target);
+  const token = serviceToken(meta, target);
+  const container = ctx.container;
+  const overridden = container === undefined ? ctx.services.has(token) : container.has(token);
+  registerInContainer(ctx, target, meta, resolver, deferredBindings, true);
   let instance: unknown;
   let resolveInstance: (() => unknown) | undefined;
   try {
-    instance = instantiate(target, ctx);
+    instance = resolveClassInstance(target, ctx);
   } catch (error) {
     // DI closes only after compileAll succeeds: a graph validation failure
     // during bootstrap therefore comes from an open container. This also
     // covers controllers whose recipes were registered by an earlier plugin.
     // Read the named error contract without a runtime import of another plugin.
-    if (
-      ctx.container === undefined ||
-      !(error instanceof Error) ||
-      error.name !== 'ContainerValidationError'
+    const openGraph =
+      container !== undefined &&
+      error instanceof Error &&
+      error.name === 'ContainerValidationError';
+    const plainOverride = overridden && !carriesInterceptedMethods(target);
+    if (!openGraph && !plainOverride) throw error;
+    if (container === undefined) {
+      registryBindings.set(target, { token, target, controller: true });
+    } else if (
+      plainOverride &&
+      !deferredBindings.some((binding) => binding.target === target && binding.controller)
     ) {
-      throw error;
+      // A transient can resolve during the bind probe and fail during controller construction.
+      deferredBindings.push({ token, target, controller: true });
     }
     instance = target.prototype;
     let resolved = false;
     let controller: unknown;
     resolveInstance = () => {
       if (!resolved) {
-        controller = instantiate(target, ctx);
+        controller = instantiate(target, ctx, resolver);
         resolved = true;
       }
       return controller;
     };
   }
+  if (resolveInstance === undefined) bindIfDecoratedInstance(instance, target, resolver);
   for (const route of metadataStore.getRoutesFor(target)) {
     const fullPath = joinPaths(ctrlMeta.version ?? '', ctrlMeta.path, route.path);
     warnUnresolvableParameters(ctx, target, route);
@@ -1268,6 +1745,9 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
     // Real dependency edges (not priority luck): a REPLACEMENT provider
     // registered at a higher priority number still lands before this plugin,
     // so the register-time resolution of all three capabilities sees it.
+    // `database` and `cache`: the start-time walk reads them in `onInit`,
+    // so an application whose decorated methods name a provider that is
+    // registered LATER is still covered.
     optionalDependencies:
       ingress.length === 0
         ? [
@@ -1276,6 +1756,8 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
             CAPABILITIES.AUTHORIZATION_POLICIES,
             CAPABILITIES.VIEW,
             CAPABILITIES.IDEMPOTENCY,
+            CAPABILITIES.DATABASE,
+            CAPABILITIES.CACHE,
           ]
         : [
             CAPABILITIES.VALIDATION,
@@ -1283,6 +1765,8 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
             CAPABILITIES.AUTHORIZATION_POLICIES,
             CAPABILITIES.VIEW,
             CAPABILITIES.IDEMPOTENCY,
+            CAPABILITIES.DATABASE,
+            CAPABILITIES.CACHE,
             CAPABILITIES.QUEUE,
             CAPABILITIES.SCHEDULER,
             CAPABILITIES.EVENTS,
@@ -1297,6 +1781,30 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
       if (!ctx.services.has(CAPABILITIES.METADATA_STORE)) {
         ctx.services.register(CAPABILITIES.METADATA_STORE, metadataStore);
       }
+
+      // The binding resolver every decorated instance of this application
+      // reads through: its IDENTITY is the binding's owner, so a second
+      // application's DecoratorPlugin refuses to rebind the instance. Every
+      // class this application binds is checked: at the start walk when
+      // bound before `onInit`, at its bind after.
+      const boundWalk: BoundClassWalk = {
+        started: false,
+        pending: [],
+        checked: new WeakSet(),
+        deferredCapabilities: undefined,
+      };
+      const bindingResolver: BindingResolver = {
+        has: (token: string): boolean =>
+          ctx.services.has(token) || ctx.container?.has(token) === true,
+        get: (token: string): unknown =>
+          ctx.services.has(token)
+            ? ctx.services.get<object>(token)
+            : ctx.container?.resolve<unknown>(token),
+        onBound: (target: Constructor): void => noteBoundClass(ctx, boundWalk, target),
+      };
+      // Pre-registered tokens that could not resolve on the eager probe.
+      const deferredBindings: DeferredBinding[] = [];
+      const registryBindings = new Map<Constructor, DeferredBinding>();
 
       // Resolved ONCE per application start, not per request: the provider is
       // fixed at registration time (optionalDependencies guarantees a
@@ -1357,7 +1865,9 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
       // routes a module had registered.
       warnCrossFamilyMisregistration(ctx, controllers, ingress);
 
-      for (const entry of fromModules.factories) registerFactory(ctx, entry);
+      for (const entry of fromModules.factories) {
+        registerFactory(ctx, entry, bindingResolver);
+      }
 
       const services = dedup([
         ...fromModules.providers,
@@ -1366,7 +1876,14 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
       ]);
 
       for (const svc of services) {
-        registerService(ctx, svc, controllers.includes(svc));
+        registerService(
+          ctx,
+          svc,
+          bindingResolver,
+          deferredBindings,
+          registryBindings,
+          controllers.includes(svc),
+        );
       }
 
       // Resolved AFTER the service loop (an `@Injectable({ token: CAPABILITIES.VIEW })`
@@ -1387,13 +1904,22 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
       // Policy classes AFTER the service loop (a policy may inject a service
       // registered there) and BEFORE controllers (a route's `@RequirePolicy` names them).
       registerPolicyClasses(metadataStore, dedup(opts.policies ?? []), policyService, (policy) => {
-        registerInContainer(ctx, policy, metadataStore.getService(policy));
-        return instantiate(policy, ctx);
+        registerInContainer(
+          ctx,
+          policy,
+          metadataStore.getService(policy),
+          bindingResolver,
+          deferredBindings,
+        );
+        return instantiate(policy, ctx, bindingResolver);
       });
       for (const ctrl of controllers) {
         registerController(
           ctx,
           ctrl,
+          bindingResolver,
+          deferredBindings,
+          registryBindings,
           validation,
           enforceSchemas,
           enforceRoles,
@@ -1405,12 +1931,100 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
       }
       replayCustomDecorators(ctx);
 
+      // Every decorated method's provider is checked in `onInit` — after
+      // EVERY plugin has registered, so a named `database.<name>` or
+      // `cache.<name>` token a later plugin registers is still seen. Policies,
+      // ingress classes, and every class first met as a bound instance (a
+      // `@Module` factory product, an override's runtime class) are included:
+      // they are bound like services, and their decorated methods read the
+      // same capabilities. The hook is registered only when there is
+      // something for it to do — a registered class carrying one of the three
+      // decorators, a deferred override bind, a class already bound, or a DI
+      // container that may bind one later: a lazy factory product, or an
+      // override resolved through a class alias (a class bound after the hook
+      // ran is checked at its bind, which needs `started` set). An application
+      // using none registers no hook.
+      const registeredClasses = dedup([
+        ...controllers,
+        ...services,
+        ...(opts.policies ?? []),
+        ...ingress,
+      ]);
+      const mayBindLater =
+        ctx.container !== undefined &&
+        (fromModules.factories.length > 0 ||
+          controllers.length > 0 ||
+          services.length > 0 ||
+          (opts.policies ?? []).length > 0);
+      const needsCheckHook =
+        mayBindLater ||
+        deferredBindings.length > 0 ||
+        registryBindings.size > 0 ||
+        boundWalk.pending.length > 0 ||
+        registeredClasses.some((target) => carriesInterceptedMethods(target));
+      if (needsCheckHook)
+        ctx.lifecycle.onInit(() => {
+          retryDeferredBindings(ctx, deferredBindings, bindingResolver);
+          for (const { token, target, controller } of registryBindings.values()) {
+            if (carriesInterceptedMethods(target)) {
+              bindIfDecoratedInstance(ctx.services.get<object>(token), target, bindingResolver);
+              continue;
+            }
+            ctx.lifecycle.onBootstrap(() => {
+              let instance: object;
+              try {
+                instance = ctx.services.get<object>(token);
+              } catch (error) {
+                if (controller) throw error;
+                return;
+              }
+              bindIfDecoratedInstance(instance, target, bindingResolver);
+            });
+          }
+          // Classes bound so far join the start-time provider check; one
+          // bound from now on is checked at its bind.
+          boundWalk.started = true;
+          const walked = dedup([
+            ...registeredClasses.filter((target) => carriesInterceptedMethods(target)),
+            ...boundWalk.pending,
+          ]);
+          if (ctx.container !== undefined) {
+            const deferredCapabilities: Array<() => void> = [];
+            boundWalk.deferredCapabilities = deferredCapabilities;
+            // DiPlugin queues the close from its bootstrap hook. Queue the
+            // member checks behind that close: graph validation cannot see
+            // which methods a provider's instance implements.
+            afterContainerCloses(ctx, () => {
+              boundWalk.deferredCapabilities = undefined;
+              for (const check of deferredCapabilities) check();
+            });
+          }
+          if (walked.length > 0) {
+            assertDecoratedCapabilities(ctx, walked, boundWalk.deferredCapabilities);
+          }
+          for (const target of walked) boundWalk.checked.add(target);
+        });
+      // No hook: nothing is bound before start or can be bound by the
+      // container later, so a bind now (a plugin-built ingress instance) is
+      // checked on the spot.
+      if (!needsCheckHook) boundWalk.started = true;
+
       if (ingress.length > 0) {
         ctx.lifecycle.onInit(async () => {
+          // Ingress classes register here, after the hook above, so their
+          // deferred override binds get their own final retry.
+          const ingressDeferred: DeferredBinding[] = [];
           await registerIngresses(ctx, ingress, (target) => {
-            registerInContainer(ctx, target, metadataStore.getService(target));
-            return instantiate(target, ctx);
+            registerInContainer(
+              ctx,
+              target,
+              metadataStore.getService(target),
+              bindingResolver,
+              ingressDeferred,
+            );
+            return instantiate(target, ctx, bindingResolver);
           });
+          retryDeferredBindings(ctx, ingressDeferred, bindingResolver);
         });
       }
     },

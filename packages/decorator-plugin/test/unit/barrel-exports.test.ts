@@ -100,6 +100,10 @@ const EXPECTED_VALUES = [
   'ApiOperation',
   'ApiResponse',
   'ApiTags',
+  'Cacheable',
+  'CacheEvict',
+  'Transactional',
+  'DecoratedMethodUnboundError',
   'createDecorator',
   'clearParameterResolvers',
   'getParameterResolver',
@@ -209,6 +213,56 @@ describe('@setu-ts/decorator-plugin barrel — authorization policies (M110a)', 
       'createPolicyMiddleware',
     ]) {
       expect(names).not.toContain(internal);
+    }
+  });
+});
+
+describe('@setu-ts/decorator-plugin barrel — declarative data decorators', () => {
+  it('exports @Transactional, @Cacheable and @CacheEvict with their option types', () => {
+    expect(typeof barrel.Transactional).toBe('function');
+    expect(typeof barrel.Cacheable).toBe('function');
+    expect(typeof barrel.CacheEvict).toBe('function');
+    // Compile-time: each option type resolves from the BARREL, so a dropped
+    // re-export fails the check, not just a test (the M56 defect class).
+    const transactional: barrel.TransactionalOptions = { database: 'reports' };
+    const cacheable: barrel.CacheableOptions<[string]> = { key: (id: string) => `k:${id}` };
+    const evict: barrel.CacheEvictOptions<[string]> = { key: (id: string) => `k:${id}` };
+    const evictAll: barrel.CacheEvictOptions<[]> = { allEntries: true };
+    expect([
+      transactional.database,
+      typeof cacheable.key,
+      typeof evict.key,
+      evictAll.allEntries,
+    ]).toEqual(['reports', 'function', 'function', true]);
+  });
+
+  it('exports the decorator return types', () => {
+    // Compile-time: the decorator factories' RETURN types are published
+    // surface — each factory's result must be assignable to the barrel type
+    // that documents it, and each barrel type must resolve.
+    const transactional: barrel.InterceptingMethodDecorator = barrel.Transactional();
+    const cacheable: barrel.CacheableMethodDecorator<[string]> = barrel.Cacheable({
+      key: (id: string) => `k:${id}`,
+    });
+    const evict: barrel.CacheEvictMethodDecorator<[string]> = barrel.CacheEvict({
+      key: (id: string) => `k:${id}`,
+    });
+    expect([typeof transactional, typeof cacheable, typeof evict]).toEqual([
+      'function',
+      'function',
+      'function',
+    ]);
+  });
+
+  it('exports DecoratedMethodUnboundError and keeps the binding table internal', () => {
+    expect(typeof barrel.DecoratedMethodUnboundError).toBe('function');
+    const error = new barrel.DecoratedMethodUnboundError('Widget', 'read');
+    expect(error.name).toBe('DecoratedMethodUnboundError');
+    expect(error.message).toContain('Widget.read');
+    // The mechanism stays internal: the table, the resolvers and the helper
+    // are not published surface.
+    for (const internal of ['bindInstance', 'requireBinding', 'carriesInterceptedMethods']) {
+      expect(Object.keys(barrel)).not.toContain(internal);
     }
   });
 });

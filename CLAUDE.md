@@ -1009,6 +1009,11 @@ here.
   generated clients type responses by media type with `idempotencyHeader`, multipart form bodies and
   JSON parts, a realtime client that keeps binary frames in order, and `_OTHER` for unknown HTTP
   methods; 15 V13/V12 rows, security-audited) — complete (MR !28).
+- **Milestone 151** (`decorator-plugin` + `database-plugin` + `cache-plugin` + `testing` + additive
+  `common` — decorator ergonomics: method interception for decorated classes, `@Transactional`,
+  `@Cacheable` and `@CacheEvict` over one `ICacheService` contract, a start refusal when a
+  decorator's provider is absent, opt-in write stamps matched through the adapter's `entityKey`, and
+  recording `fakeMailer`, `fakeQueue` and `fakeNotifier`; security-audited) — complete (MR !30).
 - **Next milestone** — Milestone 143, the `v0.13.0` smoke closeout: 248 rows in eighteen letters
   (M143a–M143r) cut into eight lanes that can be built in parallel sessions, all shipping in
   `0.14.0`; the first wave (M143a, b, c, i, o, p, q and r) is complete. The 2026-12-04 plugin gap

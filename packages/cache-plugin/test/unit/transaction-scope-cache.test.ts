@@ -1,21 +1,18 @@
 /* eslint-disable require-await -- test fixtures use sync methods matching async interface signatures */
 /**
- * The transaction-scope deferral on the cache:
- * inside an open transaction, `getOrSet`'s miss
- * path makes ONE settle registration before its loader runs, runs the
- * loader JOINED — no second transaction the caller's could wait on — off
- * the coalescer, and writes the value only once that callback reports a
- * commit; an SWR stale hit starts its refresh only after the transaction
- * ends, whatever its outcome. A `set`, `delete` or `clear` cancels the
- * deferred after-commit write for its key — one still PENDING its settle
- * callback and one already QUEUED — and `delete` / `clear` queue a second
- * delete / clear after the transaction settles (D29, job R fix round 1) —
- * which cancels the joined writes pending at settle time before it is queued
- * and, when it runs, the writes queued behind it too, so a busy chain cannot
- * slip an old value in after it (L2); a configured `transactionScope` is a
- * hard plugin dependency (D30). A plain
- * value carrying the envelope marker still
- * round-trips whole (D23).
+ * The transaction-scope deferral on the cache: inside an open transaction,
+ * `getOrSet`'s miss path makes ONE settle registration before its loader
+ * runs, runs the loader JOINED — no second transaction the caller's could
+ * wait on — off the coalescer, and writes the value only once that callback
+ * reports a commit; an SWR stale hit starts its refresh only after the
+ * transaction ends, whatever its outcome. A `set`, `delete` or `clear`
+ * cancels the deferred after-commit write for its key — one still PENDING its
+ * settle callback and one already QUEUED — and `delete` / `clear` queue a
+ * second delete / clear after the transaction settles — which cancels the
+ * joined writes pending at settle time before it is queued and, when it runs,
+ * the writes queued behind it too, so a busy chain cannot slip an old value
+ * in after it; a configured `transactionScope` is a hard plugin dependency. A
+ * plain value carrying the envelope marker still round-trips whole.
  *
  * The database side is REAL, as the nested-transaction tests build it: the
  * memory adapter with the runtime's real `createAsyncContext`. Every
@@ -24,7 +21,8 @@
  * resolves is the very object `DatabasePlugin` registers — the shape a
  * real application wires. The fake-scope cases pin the seam's answers the
  * real producer cannot produce on its own (a transaction that ends while
- * the factory runs), and the D30 cases boot a REAL kernel application.
+ * the factory runs), and the `transactionScope` cases boot a REAL kernel
+ * application.
  *
  * @module
  */
@@ -222,7 +220,7 @@ function loaderFor(db: IDatabaseService): () => Promise<ReadonlyArray<User>> {
  * answer the test controls, which the real producer never produces on its
  * own. `isOpen` reports the same "a transaction is open" state the
  * supplied `onSettled` answers `true` for, so the miss takes the joined path.
- * Omitted: no seam member at all, the pre-D26 shape.
+ * Omitted: no seam member at all, the pre-deferral shape.
  */
 function buildSeamedCache(
   backend: CacheStore,
@@ -389,7 +387,7 @@ describe('cache transaction-scope deferral', () => {
     const cache = serviceOf<CacheService>(stack, CAPABILITIES.CACHE);
     // The caller's transaction holds the memory adapter's serializable
     // slot; a loader that opened a SECOND transaction would wait on it
-    // forever. D26 runs the loader JOINED instead.
+    // forever. The transaction-scope deferral runs the loader JOINED instead.
     const value = await within(
       db.transaction(
         async (uow): Promise<ReadonlyArray<User>> => {
@@ -611,12 +609,12 @@ describe('cache transaction-scope deferral', () => {
     expect(await cache.get('rows')).toEqual([{ id: 'B' }]);
   });
 
-  it('a watched entity outer write inside a joined loader is still refused (D19 intact)', async () => {
+  it('a watched entity outer write inside a joined loader is still refused', async () => {
     const stack = await buildStack();
     const db = serviceOf<IDatabaseService>(stack, CAPABILITIES.DATABASE);
     const cache = serviceOf<CacheService>(stack, CAPABILITIES.CACHE);
     // The plugin's own hook registry watches the entity, so an outer write
-    // through `db.getRepository()` is the D19 path.
+    // through `db.getRepository()` is the outer-write-refusal path.
     const hooks = serviceOf<IDataChangeSource>(stack, CAPABILITIES.DATA_CHANGES);
     hooks.subscribe({ entities: ['User'] }, async (): Promise<void> => {});
 
@@ -627,7 +625,7 @@ describe('cache transaction-scope deferral', () => {
           async (): Promise<unknown> => {
             // The loader runs JOINED: this outer write sees the caller's
             // open transaction and is refused BEFORE any second transaction
-            // could open — the hazard D26 exists to remove.
+            // could open — the hazard the deferral exists to remove.
             return await db.getRepository<User>('User').create({ id: 'outer' });
           },
           60,
@@ -638,7 +636,7 @@ describe('cache transaction-scope deferral', () => {
     expect(await db.getRepository<User>('User').findById('outer')).toBeNull();
   });
 
-  it('D27: a bad transactionScope token throws TypeError when CachePlugin is called', () => {
+  it('a bad transactionScope token throws TypeError when CachePlugin is called', () => {
     expect(() => CachePlugin({ transactionScope: 'Transaction Scope!' })).toThrow(TypeError);
     expect(() => CachePlugin({ transactionScope: '' })).toThrow(TypeError);
     expect(() => CachePlugin({ transactionScope: 'transaction_scope' })).toThrow(TypeError);
@@ -646,7 +644,7 @@ describe('cache transaction-scope deferral', () => {
     expect(() => CachePlugin({ transactionScope: 'transaction-scope.orders' })).not.toThrow();
   });
 
-  it('D27: a named scope token defers when only that database instance exists', async () => {
+  it('a named scope token defers when only that database instance exists', async () => {
     const stack = await buildStack({
       database: { name: 'orders' },
       cache: { transactionScope: 'transaction-scope.orders' },
@@ -665,7 +663,7 @@ describe('cache transaction-scope deferral', () => {
     expect(await cache.get('rows')).toBeNull();
   });
 
-  it('D27: the default cache does not defer when only a named scope exists', async () => {
+  it('the default cache does not defer when only a named scope exists', async () => {
     const stack = await buildStack({ database: { name: 'orders' } });
     const db = serviceOf<IDatabaseService>(stack, 'database.orders');
     const cache = serviceOf<CacheService>(stack, CAPABILITIES.CACHE);
@@ -682,7 +680,7 @@ describe('cache transaction-scope deferral', () => {
     expect(await cache.get('rows')).toEqual([{ id: 'B' }]);
   });
 
-  it('D27: the default still resolves the bare token', async () => {
+  it('the default still resolves the bare token', async () => {
     const stack = await buildStack();
     const db = serviceOf<IDatabaseService>(stack, CAPABILITIES.DATABASE);
     const cache = serviceOf<CacheService>(stack, CAPABILITIES.CACHE);
@@ -775,9 +773,9 @@ describe('cache transaction-scope deferral', () => {
     expect(factory).not.toHaveBeenCalled();
   });
 
-  it('D23: a marker-carrying plain value round-trips whole', async () => {
+  it('a marker-carrying plain value round-trips whole', async () => {
     const backend = new MemoryStore('app:', { clock: (): number => 0 });
-    // No seam member at all — the pre-D26 shape:
+    // No seam member at all — the pre-deferral shape:
     const cache = buildSeamedCache(backend);
     const marker = { $setuSwr: 1, v: 'x' };
     await cache.set('k', marker);
@@ -1000,7 +998,7 @@ describe('cache transaction-scope deferral', () => {
     expect(warnings[0]?.meta).toEqual({ key: 'app:k' });
   });
 
-  it('D29: a delete inside the transaction cancels the miss write — the old row is never cached', async () => {
+  it('a delete inside the transaction cancels the miss write — the old row is never cached', async () => {
     const stack = await buildStack();
     const db = serviceOf<IDatabaseService>(stack, CAPABILITIES.DATABASE);
     const cache = serviceOf<CacheService>(stack, CAPABILITIES.CACHE);
@@ -1021,7 +1019,7 @@ describe('cache transaction-scope deferral', () => {
     expect(await cache.get('rows')).toBeNull();
   });
 
-  it('D29: an outside reader re-caching between the delete and the commit is cleared', async () => {
+  it('an outside reader re-caching between the delete and the commit is cleared', async () => {
     const stack = await buildStack();
     const db = serviceOf<IDatabaseService>(stack, CAPABILITIES.DATABASE);
     const cache = serviceOf<CacheService>(stack, CAPABILITIES.CACHE);
@@ -1053,7 +1051,7 @@ describe('cache transaction-scope deferral', () => {
     expect(await cache.get('rows')).toBeNull();
   });
 
-  it('D29: set cancels a queued after-commit write for the same key', async () => {
+  it('set cancels a queued after-commit write for the same key', async () => {
     const backend = new MemoryStore('app:', { clock: (): number => 0 });
     const callbacks: Array<(committed: boolean) => void> = [];
     const cache = buildSeamedCache(backend, (callback): boolean => {
@@ -1074,7 +1072,7 @@ describe('cache transaction-scope deferral', () => {
     expect(await cache.get('k')).toBe('explicit');
   });
 
-  it('D29: clear cancels every queued after-commit write', async () => {
+  it('clear cancels every queued after-commit write', async () => {
     const backend = new MemoryStore('app:', { clock: (): number => 0 });
     const callbacks: Array<(committed: boolean) => void> = [];
     const cache = buildSeamedCache(backend, (callback): boolean => {
@@ -1092,7 +1090,7 @@ describe('cache transaction-scope deferral', () => {
     expect(await cache.get('other')).toBeNull();
   });
 
-  it('D29: clear queues a second clear after the transaction settles, whatever its outcome', async () => {
+  it('clear queues a second clear after the transaction settles, whatever its outcome', async () => {
     const clears: string[] = [];
     const backend: CacheStore = {
       connect: async (): Promise<void> => {},
@@ -1119,7 +1117,7 @@ describe('cache transaction-scope deferral', () => {
     expect(clears).toHaveLength(2);
   });
 
-  it('D29: queued work runs serially in the order it was queued', async () => {
+  it('queued work runs serially in the order it was queued', async () => {
     const gated = createGatedStore();
     const callbacks: Array<(committed: boolean) => void> = [];
     const cache = buildSeamedCache(gated.store, (callback): boolean => {
@@ -1259,7 +1257,7 @@ describe('cache transaction-scope deferral', () => {
     expect(await cache.get('k')).toBeNull();
   });
 
-  it('D32: one store read per miss inside and outside a transaction, zero registrations per hit', async () => {
+  it('one store read per miss inside and outside a transaction, zero registrations per hit', async () => {
     const stack = await buildStack();
     const db = serviceOf<IDatabaseService>(stack, CAPABILITIES.DATABASE);
     const scope = serviceOf<ITransactionScope>(stack, CAPABILITIES.TRANSACTION_SCOPE);
@@ -1317,7 +1315,7 @@ describe('cache transaction-scope deferral', () => {
     expect(registrations).toBe(0);
   });
 
-  it('D32: a transaction ending between isOpen() and onSettled falls back to the coalesced path — the second read accepted there only', async () => {
+  it('a transaction ending between isOpen() and onSettled falls back to the coalesced path — the second read accepted there only', async () => {
     const { backend, gets } = createRecordingBackend();
     // The seam's two halves disagree: isOpen() still says open, but the
     // transaction ended before onSettled could register — the race the joined
@@ -1348,7 +1346,7 @@ describe('cache transaction-scope deferral', () => {
     expect(await cache.get('k')).toBe('computed');
   });
 
-  it('L1: a follow-up delete and clear are handed to waitUntil when they are queued', async () => {
+  it('a follow-up delete and clear are handed to waitUntil when they are queued', async () => {
     const backend = new MemoryStore('app:', { clock: (): number => 0 });
     const handed: Array<Promise<unknown>> = [];
     const callbacks: Array<(committed: boolean) => void> = [];
@@ -1383,7 +1381,7 @@ describe('cache transaction-scope deferral', () => {
     expect(await cache.get('k')).toBeNull();
   });
 
-  it('L1: a throwing waitUntil is contained — the queued work still runs', async () => {
+  it('a throwing waitUntil is contained — the queued work still runs', async () => {
     const backend = new MemoryStore('app:', { clock: (): number => 0 });
     const callbacks: Array<(committed: boolean) => void> = [];
     const swr: CacheSwrRuntime = {
@@ -1409,7 +1407,7 @@ describe('cache transaction-scope deferral', () => {
     expect(await cache.get('k')).toBeNull();
   });
 
-  it('L2: a follow-up delete cancels a joined write that went pending after the delete — the key ends empty', async () => {
+  it('a follow-up delete cancels a joined write that went pending after the delete — the key ends empty', async () => {
     const backend = new MemoryStore('app:', { clock: (): number => 0 });
     const callbacks: Array<(committed: boolean) => void> = [];
     const cache = buildSeamedCache(backend, (callback): boolean => {
@@ -1424,7 +1422,7 @@ describe('cache transaction-scope deferral', () => {
     await cache.getOrSet('k', async (): Promise<string> => 'old', 60); // callbacks[1]
     expect(callbacks).toHaveLength(2);
     // A commits: the follow-up delete is queued and RUNS — it cancels B's
-    // still-pending write (L2) before deleting.
+    // still-pending write before deleting.
     callbacks[0]?.(true);
     await settleQueue();
     // B commits: its pending write was cancelled — nothing is queued.
@@ -1434,7 +1432,7 @@ describe('cache transaction-scope deferral', () => {
     expect(await cache.get('k')).toBeNull();
   });
 
-  it('L2: a busy queue does not defeat the follow-up delete — the write queued behind it is dropped', async () => {
+  it('a busy queue does not defeat the follow-up delete — the write queued behind it is dropped', async () => {
     const gated = createSetGatedStore();
     const callbacks: Array<(committed: boolean) => void> = [];
     const cache = buildSeamedCache(gated.store, (callback): boolean => {
@@ -1470,7 +1468,7 @@ describe('cache transaction-scope deferral', () => {
     expect(gated.sets).toEqual([{ key: 'app:other', value: 'x' }]);
   });
 
-  it('L2: a busy queue does not defeat the follow-up clear — every write queued behind it is dropped', async () => {
+  it('a busy queue does not defeat the follow-up clear — every write queued behind it is dropped', async () => {
     const gated = createSetGatedStore();
     const callbacks: Array<(committed: boolean) => void> = [];
     const cache = buildSeamedCache(gated.store, (callback): boolean => {
@@ -1507,7 +1505,7 @@ describe('cache transaction-scope deferral', () => {
     expect(gated.sets).toEqual([{ key: 'app:other', value: 'x' }]);
   });
 
-  it('L2: a write that registers pending after the settle is still dropped by the follow-up delete', async () => {
+  it('a write that registers pending after the settle is still dropped by the follow-up delete', async () => {
     const gated = createSetGatedStore();
     const callbacks: Array<(committed: boolean) => void> = [];
     const cache = buildSeamedCache(gated.store, (callback): boolean => {
@@ -1544,7 +1542,7 @@ describe('cache transaction-scope deferral', () => {
     expect(gated.sets).toEqual([{ key: 'app:other', value: 'x' }]);
   });
 
-  it('L2: a write that registers pending after the settle is still dropped by the follow-up clear', async () => {
+  it('a write that registers pending after the settle is still dropped by the follow-up clear', async () => {
     const gated = createSetGatedStore();
     const callbacks: Array<(committed: boolean) => void> = [];
     const cache = buildSeamedCache(gated.store, (callback): boolean => {
@@ -1581,7 +1579,7 @@ describe('cache transaction-scope deferral', () => {
     expect(gated.sets).toEqual([{ key: 'app:other', value: 'x' }]);
   });
 
-  it('L2: a joined write still pending when the follow-up delete runs is cancelled before its commit', async () => {
+  it('a joined write still pending when the follow-up delete runs is cancelled before its commit', async () => {
     const gated = createSetGatedStore();
     const callbacks: Array<(committed: boolean) => void> = [];
     const cache = buildSeamedCache(gated.store, (callback): boolean => {
@@ -1622,7 +1620,7 @@ describe('cache transaction-scope deferral', () => {
     expect(gated.sets).toEqual([{ key: 'app:other', value: 'x' }]);
   });
 
-  it('L2: a joined write still pending when the follow-up clear runs is cancelled before its commit', async () => {
+  it('a joined write still pending when the follow-up clear runs is cancelled before its commit', async () => {
     const gated = createSetGatedStore();
     const callbacks: Array<(committed: boolean) => void> = [];
     const cache = buildSeamedCache(gated.store, (callback): boolean => {
@@ -1663,14 +1661,14 @@ describe('cache transaction-scope deferral', () => {
     expect(gated.sets).toEqual([{ key: 'app:other', value: 'x' }]);
   });
 
-  it('D30: a configured transactionScope is a hard dependency — boot fails when nothing provides it', async () => {
+  it('a configured transactionScope is a hard dependency — boot fails when nothing provides it', async () => {
     const app = createApplication({
       plugins: [RuntimePlugin(), CachePlugin({ transactionScope: 'transaction-scope.orders' })],
     });
     await expect(app.start()).rejects.toThrow('transaction-scope.orders');
   });
 
-  it('D30: the configured scope starts once the named database provides it', async () => {
+  it('the configured scope starts once the named database provides it', async () => {
     const app = createApplication({
       plugins: [
         RuntimePlugin(),
@@ -1682,7 +1680,7 @@ describe('cache transaction-scope deferral', () => {
     await app.stop();
   });
 
-  it('D30: the default cache starts with no database at all', async () => {
+  it('the default cache starts with no database at all', async () => {
     const app = createApplication({ plugins: [RuntimePlugin(), CachePlugin()] });
     await app.start();
     await app.stop();

@@ -7,8 +7,13 @@
  * syntactic sugar over the kernel's programmatic API. Decorators capture
  * metadata in a plain {@linkcode MetadataStore}; the `DecoratorPlugin` reads
  * that store at registration time and registers routes, services, and
- * middleware with the kernel. No reflection (`reflect-metadata`) is required,
- * and decorators are inert unless the `DecoratorPlugin` is registered.
+ * middleware with the kernel. No reflection (`reflect-metadata`) is required.
+ *
+ * The metadata decorators are inert unless the `DecoratorPlugin` is
+ * registered. The three data decorators — `@Transactional`, `@Cacheable` and
+ * `@CacheEvict` — are NOT: on an instance `DecoratorPlugin` never built they
+ * reject with {@linkcode DecoratedMethodUnboundError}, and at start the
+ * plugin refuses a decorated method whose capability has no provider.
  *
  * Every export here is public API and documented in PUBLIC_API.md
  * (AI_GUIDELINES §10).
@@ -89,6 +94,23 @@ export type { AbilityOptions, PolicyClassAbility, PolicyClassTarget } from './de
 // --- View decorators ---
 export { Render } from './decorators/view.ts';
 export type { RenderDecorator } from './decorators/view.ts';
+
+// --- Declarative data decorators ---
+export { Cacheable, CacheEvict } from './decorators/caching.ts';
+export type {
+  CacheEvictAllEntriesOptions,
+  CacheEvictByKeyOptions,
+  CacheEvictOptions,
+  CacheableOptions,
+} from './decorators/caching.ts';
+export { Transactional } from './decorators/transactional.ts';
+export type { TransactionalOptions } from './decorators/transactional.ts';
+export { DecoratedMethodUnboundError } from './metadata/method-binding.ts';
+export type {
+  CacheableMethodDecorator,
+  CacheEvictMethodDecorator,
+  InterceptingMethodDecorator,
+} from './metadata/method-binding.ts';
 
 // --- Pipeline decorators ---
 export { UseFilters, UseGuards, UseInterceptors } from './decorators/pipeline.ts';

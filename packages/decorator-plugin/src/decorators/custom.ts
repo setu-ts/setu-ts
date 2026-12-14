@@ -29,7 +29,9 @@ import type { SetuClassOrMethodDecorator } from '../metadata/context-bridge.ts';
  * @returns A class or method decorator
  * @example
  * ```typescript
- * export const Cacheable = (ttl: number) => createDecorator('cache:cacheable', { ttl });
+ * import { createDecorator } from '@setu-ts/decorator-plugin';
+ *
+ * export const CacheHint = (ttl: number) => createDecorator('cache:hint', { ttl });
  * ```
  * @since 0.1.0
  */

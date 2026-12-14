@@ -1,5 +1,5 @@
 /**
- * The source behind `CAPABILITIES.AUTH_EVENTS`,
+ * Authentication events: the source behind `CAPABILITIES.AUTH_EVENTS`,
  * and every sign-in path that reports through it.
  *
  * The sign-in paths run through REAL kernel applications (the same fixtures the
@@ -240,7 +240,7 @@ describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () =>
     expect(warnings).toEqual([]);
   });
 
-  it('detaches the delivery: a never-settling listener times out and later events still reach the other listeners (D40)', async () => {
+  it('detaches the delivery: a never-settling listener times out and later events still reach the other listeners', async () => {
     vi.useFakeTimers();
     try {
       const warnings: string[] = [];
@@ -269,7 +269,7 @@ describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () =>
       source.emit({ type: 'signed-out', method: 'password' });
       await flushDelivery();
       expect(delivered).toEqual(['signed-in', 'signed-out']);
-      // D41: the hung listener is skipped while its first call is pending.
+      // The hung listener is skipped while its first call is pending.
       expect(hungCalls).toEqual(['signed-in']);
       expect(warnings).toEqual([LISTENER_TIMED_OUT_WARNING, LISTENER_BUSY_WARNING]);
     } finally {
@@ -277,7 +277,7 @@ describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () =>
     }
   });
 
-  it('D41: a listener whose call timed out is skipped until that call settles, then receives events again', async () => {
+  it('a listener whose call timed out is skipped until that call settles, then receives events again', async () => {
     vi.useFakeTimers();
     try {
       const warnings: string[] = [];
@@ -321,7 +321,7 @@ describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () =>
     }
   });
 
-  it('D41: a never-settling listener holds exactly one call however many events follow', async () => {
+  it('a never-settling listener holds exactly one call however many events follow', async () => {
     vi.useFakeTimers();
     try {
       const source = new AuthEventSource(() => {}, sourceRuntime());
@@ -346,7 +346,7 @@ describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () =>
     }
   });
 
-  it('D41: a busy listener that unsubscribes and comes back is still skipped until its call settles', async () => {
+  it('a busy listener that unsubscribes and comes back is still skipped until its call settles', async () => {
     vi.useFakeTimers();
     try {
       const warnings: string[] = [];
@@ -386,7 +386,7 @@ describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () =>
     }
   });
 
-  it('D41: a listener that unsubscribes mid-delivery is not called again while its timed-out call runs', async () => {
+  it('a listener that unsubscribes mid-delivery is not called again while its timed-out call runs', async () => {
     vi.useFakeTimers();
     try {
       const source = new AuthEventSource(() => {}, sourceRuntime());
@@ -419,7 +419,7 @@ describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () =>
     }
   });
 
-  it('D41: a later timeout after the listener recovered starts a new run that warns again', async () => {
+  it('a later timeout after the listener recovered starts a new run that warns again', async () => {
     vi.useFakeTimers();
     try {
       const warnings: string[] = [];
@@ -456,7 +456,7 @@ describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () =>
     }
   });
 
-  it('D40: events past the backlog cap are dropped with ONE warn per run, a run ending only when the backlog drains', async () => {
+  it('events past the backlog cap are dropped with ONE warn per run, a run ending only when the backlog drains', async () => {
     // Fake timers keep the per-call limits mocked (never fired here), so the
     // only wake-ups are the gates and the drain.
     vi.useFakeTimers();
@@ -614,7 +614,7 @@ describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () =>
     });
   }
 
-  it('without a runtime: calls are awaited unbounded and drain returns at once (D40)', async () => {
+  it('without a runtime: calls are awaited unbounded and drain returns at once', async () => {
     const source = new AuthEventSource();
     const seen: string[] = [];
     let release: (() => void) | undefined;
@@ -633,7 +633,7 @@ describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () =>
     release?.();
   });
 
-  it('D40: a drain that gives up with deliveries still pending warns once', async () => {
+  it('a drain that gives up with deliveries still pending warns once', async () => {
     vi.useFakeTimers();
     try {
       const warnings: string[] = [];

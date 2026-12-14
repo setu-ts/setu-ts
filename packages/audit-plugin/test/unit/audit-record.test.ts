@@ -417,7 +417,7 @@ describe('fromAuditRow — the integrity column', () => {
 
   it('leaves metadata parsing as it is', () => {
     // Only the integrity column changed: a corrupt metadata column still
-    // throws, exactly as before.
+    // throws, exactly as before (the corrupt-stamp fix is scoped to `integrity`).
     expect(() => fromAuditRow({ ...baseRow, metadata: '{not json' })).toThrow(SyntaxError);
   });
 });

@@ -47,6 +47,7 @@ export async function checkMiddleware(middleware: MiddlewareFunction): Promise<v
 - `without` checks every exact plugin name before removing anything; an unknown name throws.
 - `overrideCapability` cannot undo the real provider's registration side effects, and refuses
   missing or multi-provider capabilities during initialization.
+- Record calls with `fakeMailer()`, `fakeQueue()`, and `fakeNotifier()`.
 - `createMockPlugin` provides a missing capability; alongside a real provider it causes a
   duplicate-provider startup error.
 

@@ -140,18 +140,19 @@ attempt, never the error text or the value.
 A background refresh writes only over the stale entry it replaces: after the factory it re-reads the
 key and writes the new envelope only while that same stale envelope is still there. A `delete`, a
 plain `set` or a `clear` during the factory — or a newer envelope — that lands before the re-read
-wins, the key is left as the application left it, and the next read computes afresh. The re-read and
-the write are two steps with no compare-and-set, so a change landing between them is overwritten. A
-plain miss (no stale entry) is last-writer-wins: a load that started before an invalidation can
-still write its result. A failing `waitUntil` or logger never breaks a stale read: the stale value
-is returned immediately and the refresh runs behind it, a `waitUntil` that throws only loses the
-keep-alive, and a `warn` that throws is swallowed.
+wins, the key is left as the application left it, and the next read computes afresh. A `null`
+result, or one whose JSON form is `null` (`NaN`, an invalid `Date`), is a miss here too: it is never
+stored, and a refresh that produces one deletes the stale entry it replaces, under the same check.
+The re-read and the write are two steps with no compare-and-set, so a change landing between them is
+overwritten. A plain miss (no stale entry) is last-writer-wins: a load that started before an
+invalidation can still write its result. A failing `waitUntil` or logger never breaks a stale read:
+the stale value is returned immediately and the refresh runs behind it, a `waitUntil` that throws
+only loses the keep-alive, and a `warn` that throws is swallowed.
 
-`staleSeconds` must be a finite number >= 0 (`0` makes the entry stale as soon as it is written;
-anything else throws `RangeError`), it needs a fresh window from `ttlSeconds` or the service's
-default TTL (no window from either throws `RangeError`), and the service must have been built with
-the SWR runtime the plugin assembles from `ctx.runtime` — a `CacheService` constructed by hand
-without one throws.
+`staleSeconds` must be a finite, non-negative number. With `0`, the entry stays fresh for its TTL
+and has no stale window. `getOrSet` throws `RangeError` for an invalid value or when neither
+`ttlSeconds` nor the service's default TTL supplies a fresh window. The service also requires the
+SWR runtime the plugin assembles from `ctx.runtime`.
 
 ## Application-built stores
 

@@ -2,7 +2,7 @@
  * `IDatabaseAdapter.entityKey` — every shipped adapter names one physical
  * table with one key, however the entity is spelled or mapped.
  *
- * Per-entity features (field encryption, data-change hooks) compare entity
+ * Per-entity features (field encryption, data-change hooks, write stamps) compare entity
  * names through this key, so the table iterated here is the contract: names
  * grouped in one row reach ONE table and MUST return equal keys; names in
  * different rows reach different tables and MUST differ. Every adapter is

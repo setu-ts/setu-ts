@@ -456,6 +456,9 @@ export { decodeCursor, encodeCursor, keysetPredicate } from './services/cursor.t
 export type { CursorPayload, CursorValue } from './services/cursor.ts';
 export { mintNextCursor, resolveKeysetSort, sortFingerprint } from './services/cursor.ts';
 export type { ICacheStore } from './services/cache.ts';
+// Cache service contract — `getOrSet` beside the store methods, so
+// `@Cacheable` can resolve the token without naming the cache plugin.
+export type { GetOrSetOptions, ICacheService } from './services/cache.ts';
 export type { EventHandler, IDomainEvent, IEventBus, Unsubscribe } from './services/events.ts';
 export {
   DEDUPLICATION_ID_HEADER,
@@ -606,6 +609,9 @@ export type {
 // Transaction scope — the seam a background refresh or `getOrSet`
 // loader runs through so it never joins the caller's database transaction.
 export type { ITransactionScope } from './services/transaction-scope.ts';
+// Transaction runner — the seam `@Transactional` runs a method through;
+// `IDatabaseService` extends it.
+export type { ITransactionRunner } from './services/transaction-runner.ts';
 // Authentication events — the subscription seam the auth plugin
 // serves under `CAPABILITIES.AUTH_EVENTS`: sign-in completions, refusals and
 // sign-outs (best-effort, with stated exceptions), with the submitted identifier and secret kept out of a

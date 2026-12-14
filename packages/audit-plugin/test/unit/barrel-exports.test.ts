@@ -119,10 +119,10 @@ describe('barrel exports', () => {
     expect(typeof query).toBe('function');
   });
 
-  // The integrity verifier, its result type, the two option
-  // types, and the integrity stamp on `StoredAuditEntry` are all nameable
-  // through the barrel — a runtime-only assertion would leave a dropped type
-  // export green.
+  // The integrity verifier, its result type, the two option types, and the
+  // integrity stamp on `StoredAuditEntry` are all nameable through the
+  // barrel — a runtime-only assertion would leave a dropped type export
+  // green.
   it('exports the integrity verifier and its result type', () => {
     expect(verifyAuditEntries).toBeDefined();
     expect(typeof verifyAuditEntries).toBe('function');

@@ -76,7 +76,7 @@ describe('schema strategy — the schema-name grammar', () => {
   /**
    * Ids whose derived name fails the grammar. The table IS the contract:
    * every entry must be refused with `TenantSchemaNameRefusedError` — the
-   * 404 the registry answers an unknown tenant with (D31) — before any
+   * 404 the registry answers an unknown tenant with — before any
    * database call.
    */
   const REFUSED: ReadonlyArray<readonly [string, string]> = [
@@ -95,8 +95,8 @@ describe('schema strategy — the schema-name grammar', () => {
     for (const [label, id] of REFUSED) {
       const error = captureThrow(() => strategy.resolveSchema(id));
       expect(error, label).toBeInstanceOf(TenantSchemaNameRefusedError);
-      // D31 replaced the data store's bare `TypeError` (a masked 500) with a
-      // named 404 error; a caller that still branched on `TypeError` must NOT
+      // The named 404 error replaced the data store's bare `TypeError` (a
+      // masked 500); a caller that still branched on `TypeError` must NOT
       // match, so the replacement is asserted, not assumed.
       expect(error, label).not.toBeInstanceOf(TypeError);
     }

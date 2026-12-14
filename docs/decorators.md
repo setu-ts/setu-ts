@@ -14,7 +14,9 @@ The `DecoratorPlugin` reads the metadata and translates it into framework capabi
   injection tokens.
 - **No emitted design metadata**: Constructor parameter types are not automatically available. Use
   `@Inject(Token)` for disambiguation.
-- **Plugin-required**: Decorators are inert without `DecoratorPlugin` registration.
+- **Plugin-required**: the metadata decorators are inert without `DecoratorPlugin` registration; the
+  three data decorators (`@Transactional`, `@Cacheable`, `@CacheEvict`) are not — on an instance the
+  plugin never built or bound they reject with `DecoratedMethodUnboundError`.
 - **No framework-shaped guard or interceptor contract**: Setu-TS has no
   `ExecutionContext`/`CanActivate`/`NestInterceptor` interfaces. Guards and interceptors are bare
   [`MiddlewareFunction`](../packages/common/src/http.ts)s attached with `@UseGuards` /
@@ -69,11 +71,12 @@ fallback off.
 
 On `0.8.0` and earlier the default was `false`, so pass `autoRegister: true` there.
 
-`DecoratorPlugin` is required — decorators are inert without it. **`DiPlugin` is not.**
-`DecoratorPlugin` branches on the container's presence: with `DiPlugin` registered, an `@Injectable`
-class is constructed through the container and its `scope` is honored; without it, the class is
-constructed once and registered in the kernel's `ServiceRegistry`. The decorated source is identical
-either way — what changes is the lifecycle.
+`DecoratorPlugin` is required — the metadata decorators are inert without it, and the three data
+decorators reject with `DecoratedMethodUnboundError` on an instance the plugin never built or bound.
+**`DiPlugin` is not.** `DecoratorPlugin` branches on the container's presence: with `DiPlugin`
+registered, an `@Injectable` class is constructed through the container and its `scope` is honored;
+without it, the class is constructed once and registered in the kernel's `ServiceRegistry`. The
+decorated source is identical either way — what changes is the lifecycle.
 
 `setu new app --template rest --style class-based` scaffolds both together, which is the only
 combination the CLI writes: the default templates install neither plugin, and the independent `--di`

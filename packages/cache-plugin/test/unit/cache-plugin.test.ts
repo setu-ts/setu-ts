@@ -442,7 +442,7 @@ describe('CachePlugin', () => {
         waitUntil: (promise: Promise<unknown>) => void;
       };
       runtime.now = (): number => wall;
-      // Every envelope write takes a fresh id (D18): a counter stands in for
+      // Every envelope write takes a fresh id: a counter stands in for
       // the runtime's uuid().
       runtime.uuid = (): string => `w-${++writes}`;
       runtime.waitUntil = (promise: Promise<unknown>): void => {

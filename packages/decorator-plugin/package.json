@@ -43,7 +43,9 @@
   },
   "devDependencies": {
     "@setu-ts/auth-plugin": "workspace:^",
+    "@setu-ts/cache-plugin": "workspace:^",
     "@setu-ts/cqrs-plugin": "workspace:^",
+    "@setu-ts/database-plugin": "workspace:^",
     "@setu-ts/di-plugin": "workspace:^",
     "@setu-ts/events-plugin": "workspace:^",
     "@setu-ts/exceptions": "workspace:^",

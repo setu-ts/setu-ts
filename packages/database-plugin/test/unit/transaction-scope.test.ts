@@ -494,7 +494,7 @@ describe('ITransactionScope — the onSettled seam', () => {
     await app.stop();
   });
 
-  it('isTransactionOpen scans the open state onSettled uses and registers nothing (D32)', async () => {
+  it('isTransactionOpen scans the open state onSettled uses and registers nothing', async () => {
     const service = await build(true);
     // No open transaction: nothing is open.
     expect(isTransactionOpen()).toBe(false);
@@ -511,7 +511,7 @@ describe('ITransactionScope — the onSettled seam', () => {
     await service.close();
   });
 
-  it("the scope's isOpen reports an open transaction without registering (D32)", async () => {
+  it("the scope's isOpen reports an open transaction without registering", async () => {
     const app = createApplication({
       plugins: [runtimePlugin(true), DatabasePlugin()],
     });

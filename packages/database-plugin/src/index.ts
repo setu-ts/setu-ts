@@ -56,6 +56,8 @@ export type {
   PrismaCompositeKeyOptions,
   PrismaDatabaseOptions,
   PrismaSqlProvider,
+  /** Opt-in write-stamp configuration. @since 0.14.0 */
+  WriteStampOptions,
 } from './interfaces/index.ts';
 
 export {

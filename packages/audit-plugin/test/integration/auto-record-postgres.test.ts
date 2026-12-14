@@ -1,5 +1,5 @@
 /**
- * Automatic recording and keyed integrity over live PostgreSQL,
+ * Automatic recording and keyed integrity over live PostgreSQL
  * through a real kernel app on the Drizzle adapter: a change rolled back by a
  * failing later step in the same `transaction()` leaves NO audit row; a
  * committed change leaves one whose read-back verifies; and a direct
@@ -38,7 +38,7 @@ const SECRET = 'postgres-audit-secret-that-is-at-least-32-bytes';
 const KEYS: AuditIntegrityOptions['keys'] = { k1: SECRET };
 
 /**
- * The two tenant schemas of the tenant case (D16(c)), named uniquely per run
+ * The two tenant schemas of the tenant case, named uniquely per run
  * so a case never adopts, empties or drops a pre-existing schema — and
  * inside the identifier grammar the tenant store enforces. Created in
  * `beforeAll`, dropped in `afterAll`.
@@ -71,7 +71,7 @@ beforeAll(async () => {
       'resource text, resource_id text, user_id text, result text, before text, ' +
       'after text, metadata text, integrity text)',
   );
-  // D16(c): the two tenant schemas, each holding the entity table AND the
+  // The two tenant schemas, each holding the entity table AND the
   // audit table — the audit row a tenant write records must land in the
   // tenant's own schema. No IF NOT EXISTS: the names are fresh, so creating
   // them fails loudly rather than adopting someone else's schema.
@@ -196,7 +196,7 @@ describe('audit over live PostgreSQL', () => {
     'records a tenant schema write into that tenant schema audit table, and no other',
     { skip: skipLivePg },
     async () => {
-      // D16(c): the tenant store over the APP's service, in the schema arm —
+      // The tenant store over the APP's service, in the schema arm —
       // every operation runs in a transaction whose first statement binds the
       // tenant's `search_path`, and the audit row joins that SAME transaction
       // through the event's scope, so the unqualified `audit_logs` resolves

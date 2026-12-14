@@ -191,7 +191,6 @@ export const FRAGMENT_GLOBALS = new Set([
   'db',
   'database',
   'discovery',
-  'fakeMailer',
   'env',
   'logger',
   'resilience',
@@ -471,6 +470,7 @@ const VALUE_EXPORTS: Readonly<Record<string, string>> = {
   createTestApp: '@setu-ts/testing',
   inject: '@setu-ts/testing',
   createMockPlugin: '@setu-ts/testing',
+  fakeMailer: '@setu-ts/testing',
 };
 
 /**
@@ -498,7 +498,6 @@ const APP_DECLARATIONS: Readonly<Record<string, string>> = {
   db: 'declare const db: IDatabaseService',
   database: 'declare const database: IDatabaseService',
   discovery: 'declare const discovery: IServiceDiscovery',
-  fakeMailer: 'declare const fakeMailer: IMailer',
   env: 'declare const env: Record<string, unknown>',
   logger: 'declare const logger: ILogger',
   resilience: 'declare const resilience: IResilienceService',

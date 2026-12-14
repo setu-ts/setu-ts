@@ -1,5 +1,5 @@
 /**
- * The BentoCache recipe for the `'custom'` store arm, against
+ * The BentoCache recipe for the `'custom'` store arm against
  * the REAL library and a REAL Redis.
  *
  * Two BentoCache instances — each a memory tier, a Redis tier and BentoCache's

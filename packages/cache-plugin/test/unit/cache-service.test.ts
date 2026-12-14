@@ -246,4 +246,28 @@ describe('CacheService', () => {
       expect(calls.at(-1)?.args).toEqual(['app:key', 'recovered', 60]); // and stored it
     });
   });
+
+  describe('ICacheService contract', () => {
+    it('is assignable to the common ICacheService and serves getOrSet through it', async () => {
+      const { backend, calls } = createFakeBackend();
+      const svc = new CacheService(backend, 'app:', 300);
+      // Compile-time: the class satisfies the `common` contract the decorators
+      // resolve the cache token as — the five store members plus `getOrSet`.
+      const service: import('@setu-ts/common').ICacheService = svc;
+      await expect(service.getOrSet('k', async (): Promise<string> => 'v', 60)).resolves.toBe('v');
+      expect(calls.filter((call) => call.method === 'set')).toHaveLength(1);
+    });
+
+    it('publishes the re-exported GetOrSetOptions as the common type', () => {
+      // Compile-time: the type this package re-exports is the one `common`
+      // declares; a divergent local copy would fail this assignment.
+      const options: import('@setu-ts/common').GetOrSetOptions = {
+        ttlSeconds: 60,
+        staleSeconds: 30,
+      };
+      const same: import('../../src/interfaces/index.ts').GetOrSetOptions = options;
+      expect(same.ttlSeconds).toBe(60);
+      expect(same.staleSeconds).toBe(30);
+    });
+  });
 });

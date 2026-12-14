@@ -79,8 +79,14 @@ describe('encryptingDataSource — writes and reads', () => {
     const stored = (await raw.findById('1'))!;
     expect(stored['number']).toMatch(/^sfe1:v1:/);
     expect(stored['name']).toMatch(/^sfe1:v1:/);
+    expect(stored['born']).toMatch(/^sfe1:v1:/);
     expect(stored['numberIndex']).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(JSON.stringify(stored)).not.toContain('Ada');
+    // No stored value is a plaintext. Exact comparison, not a substring
+    // search: the random base64url IV and ciphertext can spell any short word.
+    const values = Object.values(stored);
+    for (const plaintext of ['P123', 'Ada', '1990-01-01']) {
+      expect(values).not.toContain(plaintext);
+    }
     expect(await enc.findById('1')).toEqual({
       id: '1',
       tenantId: 't1',
