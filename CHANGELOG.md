@@ -690,6 +690,10 @@ All notable changes to this project are documented here. The format follows
   frames carry the sender's `sentAtMs`. `BackplaneFanOutUnsupportedError` and `BackplaneReporter`
   are exported; `createBackplane`, `MessagingBackplane` and `RedisBackplane` take an optional `now`
   clock.
+- **common** (!29) — `IDatabaseAdapter` gains the optional `entityKey(entity)`, the key of the table
+  an entity name reaches. Field encryption and data-change hooks match names through it, so every
+  name the adapter keys alike is covered, and two `encryption.entities` entries keyed alike fail
+  start with `FieldEncryptionConfigError`. Adapters without it match exact names.
 
 ### Changed
 

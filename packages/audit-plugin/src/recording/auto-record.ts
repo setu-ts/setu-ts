@@ -53,9 +53,13 @@ export const AUTHENTICATION_RECORD_WARNING =
  * the derived `data-changes.<connection>` a named `DatabasePlugin` instance
  * registers — when no such plugin is, and a storage without
  * `appendIn` when the audit row could not join the write's own transaction.
- * The database storage's own table is removed from the watch list — the audit
- * table is never recorded, even when listed — and when nothing is left the
- * plugin subscribes to nothing.
+ * The database storage's own table's EXACT name is removed from the watch
+ * list, and the listener skips the audit storage's own writes — they always
+ * carry exactly that name, and they are never recorded, whatever the adapter
+ * folds or maps. Another name of the audit table listed in the options still
+ * records writes the APPLICATION makes through that name (a retention job
+ * deleting through it, for instance); only the plugin's own audit rows stay
+ * out of the trail. When nothing is left the plugin subscribes to nothing.
  *
  * @param ctx - The plugin context, for the service registry
  * @param logger - The audit service the plugin registered
@@ -91,19 +95,29 @@ export function subscribeToDataChanges(
       "audit record.dataChanges needs a storage with appendIn (storage: 'database')",
     );
   }
-  // The audit table is never recorded, even when listed. A storage without a
+  // The audit storage's own writes are never recorded, even when its table
+  // is listed. A storage without a
   // table name excludes nothing — every entity is a string, so `entity !==
-  // undefined` holds for each of them.
+  // undefined` holds for each of them. The exact-name filter alone is not
+  // enough since per-entity matching goes through the adapter's table key:
+  // another name of the audit table (an alias or a case spelling) reaches
+  // this subscription, so the listener below also skips any event whose
+  // entity IS the audit table — the audit storage always writes under
+  // exactly `auditTable`, and the event keeps the name written. Writes the
+  // application makes through such an alias still record.
   const entities = options.entities.filter((entity) => entity !== auditTable);
   if (entities.length === 0) {
-    // The audit table was the only entity listed: there is nothing to watch,
-    // and the audit table is never recorded even when listed.
+    // The audit table's exact name was the only entity listed: there is
+    // nothing to watch — the audit storage's own writes carry that exact
+    // name, and the listener skips them.
     return (): void => {};
   }
   const source = ctx.services.get<IDataChangeSource>(sourceToken);
   const subscription: DataChangeSubscription =
     options.before === undefined ? { entities } : { entities, before: options.before };
-  return source.subscribe(subscription, (event) => recordDataChange(event, logger));
+  return source.subscribe(subscription, (event) =>
+    event.entity === auditTable ? Promise.resolve() : recordDataChange(event, logger),
+  );
 }
 
 /**

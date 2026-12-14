@@ -358,7 +358,13 @@ name is kept for the service's lifetime.
 `encryption` stores named fields as ciphertext on every adapter and reads them back decrypted. It
 sits below the repository, so repositories, units of work, `updateVersioned`, conditional writes and
 the tenant data-store bridge all go through it unchanged. `logQueries` records the entity, the
-operation and its duration, never a value, so it logs nothing encryption would hide:
+operation and its duration, never a value, so it logs nothing encryption would hide. Entity names
+are matched through the adapter's key (`IDatabaseAdapter.entityKey`): every name whose key equals
+the entry's is covered by the entry, and two entries with one key refuse start with
+`FieldEncryptionConfigError` before the adapter connects. Drizzle keys a table object by its
+declared schema and name, so two objects for one SQLite or MySQL table that differ only in letter
+case get two keys and only the listed one is encrypted: declare each table once. A keyring and one
+encrypted entity:
 
 ```typescript
 import { createFieldKeyring } from '@setu-ts/common';
@@ -2289,6 +2295,14 @@ on the first forever. The refusal reads the service's ambient context, so on a r
 `createAsyncContext` nothing is refused and the second transaction can still wait on the first.
 Nothing is written, and catching it does not make the open transaction rollback-only. Write through
 `uow.getRepository()` inside the transaction, or after it ends. Unwatched entities are unaffected.
+
+Subscriptions match entity names through the WRITING service's adapter key
+(`IDatabaseAdapter.entityKey`), so a subscription on one name receives the writes of every name
+whose key equals its own — a mapped table name, a case-folded one on D1 — in and out of
+`db.transaction(...)`; the event keeps the name the caller wrote. Two Drizzle table objects for one
+SQLite or MySQL table that differ only in letter case get two keys, so declare each table once. An
+adapter without the member matches by exact name, and a per-tenant service matches through its own
+adapter's key, not the root's.
 
 `before` is read — one extra `findById` — only when a subscriber asked for it: one extra read per
 watched update and delete, never on `create`. The read runs through the same classified path as the

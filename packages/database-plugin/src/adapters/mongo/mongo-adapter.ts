@@ -34,6 +34,7 @@ import {
   type MongoClientLoader,
 } from './mongo-client.ts';
 import { createMongoDataSource, MongoTransaction } from './mongo-data-source.ts';
+import { resolveMongoTarget } from './mongo-mapping.ts';
 import type { IMongoClient, IMongoSession } from './mongo-client-types.ts';
 import type { MongoTarget } from './mongo-mapping.ts';
 
@@ -222,6 +223,21 @@ export class MongoAdapter implements IDatabaseAdapter {
       this.#mapping,
       this.#loader?.objectIdCtor,
     );
+  }
+
+  /**
+   * The key of the collection `entity` reaches: the target
+   * {@linkcode createMongoDataSource} resolves — the mapping's `collection`
+   * override, else the entity name. MongoDB collection names are
+   * case-sensitive, so names are never case-folded here: `'Post'` and
+   * `'post'` are two collections.
+   *
+   * @param entity - The entity name passed to `getRepository()`
+   * @returns The collection name that entity resolves to
+   * @since 0.14.0
+   */
+  entityKey(entity: string): string {
+    return resolveMongoTarget(entity, this.#mapping).collection;
   }
 
   /**

@@ -210,6 +210,27 @@ export class D1Adapter implements IDatabaseAdapter {
   }
 
   /**
+   * The key of the table `entity` reaches: the mapping's `table` override,
+   * else the entity name, with ASCII `A`–`Z` lowercased — SQLite folds only
+   * ASCII case in table names, so `'Post'`, `'post'` and `'POST'` are one
+   * table, and a mapped `Post` → `posts` is reached by `posts` and `POSTS`
+   * too. Reads the tables option directly, never the ready check
+   * `createDataSource` asserts: the key must work before `connect()` and
+   * after `disconnect()`. A mapping entry whose `table` is not a string —
+   * which `createDataSource` refuses — keys the entity to itself, unchanged
+   * and unfolded, so it can never throw from a watched write.
+   *
+   * @param entity - The entity name passed to `getRepository()`
+   * @returns The key of the table that entity resolves to
+   * @since 0.14.0
+   */
+  entityKey(entity: string): string {
+    const table = this.#tables[entity]?.table ?? entity;
+    if (typeof table !== 'string') return entity;
+    return table.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  }
+
+  /**
    * @inheritdoc
    *
    * Returns a handle that buffers writes and flushes them as one `batch()`.

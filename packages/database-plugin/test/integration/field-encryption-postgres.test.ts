@@ -15,7 +15,10 @@ import { createFieldKeyring } from '@setu-ts/common';
 
 import { DrizzleAdapter } from '../../src/adapters/drizzle/drizzle-adapter.ts';
 import { compileEncryptionPlans, FieldCipher } from '../../src/encryption/field-encryption.ts';
-import { applyFieldEncryption } from '../../src/services/database-service.ts';
+import {
+  applyFieldEncryption,
+  indexPlansByEntityKey,
+} from '../../src/services/database-service.ts';
 import { createDrizzleDatabase, DatabaseService } from '../../src/index.ts';
 
 const postgresUrl = process.env['OUTBOX_POSTGRES_URL'];
@@ -84,7 +87,11 @@ describe(
           (entity) => drizzleAdapter.createDataSource(entity),
           'drizzle',
         );
-        applyFieldEncryption(service, encryption);
+        applyFieldEncryption(
+          service,
+          encryption,
+          indexPlansByEntityKey(drizzleAdapter, encryption.plans),
+        );
         const repo = service.getRepository<Record<string, unknown>>('People');
         await repo.create({
           id: 'p1',

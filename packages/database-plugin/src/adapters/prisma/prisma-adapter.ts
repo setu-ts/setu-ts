@@ -609,6 +609,22 @@ export class PrismaAdapter implements IDatabaseAdapter {
   }
 
   /**
+   * The key of the model `entity` reaches: Prisma finds a model's delegate
+   * by lowercasing the entity name's first letter, so `'Post'` and `'post'`
+   * are one model here and `'Post'` and `'Comment'` are not. The same rule
+   * {@linkcode createPrismaDataSourceInner} applies — the delegate key is
+   * computed once, by {@linkcode prismaDelegateKey}, so this member and the
+   * data-source factory can never disagree.
+   *
+   * @param entity - The entity name passed to `getRepository()`
+   * @returns The Prisma delegate key for that name
+   * @since 0.14.0
+   */
+  entityKey(entity: string): string {
+    return prismaDelegateKey(entity);
+  }
+
+  /**
    * Resolve the application-generated Prisma v7 client from options.
    *
    * @returns Prisma client instance
@@ -979,6 +995,23 @@ export function createPrismaDataSource(
 }
 
 /**
+ * The Prisma delegate key for an entity name: Prisma accesses each model's
+ * delegate by lowercasing the model name's first letter (`'User'` →
+ * `client.user`), so `'Post'` and `'post'` name one delegate. The ONE
+ * computation of that rule — {@linkcode PrismaAdapter.entityKey} and
+ * {@linkcode createPrismaDataSourceInner} both call this, so the key an
+ * entity is matched by and the delegate its data source reads can never
+ * disagree.
+ *
+ * @param entity - Entity / model name (e.g. `'User'`)
+ * @returns The delegate key the client carries the model under
+ * @internal
+ */
+function prismaDelegateKey(entity: string): string {
+  return entity.charAt(0).toLowerCase() + entity.slice(1);
+}
+
+/**
  * Internal factory used by both the public surface and the transaction bridge.
  *
  * @param client - The Prisma client (or transaction client) instance
@@ -1004,8 +1037,9 @@ function createPrismaDataSourceInner(
   transactionTimeout = 30_000,
   relationModeRefusal: RelationModeRefusal = undefined,
 ): DataSource {
-  // Resolve delegate: 'User' → client.user
-  const delegateKey = entity.charAt(0).toLowerCase() + entity.slice(1);
+  // Resolve delegate: 'User' → client.user (the ONE rule, via
+  // `prismaDelegateKey`, shared with `PrismaAdapter.entityKey`).
+  const delegateKey = prismaDelegateKey(entity);
   const delegate = (client as unknown as Record<string, ModelDelegate>)[delegateKey];
   if (!delegate) {
     throw new Error(

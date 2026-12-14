@@ -20,6 +20,7 @@ import { CAPABILITIES, createCapabilityToken, createFieldKeyring } from '@setu-t
 import type {
   IAdapterTransaction,
   IApplication,
+  IAuditLogger,
   IDataSource,
   IDatabaseAdapter,
   IPluginContext,
@@ -159,6 +160,47 @@ class SinkDownAdapter implements IDatabaseAdapter {
   }
 }
 
+/**
+ * A memory-backed adapter whose `entityKey` aliases one extra name onto the
+ * audit table's entity — the shape every mapping or case-folding adapter
+ * ships: two names reach one table, while the memory store keeps the audit
+ * rows under the table's own name, which is the name the audit storage
+ * writes and the name the event carries.
+ */
+class AliasingAdapter implements IDatabaseAdapter {
+  readonly #inner = new MemoryAdapter();
+
+  connect(): Promise<void> {
+    return this.#inner.connect();
+  }
+
+  disconnect(): Promise<void> {
+    return this.#inner.disconnect();
+  }
+
+  isReady(): boolean {
+    return this.#inner.isReady();
+  }
+
+  createDataSource(entity: string): IDataSource {
+    return this.#inner.createDataSource(entity);
+  }
+
+  async beginTransaction(options?: TransactionOptions): Promise<IAdapterTransaction> {
+    return await this.#inner.beginTransaction(options);
+  }
+
+  rawQuery<T>(sql: string, params?: unknown[]): Promise<T[]> {
+    return this.#inner.rawQuery<T>(sql, params);
+  }
+
+  entityKey(entity: string): string {
+    // 'AuditLogs' is another name of the audit table's entity: per-entity
+    // matching must treat the two as one table.
+    return entity === 'AuditLogs' ? 'audit_logs' : entity;
+  }
+}
+
 describe('AuditPlugin record.dataChanges — real kernel app', () => {
   it('a create, an update and a delete on orders each leave one audit row, read back through query()', async () => {
     const harness = await startHarness({
@@ -216,6 +258,30 @@ describe('AuditPlugin record.dataChanges — real kernel app', () => {
         .create({ id: 'manual-1', action: 'manual', resource: 'manual', result: 'success' });
       expect(await harness.audit.query({ resource: 'audit_logs' })).toHaveLength(0);
       expect(await harness.audit.query({ resource: 'orders' })).toHaveLength(1);
+    } finally {
+      await harness.app.stop();
+    }
+  });
+
+  it('never records the audit table when an alias of it is the listed name', async () => {
+    const harness = await startHarness({
+      record: { entities: ['orders', 'AuditLogs'] },
+      adapter: new AliasingAdapter(),
+    });
+    try {
+      // A write to the real entity is still recorded.
+      await harness.db.getRepository('orders').create({ id: 'o1' });
+      expect(await harness.audit.query({ resource: 'orders' })).toHaveLength(1);
+      // ONE audit.log() call yields exactly ONE audit row: 'AuditLogs' keys
+      // to the audit table's entity, so the audit write reaches the
+      // subscription — and must not record itself.
+      const audit = harness.app.services.get<IAuditLogger>(CAPABILITIES.AUDIT);
+      await audit.log({ action: 'user.delete', resource: 'session', result: 'success' });
+      const entries = await harness.audit.query();
+      expect(entries).toHaveLength(2);
+      expect(entries.filter((entry) => entry.resource === 'audit_logs')).toHaveLength(0);
+      // The log's own row is the session entry, and orders is untouched.
+      expect(await harness.audit.query({ resource: 'session' })).toHaveLength(1);
     } finally {
       await harness.app.stop();
     }
