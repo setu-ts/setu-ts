@@ -71,6 +71,7 @@ function recordingContainer(): {
       if (entry === undefined) {
         throw new Error(`not registered: ${token}`);
       }
+      if ('useValue' in entry.provider) return entry.provider.useValue as T;
       if (!instances.has(token)) {
         const cp = entry.provider as ClassProvider<unknown>;
         instances.set(token, new cp.useClass());
@@ -101,12 +102,13 @@ describe('DecoratorPlugin internal paths', () => {
       }
     }
     const { container, registered } = recordingContainer();
-    // Pre-register the token so registerInContainer is a no-op.
-    container.register('svc', { useValue: new Svc() });
+    const instance = new Svc();
+    container.register('svc', { useValue: instance });
     const { ctx } = createFakeContext({ container });
     await DecoratorPlugin({ services: [Svc] }).register(ctx);
     // Only the pre-registration; no new ClassProvider entry for 'svc'.
     expect(registered.filter((r) => r.token === 'svc')).toHaveLength(1);
+    expect(container.resolve('svc')).toBe(instance);
   });
 
   it('does not re-register a service already in the registry (no container)', async () => {

@@ -27,5 +27,12 @@ export { MockServiceRegistry } from './mock-registry.ts';
 
 export { FixtureManager } from './fixtures/fixture-manager.ts';
 
+export { fakeMailer } from './fakes/mailer.ts';
+export type { FakeMailEntry, FakeMailer } from './fakes/mailer.ts';
+export { fakeQueue } from './fakes/queue.ts';
+export type { FakeQueue, FakeQueueEntry } from './fakes/queue.ts';
+export { fakeNotifier } from './fakes/notifier.ts';
+export type { FakeNotifier } from './fakes/notifier.ts';
+
 // Re-exports from @setu-ts/kernel for convenience
 export type { IKernelApplication, InjectRequest, InjectResponse } from '@setu-ts/kernel';

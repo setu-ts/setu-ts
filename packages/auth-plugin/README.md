@@ -2396,12 +2396,13 @@ logout, since an encrypted cookie keeps its record — and push other users' row
 stops (its own rows name it). A global `rateLimitMiddleware` keyed per client (a `keyGenerator`, or
 the resolved principal or client IP) and limited to the sign-in paths and `POST <basePath>/logout` —
 the plugin installs those routes, so the limiter is added with `app.middleware.add` and scoped by
-`exclude` or a path check — bounds both floods; one `'anonymous'` key shared by every caller only
-bounds them together. Stop drains the source on `onStopping` and again on `onShutdown`, after the
-kernel's request drain, so an event a request emitted while stop was draining is still waited for; a
-drain that reaches its 5000 ms bound abandons the remaining deliveries with one `warn`. Listeners of
-one event run in subscription order. A listener that throws or rejects logs one fixed `warn` and
-never changes the outcome.
+`exclude` or a path check — bounds each client's flood only while its limit stays below the
+listener's sustained delivery rate; per-client keys do not bound the total across clients, and one
+`'anonymous'` key shared by every caller bounds them together. Stop drains the source on
+`onStopping` and again on `onShutdown`, after the kernel's request drain, so an event a request
+emitted while stop was draining is still waited for; a drain that reaches its 5000 ms bound abandons
+the remaining deliveries with one `warn`. Listeners of one event run in subscription order. A
+listener that throws or rejects logs one fixed `warn` and never changes the outcome.
 
 A failure event NEVER carries the submitted identifier or secret. `userId` appears only when the
 server knew the identity independently of the submission; `tenantId` when multi-tenancy resolved

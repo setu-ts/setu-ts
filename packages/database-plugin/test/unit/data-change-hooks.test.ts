@@ -18,7 +18,7 @@
  * - a KERNEL application with field encryption over the RECORDING adapter —
  *   the encrypted-fields-in-events proofs: masking needs a real keyring, and
  *   the conditional-write members need an adapter whose transaction source
- *   serves them (D13).
+ *   serves them.
  *
  * @module
  */
@@ -365,7 +365,7 @@ describe('DataChangeHooks — every write path emits once', () => {
 });
 
 describe('DataChangeHooks — the write and its listeners are atomic', () => {
-  it('a listener rejection the work CATCHES marks the transaction rollback-only: commit throws TransactionRollbackOnlyError and the write is rolled back (D35)', async () => {
+  it('a listener rejection the work CATCHES marks the transaction rollback-only: commit throws TransactionRollbackOnlyError and the write is rolled back', async () => {
     const { service, hooks } = await buildMemoryService();
     const repo = service.getRepository('Widget');
     const listenerError = new Error('listener failed');
@@ -388,7 +388,7 @@ describe('DataChangeHooks — the write and its listeners are atomic', () => {
     expect(await repo.findById('ghost')).toBeNull();
   });
 
-  it('an UNCAUGHT listener rejection still rejects the transaction with the listener error itself (D35 leaves this unchanged)', async () => {
+  it('an UNCAUGHT listener rejection still rejects the transaction with the listener error itself', async () => {
     const { service, hooks } = await buildMemoryService();
     const repo = service.getRepository('Widget');
     const listenerError = new Error('listener failed');
@@ -404,7 +404,7 @@ describe('DataChangeHooks — the write and its listeners are atomic', () => {
     expect(await repo.findById('ghost')).toBeNull();
   });
 
-  it('a rejection a NESTED work catches marks the OUTER transaction rollback-only (D35)', async () => {
+  it('a rejection a NESTED work catches marks the OUTER transaction rollback-only', async () => {
     // The ambient context is what makes the nested call JOIN the outer one.
     const { service, hooks } = await buildMemoryService(true);
     const listenerError = new Error('listener failed');
@@ -673,7 +673,7 @@ describe('DataChangeHooks — an outer write to a watched entity inside an open 
       }),
     ).rejects.toThrow('outer failed');
     // The unwatched write ran outside the caller's transaction and survived
-    // its rollback (plan §3.3, D3) — and opened no transaction of its own.
+    // its rollback — and opened no transaction of its own.
     expect(await service.getRepository('Other').findById('o1')).not.toBeNull();
     expect(begin).toHaveBeenCalledTimes(1);
   });
@@ -1139,7 +1139,7 @@ describe('DatabasePlugin — the source is registered', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Encrypted fields in data-change events (D13)
+// Encrypted fields in data-change events
 // ---------------------------------------------------------------------------
 
 /** Keyring material for the encrypted-event tests: secrets of at least 32 bytes. */

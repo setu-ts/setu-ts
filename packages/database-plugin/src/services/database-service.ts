@@ -7,7 +7,7 @@
  *
  * The service owns the **single** query-logging wrapper: every data-source
  * operation (both service-level repositories AND UoW-scoped ones) passes
- * through {@linkcode wrapDataSource}, which logs entity, operation, and
+ * through `wrapDataSource`, which logs entity, operation, and
  * monotonic duration when `logQueries` is enabled.
  *
  * @module
@@ -24,6 +24,7 @@ import type { TxSettleListener } from './transaction-scope-registry.ts';
 import { encryptingDataSource } from '../encryption/encrypting-data-source.ts';
 import { FieldEncryptionConfigError } from '../encryption/errors.ts';
 import type { EntityEncryptionPlan, FieldCipher } from '../encryption/field-encryption.ts';
+import { stampWriteData, type WriteStamps } from './write-stamps.ts';
 
 /**
  * The field-level encryption a {@linkcode DatabaseService} applies: the
@@ -670,6 +671,16 @@ export class DatabaseService implements IDatabaseService {
      * @since 0.14.0
      */
     private readonly _hooks?: DataChangeHooks | undefined,
+    /**
+     * The compiled write-stamp layer, when the connection's options
+     * carried `stamps`: the plugin builds it from the connection's own `stamps`
+     * option with the runtime's wall clock: for the plugin instance, and for a
+     * per-tenant service only from that tenant's own `databases(tenantId)`
+     * options. When absent — the default — no write is
+     * stamped, and every member runs exactly as before.
+     * @since 0.14.0
+     */
+    private readonly _writeStamps?: WriteStamps | undefined,
   ) {
     ADAPTER_TYPES.set(this, { type: _adapterType, adapter: _adapter });
     // The adapter key every per-entity feature matches names through —
@@ -1207,6 +1218,11 @@ export class DatabaseService implements IDatabaseService {
     // read PER WRITE: `getRepository` caches this wrapper for the service's
     // lifetime, so a subscription added after it was built must still be seen.
     const hooks = this._hooks;
+    // The compiled write-stamp layer, read like the hook registry
+    // below — the members call `stampWriteData` at the point the write
+    // reaches `runWrite`, AFTER the watched-entity redirect, so a redirected
+    // outer write is stamped once, on its scoped re-entry.
+    const writeStamps = this._writeStamps;
     const entityKey = this._entityKey;
     // The outer write path opens its OWN transaction — it calls
     // `openTransaction`, never the public `transaction()`, which would JOIN an
@@ -1406,7 +1422,13 @@ export class DatabaseService implements IDatabaseService {
                 emit.kind === 'scoped' &&
                 hooks.wantsBefore(entity, entityKey);
               const before = wantBefore ? await runRead('findById', () => ds.findById(id)) : null;
-              const result = await runWrite('updateWhere', () => updateWhereImpl(id, where, data));
+              // The stamp runs where the write reaches `runWrite`,
+              // after the redirect above — the scoped re-entry stamps, and a
+              // conditional write stamps like every update.
+              const stamped = stampWriteData(writeStamps, entity, 'update', data);
+              const result = await runWrite('updateWhere', () =>
+                updateWhereImpl(id, where, stamped),
+              );
               // A precondition that matched nothing changed nothing —
               // no emit. The emit sits outside `runWrite`, so a listener
               // rejection propagates unchanged and rolls the transaction back.
@@ -1515,7 +1537,11 @@ export class DatabaseService implements IDatabaseService {
             (await scopedDataSourceOf(uow, entity)).create(data),
           );
         }
-        const result = await runWrite('create', () => ds.create(data));
+        // The stamp runs where the write reaches `runWrite` —
+        // AFTER the redirect above, so a watched entity's outer write is
+        // stamped exactly once, on its scoped re-entry.
+        const stamped = stampWriteData(writeStamps, entity, 'create', data);
+        const result = await runWrite('create', () => ds.create(stamped));
         if (hooks !== undefined && emit.kind === 'scoped' && hooks.watches(entity, entityKey)) {
           const key = result['id'];
           await emitChange({
@@ -1539,7 +1565,11 @@ export class DatabaseService implements IDatabaseService {
         const wantBefore =
           hooks !== undefined && emit.kind === 'scoped' && hooks.wantsBefore(entity, entityKey);
         const before = wantBefore ? await runRead('findById', () => ds.findById(id)) : null;
-        const result = await runWrite('update', () => ds.update(id, data));
+        // The stamp runs where the write reaches `runWrite`,
+        // after the redirect above — a unit-of-work write stamps through the
+        // scoped source's own member, exactly like this one.
+        const stamped = stampWriteData(writeStamps, entity, 'update', data);
+        const result = await runWrite('update', () => ds.update(id, stamped));
         if (hooks !== undefined && emit.kind === 'scoped' && hooks.watches(entity, entityKey)) {
           await emitChange({
             entity,

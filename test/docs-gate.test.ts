@@ -1529,6 +1529,52 @@ describe('package exports table', () => {
 
     expect(diffExportsTable('# x\n\nNo table.\n', groups)).toEqual(['has no `## Exports` section']);
   });
+
+  it('does not count a table the README keeps after the generated note', () => {
+    // The section ends after the generated note's
+    // paragraph — the shared `exportsSectionEnd`. The old reader sliced up to
+    // the next `## ` heading, so the developer's table below a `###`
+    // subsection was counted as a claimed export.
+    const groups = [
+      { specifier: '@setu-ts/cache-plugin', symbols: [{ name: 'CachePlugin', kind: 'function' }] },
+    ];
+    const readme = [
+      '# x',
+      '',
+      renderExportsTable(groups),
+      '',
+      '### Deploying',
+      '',
+      'Run the migration before the first deploy.',
+      '',
+      '| Command | Purpose |',
+      '| --- | --- |',
+      '| `deploy` | script |',
+      '',
+      '## Full API',
+      '',
+    ].join('\n');
+
+    expect(parseExportsTable(readme)).toEqual(new Set(['CachePlugin function']));
+  });
+
+  it('reads a multi-specifier section whose ### sub-headings are the renderer own', () => {
+    // The rendered section carries `###` specifier sub-headings of its own
+    // before the note; the shared scan consumes them as section lines. The
+    // note is the last line here, so the scan also ends at end of file.
+    const groups = [
+      { specifier: '@setu-ts/runtime', symbols: [{ name: 'RuntimePlugin', kind: 'function' }] },
+      {
+        specifier: '@setu-ts/runtime/worker',
+        symbols: [{ name: 'defineWorkerTask', kind: 'function' }],
+      },
+    ];
+    const readme = `# x\n\n${renderExportsTable(groups)}`;
+
+    expect(parseExportsTable(readme)).toEqual(
+      new Set(['RuntimePlugin function', 'defineWorkerTask function']),
+    );
+  });
 });
 
 describe('package exports table — malformed payload branches', () => {

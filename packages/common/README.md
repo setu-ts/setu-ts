@@ -655,6 +655,7 @@ package fits the plugin architecture.
 | `FormFile`                            | interface |
 | `FormFileMetadata`                    | interface |
 | `FormJsonMetadata`                    | interface |
+| `GetOrSetOptions`                     | interface |
 | `GraphqlConnectionInfo`               | interface |
 | `GraphqlExecutionOutcome`             | interface |
 | `GraphqlExecutionResult`              | interface |
@@ -686,6 +687,7 @@ package fits the plugin architecture.
 | `IAuthStrategy`                       | interface |
 | `IBreakerWindow`                      | interface |
 | `ICacheDiagnosticsSource`             | interface |
+| `ICacheService`                       | interface |
 | `ICacheStore`                         | interface |
 | `ICircuitBreaker`                     | interface |
 | `ICliApi`                             | interface |
@@ -812,6 +814,7 @@ package fits the plugin architecture.
 | `ITransaction`                        | interface |
 | `ITransactionalIdempotencyStore`      | interface |
 | `ITransactionIsolationSupport`        | interface |
+| `ITransactionRunner`                  | interface |
 | `ITransactionScope`                   | interface |
 | `IValidationService`                  | interface |
 | `IVectorStore`                        | interface |

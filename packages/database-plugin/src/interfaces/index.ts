@@ -9,6 +9,7 @@
 import type {
   EntityKey,
   IDatabaseAdapter,
+  ITransactionRunner,
   TransactionOptions,
   WritePrecondition,
 } from '@setu-ts/common';
@@ -205,11 +206,12 @@ export interface IUnitOfWork {
 
 /**
  * High-level database service combining repository access, unit of work,
- * raw queries, and lifecycle management.
+ * raw queries, and lifecycle management. It is an `ITransactionRunner`, so
+ * `@Transactional` runs a method through its `transaction()`.
  *
  * @since 0.1.0
  */
-export interface IDatabaseService {
+export interface IDatabaseService extends ITransactionRunner {
   /**
    * Get a repository for the named entity type.
    *
@@ -362,6 +364,88 @@ export interface DatabaseConnectionOptions {
    * @since 0.14.0
    */
   readonly encryption?: DatabaseEncryptionOptions;
+
+  /**
+   * Opt-in write stamping for this connection: the listed entities' writes
+   * carry `createdAt`/`updatedAt` (and, with an `actor`, `createdBy`/
+   * `updatedBy`), set at the repository write layer on every adapter.
+   * `query()`, the typed Drizzle seam and a driver client used directly are
+   * not covered, as for the hooks.
+   *
+   * @since 0.14.0
+   */
+  readonly stamps?: WriteStampOptions;
+}
+
+/**
+ * Opt-in `createdAt`/`updatedAt`/`createdBy`/`updatedBy` stamping
+ * ({@linkcode DatabaseConnectionOptions.stamps}).
+ *
+ * The framework never guesses the current user: `actor` is the application's
+ * (Spring Data's `AuditorAware`), read once per write. Time comes from the
+ * runtime's `now()`, read once per write. A `create` overwrites caller-
+ * supplied stamp fields; an `update` sets the update fields and removes
+ * caller-supplied creation attribution at the enabled fields' names, so a
+ * request body passed straight to a write cannot forge attribution the stamp
+ * layer manages. A malformed option is refused at construction.
+ *
+ * @example
+ * ```typescript
+ * DatabasePlugin({
+ *   type: 'drizzle',
+ *   options: { drizzleInstance: db, drizzleTables: tables },
+ *   stamps: {
+ *     entities: ['Post'],
+ *     fields: { createdAt: 'created_on' },
+ *     actor: () => currentUserId(),
+ *     value: 'iso-string',
+ *   },
+ * });
+ * ```
+ * @since 0.14.0
+ */
+export interface WriteStampOptions {
+  /**
+   * The entity names whose writes are stamped — the names passed to
+   * `getRepository` and `uow.getRepository`, matched through the adapter's
+   * `entityKey`: every name that reaches a listed entity's table (Prisma's
+   * `'Post'` and `'post'`, a mapped table name) is stamped, and any other
+   * name is untouched. An adapter without `entityKey` is matched by exact
+   * name. A per-tenant
+   * service built by `databases(tenantId)` stamps only when those options
+   * carry `stamps` themselves.
+   */
+  readonly entities: readonly string[];
+  /**
+   * Per-field naming and disabling: a string renames the field, `false`
+   * turns it off (the stamp never writes it). `createdAt` and `updatedAt`
+   * default to their own names; `createdBy` and `updatedBy` are on only when
+   * `actor` is set — naming one without an actor is refused at construction,
+   * and so is two enabled fields resolving to one column.
+   */
+  readonly fields?: {
+    /** The creation-timestamp field name, or `false` to disable it. */
+    readonly createdAt?: string | false;
+    /** The update-timestamp field name, or `false` to disable it. */
+    readonly updatedAt?: string | false;
+    /** The creation-actor field name, or `false` to disable it. */
+    readonly createdBy?: string | false;
+    /** The update-actor field name, or `false` to disable it. */
+    readonly updatedBy?: string | false;
+  };
+  /**
+   * The current actor, read once per write for the `*By` fields: its value
+   * is what they carry. `undefined` — no signed-in user, a background job —
+   * leaves the fields unset and removes any caller-supplied value, so
+   * attribution is never forged.
+   */
+  readonly actor?: () => string | number | undefined;
+  /**
+   * The form a timestamp is written in: a `Date` (the default), an ISO-8601
+   * string, or epoch milliseconds. D1's `bind()` takes primitives, so a D1
+   * deployment needs `'iso-string'` or `'epoch-ms'`.
+   */
+  readonly value?: 'date' | 'iso-string' | 'epoch-ms';
 }
 
 /**

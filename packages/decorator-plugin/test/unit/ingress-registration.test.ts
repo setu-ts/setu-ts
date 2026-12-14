@@ -194,6 +194,9 @@ describe('non-HTTP ingress registration', () => {
       CAPABILITIES.AUTHORIZATION_POLICIES,
       CAPABILITIES.VIEW,
       CAPABILITIES.IDEMPOTENCY,
+      // The provider checks for @Transactional/@Cacheable/@CacheEvict.
+      CAPABILITIES.DATABASE,
+      CAPABILITIES.CACHE,
     ]);
     await plugin.register(ctx);
     expect(lifecycleHooks.some((hook) => hook.phase === 'onInit')).toBe(false);
@@ -581,6 +584,23 @@ describe('non-HTTP ingress registration', () => {
     await DecoratorPlugin({ ingress: [Jobs] }).register(ctx);
     const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
     await expect(hook?.fn()).rejects.toThrow(/Jobs uses @UseGuards with non-HTTP ingress/);
+  });
+
+  it('refuses class-level @UseGuards inherited by an undecorated ingress subclass', async () => {
+    @UseGuards(async (_ctx, next) => await next())
+    class Jobs {
+      @Processor('email')
+      process(): void {}
+    }
+    class NightlyJobs extends Jobs {}
+
+    const { ctx, lifecycleHooks } = createFakeContext();
+    ctx.services.register(CAPABILITIES.QUEUE, queueDouble([]));
+    await DecoratorPlugin({ ingress: [NightlyJobs] }).register(ctx);
+    const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
+    await expect(hook?.fn()).rejects.toThrow(
+      /NightlyJobs \(declared on Jobs\) uses @UseGuards with non-HTTP ingress/,
+    );
   });
 
   it('warns once when a fanOut subscription is not confirmed by the broker', async () => {

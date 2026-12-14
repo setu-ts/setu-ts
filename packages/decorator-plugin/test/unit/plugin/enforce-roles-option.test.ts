@@ -179,7 +179,9 @@ describe('enforceRoles option (§3.4, §3.5)', () => {
     // Real dependency edges (not priority luck): a REPLACEMENT provider
     // registered at a higher priority number still lands before this plugin,
     // so the register-time warning decision sees it. The view edge (M92)
-    // orders the engine before the plugin that renders with it.
+    // orders the engine before the plugin that renders with it. The database
+    // and cache edges order the providers the decorator capability checks
+    // read in `onInit`.
     const plugin = DecoratorPlugin({ ingress: [class Ingress {}] });
     expect(plugin.optionalDependencies).toEqual([
       CAPABILITIES.VALIDATION,
@@ -187,6 +189,8 @@ describe('enforceRoles option (§3.4, §3.5)', () => {
       CAPABILITIES.AUTHORIZATION_POLICIES,
       CAPABILITIES.VIEW,
       CAPABILITIES.IDEMPOTENCY,
+      CAPABILITIES.DATABASE,
+      CAPABILITIES.CACHE,
       CAPABILITIES.QUEUE,
       CAPABILITIES.SCHEDULER,
       CAPABILITIES.EVENTS,

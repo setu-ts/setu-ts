@@ -51,7 +51,7 @@ import { PLUGIN_PRIORITY } from '@setu-ts/common';
  *   overrides: [createMockPlugin({
  *     name: 'mail-plugin',
  *     provides: CAPABILITIES.MAIL,
- *     service: fakeMailer,
+ *     service: fakeMailer(),
  *     priority: PLUGIN_PRIORITY.HIGH,   // ahead of the consumer that captures it
  *   })],
  * });

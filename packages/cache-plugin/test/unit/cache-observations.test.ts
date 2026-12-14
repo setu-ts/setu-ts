@@ -280,9 +280,9 @@ describe('observeCacheCall — transparency', () => {
       get: () => direct,
     } as unknown as CacheStore;
     const plain = new CacheService(backend, '');
-    // Unobserved: the ONE wrapping is the stale-while-revalidate unwrap
-    // — a plain value passes through it unchanged, so the
-    // promise is derived but settles to what the backend settled.
+    // Unobserved: the ONE wrapping is the stale-while-revalidate unwrap: a
+    // plain value passes through it unchanged, so the promise is derived but
+    // settles to what the backend settled.
     const unobserved = plain.get('k');
     expect(unobserved).not.toBe(direct);
     expect(await unobserved).toBe('same');

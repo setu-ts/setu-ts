@@ -671,7 +671,7 @@ describe('integrity round trips — every storage persists and returns the stamp
   });
 
   it('a normalized bigint and binary entry verifies after a JSON round trip', async () => {
-    // The normalization (D17) runs BEFORE signing, so the signed content is
+    // The bigint and binary normalization runs BEFORE signing, so the signed content is
     // already JSON-representable: the stored entry survives a
     // `JSON.parse(JSON.stringify(entry))` round trip and still verifies.
     const client = new FakeAuditDbClient();

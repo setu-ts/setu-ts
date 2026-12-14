@@ -2,7 +2,7 @@
  * `D1Adapter.entityKey` — SQLite folds ASCII case in table names and the
  * `tables` mapping reaches one table under several spellings, so every name
  * that reaches one table returns one key. Per-entity features (field
- * encryption, data-change hooks) compare entity names through this key.
+ * encryption, data-change hooks, write stamps) compare entity names through this key.
  * Asked BEFORE `connect()`, which the ready check refuses data access
  * behind — the key must not be.
  *

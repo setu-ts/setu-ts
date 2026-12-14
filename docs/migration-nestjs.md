@@ -848,7 +848,7 @@ describe('UsersController', () => {
 
 ```typescript
 import { CAPABILITIES } from '@setu-ts/common';
-import { createTestApp, inject, overrideCapability } from '@setu-ts/testing';
+import { createTestApp, fakeMailer, inject, overrideCapability } from '@setu-ts/testing';
 
 describe('Users', () => {
   it('GET /users', async () => {
@@ -856,7 +856,7 @@ describe('Users', () => {
     // capability replaced by a test double.
     const app = await createTestApp({
       app: createApp(),
-      overrides: [overrideCapability(CAPABILITIES.MAIL, fakeMailer)],
+      overrides: [overrideCapability(CAPABILITIES.MAIL, fakeMailer())],
     });
 
     const response = await inject(app, { method: 'GET', url: '/users' });

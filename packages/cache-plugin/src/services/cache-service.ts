@@ -4,8 +4,7 @@
  *
  * @module
  */
-import type { ICacheStore } from '@setu-ts/common';
-import type { GetOrSetOptions } from '../interfaces/index.ts';
+import type { GetOrSetOptions, ICacheService } from '@setu-ts/common';
 import type { CacheStore } from '../stores/cache-store.ts';
 import { cacheCoalescer, refreshCoalescer } from './coalescer.ts';
 import {
@@ -177,6 +176,34 @@ function isSwrEnvelope(value: unknown): value is SwrEnvelope<unknown> {
   return candidate.$setuSwr === 1;
 }
 
+/**
+ * Whether a produced value reads back as `null` from a store, and so is a
+ * miss rather than a value to keep. The memory and Redis stores hold JSON:
+ * `null` itself and every value whose JSON form is `null` (`NaN`, `Infinity`,
+ * an invalid `Date`, a `toJSON()` returning `null`) read back as `null`.
+ * Without a stale window such a value is written and read back as a miss on
+ * those stores; inside an envelope it would read back as a fresh `null` hit,
+ * so the stale path skips it on every store. A custom store decides for
+ * itself: one that serializes to JSON reads `NaN` back as `null` too, while
+ * one that keeps values as given makes a plain write of `NaN` a hit.
+ *
+ * @param value - The value a factory produced
+ * @returns `true` when the value reads back as `null`
+ * @throws {TypeError} When the value has no JSON form (`undefined`, a
+ *   function, a symbol), with the stores' own message: wrapped in an envelope
+ *   it would vanish from the JSON and read back as a fresh `undefined`
+ */
+function readsBackAsNull(value: unknown): boolean {
+  if (value === null) {
+    return true;
+  }
+  const json = JSON.stringify(value);
+  if (json === undefined) {
+    throw new TypeError(`cache value has no JSON form (${typeof value})`);
+  }
+  return json === 'null';
+}
+
 /** Writes a service's private collector slot; bound in the class's static block. */
 let writeCollector: (
   service: CacheService,
@@ -211,7 +238,7 @@ let readPendingJoinedWrites: (service: CacheService) => number;
  *
  * @since 0.1.0
  */
-export class CacheService implements ICacheStore {
+export class CacheService implements ICacheService {
   #backend: CacheStore;
   #prefix: string;
   #defaultTtl: number | undefined;
@@ -949,6 +976,10 @@ export class CacheService implements ICacheStore {
    * (`ttlSeconds + staleSeconds`), so the entry outlives the stale window it
    * must keep serving.
    *
+   * A value that reads back as `null` is never stored: `null` is a miss on
+   * every path, so the next call runs the factory again, exactly as without a
+   * stale window ({@linkcode readsBackAsNull}).
+   *
    * @param key - Cache key without the service prefix
    * @param value - The produced value
    * @param swr - The service's stale-while-revalidate runtime
@@ -962,6 +993,9 @@ export class CacheService implements ICacheStore {
     freshSeconds: number,
     staleSeconds: number,
   ): Promise<void> {
+    if (readsBackAsNull(value)) {
+      return;
+    }
     const envelope: SwrEnvelope<T> = {
       $setuSwr: 1,
       v: value,
@@ -984,6 +1018,11 @@ export class CacheService implements ICacheStore {
    * anyone, and warns once — on the failed leader's own attempt only, never
    * the error text or the value; a `warn` that throws is swallowed the same
    * way, so a failed refresh can never surface as an unhandled rejection.
+   *
+   * A refresh whose value reads back as `null` deletes the stale entry
+   * instead of writing, under the same guard, so the next read computes
+   * afresh. A value with no JSON form is a failed refresh whatever the entry
+   * holds by then: it is refused before the re-read.
    *
    * The refresh skips its write when the entry is no longer the stale one it
    * replaces: after the factory resolves the stored value is
@@ -1022,6 +1061,9 @@ export class CacheService implements ICacheStore {
   ): void {
     const refresh = refreshCoalescer.run(this.#backend, prefixedKey, async (): Promise<T> => {
       const value = await factory();
+      // Decided before the re-read, so a value with no JSON form fails the
+      // refresh even when the stale entry has already gone.
+      const isMiss = readsBackAsNull(value);
       // The guard. The write happens only while the entry this
       // refresh would replace is still the one that was stale — the stored
       // envelope carries the SAME write id the stale read saw, an id-less
@@ -1030,7 +1072,13 @@ export class CacheService implements ICacheStore {
       // left it, and the next read computes afresh.
       const current = await this.#readStored(prefixedKey);
       if (isSwrEnvelope(current) && current.w === staleWriteId) {
-        await this.#storeEnvelope(key, value, swr, freshSeconds, staleSeconds);
+        // A refresh that produced `null` removes the stale entry rather than
+        // keeping it: `null` is a miss, so the next call computes afresh.
+        if (isMiss) {
+          await this.#deleteStored(prefixedKey);
+        } else {
+          await this.#storeEnvelope(key, value, swr, freshSeconds, staleSeconds);
+        }
       }
       return value;
     });

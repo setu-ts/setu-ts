@@ -280,8 +280,9 @@ Three rules follow:
 ### Optional Decorators
 
 Decorators are provided by the `DecoratorPlugin`. When registered, it reads metadata stored by
-decorators and registers routes, services, and middleware with the kernel. When not registered,
-decorators are inert — they store metadata that is never read.
+decorators and registers routes, services, and middleware with the kernel. When not registered, the
+metadata decorators are inert — they store metadata that is never read — while `@Transactional`,
+`@Cacheable` and `@CacheEvict` reject every call with `DecoratedMethodUnboundError`.
 
 ### Optional Dependency Injection
 
@@ -3172,15 +3173,15 @@ function myMiddleware(options?: MyOptions): MiddlewareFunction {
 ```typescript
 import { Controller, createDecorator, Get } from '@setu-ts/decorator-plugin';
 
-export const Cacheable = (ttl: number) => createDecorator('cacheable', { ttl });
+export const CacheHint = (ttl: number) => createDecorator('cache:hint', { ttl });
 
 // Usage
 @Controller('/api')
 class ApiController {
   @Get('/data')
-  @Cacheable(3600)
-  async getData() {
-    return this.service.getData();
+  @CacheHint(3600)
+  getData(): readonly string[] {
+    return ['example'];
   }
 }
 ```

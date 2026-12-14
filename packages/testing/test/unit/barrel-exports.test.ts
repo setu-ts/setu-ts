@@ -4,6 +4,9 @@ import {
   createMockPlugin,
   createTestApp,
   createTestContext,
+  fakeMailer,
+  fakeNotifier,
+  fakeQueue,
   FixtureManager,
   inject,
   MockResponse,
@@ -14,6 +17,11 @@ import {
 
 // Type imports for assignability checks
 import type {
+  FakeMailEntry,
+  FakeMailer,
+  FakeNotifier,
+  FakeQueue,
+  FakeQueueEntry,
   IKernelApplication,
   InjectRequest,
   InjectResponse,
@@ -42,6 +50,23 @@ describe('barrel exports', () => {
     expect(typeof FixtureManager).toBe('function');
     expect(typeof collectStream).toBe('function');
     expect(typeof overrideCapability).toBe('function');
+    expect(typeof fakeMailer).toBe('function');
+    expect(typeof fakeNotifier).toBe('function');
+    expect(typeof fakeQueue).toBe('function');
+  });
+
+  it('re-exports the recording fake types from the barrel', () => {
+    const mail: FakeMailer = fakeMailer();
+    const queue: FakeQueue = fakeQueue();
+    const notifier: FakeNotifier = fakeNotifier();
+
+    expect(mail.sent).toEqual([]);
+    expect(queue.added).toEqual([]);
+    expect(notifier.sent).toEqual([]);
+
+    const mailEntries: readonly FakeMailEntry[] = mail.sent;
+    const queueEntries: readonly FakeQueueEntry[] = queue.added;
+    expect([mailEntries, queueEntries]).toEqual([[], []]);
   });
 
   // Declared against the BARREL, not the concrete module: dropping a

@@ -429,7 +429,7 @@ export interface IDatabaseAdapter extends IOrmAdapter, Partial<ITransactionIsola
    * different tables MUST return different keys. Pure and synchronous: it must work before
    * `connect()` and after `disconnect()`, and must not throw for an entity the adapter
    * would refuse in `createDataSource`.
-   * Per-entity features (field encryption, data-change hooks) compare entity names
+   * Per-entity features (field encryption, data-change hooks, write stamps) compare entity names
    * through this key; an adapter that omits it is matched by exact name. The key reflects
    * what the adapter can see: Drizzle keys a table object by its declared schema and name,
    * so two objects for one case-insensitive table that differ only in case get two keys.

@@ -20,6 +20,7 @@ import { CAPABILITIES, composeBehaviorChain } from '@setu-ts/common';
 import { className } from '../internal.ts';
 import type { IngressMetadata } from '../metadata/metadata-store.ts';
 import { metadataStore } from '../metadata/metadata-store.ts';
+import { carrierOwner } from '../metadata/pending.ts';
 
 type Method = (...args: unknown[]) => unknown | Promise<unknown>;
 
@@ -210,6 +211,16 @@ function refuseMultipleGatewayHandlers(
 
 /** Refuses HTTP guards whose request context cannot exist on non-HTTP ingress. */
 function refuseHttpGuards(target: Constructor, entries: readonly IngressMetadata[]): void {
+  // The class-level record of the class whose ingress records `target` reads:
+  // an undecorated subclass inherits its base's `@Gateway` and handlers, so it
+  // must inherit the base's class-level declarations into these refusals too
+  // — otherwise listing the subclass opens the upgrade the base's `@Roles`
+  // refusal exists to keep closed.
+  const owner = carrierOwner(target);
+  const classRecord = metadataStore.getController(owner);
+  // An inherited declaration names the class that declares it.
+  const label =
+    owner === target ? className(target) : `${className(target)} (declared on ${className(owner)})`;
   if (entries.some((entry) => entry.kind === 'gateway')) {
     // Only the declarations a WebSocket handshake would have to honour: the
     // WebSocket handler methods, and the class itself. On a class that also
@@ -220,9 +231,7 @@ function refuseHttpGuards(target: Constructor, entries: readonly IngressMetadata
     const gateway = entries.find((entry) => entry.kind === 'gateway');
     const guarded = gateway?.kind === 'gateway' && (gateway.options?.guards?.length ?? 0) > 0;
     const declarations = [
-      ...(metadataStore.getRoutesFor(target).length === 0 || !guarded
-        ? [metadataStore.getController(target)]
-        : []),
+      ...(metadataStore.getRoutesFor(target).length === 0 || !guarded ? [classRecord] : []),
       ...entries.filter(isWebsocketEntry).map((entry) => methods.get(entry.handler)),
     ];
     for (const declaration of declarations) {
@@ -236,16 +245,16 @@ function refuseHttpGuards(target: Constructor, entries: readonly IngressMetadata
           ('scopedPermissions' in declaration && declaration.scopedPermissions !== undefined))
       ) {
         throw new Error(
-          `${className(target)} uses @Roles, @Permissions, @Public, @RequirePolicy, @ScopedRoles or ` +
+          `${label} uses @Roles, @Permissions, @Public, @RequirePolicy, @ScopedRoles or ` +
             '@ScopedPermissions on a gateway. ' +
             'Use @Gateway(path, { guards }) for handshake authorization.',
         );
       }
     }
   }
-  if ((metadataStore.getController(target)?.guards.length ?? 0) > 0) {
+  if ((classRecord?.guards.length ?? 0) > 0) {
     throw new Error(
-      `${className(target)} uses @UseGuards with non-HTTP ingress. ` +
+      `${label} uses @UseGuards with non-HTTP ingress. ` +
         'Use @UseIngressBehaviors or @UsePipelineBehaviors for the handler kind instead.',
     );
   }

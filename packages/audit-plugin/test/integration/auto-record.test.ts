@@ -1,5 +1,5 @@
 /**
- * Automatic recording of data changes through a REAL kernel app:
+ * Automatic recording of data changes (opt-in per entity) through a REAL kernel app:
  * `DatabasePlugin({ type: 'memory' })` plus `AuditPlugin({ storage:
  * 'database', options: { client }, record: { dataChanges: { entities:
  * ['orders'] } } })`, where the client writes through the SAME memory
@@ -482,7 +482,7 @@ describe('AuditPlugin record.dataChanges — real kernel app', () => {
   });
 });
 
-describe('AuditPlugin record.dataChanges — named connections (D16(b))', () => {
+describe('AuditPlugin record.dataChanges — named connections', () => {
   it('records writes from a named database connection', async () => {
     const harness = await startHarness({
       record: { entities: ['orders'], connection: 'reporting' },

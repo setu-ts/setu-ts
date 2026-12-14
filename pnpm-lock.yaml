@@ -1967,9 +1967,15 @@ importers:
       '@setu-ts/auth-plugin':
         specifier: workspace:^
         version: link:../auth-plugin
+      '@setu-ts/cache-plugin':
+        specifier: workspace:^
+        version: link:../cache-plugin
       '@setu-ts/cqrs-plugin':
         specifier: workspace:^
         version: link:../cqrs-plugin
+      '@setu-ts/database-plugin':
+        specifier: workspace:^
+        version: link:../database-plugin
       '@setu-ts/di-plugin':
         specifier: workspace:^
         version: link:../di-plugin
@@ -3586,6 +3592,15 @@ importers:
       '@setu-ts/di-plugin':
         specifier: workspace:^
         version: link:../di-plugin
+      '@setu-ts/mail-plugin':
+        specifier: workspace:^
+        version: link:../mail-plugin
+      '@setu-ts/notification-plugin':
+        specifier: workspace:^
+        version: link:../notification-plugin
+      '@setu-ts/queue-plugin':
+        specifier: workspace:^
+        version: link:../queue-plugin
       '@setu-ts/runtime':
         specifier: workspace:^
         version: link:../runtime

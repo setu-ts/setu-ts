@@ -125,14 +125,14 @@ export type TestAppOptions = TestAppFromPlugins | TestAppFromApp;
  * @example
  * ```typescript
  * // Composition root: the real app, minus the database, plus a fake mailer.
- * import { createTestApp, overrideCapability } from '@setu-ts/testing';
+ * import { createTestApp, fakeMailer, overrideCapability } from '@setu-ts/testing';
  * import { CAPABILITIES } from '@setu-ts/common';
  * import { createApp } from '../setu.config.ts';
  *
  * const app = await createTestApp({
  *   app: createApp(),
  *   without: ['database'],
- *   overrides: [overrideCapability(CAPABILITIES.MAIL, fakeMailer)],
+ *   overrides: [overrideCapability(CAPABILITIES.MAIL, fakeMailer())],
  * });
  * ```
  *

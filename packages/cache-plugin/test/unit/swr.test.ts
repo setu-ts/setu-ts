@@ -36,7 +36,7 @@ function createHarness(defaultTtl?: number): SwrHarness {
   const warnings: Array<{ message: string; meta: Record<string, unknown> }> = [];
   const service = new CacheService(backend, 'app:', defaultTtl, {
     now: (): number => wall,
-    // Every envelope write takes a fresh id (D18): a counter stands in for
+    // Every envelope write takes a fresh id: a counter stands in for
     // the runtime's uuid().
     uuid: (): string => `w-${++writes}`,
     waitUntil: (promise: Promise<unknown>): void => {
@@ -98,6 +98,97 @@ describe('CacheService stale-while-revalidate', () => {
 
     await expect(h.service.getOrSet('k', refreshFactory, OPTIONS)).resolves.toBe('new');
     expect(refreshCalls).toBe(1); // the fresh hit after the refresh did not recompute
+  });
+
+  it('a null result is a miss: nothing is stored and the next call runs the factory again', async () => {
+    const h = createHarness();
+    let calls = 0;
+    const factory = async (): Promise<string | null> => {
+      calls++;
+      return null;
+    };
+    await expect(h.service.getOrSet('k', factory, OPTIONS)).resolves.toBeNull();
+    expect(await h.backend.has('app:k')).toBe(false);
+    await expect(h.service.getOrSet('k', factory, OPTIONS)).resolves.toBeNull();
+    expect(calls).toBe(2);
+  });
+
+  it('a refresh that produces null removes the stale entry, so the next call computes afresh', async () => {
+    const h = createHarness();
+    await h.service.getOrSet('k', async (): Promise<string | null> => 'old', OPTIONS);
+    h.advance((FRESH_SECONDS + 1) * 1000);
+    await expect(
+      h.service.getOrSet('k', async (): Promise<string | null> => null, OPTIONS),
+    ).resolves.toBe('old');
+    await h.waitUntilCalls[0];
+    expect(await h.backend.has('app:k')).toBe(false);
+    let calls = 0;
+    await expect(
+      h.service.getOrSet(
+        'k',
+        async (): Promise<string | null> => {
+          calls++;
+          return 'next';
+        },
+        OPTIONS,
+      ),
+    ).resolves.toBe('next');
+    expect(calls).toBe(1);
+  });
+
+  it('refuses a result with no JSON form, as a plain write does, and stores nothing', async () => {
+    const h = createHarness();
+    const factory = async (): Promise<unknown> => undefined;
+    await expect(h.service.getOrSet('k', factory, OPTIONS)).rejects.toThrow(
+      'cache value has no JSON form (undefined)',
+    );
+    expect(await h.backend.has('app:k')).toBe(false);
+  });
+
+  it.each([
+    ['NaN', Number.NaN],
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['an invalid Date', new Date(Number.NaN)],
+  ])('a result whose JSON form is null (%s) is a miss too', async (_label, produced) => {
+    const h = createHarness();
+    let calls = 0;
+    const factory = async (): Promise<unknown> => {
+      calls++;
+      return produced;
+    };
+    await h.service.getOrSet('k', factory, OPTIONS);
+    expect(await h.backend.has('app:k')).toBe(false);
+    await h.service.getOrSet('k', factory, OPTIONS);
+    expect(calls).toBe(2);
+  });
+
+  it('a refresh producing a value with no JSON form fails even when the entry was deleted meanwhile', async () => {
+    const h = createHarness();
+    await h.service.getOrSet('k', async (): Promise<unknown> => 'stale', OPTIONS);
+    h.advance((FRESH_SECONDS + 1) * 1000);
+    await h.service.getOrSet(
+      'k',
+      async (): Promise<unknown> => {
+        await h.service.delete('k'); // the entry is gone before the refresh re-reads it
+        return undefined;
+      },
+      OPTIONS,
+    );
+    await h.waitUntilCalls[0];
+    expect(h.warnings).toHaveLength(1);
+    expect(await h.backend.has('app:k')).toBe(false);
+  });
+
+  it('a refresh producing a value with no JSON form fails: stale kept, one warn', async () => {
+    const h = createHarness();
+    await h.service.getOrSet('k', async (): Promise<unknown> => 'stale', OPTIONS);
+    h.advance((FRESH_SECONDS + 1) * 1000);
+    await expect(
+      h.service.getOrSet('k', async (): Promise<unknown> => undefined, OPTIONS),
+    ).resolves.toBe('stale');
+    await h.waitUntilCalls[0];
+    expect(h.warnings).toHaveLength(1);
+    await expect(h.service.get('k')).resolves.toBe('stale');
   });
 
   it('two concurrent stale hits start ONE refresh', async () => {

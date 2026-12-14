@@ -57,8 +57,11 @@ export type { CacheStoreType } from './interfaces/index.ts';
 /** Options for creating a cache store backend. */
 export type { CacheStoreOptions } from './interfaces/index.ts';
 
-/** Options for `CacheService.getOrSet`'s TTL and stale window. */
-export type { GetOrSetOptions } from './interfaces/index.ts';
+/**
+ * Options for `CacheService.getOrSet`'s TTL and stale window. Re-exported
+ * from `@setu-ts/common`.
+ */
+export type { GetOrSetOptions } from '@setu-ts/common';
 
 /** Options for the CachePlugin factory. */
 export type { CachePluginOptions } from './interfaces/index.ts';

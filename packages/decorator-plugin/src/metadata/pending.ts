@@ -145,6 +145,29 @@ export function takePending(target: Constructor): readonly PendingWrite[] {
 }
 
 /**
+ * Returns the class that OWNS the metadata carrier `target[Symbol.metadata]`
+ * reads.
+ *
+ * A subclass with no decorators of its own has no own `Symbol.metadata`: the
+ * read reaches its base's carrier through the constructor chain. Draining that
+ * carrier under the subclass would file the base's records on whichever class
+ * the plugin happened to read first, leaving the other with none. The drain
+ * therefore files writes under the class whose own property holds the carrier.
+ *
+ * @param target - The class being read
+ * @returns The nearest class in `target`'s chain with an OWN `Symbol.metadata`,
+ *   or `target` itself when none has one
+ */
+export function carrierOwner(target: Constructor): Constructor {
+  for (let c: unknown = target; typeof c === 'function'; c = Object.getPrototypeOf(c)) {
+    if (Object.hasOwn(c, METADATA_SYMBOL)) {
+      return c as Constructor;
+    }
+  }
+  return target;
+}
+
+/**
  * Removes and returns the deferred writes held by a metadata carrier directly.
  *
  * A class decorator must drain through this rather than through

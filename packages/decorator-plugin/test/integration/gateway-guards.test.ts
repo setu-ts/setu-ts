@@ -197,6 +197,29 @@ describe('gateway handshake guards', () => {
     }
   });
 
+  it('refuses an undecorated subclass of a gateway that declares class-level @Roles', async () => {
+    @Gateway('/admin-ws')
+    @Roles('admin')
+    class AdminGateway {
+      @OnOpen open(): void {}
+    }
+    // The subclass inherits the base's @Gateway and handlers, so it must
+    // inherit the refusal too: listing it must not open the upgrade.
+    class TenantAdminGateway extends AdminGateway {}
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        WebSocketPlugin(),
+        DecoratorPlugin({ ingress: [TenantAdminGateway] }),
+      ],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow('on a gateway');
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('still refuses authorization on the WebSocket handler of a mixed class', async () => {
     @Controller('/mixed-ws')
     @Gateway('/ws-mixed-refused')

@@ -350,8 +350,10 @@ sign-in or sign-out out of the backlog, though it is still delivered after the f
 queued, so a stop — or, on Workers, the 30 s `waitUntil` limit after the response — during a flood
 can abandon it with the remaining deliveries, and one account can fill the sign-in and sign-out
 class alone (a global `rateLimitMiddleware` keyed per client and scoped to the sign-in and logout
-paths bounds it; see auth-plugin's "Rate Limiting") — and skips this listener while one of its calls
-is past the 5000 ms limit (see auth-plugin's "Authentication events"). Each row is
+paths bounds that one account's flood only while its limit stays below the listener's sustained
+delivery rate — and does not bound the total across clients; see auth-plugin's "Rate Limiting") —
+and skips this listener while one of its calls is past the 5000 ms limit (see auth-plugin's
+"Authentication events"). Each row is
 `{ action, resource: 'session', result, userId?, metadata: { method, reason?, tenantId? } }` —
 `action` is `sign-in`, `sign-in-failed` or `sign-out`, `result` is `failure` for a refusal and
 `success` otherwise. The start refuses with `AuditRecordingUnavailableError` when nothing provides

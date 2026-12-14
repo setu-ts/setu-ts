@@ -53,31 +53,13 @@ export interface CacheStoreOptions {
 }
 
 /**
- * Options for `CacheService.getOrSet`'s third argument.
- *
- * A plain number keeps the pre-0.14.0 meaning: the TTL of the produced
- * value. Adding `staleSeconds` turns the entry into a stale-while-revalidate
- * envelope: a fresh hit returns it, a stale hit returns it while ONE
- * background refresh runs through the coalescer, and a refresh failure keeps
- * serving it.
+ * Options for `CacheService.getOrSet`'s third argument. Declared in
+ * `@setu-ts/common` beside `ICacheService` and re-exported here so
+ * the name this package has always published keeps resolving.
  *
  * @since 0.14.0
  */
-export interface GetOrSetOptions {
-  /**
-   * TTL of the produced value in seconds; falls back to the service's
-   * default TTL. A stale window needs a fresh window: `staleSeconds` with no
-   * TTL from either source throws `RangeError`.
-   */
-  readonly ttlSeconds?: number;
-  /**
-   * Length of the stale window in seconds, added to the store TTL
-   * (`ttlSeconds + staleSeconds`) so the entry outlives the window it must
-   * keep serving. Must be a finite number >= 0 or `getOrSet` throws
-   * `RangeError`; `0` makes the entry stale as soon as it is written.
-   */
-  readonly staleSeconds?: number;
-}
+export type { GetOrSetOptions } from '@setu-ts/common';
 
 /**
  * Options for the CachePlugin factory.

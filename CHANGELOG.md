@@ -278,6 +278,23 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **testing** (M151, !30) — `fakeMailer`, `fakeQueue` and `fakeNotifier` record mail, jobs and
+  notifications for capability overrides (`FakeMailer`, `FakeMailEntry`, `FakeQueue`,
+  `FakeQueueEntry`, `FakeNotifier`).
+- **decorator-plugin** (M151, !30) — `@Transactional`, `@Cacheable` and `@CacheEvict` method
+  decorators: each calls the same `transaction()`, `getOrSet()`, `delete()` and `clear()` an
+  application calls by hand, on an instance `DecoratorPlugin` built or bound; a call on any other
+  instance rejects with `DecoratedMethodUnboundError` before the method body runs.
+- **decorator-plugin** (M151, !30) — The decorators' option and type surface:
+  `TransactionalOptions`, `CacheableOptions`, `CacheEvictOptions` — the `CacheEvictByKeyOptions` /
+  `CacheEvictAllEntriesOptions` union — `CacheableMethodDecorator`, `CacheEvictMethodDecorator` and
+  `InterceptingMethodDecorator`.
+- **common** (M151, !30) — `ITransactionRunner`, the one-member transaction seam `IDatabaseService`
+  now extends, and `ICacheService`, the `getOrSet` contract `@Cacheable` resolves
+  `CAPABILITIES.CACHE` as.
+- **database-plugin** (M151, !30) — `DatabasePlugin({ stamps })`: opt-in
+  `createdAt`/`updatedAt`/`createdBy`/ `updatedBy` write stamps (`WriteStampOptions`) at the
+  repository write layer, on every adapter, matching entity names through the adapter's `entityKey`.
 - **cli** (M143k, !28) — `setu check` reports `setu.W008` when an `AGENTS.md` brief's `setu agents`
   section differs from what this CLI renders — a difference only in the heading's version stamp
   passes; `setu check --strict` fails on it.
@@ -1005,6 +1022,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **auth-plugin** (M151, !30) — `AuthPlugin` now also waits for detached account-flow deliveries
+  (password reset and email verification mail) in `onShutdown`, after the kernel's request drain, so
+  a flow a late request started is not cut off when a plugin's `onClose` closes storage.
 - **cli** (M143k, !28) — `setu build` prefixes an error line with its file and line only when the
   bundler reports one; a location-less error no longer prints a stray separator.
 - **cli** (M143k, !28) — `setu build` no longer prints the bundler's own error location; a prefix

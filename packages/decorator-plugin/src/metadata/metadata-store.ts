@@ -31,8 +31,43 @@ import type {
   WebSocketRouteOptions,
 } from '@setu-ts/common';
 
-import { takePending } from './pending.ts';
+import { carrierOwner, takePending } from './pending.ts';
 import type { HttpMethod } from '@setu-ts/common';
+// Type-only back-import (the `pending.ts` pattern): the decorators import the
+// store's bridge, so the store must not import them at runtime.
+import type { TransactionalOptions } from '../decorators/transactional.ts';
+
+/**
+ * What the start walk reads from one recorded `@Cacheable` application: the
+ * named cache, if any, and the key option. The key function's parameter tuple
+ * is the decorator factory's own type parameter, so the key is recorded
+ * erased.
+ *
+ * @since 0.14.0
+ */
+export interface RecordedCacheableOptions {
+  /** Named cache suffix; absent means the bare `CAPABILITIES.CACHE` token. */
+  readonly cache?: string;
+  /** The key option, erased: the walk refuses one that is not a function. */
+  readonly key?: unknown;
+}
+
+/**
+ * What the start walk reads from one recorded `@CacheEvict` application. A
+ * by-key application carries `key` (erased here — its parameter tuple lives
+ * on the decorator factory); the whole-instance arm carries `allEntries`;
+ * both or neither is refused at start.
+ *
+ * @since 0.14.0
+ */
+export interface RecordedCacheEvictOptions {
+  /** Named cache suffix; absent means the bare `CAPABILITIES.CACHE` token. */
+  readonly cache?: string;
+  /** The key option, erased: the walk refuses one that is not a function. */
+  readonly key?: unknown;
+  /** Present and `true` on the whole-instance arm. */
+  readonly allEntries?: true;
+}
 
 /**
  * Where a request parameter is sourced from.
@@ -434,6 +469,23 @@ export interface MethodMeta {
   scopedRoles?: ScopedRequirement;
   /** `@ScopedPermissions` (mutable twin, M110b). */
   scopedPermissions?: ScopedRequirement;
+  /**
+   * Every `@Transactional` application on this method, in application order
+   * (mutable twin). A SECOND application of the same decorator is refused at
+   * start; a single entry marks the method as intercepted, so the plugin
+   * binds every instance it builds of the class.
+   */
+  transactional?: TransactionalOptions[];
+  /**
+   * Every `@Cacheable` application on this method, in application order
+   * (mutable twin; second application refused at start).
+   */
+  cacheable?: RecordedCacheableOptions[];
+  /**
+   * Every `@CacheEvict` application on this method, in application order
+   * (mutable twin; second application refused at start).
+   */
+  cacheEvict?: RecordedCacheEvictOptions[];
 }
 
 /**
@@ -588,8 +640,19 @@ export class MetadataStore implements IMetadataStore {
    * @param target - The class being read
    */
   #drain(target: Constructor): void {
-    for (const write of takePending(target)) {
-      write(this, target);
+    // An undecorated subclass reads its base's carrier through the chain; the
+    // writes belong to the base, whichever class is read first.
+    // The method-level reads (`getMethods`, `getIngress`, `getRoutesFor`)
+    // then look the records up under that same owner, so such a subclass
+    // still sees the methods it inherits — and with them a base's `@Gateway`,
+    // which is recorded as ingress. The class-level reads stay keyed by the
+    // class (a class decorator files its records under the class it decorates
+    // when it runs); a caller that pairs a subclass's inherited ingress with
+    // its class-level declarations reads those under `carrierOwner` itself,
+    // as the ingress refusals do.
+    const owner = carrierOwner(target);
+    for (const write of takePending(owner)) {
+      write(this, owner);
     }
   }
 
@@ -755,7 +818,7 @@ export class MetadataStore implements IMetadataStore {
    */
   getIngress(target: Constructor): readonly IngressMetadata[] {
     this.#drain(target);
-    return this._ingress.get(target) ?? [];
+    return this._ingress.get(carrierOwner(target)) ?? [];
   }
 
   /**
@@ -872,7 +935,7 @@ export class MetadataStore implements IMetadataStore {
    */
   getMethods(target: Constructor): ReadonlyMap<string, MethodMeta> {
     this.#drain(target);
-    return this._methods.get(target) ?? new Map();
+    return this._methods.get(carrierOwner(target)) ?? new Map();
   }
 
   /**
@@ -887,7 +950,7 @@ export class MetadataStore implements IMetadataStore {
    */
   getRoutesFor(target: Constructor): RouteMetadata[] {
     this.#drain(target);
-    const methods = this._methods.get(target);
+    const methods = this._methods.get(carrierOwner(target));
     if (methods === undefined) {
       return [];
     }

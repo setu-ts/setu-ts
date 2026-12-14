@@ -1048,6 +1048,7 @@ bindings or use `wrangler d1 migrations`.
 | `options`    | per-arm (see `type`)                                                                                 | —           | Adapter-specific configuration.                                                                               |
 | `readiness`  | `DatabaseReadinessOptions`                                                                           | —           | Opt-in expected migration names and ledger entity; see [Migrations and readiness](#migrations-and-readiness). |
 | `encryption` | `DatabaseEncryptionOptions`                                                                          | —           | Field-level encryption for named fields; see [Field-level encryption](#field-level-encryption).               |
+| `stamps`     | `WriteStampOptions`                                                                                  | —           | Opt-in write stamps for the listed entities; see [Write stamps](#write-stamps).                               |
 
 A `name` other than `'default'` registers under `database.<name>` (e.g. `database.primary`). Note
 the **dot**, not a colon — `createCapabilityToken` rejects colons.
@@ -2324,6 +2325,60 @@ the transaction: the refusal message names the missing member, as the repository
 On an entity with field encryption, each encrypted field present in `before` or `after` is the fixed
 string `'[encrypted]'`; the value the write returns to its caller still carries the plaintext.
 
+## Write stamps
+
+`DatabasePlugin({ stamps })` opts the listed entities' writes into `createdAt`/`updatedAt` (and,
+with an `actor`, `createdBy`/`updatedBy`) stamping at the repository write layer, on every adapter —
+outer, unit-of-work, conditional and versioned writes included. `query()`, the typed Drizzle seam
+and a driver client used directly are not covered, as for the data-change hooks:
+
+```typescript
+import { DatabasePlugin } from '@setu-ts/database-plugin';
+
+export const database = DatabasePlugin({
+  type: 'memory',
+  stamps: {
+    entities: ['Post'],
+    fields: { createdAt: 'created_on' },
+    actor: () => 'system',
+    value: 'iso-string',
+  },
+});
+```
+
+Only the entities named in `stamps.entities` are stamped — the names `getRepository` receives; every
+other write runs exactly as before. Entity names are matched through the adapter's key
+(`IDatabaseAdapter.entityKey`), as field encryption and data-change hooks match them: every name
+whose key equals a listed name's key is stamped — Prisma's `'Post'` and `'post'`, a mapped table
+name, a case-folded name on D1 — and any other name is untouched. A custom adapter without
+`entityKey` is matched by exact name, so one that sends several names to one table must implement
+it. Two Drizzle table objects for one SQLite or MySQL table that differ only in letter case get two
+keys, so declare each table once. `createdAt` and `updatedAt` are on by default; `createdBy` and
+`updatedBy` are on only when `actor` is set, because the framework never guesses the current user —
+naming one without an `actor` is refused at construction, as is two enabled fields mapping to one
+column. `stamps` and `fields` must be plain objects, and `fields` accepts only `createdAt`,
+`updatedAt`, `createdBy` and `updatedBy`: a string renames the field, `false` disables it, and any
+other member is refused at construction — a typo such as `createAt` would otherwise leave the real
+field stamped over the application's own value. A malformed option is refused at `DatabasePlugin`
+construction — and at a per-tenant `databases(tenant)` build — never at the first write.
+
+A `create` sets every enabled field, OVERWRITING caller-supplied values, so a request body passed
+straight to `create` cannot forge attribution. An `update`/`updateWhere` sets `updatedAt`/
+`updatedBy` and removes caller-supplied creation attribution at the ENABLED fields' names only: a
+disabled `createdAt` (or a `*By` with no `actor`) is not a stamp field, so the application owns that
+column and its value passes through on update exactly as on create. `actor()` is called at most once
+per write, and an `undefined` answer — no signed-in user, a background job — leaves the `*By` fields
+unset rather than forged. Time is read once per write from the runtime's clock. The caller's data
+object is never mutated: the layer stamps a copy. Stamped values reach the data-change hooks'
+`after`.
+
+`value` is the form a timestamp is written in: `'date'` (a `Date`, the default), `'iso-string'` or
+`'epoch-ms'`. D1's `bind()` takes primitives, so a D1 deployment needs `'iso-string'` or
+`'epoch-ms'`.
+
+A database-per-tenant service is built only from the options `databases(tenantId)` returns, so the
+root `stamps` option does not reach it: return `stamps` in each tenant's options as well.
+
 ## Exports
 
 | Export                                    | Kind      |
@@ -2529,6 +2584,7 @@ string `'[encrypted]'`; the value the write returns to its caller still carries 
 | `VersionedDeletable`                      | interface |
 | `VersionedWritable`                       | interface |
 | `VersionedWriteOptions`                   | interface |
+| `WriteStampOptions`                       | interface |
 | `BigtableAdapterOptions`                  | type      |
 | `BigtableFilter`                          | type      |
 | `BigtableMutation`                        | type      |
