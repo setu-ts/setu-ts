@@ -18,6 +18,7 @@ export const SCRIPT_TARGETS: readonly string[] = [
   'scripts/version-sweep.ts',
   'scripts/check-since-tags.ts',
   'scripts/check-changelog-coverage.ts',
+  'scripts/check-third-party-code.ts',
   'scripts/changelog-prs.ts',
   'scripts/node-manifests.ts',
   'scripts/node-build-gate.ts',

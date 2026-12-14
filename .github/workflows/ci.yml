@@ -79,7 +79,7 @@ jobs:
   # under the one required check name. Every package measures and enforces its
   # own per-file coverage in its own Vitest run. The CLI splits within one member:
   # its four blobs are merged by cli-coverage, which enforces full per-file coverage.
-  #   static     — format, lint, type check, docs, examples, async guard
+  #   static     — format, lint, type check, docs, examples, async guard, third-party code
   #   cli-1..4   — isolated CLI suites split by Vitest, with merged coverage
   #   messaging  — messaging-plugin, the second longest
   #   packages   — every other member (a new member lands here by default)
@@ -510,6 +510,12 @@ jobs:
       - name: Documentation check
         if: matrix.shard == 'static'
         run: pnpm run check:docs
+
+      # Another project's copyright or licence text in a published package
+      # must be approved, credited and not copyleft (scripts/check-third-party-code.ts).
+      - name: Third-party code check
+        if: matrix.shard == 'static'
+        run: pnpm run check:third-party
 
       - name: Example applications
         if: matrix.shard == 'static'
