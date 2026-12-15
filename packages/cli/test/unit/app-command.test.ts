@@ -966,7 +966,7 @@ describe('runAppCommand', () => {
       await h.run(['app', 'orders']);
       const main = h.fs.read('/ws/apps/orders/main.ts');
       expect(main).toContain(`import { SERVICE_PORT } from './${DISCOVERY_MODULE}';`);
-      expect(main).toContain('await app.start({ port: SERVICE_PORT });');
+      expect(main).toContain('await app.start({ port: SERVICE_PORT, drainTimeoutMs: 10_000 });');
       expect(h.fs.read(`/ws/apps/orders/${DISCOVERY_MODULE}`)).toContain(
         'export const SERVICE_PORT = 3000;',
       );

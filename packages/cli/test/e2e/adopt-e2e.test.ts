@@ -105,9 +105,12 @@ describe('setu adopt on a real scaffold', () => {
 
     const member = `${project}/apps/svc`;
     // The entry the CLI rendered is the one the rewrite matches — no hand edit.
+    // The drain bound the render carries stays in the rewritten start call.
     const main = await nodeFs.readFile(`${member}/main.ts`, 'utf8');
     expect(main).toContain(`import { ${SERVICE_PORT_EXPORT} } from '${DISCOVERY_SPECIFIER}';`);
-    expect(main).toContain(`await app.start({ port: ${SERVICE_PORT_EXPORT} });`);
+    expect(main).toContain(
+      `await app.start({ port: ${SERVICE_PORT_EXPORT}, drainTimeoutMs: 10_000 });`,
+    );
     expect(out.join('\n')).not.toContain('port yourself');
 
     // The dotenv pair moved with the member; nothing is left at the root.

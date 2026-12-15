@@ -450,26 +450,59 @@ The framework itself still does not install it: a library that grabs process sig
 effect at import time. The handler goes through `IRuntimeServices.onSignal`, which is absent where
 no signal can be caught (Windows, Cloudflare Workers), so the same block runs on Node, Deno and Bun.
 
-This is what a generated `main.ts` carries, and what to add to an entry you wrote:
+This is what a generated `main.ts` carries, and what to add to an entry you wrote. It is the Node
+and Bun entry; the generated Deno entry is the same without the `console.log('Listening on …')`
+line, because Deno's own `serve` prints it:
 
 ```typescript
-const runtime = createRuntimeServices();
-const app = createApp();
-await app.start({ port });
+import { createApp } from './setu.config.ts';
+import { createRuntimeServices } from '@setu-ts/runtime';
+import { StartCancelledError } from '@setu-ts/kernel';
+import { CAPABILITIES, describeError } from '@setu-ts/common';
+import type { ILogger } from '@setu-ts/common';
 
-for (const signal of ['SIGTERM', 'SIGINT'] as const) {
-  runtime.onSignal?.(signal, () => {
-    // A rejecting onShutdown hook makes stop() reject; without .catch the process dies with
-    // an unhandled rejection instead of reporting why.
-    void app
-      .stop()
-      .then(() => runtime.exit(0))
-      .catch((error: unknown) => {
-        console.error('Graceful shutdown failed:', error);
-        runtime.exit(1);
-      });
-  });
+// Built before the application, because the port is needed at start() and
+// plugins do not register until then. Safe to hold alongside the application's
+// own instance: runtime services are a stateless facade over platform globals.
+const runtime = createRuntimeServices();
+
+// Report startup failures without dumping error properties that may carry secrets.
+async function boot() {
+  const app = await createApp();
+
+  // Install before start() so a signal can cancel startup.
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
+    runtime.onSignal?.(signal, () => {
+      const logger = app.services.has(CAPABILITIES.LOGGER)
+        ? app.services.get<ILogger>(CAPABILITIES.LOGGER)
+        : undefined;
+      const stopping = app.stop();
+      void stopping
+        .then(async () => {
+          // Let the startup catch report cancellation before exiting.
+          await startup;
+          runtime.exit(0);
+        })
+        .catch((error: unknown) => {
+          if (logger !== undefined) logger.error('Graceful shutdown failed', { error });
+          else console.error(`Graceful shutdown failed: ${describeError(error)}`);
+          runtime.exit(1);
+        });
+    });
+  }
+  await app.start({ port: Number(runtime.env.PORT || '3000'), drainTimeoutMs: 10_000 });
+  console.log(`Listening on http://localhost:${Number(runtime.env.PORT || '3000')}/`);
 }
+
+const startup = boot().catch((error: unknown) => {
+  if (error instanceof StartCancelledError) {
+    console.info('Startup cancelled by a stop signal.');
+    return;
+  }
+  console.error(`Startup failed: ${describeError(error)}`);
+  return runtime.exit(1);
+});
+await startup;
 ```
 
 With the handler in place the same container exits **0** rather than 143. Every example the
@@ -497,10 +530,10 @@ its deadline. An ordinary application 503 has no such guarantee.
    `onStopping` hook waits for the queue's running jobs first — up to
    `QueuePluginOptions.drainTimeoutMs` (default 10000) — before the HTTP drain. Budget the two
    drains and the hooks together: queue `drainTimeoutMs` + kernel `drainTimeoutMs` + hooks ≤ grace −
-   pre-stop, adding the bound of every named `QueuePlugin` (they drain one after another). On the
-   generated manifests with one queue, keep both drains at their 10 000 ms defaults (10 + 10 + 5 =
-   25 s); the 20 000 ms kernel figure holds only without `QueuePlugin` (`PUBLIC_API.md`, "The two
-   drain numbers, in one place").
+   pre-stop, adding the bound of every named `QueuePlugin` (they drain one after another). The
+   generated entry passes 10 000 ms for the kernel drain, so on the generated manifests with one
+   queue the whole budget fits: queue 10 s + kernel 10 s + 5 s hooks = 25 s = 30 s grace − 5 s
+   pre-stop, with or without `QueuePlugin` (`PUBLIC_API.md`, "The two drain numbers, in one place").
 5. If the process has not exited after `terminationGracePeriodSeconds` (default 30), it is killed.
 
 Keep `preStopSleepSeconds` comfortably below `terminationGracePeriodSeconds`.

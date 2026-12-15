@@ -208,6 +208,7 @@ import {
   lexImportSpecifiers,
 } from '../utils/import-specifiers.ts';
 import { reindentLiteral } from '../templates/plugin-args.ts';
+import { RUNTIME_WIRING } from '../templates/rest.ts';
 
 /** What `runAddCommand` reaches the outside world through. */
 export interface AddCommandDependencies extends IProjectLockDependencies {
@@ -605,11 +606,11 @@ function registrationLine(
     return "ServiceDiscoveryPlugin({ provider: 'static', services: {} })";
   }
   if (bare === 'cloudflare-plugin') {
-    // M113d §3.8: `setu add cloudflare` is accepted only on cloudflare-workers,
-    // whose generated factory takes the platform sink as its second parameter.
-    // The spread is required under `exactOptionalPropertyTypes`: `setu commands`
-    // calls the factory with no `waitUntil`.
-    return 'CloudflarePlugin({ env, ...(waitUntil ? { waitUntil } : {}) })';
+    // `setu add cloudflare` is accepted only on cloudflare-workers, whose
+    // generated factory passes the platform sink to RuntimePlugin, so the
+    // plugin needs only `env`. A config whose RuntimePlugin does not receive
+    // the sink gets the explicit form printed as the alternative.
+    return 'CloudflarePlugin({ env })';
   }
   return undefined;
 }
@@ -1808,20 +1809,16 @@ export function withPluginWiring(
   return withRegistration(source, bare, seam, args, false, extraImports);
 }
 
-/** The options the Workers factory passes CloudflarePlugin: its env and platform sink. */
+/** The explicit sink used by older scaffolds whose runtime receives only env. */
 const CLOUDFLARE_ARGS = '{ env, ...(waitUntil ? { waitUntil } : {}) }';
 
+/** The explicit-sink registration printed for a config the command cannot edit. */
+const CLOUDFLARE_SINK_CALL = `CloudflarePlugin(${CLOUDFLARE_ARGS})`;
+
 /**
- * Registers CloudflarePlugin in a generated Workers config and renames the
- * factory's unread `_waitUntil` parameter to the `waitUntil` the call reads.
- *
- * Both happen or neither does: the rename alone would leave `waitUntil` unread,
- * which the project's lint refuses, and the call alone reads a name the factory
- * does not declare. So `createApp` must take `env` first and declare the
- * parameter once, as `_waitUntil?:` or already as `waitUntil?:`, with no other
- * `waitUntil` or `_waitUntil` in the code. A project scaffolded before 0.10.0,
- * with no such parameter, and a starter-composed config get the printed
- * guidance instead.
+ * Registers CloudflarePlugin in a classified Workers config. Current scaffolds
+ * supply waitUntil through RuntimePlugin. Older scaffolds use the explicit
+ * sink and may need the factory parameter and its JSDoc renamed.
  *
  * @param source - Existing `setu.config.ts` contents
  * @returns The updated config, or `undefined` when the shape is not certain
@@ -1831,10 +1828,10 @@ export function withCloudflareWiring(source: string): string | undefined {
   if (scope === undefined) return undefined;
   const { code } = scope;
   const names = [...code.matchAll(/(?<![\w$.])_?waitUntil(?![\w$])/g)];
-  if (names.length !== 1 || !/^\?\s*:/.test(code.slice(names[0]!.index + names[0]![0].length)))
+  const parameter = names[0];
+  if (parameter === undefined || !/^\?\s*:/.test(code.slice(parameter.index + parameter[0].length)))
     return undefined;
-  const at = names[0]!.index;
-  // `createApp`'s own parameter list, which must also declare the `env` the call reads.
+  const at = parameter.index;
   const parameters = code.slice(scope.header, scope.start);
   if (
     at < scope.header ||
@@ -1842,9 +1839,20 @@ export function withCloudflareWiring(source: string): string | undefined {
     !/^export function createApp\s*\(\s*env(?![\w$])/.test(parameters)
   )
     return undefined;
-  if (names[0]![0] === 'waitUntil')
+
+  if (parameter[0] === 'waitUntil' && names.length === 3) {
+    const binding = providerBinding(source, RUNTIME_WIRING.pkg, RUNTIME_WIRING.symbol);
+    if (binding === undefined || hasNonImportBinding(source, [binding]) !== false) return undefined;
+    const calls = callArguments(code.slice(scope.start, scope.end), binding);
+    const compact = (args: string): string => args.replaceAll(/\s/g, '').replaceAll(/,}/g, '}');
+    if (calls.length === 1 && compact(calls[0]!) === compact(RUNTIME_WIRING.workersArgs!)) {
+      return withRegistration(source, 'cloudflare-plugin', undefined, '{ env }');
+    }
+  }
+
+  if (names.length !== 1) return undefined;
+  if (parameter[0] === 'waitUntil')
     return withRegistration(source, 'cloudflare-plugin', undefined, CLOUDFLARE_ARGS);
-  // The factory's JSDoc names the parameter too; its tag follows the rename.
   const renamed = `${source.slice(0, at)}${source.slice(at + 1)}`;
   const tags = renamed.split('@param _waitUntil ');
   return withRegistration(
@@ -2953,7 +2961,7 @@ function backendRegistration(
       mongodb: '{ url: databaseUrl, collections: {} }',
       dynamodb: '{ region, entities: {} }',
       cosmos: '{ endpoint, key, database, containers: {} }',
-      bigtable: '{ projectId, instance, tables: {} }',
+      bigtable: '{ projectId, instance, apiEndpoint, tables: {} }',
     };
     if (options[arm]) return `DatabasePlugin({ type: '${arm}', options: ${options[arm]} })`;
   }
@@ -3105,6 +3113,32 @@ const ARM_PLUGINS: Readonly<Record<string, string>> = {
 };
 
 /**
+ * The notes a database arm's printed registration carries after it. The
+ * Bigtable arm names where `apiEndpoint` comes from on the emulator: an
+ * endpoint turns the SDK's client-side metrics off, which need Google
+ * credentials the emulator host has none of (bigtable-client, the emulator
+ * detection). The DynamoDB and Bigtable arms name the readiness probe they
+ * have only once an entity or table exists, because `readinessEntity`
+ * defaults to the first entry of `entities`/`tables` and with neither the
+ * adapter has no probe.
+ *
+ * @param arm - The `--type` arm the request selected
+ * @returns The lines to print under the registration, in print order
+ */
+function backendArmNotes(arm: string): readonly string[] {
+  if (arm === 'dynamodb')
+    return [
+      '  With entities: {} empty, /ready has no probe: name readinessEntity or register the first entity.',
+    ];
+  if (arm === 'bigtable')
+    return [
+      "  Set apiEndpoint from BIGTABLE_EMULATOR_HOST when it is set (127.0.0.1:8086 for cbtemulator); an endpoint turns the SDK's client-side metrics off, so a project on the emulator does not exit after 60 s on a host without Google credentials.",
+      '  With tables: {} empty, /ready has no probe: name readinessEntity or register the first entity.',
+    ];
+  return [];
+}
+
+/**
  * The registration line for a chosen backend: the starter's own option when a
  * composing starter owns the plugin, otherwise the plugin call.
  */
@@ -3112,13 +3146,18 @@ function backendGuidance(
   line: string,
   config: string | undefined,
   bare: string,
+  arm: string,
 ): readonly string[] {
   const owner = config === undefined ? undefined : composingStarter(config)?.arms.get(bare);
   const value = line.slice(line.indexOf('(') + 1, -1);
   const imports = registrationImports(owner === undefined ? line : value, bare).filter(
     (entry) => owner === undefined || !entry.includes(`'@setu-ts/${bare}'`),
   );
-  return [`  In setu.config.ts: ${owner === undefined ? line : `${owner}: ${value}`}`, ...imports];
+  return [
+    `  In setu.config.ts: ${owner === undefined ? line : `${owner}: ${value}`}`,
+    ...imports,
+    ...backendArmNotes(arm),
+  ];
 }
 
 /**
@@ -5793,7 +5832,8 @@ async function addOne(
     // A backend chosen for an installed plugin still needs its registration.
     const backendLine = backendRegistration(bare, backendArm, runtime);
     if (backendLine !== undefined)
-      for (const guidance of backendGuidance(backendLine, configSource, bare)) deps.log(guidance);
+      for (const guidance of backendGuidance(backendLine, configSource, bare, backendArm))
+        deps.log(guidance);
     // A different backend on re-run is reported — the comparison speaks for a
     // package the developer gave an arm flag for, when the printed registration
     // does not already carry it. Nothing is written; exit 0.
@@ -6022,7 +6062,8 @@ async function addOne(
         optionCallWritten,
       );
     else if (backendLine !== undefined && wiredArm === undefined)
-      for (const guidance of backendGuidance(backendLine, configSource, bare)) deps.log(guidance);
+      for (const guidance of backendGuidance(backendLine, configSource, bare, backendArm))
+        deps.log(guidance);
     else if (rewroteBareCall !== undefined && configWired)
       deps.log(
         say(
@@ -6088,6 +6129,13 @@ async function addOne(
       deps.log(
         "  The idle timeout closes a client that does not answer the server's ping; the @setu-ts/sdk realtime client answers it.",
       );
+    // Rooms on Workers need the Durable Object backplane, the same arm the
+    // realtime-backplane restriction names; the note repeats it beside the
+    // registration, because single-socket routes work without it.
+    if (bare === 'websocket-plugin' && runtime === 'cloudflare-workers')
+      deps.log(
+        "  On Workers, a room needs the realtime backplane: register CloudflarePlugin({ env, durableObject: { binding: 'REALTIME', topic: '<topic>' } }) and export RealtimeBackplaneObject; without it ws.room() throws WebSocketRoomsUnavailableError, while single-socket routes keep working (cloudflare-plugin README, Durable Objects — realtime backplane).",
+      );
     // The pool registers on Workers like anywhere, but a Worker has no threads
     // for it to run on: the note names what the registration cannot do there.
     if (bare === 'worker-pool-plugin' && runtime === 'cloudflare-workers')
@@ -6108,26 +6156,20 @@ async function addOne(
       );
     }
     if (bare === 'cloudflare-plugin') {
-      // The generated factory names its second parameter `_waitUntil` while nothing
-      // reads it (an unread parameter must be underscored to pass the project's own
-      // lint). `withCloudflareWiring` renames it as it inserts the call that reads
-      // it; a config it cannot edit, such as one scaffolded before 0.10.0 with no
-      // such parameter, gets both steps as guidance.
       if (configWired) {
         deps.log(
           say(
-            "  Registered CloudflarePlugin in setu.config.ts; createApp's sink parameter is now 'waitUntil', which the call reads.",
-            "  Would register CloudflarePlugin in setu.config.ts; createApp's sink parameter would become 'waitUntil', which the call reads.",
+            '  Registered CloudflarePlugin in setu.config.ts.',
+            '  Would register CloudflarePlugin in setu.config.ts.',
           ),
         );
-      } else {
+      } else if (!existingCall) {
+        // Only beside the printed registration: a config that already calls
+        // the plugin would boot with a duplicate plugin name from a second one.
         deps.log(
-          "  In createApp (setu.config.ts), rename the '_waitUntil' parameter to 'waitUntil'.",
+          `  If RuntimePlugin does not receive waitUntil, register ${CLOUDFLARE_SINK_CALL} instead, and rename the '_waitUntil' parameter to 'waitUntil' if needed.`,
         );
-        deps.log('  No such parameter (a project scaffolded before 0.10.0)? Add it as the second');
-        deps.log(
-          '  parameter, as docs/upgrading.md describes ("Workers projects: thread waitUntil").',
-        );
+        deps.log('  If your factory lacks a sink parameter, see docs/upgrading.md.');
       }
       deps.log(
         '  To consume a queue or a Cron Trigger, add a `queue` or `scheduled` export to src/index.ts through withApplication — wrangler.toml shows both.',

@@ -39,7 +39,7 @@ export function getSession(context: AppLoadContext): ISession {
  * — which ship to the browser — never import a server-only module.
  */
 export function getCsrfToken(context: AppLoadContext): string {
-  return requireValue(context.get(csrfContext), 'CSRF token');
+  return requireValue(context.get(csrfContext), 'CSRF token')();
 }
 
 /**

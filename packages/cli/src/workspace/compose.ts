@@ -251,13 +251,20 @@ export function renderDockerfile(profile: WorkspaceRuntimeProfile, workspace = t
 # below, so the image cannot be built from code its check refuses. main.dev.ts
 # is excluded from the build context (.dockerignore), so it is dropped from this
 # stage's copy of the check task, which is discarded with the stage.
-# The check runs in a RUN without the secret mount, so the unlocked CLI
-# it runs (\`deno run --no-lock npm:@setu-ts/cli@<exact>\`) never executes beside
-# the registry token. Every fetch that needs the token happens in the first RUN,
-# before any project code runs, and executes nothing: \`deno install\` for a
-# member with a frontend (its locked dependencies), otherwise main.ts and
-# setu.config.ts's graph, plus the CLI's exact specifier read from the check
-# task. Each runs with \`--node-modules-dir=none\`, which fills only the global
+# The check runs in a RUN without the secret mount, so the locked CLI it
+# runs (\`deno run --allow-read --allow-env --allow-run --allow-sys
+# npm:@setu-ts/cli check\`) never executes beside the registry token: the
+# member's import map resolves that bare specifier to its exact pin, and the
+# first RUN caches that pin through the project's lock (in a workspace that is
+# the root's deno.lock, which the stage's first COPY puts beside the root
+# deno.json; a member has no lock of its own), so the token-less check stage's
+# locked run finds the same dependency versions deno.lock records. A member
+# without the pin caches no CLI; older projects follow the upgrade step. Every
+# fetch that needs the token happens in the first RUN, before any project code
+# runs, and executes nothing: \`deno install\` for a member with a frontend (its
+# locked dependencies), otherwise main.ts and setu.config.ts's graph, plus the
+# CLI's pin. Each runs with
+# \`--node-modules-dir=none\`, which fills only the global
 # cache: Deno runs lifecycle scripts only into a node_modules directory, so even
 # a package the project approves with \`allowScripts\` runs nothing beside the
 # token (Deno reports "Ignored build scripts"). The same RUN copies the npmrc's
@@ -276,10 +283,10 @@ COPY lib[s] ./${LIBS_DIR}/
 COPY ${MEMBERS_DIR}/\${MEMBER} ./${MEMBERS_DIR}/\${MEMBER}
 WORKDIR /srv/${MEMBERS_DIR}/\${MEMBER}
 ARG NPM_CONFIG_REGISTRY=
-RUN ${NPMRC_MOUNT} printf '%s' 'import { parse } from "jsr:@std/jsonc@1.0.3"; for (const name of ["deno.json", "deno.jsonc"]) { let source; try { source = Deno.readTextFileSync(name); } catch (error) { if (error instanceof Deno.errors.NotFound) continue; throw error; } const manifest = parse(source); for (const task of ["build", "check"]) { if (manifest.tasks && task in manifest.tasks) Deno.writeTextFileSync(".setu-" + task + "-task", ""); } if (manifest.tasks && typeof manifest.tasks.check === "string" && manifest.tasks.check.includes(" main.dev.ts")) { manifest.tasks.check = manifest.tasks.check.replaceAll(" main.dev.ts", ""); Deno.writeTextFileSync(name, JSON.stringify(manifest)); } if (manifest.tasks && typeof manifest.tasks.check === "string" && manifest.tasks.check.includes("npm:@setu-ts/cli@")) Deno.writeTextFileSync(".setu-check-cli", manifest.tasks.check.slice(manifest.tasks.check.indexOf("npm:@setu-ts/cli@")).split(" ")[0]); break; }' | DENO_DIR=/tmp/.setu-build-cache deno run --no-config --no-lock --no-prompt --allow-read=./deno.json,./deno.jsonc --allow-write=./.setu-build-task,./.setu-check-task,./.setu-check-cli,./deno.json,./deno.jsonc - && if [ -z "$NPM_CONFIG_REGISTRY" ]; then unset NPM_CONFIG_REGISTRY; fi && if [ -f .setu-build-task ]; then deno install --node-modules-dir=none; elif [ -f .setu-check-task ]; then deno cache --node-modules-dir=none main.ts setu.config.ts; fi && if [ -f .setu-check-cli ]; then deno cache --no-lock --node-modules-dir=none "$(cat .setu-check-cli)"; fi && ${NPMRC_REGISTRIES}
+RUN ${NPMRC_MOUNT} printf '%s' 'import { parse } from "jsr:@std/jsonc@1.0.3"; for (const name of ["deno.json", "deno.jsonc"]) { let source; try { source = Deno.readTextFileSync(name); } catch (error) { if (error instanceof Deno.errors.NotFound) continue; throw error; } const manifest = parse(source); for (const task of ["build", "check"]) { if (manifest.tasks && task in manifest.tasks) Deno.writeTextFileSync(".setu-" + task + "-task", ""); } if (manifest.tasks && typeof manifest.tasks.check === "string" && manifest.tasks.check.includes(" main.dev.ts")) { manifest.tasks.check = manifest.tasks.check.replaceAll(" main.dev.ts", ""); Deno.writeTextFileSync(name, JSON.stringify(manifest)); } { const pinned = manifest.imports && typeof manifest.imports["npm:@setu-ts/cli"] === "string" && manifest.imports["npm:@setu-ts/cli"].startsWith("npm:@setu-ts/cli@") ? manifest.imports["npm:@setu-ts/cli"] : null; if (pinned !== null) Deno.writeTextFileSync(".setu-check-cli", pinned); } break; }' | DENO_DIR=/tmp/.setu-build-cache deno run --no-config --no-lock --no-prompt --allow-read=./deno.json,./deno.jsonc --allow-write=./.setu-build-task,./.setu-check-task,./.setu-check-cli,./deno.json,./deno.jsonc - && if [ -z "$NPM_CONFIG_REGISTRY" ]; then unset NPM_CONFIG_REGISTRY; fi && if [ -f .setu-build-task ]; then deno install --node-modules-dir=none; elif [ -f .setu-check-task ]; then deno cache --node-modules-dir=none main.ts setu.config.ts; fi && if [ -f .setu-check-cli ]; then deno cache --node-modules-dir=none "$(cat .setu-check-cli)"; fi && ${NPMRC_REGISTRIES}
 RUN cp /tmp/.setu-npmrc /root/.npmrc && if [ -z "$NPM_CONFIG_REGISTRY" ]; then unset NPM_CONFIG_REGISTRY; fi && if [ -f .setu-build-task ]; then deno install --cached-only && deno task build; else mkdir -p build; fi
 
-# The check runs in a stage of its own: whatever its unlocked CLI writes stays
+# The check runs in a stage of its own: whatever its CLI writes stays
 # here. The final stage copies build/ from the frontend stage above and nothing
 # from this one; it only bind-mounts this stage's marker for one no-op step,
 # which is what makes BuildKit run the check.

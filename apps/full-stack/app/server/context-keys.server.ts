@@ -31,10 +31,11 @@ export const requestIdContext = contextKeyFor<string | null>('app.request-id', n
 export const sessionContext = contextKeyFor<ISession | null>('app.session', null);
 
 /**
- * The CSRF token for the current request, for embedding in a form; set in
- * `setu.config.ts`. The check itself lives in the session plugin's middleware.
+ * The CSRF token for the current request, as a getter; set in `setu.config.ts`.
+ * A request that never renders a form never calls it, so it sets no cookie;
+ * the check itself lives in the session plugin's middleware.
  */
-export const csrfContext = contextKeyFor<string | null>('app.csrf', null);
+export const csrfContext = contextKeyFor<(() => string) | null>('app.csrf', null);
 
 /**
  * The signed-in user, on the routes `requireUser` guards. Set by that route

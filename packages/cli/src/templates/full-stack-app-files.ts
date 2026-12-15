@@ -1,5 +1,5 @@
 /**
- * The `app/` tree emitted by the `full-stack` template (M130 §3.3).
+ * The `app/` tree and public assets emitted by the `full-stack` template (M130 §3.3).
  *
  * `app/` is pages only: `routes/`, `components/`, client-safe `lib/` and
  * server-only `server/` glue (the session, the CSRF token, the signed-in user,
@@ -72,6 +72,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
         />
         <meta charSet='utf-8' />
         <meta name='viewport' content='width=device-width, initial-scale=1' />
+        <link rel='icon' href='/favicon.svg' type='image/svg+xml' />
         <Meta />
         <Links />
       </head>
@@ -125,6 +126,18 @@ import { NonceContext } from '~/lib/nonce.ts';
 import { requestIdContext } from '~/server/context-keys.server.ts';
 
 /**
+ * How long React Router streams loader data before it stops, in milliseconds.
+ *
+ * The bound covers a loader promise that is RETURNED — deferred data the page
+ * streams with \`<Await>\`: the render is aborted one second later, so such a
+ * promise cannot hold the response open. A loader that AWAITS a promise that
+ * never settles never returns, so it holds the request before this module
+ * runs, and the bound does not reach it. React Router reads this export from
+ * this module; raise it for a page that legitimately streams for longer.
+ */
+export const streamTimeout = 5_000;
+
+/**
  * Server entry.
  *
  * The response body is a ReadableStream, which the framework passes through
@@ -138,6 +151,15 @@ import { requestIdContext } from '~/server/context-keys.server.ts';
  * drop the await for browser requests and keep it for crawlers, which need the
  * finished markup.
  *
+ * Every failure answers 500 and is logged exactly once. An error reported after
+ * the shell exists is logged straight away; an error before the shell is kept
+ * and logged the moment the shell resolves. That case is real: a component
+ * that throws inside a \`<Suspense>\` boundary before the shell is ready makes
+ * React render the fallback and the render RESOLVE — no rejection, so React
+ * Router reports nothing. A render that does reject (a throw outside any
+ * boundary) is reported by React Router itself, and this module stays out of
+ * that path — one failure, one log line.
+ *
  * The Content-Security-Policy nonce comes from the security headers in
  * setu.config.ts. React Router puts it on <Scripts>, <Links> and
  * <ScrollRestoration>; NonceContext hands it to the inline theme script.
@@ -150,6 +172,17 @@ export default async function handleRequest(
   loadContext: AppLoadContext,
 ): Promise<Response> {
   let didError = false;
+  let shellRendered = false;
+  // Errors onError received before the shell resolved. A component that throws
+  // inside a <Suspense> boundary before the shell is ready produces one: React
+  // renders the fallback and the render RESOLVES, so React Router reports
+  // nothing and these would go unlogged. They are logged once the shell exists.
+  const earlyErrors: unknown[] = [];
+  // React calls onError once per pending <Suspense> boundary, and a render
+  // timeout hands the SAME abort reason to every boundary still in flight.
+  // Each distinct error value is reported once per request; the repeats are
+  // the one failure re-reported, not new ones.
+  const reportedErrors = new Set<unknown>();
   const nonce = loadContext.get(cspNonceContext) ?? undefined;
   // Spread, not \`nonce={nonce}\`: without a CSP nonce the prop is left out.
   const nonceProps = nonce === undefined ? {} : { nonce };
@@ -160,12 +193,35 @@ export default async function handleRequest(
     </NonceContext>,
     {
       ...nonceProps,
-      signal: request.signal,
-      onError() {
+      // The client leaving aborts request.signal; a RETURNED loader promise
+      // (deferred data) is cut one second after React Router stops streaming
+      // loader data. A loader that AWAITS a promise that never settles holds
+      // the request before this entry runs, and the bound does not reach it.
+      signal: AbortSignal.any([request.signal, AbortSignal.timeout(streamTimeout + 1_000)]),
+      onError(error) {
+        // The client left: not a fault, and the kernel logs the request as 499.
+        if (request.signal.aborted) return;
+        // One failure, one log line: the same error value re-reported through
+        // another pending boundary is dropped here.
+        if (reportedErrors.has(error)) return;
+        reportedErrors.add(error);
         didError = true;
+        // After the shell, this module reports the failure. Before it, the
+        // error is kept: a Suspense-boundary throw before the shell resolves
+        // the render without a React Router report, while a render that
+        // REJECTS (a throw outside any boundary) is reported by React Router
+        // itself — logging that case here as well would double-log it.
+        if (shellRendered) handleError(error, { request, context: loadContext });
+        else earlyErrors.push(error);
       },
     },
   );
+  shellRendered = true;
+  // The shell resolved, so no rejection report from React Router can follow:
+  // report each kept pre-shell error once, oldest first.
+  for (const early of earlyErrors) {
+    handleError(early, { request, context: loadContext });
+  }
 
   await stream.allReady;
 
@@ -282,10 +338,11 @@ export const requestIdContext = contextKeyFor<string | null>('app.request-id', n
 export const sessionContext = contextKeyFor<ISession | null>('app.session', null);
 
 /**
- * The CSRF token for the current request, for embedding in a form; set in
- * \`setu.config.ts\`. The check itself lives in the session plugin's middleware.
+ * The CSRF token for the current request, as a getter; set in
+ * \`setu.config.ts\`. A request that never renders a form never calls it, so it
+ * sets no cookie; the check itself lives in the session plugin's middleware.
  */
-export const csrfContext = contextKeyFor<string | null>('app.csrf', null);
+export const csrfContext = contextKeyFor<(() => string) | null>('app.csrf', null);
 
 /**
  * The signed-in user, on the routes \`requireUser\` guards. Set by that route
@@ -336,7 +393,7 @@ export function getSession(context: AppLoadContext): ISession {
  * — which ship to the browser — never import a server-only module.
  */
 export function getCsrfToken(context: AppLoadContext): string {
-  return requireValue(context.get(csrfContext), 'CSRF token');
+  return requireValue(context.get(csrfContext), 'CSRF token')();
 }
 
 /**
@@ -840,7 +897,20 @@ export default function LoginRoute() {
 `;
 
 /**
- * Every file under `app/`, in the order they are written.
+ * The browser tab icon, served by the platform from `public/`.
+ *
+ * A plain shape with no external references, so it renders under the
+ * template's Content Security Policy.
+ */
+const faviconSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="Setu-TS">
+  <rect width="32" height="32" rx="7" fill="#0f172a" />
+  <path d="M8 22 16 10l8 12H8z" fill="#38bdf8" />
+</svg>
+`;
+
+/**
+ * Every file the full-stack app ships — the `app/` tree and its public assets
+ * — in the order they are written.
  *
  * Exported as data so the template stays declarative and a test can assert the
  * emitted path set — including the modules that must NOT be here, because a
@@ -864,6 +934,7 @@ export const FULL_STACK_APP_FILES: readonly GeneratedFile[] = [
   { path: 'app/routes/_app/products._index.tsx', contents: productsRoute },
   { path: 'app/routes/_app/logout.tsx', contents: logoutRoute },
   { path: 'app/routes/_auth/login.tsx', contents: loginRoute },
+  { path: 'public/favicon.svg', contents: faviconSvg },
 ];
 
 /**
@@ -1023,5 +1094,10 @@ attaches it; export it from a layout module to guard every route in that group.
 Import workspace libraries from \`.server.ts\` modules and \`setu.config.ts\`. The SSR build leaves
 their declared package names external so the server runtime resolves them through the workspace.
 Client modules cannot import a Deno workspace library: the browser bundle has no Deno workspace.
+
+## Server source maps
+
+Server source maps name files and lines but carry no source text; set \`SETU_SOURCE_MAPS=off\` to
+leave them out.
 ${workers === '' ? (member ? '\n## Development ports\n\nApplication and Vite ports come from `setu.workspace.json` through the generated discovery module.\n' : DEVELOPMENT_PORTS) : workers}`;
 };

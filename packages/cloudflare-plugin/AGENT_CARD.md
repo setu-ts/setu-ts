@@ -1,8 +1,8 @@
 # @setu-ts/cloudflare-plugin — use Workers bindings
 
-**Add it:** on Workers, `setu add cloudflare` registers it and renames `_waitUntil` to `waitUntil`,
-or prints both steps. `CloudflarePlugin` provides `CAPABILITIES.CLOUDFLARE` (`ICloudflareBindings`),
-plus the capabilities its arms select.
+**Add it:** on Workers, `setu add cloudflare` registers `CloudflarePlugin({ env })` or prints the
+steps. `CloudflarePlugin` provides `CAPABILITIES.CLOUDFLARE` (`ICloudflareBindings`), plus the
+capabilities its arms select.
 
 ## Register platform cache and storage
 

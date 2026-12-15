@@ -392,7 +392,8 @@ describe('M140b shared application lifetime', () => {
       });
       const env = { NAME: 'a', BATCH_FAIL: fail };
       expect(worker.queue).toBeDefined();
-      const batch = worker.queue!({ queue: 'jobs' }, env);
+      // D7 names every queue after the project: `proj-jobs`, not `jobs`.
+      const batch = worker.queue!({ queue: 'proj-jobs' }, env);
       // Observe rejection immediately, while the hold still prevents completion.
       const observed = batch.then(
         () => 'ok',
@@ -408,7 +409,7 @@ describe('M140b shared application lifetime', () => {
       else expect(await observed).toBe('ok');
       await settle();
       expect(log.stopped).toEqual(['a']);
-      expect(log.batches).toEqual(['jobs']);
+      expect(log.batches).toEqual(['proj-jobs']);
     });
   }
   it('shares the boot between fetch and both routed queues and rejects failed boots', async () => {
@@ -416,14 +417,15 @@ describe('M140b shared application lifetime', () => {
     const env = { NAME: 'shared' };
     await body(worker, env);
     expect(worker.queue).toBeDefined();
-    for (const queue of ['messages', 'jobs']) await worker.queue!({ queue }, env);
+    // D7 names every queue after the project: `proj-messages`, `proj-jobs`.
+    for (const queue of ['proj-messages', 'proj-jobs']) await worker.queue!({ queue }, env);
     expect(log.built).toEqual(['shared']);
-    expect(log.batches).toEqual(['messages', 'jobs']);
+    expect(log.batches).toEqual(['proj-messages', 'proj-jobs']);
     const broken = { NAME: 'bad', FAIL: true };
     for (let i = 0; i < 2; i++)
-      await expect(worker.queue!({ queue: 'jobs' }, broken)).rejects.toThrow('boot failed');
+      await expect(worker.queue!({ queue: 'proj-jobs' }, broken)).rejects.toThrow('boot failed');
     expect(log.built).toEqual(['shared', 'bad', 'bad']);
-    expect(log.batches).toEqual(['messages', 'jobs']);
+    expect(log.batches).toEqual(['proj-messages', 'proj-jobs']);
     await body(worker, { NAME: 'next' });
     await body(worker, { NAME: 'last' });
     await settle();

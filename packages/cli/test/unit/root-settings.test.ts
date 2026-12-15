@@ -114,6 +114,11 @@ describe('where the root settings are emitted', () => {
     expect(manifest['minimumDependencyAge']).toEqual({ age: 'P1D', exclude: ['npm:@setu-ts/*'] });
     expect(manifest['fmt']).toBeDefined();
     // The keys the root already carried are untouched.
+    expect(manifest['unstable']).toEqual(['no-legacy-abort']);
+    // No import map at all (fix 6): the root's build and deploy tasks run the
+    // CLI through the exact `npm:` specifier inline and never read one, and
+    // framework pins belong to members.
+    expect(manifest['imports']).toBeUndefined();
     expect(manifest['workspace']).toEqual(['./apps/*', './libs/*']);
   });
 
@@ -138,5 +143,6 @@ describe('where the root settings are emitted', () => {
 
     expect(manifest['minimumDependencyAge']).toBeUndefined();
     expect(manifest['fmt']).toBeUndefined();
+    expect(manifest['unstable']).toBeUndefined();
   });
 });

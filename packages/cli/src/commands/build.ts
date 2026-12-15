@@ -18,6 +18,7 @@ import { isMissingPath } from '../utils/filesystem-errors.ts';
 import { detectProject, findWorkspaceMarker } from '../utils/project-detector.ts';
 import { detectTargetRuntime } from '../utils/runtime-detector.ts';
 import { escapeTerminalControls } from '../utils/names.ts';
+import { sourceMapsRefusal } from '../templates/full-stack-build-files.ts';
 
 /** The external tool boundary, injectable without replacing production resolution. */
 export interface IBuildDependencies extends ICheckDependencies {
@@ -68,6 +69,31 @@ async function exists(fs: IFileSystem, path: string): Promise<boolean> {
   } catch (cause) {
     if (isMissingPath(cause)) return false;
     throw cause;
+  }
+}
+
+/**
+ * Removes every `*.map` file under `root`, refusing any path that leaves the
+ * project.
+ *
+ * @param fs - The CLI's filesystem
+ * @param project - The project directory every removal must stay inside
+ * @param root - The directory to walk
+ */
+async function removeStaleSourceMaps(
+  fs: IFileSystem,
+  project: string,
+  root: string,
+): Promise<void> {
+  if (!(await exists(fs, root))) return;
+  for (const name of await fs.readdir(root)) {
+    const path = joinPath(root, name);
+    if ((await fs.stat(path)).isDirectory) {
+      await removeStaleSourceMaps(fs, project, path);
+    } else if (name.endsWith('.map')) {
+      await assertInsideProject(fs, project, path);
+      await fs.rm(path);
+    }
   }
 }
 
@@ -133,6 +159,15 @@ export async function runBuildCommand(args: ParsedArgs, deps: IBuildDependencies
     deps.log('  --dry-run     Check wiring and print the bundle plan without writing');
     return EXIT_OK;
   }
+  // One switch for both builds: the generated vite.config.ts reads the same
+  // variable, refuses the same values with the same words, so one build cannot
+  // leave a server map the other omitted — or ship one the operator asked off.
+  const sourceMaps = process.env['SETU_SOURCE_MAPS'];
+  if (sourceMaps !== undefined && sourceMaps !== '' && sourceMaps !== 'off') {
+    deps.error(sourceMapsRefusal(sourceMaps));
+    return EXIT_USAGE;
+  }
+  const emitSourceMaps = sourceMaps !== 'off';
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
   // A member reached through a link refuses before anything is planned: the
   // bundle is written into a member, so a link would put it in the wrong place.
@@ -212,7 +247,9 @@ export async function runBuildCommand(args: ParsedArgs, deps: IBuildDependencies
           platform: 'node',
           format: 'esm',
           target: 'node22',
-          sourcemap: true,
+          sourcemap: emitSourceMaps,
+          // A map names files and lines; the source text stays out of dist/.
+          ...(emitSourceMaps ? { sourcesContent: false } : {}),
           outdir: 'dist',
           outbase: '.',
           logLevel: 'silent',
@@ -234,6 +271,13 @@ export async function runBuildCommand(args: ParsedArgs, deps: IBuildDependencies
       await assertInsideProject(deps.fs, dir, file.path);
       await deps.fs.mkdir(resolveDir(file.path, '..'), { recursive: true });
       await deps.fs.writeFile(file.path, file.contents);
+    }
+    if (!emitSourceMaps) {
+      // A map from an earlier build would keep naming the old code, and the
+      // SSR build's maps sit outside dist/, so both trees are swept.
+      for (const stale of [dist, joinPath(dir, 'build/server')]) {
+        await removeStaleSourceMaps(deps.fs, dir, stale);
+      }
     }
     for (const output of outputs) deps.log(`built ${output}`);
     return EXIT_OK;

@@ -3609,11 +3609,13 @@ describe('runAddCommand', () => {
     }
     const worker = harness({ '/app/deno.json': DENO_MANIFEST, '/app/wrangler.jsonc': '{}' });
     expect(await worker.run(['cloudflare']), worker.err.join('\n')).toBe(0);
+    // With no setu.config.ts to edit, the current scaffold's call is printed
+    // first; the explicit sink and the parameter rename follow as the
+    // alternative, with the step for a factory that has no such parameter.
+    expect(worker.out.join('\n')).toContain('Register CloudflarePlugin({ env })');
     expect(worker.out.join('\n')).toContain(
-      'Register CloudflarePlugin({ env, ...(waitUntil ? { waitUntil } : {}) })',
+      'If RuntimePlugin does not receive waitUntil, register CloudflarePlugin({ env, ...(waitUntil ? { waitUntil } : {}) }) instead',
     );
-    // With no setu.config.ts to edit, the call and the parameter rename are
-    // both printed, with the step for a factory that has no such parameter.
     expect(worker.out.join('\n')).toContain("rename the '_waitUntil' parameter to 'waitUntil'");
     expect(worker.out.join('\n')).toContain('docs/upgrading.md');
   });
@@ -3656,6 +3658,9 @@ describe('runAddCommand', () => {
       printed.push(line!);
     }
     for (const line of printed) expect(fixture).toContain(`  ${line},`);
+    // The explicit-sink alternative printed for a Workers config the command
+    // cannot edit type-checks as well.
+    expect(fixture).toContain('  CloudflarePlugin({ env, ...(waitUntil ? { waitUntil } : {}) }),');
     // The guard schematic composes requirePermission, which answers 501 unless
     // AuthPlugin registers an authorization service — so the auth line must
     // carry the rbac arm, not just jwt.
@@ -5661,14 +5666,44 @@ describe('M140b Workers additions', () => {
     expect(h.out.join('\n')).toContain('through withApplication — wrangler.toml shows both.');
     // The generated config is edited, so neither step is left to the developer.
     const config = h.read('/app/shop/setu.config.ts');
-    expect(config).toContain('CloudflarePlugin({ env, ...(waitUntil ? { waitUntil } : {}) }),');
-    expect(config).toContain('  waitUntil?: (promise: Promise<unknown>) => void,');
+    // RuntimePlugin already receives waitUntil, so CloudflarePlugin uses the runtime's sink.
+    expect(config).toContain('CloudflarePlugin({ env }),');
+    expect(config).toContain('RuntimePlugin({ env, ...(waitUntil ? { waitUntil } : {})');
     expect(config).not.toContain('_waitUntil');
-    expect(h.out.join('\n')).toContain(
-      "Registered CloudflarePlugin in setu.config.ts; createApp's sink parameter is now 'waitUntil', which the call reads.",
-    );
+    expect(h.out.join('\n')).toContain('  Registered CloudflarePlugin in setu.config.ts.');
     expect(h.out.join('\n')).not.toContain('rename the');
     expect(h.out.join('\n')).not.toContain('Register CloudflarePlugin(');
+  });
+
+  it('prints no alternative registration when the config already calls CloudflarePlugin', async () => {
+    const h = harness();
+    expect(
+      await runNewCommand(parseArgs(['shop', '--runtime', 'cloudflare-workers']), {
+        warnAboutAncestorManifest: () => {},
+        fs: h.fs,
+        secret: generateSecret,
+        cwd: '/app',
+        log: (line) => h.out.push(line),
+        error: (line) => h.err.push(line),
+      }),
+    ).toBe(0);
+    expect(await h.run(['cloudflare', '--dir', '/app/shop'])).toBe(0);
+    // The call stays in setu.config.ts while the package leaves the manifest.
+    const manifest = JSON.parse(h.read('/app/shop/package.json')) as {
+      dependencies: Record<string, string>;
+    };
+    delete manifest.dependencies['@setu-ts/cloudflare-plugin'];
+    await h.fs.writeFile(
+      '/app/shop/package.json',
+      new TextEncoder().encode(JSON.stringify(manifest, null, 2)),
+    );
+    h.out.length = 0;
+    expect(await h.run(['cloudflare', '--dir', '/app/shop'])).toBe(0);
+    expect(h.read('/app/shop/package.json')).toContain('@setu-ts/cloudflare-plugin');
+    expect(h.read('/app/shop/setu.config.ts').match(/CloudflarePlugin\(/g)).toHaveLength(1);
+    // A second call would fail at boot with a duplicate plugin name.
+    expect(h.out.join('\n')).not.toContain('Register CloudflarePlugin(');
+    expect(h.out.join('\n')).not.toContain('If RuntimePlugin does not receive waitUntil');
   });
 });
 

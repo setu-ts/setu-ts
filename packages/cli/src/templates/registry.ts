@@ -549,8 +549,8 @@ export interface WorkerExport {
   /** Bare `@setu-ts` package {@linkcode WorkerExport.payloadType} comes from. */
   readonly payloadPkg: string;
   /**
-   * Which factory handles which queue, keyed by the queue NAME from
-   * `wrangler.toml` — never the binding name.
+   * Which factory handles each queue. The rendered entry dispatches by the
+   * project-scoped queue name from `wrangler.toml`.
    *
    * A list rather than one factory because **Cloudflare invokes a single
    * `queue` export for every queue a Worker consumes**, distinguished only by
@@ -574,10 +574,12 @@ export interface WorkerExport {
  */
 export interface WorkerExportRoute {
   /**
-   * The queue NAME from `wrangler.toml` (`queue = "…"`), which is what
-   * `batch.queue` carries — never the binding name.
+   * The suffix appended to the project name to make the queue name that
+   * `batch.queue` carries.
    */
   readonly queueName: string;
+  /** Optional suffix for this queue's dead-letter target. */
+  readonly deadLetterQueueName?: string;
   /** Bare `@setu-ts` package the factory comes from, e.g. `cloudflare-plugin`. */
   readonly pkg: string;
   /** The factory symbol, called with the booted application. */
@@ -621,8 +623,8 @@ export interface RuntimeSwap {
    * the platform requires the entry module to re-export.
    */
   readonly entryReExports?: readonly string[];
-  /** TOML appended verbatim to the generated `wrangler.toml`. */
-  readonly wranglerToml?: string;
+  /** Extra TOML, optionally rendered with the project's queue-name function. */
+  readonly wranglerToml?: string | ((queueName: (suffix: string) => string) => string);
 }
 
 /**

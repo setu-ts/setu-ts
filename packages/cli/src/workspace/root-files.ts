@@ -225,7 +225,15 @@ export function workspaceRootFiles(
               // formattable nor lintable — and the root settings are where the
               // CLI keeps them, inherited by every member (`deno fmt --check`
               // and `deno lint` skip it under this glob).
-              ...rootManifestSettings([`${MEMBERS_DIR}/*/${PROTO_OUT_DIR}`]),
+              ...rootManifestSettings([`${MEMBERS_DIR}/*/${PROTO_OUT_DIR}`], {
+                // The root's build and deploy tasks run a ranged `npm:`
+                // specifier inline, which Deno's workspace resolution settles
+                // to the members' exact pins — the root never resolves a bare
+                // specifier through the import map, so the pins would be
+                // unused here. A member keeps its own, and inherits only
+                // these settings.
+                cliImports: false,
+              }),
               // So the Node `setu` CLI can import a member's `setu.config.ts`:
               // `deno install` links every member's npm packages, and each
               // library declaring a `package.json`, into this `node_modules`

@@ -416,6 +416,61 @@ describe('node-redis CLI', () => {
           'type Member = { name: string; port: number; dependsOn?: string[]; devtoolPort?: number };',
           'type Member = {\n  name: string;\n  port: number;\n  dependsOn?: string[];\n  devtoolPort?: number;\n  inspectPort?: number;\n  vitePort?: number;\n};',
         );
+      // M143j deliberate deltas (fix 11–14): the check stage's comment
+      // describes the locked CLI the check task now runs, cached from the
+      // member's `imports` pin alone through the project's lock (in a
+      // workspace, the root's deno.lock) — the parser no longer reads the task
+      // text for the CLI, and the second, unlocked marker is gone; and the
+      // check stage's own marker comment no longer calls that CLI unlocked.
+      // Preserve this historical capture and transform those specified
+      // differences before comparing every byte. Each deno Dockerfile entry
+      // carries each old chunk exactly once, so a replacement that matches
+      // nothing fails the asserts.
+      if (runtime === 'deno' && path.endsWith('/Dockerfile')) {
+        const withComment = contents.replaceAll(
+          '# The check runs in a RUN without the secret mount, so the unlocked CLI\n' +
+            '# it runs (`deno run --no-lock npm:@setu-ts/cli@<exact>`) never executes beside\n' +
+            '# the registry token. Every fetch that needs the token happens in the first RUN,\n' +
+            '# before any project code runs, and executes nothing: `deno install` for a\n' +
+            '# member with a frontend (its locked dependencies), otherwise main.ts and\n' +
+            "# setu.config.ts's graph, plus the CLI's exact specifier read from the check\n" +
+            '# task. Each runs with `--node-modules-dir=none`, which fills only the global',
+          '# The check runs in a RUN without the secret mount, so the locked CLI it\n' +
+            '# runs (`deno run --allow-read --allow-env --allow-run --allow-sys\n' +
+            '# npm:@setu-ts/cli check`) never executes beside the registry token: the\n' +
+            "# member's import map resolves that bare specifier to its exact pin, and the\n" +
+            "# first RUN caches that pin through the project's lock (in a workspace that is\n" +
+            "# the root's deno.lock, which the stage's first COPY puts beside the root\n" +
+            "# deno.json; a member has no lock of its own), so the token-less check stage's\n" +
+            '# locked run finds the same dependency versions deno.lock records. A member\n' +
+            '# without the pin caches no CLI; older projects follow the upgrade step. Every\n' +
+            '# fetch that needs the token happens in the first RUN, before any project code\n' +
+            '# runs, and executes nothing: `deno install` for a member with a frontend (its\n' +
+            "# locked dependencies), otherwise main.ts and setu.config.ts's graph, plus the\n" +
+            "# CLI's pin. Each runs with\n" +
+            '# `--node-modules-dir=none`, which fills only the global',
+        );
+        expect(withComment, path).not.toBe(contents);
+        const withCheckScript = withComment.replaceAll(
+          'if (manifest.tasks && typeof manifest.tasks.check === "string" && manifest.tasks.check.includes("npm:@setu-ts/cli@")) Deno.writeTextFileSync(".setu-check-cli", manifest.tasks.check.slice(manifest.tasks.check.indexOf("npm:@setu-ts/cli@")).split(" ")[0]);',
+          '{ const pinned = manifest.imports && typeof manifest.imports["npm:@setu-ts/cli"] === "string" && manifest.imports["npm:@setu-ts/cli"].startsWith("npm:@setu-ts/cli@") ? manifest.imports["npm:@setu-ts/cli"] : null; if (pinned !== null) Deno.writeTextFileSync(".setu-check-cli", pinned); }',
+        );
+        expect(withCheckScript, path).not.toBe(withComment);
+        const withStageComment = withCheckScript.replaceAll(
+          '# The check runs in a stage of its own: whatever its unlocked CLI writes stays',
+          '# The check runs in a stage of its own: whatever its CLI writes stays',
+        );
+        expect(withStageComment, path).not.toBe(withCheckScript);
+        // Fix 12: the pin is cached THROUGH the project's lock — the locked
+        // run in the token-less check stage needs exactly the versions
+        // deno.lock records; fix 14 removed the second, unlocked step.
+        const withCacheStep = withStageComment.replaceAll(
+          'if [ -f .setu-check-cli ]; then deno cache --no-lock --node-modules-dir=none "$(cat .setu-check-cli)"; fi',
+          'if [ -f .setu-check-cli ]; then deno cache --node-modules-dir=none "$(cat .setu-check-cli)"; fi',
+        );
+        expect(withCacheStep, path).not.toBe(withStageComment);
+        contents = withCacheStep;
+      }
       if (path.endsWith('/setu.workspace.json')) {
         const manifest = JSON.parse(contents);
         manifest.members = manifest.members.map((member: { name: string; port: number }) => ({
@@ -599,11 +654,66 @@ spec:
         );
         contents = JSON.stringify(manifest, null, 2) + '\n';
       }
+      // M143j deliberate delta: the entry installs its signal loop BEFORE
+      // start() and adds SIGHUP, bounds the drain with `drainTimeoutMs: 10_000`,
+      // and answers `StartCancelledError` with one clean line. The tail from the
+      // old boot comment to the end of file is rewritten whole; the start
+      // argument (the PORT read or the member's SERVICE_PORT) is kept, and the
+      // banner below re-lands right after the new start line, where the render
+      // puts it.
+      if (path.endsWith('/main.ts') && contents.includes('// A failed boot prints one line')) {
+        const startLine = / {2}await app\.start\(\{ port: (.+) \}\);/.exec(contents)?.[1];
+        if (startLine === undefined) throw new Error(`No start line in ${path}`);
+        const head = contents.slice(0, contents.indexOf('// A failed boot prints one line'));
+        contents =
+          head.replace(
+            "import { createRuntimeServices } from '@setu-ts/runtime';",
+            "import { createRuntimeServices } from '@setu-ts/runtime';\n" +
+              "import { StartCancelledError } from '@setu-ts/kernel';",
+          ) +
+          `// Report startup failures without dumping error properties that may carry secrets.
+async function boot() {
+  const app = await createApp();
+
+  // Install before start() so a signal can cancel startup.
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
+    runtime.onSignal?.(signal, () => {
+      const logger = app.services.has(CAPABILITIES.LOGGER)
+        ? app.services.get<ILogger>(CAPABILITIES.LOGGER)
+        : undefined;
+      const stopping = app.stop();
+      void stopping
+        .then(async () => {
+          // Let the startup catch report cancellation before exiting.
+          await startup;
+          runtime.exit(0);
+        })
+        .catch((error: unknown) => {
+          if (logger !== undefined) logger.error('Graceful shutdown failed', { error });
+          else console.error(\`Graceful shutdown failed: \${describeError(error)}\`);
+          runtime.exit(1);
+        });
+    });
+  }
+  await app.start({ port: ${startLine}, drainTimeoutMs: 10_000 });
+}
+
+const startup = boot().catch((error: unknown) => {
+  if (error instanceof StartCancelledError) {
+    console.info('Startup cancelled by a stop signal.');
+    return;
+  }
+  console.error(\`Startup failed: \${describeError(error)}\`);
+  return runtime.exit(1);
+});
+await startup;
+`;
+      }
       // M139d deliberate deltas: startup banners, scoped preload, prose preservation,
       // and the deploy flag. Barrel wording is captured explicitly in the fixture.
       if (runtime !== 'deno' && path.endsWith('/main.ts'))
         contents = contents.replace(
-          /( {2}await app.start\(\{ port: (.+) \}\);\n)/,
+          /( {2}await app\.start\(\{ port: ([^,]+?)(?:, drainTimeoutMs: 10_000)? \}\);\n)/,
           (_line, start: string, port: string) =>
             `${start}  console.log(\`Listening on http://localhost:\${${port}}/\`);\n`,
         );
@@ -749,11 +859,66 @@ spec:
           manifest['//minimumDependencyAge'] =
             'setu pins this project to the CLI version that generated it. Deno refuses a dependency published in the last 24 hours. Excluding only @setu-ts/* permits release-day framework installs while third-party dependencies keep the one-day cooldown.';
         }
-        contents = JSON.stringify(manifest, null, 2) + '\n';
-        contents = contents.replaceAll(
-          `npm:@setu-ts/cli@^${VERSION} check`,
-          `npm:@setu-ts/cli@${VERSION} check`,
-        );
+        // M143j deliberate deltas (D5, D6, fix 2 and fix 6): the check task
+        // runs the CLI locked through deno.json's exact pin, with the measured
+        // `--allow-run` a full-stack page compile needs. A standalone project
+        // gains `unstable` and an imports map with both CLI pin forms after
+        // `tasks`; a MEMBER carries no `unstable` or fmt keys and only appends
+        // the pins; the workspace ROOT carries `unstable` but NO import map at
+        // all (fix 6: its build and deploy tasks run a ranged `npm:` specifier
+        // inline, which Deno's workspace resolution settles to the members'
+        // exact pins, so a root import map would be unused). An `add`
+        // scenario's imports end with the plugin the add appended and its
+        // client, so its pins splice around the plugin, the way the two-write
+        // render leaves them.
+        const pinned = `npm:@setu-ts/cli@${VERSION}`;
+        const isRoot = manifest.workspace !== undefined;
+        const isMember = !isRoot && manifest.fmt === undefined;
+        const withPins = (imports: Record<string, string>): Record<string, string> => {
+          if (!path.includes('/add-messaging/') && !path.includes('/add-queue/'))
+            return { ...imports, '@setu-ts/cli': pinned, 'npm:@setu-ts/cli': pinned };
+          // The render's two-write order: the scaffold's imports (with its CLI
+          // pins) first, then the add-appended plugin, then the client. The
+          // capture holds the plugin mid-map and the client last, so both move.
+          const plugin =
+            Object.keys(imports).find(
+              (key) => key === '@setu-ts/messaging-plugin' || key === '@setu-ts/queue-plugin',
+            ) ?? '';
+          const rest = Object.entries(imports).filter(
+            ([key]) => key !== plugin && key !== 'ioredis',
+          );
+          return {
+            ...Object.fromEntries(rest),
+            '@setu-ts/cli': pinned,
+            [plugin]: imports[plugin]!,
+            'npm:@setu-ts/cli': pinned,
+            ioredis: imports.ioredis!,
+          };
+        };
+        const rebuilt: Record<string, unknown> = {};
+        for (const [key, value] of Object.entries(manifest)) {
+          // The pinned imports were already placed after `tasks`; the capture's
+          // own trailing `imports` key must not overwrite them.
+          if (key === 'imports' && !isMember && rebuilt['imports'] !== undefined) continue;
+          rebuilt[key] = value;
+          if (key === 'tasks' && !isMember) {
+            rebuilt['unstable'] = ['no-legacy-abort'];
+            if (!isRoot) rebuilt['imports'] = withPins(manifest.imports as Record<string, string>);
+          }
+        }
+        if (isMember) rebuilt['imports'] = withPins(manifest.imports as Record<string, string>);
+        rebuilt['tasks'] = {
+          ...(manifest.tasks as Record<string, string>),
+          ...(isRoot
+            ? {}
+            : {
+                check:
+                  'deno check main.ts setu.config.ts && deno run --allow-read --allow-env --allow-run --allow-sys npm:@setu-ts/cli check',
+              }),
+        };
+        if (manifest.nodeModulesDir !== undefined)
+          rebuilt['nodeModulesDir'] = manifest.nodeModulesDir;
+        contents = `${JSON.stringify(rebuilt, null, 2)}\n`;
       }
       expected[path] = (
         await formatForTarget([{ path: file, contents }], runtime, '/work/app', () => {})

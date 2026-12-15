@@ -1,7 +1,11 @@
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import { parseEnvRead } from '../../fixtures/env-read-shape.ts';
 import {
   BROKER_COMPOSE_FILE,
+  WORKERS_COMPATIBILITY_DATE,
+  WRANGLER_PIN,
   exposureParagraph,
   projectFiles,
   resolveHost,
@@ -332,7 +336,9 @@ describe('the entry port', () => {
   // reads PORT, defaulting to 3000 so a project with no `.env` is unchanged.
   it('reads PORT from the environment, defaulting to 3000', () => {
     const main = contentsOf([...projectFiles('svc', 'deno', host)], 'main.ts');
-    expect(main).toContain("await app.start({ port: Number(runtime.env.PORT || '3000') });");
+    expect(main).toContain(
+      "await app.start({ port: Number(runtime.env.PORT || '3000'), drainTimeoutMs: 10_000 });",
+    );
   });
 
   // The read goes through IRuntimeServices, never `Deno.env`/`process.env`:
@@ -361,7 +367,7 @@ describe('the entry port', () => {
       'main.ts',
     );
     expect(main).toContain(`import { SERVICE_PORT } from './src/discovery/services.ts';`);
-    expect(main).toContain('await app.start({ port: SERVICE_PORT });');
+    expect(main).toContain('await app.start({ port: SERVICE_PORT, drainTimeoutMs: 10_000 });');
     // A member binds the port the CLI allocated it, so it must NOT fall back to
     // the environment: the map and the binding have to stay one datum (M62).
     expect(main).not.toContain('runtime.env.PORT');
@@ -402,26 +408,34 @@ describe('the entry shutdown handler', () => {
     );
   }
 
-  // B1: the entry used to render THREE different bodies fixed at `setu new`
-  // time, so moving a project between runtimes meant rewriting the file by
-  // hand. All three socket targets now emit the same body, through capabilities
-  // that already existed.
-  it('emits portable entries with a banner only where the runtime needs it', () => {
+  it('omits the banner on Deno, where the runtime prints its own', () => {
     const deno = entryFor('deno');
     const node = entryFor('node');
     const bun = entryFor('bun');
 
     expect(node).toBe(bun);
+    expect(node).toContain('Listening on http://localhost:');
+    expect(deno).not.toContain('Listening on http://localhost:');
     expect(node.replace(/^.*console.log\(`Listening on.*\n/m, '')).toBe(deno);
   });
 
   for (const runtime of ['deno', 'node', 'bun'] as const) {
-    it(`catches both signals through IRuntimeServices.onSignal on ${runtime}`, () => {
+    it(`catches all three signals through IRuntimeServices.onSignal on ${runtime}`, () => {
       const main = entryFor(runtime);
-      expect(main).toContain(`for (const signal of ['SIGTERM', 'SIGINT'] as const) {`);
+      expect(main).toContain(`for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {`);
       expect(main).toContain('runtime.onSignal?.(signal, () => {');
-      expect(main).toContain('void app.stop()');
-      expect(main).toContain('runtime.exit(0)');
+      expect(main).toContain('const stopping = app.stop();');
+      // Present before the ordering claims below: a renamed factory call would
+      // otherwise make every indexOf -1 and pass them vacuously (L9).
+      expect(main).toContain('await createApp(');
+      expect(main.indexOf('await createApp(')).toBeLessThan(main.indexOf('runtime.onSignal'));
+      expect(main.indexOf('runtime.onSignal')).toBeLessThan(main.indexOf('const logger ='));
+      expect(main.indexOf('runtime.onSignal')).toBeLessThan(main.indexOf('await app.start'));
+      expect(main).toContain("import { StartCancelledError } from '@setu-ts/kernel';");
+      expect(main).toContain(
+        "if (error instanceof StartCancelledError) {\n    console.info('Startup cancelled by a stop signal.');\n    return;\n  }",
+      );
+      expect(main).toMatch(/await startup;\s+runtime\.exit\(0\);/);
       // A rejecting onShutdown hook makes stop() reject; without the catch the
       // process reports an unhandled rejection instead of the reason.
       expect(main).toContain('Graceful shutdown failed');
@@ -685,15 +699,14 @@ describe('the Cloudflare Workers target', () => {
     expect(config).toContain('...(waitUntil ? { waitUntil } : {})');
   });
 
-  it('declares the waitUntil parameter underscore-prefixed for a host that consumes none (M113d §3.8)', () => {
-    // The entry always passes the platform sink positionally, so the parameter
-    // is declared on every Workers project — but underscore-prefixed where
-    // nothing reads it, so the generated project passes its own lint.
+  it('threads waitUntil through the REST runtime as well as the Workers entry', () => {
     const config = contentsOf(filesOf(rest), 'setu.config.ts');
     const entry = contentsOf(filesOf(rest), 'src/index.ts');
 
-    expect(config).toContain('_waitUntil?: (promise: Promise<unknown>) => void');
-    expect(config).not.toContain('...(_waitUntil');
+    expect(config).toContain('  waitUntil?: (promise: Promise<unknown>) => void');
+    expect(config).toContain(
+      'RuntimePlugin({ env, ...(waitUntil ? { waitUntil } : {}), maxBodyBytes: 1_048_576 })',
+    );
     expect(entry).toContain("import { waitUntil } from 'cloudflare:workers';");
     expect(entry).toContain('createApp(env, waitUntil)');
   });
@@ -760,7 +773,25 @@ describe('the Cloudflare Workers target', () => {
     // new Workers project. A floating `^4` is refused because wrangler moved
     // that peer's MAJOR inside its own 4.x line; the guarded npm install in
     // `workers-install-e2e.test.ts` is what proves the set resolves.
-    expect(pkg.devDependencies['wrangler']).toBe('~4.153.0');
+    const resolve = createRequire(
+      new URL('../../../../cloudflare-plugin/package.json', import.meta.url),
+    );
+    const wrangler = JSON.parse(readFileSync(resolve.resolve('wrangler/package.json'), 'utf8')) as {
+      version: string;
+      dependencies: { workerd: string };
+    };
+    const match = /^1\.(\d{4})(\d{2})(\d{2})\.\d+$/.exec(wrangler.dependencies.workerd);
+    expect(match).not.toBeNull();
+    expect(WORKERS_COMPATIBILITY_DATE).toBe(match?.slice(1).join('-'));
+    expect(WRANGLER_PIN).toBe(`~${wrangler.version}`);
+    expect(pkg.devDependencies['wrangler']).toBe(WRANGLER_PIN);
+    const example = readFileSync(
+      new URL('../../../../../apps/cloudflare/wrangler.toml', import.meta.url),
+      'utf8',
+    );
+    expect(example).toContain(`compatibility_date = "${WORKERS_COMPATIBILITY_DATE}"`);
+    expect(example).toContain('compatibility_flags = ["nodejs_compat", "enable_request_signal"]');
+    expect(example).toContain('max_batch_size = 10');
     expect(pkg.devDependencies['@cloudflare/workers-types']).toBe('^5.20261023.1');
   });
 
@@ -866,7 +897,7 @@ describe('the Cloudflare Workers target', () => {
     const entry = contentsOf([...projectFiles('edge', 'cloudflare-workers', host)], 'src/index.ts');
 
     expect(entry).toContain(`await ${route.symbol}(app)(payload);`);
-    expect(entry).not.toContain(`case '${route.queueName}':`);
+    expect(entry).not.toContain('switch (payload.queue)');
   });
 
   it('leaves the tsconfig of every other npm target unchanged', () => {
@@ -899,7 +930,7 @@ describe('the Cloudflare Workers target', () => {
     }
     // The two facts a reader cannot infer from the stanza alone.
     expect(toml).toContain('max_batch_timeout = 0');
-    expect(toml).toContain('EXPORTED from your own src/index.ts');
+    expect(toml).toContain('Export the class from the Worker that owns it.');
   });
 });
 
@@ -1064,6 +1095,21 @@ describe('M140b runtime output', () => {
       expect(readme.includes('Cloudflare does not probe a Worker')).toBe(name !== 'minimal');
       expect(readme.includes('only the isolate that answers')).toBe(name !== 'minimal');
       const wrangler = contentsOf(files, 'wrangler.toml');
+      expect(wrangler).toContain(`compatibility_date = "${WORKERS_COMPATIBILITY_DATE}"`);
+      expect(wrangler).toContain(
+        'compatibility_flags = ["nodejs_compat", "enable_request_signal"]',
+      );
+      expect(wrangler).toContain(
+        '# [[services]]\n# binding = "BILLING"\n# service = "billing-worker"',
+      );
+      expect(wrangler).toContain('# script_name = "<worker-that-owns-the-class>"');
+      expect(wrangler).toContain('# max_batch_size = 10');
+      expect(wrangler).toContain('app.services.get<ILogger>(CAPABILITIES.LOGGER)');
+      expect(wrangler).toContain('new WorkersCron({ logger })');
+      expect(wrangler).toContain('type ILogger from @setu-ts/common');
+      expect(contentsOf(files, 'test/support/server.ts')).toContain(
+        'List any bound Worker in `createTestHarness({ workers })`.',
+      );
       expect(wrangler.includes('CONSUMER — drives the `queue` export')).toBe(
         name === 'microservice',
       );
@@ -1078,7 +1124,7 @@ describe('M140b runtime output', () => {
       expect(wrangler).toContain('name = "REALTIME"');
       expect(wrangler).toContain("durableObject: { binding: 'REALTIME', topic: '…' }");
       if (name === 'microservice') {
-        for (const queue of ['messages', 'jobs'])
+        for (const queue of ['worker-messages', 'worker-jobs', 'worker-jobs-dlq'])
           expect(readme).toContain(`npx wrangler queues create ${queue}`);
       }
       if (name === 'full-stack') {

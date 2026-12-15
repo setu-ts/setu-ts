@@ -81,6 +81,45 @@ describe('renderDevEntry', () => {
       expect(devEntryPort(source, member)).toBe(4919);
     });
   }
+  for (const member of [false, true]) {
+    it(`recognizes the v0.13.0 Deno entry devtool enable wrote, ${member ? 'member' : 'standalone'}`, async () => {
+      const source = await readFile(
+        new URL(
+          `../fixtures/dev-entry-0.13.0-deno-${member ? 'member' : 'standalone'}.txt`,
+          import.meta.url,
+        ),
+        'utf8',
+      );
+      // v0.13.0's `devtool enable` wrote the Deno entry with the same call that
+      // was then the current rendering (Deno has no Prettier pass): no stop
+      // loop, no drain, version pin and all. `renderDevEntry` renders the loop
+      // now, so the released bytes are recognition variants of their own.
+      expect(devEntryVariants(4919, member)).toContain(
+        source.replaceAll('@setu-ts/cli@0.13.0', `@setu-ts/cli@${VERSION}`),
+      );
+      expect(isDevEntry(source, 4919, member)).toBe(true);
+      expect(devEntryPort(source, member)).toBe(4919);
+    });
+  }
+  for (const member of [false, true]) {
+    it(`recognizes the v0.13.0 Node entry setu new --devtool wrote, ${member ? 'member' : 'standalone'}`, async () => {
+      const source = await readFile(
+        new URL(
+          `../fixtures/dev-entry-0.13.0-node-prettier-${member ? 'member' : 'standalone'}.txt`,
+          import.meta.url,
+        ),
+        'utf8',
+      );
+      // v0.13.0's `setu new --devtool` ran the formatter over every planned
+      // file, so this capture is the Prettier-layout rendering of the same
+      // pre-loop entry — version pin and all.
+      expect(devEntryVariants(4919, member)).toContain(
+        source.replaceAll('@setu-ts/cli@0.13.0', `@setu-ts/cli@${VERSION}`),
+      );
+      expect(isDevEntry(source, 4919, member)).toBe(true);
+      expect(devEntryPort(source, member)).toBe(4919);
+    });
+  }
   it('recognises ports only in complete current and previous CLI renderings', () => {
     for (const member of [false, true]) {
       for (const source of devEntryVariants(4920, member)) {
@@ -162,8 +201,14 @@ describe('renderDevEntry', () => {
     expect(entry).toContain("import { createApp } from './setu.config.ts';");
     expect(entry).toContain('await createApp(undefined, {');
     expect(entry).toContain('diagnostics: {},');
-    expect(entry).toContain("await app.start({ port: Number(runtime.env.PORT || '3000') });");
+    expect(entry).toContain(
+      "await app.start({ port: Number(runtime.env.PORT || '3000'), drainTimeoutMs: 10_000 });",
+    );
     expect(entry).toContain('runtime.onSignal?.(signal, () => {');
+    // The loop sits inside `boot()`, before `start()`, exactly as `main.ts` has it.
+    expect(entry.indexOf('runtime.onSignal?.(signal')).toBeLessThan(
+      entry.indexOf('await app.start({'),
+    );
   });
 
   it('takes a member port from the discovery module, exactly as main.ts does', () => {
@@ -175,7 +220,7 @@ describe('renderDevEntry', () => {
       'deno',
     );
     expect(entry).toContain("import { SERVICE_PORT } from './src/discovery/services.ts';");
-    expect(entry).toContain('await app.start({ port: SERVICE_PORT });');
+    expect(entry).toContain('await app.start({ port: SERVICE_PORT, drainTimeoutMs: 10_000 });');
   });
 });
 
@@ -324,7 +369,7 @@ for (const runtime of ['deno', 'node'] as const) {
   it(`catches creation and startup failures for ${runtime}`, () => {
     const entry = renderDevEntry({ devtoolPort: 4919 }, runtime);
     expect(entry).toContain('async function boot()');
-    expect(entry).toContain('const app = await boot().catch((error: unknown) => {');
+    expect(entry).toContain('const startup = boot().catch((error: unknown) => {');
     expect(entry).toContain(
       // Each runtime carries the message in the layout its project's formatter
       // produces: `deno fmt` for Deno, Prettier for the npm-manifest targets.
@@ -332,6 +377,8 @@ for (const runtime of ['deno', 'node'] as const) {
         ? 'setu devtool: startup failed: ${\n      describeError(error)\n    }. The application did not start, and the connector is not running.'
         : 'setu devtool: startup failed: ${describeError(\n      error,\n    )}. The application did not start, and the connector is not running.',
     );
+    expect(entry).toContain('if (error instanceof StartCancelledError)');
+    expect(entry).toContain('await startup;');
     expect(entry.indexOf('async function boot()')).toBeLessThan(
       entry.indexOf('const app = await createApp'),
     );

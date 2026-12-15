@@ -1,7 +1,7 @@
 name = "setu-ts-cloudflare-example"
 main = "worker.ts"
-compatibility_date = "2025-09-01"
-compatibility_flags = ["nodejs_compat"]
+compatibility_date = "2026-10-23"
+compatibility_flags = ["nodejs_compat", "enable_request_signal"]
 
 [[kv_namespaces]]
 binding = "EXAMPLE_KV"
@@ -18,7 +18,7 @@ queue = "example-messages"
 # default of 5s alone exhausts the default reply budget.
 [[queues.consumers]]
 queue = "example-messages"
-max_batch_size = 1
+max_batch_size = 10
 max_batch_timeout = 0
 
 [[durable_objects.bindings]]

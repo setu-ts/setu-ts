@@ -441,7 +441,17 @@ describe('M140a scaffold security defaults', () => {
     const manifest = JSON.parse(files.find((file) => file.path === 'deno.json')!.contents);
     expect(manifest.tasks.install).toBe('deno install');
     expect(manifest.tasks.start).not.toContain('build');
-    expect(manifest.tasks.check).toContain(`npm:@setu-ts/cli@${VERSION} check`);
+    // The check runs the CLI through deno.json's pin at the exact version: the
+    // command carries the bare `npm:@setu-ts/cli`, which the import map resolves
+    // to the CLI's own release, so command and pin cannot disagree.
+    expect(manifest.imports['npm:@setu-ts/cli']).toBe(`npm:@setu-ts/cli@${VERSION}`);
+    expect(manifest.imports['@setu-ts/cli']).toBe(`npm:@setu-ts/cli@${VERSION}`);
+    expect(manifest.tasks.check).toContain('npm:@setu-ts/cli check');
+    expect(manifest.tasks.check).not.toContain('npm:@setu-ts/cli@');
+    // Locked (D6), with the measured permission set: `--allow-run` is what a
+    // full-stack check's esbuild page compile needs to spawn its binary.
+    expect(manifest.tasks.check).not.toContain('--no-lock');
+    expect(manifest.tasks.check).toContain('--allow-run');
   });
 
   it('bounds generated module names and ids, and keeps the SSE connection in both styles', () => {

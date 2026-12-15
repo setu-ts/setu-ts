@@ -114,7 +114,7 @@ describe('ports --reallocate', () => {
     expect(source).toContain('port: 4000,');
     expect(source).toContain('npx @setu-ts/cli@');
     expect(source).toContain("delete process.env['SETU_DEVTOOL_SESSION_KEY'];");
-    expect(source).toContain('await app.start({ port: SERVICE_PORT });');
+    expect(source).toContain('await app.start({ port: SERVICE_PORT, drainTimeoutMs: 10_000 });');
   });
   it('moves a member application port and devtool port together', async () => {
     const h = harness([

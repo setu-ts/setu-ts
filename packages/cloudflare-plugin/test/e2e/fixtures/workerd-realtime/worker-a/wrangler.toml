@@ -1,7 +1,7 @@
 name = "worker-a"
 main = "index.ts"
-# The scaffold's date: before web_socket_auto_reply_to_close (2026-04-07).
-compatibility_date = "2025-09-01"
+# The scaffold's date (WORKERS_COMPATIBILITY_DATE): after web_socket_auto_reply_to_close (2026-04-07).
+compatibility_date = "2026-10-23"
 compatibility_flags = ["nodejs_compat", "enable_request_signal"]
 
 [[durable_objects.bindings]]

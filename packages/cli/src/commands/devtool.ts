@@ -20,7 +20,12 @@
  * @module
  */
 
-import { FRAMEWORK_RANGE, frameworkSpecifier } from '../templates/framework-specifier.ts';
+import {
+  exactFrameworkSpecifier,
+  FRAMEWORK_RANGE,
+  frameworkSpecifier,
+} from '../templates/framework-specifier.ts';
+import { DENO_CLI_IMPORTS } from '../templates/root-settings.ts';
 import type { IFileSystem } from '@setu-ts/common';
 import { isMissingPath } from '../utils/filesystem-errors.ts';
 import {
@@ -323,6 +328,22 @@ function mergeTask(
     );
   }
   handle.tasks[key] = expected;
+  return undefined;
+}
+
+/** Migrates CLI-owned check tasks and pins the executable used by the locked task. */
+function mergeDenoCheck(handle: DenoJsonHandle): string | undefined {
+  const modules = 'deno check main.ts setu.config.ts';
+  const legacyCli = `deno run -A --no-lock ${exactFrameworkSpecifier('cli')} check`;
+  const current = handle.tasks['check'];
+  const predecessor =
+    current === `${modules} && ${legacyCli}` ||
+    current === `${modules} ${DEVTOOL_ENTRY_MODULE} && ${legacyCli}`
+      ? current
+      : `${modules} && ${cliCheckCommand('deno')}`;
+  const refusal = mergeTask(handle, 'check', devtoolCheckTask(), predecessor);
+  if (refusal !== undefined) return refusal;
+  Object.assign(handle.imports, DENO_CLI_IMPORTS);
   return undefined;
 }
 
@@ -636,12 +657,7 @@ async function enableInWorkspace(
     }
     const devRefusal = mergeTask(memberHandle, 'dev', devTask);
     if (devRefusal !== undefined) return reportInapplicable(deps, devRefusal);
-    const checkRefusal = mergeTask(
-      memberHandle,
-      'check',
-      devtoolCheckTask(),
-      `deno check main.ts setu.config.ts && ${cliCheckCommand('deno')}`,
-    );
+    const checkRefusal = mergeDenoCheck(memberHandle);
     if (checkRefusal !== undefined) return reportInapplicable(deps, checkRefusal);
     // The entry imports the diagnostics plugin, so the MEMBER's import map must
     // pin it — the root map is untouched: the root has no development entry of
@@ -951,12 +967,7 @@ async function enableStandalone(
 
     const devRefusal = mergeTask(handle, 'dev', devTask);
     if (devRefusal !== undefined) return reportInapplicable(deps, devRefusal);
-    const checkRefusal = mergeTask(
-      handle,
-      'check',
-      devtoolCheckTask(),
-      `deno check main.ts setu.config.ts && ${cliCheckCommand('deno')}`,
-    );
+    const checkRefusal = mergeDenoCheck(handle);
     if (checkRefusal !== undefined) return reportInapplicable(deps, checkRefusal);
     const importRefusal = mergeImport(handle, DEVTOOL_IMPORT);
     if (importRefusal !== undefined) return reportInapplicable(deps, importRefusal);
@@ -1115,27 +1126,35 @@ async function resolveDevtoolPort(
 /**
  * Refuses mixed framework versions before any manifest merge.
  *
- * A pin passes only as the npm form this CLI writes —
- * `npm:@setu-ts/<pkg>@^<version>`, optionally with a subpath. A project still
- * pinned to `jsr:` predates the npm packages; it is refused with the upgrade
- * guide named, never accepted because its version happens to match.
+ * Accepts the current npm package range and the exact CLI pins used by the
+ * locked check task. The old caret CLI import can be migrated on enable.
  */
 function frameworkPinRefusal(handle: DenoJsonHandle): string | undefined {
-  const wrong = Object.entries(handle.imports).filter(
-    ([key, value]) =>
-      key.startsWith('@setu-ts/') &&
-      (typeof value !== 'string' ||
-        /^npm:@setu-ts\/[^@]+@(\^[^/]+)(?:\/.*)?$/.exec(value)?.[1] !== FRAMEWORK_RANGE),
-  );
+  const wrong = Object.entries(handle.imports).flatMap(([key, value]) => {
+    const cliPin = Object.hasOwn(DENO_CLI_IMPORTS, key) ? DENO_CLI_IMPORTS[key] : undefined;
+    if (cliPin !== undefined) {
+      if (
+        value === cliPin ||
+        (key === '@setu-ts/cli' && value === frameworkSpecifier('cli', 'deno'))
+      )
+        return [];
+      return [{ key, value, expected: cliPin }];
+    }
+    if (
+      !key.startsWith('@setu-ts/') ||
+      (typeof value === 'string' &&
+        /^npm:@setu-ts\/[^@]+@(\^[^/]+)(?:\/.*)?$/.exec(value)?.[1] === FRAMEWORK_RANGE)
+    )
+      return [];
+    return [{ key, value, expected: frameworkSpecifier(key.slice('@setu-ts/'.length), 'deno') }];
+  });
   if (wrong.length === 0) return undefined;
   return (
     `Framework pins in ${escapeName(handle.path)} disagree with this CLI:\n` +
     wrong
       .map(
-        ([key, value]) =>
-          `  ${escapeName(key)}: ${escapeName(String(value))}; expected ${escapeName(
-            frameworkSpecifier(key.slice('@setu-ts/'.length), 'deno'),
-          )}`,
+        ({ key, value, expected }) =>
+          `  ${escapeName(key)}: ${escapeName(String(value))}; expected ${escapeName(expected)}`,
       )
       .join('\n') +
     `\nThe devtool entry imports types that exist only at ${VERSION}; upgrade the project first (see docs/upgrading.md), then run this again.`

@@ -422,7 +422,7 @@ describe('example applications follow the generated layout', () => {
     expect(layout).toEqual({
       configFile: 'setu.config.ts',
       factory: 'createApp',
-      signals: ['SIGTERM', 'SIGINT'],
+      signals: ['SIGTERM', 'SIGINT', 'SIGHUP'],
       testRunner: 'node:test',
       moduleIndexSymbol: { functional: 'registerModules', classBased: 'MODULES' },
       featureImport: {

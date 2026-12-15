@@ -714,6 +714,38 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **cli** (M143j, !32) — The generated full-stack entry exports `streamTimeout = 5_000` and renders
+  under one abort signal combining the request's with a timeout one second past it: a RETURNED
+  loader promise ends the render one second after the data stream stops; a loader that AWAITS a
+  never-settling promise holds the request before the entry runs.
+- **cli** (M143j, !32) — Every template's `setu build` bundles with source maps carrying no source
+  text and reads `SETU_SOURCE_MAPS`: unset or empty writes them, `off` turns them off for the server
+  bundle and full-stack Vite build; any other value is a usage error. With `off`, `setu build`
+  removes earlier maps from `dist/` and `build/server/`; React Router empties `build/` itself.
+- **cli** (M143j, !32) — The generated full-stack app sets `csrfContext` to a getter, so the CSRF
+  token is minted only when a page renders a form — an anonymous page that renders none sets no
+  cookie — and the app ships a favicon.
+- **cli** (M143j, !32) — The generated `main.ts`, the full-stack `dev.ts` and the devtool's
+  generated `main.dev.ts` loop over `SIGTERM`, `SIGINT` and `SIGHUP`, install the loop before
+  `app.start()`, pass `drainTimeoutMs: 10_000`, and treat a cancelled start — `StartCancelledError`
+  — as a clean stop: one info line, exit 0.
+- **cli** (M143j, !32) — Generated Deno projects carry `"unstable": ["no-legacy-abort"]` in
+  `deno.json`, and `check` runs the CLI through the project lock — the import pins `@setu-ts/cli` to
+  the exact version — instead of `-A --no-lock`.
+- **cli** (M143j, !32) — Generated Workers queues take their names from the project
+  (`<name>-messages`, `<name>-jobs`, `<name>-jobs-dlq`), the jobs queue gains a dead-letter target
+  (`maxRetries: 3`, `deadLetterQueue: 'JOBS_DLQ'`), and the messages consumer runs
+  `max_batch_size = 10`. The project name is capped at 54 characters so every queue name fits
+  Cloudflare's 63.
+- **cli** (M143j, !32) — Generated Workers projects document calling another Worker through a
+  service binding: a commented `[[services]]` stanza in `wrangler.toml`, a README section replacing
+  the static discovery map, and a test-harness comment saying to list a bound Worker.
+- **cli** (M143j, !32) — Generated Workers projects set `compatibility_date = "2026-10-23"` and the
+  `enable_request_signal` flag, so a client abort reaches the kernel, and the Workers
+  `RuntimePlugin` receives `waitUntil` from the shared runtime wiring.
+- **cli** (M143j, !32) — Generator comments and `setu add` guidance are corrected: the Workers room
+  comment names the `durableObject` arm, the cron comment shows `new WorkersCron({ logger })`, and
+  the Bigtable guidance names `apiEndpoint`, with both database arms naming `readinessEntity`.
 - **cli** (M143k, !28) — `setu new` at a terminal asks for the project name when it is omitted,
   checks the flags before asking and each answer before the next, and applies a question with one
   possible answer without asking it.
@@ -1022,6 +1054,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **cli** (M143j, !32) — A render error is logged once through the entry's `handleError`. A
+  `<Suspense>` throw before the shell produced a 500 with no log line — React renders the fallback,
+  React Router reports nothing — and is kept until the shell resolves; a rejecting render stays
+  React Router's report. A client leaving mid-render is the kernel's 499.
+- **cli** (M143j, !32) — A render timeout is logged once per request through the entry's
+  `handleError`, not once per pending `<Suspense>` boundary.
 - **auth-plugin** (M151, !30) — `AuthPlugin` now also waits for detached account-flow deliveries
   (password reset and email verification mail) in `onShutdown`, after the kernel's request drain, so
   a flow a late request started is not cut off when a plugin's `onClose` closes storage.

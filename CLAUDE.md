@@ -1014,6 +1014,11 @@ here.
   `@Cacheable` and `@CacheEvict` over one `ICacheService` contract, a start refusal when a
   decorator's provider is absent, opt-in write stamps matched through the adapter's `entityKey`, and
   recording `fakeMailer`, `fakeQueue` and `fakeNotifier`; security-audited) — complete (MR !30).
+- **Milestone 143j** (`packages/cli` + `apps/*` + docs — the full-stack and Workers templates: a
+  logged, bounded SSR render with `streamTimeout`, source maps without source text behind one
+  `SETU_SOURCE_MAPS` switch, a CSRF getter, a 10 s drain, Deno `no-legacy-abort` and a locked CLI
+  pin, project-named Workers queues, service-binding guidance and the 2026-10-23 compatibility date;
+  7 V13/V12 rows plus the template half of M143a, M143i, M143o and M143q) — complete (MR !32).
 - **Next milestone** — Milestone 143, the `v0.13.0` smoke closeout: 248 rows in eighteen letters
   (M143a–M143r) cut into eight lanes that can be built in parallel sessions, all shipping in
   `0.14.0`; the first wave (M143a, b, c, i, o, p, q and r) is complete. The 2026-12-04 plugin gap

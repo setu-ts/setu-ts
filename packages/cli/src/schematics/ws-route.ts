@@ -6,6 +6,18 @@ import { PLUGINS_SEAM } from '../seams/plugins.ts';
 import { seamNames } from '../seams/seam-spec.ts';
 import { generatorMode } from '../utils/generator-mode.ts';
 
+/**
+ * The rooms note a generated route carries above its room code on a Workers
+ * project, indented to the route handler's body; on any other runtime the
+ * room code renders without it.
+ */
+const WORKERS_ROOMS_COMMENT = `          // On Workers, a room needs the realtime backplane: register
+          // CloudflarePlugin({ env, durableObject: { binding: 'REALTIME', topic: '<topic>' } })
+          // and export RealtimeBackplaneObject; without it websocket.room() throws
+          // WebSocketRoomsUnavailableError, while single-socket routes keep working
+          // (cloudflare-plugin README, Durable Objects — realtime backplane).
+`;
+
 /** Generates a plugin that registers one WebSocket route. */
 export function generateWsRoute(
   names: DerivedNames,
@@ -44,6 +56,9 @@ export class ${ingress.pascal}Ingress {
       },
     ];
   }
+  // workerd ties every socket to the request that accepted it, so a room needs
+  // the Durable Object backplane there; another runtime renders none of it.
+  const roomsNote = options.runtime === 'cloudflare-workers' ? WORKERS_ROOMS_COMMENT : '';
   const contents = `import { CAPABILITIES } from '@setu-ts/common';
 import type { IPlugin, IPluginContext, IWebSocketService } from '@setu-ts/common';
 
@@ -64,7 +79,7 @@ export function ${names.pascal}Plugin(): IPlugin {
         onOpen: (connection, context) => {
           const room = context.query['room'] ?? DEFAULT_ROOM;
           connection.data.set('room', room);
-          websocket.room(room).add(connection);
+${roomsNote}          websocket.room(room).add(connection);
         },
         onMessage: (connection, data) => {
           const room = connection.data.get('room');
