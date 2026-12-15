@@ -399,6 +399,326 @@ async function withAdoptedMember<T>(
   return { result, output };
 }
 
+/** A command spawned in a process group of its own, with everything it wrote. */
+interface GroupedProcess {
+  /**
+   * Settles when the whole process group has exited, or rejects with the
+   * launch error when the process never started.
+   */
+  readonly status: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
+  /** Everything the process wrote so far, for waiting on output before a kill. */
+  readonly output: () => string;
+  /** Signals the process group; a group so `npm`-style wrappers cannot eat it. */
+  signal(signal: NodeJS.Signals): void;
+}
+
+/**
+ * Spawns a command in a process group of its own and drains both pipes at once.
+ *
+ * The group matters for the signal cases: `tsx main.ts` relays only SIGINT and
+ * SIGTERM, so a SIGHUP or a cancelled-start assertion must reach the
+ * application's own process, and the group kill in the caller must also reach
+ * anything the command spawned.
+ *
+ * @param command - The executable, resolved (the project's own `.bin`, `node`)
+ * @param args - Its arguments
+ * @param cwd - The directory to run in
+ * @param env - Extra child environment entries over the inherited ones
+ * @returns The process handle
+ */
+function spawnGrouped(
+  command: string,
+  args: readonly string[],
+  cwd: string,
+  env: Readonly<Record<string, string>> = {},
+): GroupedProcess {
+  const child = spawn(command, [...args], {
+    cwd,
+    env: { ...process.env, ...env },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    detached: true,
+  });
+  let output = '';
+  const status = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+    (resolve, reject) => {
+      // The launch-failure listener goes FIRST: an 'error' event with no
+      // listener is an uncaught exception, and a spawn that never started
+      // (ENOENT and friends) must not leave the callers waiting on a 'close'
+      // that may never arrive. Rejecting settles every caller with the launch
+      // error; a spawn that DID start still settles on 'close', with its final
+      // output and exit status.
+      child.once('error', (error: Error) => reject(error));
+      child.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()));
+      child.stderr.on('data', (chunk: Buffer) => (output += chunk.toString()));
+      child.once('close', (code, signal) => resolve({ code, signal }));
+    },
+  );
+  return {
+    status,
+    output: () => output,
+    signal(signal) {
+      if (child.pid === undefined) return;
+      try {
+        process.kill(-child.pid, signal);
+      } catch {
+        // The group is already gone; its status and output remain.
+      }
+    },
+  };
+}
+
+/**
+ * Polls an origin until any response arrives — a 500 is served — or gives up.
+ *
+ * The whole loop carries a wall-clock deadline of `attempts * 100` ms, and
+ * each poll's abort signal is cut to the time left, so a server that accepts
+ * the connection but never answers cannot outlive the deadline: when it
+ * passes, the helper fails with the child's captured output instead of
+ * polling on for `attempts * 5.1 s` worst case. Polling also stops the moment
+ * the child exits: a server that is gone will not come back, and the caller
+ * gets its exit status and captured output instead of waiting out the
+ * remaining attempts. Any HTTP response, error statuses included, counts as
+ * the server having answered. The helper resolves only once the URL answered
+ * — every other exit is a throw — so a caller whose spawned process must die
+ * on failure wraps the call and kills the child on the throwing path.
+ *
+ * @param url - The URL to poll
+ * @param attempts - The poll budget: at most `attempts` polls, and at most
+ *   `attempts * 100` ms of wall clock from the call
+ * @param child - The process expected to serve the URL
+ * @throws If the child exits — or fails to launch — before the URL answers, or
+ *   the polls run out: the attempt budget or the wall-clock deadline, whichever
+ *   the loop hits first
+ */
+async function waitForUrl(url: string, attempts: number, child: GroupedProcess): Promise<void> {
+  const deadline = Date.now() + attempts * 100;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    // A rejected `status` (a launch failure) propagates through the race:
+    // the caller gets the launch error, not another poll of a dead process.
+    const probe = await Promise.race([
+      fetch(url, {
+        signal: AbortSignal.timeout(Math.max(1, Math.min(5_000, deadline - Date.now()))),
+      }).then(
+        (response): { kind: 'answered'; response: Response } => ({ kind: 'answered', response }),
+        (): { kind: 'silent' } => ({ kind: 'silent' }),
+      ),
+      child.status.then(
+        (
+          exit,
+        ): {
+          kind: 'exited';
+          exit: { code: number | null; signal: NodeJS.Signals | null };
+        } => ({ kind: 'exited', exit }),
+      ),
+    ]);
+    if (probe.kind === 'answered') {
+      await probe.response.body?.cancel();
+      return;
+    }
+    if (probe.kind === 'exited') {
+      throw new Error(
+        `the server exited before ${url} answered (code ${probe.exit.code}, signal ${probe.exit.signal}):\n${child.output()}`,
+      );
+    }
+    if (Date.now() >= deadline) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  // Exhausting the attempts is a throw too — the wall-clock deadline and the
+  // poll budget can disagree when the wall clock steps backwards — so the
+  // helper resolves only when the URL answered.
+  throw new Error(
+    `the server never served ${url} within ${attempts} attempts / ${
+      attempts * 100
+    } ms:\n${child.output()}`,
+  );
+}
+
+/**
+ * Installs a fresh full-stack Node project and boots its development server.
+ *
+ * The dev entry (not a production build) is the vehicle for the render cases:
+ * Vite re-reads an edited route on every request, so one boot drives several
+ * route variants with no rebuild. The home page is warmed once BEFORE the route
+ * edit is written, so a measured request starts from a transformed module graph
+ * rather than a cold Vite pipeline.
+ *
+ * @param name - The scaffolded project's name
+ * @param route - What to write over `app/routes/_app/_index.tsx` once the
+ *   server is up, or the empty string to keep the scaffold's home route
+ * @param drive - Called once the server is serving, with its origin, a reader
+ *   for what it has written so far, and the project directory
+ * @param files - Extra files written after `setu new` and before the server
+ *   spawns, so a route this test requests is never a file the server has
+ *   already loaded and would need to reload
+ * @returns Everything the dev server wrote
+ */
+async function withFullStackDevServer(
+  name: string,
+  route: string,
+  drive: (origin: string, output: () => string, project: string) => Promise<void>,
+  files: Readonly<Record<string, string>> = {},
+): Promise<{ readonly output: string }> {
+  expect(await run(['new', name, '--template', 'full-stack', '--runtime', 'node'])).toBe(0);
+  const project = `${root}/${name}`;
+  // Route files the case drives, written BEFORE the dev server spawns: the
+  // server never loads a file this test rewrites, so no reload invalidation is
+  // involved and every route answers at its own path from the first request.
+  for (const [path, contents] of Object.entries(files)) {
+    await nodeFs.writeFile(`${project}/${path}`, contents);
+  }
+  const overlay = await startOverlay();
+  try {
+    const installed = await npmInstall(project, overlay);
+    expect(installed.code, installed.output).toBe(0);
+    const origin = `http://127.0.0.1:${await unusedPort()}`;
+    const server = spawnGrouped(
+      `${project}/node_modules/.bin/tsx`,
+      ['--import', './instrumentation.mjs', 'dev.ts'],
+      project,
+      { PORT: new URL(origin).port, VITE_PORT: String(await unusedPort()) },
+    );
+    let failure: unknown;
+    try {
+      // waitForUrl resolves only once /health answered — every other exit is a
+      // throw, caught below, whose finally kills the server.
+      await waitForUrl(`${origin}/health`, 600, server);
+      // Warm the module graph on the scaffold's own home route.
+      const warm = await fetch(`${origin}/`, { signal: AbortSignal.timeout(120_000) });
+      await warm.body?.cancel();
+      if (route !== '') {
+        await nodeFs.writeFile(`${project}/app/routes/_app/_index.tsx`, route);
+      }
+      await drive(origin, server.output, project);
+    } catch (error) {
+      failure = error;
+    } finally {
+      // In a `finally`, so a probe that rejects cannot leave the server bound.
+      server.signal('SIGKILL');
+    }
+    await server.status;
+    if (failure !== undefined) {
+      throw new Error(`Driving the dev server failed:\n${server.output()}`, { cause: failure });
+    }
+    return { output: server.output() };
+  } finally {
+    await overlay.close();
+  }
+}
+
+/**
+ * The parsed `SSR request failed` records a boot's output carries.
+ *
+ * Only NEWLINE-TERMINATED lines are parsed: pino's destination writes
+ * asynchronously, and a poll can read the stream while a record is still
+ * arriving split across stdout chunks, so the trailing fragment is dropped
+ * until its newline arrives. A complete line that carries the marker but is
+ * not JSON (a progress line naming the record, say) is skipped too.
+ *
+ * Counts one record per REQUEST id, not per line: D2's dedupe rule is per
+ * request — a fixture's readiness poll also fails a request before the
+ * drive's own, so the total is not 1, but each request must appear exactly
+ * once.
+ *
+ * @param output - Everything the server wrote
+ * @returns Each record's fields, in log order
+ */
+function ssrRecords(
+  output: string,
+): readonly { requestId?: string; error?: string; stack?: string }[] {
+  const lines = output.split('\n');
+  // The last segment is the record still being written, until its newline
+  // proves otherwise.
+  if (!output.endsWith('\n')) lines.pop();
+  const records: { requestId?: string; error?: string; stack?: string }[] = [];
+  for (const line of lines) {
+    if (!line.includes('SSR request failed')) continue;
+    try {
+      records.push(JSON.parse(line) as { requestId?: string; error?: string });
+    } catch {
+      // Not JSON: a marker-bearing progress line, or a complete record the
+      // server wrote in a form this fixture never asserts on.
+    }
+  }
+  return records;
+}
+
+/**
+ * Counts one failure record per request id, so a case can assert D2's dedupe
+ * rule: one failure, one report.
+ *
+ * @param output - Everything the server wrote
+ * @returns Request id → how many failure records it produced
+ */
+function ssrReportsPerRequest(output: string): Map<string, number> {
+  const reports = new Map<string, number>();
+  for (const record of ssrRecords(output)) {
+    const requestId = record.requestId ?? '';
+    reports.set(requestId, (reports.get(requestId) ?? 0) + 1);
+  }
+  return reports;
+}
+
+/**
+ * Collects the `error` field of every `SSR request failed` record, so a case
+ * can tie each record to the error its own route threw.
+ *
+ * @param output - Everything the server wrote
+ * @returns The `describeError` text of each record, in log order
+ */
+function ssrErrorMessages(output: string): string[] {
+  const messages: string[] = [];
+  for (const record of ssrRecords(output)) {
+    messages.push(record.error ?? '');
+  }
+  return messages;
+}
+
+/**
+ * The parsed `request completed` records a boot's output carries.
+ *
+ * The same complete-line rule {@linkcode ssrRecords} applies: only
+ * NEWLINE-TERMINATED lines are parsed, because pino's destination writes
+ * asynchronously and a poll can read the stream while a record is still
+ * split across stdout chunks — a trailing fragment is dropped until its
+ * newline arrives. A complete line that carries the marker but is not JSON
+ * (a progress line naming the record, say) is skipped too.
+ *
+ * @param output - Everything the server wrote
+ * @returns Each record's parsed fields, in log order
+ */
+function completedRecords(output: string): readonly Record<string, unknown>[] {
+  const lines = output.split('\n');
+  // The last segment is the record still being written, until its newline
+  // proves otherwise.
+  if (!output.endsWith('\n')) lines.pop();
+  const records: Record<string, unknown>[] = [];
+  for (const line of lines) {
+    if (!line.includes('"msg":"request completed"')) continue;
+    try {
+      records.push(JSON.parse(line) as Record<string, unknown>);
+    } catch {
+      // Not JSON: a marker-bearing progress line, or a complete record the
+      // server wrote in a form this fixture never asserts on.
+    }
+  }
+  return records;
+}
+
+/**
+ * Asserts D2's dedupe rule on a boot's output: at least one failing request,
+ * and each failing request reported exactly once.
+ *
+ * @param output - Everything the server wrote
+ * @param label - What failed, for the failure message
+ */
+function expectEachReportedOnce(output: string, label: string): void {
+  const reports = ssrReportsPerRequest(output);
+  expect(reports.size, `${label}: ${output.slice(-2_000)}`).toBeGreaterThanOrEqual(1);
+  for (const [requestId, count] of reports) {
+    expect(count, `${label}: request ${requestId} reported ${count} times`).toBe(1);
+  }
+}
+
 /**
  * Registers one part of the scaffold gate. The gate is split across four test files so that
  * Vitest, which shards by whole file, can spread it over the CLI shards.
@@ -999,6 +1319,10 @@ it('boots JWT from dotenv configuration without process JWT_SECRET', async () =>
           await nodeFs.appendFile(
             entryPath,
             `
+// The entry's boot resolves to the started app, or undefined when a stop
+// signal cancelled the start.
+const app = await startup;
+if (app === undefined) throw new Error('The devtool entry did not start');
 const appConfig = app.services.get(CAPABILITIES.CONFIG);
 const appRuntime = app.services.get(CAPABILITIES.RUNTIME);
 if (appConfig.get('SETU_DEVTOOL_SESSION_KEY') !== undefined || appRuntime.env['SETU_DEVTOOL_SESSION_KEY'] !== undefined) {
@@ -1056,6 +1380,44 @@ await app.stop();
         await overlay.close();
       }
     });
+
+    it(
+      'the Deno rest check task runs locked and the boot writes no legacy-abort notice (V12-120)',
+      {
+        skip: spawnSync('deno', ['--version']).status !== 0,
+        // Two retrying Deno runs (install, then the check task).
+        timeout: FULL_STACK_DENO_TIMEOUT_MS,
+      },
+      async () => {
+        expect(await run(['new', 'shop', '--runtime', 'deno', '--template', 'rest'])).toBe(0);
+        const project = `${root}/shop`;
+        const overlay = await startOverlay();
+        try {
+          // D6: `deno install` writes the lock the check task resolves through —
+          // the CLI and its dependencies pinned, no `--no-lock`, no `-A`.
+          const installed = await denoRunRetry(project, ['install'], {
+            NPM_CONFIG_REGISTRY: overlay.url,
+          });
+          expect(installed.code, installed.output).toBe(0);
+          await nodeFs.stat(`${project}/deno.lock`);
+          const checked = await denoRunRetry(project, ['task', 'check'], {
+            NPM_CONFIG_REGISTRY: overlay.url,
+          });
+          expect(checked.code, checked.output).toBe(0);
+          expect(checked.output).toContain('setu check: 0 error(s)');
+        } finally {
+          await overlay.close();
+        }
+        // D5: the boot runs with the generated permissions and logs every
+        // request, and the request logger reads `request.signal` on Deno — the
+        // first access that used to print the runtime's legacy-abort notice.
+        await useWorkspacePackages(project);
+        const result = await bootWithGeneratedPermissions(project, ['/', '/health']);
+        expect(result.statuses['/'], result.output).toBe(200);
+        expect(result.statuses['/health'], result.output).toBe(200);
+        expect(result.output).not.toContain('legacy behavior');
+      },
+    );
 
     // M130 §7 on Deno and Bun (the Node half, with the boot, is
     // `full-stack-modules-e2e.test.ts`): a generated module and page must leave the
@@ -1730,6 +2092,181 @@ try {
       });
     });
 
+    describe('a scaffolded Workers microservice derives its queue names and runs a job', () => {
+      const hasNpm = spawnSync('npm', ['--version']).status === 0;
+      const noNpm = !hasNpm && process.env['CI'] !== 'true';
+
+      // The rendered registration the job wiring is edited into, kept as the
+      // exact generated fragments so a drifted template fails the assert, not
+      // the replace.
+      const GENERATED_PLUGINS_ANCHOR = '      ...GENERATED_PLUGINS,';
+      const GENERATED_ROUTES_ANCHOR =
+        "  app.router.get('/', (ctx) => ctx.response.json({ message: 'Hello, World!' }));";
+      const COMMON_IMPORT_ANCHOR = "import type { IPlugin } from '@setu-ts/common';";
+      const CLOUDFLARE_IMPORT_ANCHOR =
+        "import { CloudflarePlugin } from '@setu-ts/cloudflare-plugin';";
+
+      /**
+       * Wires the generated `report` job into the Workers application the way
+       * the job module's own JSDoc describes: a processor registered at onInit,
+       * after the queue capability exists (plugins register their services at
+       * start(), not during createApplication), and two routes that enqueue a
+       * job and read back which job ids the processor ran.
+       *
+       * @param project - The scaffolded project directory
+       */
+      async function wireJobProbe(project: string): Promise<void> {
+        const configPath = `${project}/setu.config.ts`;
+        const config = await nodeFs.readFile(configPath, 'utf8');
+        for (const anchor of [
+          COMMON_IMPORT_ANCHOR,
+          CLOUDFLARE_IMPORT_ANCHOR,
+          GENERATED_PLUGINS_ANCHOR,
+          GENERATED_ROUTES_ANCHOR,
+        ]) {
+          expect(config, anchor).toContain(anchor);
+        }
+        const wired = config
+          .replace(
+            COMMON_IMPORT_ANCHOR,
+            `${COMMON_IMPORT_ANCHOR}\nimport { CAPABILITIES, type IQueue } from '@setu-ts/common';`,
+          )
+          .replace(
+            CLOUDFLARE_IMPORT_ANCHOR,
+            `${CLOUDFLARE_IMPORT_ANCHOR}\nimport {\n  REPORT_JOB,\n  createReportJobProcessor,\n  type ReportJobData,\n} from './src/jobs/report.job.ts';`,
+          )
+          .replace(
+            GENERATED_PLUGINS_ANCHOR,
+            `      {
+        name: 'report-job-probe',
+        version: '0.0.0',
+        register(ctx) {
+          // The queue capability exists only from start(); onInit runs after it.
+          ctx.lifecycle.onInit(() => {
+            const queue = ctx.services.get<IQueue>(CAPABILITIES.QUEUE);
+            const report = createReportJobProcessor(ctx.services);
+            queue.process<ReportJobData>(report.name, async (job) => {
+              await report.processor(job);
+              ran.push(String(job.id));
+            });
+          });
+        },
+      },
+${GENERATED_PLUGINS_ANCHOR}`,
+          )
+          .replace(
+            GENERATED_ROUTES_ANCHOR,
+            `  const ran: string[] = [];\n${GENERATED_ROUTES_ANCHOR}
+  app.router.get('/job-probe', async (ctx) => {
+    const queue = ctx.services.get<IQueue>(CAPABILITIES.QUEUE);
+    return ctx.response.json({ id: await queue.add(REPORT_JOB, { id: 'probe' }) });
+  });
+  app.router.get('/job-ran', (ctx) => ctx.response.json({ ran }));`,
+          );
+        expect(wired, 'the surgery must change the config').not.toBe(config);
+        await nodeFs.writeFile(configPath, wired);
+      }
+
+      /** The probe test `npm test` runs: enqueue through the JOBS queue, poll the read-back route. */
+      const JOB_PROBE_TEST = `import { describe, it } from 'node:test';
+import assert from 'node:assert';
+import { startTestServer } from './support/server.ts';
+
+describe('the generated report job', () => {
+  it('runs through the JOBS queue on workerd', async () => {
+    const server = await startTestServer();
+    try {
+      const enqueued = await fetch(\`\${server.baseUrl}/job-probe\`);
+      const { id } = (await enqueued.json()) as { id: string };
+      assert.ok(id);
+      let ran: string[] = [];
+      for (let attempt = 0; attempt < 50 && ran.length === 0; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        const polled = await fetch(\`\${server.baseUrl}/job-ran\`);
+        ran = ((await polled.json()) as { ran: string[] }).ran;
+      }
+      assert.deepStrictEqual(ran, [id]);
+    } finally {
+      await server.stop();
+    }
+  });
+});
+`;
+
+      it(
+        'g job then npm test boots workerd on the new compatibility date, two scaffolds name disjoint queues',
+        { skip: noNpm, timeout: 900_000 },
+        async () => {
+          expect(
+            await run([
+              'new',
+              'edge',
+              '--template',
+              'microservice',
+              '--runtime',
+              'cloudflare-workers',
+            ]),
+          ).toBe(0);
+          const project = `${root}/edge`;
+          expect(await run(['g', 'job', 'report', '--dir', project])).toBe(0);
+          await nodeFs.stat(`${project}/src/jobs/report.job.ts`);
+
+          // D7: the queues derive from the project name — producers, consumers
+          // and the dead-letter target all carry it.
+          const toml = await nodeFs.readFile(`${project}/wrangler.toml`, 'utf8');
+          for (const suffix of ['messages', 'jobs', 'jobs-dlq']) {
+            expect(toml, suffix).toContain(`queue = "edge-${suffix}"`);
+          }
+          // D8: the job consumer's exhausted jobs land in the dead-letter queue
+          // (V13-197: the queue arm refuses a boot without one), and the
+          // request/reply consumer takes a batch of 10.
+          expect(toml).toContain('dead_letter_queue = "edge-jobs-dlq"');
+          expect(toml).toContain('max_retries = 3');
+          expect(toml).toContain('max_batch_size = 10');
+          // D10: the pinned workerd's own date, and the request-signal flag a
+          // date this side of 2026-11-17 needs spelled out.
+          expect(toml).toContain('compatibility_date = "2026-10-23"');
+          expect(toml).toContain(
+            'compatibility_flags = ["nodejs_compat", "enable_request_signal"]',
+          );
+
+          // A second scaffold must not collide: every queue name carries its own
+          // project's name.
+          expect(
+            await run([
+              'new',
+              'edge-b',
+              '--template',
+              'microservice',
+              '--runtime',
+              'cloudflare-workers',
+            ]),
+          ).toBe(0);
+          const other = await nodeFs.readFile(`${root}/edge-b/wrangler.toml`, 'utf8');
+          for (const suffix of ['messages', 'jobs', 'jobs-dlq']) {
+            expect(other, suffix).toContain(`queue = "edge-b-${suffix}"`);
+            expect(other, suffix).not.toContain(`queue = "edge-${suffix}"`);
+          }
+
+          await wireJobProbe(project);
+          await nodeFs.writeFile(`${project}/test/job-probe.test.ts`, JOB_PROBE_TEST);
+          const overlay = await startOverlay();
+          try {
+            const installed = await npmInstall(project, overlay);
+            expect(installed.code, installed.output).toBe(0);
+            // The tests boot the real Worker on workerd (the harness reads the
+            // generated wrangler.toml, compatibility date included), the queue
+            // delivers, and the generated job's processor runs.
+            const tested = await npmRun(project, 'test');
+            expect(tested.code, tested.output).toBe(0);
+            expect(tested.output).toContain('runs through the JOBS queue on workerd');
+          } finally {
+            await overlay.close();
+          }
+        },
+      );
+    });
+
     describe('a scaffolded project configures itself from a dotenv file', () => {
       it('emits an ignored dotenv file beside a tracked example', async () => {
         expect(await run(['new', '--runtime', 'deno', 'shop', '--template', 'rest'])).toBe(0);
@@ -2053,7 +2590,11 @@ try {
             await anonymous.body?.cancel();
 
             const loginPage = await get('/login');
-            const token = /name="_csrf"\s+value="([^"]+)"/.exec(await loginPage.text())?.[1] ?? '';
+            // A RegExp from a string: a regex literal carrying quotes is one odd
+            // quote pair more than the manifest scanner's string masker can pair
+            // up (npm-specifier-audit does not model regex literals).
+            const token =
+              new RegExp('name="_csrf"\\s+value="([^"]+)"').exec(await loginPage.text())?.[1] ?? '';
             const submitted = await fetch(`${origin}/login`, {
               method: 'POST',
               redirect: 'manual',
@@ -2244,6 +2785,401 @@ try {
             await child.status;
             await child.stdout!.cancel();
             await child.stderr!.cancel();
+          }
+        },
+      );
+    });
+
+    describe('a scaffolded full-stack project bounds its render and reports a failed one', () => {
+      // The one string this fixture's response carries that the scaffold's
+      // own routes never render: the Suspense fallback the stuck boundary
+      // keeps showing while its promise hangs. The stuck-route probes read
+      // it from the full body, so the response they measure is proved to be
+      // this fixture's and not a stale home render.
+      const STUCK_MARKER = 'Loading…';
+
+      // The route variants the three cases below swap in over the scaffold's
+      // home route. Each keeps the generated import set intact: a loader that
+      // stops reading the session must also stop importing the session module,
+      // or the client build refuses the server-only import (measured).
+      const STUCK_DEFERRED_ROUTE = `import { Await, Link, useLoaderData } from 'react-router';
+import { Suspense } from 'react';
+
+import { Card, CardContent } from '~/components/ui/card.tsx';
+
+/** The loader under test: a promise that never settles, deferred. */
+export function loader() {
+  return { lazy: new Promise<never>(() => {}) };
+}
+
+export default function IndexRoute() {
+  const { lazy } = useLoaderData<typeof loader>();
+  return (
+    <Card>
+      <CardContent className="grid gap-4">
+        <h1 className="text-2xl font-semibold">Welcome</h1>
+        <Suspense fallback={<p>Loading…</p>}>
+          <Await resolve={lazy}>{() => <p>never</p>}</Await>
+        </Suspense>
+        <p>
+          <Link to="/products" className="font-medium underline underline-offset-4">
+            Products
+          </Link>
+        </p>
+      </CardContent>
+    </Card>
+  );
+}
+`;
+
+      // The three render-error routes, each a standalone route file in the
+      // open `_app` group (only `products` and `logout` export the sign-in
+      // guard; the layout exports none). The dev case writes them before the
+      // server spawns and drives each at its own path; the production case
+      // builds them one at a time in place of the home route.
+      //
+      // MESSAGE_OF keys the drive labels to the error each route throws, so a
+      // record can be tied to the route that produced it.
+      const SUSPENSE_THROW_ROUTE = `import { Suspense } from 'react';
+
+import { Card, CardContent } from '~/components/ui/card.tsx';
+
+/** Throws after the shell has rendered, inside a Suspense boundary. */
+async function Boom(): Promise<never> {
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  throw new Error('suspense boom');
+}
+
+export default function RenderSuspenseRoute() {
+  return (
+    <Card>
+      <CardContent className="grid gap-4">
+        <Suspense fallback={<p>Loading…</p>}>
+          <Boom />
+        </Suspense>
+      </CardContent>
+    </Card>
+  );
+}
+`;
+
+      const SHELL_THROW_ROUTE = `import { Card, CardContent } from '~/components/ui/card.tsx';
+
+/** Throws before any boundary has rendered: the shell itself fails. */
+function Boom(): never {
+  throw new Error('shell boom');
+}
+
+export default function RenderShellRoute() {
+  return (
+    <Card>
+      <CardContent className="grid gap-4">
+        <Boom />
+      </CardContent>
+    </Card>
+  );
+}
+`;
+
+      // The route the entry's kept-error list exists for: the throw happens
+      // INSIDE a Suspense boundary before the shell is ready, so React renders
+      // the fallback and the render RESOLVES — React Router reports nothing.
+      // Measured: the pre-fix entry logged zero lines for this route and the
+      // fixed entry logs exactly one.
+      const SYNC_SUSPENSE_THROW_ROUTE = `import { Suspense } from 'react';
+
+import { Card, CardContent } from '~/components/ui/card.tsx';
+
+/** Throws synchronously, inside a Suspense boundary, before the shell. */
+function Boom(): never {
+  throw new Error('sync suspense boom');
+}
+
+export default function RenderSyncSuspenseRoute() {
+  return (
+    <Card>
+      <CardContent className="grid gap-4">
+        <Suspense fallback={<p>Loading…</p>}>
+          <Boom />
+        </Suspense>
+      </CardContent>
+    </Card>
+  );
+}
+`;
+
+      /** The error text each drive label's route throws. */
+      const MESSAGE_OF = {
+        shell: 'shell boom',
+        'sync-suspense': 'sync suspense boom',
+        suspense: 'suspense boom',
+      } as const;
+
+      it(
+        'a loader promise that never settles completes the response (V13-109)',
+        { timeout: 900_000 },
+        async () => {
+          await withFullStackDevServer('bounded', STUCK_DEFERRED_ROUTE, async (origin) => {
+            // Three attempts absorb a stale first module: until Vite serves
+            // the edited route, the request completes fast with the
+            // scaffold's own 200, which proves nothing about the bound.
+            for (let attempt = 0; attempt < 3; attempt++) {
+              const started = Date.now();
+              const response = await fetch(`${origin}/`, {
+                signal: AbortSignal.timeout(30_000),
+              });
+              // The WHOLE body, not just its headers: the bound is a property
+              // of the STREAM's end, so the elapsed time only means something
+              // once the body has been read. The marker proves the response
+              // measured is this fixture's — a slow response that is not the
+              // fixture cannot satisfy the bound.
+              const body = await response.text();
+              const elapsed = Date.now() - started;
+              if (elapsed >= 4_500) {
+                expect(body, `answered in ${elapsed}ms without the fixture's marker`).toContain(
+                  STUCK_MARKER,
+                );
+                // §3.1: the render is bounded — the data stream stops at
+                // streamTimeout (5 000 ms) and the render one second later, so
+                // a stuck promise cannot hold the response past 6 s. The
+                // ceiling sits well above that bound so Vite's transform of
+                // the route, routing and the loader — all before the entry's
+                // own signal starts — cannot fail a live request on a loaded
+                // shard, while an UNBOUNDED render still hangs to the 30 s
+                // fetch timeout and fails. The floor proves the stuck route
+                // was live, not a fast stale module.
+                expect(elapsed, `completed in ${elapsed}ms`).toBeLessThan(15_000);
+                return;
+              }
+              await new Promise((resolve) => setTimeout(resolve, 1_000));
+            }
+            throw new Error('the edited stuck route never reached the server');
+          });
+        },
+      );
+
+      /**
+       * Requests a URL until it answers 500 — on these routes any 200 would be
+       * a module that does not throw, which proves nothing — or gives up.
+       *
+       * @param url - The URL to request
+       * @returns Whether a failing (500) response was ever seen
+       */
+      async function requestUntilFailing(url: string): Promise<boolean> {
+        for (let attempt = 0; attempt < 10; attempt++) {
+          const response = await fetch(url, {
+            signal: AbortSignal.timeout(30_000),
+          });
+          const body = await response.text();
+          if (response.status === 200) {
+            await new Promise((resolve) => setTimeout(resolve, 1_000));
+            continue;
+          }
+          expect(response.status, body.slice(0, 300)).toBe(500);
+          return true;
+        }
+        return false;
+      }
+
+      it(
+        'a shell throw and a Suspense throw each report exactly once on the dev server (V13-108)',
+        { timeout: 900_000 },
+        async () => {
+          const { output } = await withFullStackDevServer(
+            'render-errors',
+            '',
+            async (origin, output) => {
+              // Each route is its own file written before the server spawned,
+              // so nothing here rewrites a loaded module: no reload wait, and
+              // no stale module can answer for another route.
+              const routes: readonly (readonly [path: string, message: string])[] = [
+                ['/render-shell', MESSAGE_OF.shell],
+                ['/render-sync-suspense', MESSAGE_OF['sync-suspense']],
+                ['/render-suspense', MESSAGE_OF.suspense],
+              ];
+              for (const [path, message] of routes) {
+                const failing = await requestUntilFailing(`${origin}${path}`);
+                expect(failing, `${path} never answered 500`).toBe(true);
+                // Wait for the record under test — THIS route's failure, by
+                // its exact message: 'sync suspense boom' contains
+                // 'suspense boom', so a substring wait here would return
+                // before this route's own record flushed.
+                for (
+                  let waited = 0;
+                  waited < 10_000 && !ssrErrorMessages(output()).includes(`Error: ${message}`);
+                  waited += 50
+                ) {
+                  await new Promise((resolve) => setTimeout(resolve, 50));
+                }
+              }
+            },
+            {
+              'app/routes/_app/render-shell.tsx': SHELL_THROW_ROUTE,
+              'app/routes/_app/render-sync-suspense.tsx': SYNC_SUSPENSE_THROW_ROUTE,
+              'app/routes/_app/render-suspense.tsx': SUSPENSE_THROW_ROUTE,
+            },
+          );
+          // D2's dedupe rule: three failing requests (shell, Suspense before
+          // the shell is ready, Suspense after it), one report each — the
+          // pre-shell keep-and-flush must not double-log a rejecting render
+          // that React Router reports itself.
+          const reports = ssrReportsPerRequest(output);
+          expect(reports.size, output.slice(-2_000)).toBe(3);
+          for (const [requestId, count] of reports) {
+            expect(count, `request ${requestId} reported ${count} times`).toBe(1);
+          }
+          // And each record names the error its own route threw — exactly, not
+          // by substring: 'sync suspense boom' contains 'suspense boom'. A 500
+          // from an unrelated fault would otherwise satisfy the counts.
+          const messages = ssrErrorMessages(output);
+          for (const message of Object.values(MESSAGE_OF)) {
+            expect(
+              messages.filter((record) => record === `Error: ${message}`),
+              `${message}: ${output.slice(-2_000)}`,
+            ).toHaveLength(1);
+          }
+        },
+      );
+
+      it(
+        'a shell throw and a Suspense throw each report exactly once in the production build (V13-108)',
+        { timeout: 900_000 },
+        async () => {
+          expect(
+            await run(['new', 'render-errors', '--template', 'full-stack', '--runtime', 'node']),
+          ).toBe(0);
+          const project = `${root}/render-errors`;
+          await nodeFs.writeFile(`${project}/app/routes/_app/_index.tsx`, SHELL_THROW_ROUTE);
+          const overlay = await startOverlay();
+          try {
+            const installed = await npmInstall(project, overlay);
+            expect(installed.code, installed.output).toBe(0);
+            const cases: readonly (readonly [label: string, route: string, message: string])[] = [
+              ['shell', SHELL_THROW_ROUTE, MESSAGE_OF.shell],
+              ['sync-suspense', SYNC_SUSPENSE_THROW_ROUTE, MESSAGE_OF['sync-suspense']],
+              ['suspense', SUSPENSE_THROW_ROUTE, MESSAGE_OF.suspense],
+            ];
+            for (const [label, route, message] of cases) {
+              await nodeFs.writeFile(`${project}/app/routes/_app/_index.tsx`, route);
+              const built = await npmRun(project, 'build');
+              expect(built.code, built.output).toBe(0);
+              // NODE_ENV=production, like the M123 case: Vitest runs the drive
+              // with NODE_ENV=test, and the generated preload keeps whatever it
+              // finds, so the case must pass the environment it claims to test.
+              const booted = await withNodeServer(
+                project,
+                async (origin, output) => {
+                  const response = await fetch(`${origin}/`);
+                  const body = await response.text();
+                  expect(response.status, body.slice(0, 300)).toBe(500);
+                  // Pino's destination writes asynchronously, and the server is
+                  // SIGKILLed when this returns. Exactly two failing requests
+                  // exist per boot — the fixture's readiness poll and this
+                  // drive — so wait for BOTH records, not for the first one.
+                  for (
+                    let waited = 0;
+                    waited < 10_000 && ssrReportsPerRequest(output()).size < 2;
+                    waited += 50
+                  ) {
+                    await new Promise((resolve) => setTimeout(resolve, 50));
+                  }
+                  return output();
+                },
+                { NODE_ENV: 'production' },
+              );
+              // Exactly two failing requests, each reported exactly once, and
+              // each record naming THIS route's error: a 500 from an unrelated
+              // fault (a route module that fails to import, reported once by
+              // React Router) would otherwise satisfy the counts.
+              const reports = ssrReportsPerRequest(booted.result);
+              expect(reports.size, `${label}: ${booted.result.slice(-2_000)}`).toBe(2);
+              for (const [requestId, count] of reports) {
+                expect(count, `${label}: request ${requestId} reported ${count} times`).toBe(1);
+              }
+              const messages = ssrErrorMessages(booted.result);
+              expect(messages, `${label}: ${booted.result.slice(-2_000)}`).toHaveLength(2);
+              const expectedError = `Error: ${message}`;
+              for (const record of messages) {
+                expect(record, `${label} record names the wrong error`).toBe(expectedError);
+              }
+            }
+          } finally {
+            await overlay.close();
+          }
+        },
+      );
+
+      it(
+        'a client that aborts mid-render is not a fault and the request log records 499 (V13-110)',
+        { timeout: 900_000 },
+        async () => {
+          const { output } = await withFullStackDevServer(
+            'client-abort',
+            STUCK_DEFERRED_ROUTE,
+            async (origin, output) => {
+              // Prove the stuck route is live BEFORE the abort: one
+              // non-aborted request whose elapsed time matches the bound.
+              // Without this, a stale home render still pending at the abort
+              // would reject the same way, and the case could pass without the
+              // stuck route ever being served. The probe's own timeout abort IS
+              // logged — it is not the client leaving — which is what makes the
+              // aborted-request attribution below mean something.
+              let live = false;
+              for (let attempt = 0; attempt < 3 && !live; attempt++) {
+                const started = Date.now();
+                const response = await fetch(`${origin}/`, {
+                  signal: AbortSignal.timeout(30_000),
+                });
+                // The whole body under the same deadline: the bound is a
+                // property of the stream's end, elapsed is taken after the
+                // body is read, and the marker proves the response is this
+                // fixture's.
+                const body = await response.text();
+                const elapsed = Date.now() - started;
+                if (elapsed >= 4_500 && body.includes(STUCK_MARKER)) live = true;
+                else await new Promise((resolve) => setTimeout(resolve, 1_000));
+              }
+              expect(live, 'the stuck route never reached the dev server').toBe(true);
+              // Abort while the render is still suspended on the loader.
+              const abort = new AbortController();
+              const pending = fetch(`${origin}/`, { signal: abort.signal });
+              setTimeout(() => abort.abort(new Error('the client left')), 800);
+              await expect(pending).rejects.toThrow('the client left');
+              // Pino's destination writes asynchronously, and the server is
+              // SIGKILLed when this returns: wait (bounded) for the COMPLETE
+              // 499 record — a substring on output still arriving can settle
+              // on a record whose newline has not been written yet, and the
+              // record under test must parse with `aborted: true` before the
+              // server stops.
+              for (let waited = 0; waited < 10_000; waited += 50) {
+                if (
+                  completedRecords(output()).some(
+                    (record) => record['status'] === 499 && record['aborted'] === true,
+                  )
+                ) {
+                  break;
+                }
+                await new Promise((resolve) => setTimeout(resolve, 50));
+              }
+            },
+          );
+          // The aborted request is logged 499 with `aborted: true` — the
+          // kernel's rule — and its request id is NOT among the `SSR request
+          // failed` records. With or without the entry's onError guard,
+          // handleError skips an aborted request through its own signal check,
+          // so this is an integration check of the two rules together: the
+          // regression it catches is an abort reported as a fault or served
+          // status, not the guard alone. Only newline-terminated lines are
+          // parsed — the same complete-line rule `ssrRecords` applies — so a
+          // record still arriving split across chunks cannot fail the parse.
+          const completed = completedRecords(output);
+          const abortedRecords = completed.filter(
+            (record) => record['status'] === 499 && record['aborted'] === true,
+          );
+          expect(abortedRecords, output.slice(-2_000)).toHaveLength(1);
+          const abortedId = abortedRecords[0]!['requestId'];
+          for (const faultId of ssrReportsPerRequest(output).keys()) {
+            expect(faultId, output.slice(-2_000)).not.toBe(abortedId);
           }
         },
       );
@@ -2619,6 +3555,331 @@ try {
                 );
               }
             });
+          } finally {
+            await overlay.close();
+          }
+        },
+      );
+    });
+
+    describe('a full-stack production build carries bounded source maps', () => {
+      /** The route under test: its loader throws before anything renders. */
+      const THROWING_LOADER_ROUTE = `import { Card, CardContent } from '~/components/ui/card.tsx';
+
+/** The loader under test. */
+export function loader() {
+  throw new Error('loader boom');
+}
+
+export default function IndexRoute() {
+  return (
+    <Card>
+      <CardContent className="grid gap-4">
+        <h1 className="text-2xl font-semibold">Welcome</h1>
+      </CardContent>
+    </Card>
+  );
+}
+`;
+
+      it(
+        'the stack names the route file, the map carries no source text, and one switch turns maps off (V13-55)',
+        { timeout: 900_000 },
+        async () => {
+          expect(
+            await run(['new', 'portal', '--template', 'full-stack', '--runtime', 'node']),
+          ).toBe(0);
+          const project = `${root}/portal`;
+          await nodeFs.writeFile(`${project}/app/routes/_app/_index.tsx`, THROWING_LOADER_ROUTE);
+          const overlay = await startOverlay();
+          try {
+            const installed = await npmInstall(project, overlay);
+            expect(installed.code, installed.output).toBe(0);
+            // The "on" leg: SETU_SOURCE_MAPS is cleared from the environment,
+            // so a developer or CI shell exporting the documented switch
+            // cannot turn this build into the off leg.
+            const built = await runIn(project, 'npm', ['run', '--silent', 'build'], undefined, {
+              SETU_SOURCE_MAPS: undefined,
+            });
+            expect(built.code, built.output).toBe(0);
+            // D3: the map names files and lines, never source text.
+            const map = JSON.parse(
+              await nodeFs.readFile(`${project}/dist/main.js.map`, 'utf8'),
+            ) as { sources?: readonly string[]; sourcesContent?: unknown };
+            expect(map.sourcesContent, 'the map must carry no source text').toBeUndefined();
+            expect(
+              map.sources?.some((source) => source.includes('app/routes/_app/_index.tsx')),
+              JSON.stringify(map.sources?.slice(0, 5)),
+            ).toBe(true);
+
+            // Production start is `node dist/main.js` with --enable-source-maps:
+            // the logged stack must name the route file, not the bundle. The
+            // fixture's readiness poll also fails a request before the drive's
+            // own, so the dedupe rule is asserted per failing request: each
+            // request id the logger carries must appear exactly once. The
+            // server runs with NODE_ENV=production, like every built-output
+            // case here (Vitest drives its children with NODE_ENV=test).
+            const booted = await withNodeServer(
+              project,
+              async (origin, output) => {
+                const response = await fetch(`${origin}/`);
+                await response.body?.cancel();
+                expect(response.status).toBe(500);
+                // Pino's destination writes asynchronously, and the server is
+                // SIGKILLed when this returns. Exactly two failing requests
+                // exist per boot — the fixture's readiness poll and this
+                // drive — so wait for BOTH records, not for the first one.
+                for (
+                  let waited = 0;
+                  waited < 10_000 && ssrReportsPerRequest(output()).size < 2;
+                  waited += 50
+                ) {
+                  await new Promise((resolve) => setTimeout(resolve, 50));
+                }
+                return output();
+              },
+              { NODE_ENV: 'production' },
+            );
+            expectEachReportedOnce(booted.result, 'the throwing loader');
+            // Both records — the poll's and the drive's — carry the throwing
+            // route's file; ssrRecords reads only complete JSON records.
+            const records = ssrRecords(booted.result);
+            expect(records, booted.result.slice(-2_000)).toHaveLength(2);
+            for (const record of records) {
+              expect(record.stack, booted.result.slice(-2_000)).toContain(
+                'app/routes/_app/_index.tsx',
+              );
+            }
+
+            // The one switch, off: both builds leave no map, and the stale ones
+            // from the build above are removed rather than left naming old code.
+            const stripped = await runIn(project, 'npm', ['run', '--silent', 'build'], undefined, {
+              SETU_SOURCE_MAPS: 'off',
+            });
+            expect(stripped.code, stripped.output).toBe(0);
+            for (const dir of ['dist', 'build/server']) {
+              const maps = (await nodeFs.readdir(`${project}/${dir}`)).filter((name) =>
+                name.endsWith('.map'),
+              );
+              expect(maps, dir).toEqual([]);
+            }
+          } finally {
+            await overlay.close();
+          }
+        },
+      );
+
+      it(
+        'a cookie is set only where one is needed, and signed-in pages answer private, no-store (V13-111, V13-20)',
+        { timeout: 900_000 },
+        async () => {
+          expect(
+            await run(['new', 'portal', '--template', 'full-stack', '--runtime', 'node']),
+          ).toBe(0);
+          const project = `${root}/portal`;
+          const overlay = await startOverlay();
+          try {
+            const installed = await npmInstall(project, overlay);
+            expect(installed.code, installed.output).toBe(0);
+            const built = await npmRun(project, 'build');
+            expect(built.code, built.output).toBe(0);
+            // NODE_ENV=production, like the M123 case: Vitest drives its
+            // children with NODE_ENV=test and the generated preload keeps
+            // whatever it finds.
+            const booted = await withNodeServer(
+              project,
+              async (origin) => {
+                const get = (path: string, cookie?: string) =>
+                  fetch(`${origin}${path}`, {
+                    redirect: 'manual',
+                    ...(cookie === undefined ? {} : { headers: { cookie } }),
+                  });
+                const landing = await get('/');
+                await landing.body?.cancel();
+                const loginPage = await get('/login');
+                // A RegExp from a string: a regex literal carrying quotes is one
+                // odd quote pair more than the manifest scanner's string masker
+                // can pair up (npm-specifier-audit does not model regex literals).
+                const token =
+                  new RegExp('name="_csrf"\\s+value="([^"]+)"').exec(await loginPage.text())?.[1] ??
+                  '';
+                const submitted = await fetch(`${origin}/login`, {
+                  method: 'POST',
+                  redirect: 'manual',
+                  headers: {
+                    cookie: cookiesOf(loginPage),
+                    'content-type': 'application/x-www-form-urlencoded',
+                  },
+                  body: new URLSearchParams({
+                    _csrf: token,
+                    email: 'ada@example.com',
+                    password: 'x',
+                  }),
+                });
+                await submitted.body?.cancel();
+                const cookie = cookiesOf(submitted) || cookiesOf(loginPage);
+                const page = await get('/products', cookie);
+                const pageBody = await page.text();
+                const data = await get('/products.data', cookie);
+                await data.body?.cancel();
+                const favicon = await get('/favicon.svg');
+                await favicon.body?.cancel();
+                const missing = await get('/missing.png');
+                await missing.body?.cancel();
+                return {
+                  landing: { status: landing.status, cookies: cookiesOf(landing) },
+                  submitted: submitted.status,
+                  page: { status: page.status, cacheControl: page.headers.get('cache-control') },
+                  data: { status: data.status, cacheControl: data.headers.get('cache-control') },
+                  favicon: { status: favicon.status, cookies: cookiesOf(favicon) },
+                  missing: { status: missing.status, cookies: cookiesOf(missing) },
+                  signedIn: pageBody.includes('Signed in as'),
+                };
+              },
+              { NODE_ENV: 'production' },
+            );
+            // V13-20's half: the CSRF token is read on demand, so an anonymous
+            // request that renders no form marks no cookie.
+            expect(booted.result.landing, booted.output).toEqual({ status: 200, cookies: '' });
+            expect(booted.result.submitted, booted.output).toBe(302);
+            // Signed in, the products loader reads the session the middleware
+            // resolved — the same proof the existing route-middleware case makes.
+            expect(booted.result.page.status, booted.output).toBe(200);
+            expect(booted.result.signedIn, booted.output).toBe(true);
+            // M143a X2: a signed-in page and its single-fetch data answer are
+            // per-visitor — `private, no-store` on both.
+            expect(booted.result.page.cacheControl, booted.output).toBe('private, no-store');
+            expect(booted.result.data.status, booted.output).toBe(200);
+            expect(booted.result.data.cacheControl, booted.output).toBe('private, no-store');
+            // The icon is a static asset: served, and nobody gets a cookie for it.
+            expect(booted.result.favicon, booted.output).toEqual({ status: 200, cookies: '' });
+            // A miss is a 404, and sets no cookie either.
+            expect(booted.result.missing, booted.output).toEqual({ status: 404, cookies: '' });
+          } finally {
+            await overlay.close();
+          }
+        },
+      );
+    });
+
+    describe('the generated socket entry handles SIGHUP and cancels a held start', () => {
+      it(
+        'exits 0 through the shutdown path on SIGHUP after start (V13-12)',
+        { timeout: 900_000 },
+        async () => {
+          expect(await run(['new', 'signalled', '--template', 'rest', '--runtime', 'node'])).toBe(
+            0,
+          );
+          const project = `${root}/signalled`;
+          const overlay = await startOverlay();
+          try {
+            const installed = await npmInstall(project, overlay);
+            expect(installed.code, installed.output).toBe(0);
+            const built = await npmRun(project, 'build');
+            expect(built.code, built.output).toBe(0);
+            // `node dist/main.js` is the container's command: the application is
+            // the direct child, so SIGHUP reaches its own listener (npm would
+            // describe npm, and tsx relays only SIGINT and SIGTERM).
+            const origin = `http://127.0.0.1:${await unusedPort()}`;
+            const entry = spawnGrouped('node', ['dist/main.js'], project, {
+              PORT: new URL(origin).port,
+            });
+            // waitForUrl resolves only once the entry answered; every other exit
+            // is a throw, and the throw's path kills the detached group first —
+            // a deadline that fires must not leave `node dist/main.js` bound to
+            // its port. (A bare try/finally would kill the live entry on the
+            // success path too, before SIGHUP could reach it, so the kill sits
+            // in the catch and the error propagates.)
+            try {
+              await waitForUrl(`${origin}/`, 600, entry);
+            } catch (error) {
+              entry.signal('SIGKILL');
+              throw error;
+            }
+            entry.signal('SIGHUP');
+            const watchdog = setTimeout(() => entry.signal('SIGKILL'), 20_000);
+            const ended = await entry.status;
+            clearTimeout(watchdog);
+            entry.signal('SIGKILL');
+            // Death by signal is what an unhandled SIGHUP looks like; a clean
+            // exit through app.stop() is what the generated loop must do.
+            expect(ended.signal, entry.output()).toBeNull();
+            expect(ended.code, entry.output()).toBe(0);
+            expect(entry.output()).toContain('Server stopping');
+            expect(entry.output()).not.toContain('Startup cancelled');
+          } finally {
+            await overlay.close();
+          }
+        },
+      );
+
+      it(
+        'SIGTERM during a start a plugin holds open cancels the start and exits 0 (V13-26)',
+        { timeout: 900_000 },
+        async () => {
+          expect(await run(['new', 'held', '--template', 'rest', '--runtime', 'node'])).toBe(0);
+          const project = `${root}/held`;
+          const configPath = `${project}/setu.config.ts`;
+          const config = await nodeFs.readFile(configPath, 'utf8');
+          const anchor = '    plugins: [';
+          expect(config).toContain(anchor);
+          // Hold app.start() open the way a plugin connecting to a slow
+          // service would: the registration never resolves, over an interval
+          // that keeps the event loop alive. The generated loop is installed
+          // BEFORE app.start() (that is the point of the fix), so a stop
+          // signal can cancel the start instead of draining a finished one.
+          const wired = config.replace(
+            anchor,
+            `${anchor}
+      {
+        name: 'never-ready-probe',
+        version: '0.0.0',
+        async register() {
+          console.log('PROBE never-ready registering');
+          await new Promise<void>(() => {
+            const hold = setInterval(() => {}, 1_000);
+            void hold;
+          });
+        },
+      },`,
+          );
+          expect(wired, 'the surgery must change the config').not.toBe(config);
+          await nodeFs.writeFile(configPath, wired);
+          const overlay = await startOverlay();
+          try {
+            const installed = await npmInstall(project, overlay);
+            expect(installed.code, installed.output).toBe(0);
+            const origin = `http://127.0.0.1:${await unusedPort()}`;
+            const entry = spawnGrouped('node', ['--import', 'tsx', 'main.ts'], project, {
+              PORT: new URL(origin).port,
+            });
+            // Wait until the plugin is mid-registration, then stop the start.
+            const probeSeen = await (async (): Promise<boolean> => {
+              for (let attempt = 0; attempt < 600; attempt++) {
+                if (entry.output().includes('PROBE never-ready registering')) return true;
+                const settled = await Promise.race([
+                  entry.status.then(() => true),
+                  new Promise((resolve) => setTimeout(() => resolve(false), 100)),
+                ]);
+                if (settled) return false;
+                await new Promise((resolve) => setTimeout(resolve, 100));
+              }
+              return false;
+            })();
+            if (!probeSeen) {
+              entry.signal('SIGKILL');
+              await entry.status;
+              throw new Error(`the held plugin never began registering:\n${entry.output()}`);
+            }
+            entry.signal('SIGTERM');
+            const watchdog = setTimeout(() => entry.signal('SIGKILL'), 20_000);
+            const ended = await entry.status;
+            clearTimeout(watchdog);
+            entry.signal('SIGKILL');
+            // The stop-signal catch treats the cancelled start as a clean stop.
+            expect(ended.code, entry.output()).toBe(0);
+            expect(entry.output()).toContain('Startup cancelled by a stop signal.');
+            expect(entry.output()).not.toContain('Startup failed');
           } finally {
             await overlay.close();
           }

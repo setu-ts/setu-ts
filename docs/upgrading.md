@@ -12,6 +12,109 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Generated Workers queues take the project name and a `deadLetterQueue`
+
+**Who:** Workers projects generated before this release (`@setu-ts/cli`'s microservice template).
+
+Point the `MESSAGES` and `JOBS` producers at `<name>-messages` and `<name>-jobs`, and add their
+consumers in `wrangler.toml` and `case` arms in `src/index.ts` beside the old ones. Add a `JOBS_DLQ`
+producer on `<name>-jobs-dlq`, `max_retries = 3` and `dead_letter_queue = "<name>-jobs-dlq"` on the
+new jobs consumer, `max_batch_size = 10` on the new messages consumer, and
+`queue: { binding: 'JOBS', maxRetries: 3, deadLetterQueue: 'JOBS_DLQ' }` in `setu.config.ts`. Create
+the queues:
+
+```bash
+npx wrangler queues create <name>-messages
+npx wrangler queues create <name>-jobs
+npx wrangler queues create <name>-jobs-dlq
+```
+
+Deploy. Once the old queues stay empty, remove their consumers and `case` arms and redeploy, then
+detach and delete them (if no other Worker binds them):
+
+```bash
+npx wrangler queues consumer remove messages <worker>
+npx wrangler queues consumer remove jobs <worker>
+npx wrangler queues delete messages
+npx wrangler queues delete jobs
+```
+
+New projects need nothing.
+
+### `streamTimeout` bounds the SSR render and `onError` logs once
+
+**Who:** full-stack projects generated before this release (`@setu-ts/cli`).
+
+- Add `export const streamTimeout = 5_000;` and render under
+  `AbortSignal.any([request.signal, AbortSignal.timeout(streamTimeout + 1_000)])`: the bound reaches
+  a RETURNED loader promise — deferred data streamed with `<Await>` — ending the render one second
+  after the data stream stops. A loader that AWAITS a never-settling promise holds the request
+  before the entry runs.
+- `onError` calls the module's `handleError` once the shell has rendered, keeping a pre-shell error
+  until it resolves — a pre-shell `<Suspense>` throw once answered 500 unlogged; a rejecting render
+  stays React Router's report. A client that leaves is the kernel's 499; a render timeout logs once
+  per request, not once per pending `<Suspense>` boundary.
+
+New projects get both.
+
+### Deno `deno.json` gains `unstable` and a locked `check`
+
+**Who:** Deno projects generated before this release (`@setu-ts/cli`).
+
+- Add `"unstable": ["no-legacy-abort"]` to `deno.json` (the workspace root's; a member's copy only
+  warns).
+- Pin `@setu-ts/cli` exactly under both `@setu-ts/cli` and `npm:@setu-ts/cli` (each member's
+  `deno.json` in a workspace), and run `check` as
+  `deno run --allow-read --allow-env --allow-run --allow-sys npm:@setu-ts/cli check`, so the CLI
+  resolves from `deno.lock` instead of `-A --no-lock`.
+- Refresh the Dockerfile (root `setu sync`; standalone: copy the `frontend` stage from a fresh
+  `setu new`). It caches only that pin, for a `check` running the bare `npm:@setu-ts/cli`; otherwise
+  the `check` stage fetches the CLI without the token.
+
+### The generated signal loop takes `SIGHUP` and passes `drainTimeoutMs`
+
+**Who:** projects with the generated `main.ts`, full-stack `dev.ts` or the devtool's `main.dev.ts`
+(`@setu-ts/cli`).
+
+- Loop over `SIGTERM`, `SIGINT` and `SIGHUP`, and install the loop before `app.start()` so a signal
+  during the start can cancel it.
+- Pass `drainTimeoutMs: 10_000` to `app.start()`, and treat `StartCancelledError` — `start()`
+  rejected because `stop()` was called — as a clean stop: one info line, exit 0.
+- A devtool project: re-run `setu devtool enable` (in a workspace, `setu devtool enable <member>`
+  from the root), which rewrites an unedited 0.13.0 entry.
+
+New projects get the loop. Queue 10 s + kernel 10 s + 5 s hooks fit the generated 30 s grace minus
+the 5 s pre-stop sleep, with or without `QueuePlugin`.
+
+### Workers projects gain a compatibility date, the request-signal flag and `waitUntil`
+
+**Who:** Workers projects generated before this release (`@setu-ts/cli`).
+
+- Set `compatibility_date = "2026-10-23"` and
+  `compatibility_flags = ["nodejs_compat", "enable_request_signal"]` in `wrangler.toml`: the date
+  matches the pinned workerd, and the flag is what lets a client abort reach the kernel at this
+  date.
+- Pass the factory's `waitUntil` parameter to `RuntimePlugin` in `setu.config.ts`
+  (`{ env, ...(waitUntil ? { waitUntil } : {}), maxBodyBytes: 1_048_576 }`), so post-response work
+  stays alive; `CloudflarePlugin` falls back to it. The parameter arrives from `src/index.ts`; where
+  `setu.config.ts` names it `_waitUntil` — the underscore marks one nothing reads — rename it to
+  `waitUntil` first.
+
+New projects get both.
+
+### The full-stack `csrfContext` is a getter, so a page without a form sets no cookie
+
+**Who:** full-stack projects generated before this release (`@setu-ts/cli`).
+
+`setu.config.ts` set the CSRF token on every request; it now sets a getter —
+`context.set(csrfContext, () => getCsrfToken(ctx))` — and the app's `getCsrfToken` calls it, so the
+token is minted only when a page renders a form. A page that renders none sets no cookie. Type the
+key `contextKeyFor<(() => string) | null>('app.csrf', null)` in `app/server/context-keys.server.ts`,
+and end `getCsrfToken` — which lives in `app/server/session.server.ts` — with
+`requireValue(context.get(csrfContext), 'CSRF token')()`.
+
+New projects get it.
+
 ### Bare `setu generate` exits `2` again
 
 **Who:** scripts that call bare `setu generate` and branch on its exit code (`@setu-ts/cli`).
@@ -1014,8 +1117,8 @@ in `wrangler.toml` while the compatibility date is before 2026-11-17.
 
 Pass `drainTimeoutMs` to `app.start({ port, drainTimeoutMs })` to change the 10 s bound. Budget
 queue + kernel + hooks inside the grace period minus the pre-stop delay; on the generated manifests
-keep both drains at 10 000 ms (10 + 10 + 5 = 25 s) — the 20 000 ms kernel figure holds only without
-`QueuePlugin`.
+keep both drains at 10 000 ms — queue 10 s + kernel 10 s + 5 s hooks = 25 s = 30 s grace − 5 s
+pre-stop, with or without `QueuePlugin`.
 
 ### `start()` rejects with `StartCancelledError`
 

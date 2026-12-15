@@ -984,6 +984,8 @@ describe('devtool enable branch coverage', () => {
       imports: Record<string, string>;
     };
     expect(manifest.imports).toEqual({
+      '@setu-ts/cli': `npm:@setu-ts/cli@${VERSION}`,
+      'npm:@setu-ts/cli': `npm:@setu-ts/cli@${VERSION}`,
       '@setu-ts/diagnostics-plugin': `npm:@setu-ts/diagnostics-plugin@^${VERSION}`,
     });
   });
@@ -1003,6 +1005,8 @@ describe('devtool enable branch coverage', () => {
     expect(manifest.imports).toEqual({
       '~': './src/',
       '@setu-ts/common': `npm:@setu-ts/common@^${VERSION}`,
+      '@setu-ts/cli': `npm:@setu-ts/cli@${VERSION}`,
+      'npm:@setu-ts/cli': `npm:@setu-ts/cli@${VERSION}`,
       '@setu-ts/diagnostics-plugin': `npm:@setu-ts/diagnostics-plugin@^${VERSION}`,
     });
   });
@@ -1191,11 +1195,15 @@ describe('devtool enable derives the dev task, refusing when it cannot', () => {
         tasks: {
           start: 'deno run --allow-net --allow-env main.ts',
           dev: 'deno run --allow-net --allow-env main.dev.ts',
-          check: `deno check main.ts setu.config.ts main.dev.ts && deno run -A --no-lock npm:@setu-ts/cli@${VERSION} check`,
+          check: `deno check main.ts setu.config.ts main.dev.ts && deno run --allow-read --allow-env --allow-run --allow-sys npm:@setu-ts/cli check`,
         },
         // The pin the enable flow merges: byte-identical, so the whole run is
         // a no-op, which is what makes the command idempotent.
-        imports: { '@setu-ts/diagnostics-plugin': `npm:@setu-ts/diagnostics-plugin@^${VERSION}` },
+        imports: {
+          '@setu-ts/cli': `npm:@setu-ts/cli@${VERSION}`,
+          'npm:@setu-ts/cli': `npm:@setu-ts/cli@${VERSION}`,
+          '@setu-ts/diagnostics-plugin': `npm:@setu-ts/diagnostics-plugin@^${VERSION}`,
+        },
       }),
       '/ws/setu.config.ts': CURRENT_CONFIG,
       // Byte-identical to what the command would write.

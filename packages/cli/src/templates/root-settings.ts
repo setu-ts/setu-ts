@@ -2,15 +2,22 @@
  * The settings a generated ROOT manifest carries — a standalone project's
  * `deno.json`, or a workspace root's.
  *
- * One definition read by both emitters, so a scaffolded workspace and a
- * scaffolded single project cannot disagree about how their source is formatted
- * or which dependency versions they are allowed to resolve.
- *
- * Root-only by construction: a workspace MEMBER inherits both from its root, and
- * Deno rejects some root settings outright in a member manifest.
+ * Both emitters share the formatting, dependency policy, and Deno runtime settings.
+ * A workspace member inherits the root settings, and Deno rejects some of these
+ * keys in member manifests.
  *
  * @module
  */
+
+import { exactFrameworkSpecifier } from './framework-specifier.ts';
+
+const CLI_SPECIFIER = exactFrameworkSpecifier('cli');
+
+/** Pins both the package import and Deno's npm executable lookup to one release. */
+export const DENO_CLI_IMPORTS: Readonly<Record<string, string>> = {
+  '@setu-ts/cli': CLI_SPECIFIER,
+  'npm:@setu-ts/cli': CLI_SPECIFIER,
+};
 
 /**
  * The formatting a generated project inherits.
@@ -54,11 +61,18 @@ const MIN_DEP_AGE_NOTE =
  * Excluded from `fmt` and `lint`: both walk the project tree, and a minified
  * bundle or typegen output is neither formattable nor lintable — `deno fmt`
  * reformatting one is what D2 reported.
+ * @param options - `cliImports: false` drops the `@setu-ts/cli` import pins.
+ * A workspace root's `build` and `deploy` tasks run a ranged `npm:` specifier
+ * inline, which Deno's workspace resolution settles to the members' exact
+ * pins — the root never resolves a bare specifier through the import map, so
+ * the pins would be unused there; a standalone project's `check` task
+ * resolves the bare specifier through them and keeps them.
  * @returns The keys to merge into the emitted `deno.json`, in a fixed order so
  * the generated file is byte-identical across runs
  */
 export function rootManifestSettings(
   generatedOutputDirs: readonly string[] = [],
+  options: { readonly cliImports?: boolean } = {},
 ): Readonly<Record<string, unknown>> {
   const exclude =
     generatedOutputDirs.length === 0
@@ -68,6 +82,8 @@ export function rootManifestSettings(
           lint: { exclude: [...generatedOutputDirs] },
         };
   return {
+    unstable: ['no-legacy-abort'],
+    ...(options.cliImports === false ? {} : { imports: DENO_CLI_IMPORTS }),
     '//minimumDependencyAge': MIN_DEP_AGE_NOTE,
     minimumDependencyAge: { age: 'P1D', exclude: ['npm:@setu-ts/*'] },
     fmt: FMT_SETTINGS,

@@ -264,7 +264,8 @@ which reads no Deno import map, so the project emits `package.json` (the `@setu-
 `--template microservice --runtime cloudflare-workers` is supported. The template swaps
 `messaging-plugin` and `queue-plugin` — both need a socket — for `@setu-ts/cloudflare-plugin`, and
 emits the `queue` module handlers the platform invokes (`createMessagingHandler`,
-`createQueueHandler`). See
+`createQueueHandler`). Its queues are named after the project (`<name>-messages`, `<name>-jobs`,
+`<name>-jobs-dlq`), so the name is capped at 54 characters to fit Cloudflare's 63. See
 [Runtime Deployment — Cloudflare Workers](./runtime-deployment.md#cloudflare-workers-deployment).
 
 ### Choosing a message broker and job queue
@@ -1387,17 +1388,19 @@ would report the application unhealthy on `/health`. `setu g migration` is refus
 `wrangler d1 migrations create` and `apply`. The vector-store adapter is not asked on Workers, and
 `--adapter qdrant` or `pgvector` is refused there in favour of `VectorizeVectorStore`. In a
 generated minimal, `rest` or class-based Workers config, `setu add cloudflare` inserts
-`CloudflarePlugin({ env, ...(waitUntil ? { waitUntil } : {}) })` and renames the factory's unread
-`_waitUntil` parameter to `waitUntil` in the same edit; any other config gets both steps printed.
-`setu add decorator` refuses a functional project, because the installed plugin is what switches
-`generate` and `setu check` to class-based rules; start a class-based `rest` or `microservice`
-project with `--style class-based` (full-stack has no class-based variant). A SQLite database file
-is added to `.gitignore` and `.dockerignore`, and Drizzle's `drizzle/` output to `.prettierignore`.
-An existing `drizzle.config.ts` is left as it is, and `add` says so. A dialect it can read, not the
-flag, decides the driver and the Compose service, and `add` names it when it differs from the one
-chosen. When it cannot read the dialect, `add` exits 1 before writing anything unless
-`--dialect postgresql` or `--dialect sqlite` names it, and then follows the flag. A kept dialect it
-does not scaffold, such as `mysql`, exits 1 the same way, whatever the flag.
+`CloudflarePlugin({ env })`, because `RuntimePlugin` already passes the platform's `waitUntil`. A
+config scaffolded before that, whose factory names the parameter `_waitUntil` and never reads it,
+gets `CloudflarePlugin({ env, ...(waitUntil ? { waitUntil } : {}) })` and the parameter renamed to
+`waitUntil` in the same edit; any other config that does not already call `CloudflarePlugin` gets
+the steps printed. `setu add decorator` refuses a functional project, because the installed plugin
+is what switches `generate` and `setu check` to class-based rules; start a class-based `rest` or
+`microservice` project with `--style class-based` (full-stack has no class-based variant). A SQLite
+database file is added to `.gitignore` and `.dockerignore`, and Drizzle's `drizzle/` output to
+`.prettierignore`. An existing `drizzle.config.ts` is left as it is, and `add` says so. A dialect it
+can read, not the flag, decides the driver and the Compose service, and `add` names it when it
+differs from the one chosen. When it cannot read the dialect, `add` exits 1 before writing anything
+unless `--dialect postgresql` or `--dialect sqlite` names it, and then follows the flag. A kept
+dialect it does not scaffold, such as `mysql`, exits 1 the same way, whatever the flag.
 
 `setu add view --plugin-only` installs and wires the view capability and compatible JSX settings
 without examples, controllers, Tailwind or StaticPlugin. It cannot be combined with `--module`. This
@@ -1616,17 +1619,19 @@ silences.
 A scaffolded project carries the CLI as a pinned development dependency and runs `setu check` from
 its `check` script, after the type check:
 
-| Target               | `check`                                                                                       |
-| -------------------- | --------------------------------------------------------------------------------------------- |
-| Node, Bun, Workers   | `tsc --noEmit && setu check` (`@setu-ts/cli` in `devDependencies`)                            |
-| Node/Bun full-stack  | `react-router build && tsc --noEmit && setu check`                                            |
-| Workers with a build | `npm run build && tsc --noEmit && setu check`                                                 |
-| Deno                 | `deno check main.ts setu.config.ts && deno run -A --no-lock npm:@setu-ts/cli@<version> check` |
+| Target               | `check`                                                                                                                 |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Node, Bun, Workers   | `tsc --noEmit && setu check` (`@setu-ts/cli` in `devDependencies`)                                                      |
+| Node/Bun full-stack  | `react-router build && tsc --noEmit && setu check`                                                                      |
+| Workers with a build | `npm run build && tsc --noEmit && setu check`                                                                           |
+| Deno                 | `deno check main.ts setu.config.ts && deno run --allow-read --allow-env --allow-run --allow-sys npm:@setu-ts/cli check` |
 
-Deno full-stack prefixes its check task with `deno task build && `. The generated `start:dev`,
-`start:debug` and `start` scripts do not run the wiring gate, so the edit loop is never blocked. The
-CLI generates no CI workflow; in your own, run `npm run check` (or `deno task check`). A project
-scaffolded before this change gets the script from
+Deno full-stack prefixes its check task with `deno task build && `. The Deno command names no
+version: the project's `deno.json` imports `@setu-ts/cli` at the exact version under both keys
+`@setu-ts/cli` and `npm:@setu-ts/cli`, and the run resolves through the second. The generated
+`start:dev`, `start:debug` and `start` scripts do not run the wiring gate, so the edit loop is never
+blocked. The CLI generates no CI workflow; in your own, run `npm run check` (or `deno task check`).
+A project scaffolded before this change gets the script from
 [the upgrade guide](./upgrading.md#setu-check-in-the-generated-check-script).
 
 `check` and `sync` are built-in verbs, so they take precedence over a plugin command of the same
@@ -1635,9 +1640,17 @@ name.
 ## Production build (`setu build`)
 
 `setu build [--dir <path>] [--dry-run]` checks CLI wiring, then bundles a Node service into
-`dist/main.js` with source maps. It also emits `dist/src/migrations/run.js` when the source runner
-exists. A workspace root refuses with exit 2: use `setu build --dir apps/orders`. Bun and Deno run
-source natively; Workers uses Wrangler. The command never boots the application.
+`dist/main.js` with source maps that carry no source text. It also emits
+`dist/src/migrations/run.js` when the source runner exists. A workspace root refuses with exit 2:
+use `setu build --dir apps/orders`. Bun and Deno run source natively; Workers uses Wrangler. The
+command never boots the application.
+
+`SETU_SOURCE_MAPS` chooses the server maps for every `setu build` — every template — and the
+generated full-stack `vite.config.ts` applies the same rule: unset — the default — or empty writes
+maps that name files and lines but hold no source text, and `off` writes none; any other value is a
+usage error naming the variable and the one accepted value. With `off`, `setu build` also removes
+the maps an earlier build left in `dist/` and `build/server/`; React Router empties `build/` itself
+before every build, and with `off` the Vite build writes none.
 
 Worker-pool tasks use a literal `new URL('./src/tasks/hash.task.ts', import.meta.url)`. `setu build`
 emits `dist/src/tasks/hash.task.js` and rewrites the URL relative to each containing bundle,

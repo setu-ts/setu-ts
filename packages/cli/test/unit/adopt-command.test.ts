@@ -363,18 +363,17 @@ it('M140b rewrites the guarded full-stack dev.ts develop wrote with nullish port
   expect(h.out.text()).not.toContain('Set the two development port lines');
 });
 
-it('recognises and adopts the 0.13.0 full-stack dev.ts (current layout, pre-cleanup Vite comment)', async () => {
-  // 0.13.0 wrote today's layout while the Vite comment still carried the tracker
-  // ids; a recognition variant must equal that exact file, ids included.
-  const previous = renderFullStackDevEntry(undefined, 'node').contents.replace(
-    '    // the app-port upgrade failed on Node and Deno and reloaded the page on Bun.\n' +
-      '    // An explicit host also makes strictPort refuse a second server: unhosted,\n' +
-      '    // one bound IPv4 and the other IPv6, and both started.',
-    '    // the app-port upgrade failed on Node and Deno and reloaded the page on Bun\n' +
-      '    // (X85-2, X85-3). An explicit host also makes strictPort refuse a second\n' +
-      '    // server: unhosted, one bound IPv4 and the other IPv6, and both started.',
+it('recognises and adopts the 0.13.0 full-stack dev.ts (current layout, X85 Vite comment)', async () => {
+  // Frozen bytes of the file v0.13.0's own renderer wrote: today's layout, the
+  // X85 Vite comment, and the stop loop AFTER `boot()`. A recognition variant
+  // must equal that exact file; the current render cannot stand in for it,
+  // because it installs the loop before start() instead.
+  const previous = readFileSync(
+    new URL('../fixtures/full-stack-dev-entry-0.13.0-node.txt', import.meta.url),
+    'utf8',
   );
   expect(previous).toContain('(X85-2, X85-3)');
+  expect(previous).not.toContain('Installed before start()');
   expect(fullStackDevEntryVariants('node').some((variant) => variant.contents === previous)).toBe(
     true,
   );
@@ -394,19 +393,17 @@ it('recognises and adopts the 0.13.0 full-stack dev.ts (current layout, pre-clea
 it.each(['node', 'bun'] as const)(
   'recognizes and adopts a pre-pageRoutes %s entry with runtimeEnvRead port reads',
   async (runtime) => {
-    const previous = renderFullStackDevEntry(undefined, runtime)
-      .contents.replace(
-        "import {\n  createRequestHandler,\n  matchRoutes,\n  RouterContextProvider,\n  type ServerBuild,\n} from 'react-router';",
-        "import { createRequestHandler, RouterContextProvider, type ServerBuild } from 'react-router';",
-      )
-      .replace('        pageRoutes: { build: loadServerBuild, matchRoutes },\n', '')
-      // That layout shipped before the tracker-id cleanup, with the old Vite comment.
-      .replace(
-        '// the app-port upgrade failed on Node and Deno and reloaded the page on Bun.\n    // An explicit host also makes strictPort refuse a second server: unhosted,\n    // one bound IPv4 and the other IPv6, and both started.',
-        '// the app-port upgrade failed on Node and Deno and reloaded the page on Bun\n    // (X85-2, X85-3). An explicit host also makes strictPort refuse a second\n    // server: unhosted, one bound IPv4 and the other IPv6, and both started.',
-      );
+    // Frozen bytes of the file develop wrote in that layout, at the commit
+    // before M141 (`d4c475b8e^1`): no pageRoutes option, the X85 Vite
+    // comment, the logical-or port reads, and the stop loop AFTER `boot()`.
+    const previous = readFileSync(
+      new URL(`../fixtures/full-stack-dev-entry-pre-pageroutes-${runtime}.txt`, import.meta.url),
+      'utf8',
+    );
     expect(previous).toContain('(X85-2, X85-3)');
     expect(previous).toContain("runtime.env.PORT || '3000'");
+    expect(previous).not.toContain('pageRoutes');
+    expect(previous).not.toContain('Installed before start()');
     const h = harness({
       ...NODE_PROJECT,
       ...(runtime === 'bun' ? { '/work/svc/bun.lock': '' } : {}),

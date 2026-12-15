@@ -4,10 +4,11 @@
 
 Run `npm run build` then `npm start` in a generated Node service.
 `setu build [--dir <member>] [--dry-run]` checks wiring and bundles main.ts and an optional
-migration runner into dist/ with source maps. Libraries are inlined; npm packages remain external. A
-runtime devDependency import fails with the package and importing file named. Workspace roots
-refuse: select apps/<member>. Dry-run prints the plan without writing. Use the build script to
-type-check before bundling.
+migration runner into dist/ with source maps carrying no source text; `SETU_SOURCE_MAPS=off` turns
+them off in every template's build, and the generated full-stack vite.config.ts reads the same
+variable. Libraries are inlined; npm packages remain external. A runtime devDependency import fails
+with the package and importing file named. Workspace roots refuse: select apps/<member>. Dry-run
+prints the plan without writing. Use the build script to type-check before bundling.
 
 Use start:dev for source development and start:debug for debugging. Full-stack uses dev.ts during
 development and builds its frontend before production. DI graph validation runs at boot: run npm
@@ -1030,12 +1031,13 @@ package.json.
 
 <!-- version:history -->
 
-On a `cloudflare-workers` project, `setu add cloudflare` registers the plugin with the platform sink
-— `CloudflarePlugin({ env, ...(waitUntil ? { waitUntil } : {}) })` — because the generated entry
-passes `waitUntil` to `createApp` as its second parameter (M113d §3.8). The factory names that
-parameter `_waitUntil` while nothing reads it, so the same edit renames it, and its JSDoc tag, to
-`waitUntil`. A configuration the command cannot edit gets both steps printed instead: one scaffolded
-before 0.10.0 has no such parameter and its entry does not pass one, and the command points at
+On a `cloudflare-workers` project, `setu add cloudflare` registers `CloudflarePlugin({ env })`: the
+generated factory already passes the platform's `waitUntil` to `RuntimePlugin`. A configuration
+whose factory names that parameter `_waitUntil` and never reads it gets the plugin with the sink —
+`CloudflarePlugin({ env, ...(waitUntil ? { waitUntil } : {}) })` — and the same edit renames the
+parameter, and its JSDoc tag, to `waitUntil`. A configuration the command cannot edit gets the steps
+printed instead: one scaffolded before 0.10.0 has no such parameter and its entry does not pass one,
+and the command points at
 [docs/upgrading.md](https://github.com/setu-ts/setu-ts/blob/main/docs/upgrading.md) for both edits.
 
 ### Styled server-rendered views

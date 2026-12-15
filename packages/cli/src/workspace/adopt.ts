@@ -624,11 +624,14 @@ export async function pruneAdoptedDirectories(
 /**
  * Rewrites the member's entry to bind its allocated port.
  *
- * A standalone project's entry either reads `PORT` from the runtime services (the
- * current form, defaulting to `3000`) or carries the legacy literal `3000`; a
- * member binds the port the workspace allocated it, read from the generated
- * discovery module, so the port it binds and the port its siblings dial stay ONE
- * datum.
+ * A standalone project's entry reads `PORT` from the runtime services (defaulting
+ * to `3000`) — today with `drainTimeoutMs: 10_000` beside it, and an entry an
+ * earlier release wrote carries the read alone — or it carries the legacy literal
+ * `3000` from before the read. The read appears twice the entry binds the port:
+ * in the start call and, on Node and Bun, in the listening banner. A member
+ * binds the port the workspace allocated it, read from the generated discovery
+ * module, so the port it binds and the port its siblings dial stay ONE datum:
+ * every occurrence of the read, and the literal start call, become the symbol.
  *
  * Returns `undefined` when either piece is missing — the start line or the
  * `createApp` import — because a developer may have changed the entry, and the
@@ -644,14 +647,20 @@ export function rewriteEntryPort(
   symbol: string,
   specifier: string,
 ): string | undefined {
-  // Both shipped forms: the current entry reads PORT from the runtime services
-  // (X4-10), and a project scaffolded before that carries the literal. Quotes
-  // are either kind because Prettier may have rewritten the file.
-  const current =
-    /await app\.start\(\{ port: Number\(runtime\.env\.PORT (?:\|\||\?\?) (['"])3000\1\) \}\);/;
-  const legacy = /await app\.start\(\{ port: 3000 \}\);/;
-  const binding = current.exec(entry) ?? legacy.exec(entry);
-  if (binding === null) return undefined;
+  // The shipped forms. The current entry reads PORT from the runtime services
+  // with the drain bound beside it (M143j), an entry an earlier release wrote
+  // carries the read alone, and a project scaffolded before the read (X4-10)
+  // carries the literal. Quotes are either kind because Prettier may have
+  // rewritten the file, and the read is logical-or since M140b and nullish
+  // before it.
+  const PORT_READ = /Number\(runtime\.env\.PORT (?:\|\||\?\?) (['"])3000\1\)/g;
+  const START_CALLS: readonly RegExp[] = [
+    /await app\.start\(\{ port: Number\(runtime\.env\.PORT (?:\|\||\?\?) (['"])3000\1\), drainTimeoutMs: 10_000 \}\);/,
+    /await app\.start\(\{ port: Number\(runtime\.env\.PORT (?:\|\||\?\?) (['"])3000\1\) \}\);/,
+    /await app\.start\(\{ port: 3000 \}\);/,
+  ];
+  const binding = START_CALLS.map((shape) => shape.exec(entry)).find((match) => match !== null);
+  if (binding === undefined) return undefined;
 
   // The import goes immediately after the createApp import, wherever that is and
   // whichever quote style the file uses. Without it there is no `createApp` call
@@ -685,10 +694,11 @@ export function rewriteEntryPort(
     `\nimport { ${symbol} } from '${specifier}';` +
     entry.slice(afterImport);
 
+  // The port is one datum everywhere the entry binds it: the start call and —
+  // on Node and Bun — the banner repeat the same read, so every occurrence
+  // becomes the symbol. The literal start call has no read to replace; its
+  // whole call is rewritten instead.
   return withImport
-    .replace(binding[0], `await app.start({ port: ${symbol} });`)
-    .replace(
-      /console\.log\(`Listening on http:\/\/localhost:\$\{Number\(runtime\.env\.PORT (?:\|\||\?\?) (['"])3000\1\)\}\/`\);/,
-      `console.log(\`Listening on http://localhost:\${${symbol}}/\`);`,
-    );
+    .replace(PORT_READ, symbol)
+    .replace(binding[0], `await app.start({ port: ${symbol} });`);
 }

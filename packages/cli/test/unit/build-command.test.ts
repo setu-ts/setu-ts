@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { build } from 'esbuild';
 import { resolve } from 'node:path';
 import type { BuildOptions, BuildResult, Metafile } from 'esbuild';
@@ -8,7 +8,17 @@ import { createFakeFs, createRecorder } from '../fixtures/fake-fs.ts';
 import * as diagnostics from '../../src/diagnostics/diagnose.ts';
 import { CHECK_FINDINGS } from '../fixtures/check-findings.ts';
 
-afterEach(() => vi.restoreAllMocks());
+beforeEach(() => {
+  // commands/build.ts reads SETU_SOURCE_MAPS from process.env directly, so a
+  // developer or CI shell that exports the documented production switch would
+  // otherwise flip every expectation in this file.
+  delete process.env['SETU_SOURCE_MAPS'];
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 it('V12-12 includes task entries and lists their outputs without writing', async () => {
   const h = harness({
@@ -263,7 +273,9 @@ it('writes a bundle with the production options and removes old real dist first'
       platform: 'node',
       format: 'esm',
       target: 'node22',
+      // A map names files and lines; the source text stays out of dist/.
       sourcemap: true,
+      sourcesContent: false,
       outdir: 'dist',
       outbase: '.',
       logLevel: 'silent',
@@ -274,6 +286,68 @@ it('writes a bundle with the production options and removes old real dist first'
   expect(h.fs.read('/app/dist/main.js')).toBe('compiled');
   expect(h.log.text()).toContain('built dist/main.js');
   expect(h.log.text()).toContain('built dist/src/migrations/run.js');
+});
+
+it('writes no map with SETU_SOURCE_MAPS=off and removes stale ones inside the project', async () => {
+  const h = harness({
+    '/app/build/server/index.js': '',
+    '/app/build/server/index.js.map': '',
+    '/app/build/server/assets/page.js': '',
+    '/app/build/server/assets/deep/page.js.map': '',
+    '/app/dist/old.map': '',
+    '/outside/kept.map': '',
+  });
+  vi.stubEnv('SETU_SOURCE_MAPS', 'off');
+  expect(await h.run(), h.error.text()).toBe(0);
+  expect(h.bundle).toHaveBeenCalledWith(expect.objectContaining({ sourcemap: false }));
+  expect(h.bundle.mock.calls[0]?.[0]).not.toHaveProperty('sourcesContent');
+  expect(h.fs.has('/app/build/server/index.js')).toBe(true);
+  expect(h.fs.has('/app/build/server/index.js.map')).toBe(false);
+  expect(h.fs.has('/app/build/server/assets/deep/page.js.map')).toBe(false);
+  // Only maps go, and only inside the project.
+  expect(h.fs.has('/app/build/server/assets/page.js')).toBe(true);
+  expect(h.fs.has('/outside/kept.map')).toBe(true);
+  // No server build at all: the sweep has nothing to walk and says nothing.
+  const noServerBuild = harness();
+  expect(await noServerBuild.run(), noServerBuild.error.text()).toBe(0);
+});
+
+it('refuses a stale map reached through a link instead of removing outside it', async () => {
+  const h = harness({ '/app/build/server/escaped.map': '', '/outside/escaped.map': '' });
+  vi.stubEnv('SETU_SOURCE_MAPS', 'off');
+  h.fs.realPath = (path) =>
+    Promise.resolve(path === '/app/build/server/escaped.map' ? '/outside/escaped.map' : path);
+  const remove = vi.spyOn(h.fs, 'rm');
+  expect(await h.run()).toBe(1);
+  expect(h.error.text()).toContain('symbolic link');
+  expect(remove).not.toHaveBeenCalledWith('/app/build/server/escaped.map');
+  expect(h.fs.has('/outside/escaped.map')).toBe(true);
+});
+
+it('treats an empty SETU_SOURCE_MAPS like no value and keeps the maps', async () => {
+  const h = harness({ '/app/dist/old.js': '' });
+  vi.stubEnv('SETU_SOURCE_MAPS', '');
+  expect(await h.run(), h.error.text()).toBe(0);
+  expect(h.bundle).toHaveBeenCalledWith(
+    expect.objectContaining({ sourcemap: true, sourcesContent: false }),
+  );
+  expect(h.log.text()).toContain('built dist/main.js');
+});
+
+it('refuses an unknown SETU_SOURCE_MAPS value before building', async () => {
+  for (const value of ['on', 'false', 'OFF']) {
+    const h = harness({ '/app/dist/old.js': '' });
+    vi.stubEnv('SETU_SOURCE_MAPS', value);
+    const remove = vi.spyOn(h.fs, 'rm');
+    expect(await h.run()).toBe(2);
+    // The echoed value in the assertion, not any substring: 'on' occurs inside
+    // "only", so dropping the echo would pass for that row.
+    expect(h.error.text()).toContain(`SETU_SOURCE_MAPS accepts only 'off' (or no value)`);
+    expect(h.error.text()).toContain(`got '${value}'`);
+    expect(h.bundle).not.toHaveBeenCalled();
+    expect(h.fs.writes).toEqual([]);
+    expect(remove).not.toHaveBeenCalled();
+  }
 });
 
 it('gates error findings, but prints warnings and continues', async () => {

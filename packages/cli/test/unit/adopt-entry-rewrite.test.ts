@@ -166,7 +166,10 @@ describe('rewriteEntryPort', () => {
       expect(rewritten).toContain(
         `import { ${SERVICE_PORT_EXPORT} } from '${DISCOVERY_SPECIFIER}';`,
       );
-      expect(rewritten).toContain(`await app.start({ port: ${SERVICE_PORT_EXPORT} });`);
+      // The drain bound the current render carries stays in the rewritten call.
+      expect(rewritten).toContain(
+        `await app.start({ port: ${SERVICE_PORT_EXPORT}, drainTimeoutMs: 10_000 });`,
+      );
       // Same lines as the member rendering, only the import's position differs.
       expect(lines(rewritten ?? '')).toEqual(lines(memberEntry(runtime)));
     }
@@ -186,7 +189,9 @@ describe('rewriteEntryPort', () => {
     const rewritten = rewriteEntryPort(main, SERVICE_PORT_EXPORT, DISCOVERY_SPECIFIER);
 
     expect(rewritten).toBeDefined();
-    expect(rewritten).toContain(`await app.start({ port: ${SERVICE_PORT_EXPORT} });`);
+    expect(rewritten).toContain(
+      `await app.start({ port: ${SERVICE_PORT_EXPORT}, drainTimeoutMs: 10_000 });`,
+    );
   });
 
   it('rewrites the legacy literal entry too', () => {
@@ -205,7 +210,9 @@ describe('rewriteEntryPort', () => {
       );
       expect(nullish).toContain("runtime.env.PORT ?? '3000'");
       const rewritten = rewriteEntryPort(nullish, SERVICE_PORT_EXPORT, DISCOVERY_SPECIFIER);
-      expect(rewritten).toContain(`await app.start({ port: ${SERVICE_PORT_EXPORT} });`);
+      expect(rewritten).toContain(
+        `await app.start({ port: ${SERVICE_PORT_EXPORT}, drainTimeoutMs: 10_000 });`,
+      );
       // Deno's entry logs nothing; Node and Bun log the bound address.
       if (runtime !== 'deno') {
         expect(rewritten).toContain(`Listening on http://localhost:\${${SERVICE_PORT_EXPORT}}/`);

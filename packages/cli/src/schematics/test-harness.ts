@@ -144,6 +144,7 @@ export function renderTestServer(runtime: TargetRuntime): string {
  * The config is located from this file, not the working directory: wrangler
  * resolves a relative path from \`process.cwd()\`, so tests started elsewhere would
  * load that directory's \`wrangler.toml\`, build command included.
+ * List any bound Worker in \`createTestHarness({ workers })\`.
  */
 export async function startTestServer(): Promise<
   { readonly baseUrl: string; readonly stop: () => Promise<void> }

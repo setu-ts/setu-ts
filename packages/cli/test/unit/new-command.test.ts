@@ -435,6 +435,38 @@ describe('the duplicate-path guard', () => {
 });
 
 describe('Workers project names', () => {
+  it.each([undefined, 'class-based'])(
+    'refuses overlong queue names for microservices with style %s',
+    async (style) => {
+      const options = [
+        '--runtime',
+        'cloudflare-workers',
+        '--template',
+        'microservice',
+        ...(style === undefined ? [] : ['--style', style]),
+      ];
+      const refused = harness();
+      expect(await refused.run(['a'.repeat(55), ...options])).toBe(2);
+      expect(refused.err.text()).toContain('at most 54 characters');
+      expect(refused.fs.writes).toEqual([]);
+
+      const accepted = harness();
+      const name = 'a'.repeat(54);
+      expect(await accepted.run([name, ...options])).toBe(0);
+      expect(accepted.fs.read(`/work/${name}/wrangler.toml`)).toContain(`"${name}-jobs-dlq"`);
+    },
+  );
+
+  it('allows a 63-character name on Workers REST and on Node microservices', async () => {
+    const name = 'a'.repeat(63);
+    const worker = harness();
+    expect(await worker.run([name, '--runtime', 'cloudflare-workers', '--template', 'rest'])).toBe(
+      0,
+    );
+    const node = harness();
+    expect(await node.run([name, '--runtime', 'node', '--template', 'microservice'])).toBe(0);
+  });
+
   it('refuses a name wrangler refuses, writing nothing', async () => {
     const h = harness();
     expect(await h.run(['a.b', '--runtime', 'cloudflare-workers'])).toBe(2);
@@ -755,7 +787,9 @@ describe('runNewCommand', () => {
       await h.run(['app']);
       const main = h.fs.read('/work/app/main.ts');
       expect(main).toContain("import { createApp } from './setu.config.ts'");
-      expect(main).toContain("app.start({ port: Number(runtime.env.PORT || '3000') })");
+      expect(main).toContain(
+        "app.start({ port: Number(runtime.env.PORT || '3000'), drainTimeoutMs: 10_000 })",
+      );
       expect(main).not.toContain('RuntimePlugin');
       expect(main).not.toContain('createApplication');
     });
@@ -850,9 +884,10 @@ describe('runNewCommand', () => {
       // M113d §3.8: the sink is imported and passed on every project; §3.10:
       // the starter factory also receives the compiled server build module.
       expect(entry).toContain('createApp(env, waitUntil, undefined, { serverBuild })');
+      expect(config).toContain('runtime: { env, ...(waitUntil ? { waitUntil } : {}) },');
       expect(entry).toContain("import { waitUntil } from 'cloudflare:workers';");
       expect(entry).toContain("import * as serverBuild from '../build/server/index.js';");
-      expect(config).toContain('env?: Readonly<Record<string, unknown>>');
+      expect(config).toContain('env: Readonly<Record<string, unknown>> = {}');
       expect(config).toContain('{ env }');
       expect(config).not.toContain('envFilePath');
       expect(h.fs.has('/work/shop/.env')).toBe(false);
@@ -922,7 +957,9 @@ describe('runNewCommand', () => {
       expect(config).toContain(
         'export function createApp(\n  env: Readonly<Record<string, unknown>> = {},',
       );
-      expect(config).toContain('RuntimePlugin({ env, maxBodyBytes: 1_048_576 })');
+      expect(config).toContain(
+        'RuntimePlugin({ env, ...(waitUntil ? { waitUntil } : {}), maxBodyBytes: 1_048_576 })',
+      );
     });
 
     it('renders the plugin-list factory with the devtool parameter on every target', async () => {
@@ -1260,7 +1297,9 @@ describe('runNewCommand', () => {
       const h = harness();
       await h.run(['app', '--runtime', 'deno']);
       const main = h.fs.read('/work/app/main.ts');
-      expect(main).toContain("await app.start({ port: Number(runtime.env.PORT || '3000') })");
+      expect(main).toContain(
+        "await app.start({ port: Number(runtime.env.PORT || '3000'), drainTimeoutMs: 10_000 })",
+      );
       // The plugin list lives in setu.config.ts, not here.
       expect(main).toContain("from './setu.config.ts'");
       expect(h.fs.read('/work/app/setu.config.ts')).toContain(
@@ -1362,7 +1401,7 @@ describe('runNewCommand', () => {
         const h = harness();
         await h.run(['app', '--runtime', runtime]);
         expect(h.fs.read('/work/app/main.ts')).toContain(
-          "app.start({ port: Number(runtime.env.PORT || '3000') })",
+          "app.start({ port: Number(runtime.env.PORT || '3000'), drainTimeoutMs: 10_000 })",
         );
         expect(h.fs.has('/work/app/deno.json')).toBe(false);
       });
@@ -1387,18 +1426,15 @@ describe('runNewCommand', () => {
       expect(wrangler).toContain('main = "src/index.ts"');
     });
 
-    it('pins a compatibility date that can import waitUntil', async () => {
-      // `import { waitUntil } from 'cloudflare:workers'` shipped 2025-08-08. A
-      // project scaffolded against an earlier date cannot import it, so
-      // CloudflarePlugin's background-work seam would be unreachable.
+    it('pins the compatibility date and enables request signals', async () => {
       const h = harness();
       await h.run(['app', '--runtime', 'cloudflare-workers']);
       const wrangler = h.fs.read('/work/app/wrangler.toml');
 
-      const match = /compatibility_date = "(\d{4}-\d{2}-\d{2})"/.exec(wrangler ?? '');
-      expect(match).not.toBeNull();
-      // ISO dates sort lexicographically, so a plain comparison is the check.
-      expect((match?.[1] ?? '') > '2025-08-08').toBe(true);
+      expect(wrangler).toContain('compatibility_date = "2026-10-23"');
+      expect(wrangler).toContain(
+        'compatibility_flags = ["nodejs_compat", "enable_request_signal"]',
+      );
     });
 
     it('shows where platform bindings are declared', async () => {

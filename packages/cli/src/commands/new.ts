@@ -56,6 +56,7 @@ import {
   projectFiles,
   resolveHost,
   withEnvFile,
+  workersQueueProjectNameLimit,
 } from '../templates/project-files.ts';
 import { readEnvFilePath } from '../templates/env-file.ts';
 import { DEFAULT_BASE_PORT, readPortFlag, workspaceProjectSlug } from '../workspace/manifest.ts';
@@ -437,12 +438,14 @@ function applyBrokerOverlay(
  * request, and resolves the host the renderer consumes, runtime swap included.
  * It plans no files: {@linkcode planProject} renders these validated options.
  *
+ * @param name - The normalized project name
  * @param runtime - The selected runtime target
  * @param args - The parsed arguments
  * @returns The resolved host, backend specs, logger, alias notice and devtool
  *   settings, or the refusal to print
  */
 function readProjectOptions(
+  name: string,
   runtime: TargetRuntime,
   args: ParsedArgs,
 ):
@@ -522,6 +525,15 @@ function readProjectOptions(
   // The HOST, not the template: `--style class-based` resolves to the
   // template's precomputed variant, and the alias resolves to itself.
   const resolved = resolveHost(choice.host ?? MINIMAL_HOST, runtime);
+  if (runtime === 'cloudflare-workers' && choice.template?.name === 'microservice') {
+    const limit = workersQueueProjectNameLimit(resolved);
+    if (name.length > limit) {
+      return {
+        ok: false,
+        message: `Workers microservice project names can have at most ${limit} characters to fit the generated queue suffixes.`,
+      };
+    }
+  }
   const loggerChoice = resolveLoggerChoice(args, runtime, resolved);
   if (!loggerChoice.ok) return loggerChoice;
   const host =
@@ -597,7 +609,7 @@ async function planProject(
       readonly message: string;
     }
 > {
-  const options = readProjectOptions(runtime, args);
+  const options = readProjectOptions(name, runtime, args);
   if (!options.ok) return options;
   const { host, broker, queue, logger, notice, devtoolRequested } = options;
   const overlaid = applyBrokerOverlay(
@@ -807,7 +819,7 @@ function newOptionsRefusal(
       const options = target.ok
         ? workspace
           ? readWorkspaceOptions(name, target.runtime, candidate)
-          : readProjectOptions(target.runtime, candidate)
+          : readProjectOptions(name, target.runtime, candidate)
         : target;
       if (options.ok) return undefined;
       message ??= options.message;

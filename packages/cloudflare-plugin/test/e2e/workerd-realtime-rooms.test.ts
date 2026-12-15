@@ -6,8 +6,11 @@
  * `wrangler dev` exposes), Worker A (the chat app, owning the hub class) and
  * Worker B (the same app, binding the class by `script_name`). Both apps are
  * bundled from the workspace sources, at the scaffold's
- * `compatibility_date = "2025-09-01"`, which predates workerd's automatic
- * close reply.
+ * compatibility date (`WORKERS_COMPATIBILITY_DATE` in the CLI's
+ * `project-files.ts`), which postdates workerd's automatic close reply. Worker A
+ * runs the scaffold's flags, so workerd replies to a client's close; Worker B
+ * adds `web_socket_manual_reply_to_close`, so only the framework's own reply
+ * answers it, as on a date before 2026-04-07.
  *
  * The fixtures' dates are checked against the CLI template's, through
  * wrangler's own config reader.
@@ -321,7 +324,8 @@ describe.skipIf(skip)('rooms on workerd across two Workers (V13-195, V13-196, V1
         });
       });
       c.socket.close(1000, 'bye');
-      const result = await closed;
+      // Bounded, so a missing close reply fails here rather than at the case timeout.
+      const result = await Promise.race([closed, sleep(5000).then(() => ({ code: -1, ms: 5000 }))]);
       expect(result.code).toBe(1000);
       expect(result.ms).toBeLessThan(1000);
 
@@ -337,6 +341,25 @@ describe.skipIf(skip)('rooms on workerd across two Workers (V13-195, V13-196, V1
       await until(hubCountIs(before + 1), 5000, 'the raw client link');
       raw.destroy();
       await until(hubCountIs(before), 15_000, 'the vanished client link to close');
+    },
+    CASE_TIMEOUT_MS,
+  );
+
+  it(
+    "answers a clean close with 1000 from the framework's own reply when workerd sends none",
+    async () => {
+      const c = await client('/b/chat');
+      const started = Date.now();
+      const closed = new Promise<{ code: number; ms: number }>((resolve) => {
+        c.socket.addEventListener('close', (event) => {
+          resolve({ code: event.code, ms: Date.now() - started });
+        });
+      });
+      c.socket.close(1000, 'bye');
+      // Bounded, so a missing close reply fails here rather than at the case timeout.
+      const result = await Promise.race([closed, sleep(5000).then(() => ({ code: -1, ms: 5000 }))]);
+      expect(result.code).toBe(1000);
+      expect(result.ms).toBeLessThan(1000);
     },
     CASE_TIMEOUT_MS,
   );
@@ -375,11 +398,17 @@ describe.skipIf(skip)('rooms on workerd across two Workers (V13-195, V13-196, V1
         join(here, '..', '..', '..', 'cli', 'src', 'templates', 'project-files.ts'),
         'utf8',
       );
-      const scaffold = /compatibility_date = "([0-9-]+)"/.exec(template)?.[1];
+      const scaffold = /^export const WORKERS_COMPATIBILITY_DATE = '([0-9-]+)';$/m.exec(
+        template,
+      )?.[1];
       const { unstable_readConfig } = await import('wrangler');
       const configs = ['front', 'worker-a', 'worker-b']
         .map((name) => join(fixture, name, 'wrangler.toml'))
-        .concat(join(here, 'fixtures', 'workerd-queue', 'wrangler.toml'));
+        .concat(
+          ['workerd-queue', 'workerd-handshake'].map((name) =>
+            join(here, 'fixtures', name, 'wrangler.toml'),
+          ),
+        );
       const dates = configs.map(
         (config) => unstable_readConfig({ config }, { hideWarnings: true }).compatibility_date,
       );

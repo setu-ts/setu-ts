@@ -14,6 +14,7 @@ import { runtimeEnvRead, withNullishEnvReads } from './env-fallback.ts';
 import type { TargetRuntime } from '../constants.ts';
 import type { EntryPort } from './project-files.ts';
 import type { GeneratedFile } from '../utils/file-writer.ts';
+import { escapeTerminalControls } from '../utils/names.ts';
 import { TAILWIND_RANGE } from './ui-tokens.ts';
 import { NPM_TOOLING_DEV_DEPENDENCIES } from './npm-tooling.ts';
 
@@ -42,6 +43,19 @@ export default {
   ssr: true,
 } satisfies Config;
 `;
+
+/**
+ * The refusal a `SETU_SOURCE_MAPS` value the switch does not understand earns.
+ * `setu build` prints it, and the generated `vite.config.ts` throws the same
+ * words (its value JSON-escaped, the CLI's terminal-escaped), so a mistyped
+ * value fails either build instead of silently shipping server maps.
+ *
+ * @param value - The raw environment value
+ * @returns The full error message, value included
+ */
+export function sourceMapsRefusal(value: string): string {
+  return `SETU_SOURCE_MAPS accepts only 'off' (or no value); got '${escapeTerminalControls(value)}'.`;
+}
 
 /**
  * Renders `vite.config.ts` for a given set of framework packages.
@@ -188,7 +202,23 @@ export default defineConfig({
   environments: {
     ssr: {
       build: {
+        // SETU_SOURCE_MAPS=off turns server source maps off; the client build
+        // has none in every case. A map names files and lines but carries no
+        // source text, so a stack trace stays readable without shipping code.
+        // One switch with \`setu build\`: any other value is refused here too —
+        // a runtime whose build never runs \`setu build\` (Bun, Deno, Workers) then
+        // fails its own build instead of silently shipping maps. The refusal's
+        // words are \`setu build\`'s, verbatim; the value is JSON-escaped.
+        sourcemap: (() => {
+          const value = process.env.SETU_SOURCE_MAPS;
+          if (value !== undefined && value !== '' && value !== 'off') {
+            const shown = JSON.stringify(value).slice(1, -1);
+            throw new Error(\`SETU_SOURCE_MAPS accepts only 'off' (or no value); got '\${shown}'.\`);
+          }
+          return value !== 'off';
+        })(),
         rollupOptions: {
+          output: { sourcemapExcludeSources: true },
           external: (id) => isDeclared(frameworkPackages, id) || isDeclared(workspaceLibraries, id),
         },
       },
@@ -366,6 +396,7 @@ import {
   type ServerBuild,
 } from 'react-router';
 import { CAPABILITIES, describeError, type ILogger, type IRuntimeServices } from '@setu-ts/common';
+import { StartCancelledError } from '@setu-ts/kernel';
 import { viteDevExternals } from '@setu-ts/react-router-plugin';
 import { createRuntimeServices } from '@setu-ts/runtime';
 import { createApp } from './setu.config.ts';
@@ -463,32 +494,42 @@ async function boot() {
     return upstream.body === null ? ctx.response.text('') : ctx.response.stream(upstream.body);
   });
 
-  await app.start({ port });
+  // Installed before start(), so a stop signal can cancel a start that never
+  // finishes. The logger is resolved at signal time: it exists only after
+  // createApp(), and a project without LoggerPlugin has none.
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
+    runtime.onSignal?.(signal, () => {
+      const logger = app.services.has(CAPABILITIES.LOGGER)
+        ? app.services.get<ILogger>(CAPABILITIES.LOGGER)
+        : undefined;
+      // Both are stopped even when one fails; any failure exits 1, like main.ts.
+      void Promise.allSettled([app.stop(), viteServer.close()]).then(async (results) => {
+        // Let the startup catch report cancellation before exiting.
+        await startup;
+        const failures = results.filter((result) => result.status === 'rejected');
+        for (const failure of failures) {
+          logger?.error('Graceful shutdown failed', { error: failure.reason });
+        }
+        runtime.exit(failures.length === 0 ? 0 : 1);
+      });
+    });
+  }
+
+  await app.start({ port, drainTimeoutMs: 10_000 });
 ${targetRuntime === 'deno' ? '' : '  console.log(`Listening on http://localhost:${port}/`);\n'}  return app;
 }
 
-const app = await boot().catch(async (error: unknown) => {
+const startup = boot().catch(async (error: unknown) => {
+  if (error instanceof StartCancelledError) {
+    // A stop signal ended startup on purpose; the shutdown listener exits 0.
+    console.info('Startup cancelled by a stop signal.');
+    return;
+  }
   console.error(\`Startup failed: \${describeError(error)}\`);
   await viteServer.close();
   return runtime.exit(1);
 });
-
-const logger = app.services.has(CAPABILITIES.LOGGER)
-  ? app.services.get<ILogger>(CAPABILITIES.LOGGER)
-  : undefined;
-
-for (const signal of ['SIGTERM', 'SIGINT'] as const) {
-  runtime.onSignal?.(signal, () => {
-    // Both are stopped even when one fails; any failure exits 1, like main.ts.
-    void Promise.allSettled([app.stop(), viteServer.close()]).then((results) => {
-      const failures = results.filter((result) => result.status === 'rejected');
-      for (const failure of failures) {
-        logger?.error('Graceful shutdown failed', { error: failure.reason });
-      }
-      runtime.exit(failures.length === 0 ? 0 : 1);
-    });
-  });
-}
+await startup;
 `,
   };
 }
@@ -517,8 +558,62 @@ function withLegacyViteComment(source: string): string {
 }
 
 /**
- * Current and recognition-only standalone entries (0.12.0's, and pre-pageRoutes
- * guarded layouts with nullish or runtimeEnvRead port reads), for workspace adoption.
+ * Restores the entry releases before this one wrote: the stop loop sat after
+ * `boot()`, start took no drain bound, and the kernel's cancellation error was
+ * not imported. 0.12.0's entry, the guarded layouts develop generated before
+ * M140b, the pre-pageRoutes layout, and 0.13.0's own `dev.ts` all shipped that
+ * shape.
+ *
+ * Every recognition variant is compared against a rendering of the current
+ * entry with this applied — a shipped file never carries the loop the current
+ * render installs, so the variant must not either.
+ */
+function withLegacyShutdown(source: string): string {
+  return (
+    source
+      .replace("import { StartCancelledError } from '@setu-ts/kernel';\n", '')
+      .replace(
+        / {2}\/\/ Installed before start\(\)[\s\S]*?await app\.start\(\{ port, drainTimeoutMs: 10_000 \}\);/,
+        '  await app.start({ port });',
+      )
+      // The rendered entry ends with the boot catch; a source without it is
+      // returned unchanged.
+      .replace(
+        /const startup = boot\(\)\.catch\([\s\S]*$/,
+        `const app = await boot().catch(async (error: unknown) => {
+  console.error(\`Startup failed: \${describeError(error)}\`);
+  await viteServer.close();
+  return runtime.exit(1);
+});
+
+const logger = app.services.has(CAPABILITIES.LOGGER)
+  ? app.services.get<ILogger>(CAPABILITIES.LOGGER)
+  : undefined;
+
+for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+  runtime.onSignal?.(signal, () => {
+    // Both are stopped even when one fails; any failure exits 1, like main.ts.
+    void Promise.allSettled([app.stop(), viteServer.close()]).then((results) => {
+      const failures = results.filter((result) => result.status === 'rejected');
+      for (const failure of failures) {
+        logger?.error('Graceful shutdown failed', { error: failure.reason });
+      }
+      runtime.exit(failures.length === 0 ? 0 : 1);
+    });
+  });
+}
+`,
+      )
+  );
+}
+
+/**
+ * Current and recognition-only standalone entries, for workspace adoption:
+ * today's render, 0.12.0's, the pre-pageRoutes guarded layouts develop wrote
+ * (nullish and logical-or port reads), 0.13.0's own current-layout file, and
+ * the pre-branch develop shape. Each recognition variant carries the stop loop
+ * AFTER `boot()`, the way every shipped file has it — {@linkcode
+ * withLegacyShutdown} replaces the loop the current render installs.
  */
 export function fullStackDevEntryVariants(
   runtime: TargetRuntime,
@@ -548,19 +643,34 @@ export function fullStackDevEntryVariants(
   ];
   return [
     current,
-    { path: current.path, contents: withLegacyViteComment(withNullishEnvReads(legacy, nullish)) },
+    {
+      path: current.path,
+      contents: withLegacyViteComment(withNullishEnvReads(withLegacyShutdown(legacy), nullish)),
+    },
     {
       path: current.path,
       contents: withLegacyViteComment(
-        withNullishEnvReads(withoutPageRouteSource(current.contents), nullish),
+        withNullishEnvReads(withLegacyShutdown(withoutPageRouteSource(current.contents)), nullish),
       ),
     },
     {
+      // The pre-pageRoutes guarded layout with the logical-or reads M140b kept,
+      // and the vite comment's X85 rewording — both shipped that way.
       path: current.path,
-      contents: withLegacyViteComment(withoutPageRouteSource(current.contents)),
+      contents: withLegacyViteComment(withLegacyShutdown(withoutPageRouteSource(current.contents))),
     },
-    // 0.13.0 wrote the current layout with the pre-cleanup Vite comment; adopt
-    // must recognise that file too, not only the older layouts above.
-    { path: current.path, contents: withLegacyViteComment(current.contents) },
+    {
+      // 0.13.0 wrote the current layout with the X85 vite comment, and the stop
+      // loop after `boot()`; adopt must recognise that file too.
+      path: current.path,
+      contents: withLegacyViteComment(withLegacyShutdown(current.contents)),
+    },
+    {
+      // The shape develop rendered before this branch: the current layout with
+      // the vite comment as it reads today (the rewording post-dates it), and
+      // the stop loop after `boot()`.
+      path: current.path,
+      contents: withLegacyShutdown(current.contents),
+    },
   ];
 }

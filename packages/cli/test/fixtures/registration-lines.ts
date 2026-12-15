@@ -48,6 +48,7 @@ declare const key: string;
 declare const database: string;
 declare const projectId: string;
 declare const instance: string;
+declare const apiEndpoint: string;
 
 /** The printed registrations, constructed against the real option types. */
 export const PRINTED_REGISTRATIONS = [
@@ -60,7 +61,7 @@ export const PRINTED_REGISTRATIONS = [
   DatabasePlugin({ type: 'mongodb', options: { url: databaseUrl, collections: {} } }),
   DatabasePlugin({ type: 'dynamodb', options: { region, entities: {} } }),
   DatabasePlugin({ type: 'cosmos', options: { endpoint, key, database, containers: {} } }),
-  DatabasePlugin({ type: 'bigtable', options: { projectId, instance, tables: {} } }),
+  DatabasePlugin({ type: 'bigtable', options: { projectId, instance, apiEndpoint, tables: {} } }),
   // prettier-ignore
   VectorStorePlugin({ adapter: vectorStoreAdapter(), collections: [{ name: 'documents', dimensions: 768 }] }),
   AuthPlugin({ jwt: {}, rbac: { roles: {} } }),
@@ -76,9 +77,12 @@ export const PRINTED_REGISTRATIONS = [
   ServiceDiscoveryPlugin({ provider: 'static', services: {} }),
   // prettier-ignore
   VectorStorePlugin({ adapter: new MemoryVectorStore(), collections: [{ name: 'documents', dimensions: 768 }] }),
-  // The only runtime `setu add cloudflare` accepts is cloudflare-workers, so
-  // the printed form is the one whose factory takes `waitUntil` second
-  // (M113d §3.8). The spread is required under `exactOptionalPropertyTypes`:
+  // The only runtime `setu add cloudflare` accepts is cloudflare-workers, whose
+  // generated factory passes `waitUntil` to RuntimePlugin, so the printed
+  // registration needs only `env`.
+  CloudflarePlugin({ env }),
+  // The alternative printed for a config whose RuntimePlugin does not receive
+  // the sink. The spread is required under `exactOptionalPropertyTypes`:
   // `setu commands` calls the factory with no `waitUntil`.
   CloudflarePlugin({ env, ...(waitUntil ? { waitUntil } : {}) }),
 ];

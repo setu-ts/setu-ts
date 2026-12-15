@@ -1,6 +1,6 @@
 name = "workerd-queue"
 main = "index.ts"
-compatibility_date = "2025-09-01"
+compatibility_date = "2026-10-23"
 compatibility_flags = ["nodejs_compat"]
 
 [[queues.producers]]

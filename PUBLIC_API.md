@@ -264,13 +264,11 @@ inside the orchestrator's grace period (the time between `SIGTERM` and `SIGKILL`
 delay and the time the shutdown and close hooks need: **queue `drainTimeoutMs` + kernel
 `drainTimeoutMs` + hooks ≤ grace − pre-stop**. Several named `QueuePlugin` instances drain one after
 another, so the queue term is the sum of their bounds. The library default is **10 000 ms** for each
-drain, which fits a 30 s grace with room to spare. With `QueuePlugin` registered, on the manifests
-`setu new` generates — 30 s of grace and a 5 s pre-stop sleep, leaving 25 s — keep both drains at
-their 10 000 ms defaults (10 + 10 + 5 = 25 s) with one queue; with more, lower the queue bounds so
-their sum and the kernel drain still fit. The **20 000 ms** kernel figure fits those manifests only
-without `QueuePlugin`: 20 s drain and 5 s close the server and run the hooks. The generated entry
-does not pass either bound yet, so such a project drains for the default. Change any one of the
-grace period, the pre-stop sleep or either drain bound, and recheck the others.
+drain. On the manifests `setu new` generates — 30 s of grace and a 5 s pre-stop sleep, leaving 25 s
+— the generated entry passes **10 000 ms** for the kernel drain, so one queue fits the whole budget:
+queue 10 s + kernel 10 s + 5 s hooks = 25 s = grace − pre-stop, with or without `QueuePlugin`. With
+more queues, lower the queue bounds so their sum and the kernel drain still fit. Change any one of
+the grace period, the pre-stop sleep or either drain bound, and recheck the others.
 
 The kernel's pre-pipeline drain answer sets `UNPROCESSED_HEADER: UNPROCESSED_SHUTDOWN`
 (`x-setu-unprocessed: shutdown`), after the error responder, independent of its status. The header
@@ -13243,12 +13241,13 @@ key into the project's dotenv file (printing it once, only when the project load
 [encrypted credentials](docs/cli.md#encrypted-credentials-setu-credentials-init).
 
 `setu build [--dir <path>] [--dry-run]` checks CLI wiring and bundles one Node project or workspace
-member into dist/main.js and a source map, plus dist/src/migrations/run.js when present. It never
-boots the app. Libraries are inlined and npm packages remain external; runtime devDependency imports
-fail with the importing file named. Dry-run checks and reports without bundling or writing.
-Workspace roots and non-Node targets refuse with exit 2; build failures exit 1. Generated Node build
-scripts type-check before invoking this command; production start runs the bundle. Use start:dev and
-start:debug for development. See [CLI build](docs/cli.md#production-build-setu-build).
+member into dist/main.js and a source map (none with `SETU_SOURCE_MAPS=off`), plus
+dist/src/migrations/run.js when present. It never boots the app. Libraries are inlined and npm
+packages remain external; runtime devDependency imports fail with the importing file named. Dry-run
+checks and reports without bundling or writing. Workspace roots and non-Node targets refuse with
+exit 2; build failures exit 1. Generated Node build scripts type-check before invoking this command;
+production start runs the bundle. Use start:dev and start:debug for development. See
+[CLI build](docs/cli.md#production-build-setu-build).
 
 Every socket-target scaffold includes `test/app.test.ts`: it starts the application's own
 composition through `createTestApplication()` from `test/support/app.ts`, checks its smoke-test
@@ -14273,7 +14272,8 @@ request. `app/` imports kernel code through the `~kernel/*` alias, and only as `
 `*.token.ts` module, or from a data module under `src/shared/`: `setu check` refuses any other value
 import (`setu.E017`), except in React Router `.server` files and `.server/` directories. The
 generated `entry.server.tsx` exports `handleError`, which ignores aborted requests and 404s and logs
-everything else once through `getService(context, CAPABILITIES.LOGGER)` with `describeError`.
+everything else once through `getService(context, CAPABILITIES.LOGGER)` with `describeError`. A
+render timeout takes the same path: logged once per request, not once per pending Suspense boundary.
 `setu g module <name> --page` adds a module and its page with a loader, action and CSRF form,
 without an API controller. Add `--api` for callers outside the app; both write paths share the
 service's trimming `parse` rule.
@@ -15752,7 +15752,7 @@ const app = await createTestApp({
 ### Graceful Shutdown
 
 ```typescript
-await app.start({ port: 3000, drainTimeoutMs: 20_000 });
+await app.start({ port: 3000, drainTimeoutMs: 10_000 });
 
 // The framework installs no signal handler; the entry registers one.
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {

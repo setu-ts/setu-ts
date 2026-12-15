@@ -23,7 +23,7 @@ export const RUNTIME_WIRING: Wiring = {
   symbol: 'RuntimePlugin',
   // Matches rest-starter's DEFAULT_STARTER_MAX_BODY_BYTES without a starter dependency.
   args: '{ maxBodyBytes: 1_048_576 }',
-  workersArgs: '{ env, maxBodyBytes: 1_048_576 }',
+  workersArgs: '{ env, ...(waitUntil ? { waitUntil } : {}), maxBodyBytes: 1_048_576 }',
 };
 
 /**
@@ -75,8 +75,8 @@ export const REST_PLUGINS: readonly Wiring[] = [
 export const REST_MIDDLEWARE: readonly MiddlewareWiring[] = [
   // `priority: 0` is load-bearing, not cosmetic: `errorHandler`'s contract
   // requires it be the OUTERMOST middleware. At the pipeline default of 500 it
-  // sits inside every middleware these templates register — metrics (20),
-  // ip-security (120), request-size (180), cors (200), security-headers (250),
+  // sits inside every middleware these templates register — security-headers
+  // (10), metrics (20), ip-security (120), CORS (125), request-size (180),
   // csrf (270), plus telemetry (30) in the microservice set — so a throw from any
   // of them escapes to the adapter backstop: a bare 500 with no error body and
   // no error log. Nothing first-party registers at or below 0, so this slot is

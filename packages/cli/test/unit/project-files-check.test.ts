@@ -17,9 +17,16 @@ it('pins and invokes the CLI in every runtime and template check script', () => 
       if (runtime === 'deno') {
         const manifest = JSON.parse(files.find((file) => file.path === 'deno.json')!.contents) as {
           tasks: Record<string, string>;
+          imports: Record<string, string>;
+          unstable: string[];
         };
+        expect(manifest.imports).toMatchObject({
+          '@setu-ts/cli': `npm:@setu-ts/cli@${VERSION}`,
+          'npm:@setu-ts/cli': `npm:@setu-ts/cli@${VERSION}`,
+        });
+        expect(manifest.unstable).toEqual(['no-legacy-abort']);
         expect(manifest.tasks.check).toBe(
-          `${host.manifest?.npmBuild === undefined ? '' : 'deno task build && '}deno check main.ts setu.config.ts && deno run -A --no-lock npm:@setu-ts/cli@${VERSION} check`,
+          `${host.manifest?.npmBuild === undefined ? '' : 'deno task build && '}deno check main.ts setu.config.ts && deno run --allow-read --allow-env --allow-run --allow-sys npm:@setu-ts/cli check`,
         );
       } else {
         const manifest = JSON.parse(

@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   COMPOSE_FILE,
   DOCKERFILE,
@@ -96,7 +100,7 @@ describe('workspaceContainerFiles', () => {
           expect(stages[0]).toContain(
             '--allow-write=./.setu-build-task,./.setu-check-task,./.setu-check-cli,./deno.json,./deno.jsonc',
           );
-          // The check runs in its own stage, so what its unlocked CLI writes never reaches the
+          // The check runs in its own stage, so what the check's CLI writes never reaches the
           // image: the runtime stage copies build/ from the frontend stage (audit N1).
           expect(stages[0]).not.toContain('deno task check');
           expect(stages[1]!.startsWith('frontend AS check\n')).toBe(true);
@@ -139,13 +143,27 @@ describe('workspaceContainerFiles', () => {
           expect(runs[build]).not.toContain('type=secret');
           expect(runs.indexOf(mounted!)).toBeLessThan(build);
           expect(runs.slice(build).some((line) => line.includes('type=secret'))).toBe(false);
-          // The check's exact CLI is fetched with the token, never run beside it (audit F1).
+          // The check's CLI is fetched with the token, never run beside it (audit F1): the
+          // member's import map resolves the check task's bare `npm:@setu-ts/cli` to its
+          // exact pin, so the pin is what gets cached — through the project's lock (in a
+          // workspace, the ROOT's deno.lock, which the COPY puts beside the root
+          // deno.json) — no matter what the task text says; the parser never reads it.
           expect(mounted).toContain(
-            'Deno.writeTextFileSync(".setu-check-cli", manifest.tasks.check.slice(manifest.tasks.check.indexOf("npm:@setu-ts/cli@")).split(" ")[0])',
+            'manifest.imports["npm:@setu-ts/cli"].startsWith("npm:@setu-ts/cli@")',
           );
           expect(mounted).toContain(
-            'if [ -f .setu-check-cli ]; then deno cache --no-lock --node-modules-dir=none "$(cat .setu-check-cli)"; fi',
+            'if (pinned !== null) Deno.writeTextFileSync(".setu-check-cli", pinned);',
           );
+          expect(mounted).toContain(
+            'if [ -f .setu-check-cli ]; then deno cache --node-modules-dir=none "$(cat .setu-check-cli)"; fi',
+          );
+          // The pin's cache form never carries --no-lock: the locked check run would
+          // then ask for versions the cache step resolved fresh. And the second
+          // marker is gone: the parser no longer reads the task text at all.
+          expect(mounted).not.toContain(
+            'deno cache --no-lock --node-modules-dir=none "$(cat .setu-check-cli)"',
+          );
+          expect(mounted).not.toContain('.setu-check-cli-unlocked');
           // The build step installs the credential-free registry settings before reading the cache.
           expect(runs[build]!.startsWith('RUN cp /tmp/.setu-npmrc /root/.npmrc && ')).toBe(true);
           expect(mounted).toContain('--allow-write=/tmp/.setu-npmrc -');
@@ -971,4 +989,146 @@ describe('renderDockerignore', () => {
       standalone.split('\n').slice(1).join('\n'),
     );
   });
+});
+
+describe('the embedded manifest parser of the Dockerfile first RUN', () => {
+  // The parser runs under Deno exactly as the Dockerfile pipes it: the script
+  // text is extracted from the rendered Dockerfile verbatim and fed on stdin,
+  // so these cases exercise the emitted script, not a copy of it.
+  const hasDeno = spawnSync('deno', ['--version']).status === 0;
+
+  // One scratch DENO_DIR for the whole describe (created before the first
+  // parseManifest call, removed after the last): the parser's pinned JSONC
+  // reader is fetched from JSR at most once, into it, and the developer's
+  // own cache is never written.
+  let sharedDenoDir: string | undefined;
+  beforeAll(() => {
+    sharedDenoDir = mkdtempSync(join(tmpdir(), 'setu-check-cli-deno-dir-'));
+  });
+  afterAll(() => {
+    if (sharedDenoDir !== undefined) rmSync(sharedDenoDir, { recursive: true, force: true });
+  });
+
+  /**
+   * Runs the extracted parser against one member manifest in a temp directory.
+   * Deno runs with the describe's ONE scratch `DENO_DIR` — the same shape as
+   * the Dockerfile's own `DENO_DIR=/tmp/.setu-build-cache`, a build-fresh
+   * cache — so the run never writes the developer's cache, and the parser's
+   * pinned JSONC reader is fetched from JSR at most once for the describe.
+   * Each call still carries the 60 s timeout, bounding a stalled fetch of
+   * that reader against the synchronous `execFileSync` wait; the case's
+   * timeout covers every call's cap (four calls × 60 s) plus the first fetch.
+   *
+   * @param manifest - The member's `deno.json` contents
+   * @returns The `.setu-check-cli` contents — the import-map pin, the only CLI
+   *   specifier the parser caches — or null when the member pins nothing; the
+   *   parser writes no other `.setu-check-cli*` marker, which every call
+   *   asserts
+   */
+  function parseManifest(manifest: Record<string, unknown>): string | null {
+    const match = /printf '%s' '([^']*)' \| DENO_DIR=\/tmp\/\.setu-build-cache/.exec(
+      renderDockerfile(workspaceProfile('deno')),
+    );
+    expect(match).not.toBeNull();
+    const script = match?.[1] ?? '';
+    const dir = mkdtempSync(join(tmpdir(), 'setu-check-cli-'));
+    const denoDir = (): string => {
+      // beforeAll has run before any test in this describe executes.
+      if (sharedDenoDir === undefined) throw new Error('the describe scratch DENO_DIR is missing');
+      return sharedDenoDir;
+    };
+    try {
+      writeFileSync(join(dir, 'deno.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+      execFileSync(
+        'deno',
+        [
+          'run',
+          '--no-config',
+          '--no-lock',
+          '--no-prompt',
+          '--allow-read=./deno.json,./deno.jsonc',
+          '--allow-write=./.setu-build-task,./.setu-check-task,./.setu-check-cli,./deno.json,./deno.jsonc',
+          '-',
+        ],
+        { cwd: dir, input: script, timeout: 60_000, env: { ...process.env, DENO_DIR: denoDir() } },
+      );
+      // The task text is no longer read for the CLI, so no second marker can
+      // exist: every call proves the parser left no other `.setu-check-cli*`.
+      const extras = readdirSync(dir).filter(
+        (name) => name.startsWith('.setu-check-cli') && name !== '.setu-check-cli',
+      );
+      expect(extras, 'the parser must write no other CLI marker').toEqual([]);
+      const marker = join(dir, '.setu-check-cli');
+      return existsSync(marker) ? readFileSync(marker, 'utf8') : null;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // The describe's scratch DENO_DIR starts cold, so the FIRST call fetches the
+  // parser's pinned JSONC reader from JSR into it — the same fetch the Docker
+  // build's first RUN makes into its own build cache — and later calls reuse
+  // it. Four calls × the 60 s per-call cap fits the 300 s case timeout.
+  it.skipIf(!hasDeno)(
+    "caches the member's import pin and nothing else, whatever the check task says",
+    { timeout: 300_000 },
+    () => {
+      // 1. A mixed manifest: the import map pins one version but the check
+      // task itself names another, unlocked. The parser never reads the task,
+      // so the PIN is what gets cached; the map does not redirect that versioned
+      // specifier, so such a task is unsupported until it is upgraded to the
+      // bare `npm:@setu-ts/cli` the generator writes.
+      expect(
+        parseManifest({
+          tasks: {
+            check:
+              'deno check main.ts setu.config.ts && deno run -A --no-lock npm:@setu-ts/cli@0.12.0 check',
+          },
+          imports: {
+            '@setu-ts/cli': 'npm:@setu-ts/cli@0.13.0',
+            'npm:@setu-ts/cli': 'npm:@setu-ts/cli@0.13.0',
+          },
+        }),
+      ).toBe('npm:@setu-ts/cli@0.13.0');
+      // 2. An OLD member mid-upgrade: a versioned, `--no-lock` task with no
+      // pin in `imports` — no marker is written, so the CLI cache step is a no-op.
+      expect(
+        parseManifest({
+          tasks: {
+            check:
+              'deno check main.ts setu.config.ts && deno run -A --no-lock npm:@setu-ts/cli@0.12.0 check',
+          },
+        }),
+      ).toBeNull();
+      // 3. The current member: the check task names the CLI bare and the
+      // import map pins it — the pin is what gets cached, through the
+      // project's lock, via `.setu-check-cli`.
+      expect(
+        parseManifest({
+          tasks: {
+            check:
+              'deno check main.ts setu.config.ts && deno run --allow-read --allow-env --allow-run --allow-sys npm:@setu-ts/cli check',
+          },
+          imports: {
+            '@setu-ts/cli': 'npm:@setu-ts/cli@0.13.0',
+            'npm:@setu-ts/cli': 'npm:@setu-ts/cli@0.13.0',
+          },
+        }),
+      ).toBe('npm:@setu-ts/cli@0.13.0');
+      // 4. A pin that does not start `npm:@setu-ts/cli@` (here: no version) is
+      // not a cacheable specifier — no marker, nothing cached.
+      expect(
+        parseManifest({
+          tasks: {
+            check:
+              'deno check main.ts setu.config.ts && deno run --allow-read --allow-env --allow-run --allow-sys npm:@setu-ts/cli check',
+          },
+          imports: {
+            '@setu-ts/cli': 'npm:@setu-ts/cli@0.13.0',
+            'npm:@setu-ts/cli': 'npm:@setu-ts/cli',
+          },
+        }),
+      ).toBeNull();
+    },
+  );
 });

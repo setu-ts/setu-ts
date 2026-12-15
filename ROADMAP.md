@@ -17749,9 +17749,9 @@ without a hand edit.
 - **V13-224** — Static discovery between Workers needs a flag or a binding the scaffold does not
   set.
 
-Half of a row owned elsewhere: V13-111, V13-20, V13-34 (owned by M143a); V13-11, V13-12, V13-200
-(owned by M143i); V13-195, V13-203, V13-205, V13-209, V13-219 (owned by M143o); V13-231 (owned by
-M143q).
+Half of a row owned elsewhere: V13-111, V13-20, V13-34 (owned by M143a); V13-11, V13-12, V13-26,
+V13-43 and V13-200 (owned by M143i); V13-195, V13-197, V13-203, V13-205, V13-209 and V13-219 (owned
+by M143o); V13-231, V13-236 and V13-240 (owned by M143q).
 
 ### Milestone 143k: Prompts, Devtool, Briefs, Client and Build
 
@@ -18908,7 +18908,7 @@ acknowledgement over a real socket; every changed file at the 90% per-file bar; 
 | 143g      | ✅     | CLI lane: cli — `setu check` and CLI-owned files (security-audited)                                                                                                                                                                                                                       |
 | 143h      | ✅     | Data lane: database + exceptions + audit + agent-runs + vector-store — database errors a client can act on, and store signals                                                                                                                                                             |
 | 143i      | ✅     | Core lane: kernel + runtime + common + logger — what the process says, and what differs between runtimes                                                                                                                                                                                  |
-| 143j      | ⬜     | CLI lane: cli — the full-stack and Workers templates, and the template half of plugin rows                                                                                                                                                                                                |
+| 143j      | ✅     | CLI lane: cli — the full-stack and Workers templates, and the template half of plugin rows                                                                                                                                                                                                |
 | 143k      | ✅     | CLI lane: cli + sdk — prompts, devtool, briefs, client and build                                                                                                                                                                                                                          |
 | 143l      | ✅     | Web lane: openapi + auth + react-router + validation + mcp + starters — pages, sign-in options and the OpenAPI document                                                                                                                                                                   |
 | 143m      | ✅     | Messaging lane: messaging + queue + realtime-backplane — broker and queue bounds, health, errors and options                                                                                                                                                                              |

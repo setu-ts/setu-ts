@@ -211,10 +211,10 @@ export function bindCloudflareSocketToSink(
       try {
         socket.close(reply, reason ?? '');
       } catch {
-        // Either the runtime replied already (web_socket_auto_reply_to_close),
-        // or it refused the echoed code: under `pedantic_wpt` only 1000 and
-        // 3000-4999 are sendable. One retry with 1000 covers the second; in
-        // the first case it throws as well and is ignored the same way.
+        // close() threw. Under `pedantic_wpt` only 1000 and 3000-4999 are
+        // sendable, so retry once with 1000. Where the runtime replied already
+        // (web_socket_auto_reply_to_close), close() may do nothing or throw;
+        // a throw here and on the retry is ignored.
         if (reply !== 1000) {
           try {
             socket.close(1000, reason ?? '');

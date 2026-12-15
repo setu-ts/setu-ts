@@ -155,7 +155,9 @@ function fullStackArgs(context: AppFactoryRenderContext): string {
             // the server build resolves to the same key objects this module holds.
             context.set(requestIdContext, ctx.id);
             context.set(sessionContext, getSession(ctx));
-            context.set(csrfContext, getCsrfToken(ctx));
+            // A getter, not the token: reading it marks the response per-visitor,
+            // so only a page that embeds the token should pay that.
+            context.set(csrfContext, () => getCsrfToken(ctx));
           },
         },
         session: {
