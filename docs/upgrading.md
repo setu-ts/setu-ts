@@ -1573,6 +1573,57 @@ entries write it.
   valid schema names — one returning a non-conforming name still gets the database store's
   `TypeError`, a 500.
 
+### `min-release-age` and `minimumReleaseAge` in new npm and Bun projects
+
+**Who:** nothing breaks; an existing npm or Bun project can opt in.
+
+- A fresh `setu new` gives npm and Bun projects the one-day cooldown Deno already had, `@setu-ts/*`
+  exempt.
+- Opt in by copying the generated file to the project or workspace root; both read the root file
+  when installing from a member.
+- The `.npmrc` keys are read by npm only: 11.17+ applies both, 11.10–11.16 the age but not the
+  exemption, npm 10 ignores both.
+- On Bun, a framework package added later must join `minimumReleaseAgeExcludes` by name.
+
+`.npmrc` (npm):
+
+```ini
+# npm 11.17 or later only: install dependency versions published at least 1 day ago.
+# @setu-ts/* is exempt so a project pinned to a framework release installs on release day.
+min-release-age=1
+min-release-age-exclude[]=@setu-ts/*
+```
+
+`bunfig.toml`, inside its `[install]` table (Bun):
+
+```toml
+# Install only dependency versions published at least 1 day ago.
+# Bun matches exact names only, so every @setu-ts package is listed.
+minimumReleaseAge = 86400
+minimumReleaseAgeExcludes = [
+  "@setu-ts/agent-runs-plugin",
+  # …one line per framework package…
+]
+```
+
+The equivalents, `@setu-ts/*` exempt: pnpm, `pnpm-workspace.yaml`:
+
+```yaml
+minimumReleaseAge: 1440
+minimumReleaseAgeExclude:
+  - '@setu-ts/*'
+```
+
+Yarn 4.10 or later, `.yarnrc.yml`:
+
+```yaml
+npmMinimalAgeGate: 1440
+npmPreapprovedPackages:
+  - '@setu-ts/*'
+```
+
+Yarn 1 has no such setting.
+
 ## 0.13.0
 
 ### `pagePolicies` and `RouteDefinition.middlewareGroups`

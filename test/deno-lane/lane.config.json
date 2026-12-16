@@ -17,6 +17,7 @@
     ]
   },
   "nodeModulesDir": "auto",
+  "minimumDependencyAge": "P1D",
   "permissions": {
     "runtime": {
       "sys": [

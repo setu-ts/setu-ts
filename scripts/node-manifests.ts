@@ -43,6 +43,7 @@
 import { readFile, readdir, writeFile, mkdir } from 'node:fs/promises';
 import { type Dirent } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
+import { MINIMUM_RELEASE_AGE_DAYS } from '../packages/cli/src/templates/root-settings.ts';
 import { workspaceApps, workspaceMembers } from './lib/workspace.ts';
 
 import { DENO_LANE_TESTS, DENO_ONLY_SOURCES, denoLaneGroup } from './test-lanes.ts';
@@ -872,6 +873,11 @@ export function renderLaneConfig(members: readonly MemberInput[], laneJson: stri
           lib: ['deno.ns', 'deno.window', 'dom', 'dom.iterable', 'esnext'],
         },
         nodeModulesDir: 'auto',
+        // The same one-day dependency-age cooldown the scaffolds emit, derived
+        // from the one definition — the lane resolves npm and jsr dependencies
+        // from the registry, and a publish from the last minutes must not reach
+        // it either.
+        minimumDependencyAge: `P${MINIMUM_RELEASE_AGE_DAYS}D`,
         permissions,
         imports,
         scopes: lane.scopes,

@@ -15,6 +15,7 @@ import {
 } from '../../../src/workspace/runtime-profile.ts';
 import { RuntimeMarkerUnreadableError } from '../../../src/utils/runtime-detector.ts';
 import { workspaceRootFiles } from '../../../src/workspace/root-files.ts';
+import { renderReleaseAgeNpmrc } from '../../../src/templates/root-settings.ts';
 import { libraryFiles } from '../../../src/workspace/library.ts';
 import { renderDiscoveryModule } from '../../../src/workspace/discovery-module.ts';
 import { DOCKERFILE, workspaceContainerFiles } from '../../../src/workspace/compose.ts';
@@ -188,11 +189,12 @@ describe('what an npm workspace renders', () => {
   });
 
   // The framework installs from npm under its own names, so the root carries no
-  // registry mapping (before 0.9 it mapped the @jsr scope).
-  it('writes no .npmrc at the root', () => {
-    expect(
-      workspaceRootFiles('acme', 3000, HTTP, NODE).some((file) => file.path === '.npmrc'),
-    ).toBe(false);
+  // registry mapping (before 0.9 it mapped the @jsr scope). The `.npmrc` the
+  // root DOES write is the dependency-age cooldown the scaffolds emit — never a
+  // registry override.
+  it('writes no registry mapping at the root', () => {
+    expect(rootFile('.npmrc')).toBe(renderReleaseAgeNpmrc());
+    expect(rootFile('.npmrc')).not.toContain('registry');
   });
 
   // Bun installs into each member too, so an ignore naming only the root would

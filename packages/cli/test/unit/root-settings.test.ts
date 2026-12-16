@@ -1,7 +1,13 @@
 import { workspaceProfile } from '../../src/workspace/runtime-profile.ts';
 import { describe, expect, it } from 'vitest';
 
-import { rootManifestSettings } from '../../src/templates/root-settings.ts';
+import {
+  MINIMUM_RELEASE_AGE_DAYS,
+  renderReleaseAgeBunInstall,
+  renderReleaseAgeNpmrc,
+  rootManifestSettings,
+} from '../../src/templates/root-settings.ts';
+import { FRAMEWORK_PACKAGES } from '../../src/framework-packages.ts';
 import { projectFiles, resolveHost } from '../../src/templates/project-files.ts';
 import { workspaceRootFiles } from '../../src/workspace/root-files.ts';
 import { brokerSpec } from '../../src/workspace/transport.ts';
@@ -50,6 +56,73 @@ describe('root manifest settings', () => {
       singleQuote: true,
       semiColons: true,
     });
+  });
+});
+
+describe('the npm and Bun dependency-age cooldown files', () => {
+  it('renders the .npmrc cooldown exactly', () => {
+    // npm 11.17 or later applies both keys (npm 10 silently ignores them), and
+    // the minimatch pattern exempts the framework a project is pinned to.
+    expect(renderReleaseAgeNpmrc()).toBe(
+      '# npm 11.17 or later only: install dependency versions published at least 1 day ago.\n' +
+        '# @setu-ts/* is exempt so a project pinned to a framework release installs on release day.\n' +
+        'min-release-age=1\n' +
+        'min-release-age-exclude[]=@setu-ts/*\n',
+    );
+  });
+
+  it('renders the bunfig [install] lines exactly, listing every framework package by exact name', () => {
+    // Bun matches exclude names exactly — a `"@setu-ts/*"` glob exempts
+    // nothing — so the list is asserted by COMPUTING it from
+    // FRAMEWORK_PACKAGES, never by pasting one.
+    const rendered = renderReleaseAgeBunInstall();
+    const listAt = rendered.indexOf('minimumReleaseAgeExcludes = [');
+    expect(rendered.slice(0, listAt)).toBe(
+      '# Install only dependency versions published at least 1 day ago.\n' +
+        '# Bun matches exact names only, so every @setu-ts package is listed: a project pinned\n' +
+        '# to a framework release installs on release day.\n' +
+        'minimumReleaseAge = 86400\n',
+    );
+    expect(rendered.slice(listAt)).toBe(
+      `minimumReleaseAgeExcludes = [\n${[...FRAMEWORK_PACKAGES]
+        .sort()
+        .map((name) => `  "@setu-ts/${name}",`)
+        .join('\n')}\n]\n`,
+    );
+  });
+
+  it('renders one cooldown from one constant, so 1 day is P1D is 1 is 86400', () => {
+    const days = MINIMUM_RELEASE_AGE_DAYS;
+    expect(days).toBe(1);
+    expect(`P${days}D`).toBe('P1D');
+    expect(days * 86_400).toBe(86_400);
+    const npmrc = renderReleaseAgeNpmrc();
+    expect(npmrc).toContain(`min-release-age=${days}`);
+    expect(npmrc).toContain(`published at least ${days} day ago`);
+    const bunfig = renderReleaseAgeBunInstall();
+    expect(bunfig).toContain(`minimumReleaseAge = ${days * 86_400}`);
+    expect(bunfig).toContain(`published at least ${days} day ago`);
+    expect(rootManifestSettings()['minimumDependencyAge']).toEqual({
+      age: `P${days}D`,
+      exclude: ['npm:@setu-ts/*'],
+    });
+  });
+
+  it('renders a bunfig block whose shape is the TOML the array grammar parses', () => {
+    // The unit suite runs under Node, where Bun.TOML.parse is unavailable, so
+    // the emitted block is asserted structurally here; `bun -e
+    // 'console.log(Bun.TOML.parse(...))'` is additionally run once by hand on a
+    // scaffolded file and its output recorded in the hand-back report.
+    const file = `[install]\n${renderReleaseAgeBunInstall()}`;
+    const lines = file.split('\n');
+    const open = lines.indexOf('minimumReleaseAgeExcludes = [');
+    expect(open).toBeGreaterThan(0);
+    const close = lines.indexOf(']');
+    expect(close).toBe(lines.length - 2);
+    expect(lines[lines.length - 1]).toBe('');
+    const items = lines.slice(open + 1, close);
+    expect(items).toHaveLength(FRAMEWORK_PACKAGES.size);
+    for (const item of items) expect(item).toMatch(/^ {2}"@setu-ts\/[a-z-]+",$/);
   });
 });
 

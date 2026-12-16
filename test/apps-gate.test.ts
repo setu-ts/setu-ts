@@ -1117,7 +1117,11 @@ describe('M111c declared artifact coverage', () => {
     expect(workspace.scripts['release:placeholders']).toBe(
       'node scripts/write-npm-placeholders.ts',
     );
-    await expect(stat('compat/.npmrc')).rejects.toThrow();
+    // The retired JSR registry mapping never came back: the `.npmrc` the compat
+    // suite carries is the dependency-age cooldown, whose exact bytes
+    // test/release-age-settings.test.ts pins.
+    const npmrc = await readFile('compat/.npmrc', 'utf8');
+    expect(npmrc).not.toContain('registry');
   });
 });
 

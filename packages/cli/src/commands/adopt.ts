@@ -83,6 +83,9 @@ import {
   WORKSPACE_VERSION,
 } from '../workspace/manifest.ts';
 import { workspaceRootFiles } from '../workspace/root-files.ts';
+import { BUNFIG_FILE, describeTomlValue, readBunfigInstall } from '../workspace/library.ts';
+import { FRAMEWORK_PACKAGES } from '../framework-packages.ts';
+import { renderReleaseAgeBunInstall, renderReleaseAgeNpmrc } from '../templates/root-settings.ts';
 import {
   detectProjectRuntime,
   isWorkspaceRuntime,
@@ -369,6 +372,47 @@ function inspectionPath(cause: unknown, fallback: string): string {
 }
 
 /**
+ * The first way a parsed `[install]` table falls short of the workspace
+ * settings, phrased as the sentence a refusal names, or `undefined` when the
+ * table carries them all: a hoisted linker, a `minimumReleaseAge` that is a
+ * finite positive number, and a `minimumReleaseAgeExcludes` listing every
+ * framework package the generated file exempts — extras are fine.
+ *
+ * @param install - The parsed `[install]` table
+ * @returns The problem sentence, or `undefined` when the settings are carried
+ */
+function workspaceSettingsGap(install: Readonly<Record<string, unknown>>): string | undefined {
+  const linker = install['linker'];
+  if (linker !== 'hoisted') {
+    return linker === undefined
+      ? 'It sets no [install] linker.'
+      : `Its [install] linker is ${describeTomlValue(linker)}, not "hoisted".`;
+  }
+  const age = install['minimumReleaseAge'];
+  if (typeof age !== 'number' || !Number.isFinite(age) || age <= 0) {
+    return age === undefined
+      ? 'It sets no minimumReleaseAge.'
+      : `Its minimumReleaseAge is ${describeTomlValue(age)}, not a finite positive number.`;
+  }
+  const excludes = install['minimumReleaseAgeExcludes'];
+  if (!Array.isArray(excludes)) {
+    return excludes === undefined
+      ? 'It sets no minimumReleaseAgeExcludes.'
+      : `Its minimumReleaseAgeExcludes is ${describeTomlValue(excludes)}, not an array.`;
+  }
+  const listed = new Set(excludes.filter((entry): entry is string => typeof entry === 'string'));
+  const missing: string[] = [];
+  for (const name of FRAMEWORK_PACKAGES) {
+    if (!listed.has(`@setu-ts/${name}`)) missing.push(`@setu-ts/${name}`);
+  }
+  if (missing.length === 0) return undefined;
+  const few = missing.slice(0, 3).join(', ');
+  return `Its minimumReleaseAgeExcludes is missing ${few}${
+    missing.length > 3 ? ` and ${missing.length - 3} more` : ''
+  }.`;
+}
+
+/**
  * Runs `setu adopt`.
  *
  * @param args - Arguments after the verb, already parsed
@@ -429,6 +473,28 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
     deps.error(plan.message);
     return EXIT_ERROR;
   }
+
+  // A root `.npmrc` whose bytes are exactly the generated cooldown file: kept at
+  // the root, not moved into the member. Inside a workspace npm ignores a
+  // MEMBER's `.npmrc` — the root file is what applies — so relocating a file
+  // `setu new` just wrote would leave the root carrying a second copy of the
+  // same bytes for no effect. Any other contents are the developer's (a registry
+  // mapping, most often) and move into the member as before. The read is
+  // bounded, and it runs after the planner's containment refusal for this path
+  // has had its say.
+  let keptRootNpmrc = false;
+  if (plan.files.some((file) => file.from === '.npmrc')) {
+    const npmrcPath = joinPath(project, '.npmrc');
+    let npmrc: string | undefined;
+    try {
+      npmrc = await readExistingText(deps.fs, npmrcPath);
+    } catch (cause) {
+      deps.error(inspectionFailureMessage(npmrcPath, cause));
+      return EXIT_ERROR;
+    }
+    keptRootNpmrc = npmrc === renderReleaseAgeNpmrc();
+  }
+  const moves = keptRootNpmrc ? plan.files.filter((file) => file.from !== '.npmrc') : plan.files;
 
   // Read from the project's own manifest BEFORE anything moves, and persisted in
   // the member record: the Kubernetes renderer has only the manifest, and later
@@ -557,10 +623,25 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
 
   const created: GeneratedFile[] = workspaceRootFiles(names.kebab, basePort, transport, profile)
     .filter((file) => !present.has(file.path))
+    // A kept `.npmrc` is the generated file already at the root, byte for byte:
+    // the root write is skipped rather than re-written.
+    .filter((file) => !(keptRootNpmrc && file.path === '.npmrc'))
     .map((file) =>
       file.path === WORKSPACE_MANIFEST
         ? { ...file, contents: renderWorkspaceManifest(manifest) }
-        : file,
+        : file.path === BUNFIG_FILE
+          ? {
+              ...file,
+              // The BYTES decide below whether this write happens at all: the
+              // scaffold's own bunfig.toml is replaced by the workspace's, a
+              // file that already carries the workspace settings is kept and
+              // leaves the plan, and anything else is refused before the first
+              // move. `managed` only keeps the collision probe above from
+              // pre-refusing the generated file — it never reaches a write with
+              // user TOML underneath it.
+              managed: true,
+            }
+          : file,
     );
 
   // Files the conversion writes beside the moves — currently the member's own
@@ -584,11 +665,70 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
   for (const file of workspaceContainerFiles(manifest, transport, profile)) created.push(file);
   for (const file of workspaceK8sFiles(manifest, transport)) created.push(file);
 
-  const planned = created.map((file) => ({ ...file, path: joinPath(project, file.path) }));
-  const movedDestinations = new Set(plan.files.map((file) => joinPath(project, file.to)));
+  // The root `bunfig.toml` a Bun workspace root carries. Three cases, decided
+  // from the file's bytes — read through the bounded reader, after an explicit
+  // containment refusal for this path (the loop below has not run yet), and
+  // before `planned` feeds the collision check, the containment loop and the
+  // classification:
+  //
+  //  1. the bytes are exactly what `setu new` writes — a CRLF checkout of that
+  //     file, compared after normalising to LF, still counts: the managed write
+  //     stays in the plan and replaces the file with the workspace root's,
+  //     through the same journaled batch as every other root file, so an
+  //     interrupted adopt rolls it back;
+  //  2. the parsed `[install]` carries the workspace settings — a hoisted
+  //     linker, a finite positive `minimumReleaseAge`, and a
+  //     `minimumReleaseAgeExcludes` listing every framework package (extras
+  //     are fine): it is the developer's, it stays untouched, and it leaves
+  //     `planned` the way a kept `.npmrc` leaves the root writes;
+  //  3. anything else is refused before anything moves or is written, with
+  //     what is wrong named — Setu does not rewrite user TOML, the same
+  //     stance `planBunWorkspaceLinker` takes.
+  let keptRootBunfig = false;
+  if (created.some((file) => file.path === BUNFIG_FILE)) {
+    const bunfigPath = joinPath(project, BUNFIG_FILE);
+    try {
+      await assertInsideProject(deps.fs, project, bunfigPath);
+    } catch (cause) {
+      deps.error(cause instanceof Error ? cause.message : String(cause));
+      return EXIT_ERROR;
+    }
+    let bunfig: string | undefined;
+    try {
+      bunfig = await readExistingText(deps.fs, bunfigPath);
+    } catch (cause) {
+      deps.error(inspectionFailureMessage(bunfigPath, cause));
+      return EXIT_ERROR;
+    }
+    // A CRLF checkout of the generated file is still Setu's.
+    const normalized = bunfig?.replace(/\r\n/g, '\n');
+    if (normalized !== undefined && normalized !== `[install]\n${renderReleaseAgeBunInstall()}`) {
+      const read = readBunfigInstall(normalized);
+      const problem = read.ok ? workspaceSettingsGap(read.install) : read.reason;
+      if (problem === undefined) {
+        keptRootBunfig = true;
+      } else {
+        const message =
+          `${escapeName(bunfigPath)} is not the bunfig.toml Setu generates. ${problem} ` +
+          'The workspace root needs [install] linker = "hoisted" and the cooldown keys ' +
+          '(minimumReleaseAge, minimumReleaseAgeExcludes) so members can import workspace ' +
+          'libraries under the dependency-age cooldown: merge those settings into the file, ' +
+          'or remove it, then run setu adopt again.';
+        deps.error(args.flags['dry-run'] === true ? `WOULD REFUSE: ${message}` : message);
+        return EXIT_ERROR;
+      }
+    }
+  }
+
+  // A kept `bunfig.toml` leaves the plan entirely — neither collision-checked,
+  // classified nor written — so the developer's file stays exactly as it is.
+  const planned = (
+    keptRootBunfig ? created.filter((file) => file.path !== BUNFIG_FILE) : created
+  ).map((file) => ({ ...file, path: joinPath(project, file.path) }));
+  const movedDestinations = new Set(moves.map((file) => joinPath(project, file.to)));
   const moveWriteCollisions = planned.flatMap((file) => {
     if (file.createOnly === true) return [];
-    const move = plan.files.find((candidate) => joinPath(project, candidate.to) === file.path);
+    const move = moves.find((candidate) => joinPath(project, candidate.to) === file.path);
     return move === undefined ? [] : [{ file, from: move.from }];
   });
   if (moveWriteCollisions.length > 0) {
@@ -607,7 +747,7 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
   // literal — an earlier version exempted `deno.json` alone, which is exactly the
   // set for a Deno project and misses `package.json` and `.npmrc`, so converting
   // any npm or Bun project refused every time.
-  const vacated = new Set(plan.files.map((file) => joinPath(project, file.from)));
+  const vacated = new Set(moves.map((file) => joinPath(project, file.from)));
   // Metadata only: an unmanaged target's `stat` decides it is a collision, and a
   // managed one is skipped. Nothing here opens a file, which is what lets the
   // collision refusal stay ahead of every read below.
@@ -640,7 +780,7 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
   // project, so the refusal that exists to stop exactly that has to come first.
   for (const path of [
     ...planned.map((file) => file.path),
-    ...plan.files.map((file) => joinPath(project, file.to)),
+    ...moves.map((file) => joinPath(project, file.to)),
   ]) {
     try {
       await assertInsideProject(deps.fs, project, path);
@@ -694,7 +834,7 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
   // regular file, at most 1 MiB, readable. Either way a source the move would
   // refuse fails here, before the first earlier move, instead of after them
   // and rolled back.
-  for (const file of plan.files) {
+  for (const file of moves) {
     const source = joinPath(project, file.from);
     try {
       await assertMovableSource(deps.fs, source);
@@ -705,8 +845,16 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
   }
 
   if (args.flags['dry-run'] === true) {
-    for (const file of plan.files) {
+    for (const file of moves) {
       deps.log(`would move ${escapeName(file.from)} -> ${escapeName(file.to)}`);
+    }
+    // The kept `.npmrc` is part of the plan the real run performs, said out loud
+    // so the absence of a move and a write for it reads as deliberate.
+    if (keptRootNpmrc) {
+      deps.log('would keep .npmrc at the root: its bytes are the generated cooldown file');
+    }
+    if (keptRootBunfig) {
+      deps.log('would keep bunfig.toml at the root: it already carries the workspace settings');
     }
     // Classified from the FORMATTED bytes, because formatting is what the real
     // run writes: the unformatted render can differ from every file on disk
@@ -750,13 +898,19 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
     const deps = { ...originalDeps, fs };
     // Moves first, so the root's `deno.json` is written into a directory the
     // project's own has already left.
-    for (const file of plan.files) {
+    for (const file of moves) {
       const moved = await moveFile(deps.fs, project, file);
       throwIfInterrupted(deps.interrupt);
       if (!moved.ok) {
         throw new AdoptAbortedError([moved.message]);
       }
       deps.log(`moved ${escapeName(file.from)} -> ${escapeName(file.to)}`);
+    }
+    if (keptRootNpmrc) {
+      deps.log('kept .npmrc at the root: its bytes are the generated cooldown file');
+    }
+    if (keptRootBunfig) {
+      deps.log('kept bunfig.toml at the root: it already carries the workspace settings');
     }
 
     // The directories those files came out of: `moveFile` removes files, so an

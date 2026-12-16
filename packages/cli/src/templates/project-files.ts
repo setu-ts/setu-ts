@@ -23,6 +23,7 @@ import { siteUrl } from '../utils/repository-links.ts';
 import type { GeneratedFile } from '../utils/file-writer.ts';
 import { renderDockerfile, renderDockerignore } from '../workspace/compose.ts';
 import { workspaceProfile } from '../workspace/runtime-profile.ts';
+import { BUNFIG_FILE } from '../workspace/library.ts';
 import { renderDevtoolSources, withSourceArgs } from '../devtool/sources.ts';
 import { renderPluginCall } from '../utils/render-call.ts';
 import type {
@@ -43,7 +44,13 @@ import type {
 import { packagesOf } from './registry.ts';
 import { renderConfigOptions } from './env-file.ts';
 import { defaultLogger, withLogger } from './logger.ts';
-import { DENO_CLI_IMPORTS, GENERATED_LINE_WIDTH, rootManifestSettings } from './root-settings.ts';
+import {
+  DENO_CLI_IMPORTS,
+  GENERATED_LINE_WIDTH,
+  renderReleaseAgeBunInstall,
+  renderReleaseAgeNpmrc,
+  rootManifestSettings,
+} from './root-settings.ts';
 import { wrapProse } from '../utils/wrap-prose.ts';
 import {
   renderEquals,
@@ -2456,12 +2463,12 @@ describe('application composition', () => {
     files.push({ path: APP_SUPPORT_PATH, createOnly: true, contents: renderTestAppSupport() });
   }
 
+  // A workspace member is the only caller that passes a port, and a member
+  // inherits every root-level install policy instead of carrying its own: the
+  // workspace root already declares it for every member, and Deno refuses some
+  // root settings outright in a member (`nodeModulesDir` is the precedent).
+  const isWorkspaceMember = port !== undefined;
   if (runtime === 'deno') {
-    // A workspace member is the only caller that passes a port, and a member's
-    // manifest must not carry the root-only settings below: the workspace root
-    // already declares them for every member, and Deno refuses some of them
-    // outright in a member (`nodeModulesDir` is the precedent).
-    const isWorkspaceMember = port !== undefined;
     const compilerOptions = denoCompilerOptions(manifest);
     files.push({
       path: 'deno.json',
@@ -2554,6 +2561,20 @@ describe('application composition', () => {
     if (runtime === 'node') {
       files.push({ path: TELEMETRY_PRELOAD_PATH, contents: TELEMETRY_PRELOAD_CONTENTS });
     }
+  }
+
+  // The dependency-age cooldown is a root-level install policy for npm and Bun
+  // too, so a standalone project carries it at its own root and a member is
+  // never emitted one: npm and Bun both read the root file when installing from
+  // a member directory, so a workspace root carries it once for every member
+  // (the workspace root files render it for a Node root). Deno needs none here —
+  // its own `minimumDependencyAge` above already covers a Deno project,
+  // including the full-stack template's `package.json`.
+  if (!isWorkspaceMember && runtime === 'bun') {
+    files.push({ path: BUNFIG_FILE, contents: `[install]\n${renderReleaseAgeBunInstall()}` });
+  }
+  if (!isWorkspaceMember && (runtime === 'node' || runtime === 'cloudflare-workers')) {
+    files.push({ path: '.npmrc', contents: renderReleaseAgeNpmrc() });
   }
 
   files.push({

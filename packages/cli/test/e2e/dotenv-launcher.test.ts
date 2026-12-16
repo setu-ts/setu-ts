@@ -9,8 +9,13 @@ it('V13-140 --dotenv scaffold boots and reads the chosen file through a built No
   const scratch = fileURLToPath(new URL('../../../../.tmp/', import.meta.url));
   await mkdir(scratch, { recursive: true });
   const root = await mkdtemp(`${scratch}dotenv-launcher-`);
+  // The launcher is built inside the CLI package, so its external imports
+  // resolve from the CLI's own dependencies, as they do once it is installed.
+  const binDir = fileURLToPath(new URL('../../.tmp/', import.meta.url));
+  await mkdir(binDir, { recursive: true });
+  const launcher = await mkdtemp(`${binDir}dotenv-launcher-`);
   try {
-    const bin = `${root}/bin.js`;
+    const bin = `${launcher}/bin.js`;
     await build({
       entryPoints: [fileURLToPath(new URL('../../src/bin.ts', import.meta.url))],
       outfile: bin,
@@ -61,5 +66,6 @@ it('V13-140 --dotenv scaffold boots and reads the chosen file through a built No
     expect(boot.stdout).toContain('PROBE=chosen-file');
   } finally {
     await rm(root, { recursive: true });
+    await rm(launcher, { recursive: true });
   }
 });

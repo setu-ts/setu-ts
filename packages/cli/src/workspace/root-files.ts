@@ -18,7 +18,7 @@ import {
   WORKSPACE_MANIFEST,
   WORKSPACE_VERSION,
 } from './manifest.ts';
-import { rootManifestSettings } from '../templates/root-settings.ts';
+import { renderReleaseAgeNpmrc, rootManifestSettings } from '../templates/root-settings.ts';
 import { PROTO_OUT_DIR } from './proto-toolchain.ts';
 import { LIBS_GLOB, BUNFIG_FILE, BUN_WORKSPACE_CONFIG } from './library.ts';
 import { workspaceProfile, type WorkspaceRuntimeProfile } from './runtime-profile.ts';
@@ -366,6 +366,11 @@ ${wrapProse('Full-stack Bun members also run `bun run build`, and full-stack Den
     },
     { path: 'README.md', contents: readme },
     ...(profile.runtime === 'bun' ? [{ path: BUNFIG_FILE, contents: BUN_WORKSPACE_CONFIG }] : []),
+    // A Node root carries the dependency-age cooldown: npm reads this ROOT file
+    // when installing from a member directory, so every member inherits it. A
+    // Bun root carries the same cooldown inside the bunfig.toml above, and a
+    // Deno root inside its deno.json — no root needs both files.
+    ...(profile.runtime === 'node' ? [{ path: '.npmrc', contents: renderReleaseAgeNpmrc() }] : []),
     {
       path: '.gitignore',
       contents:
