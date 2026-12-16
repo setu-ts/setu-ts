@@ -352,10 +352,17 @@ unless configured otherwise — as a header parameter on every method except GET
 which the middleware passes through. It is `required` unless the route set `required: false`, and
 its schema is a string of 1–255 characters. The parameter carries the vendor extension
 `x-setu-idempotency-key: true`; the generated client (`@setu-ts/sdk`) reads it on a required header
-and supplies the key. A key read from a body field or a function has no header, so nothing is added,
-and a header the route declares in its own `headers` schema wins. Swagger UI therefore shows a field
-for the key, and a request sent from it is not refused for lacking one. This is not governed by
-`deriveRequestSchemas`: the middleware refuses the request either way.
+and supplies the key. A key read from a body field or a function has no header, so nothing is added.
+This is not governed by `deriveRequestSchemas`: the middleware refuses the request either way.
+
+A header the route declares in its own `headers` schema under the same name (case-insensitive) wins:
+it is documented exactly as declared, with no vendor extension, so Swagger UI shows an ordinary box
+and the generated client takes the key as a header argument. To have the page and the client supply
+the key, drop the declared header and let `idempotent()` derive it. Otherwise, add
+`x-setu-idempotency-key: true` to the parameter in a document you serve yourself on a page built
+with `swaggerUiHtml()`; the same extension marks a key a handler checks itself with no
+`idempotent()`. The plugin's own `/docs` serves only the generated document, which never sets it on
+a declared header.
 
 ## Form bodies and file uploads
 
@@ -545,6 +552,24 @@ themselves exempt (`CSRF_EXEMPT_STATE_KEY`), so an anonymous visitor gets no ses
 them and a signed-in visitor's `rolling` refresh waits for the next ordinary request. With
 `swagger: { assets: { baseUrl } }` the assets are served by your application, so the exemption does
 not reach them.
+
+### Try it out with an idempotency key
+
+The page supplies the key itself. On the plugin's Swagger UI page (`/docs`) and any page built with
+`swaggerUiHtml()`, an operation whose required header parameter carries
+`x-setu-idempotency-key: true` can be executed with the box left empty: the page sends a fresh
+random key (a UUID v4) for that request, shows it in the request/Curl panel, and leaves the box
+empty again, so each Execute sends a new key. If the page's own validation stops Execute (a required
+body left empty, say), the key stays in the box and the next Execute sends it.
+
+A key the person types is sent unchanged, so sending the same typed key twice shows a replay
+(`Idempotent-Replayed: true`). A marked header that is not required
+(`idempotent({ required: false })`) is not filled: an empty box sends no key.
+
+The API itself is unchanged — a request without a required key still gets `400` — and no option
+turns the behaviour on or off. The key comes from `crypto.getRandomValues`, so it also works on a
+page opened over plain HTTP, not only HTTPS or localhost. This sits beside the form-CSRF behaviour
+above: both apply to the same request.
 
 ### Deriving it from the guards instead
 

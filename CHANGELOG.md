@@ -278,6 +278,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **openapi-plugin** (M152, !35) — Swagger UI's Try-it-out fills an empty required header parameter
+  marked `x-setu-idempotency-key: true` with a fresh UUID v4 per Execute and empties the box again;
+  a typed key is sent unchanged, so the same key twice replays (`Idempotent-Replayed: true`). The
+  API is unchanged: a request without a required key still gets `400`.
 - **testing** (M151, !30) — `fakeMailer`, `fakeQueue` and `fakeNotifier` record mail, jobs and
   notifications for capability overrides (`FakeMailer`, `FakeMailEntry`, `FakeQueue`,
   `FakeQueueEntry`, `FakeNotifier`).
