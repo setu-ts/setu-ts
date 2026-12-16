@@ -1573,6 +1573,32 @@ entries write it.
   valid schema names — one returning a non-conforming name still gets the database store's
   `TypeError`, a 500.
 
+### `setu check` reports the links it refuses
+
+**Who:** projects with barrels, module evidence or shared imports behind refused links
+(`@setu-ts/cli`).
+
+`setu check` now reports barrel or registration imports that leave `src/` (setu.E015), `app/` or
+`src/shared/` resolving outside the project (setu.E018), and a module whose recognition evidence is
+refused (setu.E013 — the module stays listed; `setu sync` holds its barrels back). Functional
+evidence: its `index.ts`, a controller beside it, one the walk below finds, or a token; class-based:
+its `.module.ts` or the controller and service pair. Refused evidence is not only a link — also a
+non-regular file, or an unclassifiable path; below a functional module, also a backslash path, a
+depth limit, or an unreadable directory. Replace such links, or silence the finding in
+`.setu-ts/check.json`.
+
+### `setu sync` and the module generators hold the activation barrel
+
+**Who:** projects with an unactivated or refused-evidence module (`@setu-ts/cli`).
+
+Every module barrel follows `setu sync`'s rule: rewritten only when sync would rewrite it, dropping
+no entry sync keeps. An index lacking only its registrar export is never newly listed: a generator
+keeps it only when the barrel already imports that registrar from the index, and `setu sync` also
+when it restores that export in a CLI-owned index. A held barrel keeps its bytes; the new module's
+files are written. A generator prints one `Held …` line naming each blocking path; `setu sync`
+reports them as `setu.E013` (an unreadable activation barrel as `setu.E004`) and prints none.
+`--module` runs refuse a module with refused evidence. Run `setu sync` after fixing them.
+
 ### `min-release-age` and `minimumReleaseAge` in new npm and Bun projects
 
 **Who:** nothing breaks; an existing npm or Bun project can opt in.

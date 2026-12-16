@@ -6,6 +6,7 @@
  * @module
  */
 import * as nodeFs from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { transform } from 'esbuild';
 import { describe, expect, it, vi } from 'vitest';
 import { createNodeRuntimeServices } from '@setu-ts/runtime';
@@ -629,6 +630,38 @@ describe('scanPageImports bounds', () => {
 });
 
 describe('scanPageImports over real symlinks (review finding 6)', () => {
+  it.each([
+    ['outside', '../project-copy/app', [], ['app']],
+    ['inside', 'web/app', ['app/routes/page.tsx'], []],
+  ] as const)(
+    'checks an app/ symlink pointing %s the project',
+    async (_, target, paths, unreadable) => {
+      const root = await tempDir({ prefix: 'page-app-root-link-' });
+      try {
+        const project = `${root}/project`;
+        const routes = `${project}/${target}/routes`;
+        await nodeFs.mkdir(project);
+        await nodeFs.mkdir(routes, { recursive: true });
+        await nodeFs.writeFile(`${routes}/page.tsx`, "import '~kernel/modules/p/p.service.ts';\n");
+        await nodeFs.symlink(target, `${project}/app`);
+        const fs = createNodeRuntimeServices().fs!;
+        const readFile = vi.spyOn(fs, 'readFile');
+        const readdir = vi.spyOn(fs, 'readdir');
+
+        const scan = await scanPageImports(fs, project);
+
+        expect(scan.violations.map((violation) => violation.path)).toEqual(paths);
+        expect(scan.unreadable).toEqual(unreadable);
+        if (paths.length === 0) {
+          expect(readFile).not.toHaveBeenCalled();
+          expect(readdir).not.toHaveBeenCalled();
+        }
+      } finally {
+        await nodeFs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.each(['file', 'directory'] as const)(
     'refuses a server-only %s symlink escaping app/',
     async (kind) => {
@@ -895,6 +928,36 @@ describe('scanPageImports over real symlinks (review finding 6)', () => {
     }
   });
 
+  it('reports app/ as unreadable when the project root cannot be resolved', async () => {
+    const fs = createFakeFs({ '/p/app/page.tsx': "import '~kernel/shared/s.ts';\n" });
+    const realPath = fs.realPath!.bind(fs);
+    fs.realPath = (path: string) =>
+      path === '/p' ? Promise.reject(new Error('EACCES')) : realPath(path);
+    const readdir = vi.spyOn(fs, 'readdir');
+    const readFile = vi.spyOn(fs, 'readFile');
+
+    expect(await scanPageImports(fs, '/p')).toEqual({
+      violations: [],
+      fetches: [],
+      unreadable: ['app'],
+    });
+    expect(readdir).not.toHaveBeenCalled();
+    expect(readFile).not.toHaveBeenCalled();
+  });
+
+  it('yields nothing for a project with no app/ even when the project root cannot be resolved', async () => {
+    const fs = createFakeFs({ '/p/src/main.ts': '' });
+    const realPath = fs.realPath!.bind(fs);
+    fs.realPath = (path: string) =>
+      path === '/p' ? Promise.reject(new Error('EACCES')) : realPath(path);
+
+    expect(await scanPageImports(fs, '/p')).toEqual({
+      violations: [],
+      fetches: [],
+      unreadable: [],
+    });
+  });
+
   it('reports a page file it cannot resolve', async () => {
     const fs = createFakeFs({ '/p/app/a.tsx': '', '/p/app/b.tsx': '' });
     const realPath = fs.realPath!.bind(fs);
@@ -1024,6 +1087,19 @@ describe('src/shared/ data modules a page imports by value', () => {
         ).violations,
         spec,
       ).toEqual([]);
+  });
+
+  it('resolves a shared import by stat alone on a filesystem without realPath', async () => {
+    // No link can be resolved, so the lexical stat resolution stays, exactly
+    // as before the containment walk existed.
+    const fs = createFakeFs({
+      ...page("import { t } from '~kernel/shared/t.ts';\nvoid t;"),
+      '/p/src/shared/t.ts': 'export const t = 1;\n',
+    });
+    delete (fs as { realPath?: unknown }).realPath;
+    const result = await scanPageImports(fs, '/p');
+    expect(result.violations).toEqual([]);
+    expect(result.unreadable).toEqual([]);
   });
 
   it('still refuses the same value import from outside src/shared/', async () => {
@@ -1246,6 +1322,38 @@ describe('src/shared/ data modules a page imports by value', () => {
 });
 
 describe('src/shared/ over real symlinks', () => {
+  it.each([
+    ['outside', '../../project-copy/shared', [], ['src/shared/s.ts']],
+    ['inside', '../lib/shared', ['node:fs'], []],
+    ['at the root of', '..', ['node:fs'], []],
+  ] as const)(
+    'checks a src/shared/ symlink pointing %s the project',
+    async (_, target, imports, unreadable) => {
+      const root = await tempDir({ prefix: 'page-shared-root-link-' });
+      try {
+        const project = `${root}/project`;
+        const sharedTarget = `${project}/src/${target}`;
+        await nodeFs.mkdir(`${project}/app/routes`, { recursive: true });
+        await nodeFs.mkdir(`${project}/src`);
+        await nodeFs.mkdir(sharedTarget, { recursive: true });
+        await nodeFs.writeFile(`${sharedTarget}/s.ts`, "import 'node:fs';\n");
+        await nodeFs.symlink(target, `${project}/src/shared`);
+        const pagePath = `${project}/app/routes/page.tsx`;
+        await nodeFs.writeFile(pagePath, "import '~kernel/shared/s.ts';\n");
+        const fs = createNodeRuntimeServices().fs!;
+        const readFile = vi.spyOn(fs, 'readFile');
+
+        const scan = await scanPageImports(fs, project);
+
+        expect(scan.violations.map((violation) => violation.specifier)).toEqual(imports);
+        expect(scan.unreadable).toEqual(unreadable);
+        if (imports.length === 0) expect(readFile.mock.calls).toEqual([[pagePath]]);
+      } finally {
+        await nodeFs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('refuses a shared module a symlink places outside src/shared/, under its lexical path too', async () => {
     const root = await tempDir({ prefix: 'page-shared-link-' });
     try {
@@ -1264,6 +1372,233 @@ describe('src/shared/ over real symlinks', () => {
       expect(scan.unreadable).toEqual(['src/shared/s.ts']);
     } finally {
       await nodeFs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('src/shared/ imports that climb out with ..', () => {
+  it('reports an escaping target and a missing one alike as unresolved, probing nothing outside the project', async () => {
+    const root = await tempDir({ prefix: 'page-shared-escape-' });
+    try {
+      const project = `${root}/project`;
+      await nodeFs.mkdir(`${project}/app/routes`, { recursive: true });
+      await nodeFs.mkdir(`${project}/src/shared`, { recursive: true });
+      await nodeFs.writeFile(`${root}/outside-exists.ts`, 'export const outside = 1;\n');
+      // src/shared/ plus 3 dot segments climbs from <project>/src/shared to
+      // <root>/, so the first import names a file that exists and the second
+      // one that does not, both outside the project.
+      await nodeFs.writeFile(
+        `${project}/app/routes/misses-outside.tsx`,
+        "import '~kernel/shared/../../../outside-missing.ts';\n",
+      );
+      await nodeFs.writeFile(
+        `${project}/app/routes/reaches-outside.tsx`,
+        "import '~kernel/shared/../../../outside-exists.ts';\n",
+      );
+      const fs = createNodeRuntimeServices().fs!;
+      const stat = vi.spyOn(fs, 'stat');
+
+      const scan = await scanPageImports(fs, project);
+
+      expect(scan.violations).toEqual([
+        {
+          path: 'app/routes/misses-outside.tsx',
+          line: 1,
+          specifier: '~kernel/shared/../../../outside-missing.ts',
+          reason: 'unresolved',
+          via: 'app/routes/misses-outside.tsx',
+        },
+        {
+          path: 'app/routes/reaches-outside.tsx',
+          line: 1,
+          specifier: '~kernel/shared/../../../outside-exists.ts',
+          reason: 'unresolved',
+          via: 'app/routes/reaches-outside.tsx',
+        },
+      ]);
+      expect(scan.unreadable).toEqual([]);
+      // resolve() applies the dot segments a stat syscall would, so a probe
+      // that lexically sits under the project but resolves outside it fails
+      // this check.
+      const probed = stat.mock.calls.map(([path]) => resolve(path));
+      expect(probed.filter((path) => !path.startsWith(`${project}/`))).toEqual([]);
+    } finally {
+      await nodeFs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('src/shared/ cannot leak which outside paths exist', () => {
+  const pageImport = (specifier: string): string => `import '${specifier}';\n`;
+
+  /**
+   * Builds a project with the shared skeleton, scans it, and records every
+   * path the scan asked the filesystem to `stat`, list or read, so a variant
+   * can prove nothing outside the project — and nothing at or below a
+   * committed link — was probed.
+   */
+  const scanVariant = async (
+    prefix: string,
+    page: string,
+    build: (project: string, root: string) => Promise<void>,
+  ) => {
+    const root = await tempDir({ prefix });
+    try {
+      const project = `${root}/project`;
+      await nodeFs.mkdir(`${project}/app/routes`, { recursive: true });
+      await nodeFs.mkdir(`${project}/src/shared`, { recursive: true });
+      await build(project, root);
+      await nodeFs.writeFile(`${project}/app/routes/page.tsx`, page);
+      const fs = createNodeRuntimeServices().fs!;
+      const stat = vi.spyOn(fs, 'stat');
+      const readdir = vi.spyOn(fs, 'readdir');
+      const readFile = vi.spyOn(fs, 'readFile');
+
+      const scan = await scanPageImports(fs, project);
+
+      const probed = [...stat.mock.calls, ...readdir.mock.calls, ...readFile.mock.calls].map(
+        ([path]) => path,
+      );
+      return {
+        project,
+        scan,
+        probed,
+        outsideProbed: probed.filter((path) => !resolve(path).startsWith(`${project}/`)),
+      };
+    } finally {
+      await nodeFs.rm(root, { recursive: true, force: true });
+    }
+  };
+
+  /** The paths the scan probed at, or below, one committed link. */
+  const probedAtOrBelow = (
+    variant: { readonly project: string; readonly probed: readonly string[] },
+    link: string,
+  ): readonly string[] =>
+    variant.probed.filter((path) => {
+      const resolved = resolve(path);
+      return (
+        resolved === `${variant.project}/${link}` ||
+        resolved.startsWith(`${variant.project}/${link}/`)
+      );
+    });
+
+  it('answers a directory link inside src/shared/ alike for an existing and a missing file behind it', async () => {
+    const scans = [];
+    for (const outsideExists of [true, false]) {
+      scans.push(
+        await scanVariant(
+          'page-shared-dir-link-',
+          pageImport(
+            outsideExists
+              ? '~kernel/shared/r/outside/exists.ts'
+              : '~kernel/shared/r/outside/missing.ts',
+          ),
+          async (project, root) => {
+            // A committed directory link to the temp root, outside the
+            // project: one import climbs through it to a file that exists
+            // outside, one to a file that does not. The answers must not
+            // differ, or the scan leaks one bit per import about paths
+            // outside the project.
+            await nodeFs.symlink(root, `${project}/src/shared/r`);
+            await nodeFs.mkdir(`${root}/outside`, { recursive: true });
+            if (outsideExists) {
+              await nodeFs.writeFile(`${root}/outside/exists.ts`, 'export const x = 1;\n');
+              // Positive control: the "existing" variant's target really is
+              // there — without it the pair proves nothing, both variants
+              // would just be answers about a missing file.
+              expect((await nodeFs.stat(`${root}/outside/exists.ts`)).isFile()).toBe(true);
+            }
+          },
+        ),
+      );
+    }
+    const [existing, missing] = scans;
+    expect(existing.scan.violations).toEqual([]);
+    expect(missing.scan.violations).toEqual([]);
+    expect(existing.scan.unreadable).toEqual(['src/shared/r/outside/exists.ts']);
+    expect(missing.scan.unreadable).toEqual(
+      existing.scan.unreadable.map((path) => path.replace('exists.ts', 'missing.ts')),
+    );
+    for (const { outsideProbed } of scans) expect(outsideProbed).toEqual([]);
+    // No stat, listing or read may land on the link itself or below it: the
+    // walk refuses the link's real path before entering it, so probing the
+    // linked name is exactly how the scan would learn what the target holds.
+    for (const variant of scans) expect(probedAtOrBelow(variant, 'src/shared/r')).toEqual([]);
+  });
+
+  it('answers a final-file link alike whether its outside target exists', async () => {
+    const scans = [];
+    for (const outsideExists of [true, false]) {
+      scans.push(
+        await scanVariant(
+          'page-shared-file-link-',
+          pageImport('~kernel/shared/s.ts'),
+          async (project, root) => {
+            // The link is the final segment itself: one whose target exists
+            // outside the project, one dangling. The project's tree never
+            // holds the target, so only the outside filesystem differs.
+            const target = outsideExists ? `${root}/outside-exists.ts` : `${root}/no-such`;
+            if (outsideExists) {
+              await nodeFs.writeFile(`${root}/outside-exists.ts`, 'export const x = 1;\n');
+              // Positive control: the "existing" variant's target really is
+              // there — without it the pair proves nothing, both variants
+              // would just be answers about a missing file.
+              expect((await nodeFs.stat(`${root}/outside-exists.ts`)).isFile()).toBe(true);
+            }
+            await nodeFs.symlink(target, `${project}/src/shared/s.ts`);
+          },
+        ),
+      );
+    }
+    const [existing, missing] = scans;
+    expect(existing.scan).toEqual(missing.scan);
+    expect(existing.scan.violations).toEqual([]);
+    expect(existing.scan.unreadable).toEqual(['src/shared/s.ts']);
+    for (const { outsideProbed } of scans) expect(outsideProbed).toEqual([]);
+    // No stat, listing or read may land on the linked name: refusing it
+    // before any probe is what keeps the answer independent of the target.
+    for (const variant of scans) expect(probedAtOrBelow(variant, 'src/shared/s.ts')).toEqual([]);
+  });
+
+  it('answers a ?-bearing import by its normalized path alone, probing nothing of the raw one', async () => {
+    const scans = [];
+    for (const outsideExists of [true, false]) {
+      scans.push(
+        await scanVariant(
+          'page-shared-query-target-',
+          pageImport('~kernel/shared/../../q?/../src/shared/l/../exists'),
+          async (project, root) => {
+            // The raw target keeps its `?` and dot segments: resolving it
+            // lexically lands inside the project, but the filesystem walks it
+            // through the committed `q?` directory and the link `l` to
+            // <root>/outside/exists, so a stat of the raw spelling would
+            // reveal whether that outside file exists.
+            await nodeFs.mkdir(`${project}/q?`);
+            await nodeFs.symlink('../../outside/sub', `${project}/src/shared/l`);
+            await nodeFs.mkdir(`${root}/outside/sub`, { recursive: true });
+            if (outsideExists) await nodeFs.writeFile(`${root}/outside/exists`, '');
+          },
+        ),
+      );
+    }
+    const [existing, missing] = scans;
+    expect(existing.scan).toEqual(missing.scan);
+    expect(existing.scan.violations).toEqual([
+      {
+        path: 'app/routes/page.tsx',
+        line: 1,
+        specifier: '~kernel/shared/../../q?/../src/shared/l/../exists',
+        reason: 'unresolved',
+        via: 'app/routes/page.tsx',
+      },
+    ]);
+    expect(existing.scan.unreadable).toEqual([]);
+    for (const { probed, outsideProbed } of scans) {
+      expect(outsideProbed).toEqual([]);
+      // The raw target is the only spelling that reaches `q?` and the link:
+      // no probe may name it.
+      expect(probed.filter((path) => path.includes('q?'))).toEqual([]);
     }
   });
 });

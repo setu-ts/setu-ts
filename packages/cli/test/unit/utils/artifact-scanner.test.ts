@@ -6,7 +6,12 @@
 import { describe, expect, it } from 'vitest';
 import type { IFileSystem, StatResult } from '@setu-ts/common';
 
-import { readArtifactNames, scanArtifacts } from '../../../src/utils/artifact-scanner.ts';
+import {
+  readArtifactNames,
+  scanArtifacts,
+  blocksWalk,
+} from '../../../src/utils/artifact-scanner.ts';
+import type { UnreadableArtifact } from '../../../src/utils/artifact-scanner.ts';
 import { listSeamSpecs } from '../../../src/seams/registry.ts';
 import { FUNCTIONAL_CONTROLLERS_SEAM } from '../../../src/seams/http.ts';
 import { FUNCTIONAL_SERVICES_SEAM } from '../../../src/seams/services.ts';
@@ -399,5 +404,23 @@ describe('scanArtifacts', () => {
     );
     expect(scan.skipped).toHaveLength(1);
     expect(scan.artifacts['controller']).toEqual([]);
+  });
+});
+
+describe('blocksWalk', () => {
+  it('blocks the walk for every walk-blocking reason and never for a content refusal', () => {
+    const cases: readonly [UnreadableArtifact['reason'] | 'outside-link', boolean][] = [
+      ['unsafe-directory', true],
+      ['depth-limit', true],
+      ['unreadable-directory', true],
+      ['link-refused', true],
+      ['unsafe-name', true],
+      ['outside-link', true],
+      ['not-a-file', false],
+      ['too-large', false],
+      ['unclassifiable', false],
+      ['symbolic-link', false],
+    ];
+    for (const [reason, blocking] of cases) expect(blocksWalk(reason)).toBe(blocking);
   });
 });

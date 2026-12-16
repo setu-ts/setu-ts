@@ -10,12 +10,26 @@ import { formatForTarget } from '../utils/prettier-format.ts';
 import { moduleRouteBase } from '../schematics/module-route-base.ts';
 import { API_REQUIRES_PAGE } from '../schematics/module-full-stack.ts';
 import type { IFileSystem } from '@setu-ts/common';
-import { diagnoseProject, type ProjectDiagnosis } from '../diagnostics/diagnose.ts';
+import {
+  diagnoseProject,
+  barrelPlanInput,
+  type ProjectDiagnosis,
+} from '../diagnostics/diagnose.ts';
+import {
+  AGGREGATE_MODULE_BARREL,
+  moduleActivationImports,
+  planBarrel,
+  type BarrelPlan,
+} from '../diagnostics/barrel-hold.ts';
 import { MODULE_INDEX_MARKER } from '../seams/modules.ts';
+import { createConfigParseBudget } from '../diagnostics/config-ast.ts';
+import { compareManagedFiles } from '../diagnostics/managed-files.ts';
 import {
   refuseDuplicateNames,
+  refuseHeldModule,
   renderEditWarnings,
   renderGenerateFindings,
+  renderHeldBarrel,
 } from '../diagnostics/render.ts';
 import type { ParsedArgs } from '../args.ts';
 import { stringFlag } from '../args.ts';
@@ -599,7 +613,26 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
       );
       return EXIT_ERROR;
     }
+    // A module whose recognition evidence is refused stays listed with its
+    // activation unknown, so nothing is written into it and the refusal names
+    // the refused paths in the words the check finding prints.
+    if (refuseHeldModule(diagnosis, module, deps.error)) return EXIT_ERROR;
   }
+  // The aggregate barrel a `g module` run plans is decided by the one shared
+  // hold rule (see planBarrel): the schematic renders it from the planner's
+  // entries — every module `setu sync` would keep, plus this one — so it can
+  // neither drop a listed module nor import an activation this run does not
+  // write. A hold filters the barrel out below and prints why; the new
+  // module's own files are still written. The first module's flat-to-modular
+  // switch plans through here too: its barrel is the schematic's, passed
+  // through the switch unchanged.
+  const aggregatePlan: BarrelPlan | undefined =
+    schematicName === 'module'
+      ? await planBarrel(deps.fs, dir, barrelPlanInput(diagnosis), AGGREGATE_MODULE_BARREL, {
+          planned: new Set(moduleActivationImports(mode, names.kebab)),
+          addModules: [names.kebab],
+        })
+      : undefined;
   const migrations = await readMigrationNames(deps.fs, dir);
   renderGenerateFindings(diagnosis, deps.error);
 
@@ -756,8 +789,9 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     runtime,
     plugins: installed,
     now: deps.now,
-    modules,
-    legacyModules,
+    modules: aggregatePlan?.kind === 'rewrite-aggregate' ? aggregatePlan.modules : modules,
+    legacyModules:
+      aggregatePlan?.kind === 'rewrite-aggregate' ? aggregatePlan.legacyModules : legacyModules,
     migrations,
     artifacts: scan.artifacts,
     ...(module === undefined ? {} : { targetModule: module, moduleArtifacts: scan.artifacts }),
@@ -804,6 +838,45 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
       declarationAdvice = `Add ${declaration.symbol} to @Module({ ${declaration.property} }) in ${path}; the CLI edits only a plain array literal there.`;
   }
 
+  // A module's own index is rewritten through the same shared hold rule: while
+  // a path under the module cannot be read, the rewrite could drop a registrar
+  // `setu sync` keeps, so the index is left byte-for-byte unchanged and the
+  // hold prints. The new controller file itself is still written. Decided
+  // "unchanged" against the file on disk the way `setu sync` compares managed
+  // files — by parsed statements, not bytes: a class-based controller or sse
+  // joins the module's `@Module` declaration, so its re-rendered index —
+  // which lists only function controllers — can be the file on disk modulo
+  // formatting, and formatting is not an edit (Prettier wraps the registrar
+  // signature of a long module name on disk). Then the rewrite changes
+  // nothing structural and can drop nothing a hold would name, and the new
+  // artifact IS active, so neither a hold nor the "not active yet" line is
+  // warranted — and the index leaves the write set entirely, since the only
+  // bytes a write would change are the ones the structural comparison
+  // ignores: a developer comment, whose silent loss is exactly what a hold
+  // prevents. The file on disk keeps its bytes, as a hold keeps them.
+  const moduleIndexPath = module === undefined ? undefined : `src/modules/${module}/index.ts`;
+  const renderedIndex = generated.find((file) => file.path === moduleIndexPath);
+  if (moduleIndexPath !== undefined && renderedIndex !== undefined) {
+    const read = await readBarrel(deps.fs, dir, joinPath(dir, moduleIndexPath));
+    const same =
+      read.kind === 'source' &&
+      (await compareManagedFiles(read.source, renderedIndex.contents, createConfigParseBudget()))
+        .kind === 'same';
+    if (read.kind !== 'source' || !same) {
+      const plan = await planBarrel(deps.fs, dir, barrelPlanInput(diagnosis), moduleIndexPath);
+      if (plan.kind === 'hold') {
+        generated = generated.filter((file) => file.path !== moduleIndexPath);
+        renderHeldBarrel(
+          moduleIndexPath,
+          plan.reasons,
+          { kind: schematicName, name: names.kebab },
+          deps.error,
+        );
+      }
+    }
+    if (same) generated = generated.filter((file) => file.path !== moduleIndexPath);
+  }
+
   // The first module switches the project from flat to modular (§4.7): it takes
   // the flat controllers and services with it, or refuses.
   let moduleSwitch: IModuleSwitch | undefined;
@@ -844,6 +917,20 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
       '--adopt-controllers applies only to the first module, which switches a flat project to modules.',
     );
     return EXIT_USAGE;
+  }
+
+  // The aggregate barrel this run planned is the planner's: a hold filters it
+  // out — the new module's own files are still written — and one line names
+  // the barrel, each blocking path and its reason, that the new module is not
+  // active yet, and the next step. Also printed by `--dry-run`.
+  if (aggregatePlan?.kind === 'hold') {
+    generated = generated.filter((file) => file.path !== AGGREGATE_MODULE_BARREL);
+    renderHeldBarrel(
+      AGGREGATE_MODULE_BARREL,
+      aggregatePlan.reasons,
+      { kind: schematicName, name: names.kebab },
+      deps.error,
+    );
   }
 
   // Root every path at the target directory before touching the filesystem, so

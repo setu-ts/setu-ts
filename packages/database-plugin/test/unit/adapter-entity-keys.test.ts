@@ -105,25 +105,38 @@ describe('DrizzleAdapter.entityKey', () => {
     const table = drizzleTable('post');
     const adapter = new DrizzleAdapter({ drizzleTables: { post: table, Post: table } });
     expect(adapter.isReady()).toBe(false);
-    expect(adapter.entityKey('post')).toBe('public.post');
-    expect(adapter.entityKey('Post')).toBe('public.post');
+    expect(adapter.entityKey('post')).toBe('["public","post"]');
+    expect(adapter.entityKey('Post')).toBe('["public","post"]');
   });
 
   it('keys two different tables apart', () => {
     const adapter = new DrizzleAdapter({
       drizzleTables: { user: drizzleTable('user'), post: drizzleTable('post') },
     });
-    expect(adapter.entityKey('user')).toBe('public.user');
-    expect(adapter.entityKey('post')).toBe('public.post');
+    expect(adapter.entityKey('user')).toBe('["public","user"]');
+    expect(adapter.entityKey('post')).toBe('["public","post"]');
     expect(adapter.entityKey('user')).not.toBe(adapter.entityKey('post'));
   });
 
-  it('keys a schema-bearing table to schema.name and a schemaless one to public.name', () => {
+  it('keys a schema-bearing table by its schema and name and a schemaless one to public', () => {
     const adapter = new DrizzleAdapter({
       drizzleTables: { order: drizzleTable('orders', 'sales'), post: drizzleTable('post') },
     });
-    expect(adapter.entityKey('order')).toBe('sales.orders');
-    expect(adapter.entityKey('post')).toBe('public.post');
+    expect(adapter.entityKey('order')).toBe('["sales","orders"]');
+    expect(adapter.entityKey('post')).toBe('["public","post"]');
+  });
+
+  it('keys a dotted schema apart from a dotted table name', () => {
+    // PostgreSQL quoted identifiers may contain `.`, so a dotted join of schema
+    // and name would collide: schema `a.b` + table `c` and schema `a` + table
+    // `b.c` are DIFFERENT tables and must key differently. The key carries the
+    // two as a JSON pair instead, so no `.` can read as a separator.
+    const adapter = new DrizzleAdapter({
+      drizzleTables: { split: drizzleTable('c', 'a.b'), merged: drizzleTable('b.c', 'a') },
+    });
+    expect(adapter.entityKey('split')).toBe('["a.b","c"]');
+    expect(adapter.entityKey('merged')).toBe('["a","b.c"]');
+    expect(adapter.entityKey('split')).not.toBe(adapter.entityKey('merged'));
   });
 
   it('keys an entity outside the registry to itself', () => {
@@ -137,7 +150,7 @@ describe('DrizzleAdapter.entityKey', () => {
     });
     expect(adapter.entityKey('broken')).toBe('broken');
     // Still the table key for a registered table beside the broken one.
-    expect(adapter.entityKey('post')).toBe('public.post');
+    expect(adapter.entityKey('post')).toBe('["public","post"]');
   });
 
   it('keys two plain-object entries to themselves — no shared placeholder key', () => {

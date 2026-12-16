@@ -1221,10 +1221,6 @@ function getSuccessResponse(
   aliases: HoistedAlias[],
 ): Pick<OpShape, 'returnType' | 'binaryResponse'> {
   const responses = op.responses ?? {};
-  // The followed target is selected at runtime through `Location`.
-  if (Object.keys(responses).some(isRedirectResponseCode)) {
-    return { returnType: 'unknown', binaryResponse: false };
-  }
   const rendered = new Map<string, string>();
   let binaryResponse = false;
   for (const [code, response] of Object.entries(responses)) {
@@ -1236,6 +1232,14 @@ function getSuccessResponse(
       if (!rendered.has(arm.type)) rendered.set(arm.type, code);
       binaryResponse ||= arm.binary;
     }
+  }
+  // The followed target is selected at runtime through `Location`, so it stays
+  // `unknown` — but whether the client reads a body at all is decided by the
+  // declared 2xx media types above: an operation declaring `200 application/pdf`
+  // beside a redirect must still set `binaryResponse`, or the client parses only
+  // JSON and the PDF body is never read.
+  if (Object.keys(responses).some(isRedirectResponseCode)) {
+    return { returnType: 'unknown', binaryResponse };
   }
   if (rendered.has('unknown')) return { returnType: 'unknown', binaryResponse };
   const typeName = sanitizeTypeName(operationId);

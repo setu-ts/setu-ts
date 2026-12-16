@@ -245,12 +245,16 @@ export function dirName(path: string): string {
 
 /** Raised when a path the CLI would touch resolves outside the project through a link. */
 export class PathEscapesProjectError extends Error {
+  /** The refused path itself, absolute — never the link target the message names. */
+  readonly path: string;
   /**
    * @param message - The single-line, escaped explanation
+   * @param path - The path the refusal is about, absolute
    */
-  constructor(message: string) {
+  constructor(message: string, path: string) {
     super(message);
     this.name = 'PathEscapesProjectError';
+    this.path = path;
   }
 }
 
@@ -284,6 +288,7 @@ export async function canonicalPath(fs: IFileSystem, path: string): Promise<stri
     throw new PathEscapesProjectError(
       `Cannot verify that ${escapeName(path)} stays inside the project: this filesystem ` +
         'cannot resolve links, so nothing is written.',
+      path,
     );
   }
   const suffix: string[] = [];
@@ -296,6 +301,7 @@ export async function canonicalPath(fs: IFileSystem, path: string): Promise<stri
       if (!isMissingPath(cause)) {
         throw new PathEscapesProjectError(
           `Cannot resolve ${escapeName(probe)}: ${escapeName(failureMessage(cause))}.`,
+          probe,
         );
       }
       const parent = dirName(probe);
@@ -308,6 +314,7 @@ export async function canonicalPath(fs: IFileSystem, path: string): Promise<stri
           throw new PathEscapesProjectError(
             `${escapeName(probe)} is a link to something that does not exist; Setu will not ` +
               'write through it. Remove the link, then run this again.',
+            probe,
           );
         }
       } catch (listing) {
@@ -344,6 +351,7 @@ export async function assertInsideProject(
     throw new PathEscapesProjectError(
       `${escapeName(target)} contains a backslash below ${escapeName(root)}; Setu refuses ` +
         'such paths because they name a different file on each platform.',
+      target,
     );
   }
   const lexicalRoot = normalizeAbsolute(root);
@@ -352,6 +360,7 @@ export async function assertInsideProject(
   if (!lexicalTarget.startsWith(prefix)) {
     throw new PathEscapesProjectError(
       `${escapeName(target)} is outside ${escapeName(root)}; nothing is written.`,
+      target,
     );
   }
   const relative = lexicalTarget.slice(prefix.length);
@@ -362,8 +371,56 @@ export async function assertInsideProject(
       `${escapeName(target)} resolves to ${escapeName(realTarget)} through a symbolic link; ` +
         'Setu will not read or write through links inside a project. Replace the link with ' +
         'the files it points at, or remove it, then run this again.',
+      target,
     );
   }
+}
+
+/**
+ * Resolves `target` and refuses when its real path leaves `root`, without
+ * requiring the path to be reached by its own name. A read through a link to
+ * another file INSIDE the project stays inside the project, so — unlike
+ * {@linkcode assertInsideProject}, whose identity check ends the directory
+ * cycles a traversal would follow — a read, which enters nothing, needs only
+ * containment. A link whose target cannot be resolved is a refusal, not an
+ * absence: the caller answers as for an unreadable path.
+ *
+ * @param fs - The filesystem to resolve through
+ * @param root - The project root the read must stay inside (absolute)
+ * @param target - The path about to be read (absolute)
+ * @returns The target's real path, inside `root`
+ * @throws {PathEscapesProjectError} When the real path leaves `root`, or when
+ *   either path cannot be resolved (a dangling link included)
+ */
+export async function assertRealPathInside(
+  fs: IFileSystem,
+  root: string,
+  target: string,
+): Promise<string> {
+  // `\\` is an ordinary filename character on POSIX, so rewriting it into a
+  // separator would read a different path from the one named — the same name
+  // rule {@linkcode assertInsideProject} applies before it writes. The CLI
+  // never reads one below a root, so any there is project-supplied: refused
+  // before any path is resolved, so what it would resolve to cannot matter.
+  const below = target.startsWith(root) ? target.slice(root.length) : target;
+  if (below.includes('\\')) {
+    throw new PathEscapesProjectError(
+      `${escapeName(target)} contains a backslash below ${escapeName(root)}; Setu refuses ` +
+        'such paths because they name a different file on each platform.',
+      target,
+    );
+  }
+  const realRoot = await canonicalPath(fs, root);
+  const realTarget = await canonicalPath(fs, target);
+  const prefix = realRoot === '/' ? '/' : `${realRoot}/`;
+  if (realTarget !== realRoot && !realTarget.startsWith(prefix)) {
+    throw new PathEscapesProjectError(
+      `${escapeName(target)} resolves to ${escapeName(realTarget)} outside ${escapeName(root)}; ` +
+        'Setu does not read files outside the project. Replace the link with the file it points at.',
+      target,
+    );
+  }
+  return realTarget;
 }
 
 /**

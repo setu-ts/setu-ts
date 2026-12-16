@@ -305,11 +305,29 @@ export function heldSeamBarrels(
     specs
       .filter((spec) =>
         issues.some(({ path, reason }) =>
-          ['unsafe-directory', 'depth-limit', 'unreadable-directory'].includes(reason)
+          // `link-refused` sits with the directory reasons on purpose: the walk
+          // refuses a link without saying whether it named a file or a
+          // directory, so every family relation holds — an artifact file, the
+          // barrel itself, or a linked subdirectory whose contents are unknown.
+          // `unsafe-name` holds the same way: the walk refused a path the
+          // writer refuses on every platform, so the directory's contents are
+          // as unknown as behind a refused link.
+          [
+            'unsafe-directory',
+            'depth-limit',
+            'unreadable-directory',
+            'link-refused',
+            'unsafe-name',
+          ].includes(reason)
             ? path === spec.dir ||
               spec.dir.startsWith(`${path}/`) ||
               path.startsWith(`${spec.dir}/`)
-            : path.startsWith(`${spec.dir}/`) && path.endsWith(spec.suffix),
+            : // A file-level reason holds the family when the file is one of
+              // its artifacts — or when the file IS the barrel itself, which
+              // the family scan refuses before reading (a link that leaves
+              // the project) and which sync cannot compare or rewrite.
+              path === spec.barrel ||
+              (path.startsWith(`${spec.dir}/`) && path.endsWith(spec.suffix)),
         ),
       )
       .map((spec) => spec.barrel),

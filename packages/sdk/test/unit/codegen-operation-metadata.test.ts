@@ -138,7 +138,9 @@ describe('generated success media types', () => {
       },
     });
     expect(source).toContain('ClientResponse<unknown>');
-    expect(source).not.toContain('binaryResponse:');
+    // The 2xx `image/png` arm still decides `binaryResponse` even though the
+    // operation also declares a 303: the declared body must be read.
+    expect(source).toContain('binaryResponse: true,');
     expect(source).toContain('HttpClientError<unknown> & { readonly status: 400 }');
     expect(source).toContain('HttpClientError<string> & { readonly status: 422 }');
     expect(source).toContain('HttpClientError<unknown> & { readonly status: 500 }');

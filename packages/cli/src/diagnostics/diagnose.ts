@@ -1,7 +1,11 @@
 /** The read-only owner of generated-project diagnostics. @module */
 import { scanPageImports, type PageImportReason } from './page-imports.ts';
 import type { IFileSystem } from '@setu-ts/common';
-import type { ArtifactScanAll, UnreadableArtifact } from '../utils/artifact-scanner.ts';
+import {
+  blocksWalk,
+  type ArtifactScanAll,
+  type UnreadableArtifact,
+} from '../utils/artifact-scanner.ts';
 import { DuplicateArtifactNameError, scanArtifacts } from '../utils/artifact-scanner.ts';
 import {
   CONFIG_LEXER_MAX_BYTES,
@@ -9,7 +13,16 @@ import {
   SOURCE_LEXER_MAX_BYTES,
 } from '../utils/import-specifiers.ts';
 import { normalizeRelative } from '../utils/artifact-path.ts';
+import { resolveListedDirectory, type ListedCache } from '../utils/listed-path.ts';
+import { memberPath } from '../utils/member-path.ts';
 import { scanModuleArtifacts, scanModules } from '../utils/module-scanner.ts';
+import {
+  AGGREGATE_MODULE_BARREL,
+  isBarrelReadReason,
+  planBarrel,
+  type BarrelPlanFinding,
+  type BarrelPlanInput,
+} from './barrel-hold.ts';
 import { generatorMode, type GeneratorMode } from '../utils/generator-mode.ts';
 import { listSeamSpecs, scanSeamSpecs } from '../seams/registry.ts';
 import {
@@ -143,7 +156,8 @@ export type Finding =
   | {
       readonly kind: 'artifact-unreadable';
       readonly path: string;
-      readonly reason: UnreadableArtifact['reason'];
+      /** `outside-link` marks a module's own index or `.module.ts` refused for a link. */
+      readonly reason: UnreadableArtifact['reason'] | 'outside-link';
     }
   | {
       readonly kind: 'config-unreadable';
@@ -197,6 +211,8 @@ export interface ProjectDiagnosis {
   readonly artifacts: ArtifactScanAll['artifacts'];
   readonly adopted: ArtifactScanAll['adopted'];
   readonly modules: readonly string[];
+  /** Modules kept listed because refused evidence leaves their activation unknown. */
+  readonly recognitionRefused: readonly string[];
   readonly legacyModules: readonly string[];
   readonly mode: GeneratorMode;
   readonly findings: readonly Finding[];
@@ -308,12 +324,25 @@ export async function diagnoseProject(
             },
       );
     for (const manual of value.manual) findings.push({ kind: 'manual-registration', ...manual });
-    for (const unreadable of value.unreadable)
-      findings.push({ kind: 'artifact-unreadable', ...unreadable });
+    for (const unreadable of value.unreadable) pushUnreadable(unreadable);
   };
-  addScan(scan);
-  for (const issue of modules.unreadable ?? [])
+  // One E013 per unreadable path: the module scan's refusal of a linked index
+  // or `.module.ts` and a family walk's refusal of the same link are one fact,
+  // so the first reason reported for a path stands and no path is named twice.
+  const reportedUnreadable = new Set<string>();
+  const pushUnreadable = (issue: {
+    readonly path: string;
+    readonly reason: UnreadableArtifact['reason'] | 'outside-link';
+  }): void => {
+    if (reportedUnreadable.has(issue.path)) return;
+    reportedUnreadable.add(issue.path);
     findings.push({ kind: 'artifact-unreadable', ...issue });
+  };
+  // Module scan refusals first, so a module file a link places outside keeps
+  // its `outside-link` reason when the module's own family walk refuses the
+  // same link with the walk's neutral one.
+  for (const issue of modules.unreadable ?? []) pushUnreadable(issue);
+  addScan(scan);
   const legacy = await readLegacyHttpFiles(fs, dir);
   if (legacy.length > 0) findings.push({ kind: 'legacy-layout', files: legacy });
   if (legacyRegistrarNotice(config).length > 0) findings.push({ kind: 'legacy-registrar' });
@@ -329,8 +358,9 @@ export async function diagnoseProject(
       // Other-controller and page-only modules were never generate candidates.
     }
   }
-  // File-read failures remain check's; incomplete directory walks are also
-  // reported by generate, so a skipped subfolder never disappears silently.
+  // File-read failures remain check's; incomplete directory walks and refused
+  // links are also reported by generate, so a skipped subfolder or a linked
+  // artifact never disappears silently behind a barrel rewrite.
   const generateFindings: Finding[] = findings.flatMap((finding) => {
     if (finding.kind === 'module-skipped' && finding.missing === 'index.ts') {
       const module = finding.path.slice('src/modules/'.length);
@@ -346,13 +376,16 @@ export async function diagnoseProject(
           ]
         : [];
     }
-    if (
-      finding.kind === 'artifact-unreadable' &&
-      !['unsafe-directory', 'depth-limit', 'unreadable-directory'].includes(finding.reason)
-    )
-      return [];
+    if (finding.kind === 'artifact-unreadable' && !blocksWalk(finding.reason)) return [];
     return [finding];
   });
+  // Paths generate already reports, so the per-module scans below never print
+  // the same refused link twice (once from the module scan, once from theirs).
+  const generateUnreadable = new Set(
+    generateFindings.flatMap((finding) =>
+      finding.kind === 'artifact-unreadable' ? [finding.path] : [],
+    ),
+  );
   const barrelFindings: Finding[] = [...(await diagnoseBarrels(fs, dir, specs, scan.artifacts))];
   const presentBarrels = new Set<string>();
   let hasSeams = false;
@@ -433,9 +466,12 @@ export async function diagnoseProject(
     );
     if (options?.module === undefined) {
       addScan(internal);
-      for (const issue of internal.unreadable)
-        if (['unsafe-directory', 'depth-limit', 'unreadable-directory'].includes(issue.reason))
-          generateFindings.push({ kind: 'artifact-unreadable', ...issue });
+      for (const issue of internal.unreadable) {
+        if (!blocksWalk(issue.reason)) continue;
+        if (generateUnreadable.has(issue.path)) continue;
+        generateUnreadable.add(issue.path);
+        generateFindings.push({ kind: 'artifact-unreadable', ...issue });
+      }
     }
     moduleArtifacts.set(module, internal.artifacts);
     const moduleDir = `src/modules/${module}`;
@@ -449,8 +485,14 @@ export async function diagnoseProject(
     const marked =
       moduleIndex.kind === 'source' && moduleIndex.source.startsWith(MODULE_INDEX_MARKER);
     // An index without the CLI's marker line is the developer's file: setu sync
-    // never rewrites it, so the check does not compare it either (D16).
-    if (moduleIndex.kind !== 'source' || marked)
+    // never rewrites it, so the check does not compare it either (D16). An
+    // index the module scan refused for a link is already one E013 naming the
+    // link; a barrel finding here would say restore-and-sync, which cannot fix
+    // a link, and the dedup below would drop the E013 in its favour.
+    if (
+      (moduleIndex.kind !== 'source' || marked) &&
+      !reportedUnreadable.has(`${moduleDir}/index.ts`)
+    )
       for (const finding of await diagnoseBarrels(
         fs,
         dir,
@@ -460,6 +502,22 @@ export async function diagnoseProject(
         barrelFindings.push(finding);
   }
   const managed = new Map<string, { readonly expected: string; readonly force: boolean }>();
+  // One input for every barrel decision below, over the live findings array:
+  // a per-module scan that reports a refusal after this point is still seen by
+  // the later calls, so every hold reads the same facts.
+  const barrelInput: BarrelPlanInput = {
+    mode,
+    modules: modules.names,
+    recognitionRefused: modules.recognitionRefused ?? [],
+    get findings(): readonly BarrelPlanFinding[] {
+      return findings.filter(
+        (finding): finding is BarrelPlanFinding =>
+          finding.kind === 'artifact-unreadable' || finding.kind === 'module-skipped',
+      );
+    },
+    moduleArtifacts,
+    presentBarrels,
+  };
   const unreadableIssues = findings.flatMap((finding) =>
     finding.kind === 'artifact-unreadable' ? [finding] : [],
   );
@@ -478,44 +536,13 @@ export async function diagnoseProject(
     if (presentBarrels.has(spec.barrel) || (scan.artifacts[spec.schematic]?.length ?? 0) > 0)
       managed.set(spec.barrel, { expected: spec.renderBarrel(scan.artifacts), force: false });
   }
-  const retainedModules: string[] = [];
-  if (mode === 'functional')
-    for (const skipped of modules.skipped) {
-      if (skipped.kind !== 'missing-export') continue;
-      try {
-        if ((await fs.stat(joinPath(dir, `src/modules/${skipped.name}/index.ts`))).isFile)
-          retainedModules.push(skipped.name);
-      } catch {
-        // A missing or unreadable index is not evidence that the module stays listed.
-      }
-    }
-  const activationModules =
-    mode === 'functional'
-      ? [...new Set([...modules.names, ...retainedModules])].sort()
-      : modules.names;
-  if (
-    (presentBarrels.has('src/modules/index.ts') || activationModules.length > 0) &&
-    !unreadableIssues.some(
-      ({ path, reason }) =>
-        reason === 'unsafe-directory' &&
-        (path === 'src/modules' || path.startsWith('src/modules/')),
-    )
-  )
-    managed.set('src/modules/index.ts', {
-      expected:
-        mode === 'class-based'
-          ? renderModuleBarrel(
-              modules.names,
-              modules.skipped
-                .filter((module) => module.kind === 'legacy')
-                .map((module) => module.name),
-            )
-          : renderFunctionalModuleBarrel(activationModules),
-      force: false,
-    });
+  // The per-module index plans come first, so the aggregate barrel below can
+  // tell an index this run writes from one it does not. Each decides through
+  // the shared hold rule: a path under the module that cannot be read holds
+  // its index back, since the rewrite could drop a registrar it hides.
   for (const [module, artifacts] of moduleArtifacts) {
-    if (unreadableIssues.some(({ path }) => path.startsWith(`src/modules/${module}/`))) continue;
     const path = `src/modules/${module}/index.ts`;
+    if ((await planBarrel(fs, dir, barrelInput, path)).kind !== 'rewrite-index') continue;
     const read = await readBarrel(fs, dir, joinPath(dir, path));
     // An absent index is CLI-owned and restored by sync (§3.7); an index without
     // the marker line is the developer's and never rewritten (D16).
@@ -547,17 +574,45 @@ export async function diagnoseProject(
         scanModuleArtifacts(scanFs, dir, skipped.name, mode, moduleScanOptions),
       );
       // Held back, as for a listed module: say why, since E007's hint promises
-      // the rewrite and this module is in no other scan's report.
-      if (internal.unreadable.length > 0) {
-        for (const issue of internal.unreadable)
-          findings.push({ kind: 'artifact-unreadable', ...issue });
-        continue;
-      }
+      // the rewrite and this module is in no other scan's report. The refusal
+      // is pushed before the hold is decided, so the shared rule sees it.
+      for (const issue of internal.unreadable) pushUnreadable(issue);
+      if ((await planBarrel(fs, dir, barrelInput, path)).kind !== 'rewrite-index') continue;
       managed.set(path, {
         expected: renderModuleIndex(mode, deriveNames(skipped.name), internal.artifacts),
         force: true,
       });
     }
+  // The aggregate barrel decides through the shared hold rule too: the entries
+  // are the modules `setu sync` would keep — the admitted ones plus the
+  // functional indexes it restores — and a hold leaves it out of the plan, so
+  // `setu sync` leaves the file byte-for-byte unchanged.
+  const aggregatePlan = await planBarrel(fs, dir, barrelInput, AGGREGATE_MODULE_BARREL, {
+    planned: new Set(managed.keys()),
+    parseBudget,
+  });
+  if (aggregatePlan.kind === 'rewrite-aggregate')
+    managed.set('src/modules/index.ts', {
+      expected:
+        mode === 'class-based'
+          ? renderModuleBarrel(aggregatePlan.modules, aggregatePlan.legacyModules)
+          : renderFunctionalModuleBarrel(aggregatePlan.modules),
+      force: false,
+    });
+  if (aggregatePlan.kind === 'hold')
+    for (const reason of aggregatePlan.reasons)
+      if (reason.path === AGGREGATE_MODULE_BARREL && isBarrelReadReason(reason.cause)) {
+        // The hold is against the barrel's own bytes — the read or parse the
+        // rewrite could not do. The same `barrel-unreadable` finding the
+        // managed loop pushes for a barrel it cannot read names it, so the
+        // hold never hides the barrel's own setu.E004 behind a skipped
+        // module's setu.E007.
+        barrelFindings.push({
+          kind: 'barrel-unreadable',
+          barrel: AGGREGATE_MODULE_BARREL,
+          reason: reason.cause,
+        });
+      }
   const transport = await transportModuleRender(fs, dir);
   if (transport !== undefined) managed.set(TRANSPORT_MODULE, { expected: transport, force: false });
   const rewriteLossesByPath = new Map<string, readonly string[]>();
@@ -711,6 +766,19 @@ export async function diagnoseProject(
           group[i] = { ...finding, stop };
       }
   }
+  // One finding per CLI-owned barrel linked outside the project: the walk's
+  // refusal of the barrel file and diagnoseBarrels' refusal of the read report
+  // the same path, and E004 is the finding that says what to do about it. The
+  // holds and managed decisions above ran on the unfiltered list, so `setu
+  // sync` still leaves such a barrel alone; only the duplicate E013 goes. If
+  // no E004 exists for the path, the E013 stays — an unreadable path is never
+  // reported by nothing.
+  const unreadableBarrels = new Set(
+    findings.flatMap((finding) => (finding.kind === 'barrel-unreadable' ? [finding.barrel] : [])),
+  );
+  const reportedFindings: Finding[] = findings.filter(
+    (finding) => !(finding.kind === 'artifact-unreadable' && unreadableBarrels.has(finding.path)),
+  );
   return {
     ...(starter === undefined ? {} : { starter }),
     mode,
@@ -718,10 +786,11 @@ export async function diagnoseProject(
     artifacts: scan.artifacts,
     adopted: scan.adopted,
     modules: modules.names,
+    recognitionRefused: modules.recognitionRefused ?? [],
     legacyModules: modules.skipped
       .filter((skip) => skip.kind === 'legacy')
       .map((skip) => skip.name),
-    findings,
+    findings: reportedFindings,
     generateFindings,
     generateWiring,
     moduleWiring,
@@ -730,6 +799,28 @@ export async function diagnoseProject(
     hasSeams,
     managedRenders: new Map([...managed].map(([path, { expected }]) => [path, expected])),
     rewriteLosses: rewriteLossesByPath,
+  };
+}
+
+/**
+ * The barrel-plan input a finished diagnosis projects: the same facts the
+ * shared hold rule reads, typed for it. `findings` is a filtered snapshot — a
+ * finished diagnosis reports nothing later.
+ *
+ * @param diagnosis - The project's diagnosis
+ * @returns The input {@linkcode planBarrel} decides through
+ */
+export function barrelPlanInput(diagnosis: ProjectDiagnosis): BarrelPlanInput {
+  return {
+    mode: diagnosis.mode,
+    modules: diagnosis.modules,
+    recognitionRefused: diagnosis.recognitionRefused,
+    findings: diagnosis.findings.filter(
+      (finding): finding is BarrelPlanFinding =>
+        finding.kind === 'artifact-unreadable' || finding.kind === 'module-skipped',
+    ),
+    moduleArtifacts: diagnosis.moduleArtifacts,
+    presentBarrels: diagnosis.presentBarrels,
   };
 }
 
@@ -763,6 +854,41 @@ async function unresolvedImports(
     ]),
   ];
   const findings: Finding[] = [];
+  // E015 answers only from barrels and config text it has read. Without
+  // realPath the containment check inside `readBarrel` refuses every existing
+  // file before it is opened, so no barrel source can ever reach the checks
+  // below: the whole scan is skipped rather than half-answered, and the
+  // E004s the reads report already say what to fix.
+  const realPath = fs.realPath?.bind(fs);
+  if (realPath === undefined) return findings;
+  // E015 must not tell a pull request whether a path outside the project
+  // exists, so a relative specifier is answered only through the real paths of
+  // the project and src/, resolved at most once per call: if either cannot be
+  // resolved, or src/ sits outside the project, every specifier is reported
+  // without probing — the same answer a missing file would get.
+  let verified: Promise<string | null> | undefined;
+  // One cache for the whole call: every barrel, index and registration import
+  // shares each directory's listing and verified state, so a family reached by
+  // many imports is walked once.
+  const listedDirectories: ListedCache = new Map();
+  const srcReal = (canonicalize: NonNullable<IFileSystem['realPath']>): Promise<string | null> =>
+    (verified ??= (async () => {
+      // `realPath` answers in native form (`C:\proj\src` on Windows), so both
+      // sides of every comparison are normalized to `/` separators first.
+      let projectReal: string;
+      try {
+        projectReal = memberPath(await canonicalize(dir));
+      } catch {
+        return null;
+      }
+      let real: string;
+      try {
+        real = memberPath(await canonicalize(joinPath(dir, 'src')));
+      } catch {
+        return null;
+      }
+      return real === projectReal || real.startsWith(`${projectReal}/`) ? real : null;
+    })());
   const check = async (
     path: string,
     source: string,
@@ -775,9 +901,54 @@ async function unresolvedImports(
     for (const span of lexed.spans) {
       if (!span.value.startsWith('./') && !span.value.startsWith('../')) continue;
       if (only !== undefined && !only.test(span.value)) continue;
+      // Dot segments or a `?query` suffix can carry the raw specifier past a
+      // lexical prefix check, so only the normalized path is resolved: one
+      // that leaves src/ is reported without any filesystem call, and no
+      // probe ever learns whether a path outside the project exists.
+      const normalized = normalizeRelative(`${base}/${span.value}`);
+      if (normalized !== 'src' && !normalized.startsWith('src/')) {
+        findings.push({ kind: 'unresolved-import', path, specifier: span.value });
+        continue;
+      }
+      const srcRoot = await srcReal(realPath);
+      if (srcRoot === null) {
+        findings.push({ kind: 'unresolved-import', path, specifier: span.value });
+        continue;
+      }
+      // `src` itself is the verified root: nothing below it to resolve.
+      if (normalized === 'src') continue;
+      // The path sits under src/ lexically, so it is resolved through names
+      // its verified directories list (the walk shared with the E017 shared
+      // scan): the final name must be listed, and its real path must stay
+      // inside src/. A refusal there is a link leaving src/ or an unreadable
+      // path; either way the specifier is reported, so the answer never
+      // depends on whether a target outside the project exists.
+      const walked = await resolveListedDirectory(
+        fs,
+        dir,
+        'src',
+        srcRoot,
+        realPath,
+        normalized,
+        listedDirectories,
+      );
+      const stem = normalized.slice(normalized.lastIndexOf('/') + 1);
+      if (walked.kind !== 'ok' || !walked.listed.includes(stem)) {
+        findings.push({ kind: 'unresolved-import', path, specifier: span.value });
+        continue;
+      }
+      let real: string;
       try {
-        await fs.stat(joinPath(dir, normalizeRelative(`${base}/${span.value}`)));
+        real = memberPath(await realPath(joinPath(dir, `${walked.dir}/${stem}`)));
       } catch {
+        // The name is listed in a verified directory, so a refusal here is a
+        // dangling link or an unreadable path: reported, never passed.
+        findings.push({ kind: 'unresolved-import', path, specifier: span.value });
+        continue;
+      }
+      // Equality means the listed name links back at src/ itself: contained,
+      // and an existing directory today's stat accepted, so not reported.
+      if (real !== srcRoot && !real.startsWith(`${srcRoot}/`)) {
         findings.push({ kind: 'unresolved-import', path, specifier: span.value });
       }
     }

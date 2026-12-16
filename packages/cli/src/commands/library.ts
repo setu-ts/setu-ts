@@ -47,7 +47,11 @@ import {
   BUNFIG_FILE,
   planBunWorkspaceLinker,
 } from '../workspace/library.ts';
-import { reportUnusableWorkspace, readWorkspaceManifest } from '../workspace/manifest.ts';
+import {
+  reportUnusableWorkspace,
+  readWorkspaceManifest,
+  WORKSPACE_MANIFEST,
+} from '../workspace/manifest.ts';
 import { planRootWorkspaceGlob } from '../workspace/root-manifest.ts';
 import { workspaceProfile } from '../workspace/runtime-profile.ts';
 
@@ -145,10 +149,18 @@ export async function runLibraryCommand(
   const read = await readWorkspaceManifest(deps.fs, deps.dir);
   if (!read.ok) {
     reportUnusableWorkspace(deps.dir, read.problem, deps.error);
-    if (read.problem.kind === 'absent' || read.problem.kind === 'malformed')
+    // Only an ABSENT manifest is fixed by creating a workspace; for a malformed
+    // one `setu new --workspace` would create a different workspace instead of
+    // repairing this one, so the caller is pointed at the manifest instead.
+    if (read.problem.kind === 'absent')
       deps.error(
         `A library is resolved by the workspace, so it needs one: create it with ` +
           `\`${PROGRAM_NAME} new <name> --workspace\`.`,
+      );
+    else if (read.problem.kind === 'malformed')
+      deps.error(
+        `The manifest exists but this CLI cannot use it: fix ${WORKSPACE_MANIFEST}, then run ` +
+          `this again.`,
       );
     return EXIT_ERROR;
   }

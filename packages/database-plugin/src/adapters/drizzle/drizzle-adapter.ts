@@ -800,11 +800,12 @@ export class DrizzleAdapter implements IDatabaseAdapter {
    * The key of the table `entity` reaches: for an entity registered in
    * `options.drizzleTables`, the table's SQL name — the schema the table
    * object carries under drizzle-orm's own symbol (`'public'` when it
-   * declares none) joined to the table name under the name symbol. That is
-   * the rule drizzle-orm's `getTableUniqueName` applies, read through
-   * `Symbol.for` so drizzle-orm — an optional peer — is never imported
-   * statically. Two `drizzleTables` keys naming one table object therefore
-   * share a key, and two tables never do.
+   * declares none) and the table name under the name symbol, serialized as
+   * a JSON pair so a `.` in either cannot read as a separator. Those are
+   * the two parts drizzle-orm's `getTableUniqueName` keys a table by, read
+   * through `Symbol.for` so drizzle-orm — an optional peer — is never
+   * imported statically. Two `drizzleTables` keys naming one table object
+   * therefore share a key, and two tables never do.
    *
    * An entity whose key cannot be resolved keys to ITSELF, never to a
    * shared placeholder two entries could collide on: an entity outside the
@@ -824,7 +825,7 @@ export class DrizzleAdapter implements IDatabaseAdapter {
     const name = cells[DRIZZLE_NAME_SYMBOL];
     if (typeof name !== 'string') return entity;
     const schema = cells[DRIZZLE_SCHEMA_SYMBOL];
-    return `${typeof schema === 'string' ? schema : 'public'}.${name}`;
+    return JSON.stringify([typeof schema === 'string' ? schema : 'public', name]);
   }
 
   /**

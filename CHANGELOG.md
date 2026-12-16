@@ -293,7 +293,7 @@ All notable changes to this project are documented here. The format follows
   now extends, and `ICacheService`, the `getOrSet` contract `@Cacheable` resolves
   `CAPABILITIES.CACHE` as.
 - **database-plugin** (M151, !30) — `DatabasePlugin({ stamps })`: opt-in
-  `createdAt`/`updatedAt`/`createdBy`/ `updatedBy` write stamps (`WriteStampOptions`) at the
+  `createdAt`/`updatedAt`/`createdBy`/`updatedBy` write stamps (`WriteStampOptions`) at the
   repository write layer, on every adapter, matching entity names through the adapter's `entityKey`.
 - **cli** (M143k, !28) — `setu check` reports `setu.W008` when an `AGENTS.md` brief's `setu agents`
   section differs from what this CLI renders — a difference only in the heading's version stamp
@@ -1054,6 +1054,34 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **cli** (!34) — `setu sync` no longer re-points a module declaration's import into a folder whose
+  name holds the import's quote, a backslash or a line break, which wrote that name into the file as
+  source text; it names the folder in one line, and `setu check` reports the import as `setu.E015`.
+- **cli** (!34) — `setu sync` no longer aborts with `Cannot sync` when a class-based module holds a
+  path it cannot read or walk: that module's declaration is left as it is, one line names the
+  module, the path and the remedy, and the run exits as diagnosis decides.
+- **cli** (!34) — `setu generate library` no longer suggests creating a workspace when
+  `setu.workspace.json` exists but is malformed; it points at the manifest instead, since
+  `setu new --workspace` would create a different workspace instead of repairing it.
+- **cli** (!34) — `setu check` reports an `app/` or `src/shared/` that resolves outside the project
+  as unreadable (`setu.E018`), and a shared import climbing out of `src/shared/` as unresolved
+  (`setu.E017`) without looking it up, so the page and shared-module scans never read files outside
+  the project.
+- **cli** (!34) — `setu check` reports imports that leave `src/` (`setu.E015`) and refused module
+  evidence (`setu.E013`): functional, `index.ts`, a controller beside it, one the walk finds, or a
+  token; class-based, `.module.ts` or the controller and service pair; also a non-regular or
+  unclassifiable path; below a functional module, a backslash path, a depth limit, an unreadable
+  directory. Modules stay listed.
+- **cli** (!34) — Every module-barrel writer decides through `setu sync`'s rule: a barrel is
+  rewritten only when sync would rewrite it, dropping no entry sync keeps. A generator prints one
+  `Held …` line naming each blocking path; `setu sync` reports them as `setu.E013`, or `setu.E004`
+  for an unreadable barrel, and prints no `Held` line. New module files are written.
+- **database-plugin** (!34) — The Drizzle adapter's `entityKey` serializes a table's schema and name
+  as a JSON pair, so schema `a.b` with table `c` and schema `a` with table `b.c` no longer collide
+  on one key for field encryption, data-change hooks and write stamps.
+- **sdk** (!34) — Generated operations set `binaryResponse` from their declared 2xx media types even
+  when the operation also declares a redirect, so a client for `200 application/pdf` plus `302`
+  reads the PDF body instead of leaving `data` undefined.
 - **cli** (M143j, !32) — A render error is logged once through the entry's `handleError`. A
   `<Suspense>` throw before the shell produced a 500 with no log line — React renders the fallback,
   React Router reports nothing — and is kept until the shell resolves; a rejecting render stays

@@ -33,6 +33,8 @@ import {
 } from '../utils/import-specifiers.ts';
 import { maskComments } from '../devtool/sources.ts';
 import { parsesCleanly, SILENCED_WARNINGS } from '../utils/esbuild-guard.ts';
+import { resolveListedDirectory, type ListedCache } from '../utils/listed-path.ts';
+import { memberPath } from '../utils/member-path.ts';
 import { pageApiFetches, type PageApiFetch } from './page-fetch.ts';
 import { normalizeRelative } from '../utils/artifact-path.ts';
 import { joinPath, MAX_EXISTING_FILE_BYTES } from '../utils/file-writer.ts';
@@ -476,6 +478,8 @@ const MAX_PAGE_DIRECTORIES = 4096;
 interface PageWalk {
   readonly fs: IFileSystem;
   readonly dir: string;
+  /** The canonical project root, null on resolution failure, undefined without realPath. */
+  readonly projectReal: string | null | undefined;
   /** Each page as walked, with its real path when `realPath` resolved one. */
   readonly pages: { readonly path: string; readonly real?: string }[];
   readonly unreadable: string[];
@@ -508,10 +512,22 @@ function isServerOnly(walk: PageWalk, relative: string, real: string): boolean {
 }
 
 /**
- * Resolves a path through `realPath` and reports whether it stays inside
- * `app/`; the first path resolved is `app/` itself. Returns 'missing' for a
- * path that is gone and 'outside' for one that cannot be resolved or that a
- * symlink places outside `app/`.
+ * Whether a canonical path is strictly below the canonical project root. Both
+ * sides are normalized first: `realPath` answers in native form (`C:\…` on
+ * Windows), and these comparisons are `/`-separated.
+ */
+function isBelowProject(real: string, projectReal: string): boolean {
+  const base = memberPath(projectReal);
+  const prefix = base.endsWith('/') ? base : `${base}/`;
+  const normalized = memberPath(real);
+  return normalized !== base && normalized.startsWith(prefix);
+}
+
+/**
+ * Resolves a path through `realPath`. The first path is `app/` itself, which
+ * must resolve to the project root or a directory inside it. Later paths
+ * must stay inside the resolved `app/`. Returns 'missing' for a path that is
+ * gone and 'outside' if containment cannot be established.
  */
 async function realInsideApp(
   walk: PageWalk,
@@ -520,11 +536,19 @@ async function realInsideApp(
 ): Promise<string | 'missing' | 'outside'> {
   let real: string;
   try {
-    real = await realPath(path);
+    // Normalized once here: every comparison below, and the copies the walk
+    // keeps (`appReal`, a page's `real`), are `/`-separated, never the native
+    // form Windows answers (`C:\…`).
+    real = memberPath(await realPath(path));
   } catch (cause) {
     return isMissingPath(cause) ? 'missing' : 'outside';
   }
-  walk.appReal ??= real;
+  const { projectReal } = walk;
+  if (projectReal === null || projectReal === undefined) return 'outside';
+  if (walk.appReal === undefined) {
+    if (real !== projectReal && !isBelowProject(real, projectReal)) return 'outside';
+    walk.appReal = real;
+  }
   return real === walk.appReal || real.startsWith(`${walk.appReal}/`) ? real : 'outside';
 }
 
@@ -534,7 +558,8 @@ async function realInsideApp(
  * none becomes a silent pass: a page over {@linkcode MAX_EXISTING_FILE_BYTES}, a
  * directory past {@linkcode MAX_PAGE_DEPTH} or beyond
  * {@linkcode MAX_PAGE_DIRECTORIES}, a directory or page a symlink places outside
- * `app/`, and an entry whose `stat` or `readdir` fails (`ELOOP`, `EACCES`).
+ * `app/`, an `app/` that cannot be verified inside the project, and an entry
+ * whose `stat` or `readdir` fails (`ELOOP`, `EACCES`).
  *
  * Every path a symlink gives a directory is walked, because under
  * `resolve.preserveSymlinks` each is its own module id and resolves relative
@@ -673,8 +698,8 @@ export interface PageImportScan {
  * Scans page modules under `app/` for kernel value imports and for `fetch` calls of
  * the application's own `/api/` (W007), excluding React Router
  * `.server` files and directories only after realpath confirms containment in `app/`.
- * A project without
- * `app/` has no pages and yields nothing.
+ * With realPath, the scan reports `app/` as unreadable if the project root cannot
+ * be resolved. A project without `app/` has no pages and yields nothing.
  *
  * @param fs - The filesystem to read through
  * @param dir - The project root
@@ -685,7 +710,16 @@ export async function scanPageImports(fs: IFileSystem, dir: string): Promise<Pag
   const fetches: PageApiFetch[] = [];
   const sharedQueue: SharedReach[] = [];
   const sharedReachKeys = new Set<string>();
-  const walk: PageWalk = { fs, dir, pages: [], unreadable: [], directories: 0 };
+  let projectReal: string | null | undefined;
+  try {
+    const real = await fs.realPath?.(dir);
+    // Normalized so the walk's comparisons are separator-independent (Windows
+    // answers `C:\…`).
+    projectReal = real === undefined ? undefined : memberPath(real);
+  } catch {
+    projectReal = null;
+  }
+  const walk: PageWalk = { fs, dir, projectReal, pages: [], unreadable: [], directories: 0 };
   await pageFiles(walk, 'app');
   const unreadable = walk.unreadable.sort();
   const decoder = new TextDecoder();
@@ -731,7 +765,7 @@ export async function scanPageImports(fs: IFileSystem, dir: string): Promise<Pag
       if (calls !== 'unreadable') append(fetches, calls);
     }
   }
-  const sharedScan = await scanShared(fs, dir, root, sharedQueue);
+  const sharedScan = await scanShared(fs, dir, root, projectReal, sharedQueue);
   append(violations, sharedScan.violations);
   append(unreadable, sharedScan.unreadable);
   return { violations, fetches, unreadable };
@@ -825,18 +859,22 @@ export function sharedBareAllowed(specifier: string): boolean {
 }
 
 /**
- * Resolves a shared import to the file a bundler would load, trying the
- * extensions the page scan tries. A file a symlink places outside `src/shared/`
- * is `outside`; one that does not exist is `missing`.
+ * Tries the shared extensions over a normalized target by `stat` alone: the
+ * resolution the scan keeps on filesystems without `realPath`, where there is
+ * no containment to verify.
+ *
+ * @param fs - The filesystem to read through
+ * @param dir - The project root
+ * @param normalized - The normalized project-relative target
+ * @returns The resolved project-relative file, `missing`, or `unreadable`
  */
-async function resolveSharedFile(
+async function statSharedExtensions(
   fs: IFileSystem,
   dir: string,
-  target: string,
-  sharedReal: string | null | undefined,
-): Promise<string | 'missing' | 'outside' | 'unreadable'> {
+  normalized: string,
+): Promise<string | 'missing' | 'unreadable'> {
   for (const extension of SHARED_EXTENSIONS) {
-    const path = `${target}${extension}`;
+    const path = `${normalized}${extension}`;
     let stat: Awaited<ReturnType<IFileSystem['stat']>>;
     try {
       stat = await fs.stat(joinPath(dir, path));
@@ -846,17 +884,119 @@ async function resolveSharedFile(
     }
     if (stat.isDirectory) continue;
     if (!stat.isFile || stat.size > MAX_EXISTING_FILE_BYTES) return 'unreadable';
-    if (sharedReal === null) return 'unreadable';
-    if (sharedReal !== undefined && fs.realPath !== undefined) {
-      let real: string;
-      try {
-        real = await fs.realPath(joinPath(dir, path));
-      } catch {
-        return 'outside';
-      }
-      if (!real.startsWith(`${sharedReal}/`)) return 'outside';
-    }
     return path;
+  }
+  return 'missing';
+}
+
+/**
+ * Resolves a shared import to the file a bundler would load, trying the
+ * extensions the page scan tries. A target whose dot segments climb out of
+ * `src/shared/` is `missing` without any filesystem probe, so an existing and
+ * a missing file outside the shared directory are reported identically. Over a
+ * verified shared root, each directory of the normalized target is entered
+ * through a name the verified directory above it lists, and each candidate is
+ * resolved through the real path of a listed name checked against that root:
+ * the filesystem is only ever asked about names listed inside a directory
+ * already verified inside `src/shared/`, so whether a path outside the project
+ * exists never changes the answer. A file a symlink places outside
+ * `src/shared/` is `outside`. A missing file or shared root is `missing`; an
+ * unverified shared root makes the import `unreadable` before any file is
+ * probed.
+ *
+ * @param fs - The filesystem to read through
+ * @param dir - The project root
+ * @param target - The project-relative module a page reached
+ * @param sharedReal - The shared root's verified real path, `null` when the
+ *   root cannot be verified, `undefined` without realPath
+ * @param cache - Directories already listed and verified during this scan
+ */
+async function resolveSharedFile(
+  fs: IFileSystem,
+  dir: string,
+  target: string,
+  sharedReal: string | null | undefined,
+  cache: ListedCache,
+): Promise<string | 'missing' | 'outside' | 'unreadable'> {
+  if (sharedReal === null) return 'unreadable';
+  if (sharedReal === 'missing') return 'missing';
+  // Dot segments or a `?query` suffix can carry the raw target past the
+  // lexical prefix check in the callers: normalizing first refuses a climb out
+  // of src/shared/ before any probe, and only the normalized path is used from
+  // here on, so a probe never learns whether a path outside the project exists.
+  const normalized = normalizeRelative(target);
+  if (!isSharedPath(normalized)) return 'missing';
+  // Without realPath the shared root cannot be verified, so the lexical scan
+  // stays; it probes the normalized path, never the raw target.
+  if (sharedReal === undefined || fs.realPath === undefined)
+    return statSharedExtensions(fs, dir, normalized);
+  const realPath = fs.realPath.bind(fs);
+  // Each directory below src/shared/ is entered through a name its verified
+  // parent lists and kept only when its real path stays inside the shared
+  // root, so listing the next level asks about nothing outside the project
+  // (the walk shared with the E015 barrel scan).
+  const walked = await resolveListedDirectory(
+    fs,
+    dir,
+    SHARED_DIR,
+    sharedReal,
+    realPath,
+    normalized,
+    cache,
+  );
+  if (walked.kind !== 'ok') return walked.kind;
+  // isSharedPath above guarantees at least one segment below src/shared/.
+  const stem = normalized.slice(normalized.lastIndexOf('/') + 1);
+  const { dir: current, listed } = walked;
+  // The file: its verified directory is listed, so try the extensions
+  // against the listing, probing only names the listing shows.
+  // Reaching an index extension with the stem listed means the earlier
+  // extensions resolved the stem to a verified directory — a listed file
+  // would already have returned — so listing the stem's directory also asks
+  // about nothing outside the project. Its listing serves every index
+  // extension, so it is read once.
+  let stemListed: readonly string[] | undefined;
+  for (const extension of SHARED_EXTENSIONS) {
+    const indexed = extension.startsWith('/');
+    if (indexed && !listed.includes(stem)) continue;
+    let names = listed;
+    if (indexed) {
+      if (stemListed === undefined) {
+        try {
+          stemListed = await fs.readdir(joinPath(dir, current, stem));
+        } catch {
+          return 'unreadable';
+        }
+      }
+      names = stemListed;
+    }
+    const entry = indexed ? extension.slice(1) : `${stem}${extension}`;
+    if (!names.includes(entry)) continue;
+    // The entry sits in `current`, or in the stem's directory for an index.
+    const candidate = indexed ? `${current}/${stem}/${entry}` : `${current}/${entry}`;
+    let real: string;
+    try {
+      real = await realPath(joinPath(dir, candidate));
+    } catch {
+      // The name is listed in a verified directory, so a refusal here is a
+      // symlink leaving src/shared/ or an unreadable path: either way the
+      // answer must not depend on why.
+      return 'outside';
+    }
+    // Normalized for the comparison only: `real` itself stays the native path
+    // the filesystem answered, which the stat below opens.
+    if (!memberPath(real).startsWith(`${memberPath(sharedReal)}/`)) return 'outside';
+    let stat: Awaited<ReturnType<IFileSystem['stat']>>;
+    try {
+      stat = await fs.stat(real);
+    } catch {
+      // realPath just resolved the file, so a failure here is a race or a
+      // refusal, not a missing extension: fail closed.
+      return 'unreadable';
+    }
+    if (stat.isDirectory) continue;
+    if (!stat.isFile || stat.size > MAX_EXISTING_FILE_BYTES) return 'unreadable';
+    return `${normalized}${extension}`;
   }
   return 'missing';
 }
@@ -872,6 +1012,7 @@ async function resolveSharedFile(
  * @param fs - The filesystem to read through
  * @param dir - The project root
  * @param root - The project's absolute directory
+ * @param projectReal - The canonical project root, null on failure, undefined without realPath
  * @param reached - The imports pages made into `src/shared/`
  * @returns Violations on the shared modules, and the modules it could not read
  */
@@ -879,19 +1020,26 @@ async function scanShared(
   fs: IFileSystem,
   dir: string,
   root: string,
+  projectReal: string | null | undefined,
   reached: readonly SharedReach[],
 ): Promise<{ readonly violations: PageImportViolation[]; readonly unreadable: string[] }> {
   const violations: PageImportViolation[] = [];
   const unreadable: string[] = [];
   if (reached.length === 0) return { violations, unreadable };
-  // undefined: the filesystem has no realPath to check with; null: it has one,
-  // and src/shared/ itself could not be resolved, so no file in it is verified.
-  let sharedReal: string | null | undefined;
-  if (fs.realPath !== undefined) {
+  // One cache for the whole scan: every shared import of one run shares each
+  // verified directory's listing, however many imports reach it.
+  const listedDirectories: ListedCache = new Map();
+  // undefined keeps the lexical scan on adapters without realPath. A missing
+  // directory leaves imports unresolved. An unverified root (null) blocks all probes below it.
+  let sharedReal: string | null | undefined = projectReal === undefined ? undefined : null;
+  if (typeof projectReal === 'string' && fs.realPath !== undefined) {
     try {
-      sharedReal = await fs.realPath(joinPath(dir, SHARED_DIR));
-    } catch {
-      sharedReal = null;
+      // Normalized: `realPath` answers in native form (`C:\…` on Windows) and
+      // the containment comparisons are `/`-separated.
+      const real = memberPath(await fs.realPath(joinPath(dir, SHARED_DIR)));
+      if (real === projectReal || isBelowProject(real, projectReal)) sharedReal = real;
+    } catch (cause) {
+      if (isMissingPath(cause)) sharedReal = 'missing';
     }
   }
   // Memory is bounded at the documented limits: the queue holds one entry per
@@ -939,7 +1087,7 @@ async function scanShared(
     const next = queue[cursor]!;
     let file = resolutions.get(next.target);
     if (file === undefined) {
-      file = await resolveSharedFile(fs, dir, next.target, sharedReal);
+      file = await resolveSharedFile(fs, dir, next.target, sharedReal, listedDirectories);
       resolutions.set(next.target, file);
     }
     if (file === 'missing') {

@@ -32,7 +32,9 @@ import {
 } from './add-database.ts';
 import type { Prompter } from '../prompt.ts';
 import { planViewSetup, VIEWS_CONTROLLER } from './add-view.ts';
-import { diagnoseProject } from '../diagnostics/diagnose.ts';
+import { diagnoseProject, barrelPlanInput } from '../diagnostics/diagnose.ts';
+import { readBarrel } from '../diagnostics/barrel-drift.ts';
+import { planBarrel, type BarrelHoldReason } from '../diagnostics/barrel-hold.ts';
 import {
   CONTROLLERS_SEAM,
   FUNCTIONAL_CONTROLLERS_SEAM,
@@ -40,6 +42,9 @@ import {
   withControllerArtifact,
 } from '../seams/http.ts';
 import { renderModuleIndex } from '../seams/modules.ts';
+import { createConfigParseBudget } from '../diagnostics/config-ast.ts';
+import { compareManagedFiles } from '../diagnostics/managed-files.ts';
+import { refuseHeldModule, renderHeldBarrel } from '../diagnostics/render.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
 import { reportDryRunPlan } from '../utils/file-writer.ts';
 import { afterLastImport } from '../utils/import-placement.ts';
@@ -5705,6 +5710,25 @@ async function addOne(
       );
       return EXIT_ERROR;
     }
+    // A module whose recognition evidence is refused stays listed with its
+    // activation unknown, so nothing is written into it and the refusal names
+    // the refused paths in the words the check finding prints.
+    if (module !== undefined && refuseHeldModule(diagnosis, module, deps.error)) return EXIT_ERROR;
+    // The module's own index is rewritten through the same shared hold rule as
+    // `setu sync` plans it: while a path under the module cannot be read, the
+    // rewrite could drop a registrar sync keeps, so the registration edit is
+    // left out and the hold prints. The views controller itself is still
+    // written. Decided "unchanged" against the file on disk the way `setu
+    // sync` compares managed files — by parsed statements, not bytes — so a
+    // render that is the file on disk modulo formatting rewrites nothing and
+    // can drop nothing: it is neither held nor printed, and it leaves the
+    // write set entirely, since the only bytes a write would change are the
+    // ones the structural comparison ignores — a developer comment, whose
+    // silent loss is exactly what a hold prevents.
+    let heldModuleIndex:
+      { readonly path: string; readonly reasons: readonly BarrelHoldReason[] } | undefined;
+    /** The module index whose render is structurally the file on disk. */
+    let sameModuleIndex: string | undefined;
     const views = VIEWS_CONTROLLER.slice(0, -'.controller.ts'.length);
     const controllerDir = module === undefined ? HTTP_SEAM_DIR : `src/modules/${module}`;
     const registration =
@@ -5727,6 +5751,21 @@ async function addOne(
               withControllerArtifact(diagnosis.moduleArtifacts.get(module), views, 'function'),
             ),
           };
+    if (module !== undefined) {
+      const moduleIndexPath = `src/modules/${module}/index.ts`;
+      const read = await readBarrel(deps.fs, dir, joinPath(dir, moduleIndexPath));
+      const same =
+        read.kind === 'source' &&
+        (await compareManagedFiles(read.source, registration.contents, createConfigParseBudget()))
+          .kind === 'same';
+      if (read.kind !== 'source' || !same) {
+        const plan = await planBarrel(deps.fs, dir, barrelPlanInput(diagnosis), moduleIndexPath);
+        if (plan.kind === 'hold')
+          heldModuleIndex = { path: moduleIndexPath, reasons: plan.reasons };
+      } else {
+        sameModuleIndex = moduleIndexPath;
+      }
+    }
     const existing = new Map<string, string>();
     for (const path of [
       'package.json',
@@ -5774,7 +5813,24 @@ async function addOne(
       registration,
     });
     for (const file of plan.files) createOnlyPaths.add(joinPath(dir, file.path));
-    for (const file of [...plan.files, ...plan.manifestEdits, ...plan.configEdits]) {
+    // The held index keeps its bytes: its registration edit is left out, and
+    // one line names the barrel, each blocking path and its reason, that the
+    // new view is not active yet, and the next step. An index whose render is
+    // structurally the file on disk keeps its bytes too, with no hold and no
+    // line — an unchanged index needs no write.
+    const planEdits = [...plan.files, ...plan.manifestEdits, ...plan.configEdits].filter(
+      (file) =>
+        (heldModuleIndex === undefined || file.path !== heldModuleIndex.path) &&
+        (sameModuleIndex === undefined || file.path !== sameModuleIndex),
+    );
+    if (heldModuleIndex !== undefined)
+      renderHeldBarrel(
+        heldModuleIndex.path,
+        heldModuleIndex.reasons,
+        { kind: 'view', name: views },
+        deps.error,
+      );
+    for (const file of planEdits) {
       const path = joinPath(dir, file.path);
       const previous = edits.findIndex((edit) => edit.path === path);
       if (previous >= 0) edits.splice(previous, 1);
