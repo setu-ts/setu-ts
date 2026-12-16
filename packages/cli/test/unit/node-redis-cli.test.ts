@@ -16,6 +16,11 @@ import {
   resolveHost,
 } from '../../src/templates/project-files.ts';
 import { MINIMAL_HOST } from '../../src/templates/minimal.ts';
+import {
+  renderReleaseAgeBunInstall,
+  renderReleaseAgeNpmrc,
+} from '../../src/templates/root-settings.ts';
+import { BUN_WORKSPACE_CONFIG } from '../../src/workspace/library.ts';
 import { nodeRedisClientCall } from '../../src/templates/node-redis.ts';
 import { renderTestAppSupport } from '../../src/schematics/test-harness.ts';
 import { formatForTarget } from '../../src/utils/prettier-format.ts';
@@ -930,6 +935,18 @@ await startup;
     const actual = await redisDefaultOutputs();
     for (const path of Object.keys(actual)) {
       if (path.endsWith('/test/support/app.ts')) expected[path] = renderTestAppSupport();
+    }
+    // The dependency-age cooldown files are NEW files the capture predates, and
+    // a workspace root's bunfig.toml gains the same keys inside it, so their
+    // expected bytes are the renderers' own — the same rule as
+    // test/support/app.ts above. A member is never emitted one.
+    for (const path of Object.keys(actual)) {
+      if (path.endsWith('/.npmrc')) expected[path] = renderReleaseAgeNpmrc();
+      else if (path.endsWith('/bunfig.toml')) {
+        expected[path] = path.includes('/--workspace/')
+          ? BUN_WORKSPACE_CONFIG
+          : `[install]\n${renderReleaseAgeBunInstall()}`;
+      }
     }
     expect(actual).toEqual(expected);
   });

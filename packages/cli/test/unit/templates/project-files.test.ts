@@ -27,6 +27,11 @@ import {
 import { workspaceProfile } from '../../../src/workspace/runtime-profile.ts';
 import { withPluginOptionSeams } from '../../../src/templates/seam.ts';
 import { JOBS_SEAM } from '../../../src/seams/jobs.ts';
+import {
+  renderReleaseAgeBunInstall,
+  renderReleaseAgeNpmrc,
+} from '../../../src/templates/root-settings.ts';
+import { BUNFIG_FILE } from '../../../src/workspace/library.ts';
 
 it.each(['node', 'bun', 'deno'] as const)(
   'sets NODE_ENV only for the %s production start',
@@ -1201,4 +1206,51 @@ describe('exposureParagraph', () => {
         'reach it.',
     );
   });
+});
+
+describe('the dependency-age cooldown files a scaffold emits', () => {
+  // A workspace member is the call that passes a port (`generate app`), and it
+  // inherits the cooldown from its workspace root instead of carrying its own
+  // file: npm and Bun both read the root file when installing from a member.
+  const memberPort = { symbol: 'SERVICE_PORT', from: './src/discovery/services.ts' };
+
+  it.each(['node', 'cloudflare-workers'] as const)(
+    'emits an .npmrc with the cooldown on a standalone %s project',
+    (runtime) => {
+      const files = projectFiles('shop', runtime, resolveHost(getTemplate('rest')!, runtime));
+      expect(contentsOf(files, '.npmrc')).toBe(renderReleaseAgeNpmrc());
+      expect(files.find((file) => file.path === 'bunfig.toml')).toBeUndefined();
+    },
+  );
+
+  it('emits a bunfig.toml with the cooldown inside on a standalone Bun project', () => {
+    const files = projectFiles('shop', 'bun', resolveHost(getTemplate('rest')!, 'bun'));
+    expect(contentsOf(files, BUNFIG_FILE)).toBe(`[install]\n${renderReleaseAgeBunInstall()}`);
+    expect(files.find((file) => file.path === '.npmrc')).toBeUndefined();
+  });
+
+  it('emits neither cooldown file on a standalone Deno project, rest or full-stack', () => {
+    // Deno's own `minimumDependencyAge` already covers a Deno project, including
+    // the full-stack template's `package.json` — a second file would state the
+    // same policy twice.
+    for (const template of ['rest', 'full-stack'] as const) {
+      const files = projectFiles('shop', 'deno', resolveHost(getTemplate(template)!, 'deno'));
+      expect(files.find((file) => file.path === '.npmrc')).toBeUndefined();
+      expect(files.find((file) => file.path === 'bunfig.toml')).toBeUndefined();
+    }
+  });
+
+  it.each(['node', 'bun', 'cloudflare-workers'] as const)(
+    'emits neither cooldown file for a workspace member on %s',
+    (runtime) => {
+      const files = projectFiles(
+        'shop',
+        runtime,
+        resolveHost(getTemplate('rest')!, runtime),
+        memberPort,
+      );
+      expect(files.find((file) => file.path === '.npmrc')).toBeUndefined();
+      expect(files.find((file) => file.path === 'bunfig.toml')).toBeUndefined();
+    },
+  );
 });

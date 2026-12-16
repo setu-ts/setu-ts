@@ -26,7 +26,8 @@ export const UPSTREAM_REGISTRY = 'https://registry.npmjs.org';
 
 /**
  * The publication time packuments report by default: old enough that no
- * `minimumDependencyAge` a template emits ever refuses it.
+ * dependency-age cooldown a template emits — Deno's `minimumDependencyAge`,
+ * npm's `min-release-age`, Bun's `minimumReleaseAge` — ever refuses it.
  */
 export const DEFAULT_PUBLISHED_AT = '2020-01-01T00:00:00.000Z';
 

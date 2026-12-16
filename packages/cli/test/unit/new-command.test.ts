@@ -561,10 +561,12 @@ describe('the Workers target is deployable as documented', () => {
   });
 
   // From 0.9 the framework is published to npm under its own names, so no
-  // registry mapping is needed and none is written.
+  // registry mapping is needed and none is written. The scaffold's `.npmrc`
+  // carries only the dependency-age cooldown — never a registry override.
   it('installs the framework from npm with no registry mapping', async () => {
     const h = await workers('rest');
-    expect(h.fs.has('/work/app/.npmrc')).toBe(false);
+    const npmrc = h.fs.has('/work/app/.npmrc') ? h.fs.read('/work/app/.npmrc') : '';
+    expect(npmrc).not.toContain('registry');
     const manifest = JSON.parse(h.fs.read('/work/app/package.json')) as {
       dependencies?: Record<string, string>;
     };
@@ -1381,10 +1383,14 @@ describe('runNewCommand', () => {
         expect(manifest.dependencies['@setu-ts/kernel']).toMatch(/^\^\d/);
       });
 
-      it('emits no .npmrc, since the framework installs from npm', async () => {
+      it('writes no registry mapping, since the framework installs from npm', async () => {
         const h = harness();
         await h.run(['app', '--runtime', runtime]);
-        expect(h.fs.has('/work/app/.npmrc')).toBe(false);
+        // A Node project's .npmrc carries only the dependency-age cooldown —
+        // never a registry override; a Bun project has no .npmrc at all, its
+        // policy living in bunfig.toml.
+        const npmrc = h.fs.has('/work/app/.npmrc') ? h.fs.read('/work/app/.npmrc') : '';
+        expect(npmrc).not.toContain('registry');
       });
 
       it('emits a tsconfig that needs no decorator option', async () => {

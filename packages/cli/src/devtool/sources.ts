@@ -10,6 +10,7 @@ import { scanSeamSpecs } from '../seams/registry.ts';
 import { generatorMode } from '../utils/generator-mode.ts';
 import { configuredEnvFilePath } from '../templates/env-file.ts';
 import { escapeName } from '../utils/names.ts';
+import { FRAMEWORK_PACKAGES } from '../framework-packages.ts';
 
 /** CLI-owned policy module, refreshed when a plugin is installed. */
 export const DEVTOOL_SOURCES_MODULE = 'src/devtool/diagnostics.ts';
@@ -162,70 +163,6 @@ export const UNDECIDABLE_IDENTIFIERS: ReadonlySet<string> = new Set([
   'eval',
   'Function',
   'require',
-]);
-
-/**
- * Every package the framework publishes. A `@setu-ts/` name outside this list is
- * an import-map alias that can point anywhere (audit round 6), so it is no more
- * recognizable than any other bare specifier. A drift test pins it to the
- * workspace members.
- */
-export const FRAMEWORK_PACKAGES: ReadonlySet<string> = new Set([
-  'audit-plugin',
-  'auth-plugin',
-  'cache-plugin',
-  'cli',
-  'cloudflare-plugin',
-  'common',
-  'config-plugin',
-  'create',
-  'cqrs-plugin',
-  'database-plugin',
-  'decorator-plugin',
-  'di-plugin',
-  'diagnostics-plugin',
-  'events-plugin',
-  'exceptions',
-  'feature-flags-plugin',
-  'full-stack-starter',
-  'graphql-plugin',
-  'grpc-plugin',
-  'health-plugin',
-  'http-security-plugin',
-  'idempotency-plugin',
-  'kernel',
-  'localization-plugin',
-  'logger-plugin',
-  'mail-plugin',
-  'mcp-plugin',
-  'messaging-plugin',
-  'metrics-plugin',
-  'microservice-starter',
-  'multi-tenancy-plugin',
-  'notification-plugin',
-  'openapi-plugin',
-  'queue-plugin',
-  'react-router-plugin',
-  'realtime-backplane-plugin',
-  'resilience-plugin',
-  'rest-starter',
-  'runtime',
-  'scheduler-plugin',
-  'sdk',
-  'secrets-plugin',
-  'service-discovery-plugin',
-  'session-plugin',
-  'sse-plugin',
-  'static-plugin',
-  'storage-plugin',
-  'telemetry-plugin',
-  'testing',
-  'validation-plugin',
-  'vector-store-plugin',
-  'agent-runs-plugin',
-  'view-plugin',
-  'websocket-plugin',
-  'worker-pool-plugin',
 ]);
 
 /**

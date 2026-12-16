@@ -21,6 +21,12 @@ import {
 import { WORKSPACE_MANIFEST } from '../../src/workspace/manifest.ts';
 import { DISCOVERY_MODULE } from '../../src/workspace/discovery-module.ts';
 import { COMPOSE_FILE, DOCKERFILE } from '../../src/workspace/compose.ts';
+import { BUN_WORKSPACE_CONFIG } from '../../src/workspace/library.ts';
+import { FRAMEWORK_PACKAGES } from '../../src/framework-packages.ts';
+import {
+  renderReleaseAgeBunInstall,
+  renderReleaseAgeNpmrc,
+} from '../../src/templates/root-settings.ts';
 import { InterruptedError } from '../../src/utils/interruption.ts';
 import {
   fullStackDevEntryVariants,
@@ -1585,6 +1591,300 @@ describe('runAdoptCommand', () => {
     expect(manifest.runtime).toBe('node');
   });
 
+  // The generated cooldown files a conversion meets at the root. Inside a
+  // workspace npm ignores a MEMBER's `.npmrc` and Bun ignores a MEMBER's
+  // `bunfig.toml` — the root file is what applies — so the bytes decide: a file
+  // `setu new` wrote stays at the root (or is replaced by the workspace's), and
+  // a developer's own file moves, or is refused rather than rewritten.
+  describe('the generated cooldown files a conversion meets at the root', () => {
+    const GENERATED_NPMRC = renderReleaseAgeNpmrc();
+    const GENERATED_BUNFIG = `[install]\n${renderReleaseAgeBunInstall()}`;
+
+    it('keeps a generated root .npmrc at the root and moves nothing for it', async () => {
+      const h = harness({ ...NODE_PROJECT, '/work/svc/.npmrc': GENERATED_NPMRC });
+      expect(await h.run([]), h.err.text()).toBe(0);
+      // The member gets no `.npmrc`, and the root keeps the exact bytes it had.
+      expect(h.fs.has('/work/svc/apps/svc/.npmrc')).toBe(false);
+      expect(h.fs.read('/work/svc/.npmrc')).toBe(GENERATED_NPMRC);
+    });
+
+    it('moves an edited root .npmrc into the member and generates the cooldown at the root', async () => {
+      const h = harness(NODE_PROJECT);
+      expect(await h.run([]), h.err.text()).toBe(0);
+      expect(h.fs.read('/work/svc/apps/svc/.npmrc')).toBe('@jsr:registry=https://npm.jsr.io\n');
+      expect(h.fs.read('/work/svc/.npmrc')).toBe(GENERATED_NPMRC);
+    });
+
+    it('gives a project with no .npmrc the generated file at the root only', async () => {
+      const seed: Record<string, string> = { ...NODE_PROJECT };
+      delete seed['/work/svc/.npmrc'];
+      const h = harness(seed);
+      expect(await h.run([]), h.err.text()).toBe(0);
+      expect(h.fs.has('/work/svc/apps/svc/.npmrc')).toBe(false);
+      expect(h.fs.read('/work/svc/.npmrc')).toBe(GENERATED_NPMRC);
+    });
+
+    it('replaces a generated root bunfig.toml with the workspace config', async () => {
+      const h = harness({ ...BUN_PROJECT, '/work/svc/bunfig.toml': GENERATED_BUNFIG });
+      expect(await h.run([]), h.err.text()).toBe(0);
+      // The workspace root's `[install]` table carries the hoisted linker AND the
+      // cooldown keys, and the replacement is a root write only.
+      expect(h.fs.read('/work/svc/bunfig.toml')).toBe(BUN_WORKSPACE_CONFIG);
+      expect(h.fs.has('/work/svc/apps/svc/bunfig.toml')).toBe(false);
+    });
+
+    it('refuses a root bunfig.toml this CLI did not generate, before anything moves', async () => {
+      const bunfig = '[install]\nlinker = "isolated"\n';
+      const h = harness({ ...BUN_PROJECT, '/work/svc/bunfig.toml': bunfig });
+      expect(await h.run([])).toBe(1);
+      const refusal = h.err.text();
+      expect(refusal).toContain('bunfig.toml');
+      expect(refusal).toContain('linker = "hoisted"');
+      expect(refusal).toContain('minimumReleaseAge');
+      expect(refusal).toContain('minimumReleaseAgeExcludes');
+      expect(refusal).toContain('setu adopt again');
+      // Nothing moved, nothing written: the refusal precedes every action, and
+      // Setu does not rewrite user TOML.
+      expect(h.fs.read('/work/svc/package.json')).toBe(NODE_PROJECT['/work/svc/package.json']);
+      expect(h.fs.read('/work/svc/bunfig.toml')).toBe(bunfig);
+      expect(h.fs.has('/work/svc/apps/svc')).toBe(false);
+    });
+
+    it('dry-run reports the bunfig.toml replacement the real run performs', async () => {
+      const h = harness({ ...BUN_PROJECT, '/work/svc/bunfig.toml': GENERATED_BUNFIG });
+      expect(await h.run(['--dry-run']), h.err.text()).toBe(0);
+      expect(h.out.text()).toContain('would update /work/svc/bunfig.toml');
+      // A dry run writes nothing: the file is still the scaffold's own.
+      expect(h.fs.read('/work/svc/bunfig.toml')).toBe(GENERATED_BUNFIG);
+    });
+
+    it('dry-run reports the bunfig.toml refusal without promising moves', async () => {
+      const h = harness({
+        ...BUN_PROJECT,
+        '/work/svc/bunfig.toml': '[install]\nlinker = "isolated"\n',
+      });
+      expect(await h.run(['--dry-run'])).toBe(1);
+      expect(h.err.text()).toContain('WOULD REFUSE');
+      expect(h.err.text()).toContain('bunfig.toml');
+      // The refusal precedes the plan: no move line is promised for a run that
+      // would refuse.
+      expect(h.out.text()).not.toContain('would move');
+    });
+
+    it('rolls the bunfig.toml replacement back when the write fails', async () => {
+      const bunfig = GENERATED_BUNFIG;
+      const fs = createFakeFs({ ...BUN_PROJECT, '/work/svc/bunfig.toml': bunfig });
+      const err = createRecorder();
+      const failing = {
+        ...fs,
+        writeFile: (path: string, data: Uint8Array) =>
+          path === '/work/svc/bunfig.toml'
+            ? Promise.reject(new Error('workspace root write refused'))
+            : fs.writeFile(path, data),
+      };
+      expect(
+        await runAdoptCommand(parseArgs([]), {
+          fs: failing,
+          cwd: '/work/svc',
+          log: () => {},
+          error: err.sink,
+        }),
+      ).toBe(1);
+      expect(err.text()).toContain('Nothing was changed: every move was undone.');
+      // Every move undone: the project's own files are back byte for byte…
+      expect(fs.read('/work/svc/package.json')).toBe(NODE_PROJECT['/work/svc/package.json']);
+      expect(fs.read('/work/svc/.npmrc')).toBe('@jsr:registry=https://npm.jsr.io\n');
+      // …and the bunfig.toml is the file the conversion started with, not the
+      // half-written workspace config.
+      expect(fs.read('/work/svc/bunfig.toml')).toBe(bunfig);
+    });
+
+    // A file the developer merged following the refusal's own advice — their
+    // own `[install]` keys plus the linker, the age and the full excludes list
+    // — carries the workspace settings, so it is kept, not refused again. The
+    // TOML parser reads it: quoted keys and a quoted header count, a CRLF
+    // checkout of the generated file is still Setu's, and anything short of
+    // the three settings is refused with the problem named.
+    const fullExcludes = (): string =>
+      'minimumReleaseAgeExcludes = [\n' +
+      [...FRAMEWORK_PACKAGES].map((name) => `  "@setu-ts/${name}",`).join('\n') +
+      '\n]\n';
+    const bunfigWithAge = (age: string): string =>
+      `[install]\nlinker = "hoisted"\nminimumReleaseAge = ${age}\n${fullExcludes()}`;
+
+    it('keeps a root bunfig.toml that already carries the workspace settings', async () => {
+      const merged = `[install]\ncache = true\nlinker = "hoisted"\nminimumReleaseAge = 86400\n${fullExcludes()}`;
+      const h = harness({ ...BUN_PROJECT, '/work/svc/bunfig.toml': merged });
+      expect(await h.run([]), h.err.text()).toBe(0);
+      // Kept byte for byte, the run says so, and no member copy appears.
+      expect(h.fs.read('/work/svc/bunfig.toml')).toBe(merged);
+      expect(h.out.text()).toContain(
+        'kept bunfig.toml at the root: it already carries the workspace settings',
+      );
+      expect(h.fs.has('/work/svc/apps/svc/bunfig.toml')).toBe(false);
+    });
+
+    it('keeps a root bunfig.toml that is already the workspace config', async () => {
+      const h = harness({ ...BUN_PROJECT, '/work/svc/bunfig.toml': BUN_WORKSPACE_CONFIG });
+      expect(await h.run([]), h.err.text()).toBe(0);
+      expect(h.fs.read('/work/svc/bunfig.toml')).toBe(BUN_WORKSPACE_CONFIG);
+      expect(h.out.text()).toContain(
+        'kept bunfig.toml at the root: it already carries the workspace settings',
+      );
+    });
+
+    it('keeps a bunfig.toml with quoted keys and a quoted header', async () => {
+      const quoted = `["install"]\n"cache" = true\n"linker" = "hoisted"\n"minimumReleaseAge" = 86400\n"minimumReleaseAgeExcludes" = [\n${[...FRAMEWORK_PACKAGES].map((name) => `  "@setu-ts/${name}",`).join('\n')}\n]\n`;
+      const h = harness({ ...BUN_PROJECT, '/work/svc/bunfig.toml': quoted });
+      expect(await h.run([]), h.err.text()).toBe(0);
+      expect(h.fs.read('/work/svc/bunfig.toml')).toBe(quoted);
+      expect(h.out.text()).toContain(
+        'kept bunfig.toml at the root: it already carries the workspace settings',
+      );
+    });
+
+    it('dry-run reports the kept bunfig.toml and writes nothing', async () => {
+      const merged = `[install]\ncache = true\nlinker = "hoisted"\nminimumReleaseAge = 86400\n${fullExcludes()}`;
+      const h = harness({ ...BUN_PROJECT, '/work/svc/bunfig.toml': merged });
+      expect(await h.run(['--dry-run']), h.err.text()).toBe(0);
+      expect(h.out.text()).toContain(
+        'would keep bunfig.toml at the root: it already carries the workspace settings',
+      );
+      // The kept file leaves the plan: no update is promised for it.
+      expect(h.out.text()).not.toContain('would update /work/svc/bunfig.toml');
+      expect(h.fs.read('/work/svc/bunfig.toml')).toBe(merged);
+    });
+
+    it('replaces a generated root bunfig.toml that uses CRLF line endings', async () => {
+      const crlf = `[install]\r\n${renderReleaseAgeBunInstall().replace(/\n/g, '\r\n')}`;
+      const h = harness({ ...BUN_PROJECT, '/work/svc/bunfig.toml': crlf });
+      expect(await h.run([]), h.err.text()).toBe(0);
+      // Recognised as Setu's own after normalising to LF, and replaced.
+      expect(h.fs.read('/work/svc/bunfig.toml')).toBe(BUN_WORKSPACE_CONFIG);
+    });
+
+    // Every refusal names what is wrong, so the developer's fix is obvious.
+    it('refuses a root bunfig.toml that is not valid TOML', async () => {
+      const bunfig = '[install\nlinker = "hoisted"\n';
+      const h = harness({ ...BUN_PROJECT, '/work/svc/bunfig.toml': bunfig });
+      expect(await h.run([])).toBe(1);
+      expect(h.err.text()).toContain('Invalid TOML document');
+      expect(h.fs.read('/work/svc/bunfig.toml')).toBe(bunfig);
+      expect(h.fs.has('/work/svc/apps/svc')).toBe(false);
+    });
+
+    it('refuses a duplicated minimumReleaseAge', async () => {
+      const bunfig = `[install]\nlinker = "hoisted"\nminimumReleaseAge = 86400\nminimumReleaseAge = 86401\n${fullExcludes()}`;
+      const h = harness({ ...BUN_PROJECT, '/work/svc/bunfig.toml': bunfig });
+      expect(await h.run([])).toBe(1);
+      expect(h.err.text()).toContain('redefine');
+    });
+
+    it.each(['0', 'inf', 'nan', '"1 day"'])('refuses a minimumReleaseAge of %s', async (age) => {
+      const h = harness({ ...BUN_PROJECT, '/work/svc/bunfig.toml': bunfigWithAge(age) });
+      expect(await h.run([])).toBe(1);
+      expect(h.err.text()).toContain('not a finite positive number');
+    });
+
+    it('refuses a bunfig.toml with no minimumReleaseAgeExcludes', async () => {
+      const bunfig = '[install]\nlinker = "hoisted"\nminimumReleaseAge = 86400\n';
+      const h = harness({ ...BUN_PROJECT, '/work/svc/bunfig.toml': bunfig });
+      expect(await h.run([])).toBe(1);
+      expect(h.err.text()).toContain('minimumReleaseAgeExcludes');
+    });
+
+    it('refuses an excludes list missing a framework package', async () => {
+      const [first, ...rest] = [...FRAMEWORK_PACKAGES];
+      const excludes =
+        'minimumReleaseAgeExcludes = [\n' +
+        rest.map((name) => `  "@setu-ts/${name}",`).join('\n') +
+        '\n]\n';
+      const h = harness({
+        ...BUN_PROJECT,
+        '/work/svc/bunfig.toml': `[install]\nlinker = "hoisted"\nminimumReleaseAge = 86400\n${excludes}`,
+      });
+      expect(await h.run([])).toBe(1);
+      expect(h.err.text()).toContain('missing');
+      expect(h.err.text()).toContain(`@setu-ts/${first}`);
+    });
+
+    it('refuses a linker that is not hoisted even with the cooldown present', async () => {
+      const h = harness({
+        ...BUN_PROJECT,
+        '/work/svc/bunfig.toml': `[install]\nlinker = "isolated"\nminimumReleaseAge = 86400\n${fullExcludes()}`,
+      });
+      expect(await h.run([])).toBe(1);
+      expect(h.err.text()).toContain('linker');
+      expect(h.err.text()).toContain('"isolated"');
+    });
+
+    it('refuses a table where each workspace setting belongs, naming it', async () => {
+      const cases: readonly (readonly [string, string])[] = [
+        ['[install]\nlinker = { kind = "hoisted" }\n', '{"kind":"hoisted"}'],
+        [bunfigWithAge('{ days = 1 }'), '{"days":1}'],
+        [
+          '[install]\nlinker = "hoisted"\nminimumReleaseAge = 86400\nminimumReleaseAgeExcludes = { all = true }\n',
+          'minimumReleaseAgeExcludes is {"all":true}, not an array',
+        ],
+      ];
+      for (const [bunfig, named] of cases) {
+        const h = harness({ ...BUN_PROJECT, '/work/svc/bunfig.toml': bunfig });
+        expect(await h.run([])).toBe(1);
+        expect(h.err.text()).toContain(named);
+        expect(h.fs.read('/work/svc/bunfig.toml')).toBe(bunfig);
+      }
+    });
+
+    it('refuses a bunfig.toml that sets no linker', async () => {
+      const h = harness({
+        ...BUN_PROJECT,
+        '/work/svc/bunfig.toml': `[install]\nminimumReleaseAge = 86400\n${fullExcludes()}`,
+      });
+      expect(await h.run([])).toBe(1);
+      expect(h.err.text()).toContain('It sets no [install] linker.');
+    });
+
+    it('names three missing framework packages and counts the rest', async () => {
+      const names = [...FRAMEWORK_PACKAGES].map((name) => `@setu-ts/${name}`);
+      const h = harness({
+        ...BUN_PROJECT,
+        '/work/svc/bunfig.toml': `[install]\nlinker = "hoisted"\nminimumReleaseAge = 86400\nminimumReleaseAgeExcludes = []\n`,
+      });
+      expect(await h.run([])).toBe(1);
+      expect(h.err.text()).toContain(
+        `missing ${names.slice(0, 3).join(', ')} and ${names.length - 3} more.`,
+      );
+    });
+
+    // The keep decision needs all three workspace settings: the linker and
+    // age without the excludes, the cooldown key in another table, or a
+    // commented-out key are all refused.
+    it('refuses a root bunfig.toml with the linker but no cooldown', async () => {
+      const bunfig = '[install]\nlinker = "hoisted"\n';
+      const h = harness({ ...BUN_PROJECT, '/work/svc/bunfig.toml': bunfig });
+      expect(await h.run([])).toBe(1);
+      expect(h.err.text()).toContain('setu adopt again');
+      expect(h.fs.read('/work/svc/bunfig.toml')).toBe(bunfig);
+      expect(h.fs.has('/work/svc/apps/svc')).toBe(false);
+    });
+
+    it('refuses a bunfig.toml whose cooldown lives in another table', async () => {
+      const bunfig = '[install]\nlinker = "hoisted"\n\n[test]\nminimumReleaseAge = 86400\n';
+      const h = harness({ ...BUN_PROJECT, '/work/svc/bunfig.toml': bunfig });
+      expect(await h.run([])).toBe(1);
+      expect(h.err.text()).toContain('setu adopt again');
+      expect(h.fs.read('/work/svc/bunfig.toml')).toBe(bunfig);
+    });
+
+    it('refuses a bunfig.toml whose cooldown is commented out', async () => {
+      const bunfig = '[install]\nlinker = "hoisted"\n# minimumReleaseAge = 86400\n';
+      const h = harness({ ...BUN_PROJECT, '/work/svc/bunfig.toml': bunfig });
+      expect(await h.run([])).toBe(1);
+      expect(h.err.text()).toContain('setu adopt again');
+      expect(h.fs.read('/work/svc/bunfig.toml')).toBe(bunfig);
+    });
+  });
+
   // A dry run that prints a clean plan for a conversion the real run refuses is
   // worse than no dry run at all: the real run returns before it moves a single
   // file, so the plan promises no move and no write — only the refusals, on the
@@ -2799,6 +3099,60 @@ describe('the pre-move inspection order on a real filesystem', () => {
     }
     expect(reads).not.toContain(`${dir}/.dockerignore`);
     expect(reads).not.toContain(secret);
+  });
+
+  // The bunfig.toml decision block reads the root file BEFORE the containment
+  // loop below runs (the keep decision must precede the collision check), so
+  // it carries its own `assertInsideProject` for the path: a committed link is
+  // refused by that check in both run modes, and the read never follows it.
+  it('refuses a root bunfig.toml linked outside before opening it', async () => {
+    const dir = `${base}/bunfig`;
+    await nodeFs.mkdir(`${dir}/src`, { recursive: true });
+    await nodeFs.writeFile(`${dir}/bun.lock`, '{}\n');
+    await nodeFs.writeFile(
+      `${dir}/package.json`,
+      JSON.stringify({ name: 'svc', scripts: { start: 'bun main.ts' } }),
+    );
+    await nodeFs.writeFile(`${dir}/setu.config.ts`, 'export function createApp() {}\n');
+    await nodeFs.writeFile(`${dir}/main.ts`, "import { createApp } from './setu.config.ts';\n");
+    // A target whose bytes read as the workspace settings: were the read ever
+    // to follow the link, the conversion would proceed — the assertions below
+    // catch that, and the unreadable target catches an open attempt.
+    const target = `${outside}/bunfig-target.toml`;
+    await nodeFs.writeFile(target, BUN_WORKSPACE_CONFIG);
+    await nodeFs.chmod(target, 0o000);
+    await nodeFs.symlink(target, `${dir}/bunfig.toml`);
+
+    // The fake filesystem records writes, not reads; here every read is recorded
+    // so the test can prove the linked host file was never opened.
+    const fs = createNodeRuntimeServices().fs!;
+    const reads: string[] = [];
+    const recorded: IFileSystem = {
+      ...fs,
+      readFile: (path) => {
+        reads.push(path);
+        return fs.readFile(path);
+      },
+    };
+    for (const argv of [[], ['--dry-run']]) {
+      const out = createRecorder();
+      const err = createRecorder();
+
+      expect(
+        await runAdoptCommand(parseArgs(['--name', 'svc', ...argv]), {
+          fs: recorded,
+          cwd: dir,
+          log: out.sink,
+          error: err.sink,
+        }),
+        `${argv.join(' ')}: ${err.text()}`,
+      ).toBe(1);
+      expect(err.text()).toContain('through a symbolic link');
+      expect(err.text()).not.toContain('EACCES');
+      expect(out.text()).not.toContain('moved ');
+    }
+    expect(reads).not.toContain(`${dir}/bunfig.toml`);
+    expect(reads).not.toContain(target);
   });
 
   // A named pipe under a moved directory is a move source whose OPEN blocks

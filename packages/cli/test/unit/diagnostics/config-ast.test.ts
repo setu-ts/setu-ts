@@ -21,7 +21,8 @@ import {
   strictlyCalledOutsideImports,
   strictlyReferencedOutsideImports,
 } from '../../../src/diagnostics/wiring.ts';
-import { FRAMEWORK_PACKAGES, UNDECIDABLE_IDENTIFIERS } from '../../../src/devtool/sources.ts';
+import { FRAMEWORK_PACKAGES } from '../../../src/framework-packages.ts';
+import { UNDECIDABLE_IDENTIFIERS } from '../../../src/devtool/sources.ts';
 import { hostSeamSpecs } from '../../../src/seams/registry.ts';
 
 interface ParityRow {

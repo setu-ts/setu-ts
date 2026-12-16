@@ -5,10 +5,10 @@ import { fileURLToPath } from 'node:url';
 import { workspaceMembers } from '../../../../scripts/lib/workspace.ts';
 import { createFakeFs } from '../fixtures/fake-fs.ts';
 import { DEVTOOL_SOURCES } from '../fixtures/devtool-source-shapes.ts';
+import { FRAMEWORK_PACKAGES } from '../../src/framework-packages.ts';
 import {
   callsIdentifier,
   factoryScope,
-  FRAMEWORK_PACKAGES,
   frameworkImportsRetargeted,
   importMapRetargets,
   maskComments,

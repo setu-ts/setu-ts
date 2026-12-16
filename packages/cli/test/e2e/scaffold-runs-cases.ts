@@ -47,12 +47,18 @@ import {
   withGeneratedServer,
 } from '../fixtures/generated-project.ts';
 import {
+  type CommandResult,
   npmInstall,
   npmRun,
+  type RegistryOverlay,
   runIn,
   startOverlay,
   withNodeServer,
 } from '../fixtures/node-project.ts';
+import {
+  renderReleaseAgeBunInstall,
+  renderReleaseAgeNpmrc,
+} from '../../src/templates/root-settings.ts';
 
 const runtime = createNodeRuntimeServices();
 const fs: IFileSystem = runtime.fs!;
@@ -2496,6 +2502,281 @@ describe('the generated report job', () => {
           // two full retry series, not the suite's 30-second default.
         },
         2 * DENO_INSTALL_ATTEMPTS * (DENO_RUN_TIMEOUT_MS + DENO_INSTALL_RETRY_DELAY_MS) + 120_000,
+      );
+
+      const hasNpm = spawnSync('npm', ['--version']).status === 0;
+      const noNpm = !hasNpm && process.env['CI'] !== 'true';
+      const hasBun = spawnSync('bun', ['--version']).status === 0;
+
+      /**
+       * Runs one npm or Bun install inside a project, retrying transient network
+       * failures — the same discipline as {@linkcode denoRunRetry}: a real
+       * refusal is returned on its first attempt.
+       *
+       * @param project - The project directory
+       * @param tool - Which installer to run
+       * @param overlay - The registry to install from
+       * @returns The exit code and combined output
+       */
+      async function installRetry(
+        project: string,
+        tool: 'npm' | 'bun',
+        overlay: RegistryOverlay,
+      ): Promise<CommandResult> {
+        const once = (): Promise<CommandResult> =>
+          tool === 'npm'
+            ? npmInstall(project, overlay)
+            : runIn(project, 'bun', ['install'], overlay);
+        let result = await once();
+        for (let attempt = 1; attempt < DENO_INSTALL_ATTEMPTS; attempt++) {
+          if (result.code === 0 || !isTransientInstallFailure(result.output)) return result;
+          await new Promise((resolve) => setTimeout(resolve, DENO_INSTALL_RETRY_DELAY_MS));
+          result = await once();
+        }
+        return result;
+      }
+
+      /**
+       * Writes an `.npmrc` and clears `node_modules` and the lockfile, so the
+       * next install resolves from scratch exactly as a fresh one would.
+       *
+       * @param project - The project directory
+       * @param contents - The `.npmrc` to install under
+       */
+      async function setNpmrc(project: string, contents: string): Promise<void> {
+        await nodeFs.writeFile(`${project}/.npmrc`, contents);
+        await nodeFs.rm(`${project}/node_modules`, { recursive: true, force: true });
+        await nodeFs.rm(`${project}/package-lock.json`, { force: true });
+      }
+
+      /**
+       * Writes a `bunfig.toml` and clears `node_modules` and the lockfile.
+       *
+       * @param project - The project directory
+       * @param contents - The `bunfig.toml` to install under
+       */
+      async function setBunfig(project: string, contents: string): Promise<void> {
+        await nodeFs.writeFile(`${project}/bunfig.toml`, contents);
+        await nodeFs.rm(`${project}/node_modules`, { recursive: true, force: true });
+        await nodeFs.rm(`${project}/bun.lock`, { force: true });
+      }
+
+      /**
+       * Fetches one packument's `time` map from the REAL npm registry — the
+       * publish times the overlay forwards unchanged — because the assertion
+       * must check the ages the cooldown itself reasoned about, not what the
+       * overlay stamped.
+       *
+       * A network failure (a reset, a timeout, a 5xx) is retried the way
+       * {@linkcode denoRunRetry} retries installs; a 404 is deterministic and
+       * escapes on its first attempt.
+       *
+       * @param name - The package name
+       * @returns The packument's `time` map, version → ISO publish date
+       */
+      async function fetchPublishTimes(name: string): Promise<Record<string, string>> {
+        for (let attempt = 0; attempt < DENO_INSTALL_ATTEMPTS; attempt++) {
+          if (attempt > 0)
+            await new Promise((resolve) => setTimeout(resolve, DENO_INSTALL_RETRY_DELAY_MS));
+          let response: Response;
+          try {
+            response = await fetch(`https://registry.npmjs.org/${encodeURIComponent(name)}`, {
+              headers: { accept: 'application/json' },
+              signal: AbortSignal.timeout(60_000),
+            });
+          } catch (error) {
+            if (attempt === DENO_INSTALL_ATTEMPTS - 1) throw error;
+            continue;
+          }
+          if (response.ok) {
+            const packument = (await response.json()) as { time?: Record<string, string> };
+            return packument.time ?? {};
+          }
+          // Drain the rejected body so the socket closes, then decide: a missing
+          // packument is deterministic, a 5xx is the registry hiccuping under
+          // parallel load.
+          await response.body?.cancel();
+          if (response.status < 500) {
+            throw new Error(`${name}: the registry answered ${response.status}`);
+          }
+        }
+        throw new Error(
+          `${name}: the registry stayed unreachable after ${DENO_INSTALL_ATTEMPTS} attempts`,
+        );
+      }
+
+      /**
+       * Reads the versions a scaffolded install resolved for its THIRD-party
+       * direct dependencies, from the tool's own lockfile.
+       *
+       * `package-lock.json` keys resolved packages `node_modules/<name>`.
+       * `bun.lock` is JSONC — trailing commas are legal where JSON.parse is not
+       * — and its `packages` entries carry the version as the first element of
+       * a `name@version` string.
+       *
+       * @param project - The installed project directory
+       * @param tool - Which installer's lockfile to read
+       * @returns Resolved version per direct third-party dependency
+       */
+      async function resolvedVersionsOf(
+        project: string,
+        tool: 'npm' | 'bun',
+      ): Promise<Map<string, string>> {
+        const manifest = JSON.parse(await nodeFs.readFile(`${project}/package.json`, 'utf8')) as {
+          dependencies?: Record<string, string>;
+          devDependencies?: Record<string, string>;
+        };
+        const direct = Object.keys({
+          ...manifest.dependencies,
+          ...manifest.devDependencies,
+        }).filter((name) => !name.startsWith('@setu-ts/'));
+        const resolved = new Map<string, string>();
+        if (tool === 'npm') {
+          const lock = JSON.parse(
+            await nodeFs.readFile(`${project}/package-lock.json`, 'utf8'),
+          ) as { packages?: Record<string, { version?: string }> };
+          for (const name of direct) {
+            const version = lock.packages?.[`node_modules/${name}`]?.version;
+            if (version === undefined) {
+              throw new Error(`package-lock.json has no node_modules/${name} entry`);
+            }
+            resolved.set(name, version);
+          }
+          return resolved;
+        }
+        const lock = JSON.parse(
+          (await nodeFs.readFile(`${project}/bun.lock`, 'utf8')).replace(/,(\s*[}\]])/g, '$1'),
+        ) as { packages?: Record<string, unknown> };
+        for (const name of direct) {
+          const entry = lock.packages?.[name] ?? lock.packages?.[`${name}@`];
+          if (!Array.isArray(entry) || typeof entry[0] !== 'string') {
+            throw new Error(`bun.lock has no packages entry for ${name}`);
+          }
+          resolved.set(name, entry[0].slice(entry[0].lastIndexOf('@') + 1));
+        }
+        return resolved;
+      }
+
+      /**
+       * The acceptance this whole fix exists for: an e2e once installed a
+       * package two minutes after it was published, before npm's CDN served the
+       * tarball. Every third-party version the emitted cooldown resolved must
+       * be at least a day old, checked against the real registry.
+       *
+       * @param project - The project the emitted file installed
+       * @param tool - Which installer's lockfile to read
+       */
+      async function assertResolvedVersionsAreDayOld(
+        project: string,
+        tool: 'npm' | 'bun',
+      ): Promise<void> {
+        const resolved = await resolvedVersionsOf(project, tool);
+        expect(resolved.size, 'no third-party direct dependency to check').toBeGreaterThan(0);
+        for (const [name, version] of resolved) {
+          const times = await fetchPublishTimes(name);
+          const published = times[version];
+          expect(
+            published,
+            `${name}@${version}: the packument records no publish time`,
+          ).toBeDefined();
+          const age = Date.now() - Date.parse(published!);
+          expect(
+            age,
+            `${name}@${version} was published ${Math.round(age / 60_000)} minutes ago; ` +
+              'the emitted cooldown must resolve only versions at least a day old',
+          ).toBeGreaterThanOrEqual(86_400_000);
+        }
+      }
+
+      it(
+        'installs an npm project under a policy that would otherwise refuse every version',
+        { skip: noNpm, timeout: 900_000 },
+        async () => {
+          // The same reproduction as the Deno case above: the overlay stamps the
+          // tree's own packs as published NOW, and leg 1 raises the cooldown to
+          // ten years with NO framework exclusion, so every version is "too new"
+          // and the refusal is deterministic forever. The scaffold's own emitted
+          // `.npmrc` — whose `@setu-ts/*` exclusion is what a fresh install leans
+          // on — is then restored for leg 2.
+          expect(await run(['new', 'shop', '--runtime', 'node'])).toBe(0);
+          const project = `${root}/shop`;
+
+          // What the scaffold actually emitted, asserted here rather than only in
+          // the unit test: the two legs below prove the VALUE has the effect, and
+          // this line is what ties that to the bytes the CLI writes.
+          const emitted = await nodeFs.readFile(`${project}/.npmrc`, 'utf8');
+          expect(emitted).toBe(renderReleaseAgeNpmrc());
+
+          const overlay = await startOverlay('now');
+          try {
+            // Ten years in days, with no exclusion. Without this leg the second
+            // one proves nothing: an install that succeeds under a policy that
+            // was never going to refuse anything is not evidence that the
+            // emitted file does the work.
+            await setNpmrc(project, 'min-release-age=3650\n');
+            const refused = await installRetry(project, 'npm', overlay);
+            expect(refused.code, refused.output).not.toBe(0);
+            expect(refused.output).toContain('No versions available');
+
+            // What the CLI actually emits. Expected to SUCCEED, through the
+            // retrying runner, while a real refusal is still returned on its
+            // first attempt.
+            await setNpmrc(project, emitted);
+            const allowed = await installRetry(project, 'npm', overlay);
+            expect(allowed.code, allowed.output).toBe(0);
+            expect(allowed.output).not.toContain('No versions available');
+
+            // The acceptance this fix exists for: a version published minutes
+            // ago must not have been resolved. The lockfile names what npm chose;
+            // the real registry's publish times say how old it is.
+            await assertResolvedVersionsAreDayOld(project, 'npm');
+          } finally {
+            await overlay.close();
+          }
+        },
+      );
+
+      it(
+        'installs a Bun project under a policy that would otherwise refuse every version',
+        { skip: noNpm || !hasBun, timeout: 900_000 },
+        async () => {
+          // The Bun twin of the npm case above: leg 1 sets a ten-year cooldown
+          // with NO exclusion list (Bun matches exclude names exactly, so a
+          // removed list exempts nothing), leg 2 restores the emitted bunfig.toml
+          // whose per-package list exempts the framework.
+          expect(await run(['new', 'shop', '--runtime', 'bun'])).toBe(0);
+          const project = `${root}/shop`;
+
+          // What the scaffold actually emitted, asserted here rather than only in
+          // the unit test: the two legs below prove the VALUE has the effect, and
+          // this line is what ties that to the bytes the CLI writes.
+          const emitted = await nodeFs.readFile(`${project}/bunfig.toml`, 'utf8');
+          expect(emitted).toBe(`[install]\n${renderReleaseAgeBunInstall()}`);
+
+          const overlay = await startOverlay('now');
+          try {
+            // Ten years in seconds, with no `minimumReleaseAgeExcludes`.
+            await setBunfig(project, '[install]\nminimumReleaseAge = 315360000\n');
+            const refused = await installRetry(project, 'bun', overlay);
+            expect(refused.code, refused.output).not.toBe(0);
+            expect(refused.output).toContain('blocked by minimum-release-age');
+
+            // What the CLI actually emits. Expected to SUCCEED, through the
+            // retrying runner, while a real refusal is still returned on its
+            // first attempt.
+            await setBunfig(project, emitted);
+            const allowed = await installRetry(project, 'bun', overlay);
+            expect(allowed.code, allowed.output).toBe(0);
+            expect(allowed.output).not.toContain('blocked by minimum-release-age');
+
+            // The acceptance this fix exists for: a version published minutes
+            // ago must not have been resolved. The lockfile names what Bun chose;
+            // the real registry's publish times say how old it is.
+            await assertResolvedVersionsAreDayOld(project, 'bun');
+          } finally {
+            await overlay.close();
+          }
+        },
       );
     });
 

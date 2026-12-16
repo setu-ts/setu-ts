@@ -197,6 +197,12 @@ readable file of at most 1 MiB, and a dry run cannot tell that a move crosses de
 `would move` for a file the real run then refuses and rolls back — keep such assets on the same
 device as `apps/`.
 
+On a Bun project, `adopt` writes the workspace's root `bunfig.toml`, replacing the one `setu new`
+generated. It keeps one whose `[install]` table already has `linker = "hoisted"`, a finite positive
+`minimumReleaseAge` and every `@setu-ts` package in `minimumReleaseAgeExcludes`, and otherwise
+refuses before the first move, naming the first setting that is missing or wrong, or why the file
+cannot be read as TOML.
+
 Rollback covers SIGINT (Ctrl+C, exit 130), SIGTERM (exit 143), SIGHUP (exit 129) and caught errors:
 each signal aborts the run of any command but those named below and removes the files it wrote. A
 second signal ends the run at once with the first signal's status. Inside a file transaction — a

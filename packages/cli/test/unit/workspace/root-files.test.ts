@@ -10,9 +10,11 @@ import {
   TRANSPORT_README_MARKERS,
 } from '../../../src/workspace/root-files.ts';
 import { frameworkSpecifier } from '../../../src/templates/framework-specifier.ts';
+import { renderReleaseAgeNpmrc } from '../../../src/templates/root-settings.ts';
 import { WORKSPACE_MANIFEST, WORKSPACE_VERSION } from '../../../src/workspace/manifest.ts';
 import { brokerSpec } from '../../../src/workspace/transport.ts';
 import { workspaceProfile } from '../../../src/workspace/runtime-profile.ts';
+import { BUN_WORKSPACE_CONFIG } from '../../../src/workspace/library.ts';
 
 /** The default transport every existing assertion was written against. */
 const HTTP = brokerSpec('memory');
@@ -72,8 +74,29 @@ describe('workspaceRootFiles', () => {
       expect(ignored).toContain('apps/*/build/');
       expect(ignored.includes('apps/*/dist/')).toBe(runtime !== 'deno');
       expect(files.find((file) => file.path === 'bunfig.toml')?.contents).toBe(
-        runtime === 'bun' ? '[install]\nlinker = "hoisted"\n' : undefined,
+        runtime === 'bun' ? BUN_WORKSPACE_CONFIG : undefined,
       );
+    }
+  });
+  it('carries the dependency-age cooldown at a Node root, and neither file at a Bun or Deno root', () => {
+    // npm reads the ROOT .npmrc when installing from a member directory, so a
+    // Node workspace root carries the cooldown once for every member; a Bun
+    // root's cooldown lives inside its bunfig.toml, and a Deno root's inside its
+    // deno.json — no root needs the other toolchain's file.
+    for (const runtime of ['node', 'bun', 'deno'] as const) {
+      const files = workspaceRootFiles('acme', 3000, HTTP, workspaceProfile(runtime));
+      const npmrc = files.find((file) => file.path === '.npmrc');
+      const bunfig = files.find((file) => file.path === 'bunfig.toml');
+      if (runtime === 'node') {
+        expect(npmrc?.contents).toBe(renderReleaseAgeNpmrc());
+        expect(bunfig).toBeUndefined();
+      } else if (runtime === 'bun') {
+        expect(bunfig?.contents).toBe(BUN_WORKSPACE_CONFIG);
+        expect(npmrc).toBeUndefined();
+      } else {
+        expect(npmrc).toBeUndefined();
+        expect(bunfig).toBeUndefined();
+      }
     }
   });
   // M122: the root's test, build and deploy, measured per toolchain; the root manifest is

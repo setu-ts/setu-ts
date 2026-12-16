@@ -8,7 +8,7 @@ import {
   WORKSPACE_MANIFEST,
   WORKSPACE_VERSION,
 } from '../../src/workspace/manifest.ts';
-import { LIBS_GLOB } from '../../src/workspace/library.ts';
+import { BUN_WORKSPACE_CONFIG, LIBS_GLOB } from '../../src/workspace/library.ts';
 import { ROOT_MANIFEST } from '../../src/workspace/root-manifest.ts';
 import { workspaceProfile } from '../../src/workspace/runtime-profile.ts';
 import type { TargetRuntime } from '../../src/constants.ts';
@@ -70,6 +70,9 @@ describe('runLibraryCommand', () => {
     for (const setting of [
       undefined,
       '[install]\nlinker = "hoisted"\n',
+      // The file this CLI writes today: hoisted layout AND the release-age
+      // cooldown — an existing root carrying both is already satisfied.
+      BUN_WORKSPACE_CONFIG,
       '[install]\nlinker = "isolated"\n',
       '[install]\ncache = true\n',
     ]) {
@@ -84,8 +87,12 @@ describe('runLibraryCommand', () => {
       if (refused) {
         expect(h.err.text()).toContain('linker = "hoisted"');
         expect(h.fs.writes).toEqual(before);
+      } else if (setting === undefined) {
+        // A missing file is created with the planner's own content, cooldown
+        // included — a member installing from the root inherits both.
+        expect(h.fs.read('/acme/bunfig.toml')).toBe(BUN_WORKSPACE_CONFIG);
       } else {
-        expect(h.fs.read('/acme/bunfig.toml')).toBe('[install]\nlinker = "hoisted"\n');
+        expect(h.fs.read('/acme/bunfig.toml')).toBe(setting);
       }
     }
   });

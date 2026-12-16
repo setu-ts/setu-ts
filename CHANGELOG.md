@@ -1264,6 +1264,19 @@ All notable changes to this project are documented here. The format follows
 - **cli** (M143e, !19) — The generated `setu.config.ts` and `src/` read `process.env` on every
   runtime; generated Deno output passes `deno fmt --check`, and a gRPC member's `src/gen/` joins the
   workspace root's fmt and lint excludes.
+- **cli** (!33) — New npm (Node, Workers) and Bun projects install only dependency versions at least
+  one day old, as Deno projects already did, with the framework exempt: npm's `min-release-age`
+  needs 11.17 or later (npm 10 ignores the keys), and Bun's `minimumReleaseAge` lists the framework
+  packages by exact name because it has no glob
+  ([upgrade step](docs/upgrading.md#min-release-age-and-minimumreleaseage-in-new-npm-and-bun-projects)).
+- **cli** (!33) — `setu adopt` replaces the generated root `bunfig.toml` with the workspace's, keeps
+  one that already carries the workspace settings, and refuses any other; `generate library` now
+  reads `bunfig.toml` with a TOML parser, so a file with a multiline string is no longer refused as
+  ambiguous.
+- **Tooling** (!33) — The repository's own installs set the same one-day cooldown explicitly: pnpm's
+  `minimumReleaseAge` in `pnpm-workspace.yaml` (every `@setu-ts` dependency there is a workspace
+  link, so nothing is exempt), the compat suite's `.npmrc` and `bunfig.toml`, and the Deno lane's
+  `minimumDependencyAge`.
 
 ### Security
 

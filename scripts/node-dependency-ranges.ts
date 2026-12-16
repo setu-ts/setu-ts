@@ -30,6 +30,7 @@ export const EXTERNAL_RANGES: Readonly<Record<string, string>> = {
   '@modelcontextprotocol/client': '^2.4.0',
   esbuild: '~0.28.0',
   prettier: '^3.9.10',
+  'smol-toml': '^1.9.1',
   tsx: '^4.23.0',
   typescript: '6.0.3',
   vitest: '5.0.3',
