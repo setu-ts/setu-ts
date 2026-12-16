@@ -1,4 +1,5 @@
 /** Plain diagnostic rendering; generate's historic stderr stays pinned. @module */
+import type { BarrelHoldReason } from './barrel-hold.ts';
 import type { Finding, ProjectDiagnosis } from './diagnose.ts';
 import { findingId, findingPath } from './ids.ts';
 import { STARTER_SEAMS, starterSeamLiteral } from '../templates/seam.ts';
@@ -156,6 +157,47 @@ function lines(finding: Finding): readonly string[] {
         '  Restore a regular, classifiable barrel under 1 MiB, then run `setu sync`.',
       ];
     case 'artifact-unreadable':
+      // One rendering for every link the walk refuses — an existing file, an
+      // existing directory or a dangling name — so the text never says which:
+      // that would tell a pull request whether its outside target exists and
+      // what it is. The wording stays true for an inside directory link too,
+      // which this reason also covers, and names no command: `check`,
+      // `generate` and `sync` all print this finding.
+      if (f.reason === 'link-refused')
+        return [
+          `Skipped ${escapeName(f.path)}: it is a link, so it is not read.`,
+          '  Replace the link with the file or directory it points at, or silence this finding in .setu-ts/check.json.',
+        ];
+      // A name the writer refuses on every platform (one containing a
+      // backslash below the project root) is the path itself, not a link.
+      if (f.reason === 'unsafe-name')
+        return [
+          `Skipped ${escapeName(f.path)}: its path contains a backslash, which names a different file on each platform, so it is not read.`,
+          '  Rename it without the backslash, or silence this finding in .setu-ts/check.json.',
+        ];
+      // Only a module's own index or `.module.ts` carries `outside-link`: its
+      // read is refused before it is opened, and one wording covers every
+      // refused target — an outside file, an outside directory or a dangling
+      // name — so the line never says which and says nothing false about a
+      // link whose target is gone.
+      if (f.reason === 'outside-link')
+        return [
+          `Skipped ${escapeName(f.path)}: it is a link that does not resolve to a file inside the project, so it is not read.`,
+          '  Replace the link with the file or directory it points at, or silence this finding in .setu-ts/check.json.',
+        ];
+      // Module evidence that is listed but cannot be classified: one readable
+      // sentence per reason, naming no command — check, generate and add all
+      // print this finding.
+      if (f.reason === 'not-a-file' && f.path.startsWith('src/modules/'))
+        return [
+          `Skipped ${escapeName(f.path)}: it is not a regular file, so whether it wires the module cannot be checked.`,
+          '  Restore a regular file at that path, or silence this finding in .setu-ts/check.json.',
+        ];
+      if (f.reason === 'unclassifiable' && f.path.startsWith('src/modules/'))
+        return [
+          `Skipped ${escapeName(f.path)}: it cannot be inspected, so whether it wires the module cannot be checked.`,
+          '  Restore a readable file at that path, or silence this finding in .setu-ts/check.json.',
+        ];
       if (['unsafe-directory', 'depth-limit', 'unreadable-directory'].includes(f.reason))
         return [
           `Skipped directory ${escapeName(f.path)}: ${f.reason === 'unsafe-directory' ? 'its path cannot be verified without following a link inside the project' : f.reason === 'depth-limit' ? 'it exceeds the scan limit of 8 subdirectories' : 'it cannot be read'}.`,
@@ -222,12 +264,12 @@ function lines(finding: Finding): readonly string[] {
     case 'page-unreadable':
       return [
         `Cannot read the imports of ${escapeName(f.path)}, so whether it imports kernel code by value cannot be checked.`,
-        '  It is over 1 MiB, cannot be parsed or read, sits past 32 directory levels or 4096 directories, or is reached through a symlink leaving app/. Fix that, or silence this finding in .setu-ts/check.json.',
+        '  It is over 1 MiB, cannot be parsed or read, sits past 32 directory levels or 4096 directories, is reached through a symlink leaving app/, or app/ itself resolves outside the project (or the real path of the project cannot be resolved); the named file may be a shared module that is past the 512th, placed outside src/shared/ by a symlink, or under a src/shared/ that resolves outside the project. Fix that, or silence this finding in .setu-ts/check.json.',
       ];
     case 'unresolved-import':
       return [
-        `${escapeName(f.path)} imports ${escapeName(f.specifier)}, which does not exist.`,
-        '  Run `setu sync` to rewrite it from the files present, or restore the file.',
+        `${escapeName(f.path)} imports ${escapeName(f.specifier)}, which does not resolve to a file inside src/.`,
+        `  ${unresolvedImportRemedy(f.path)}`,
       ];
     case 'duplicate-name':
       return [
@@ -257,6 +299,28 @@ const PAGE_IMPORT_REASONS = {
   'shared-import': 'by value',
   unresolved: 'by value',
 } as const;
+
+/**
+ * The remedy for an unresolved import (setu.E015), by the kind of file that
+ * holds it: `setu sync` never edits `setu.config.ts`, only re-points a
+ * class-based declaration's controller or service that moved within its
+ * module, and rewrites a module index only while it starts with the CLI-owned
+ * marker line. Which unreadable paths hold a barrel back differs by barrel
+ * (barrel-hold.ts, managed-files.ts), so the remedy does not list them: the
+ * setu.E013 or setu.E004 printed beside it names the path.
+ *
+ * @param path - The project-relative file holding the import
+ * @returns The remedy line, without its indent
+ */
+function unresolvedImportRemedy(path: string): string {
+  if (path === 'setu.config.ts')
+    return 'Restore the file it names — `setu sync` writes a missing barrel while its family has files, unless a setu.E013 or setu.E004 printed with it names a path it cannot read — or point it at a file inside src/; sync never edits setu.config.ts.';
+  if (path.endsWith('.module.ts'))
+    return 'Point it at a file inside src/; `setu sync` re-points only a controller or service that moved within the module, and none while a path in the module cannot be read or the new path has a quote, backslash or line break an import cannot carry (it names that path).';
+  if (/^src\/modules\/[^/]+\/index\.ts$/.test(path))
+    return "Run `setu sync` to rewrite it from the files present if it starts with setu's CLI-owned marker line, or point it at a file inside src/; sync leaves it as it is while a path it depends on cannot be read, and the setu.E013 or setu.E004 printed with it names that path.";
+  return 'Run `setu sync` to rewrite it from the files present, or point it at a file inside src/; sync leaves it as it is while a path it depends on cannot be read, and the setu.E013 or setu.E004 printed with it names that path.';
+}
 
 /** Renders the generator's pre-write reports or its planned-barrel/module notices. */
 export function renderGenerateFindings(
@@ -392,6 +456,104 @@ export function refuseDuplicateNames(
       );
     }
   return found;
+}
+
+/**
+ * Refuses a command that targets a module whose recognition evidence is
+ * refused: the module stays listed with its activation unknown, so nothing
+ * may be written into it or named after it. The module's own refused paths
+ * print in the words the check finding prints — one wording, no new one.
+ *
+ * @param diagnosis - The project's diagnosis
+ * @param module - The module the command targets
+ * @param error - The command's error channel
+ * @returns True when the module is held and the command must stop
+ */
+export function refuseHeldModule(
+  diagnosis: ProjectDiagnosis,
+  module: string,
+  error: (line: string) => void,
+): boolean {
+  if (!diagnosis.recognitionRefused.includes(module)) return false;
+  error(
+    `Module "${escapeName(module)}" is held: its recognition evidence is refused (setu.E013), so whether it is activated cannot be checked.`,
+  );
+  const moduleDir = `src/modules/${module}`;
+  for (const finding of diagnosis.findings)
+    if (
+      finding.kind === 'artifact-unreadable' &&
+      (finding.path === moduleDir || finding.path.startsWith(`${moduleDir}/`))
+    )
+      for (const line of lines(finding)) error(line);
+  error('Nothing was written.');
+  return true;
+}
+
+/**
+ * How one hold cause reads in a generator's hold line: the check finding's own
+ * wording for the same cause, so no second wording exists for it.
+ *
+ * @param reason - The blocking path and its cause
+ * @returns The phrase naming the path and why it blocks
+ */
+function holdReasonPhrase(reason: BarrelHoldReason): string {
+  const path = escapeName(reason.path);
+  switch (reason.cause) {
+    case 'missing-index':
+      // The planner records on the reason whether `setu sync` restores the
+      // file in the same run it plans a barrel (`syncRestores`): a module
+      // index whose own plan is a rewrite — no refused path under its
+      // module. A held index is not restored, and sync never writes a
+      // `<m>.module.ts`, so neither says "restores".
+      return reason.syncRestores === true
+        ? `${path} is missing; setu sync restores it`
+        : `${path} is missing`;
+    case 'not-a-file':
+      return `${path} is not a regular file`;
+    case 'unclassifiable':
+      return `${path} cannot be inspected`;
+    case 'link-refused':
+    case 'symbolic-link':
+      return `${path} is a link, so it is not read`;
+    case 'outside-link':
+      return `${path} is a link that does not resolve to a file inside the project, so it is not read`;
+    case 'unsafe-name':
+      return `${path} contains a backslash, which names a different file on each platform, so it is not read`;
+    case 'unsafe-directory':
+      return `${path} cannot be verified without following a link inside the project`;
+    case 'depth-limit':
+      return `${path} exceeds the scan limit of 8 subdirectories`;
+    case 'unreadable-directory':
+      return `${path} cannot be read`;
+    case 'too-large':
+      return `${path} is over the 1 MiB read limit`;
+  }
+}
+
+/**
+ * Prints the one line a generator prints when the shared hold rule leaves a
+ * module barrel unchanged: the barrel, each blocking path and why, that the
+ * new module, route or view is not active yet, and the next step. The refused
+ * evidence itself also prints through the check findings it belongs to.
+ * `setu sync` prints its own findings and no such line.
+ *
+ * @param barrel - The barrel the writer left unchanged, relative to the root
+ * @param reasons - One reason per blocking path, from the shared hold rule
+ * @param added - What the run generated: the schematic kind and its name
+ * @param error - The command's error channel
+ */
+export function renderHeldBarrel(
+  barrel: string,
+  reasons: readonly BarrelHoldReason[],
+  added: { readonly kind: string; readonly name: string },
+  error: (line: string) => void,
+): void {
+  const phrases = reasons.map(holdReasonPhrase);
+  error(
+    `Held ${escapeName(barrel)}: ${phrases.join('; ')}. The new ${escapeName(
+      added.kind,
+    )} "${escapeName(added.name)}" is not active yet: run setu sync after fixing the named path.`,
+  );
 }
 
 /**

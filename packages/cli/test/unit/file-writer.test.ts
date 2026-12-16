@@ -3,6 +3,7 @@ import { createFakeFs } from '../fixtures/fake-fs.ts';
 import type { IFileSystem } from '@setu-ts/common';
 import {
   assertInsideProject,
+  assertRealPathInside,
   classifyFiles,
   dirName,
   findExisting,
@@ -552,6 +553,60 @@ describe('assertInsideProject (M101f re-audit N9/N10)', () => {
       ),
     ).rejects.toBeInstanceOf(PathEscapesProjectError);
     expect(fs.writes).toEqual([]);
+  });
+});
+
+describe('assertRealPathInside', () => {
+  const base = { ...createFakeFs({ '/p/a.ts': 'a' }) };
+
+  it('accepts a regular file that resolves inside the root', async () => {
+    await expect(assertRealPathInside(base, '/p', '/p/a.ts')).resolves.toBe('/p/a.ts');
+  });
+
+  it('refuses a backslash below the root before resolving anything (N11)', async () => {
+    // Refused by the name rule before any realPath call, so what the path
+    // would resolve to once its separators are rewritten cannot decide the
+    // answer — the same rule the writer applies.
+    const realPath: string[] = [];
+    const readdir: string[] = [];
+    const recording: IFileSystem = {
+      ...base,
+      realPath: (path) => {
+        realPath.push(path);
+        return base.realPath!(path);
+      },
+      readdir: (path) => {
+        readdir.push(path);
+        return base.readdir(path);
+      },
+    };
+    await expect(assertRealPathInside(recording, '/p', '/p/bs\\x/f.ts')).rejects.toThrow(
+      'backslash',
+    );
+    expect(realPath).toEqual([]);
+    expect(readdir).toEqual([]);
+  });
+
+  it('refuses a path that resolves outside the root', async () => {
+    const linked: IFileSystem = {
+      ...base,
+      realPath: (path) =>
+        path === '/p/a.ts' ? Promise.resolve('/elsewhere/a.ts') : base.realPath!(path),
+    };
+    await expect(assertRealPathInside(linked, '/p', '/p/a.ts')).rejects.toBeInstanceOf(
+      PathEscapesProjectError,
+    );
+  });
+
+  it('refuses a target lexically outside the root, including through ..', async () => {
+    await expect(assertRealPathInside(base, '/p', '/q/a.ts')).rejects.toThrow(
+      'resolves to /q/a.ts outside /p',
+    );
+    await expect(assertRealPathInside(base, '/p', '/p/../q/a.ts')).rejects.toThrow('outside /p');
+  });
+
+  it('answers the root itself as its own prefix', async () => {
+    await expect(assertRealPathInside(base, '/', '/p/a.ts')).resolves.toBe('/p/a.ts');
   });
 });
 

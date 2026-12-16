@@ -304,7 +304,10 @@ describe('directory link handling', () => {
     };
     const scan = await readArtifactNames(fs, '/app', CONTROLLERS);
     expect(scan.names).toEqual(['orders']);
-    expect(scan.unreadable).toEqual([{ path: 'src/controllers/self', reason: 'unsafe-directory' }]);
+    // One reason for every link the walk refuses: a self-link stat that fails
+    // and a link that resolves answer the same, so the output never says
+    // whether the outside target exists.
+    expect(scan.unreadable).toEqual([{ path: 'src/controllers/self', reason: 'link-refused' }]);
   });
 
   for (const root of ['src/controllers', 'src/modules/shipment']) {
@@ -326,7 +329,10 @@ describe('directory link handling', () => {
         };
         const scan = await readArtifactNames(fs, '/app', { ...CONTROLLERS, dir: root });
         expect(scan.names).toEqual(['tracking']);
-        expect(scan.unreadable).toEqual([{ path: `${root}/linked`, reason: 'unsafe-directory' }]);
+        // A directory link refused at its entry answers like every refused
+        // link: one neutral reason, whether the target is inside, outside or
+        // the directory itself.
+        expect(scan.unreadable).toEqual([{ path: `${root}/linked`, reason: 'link-refused' }]);
         expect(listed).not.toContain(`/app/${root}/linked`);
       });
     }
@@ -388,9 +394,9 @@ describe('directory link handling', () => {
       const result = await diagnoseProject(fs, '/app', new Set());
       const lines: string[] = [];
       renderGenerateFindings(result, (line) => lines.push(line));
-      expect(lines).toContain(
-        `Skipped directory src/controllers/${name}: its path cannot be verified without following a link inside the project.`,
-      );
+      // An entry refused for a link prints the neutral link wording, in
+      // generate's guidance too: it may not say whether the target exists.
+      expect(lines).toContain(`Skipped src/controllers/${name}: it is a link, so it is not read.`);
       expect(base.projectWrites).toEqual([]);
     }
   });
@@ -425,7 +431,11 @@ export const registerGeneratedRoutes = registerOrdersRoutes;
           error: (line) => errors.push(line),
         }),
       ).toBe(1);
-      expect(errors.join('\n')).toContain(`Skipped directory src/controllers/${folder}`);
+      // The hold survives the neutral link wording: sync still leaves the
+      // incomplete family's barrel exactly as it is.
+      expect(errors.join('\n')).toContain(
+        `Skipped src/controllers/${folder}: it is a link, so it is not read.`,
+      );
       expect(base.read('/app/src/controllers/index.ts')).toBe(barrel);
       syntax(base.read('/app/src/controllers/index.ts'));
       expect(base.projectWrites).toEqual([]);

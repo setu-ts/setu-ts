@@ -21,7 +21,7 @@ import {
 } from '../workspace/manifest.ts';
 import { EXIT_ERROR, EXIT_OK, EXIT_USAGE, VERSION } from '../constants.ts';
 import { escapeName } from '../utils/names.ts';
-import { isMissingPath } from '../utils/filesystem-errors.ts';
+import { isFileSystemFailure, isMissingPath } from '../utils/filesystem-errors.ts';
 import { detectPlugins } from '../utils/plugin-detector.ts';
 import { diagnoseProject, type Finding } from '../diagnostics/diagnose.ts';
 import { readSilence } from '../diagnostics/silence.ts';
@@ -169,20 +169,6 @@ export async function forEachProject(
     code = Math.max(code, await run(memberDir, memberDeps));
   }
   return code;
-}
-
-/**
- * True when `error` is a filesystem-level failure — it carries an errno-style
- * `code` that is not the bounded reader's own encoding refusal — as opposed to
- * the reader's refusals, which are plain errors naming the path plus the
- * decoder's invalid-UTF-8 `TypeError`. The stale-brief gate stays quiet about
- * the refusals and lets filesystem failures surface; matched by code, never by
- * message text.
- */
-function isFileSystemFailure(error: unknown): boolean {
-  if (!(error instanceof Error) || !('code' in error) || typeof error.code !== 'string')
-    return false;
-  return error.code !== 'ERR_ENCODING_INVALID_ENCODED_DATA';
 }
 
 /**

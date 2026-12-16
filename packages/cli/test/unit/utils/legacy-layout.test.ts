@@ -9,9 +9,13 @@
  * @module
  */
 
+import * as nodeFs from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 
+import { createNodeRuntimeServices } from '@setu-ts/runtime';
 import { createFakeFs } from '../../fixtures/fake-fs.ts';
+import { tempDir } from '../../../../../test/node-helpers.ts';
+import { diagnoseProject } from '../../../src/diagnostics/diagnose.ts';
 import {
   LEGACY_HTTP_DIR,
   legacyLayoutNotice,
@@ -25,6 +29,16 @@ describe('readLegacyHttpFiles', () => {
       '/app/src/routes/index.ts': 'export {};',
       '/app/src/routes/orders.routes.ts': 'export {};',
     });
+
+    expect(await readLegacyHttpFiles(fs, '/app')).toEqual(['index.ts', 'orders.routes.ts']);
+  });
+
+  it('lists the same files on a filesystem without realPath, with no containment to verify', async () => {
+    const fs = createFakeFs({
+      '/app/src/routes/index.ts': 'export {};',
+      '/app/src/routes/orders.routes.ts': 'export {};',
+    });
+    delete (fs as { realPath?: unknown }).realPath;
 
     expect(await readLegacyHttpFiles(fs, '/app')).toEqual(['index.ts', 'orders.routes.ts']);
   });
@@ -53,6 +67,56 @@ describe('readLegacyHttpFiles', () => {
     });
 
     expect(await readLegacyHttpFiles(fs, '/app')).toEqual(['alpha.routes.ts', 'zeta.routes.ts']);
+  });
+});
+
+describe('readLegacyHttpFiles through links', () => {
+  it('lists nothing when src/routes is a link to an outside directory, whatever it holds', async () => {
+    const seen: string[][] = [];
+    const printed: string[] = [];
+    for (const files of [['a.ts'], []]) {
+      const root = await tempDir({ prefix: 'legacy-link-' });
+      try {
+        const project = `${root}/project`;
+        await nodeFs.mkdir(`${project}/src`, { recursive: true });
+        await nodeFs.mkdir(`${root}/outside/routes`, { recursive: true });
+        for (const file of files)
+          await nodeFs.writeFile(`${root}/outside/routes/${file}`, 'export {};\n');
+        await nodeFs.symlink(`${root}/outside/routes`, `${project}/src/routes`);
+        const fs = createNodeRuntimeServices().fs!;
+
+        const listed = await readLegacyHttpFiles(fs, project);
+
+        // An outside directory is refused before the listing, so a link that
+        // resolves to a directory holding files and an empty one answer the
+        // same, and no outside name can reach the E010 notice.
+        expect(listed).toEqual([]);
+        seen.push([...listed]);
+        const diagnosis = await diagnoseProject(fs, project, new Set());
+        expect(diagnosis.findings.some((finding) => finding.kind === 'legacy-layout')).toBe(false);
+        printed.push(JSON.stringify(diagnosis.findings));
+      } finally {
+        await nodeFs.rm(root, { recursive: true, force: true });
+      }
+    }
+    expect(seen[0]).toEqual(seen[1]);
+    expect(printed[0]).toEqual(printed[1]);
+  });
+
+  it('still lists an ordinary src/routes directory on a real filesystem', async () => {
+    const root = await tempDir({ prefix: 'legacy-real-' });
+    try {
+      const project = `${root}/project`;
+      await nodeFs.mkdir(`${project}/src/routes`, { recursive: true });
+      await nodeFs.writeFile(`${project}/src/routes/orders.routes.ts`, 'export {};\n');
+      const fs = createNodeRuntimeServices().fs!;
+
+      // The containment check passes for a real directory inside the project,
+      // so the un-migrated layout is still reported.
+      expect(await readLegacyHttpFiles(fs, project)).toEqual(['orders.routes.ts']);
+    } finally {
+      await nodeFs.rm(root, { recursive: true, force: true });
+    }
   });
 });
 

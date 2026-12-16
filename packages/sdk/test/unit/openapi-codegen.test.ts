@@ -2028,6 +2028,24 @@ describe('typed error responses (X11-7)', () => {
     );
   });
 
+  it('reads a declared 2xx binary body even when the operation also declares a redirect', () => {
+    // The followed target is typed unknown, but the 2xx body the operation DOES
+    // describe must still be read: without `binaryResponse` the client parses only
+    // JSON, and a declared `200 application/pdf` would come back with no `data`.
+    const out = generateOpenApiClient(
+      errDoc({
+        '200': {
+          description: 'OK',
+          content: { 'application/pdf': { schema: { type: 'string' } } },
+        },
+        '302': { description: 'Found' },
+      }),
+    );
+
+    expect(out).toContain('Promise<ClientResponse<unknown>>');
+    expect(out).toContain('binaryResponse: true,');
+  });
+
   it('keeps an arm for every auto-follow redirect status', () => {
     for (const status of ['301', '302', '303', '307', '308']) {
       const out = generateOpenApiClient(errDoc({ [status]: { description: 'Redirect' } }));

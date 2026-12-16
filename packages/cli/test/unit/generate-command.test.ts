@@ -23,6 +23,25 @@ it('X93-10 reports a listing-only service in the pre-write warning', async () =>
   expect(h.err.text()).not.toContain('nothing registers it');
 });
 
+it('prints the refused-link finding a barrel rewrite would otherwise drop silently', async () => {
+  const h = harness({
+    '/app/src/controllers/linked/orders.controller.ts': 'export function registerOrdersRoutes() {}',
+  });
+  // The fake always installs realPath (it resolves a path to itself when it
+  // exists), so the bind below cannot see undefined.
+  const base = h.fs.realPath!.bind(h.fs);
+  h.fs.realPath = (path: string) =>
+    path === '/app/src/controllers/linked' ? Promise.resolve('/outside/linked') : base(path);
+  const code = await h.run(['controller', 'extra']);
+  // The same line `setu check` prints for the refused link: the rewrite that
+  // leaves the linked artifact out of the barrel is never silent.
+  expect(h.err.text()).toContain(
+    'Skipped src/controllers/linked: it is a link, so it is not read.',
+  );
+  expect(code).toBe(0);
+  expect(h.fs.read('/app/src/controllers/extra.controller.ts')).toContain('registerExtraRoutes');
+});
+
 it('dry-run collision refuses without writing, promising no write it would not perform', async () => {
   const h = harness({ '/app/src/services/widget.service.ts': 'mine' });
   expect(await h.run(['service', 'widget', '--dry-run'])).toBe(1);

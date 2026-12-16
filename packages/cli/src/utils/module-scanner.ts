@@ -10,11 +10,13 @@
  * @module
  */
 
-import { walkArtifactFiles } from './artifact-walk.ts';
+import { walkArtifactFiles, type IUnreadableDirectory } from './artifact-walk.ts';
 import type { IFileSystem } from '@setu-ts/common';
 
 import {
   assertInsideProject,
+  assertRealPathInside,
+  dirName,
   joinPath,
   MAX_EXISTING_FILE_BYTES,
   PathEscapesProjectError,
@@ -47,6 +49,23 @@ export interface SkippedModule {
   readonly missing: string;
 }
 
+/**
+ * Why one piece of module recognition evidence was refused, or one directory
+ * left unscanned. `outside-link` is kept for the module's own activation file
+ * (its `index.ts` or class-based `.module.ts`), whose link is refused before
+ * any read; the other reasons come from the evidence probe and the walk it
+ * shares with the artifact scans.
+ */
+type ScanRefusal =
+  | 'unsafe-directory'
+  | 'outside-link'
+  | 'depth-limit'
+  | 'unreadable-directory'
+  | 'link-refused'
+  | 'unsafe-name'
+  | 'not-a-file'
+  | 'unclassifiable';
+
 /** The usable modules plus legacy generated modules that need migration. */
 export interface ModuleScan {
   /** Valid module directory names, sorted. */
@@ -63,19 +82,109 @@ export interface ModuleScan {
    */
   readonly rejected: readonly string[];
   /** Directories that could not be safely scanned. */
-  readonly unreadable?: readonly { readonly path: string; readonly reason: 'unsafe-directory' }[];
+  readonly unreadable?: readonly {
+    readonly path: string;
+    readonly reason: ScanRefusal;
+  }[];
+  /**
+   * Modules kept listed because a link refused a piece of their recognition
+   * evidence — the activation file itself, a controller or token beside it, or
+   * the walk below it — so their activation is unknown. Each refused path is
+   * in {@linkcode ModuleScan.unreadable}; while any module is here, the
+   * aggregate activation barrel holds back from planning and rewriting.
+   */
+  readonly recognitionRefused?: readonly string[];
 }
 
 /** Evidence about a file the activation barrel would import. */
-type ExportStatus = 'exported' | 'missing' | 'missing-export';
+type ExportStatus = 'exported' | 'missing-export';
 
-/** Read only regular files under the cap, distinguishing absence from bad evidence. */
+/**
+ * How one piece of module recognition evidence exists at its path.
+ */
+export type Evidence =
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'file' }
+  | {
+      readonly kind: 'refused';
+      /** `link-refused` cannot be resolved inside the project; the others describe a listed name that is not a readable regular file. */
+      readonly reason: 'link-refused' | 'not-a-file' | 'unclassifiable';
+    };
+
+/**
+ * Classifies one piece of module recognition evidence at its path.
+ *
+ * Absence is decided by the evidence directory's own listing, so a committed
+ * link whose target is gone is NOT absence: the name is listed, and the probe
+ * refuses it — whether a module is recognised never turns on whether a link's
+ * target exists. A listed name is resolved through {@linkcode
+ * assertRealPathInside}, so a link that leaves the project, dangles or cannot
+ * be resolved is refused without being read or followed further; one that
+ * resolves inside the project is then `stat`ed, and only a regular file is
+ * evidence a barrel can import. A directory, a FIFO, and a listed name that
+ * cannot be probed are refused too, never answered as absent.
+ *
+ * The probes answer existence and file-or-directory facts only: a refused
+ * path is never opened, and no directory outside the project is listed.
+ *
+ * Shared with the barrel hold rule — `diagnostics/barrel-hold.ts`'s
+ * `planBarrel` — whose activation probe must answer exactly as the scan does.
+ *
+ * @param fs - The filesystem to read through
+ * @param dir - The project root (absolute), which the evidence must stay inside
+ * @param path - The absolute evidence path, inside the project
+ * @returns How the evidence exists
+ */
+export async function evidenceAt(fs: IFileSystem, dir: string, path: string): Promise<Evidence> {
+  const parent = dirName(path);
+  const leaf = path.slice(parent === '/' ? 1 : parent.length + 1);
+  let listed: readonly string[];
+  try {
+    listed = await fs.readdir(parent);
+  } catch (cause) {
+    // The evidence directory is inside the project and was verified when its
+    // entry was taken; failing to list it leaves the name's existence unknown,
+    // which is a refusal, never absence.
+    if (isMissingPath(cause)) return { kind: 'absent' };
+    return { kind: 'refused', reason: 'unclassifiable' };
+  }
+  if (!listed.includes(leaf)) return { kind: 'absent' };
+  try {
+    await assertRealPathInside(fs, dir, path);
+  } catch {
+    // A listed name whose real path cannot be confirmed inside the project:
+    // a link that leaves the project, one whose target is gone, one that
+    // cannot be resolved at all, or a filesystem that cannot resolve links.
+    // One answer whatever it points at.
+    return { kind: 'refused', reason: 'link-refused' };
+  }
+  try {
+    return (await fs.stat(path)).isFile
+      ? { kind: 'file' }
+      : { kind: 'refused', reason: 'not-a-file' };
+  } catch {
+    // Listed and contained, yet unreadable: refuse rather than answer absent.
+    return { kind: 'refused', reason: 'unclassifiable' };
+  }
+}
+
+/**
+ * Reads a file the evidence probe already classified as a regular file inside
+ * the project, and reports whether it declares the export the barrel needs.
+ *
+ * @param fs - The filesystem to read through
+ * @param path - The absolute path to read, classified by {@linkcode evidenceAt}
+ * @param symbol - The export the file must declare
+ * @returns Whether the symbol is exported or the file's evidence is unusable
+ */
 async function exportStatus(fs: IFileSystem, path: string, symbol: string): Promise<ExportStatus> {
   let stat;
   try {
     stat = await fs.stat(path);
-  } catch (cause) {
-    return isMissingPath(cause) ? 'missing' : 'missing-export';
+  } catch {
+    // The evidence was there when it was classified; a refusal since is a race,
+    // answered as unusable rather than re-probed.
+    return 'missing-export';
   }
   if (!stat.isFile || stat.size > MAX_EXISTING_FILE_BYTES) return 'missing-export';
   try {
@@ -93,29 +202,25 @@ async function exportStatus(fs: IFileSystem, path: string, symbol: string): Prom
  * {@linkcode walkArtifactFiles}, so the same depth bound applies and no link
  * is followed.
  *
+ * A non-empty `refused` list is recognition evidence in itself: the walk could
+ * not see everything below the module, so whether a controller exists is
+ * unknown rather than answered no.
+ *
  * @param fs - The filesystem to read through
  * @param dir - The project root (absolute)
  * @param module - The module directory name
- * @returns Whether a controller file was found
+ * @returns Whether a controller file was found, and every path the walk refused
  */
-async function hasControllerBelow(fs: IFileSystem, dir: string, module: string): Promise<boolean> {
+async function hasControllerBelow(
+  fs: IFileSystem,
+  dir: string,
+  module: string,
+): Promise<{ readonly found: boolean; readonly refused: readonly IUnreadableDirectory[] }> {
   const walk = await walkArtifactFiles(fs, dir, `${MODULES_DIR}/${module}`);
-  return walk.files.some((file) => file.endsWith('.controller.ts'));
-}
-
-/**
- * Reports whether a path is an existing regular file.
- *
- * @param fs - The filesystem to probe
- * @param path - The path to test
- * @returns True when the path exists and is a file
- */
-async function isFile(fs: IFileSystem, path: string): Promise<boolean> {
-  try {
-    return (await fs.stat(path)).isFile;
-  } catch {
-    return false;
-  }
+  return {
+    found: walk.files.some((file) => file.endsWith('.controller.ts')),
+    refused: walk.unreadable,
+  };
 }
 
 /**
@@ -123,8 +228,12 @@ async function isFile(fs: IFileSystem, path: string): Promise<boolean> {
  *
  * Class-based modules require an exported module declaration. Functional modules
  * require an index exporting the registrar named by registerModuleSymbol. Neither
- * depends on the location of its controllers or services.
- * Unrelated directories such as shared helpers are ignored in both modes.
+ * depends on the location of its controllers or services. Unrelated directories
+ * such as shared helpers are never admitted in either mode: one whose name is not
+ * a kebab identifier is reported for renaming only when a regular file recognises
+ * it — an index or declaration, a controller, a token, or a controller the walk
+ * finds below it — while one whose only recognition evidence is refused prints
+ * those refusals and no rename finding.
  *
  * Sorted, because `readdir` enumeration order is filesystem-defined: without a
  * sort the regenerated barrel could differ byte-for-byte between two machines
@@ -146,7 +255,8 @@ export async function scanModules(
 ): Promise<ModuleScan> {
   const root = joinPath(dir, MODULES_DIR);
 
-  const unreadable: { readonly path: string; readonly reason: 'unsafe-directory' }[] = [];
+  const unreadable: { readonly path: string; readonly reason: ScanRefusal }[] = [];
+  const recognitionRefused: string[] = [];
   try {
     await assertInsideProject(fs, dir, root);
   } catch (cause) {
@@ -191,77 +301,174 @@ export async function scanModules(
     if (!stat.isDirectory) continue;
 
     const base = joinPath(root, entry, entry);
+    const kebab = isKebabIdentifier(entry);
     if (mode === 'functional') {
-      const moduleRoot = joinPath(root, entry);
-      const indexPath = joinPath(moduleRoot, 'index.ts');
-      let indexExists = false;
-      let indexAbsent = false;
-      try {
-        indexExists = (await fs.stat(indexPath)).isFile;
-      } catch (cause) {
-        indexAbsent = isMissingPath(cause);
-      }
-      if (
-        !indexExists &&
-        !(await isFile(fs, `${base}.controller.ts`)) &&
-        !(await hasControllerBelow(fs, dir, entry)) &&
-        !(await isFile(fs, `${base}.token.ts`))
-      )
+      const indexPath = joinPath(root, entry, 'index.ts');
+      const index = await evidenceAt(fs, dir, indexPath);
+      if (index.kind === 'file') {
+        if (!kebab) {
+          rejected.push(`${MODULES_DIR}/${entry}`);
+          continue;
+        }
+        const symbol = registerModuleSymbol(deriveNames(entry));
+        const status = await exportStatus(fs, indexPath, symbol);
+        if (status === 'exported') names.push(entry);
+        else
+          skipped.push({
+            kind: 'missing-export',
+            name: entry,
+            path: `${MODULES_DIR}/${entry}`,
+            missing: symbol,
+          });
         continue;
-      if (!isKebabIdentifier(entry)) {
+      }
+      // The index is absent or refused: recognition falls to the controller
+      // beside the module, the walk below it, and the module's token, probed
+      // in that order and stopped at the first file found, as before. Every
+      // probe is classified by one rule — the evidence helper above — so a
+      // refused probe is recorded wherever it sits: a link may name the
+      // controller, token or controller tree that admits it, so the module
+      // keeps its place in the barrel with its activation unknown instead of
+      // dropping out of it.
+      const refused = new Map<string, ScanRefusal>();
+      if (index.kind === 'refused') {
+        // The module's own activation file keeps the `outside-link` reason:
+        // its finding says the file does not resolve to a file inside the
+        // project. A non-regular file at the path is reported as what it is.
+        refused.set(
+          `${MODULES_DIR}/${entry}/index.ts`,
+          index.reason === 'link-refused' ? 'outside-link' : index.reason,
+        );
+      }
+      const controller = await evidenceAt(fs, dir, `${base}.controller.ts`);
+      if (controller.kind === 'refused')
+        refused.set(`${MODULES_DIR}/${entry}/${entry}.controller.ts`, controller.reason);
+      const walk =
+        controller.kind === 'file' ? undefined : await hasControllerBelow(fs, dir, entry);
+      const walkFound = controller.kind === 'file' || walk?.found === true;
+      // The token is probed only while no controller has recognised the
+      // module: once one has, a refused token is not recognition evidence,
+      // exactly as before the token could recognise on its own.
+      const token = walkFound ? undefined : await evidenceAt(fs, dir, `${base}.token.ts`);
+      if (token?.kind === 'refused')
+        refused.set(`${MODULES_DIR}/${entry}/${entry}.token.ts`, token.reason);
+      // A regular FILE that recognises the module — the controller beside it,
+      // the token beside it, or one the walk finds below it — settles
+      // recognition, so a refusal the walk reports under it cannot make its
+      // activation unknown: a listable module keeps its missing-index finding
+      // (E007) and the refusal reports through the artifact scan, which walks
+      // every admitted module. A non-kebab directory is never admitted and
+      // never walked by the artifact scan, so the scanner reports its walk
+      // refusals itself, below. Only when no file has recognised the module
+      // does a walk refusal count as recognition evidence.
+      const fileRecognised = walkFound || token?.kind === 'file';
+      // The walk refusals not already refused directly. They join `refused` —
+      // and so `recognitionRefused` — only while no file has recognised the
+      // module: a listable module whose file recognises it drops them from the
+      // barrel's view, a non-kebab directory still reports them.
+      const walkRefused = (walk?.refused ?? []).filter((issue) => !refused.has(issue.path));
+      if (!fileRecognised) for (const issue of walkRefused) refused.set(issue.path, issue.reason);
+      // Refused evidence recognises the module by the same rule a found file
+      // does, so a refused link can never drop it from the barrel.
+      if (refused.size === 0 && !fileRecognised) continue;
+      if (!kebab) {
+        // The name can never be listed, so the rename finding stands only when
+        // a regular file recognises the directory; refusals alone print as
+        // findings, never as a rename. The walk refusals are findings here
+        // whatever recognises the directory: the artifact scan never walks a
+        // directory the barrel cannot list, so nothing else would report them.
+        for (const [path, reason] of refused) unreadable.push({ path, reason });
+        if (fileRecognised) {
+          for (const issue of walkRefused)
+            unreadable.push({ path: issue.path, reason: issue.reason });
+          rejected.push(`${MODULES_DIR}/${entry}`);
+        }
+        continue;
+      }
+      names.push(entry);
+      if (refused.size > 0) {
+        // Refused evidence keeps the module listed with no missing-index
+        // finding (E007): its activation is unknown, not absent. One refusal
+        // per refused path, and the module joins recognitionRefused — the
+        // signal the aggregate barrel holds back on.
+        for (const [path, reason] of refused) unreadable.push({ path, reason });
+        recognitionRefused.push(entry);
+        continue;
+      }
+      indexMissing.push(entry);
+      continue;
+    }
+    const declaration = await evidenceAt(fs, dir, `${base}.module.ts`);
+    if (declaration.kind === 'file') {
+      if (!kebab) {
         rejected.push(`${MODULES_DIR}/${entry}`);
         continue;
       }
-      if (indexAbsent) {
-        names.push(entry);
-        indexMissing.push(entry);
-        continue;
-      }
-      const symbol = registerModuleSymbol(deriveNames(entry));
-      if ((await exportStatus(fs, indexPath, symbol)) === 'exported') names.push(entry);
+      const pascal = deriveNames(entry).pascal;
+      const status = await exportStatus(fs, `${base}.module.ts`, `${pascal}Module`);
+      if (status === 'exported') names.push(entry);
       else
         skipped.push({
           kind: 'missing-export',
           name: entry,
           path: `${MODULES_DIR}/${entry}`,
-          missing: symbol,
+          missing: `${pascal}Module`,
         });
       continue;
     }
-    if (!isKebabIdentifier(entry)) {
-      if (
-        (await isFile(fs, `${base}.module.ts`)) ||
-        ((await isFile(fs, `${base}.controller.ts`)) && (await isFile(fs, `${base}.service.ts`)))
-      ) {
-        rejected.push(`${MODULES_DIR}/${entry}`);
-      }
+    // The declaration is absent or refused: the legacy controller/service pair
+    // beside it is the remaining recognition evidence, probed in the order the
+    // pair requires. Refused evidence is recorded and recognises the module by
+    // the same rule as the functional scan.
+    const refused = new Map<string, ScanRefusal>();
+    if (declaration.kind === 'refused') {
+      // The module's own declaration keeps the `outside-link` reason, exactly
+      // like a refused functional index.
+      refused.set(
+        `${MODULES_DIR}/${entry}/${entry}.module.ts`,
+        declaration.reason === 'link-refused' ? 'outside-link' : declaration.reason,
+      );
+    }
+    const controller = await evidenceAt(fs, dir, `${base}.controller.ts`);
+    if (controller.kind === 'refused') {
+      // The controller is refused, so whether a service beside it exists is
+      // unknown: the module may still be the legacy pair, so the service probe
+      // is not taken.
+      refused.set(`${MODULES_DIR}/${entry}/${entry}.controller.ts`, controller.reason);
+    }
+    let legacyPair = false;
+    if (controller.kind === 'file') {
+      const service = await evidenceAt(fs, dir, `${base}.service.ts`);
+      if (service.kind === 'file') legacyPair = true;
+      else if (service.kind === 'refused')
+        refused.set(`${MODULES_DIR}/${entry}/${entry}.service.ts`, service.reason);
+    }
+    // Refused evidence recognises the module by the same rule the pair does,
+    // so a refused link can never drop it from the barrel.
+    if (refused.size === 0 && !legacyPair) continue;
+    if (!kebab) {
+      // The name can never be listed, so the rename finding stands only when
+      // a regular file recognises the directory — the declaration or the
+      // legacy controller/service pair; refusals alone print as findings,
+      // never as a rename.
+      for (const [path, reason] of refused) unreadable.push({ path, reason });
+      if (legacyPair) rejected.push(`${MODULES_DIR}/${entry}`);
       continue;
     }
-    const pascal = deriveNames(entry).pascal;
-    const module = await exportStatus(fs, `${base}.module.ts`, `${pascal}Module`);
+    if (refused.size > 0) {
+      names.push(entry);
+      for (const [path, reason] of refused) unreadable.push({ path, reason });
+      recognitionRefused.push(entry);
+      continue;
+    }
     // Retain diagnostics for pre-declaration generated modules without making
     // their old controller/service locations part of modern module identity.
-    if (
-      module === 'missing' &&
-      !((await isFile(fs, `${base}.controller.ts`)) && (await isFile(fs, `${base}.service.ts`)))
-    )
-      continue;
-    const missing = module === 'missing-export' ? `${pascal}Module` : undefined;
-    if (missing !== undefined)
-      skipped.push({
-        kind: 'missing-export',
-        name: entry,
-        path: `${MODULES_DIR}/${entry}`,
-        missing,
-      });
-    else if (module === 'missing')
-      skipped.push({
-        kind: 'legacy',
-        name: entry,
-        path: `${MODULES_DIR}/${entry}`,
-        missing: `${entry}.module.ts`,
-      });
-    else names.push(entry);
+    skipped.push({
+      kind: 'legacy',
+      name: entry,
+      path: `${MODULES_DIR}/${entry}`,
+      missing: `${entry}.module.ts`,
+    });
   }
 
   return {
@@ -270,6 +477,7 @@ export async function scanModules(
     rejected: rejected.sort(),
     indexMissing: indexMissing.sort(),
     ...(unreadable.length === 0 ? {} : { unreadable }),
+    ...(recognitionRefused.length === 0 ? {} : { recognitionRefused: recognitionRefused.sort() }),
   };
 }
 

@@ -160,6 +160,14 @@ export function withModuleDeclarationEntry(
   };
 }
 
+/** What re-pointing a module declaration's imports would change. */
+export interface RelocatedDeclarationImports {
+  /** The rewritten declaration, or undefined when nothing needs to change. */
+  readonly source: string | undefined;
+  /** Module-relative paths a match was refused for: no quoted literal can carry them as written. */
+  readonly refused: readonly string[];
+}
+
 /**
  * Re-points a module declaration's imports at controllers and services that
  * moved within the module, the step `setu sync` takes after a developer moves a
@@ -167,20 +175,25 @@ export function withModuleDeclarationEntry(
  *
  * Only an import that no longer resolves, of a `.controller.ts` or `.service.ts`
  * file whose base name matches exactly ONE file in the module, is rewritten; the
- * duplicate-name rule (`setu.E016`) keeps that match unique. Anything else is
- * left for `setu check` to report.
+ * duplicate-name rule (`setu.E016`) keeps that match unique. A match whose path
+ * holds the literal's own quote, a backslash, or a line feed or carriage return
+ * is refused rather than written, because it would end or escape the string and
+ * put the folder name into the declaration as source text; it is returned in
+ * `refused` so the caller can name it. Anything else is left for `setu check` to
+ * report.
  *
  * @param source - The current `<module>.module.ts`
  * @param files - Every file in the module, relative to the module directory
- * @returns The rewritten declaration, or undefined when nothing needs to change
+ * @returns The rewritten declaration, if any, and the refused matches
  */
 export function withRelocatedDeclarationImports(
   source: string,
   files: readonly string[],
-): string | undefined {
+): RelocatedDeclarationImports {
   const lexed = lexImportSpecifiers(source, SOURCE_LEXER_MAX_BYTES);
-  if (lexed.kind !== 'ok') return undefined;
+  if (lexed.kind !== 'ok') return { source: undefined, refused: [] };
   const present = new Set(files);
+  const refused: string[] = [];
   let edited = source;
   for (const span of [...lexed.spans].sort((a, b) => b.start - a.start)) {
     if (!span.value.startsWith('./') || !/\.(?:controller|service)\.ts$/.test(span.value)) continue;
@@ -189,8 +202,16 @@ export function withRelocatedDeclarationImports(
     const base = target.slice(target.lastIndexOf('/') + 1);
     const matches = files.filter((file) => file === base || file.endsWith(`/${base}`));
     if (matches.length !== 1) continue;
+    const match = matches[0]!;
     const quote = source[span.start]!;
-    edited = `${edited.slice(0, span.start)}${quote}./${matches[0]!}${quote}${edited.slice(span.end)}`;
+    if (match.includes(quote) || /[\\\n\r]/.test(match)) {
+      refused.push(match);
+      continue;
+    }
+    edited = `${edited.slice(0, span.start)}${quote}./${match}${quote}${edited.slice(span.end)}`;
   }
-  return edited === source ? undefined : edited;
+  return {
+    source: edited === source ? undefined : edited,
+    refused: [...new Set(refused.reverse())],
+  };
 }

@@ -295,13 +295,17 @@ describe('canWrite and directoryOwnership on the wrapped filesystem', () => {
     },
   );
 
-  it('describes a link as a link and a directory as a directory', async () => {
+  it.skipIf(process.platform === 'win32')('describes a link as a link', async () => {
     const wrapped = withRegularFileReads(createFakeFs());
     const file = `${root}/owned.txt`;
     await writeFile(file, 'x');
     const link = `${root}/owned-link`;
     await symlink(file, link);
     expect((await wrapped.directoryOwnership!(link)).isSymbolicLink).toBe(true);
+  });
+
+  it('describes a directory as a directory', async () => {
+    const wrapped = withRegularFileReads(createFakeFs());
     expect((await wrapped.directoryOwnership!(root)).isDirectory).toBe(true);
   });
 });

@@ -135,6 +135,20 @@ it('fails E019 and silences it by bare id or config path', async () => {
   }
 });
 
+it.each([
+  ['setu.config.ts', 'sync never edits setu.config.ts'],
+  ['src/modules/orders/orders.module.ts', 'that moved within the module'],
+  ['src/modules/orders/index.ts', "if it starts with setu's CLI-owned marker line"],
+  ['src/controllers/index.ts', 'Run `setu sync` to rewrite it from the files present, or point'],
+  ['src/modules/index.ts', 'Run `setu sync` to rewrite it from the files present, or point'],
+])('names what setu sync can rewrite in the setu.E015 remedy for %s', (path, remedy) => {
+  const printed: string[] = [];
+  renderCheckFindings([{ kind: 'unresolved-import', path, specifier: './gone.ts' }], (line) =>
+    printed.push(line),
+  );
+  expect(printed.join('\n')).toContain(remedy);
+});
+
 it('tells the user to restore a missing functional module index', async () => {
   const h = harness({
     '/app/package.json': '{}',
@@ -144,6 +158,79 @@ it('tells the user to restore a missing functional module index', async () => {
   expect(h.err.lines).toContain(
     'error setu.E007: src/modules/orders is missing its CLI-owned index.ts; run setu sync to restore it.',
   );
+});
+
+it('prints E007 and the refused sibling link for a module its token recognises', async () => {
+  // A module recognised by a regular `orders.token.ts` beside it — evidence
+  // that is not refused — keeps its missing-index finding even when the walk
+  // below it refuses a sibling link: the token is what the E007 row names as
+  // functional recognition evidence, so the refusal must not silence the
+  // index behind an unknown activation.
+  const assets = '/app/src/modules/orders/assets';
+  const base = createFakeFs({
+    '/app/package.json': '{}',
+    '/app/src/modules/orders/orders.token.ts': 'export const ORDERS = true;',
+    [`${assets}/.keep`]: '',
+  });
+  // The fake always installs realPath (it resolves a path to itself when it
+  // exists), so the binding cannot be undefined.
+  const realRealPath = base.realPath!.bind(base);
+  const fs = {
+    ...base,
+    realPath: (path: string) =>
+      path === assets ? Promise.resolve('/outside/assets') : realRealPath(path),
+  };
+  const err = createRecorder();
+  const log = createRecorder();
+  expect(
+    await runCli(['check'], { fs, cwd: '/app', now: () => 0, log: log.sink, error: err.sink }),
+  ).toBe(1);
+  const printed = err.text();
+  // E007 for the module's own missing index, and E013 for the refused link,
+  // which reports through the artifact scan on its own.
+  expect(printed).toContain('setu.E007');
+  expect(printed).toContain('src/modules/orders is missing its CLI-owned index.ts');
+  expect(printed).toContain('setu.E013');
+  expect(printed).toContain('src/modules/orders/assets');
+});
+
+it('prints the rename and the walk refusal for a non-kebab directory a file recognises', async () => {
+  // A non-kebab directory is never admitted, so the artifact scan never walks
+  // it: a walk refusal under it — whether the directory is recognised by its
+  // token or by a controller the walk finds — must print as its own E013
+  // beside the E008 rename finding, instead of going silent.
+  for (const extra of [
+    { '/app/src/modules/fooBar/fooBar.token.ts': 'export const FOO = true;' },
+    {
+      '/app/src/modules/fooBar/http/tracking.controller.ts':
+        'export function registerTrackingRoutes() {}',
+    },
+  ]) {
+    const assets = '/app/src/modules/fooBar/assets';
+    const base = createFakeFs({
+      '/app/package.json': '{}',
+      ...extra,
+      [`${assets}/.keep`]: '',
+    });
+    // The fake always installs realPath (it resolves a path to itself when it
+    // exists), so the binding cannot be undefined.
+    const realRealPath = base.realPath!.bind(base);
+    const fs = {
+      ...base,
+      realPath: (path: string) =>
+        path === assets ? Promise.resolve('/outside/assets') : realRealPath(path),
+    };
+    const err = createRecorder();
+    const log = createRecorder();
+    expect(
+      await runCli(['check'], { fs, cwd: '/app', now: () => 0, log: log.sink, error: err.sink }),
+    ).toBe(1);
+    const printed = err.text();
+    expect(printed).toContain('setu.E008');
+    expect(printed).toContain('src/modules/fooBar');
+    expect(printed).toContain('setu.E013');
+    expect(printed).toContain('src/modules/fooBar/assets');
+  }
 });
 
 it('V12-32 check accepts ordinary template and regex literals without W001', async () => {
@@ -347,7 +434,7 @@ it('renders each stable id with its severity and strict counts', () => {
     'Cannot read setu.config.ts: not-a-file, so its wiring cannot be checked.',
     'Cannot read src/controllers/huge.controller.ts: too-large, so whether it is wired cannot be checked.',
     'This project has modules and also keeps controllers or services outside them: src/controllers/orders.controller.ts.',
-    'src/modules/index.ts imports ./gone/index.ts, which does not exist.',
+    'src/modules/index.ts imports ./gone/index.ts, which does not resolve to a file inside src/.',
     'Two controller files share a base name and would bind one symbol: src/controllers/a/orders.controller.ts, src/controllers/b/orders.controller.ts.',
     'app/routes/_app/products._index.tsx:7 imports ~kernel/modules/products/products.service.ts by value, which would carry kernel code into the browser bundle.',
     'Cannot read the imports of app/routes/broken.tsx, so whether it imports kernel code by value cannot be checked.',

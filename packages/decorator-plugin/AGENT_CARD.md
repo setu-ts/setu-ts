@@ -38,7 +38,7 @@ Provide `CAPABILITIES.CONFIG`.
 - `enforceRoles` defaults to `true`; role/permission routes fail `501` without an authorization
   provider.
 - `@McpTool(meta?)` enables @setu-ts/mcp-plugin discovery; register `McpPlugin({})`. Name falls back
-  to operationId, then method; description to the operation's. Tools need a security brand or
+  to operationId, then method; description, then summary. Tools need a security brand or
   `schema.security`; `@Public()` declares public intent.
 - `Gateway(path, { guards })` supplies handshake options. HTTP auth decorators (`Roles`, `Public`…)
   fail startup on gateway handlers and at class level unless the class serves HTTP routes and the

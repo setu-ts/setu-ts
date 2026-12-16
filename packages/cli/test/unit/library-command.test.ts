@@ -155,8 +155,23 @@ describe('runLibraryCommand', () => {
     const h = harness(undefined, false);
     expect(await h.run(['library', 'shared'])).toBe(1);
     expect(h.err.text()).toContain(WORKSPACE_MANIFEST);
+    expect(h.err.text()).toContain('A library is resolved by the workspace, so it needs one');
     expect(h.err.text()).toContain('--workspace');
     expect(h.fs.writes).toEqual([]);
+  });
+
+  // A manifest that exists but cannot be used is not a missing workspace: `setu new
+  // --workspace` would create a different workspace instead of repairing this one, so
+  // the create hint is replaced by one pointing at the manifest.
+  it('refuses a malformed manifest with the diagnostic and no create-workspace hint', async () => {
+    const h = harness();
+    await h.fs.writeFile(`/acme/${WORKSPACE_MANIFEST}`, new TextEncoder().encode('{ not json'));
+    const before = [...h.fs.writes];
+    expect(await h.run(['library', 'shared'])).toBe(1);
+    expect(h.err.text()).toContain(`No usable ${WORKSPACE_MANIFEST} in /acme`);
+    expect(h.err.text()).not.toContain('--workspace');
+    expect(h.err.text()).toContain(`fix ${WORKSPACE_MANIFEST}, then run this again`);
+    expect(h.fs.writes).toEqual(before);
   });
 
   it('creates the library under libs/, with a barrel and a test', async () => {

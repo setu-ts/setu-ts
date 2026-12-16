@@ -1009,11 +1009,8 @@ here.
   generated clients type responses by media type with `idempotencyHeader`, multipart form bodies and
   JSON parts, a realtime client that keeps binary frames in order, and `_OTHER` for unknown HTTP
   methods; 15 V13/V12 rows, security-audited) — complete (MR !28).
-- **Milestone 151** (`decorator-plugin` + `database-plugin` + `cache-plugin` + `testing` + additive
-  `common` — decorator ergonomics: method interception for decorated classes, `@Transactional`,
-  `@Cacheable` and `@CacheEvict` over one `ICacheService` contract, a start refusal when a
-  decorator's provider is absent, opt-in write stamps matched through the adapter's `entityKey`, and
-  recording `fakeMailer`, `fakeQueue` and `fakeNotifier`; security-audited) — complete (MR !30).
+- **Milestone 151** (`decorator-plugin` + `database-plugin` + `cache-plugin` + `testing` + `common`
+  — transaction and cache decorators, write stamps, test fakes) — complete (MR !30).
 - **Milestone 143j** (`packages/cli` + `apps/*` + docs — the full-stack and Workers templates: a
   logged, bounded SSR render with `streamTimeout`, source maps without source text behind one
   `SETU_SOURCE_MAPS` switch, a CSRF getter, a 10 s drain, Deno `no-legacy-abort` and a locked CLI

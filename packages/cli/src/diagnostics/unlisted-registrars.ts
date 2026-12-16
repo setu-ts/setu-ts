@@ -1,6 +1,6 @@
 /** Finds route registrars that no generated controller barrel can list. @module */
 import type { IFileSystem } from '@setu-ts/common';
-import { joinPath } from '../utils/file-writer.ts';
+import { assertRealPathInside, joinPath } from '../utils/file-writer.ts';
 import { normalizeRelative } from '../utils/artifact-path.ts';
 import { isMissingPath } from '../utils/filesystem-errors.ts';
 import { readBarrel } from './barrel-drift.ts';
@@ -195,9 +195,21 @@ async function readDirectory(
   budget: ConfigParseBudget,
   parser: Awaited<ReturnType<typeof loadConfigParser>>,
 ): Promise<ReadonlyMap<string, SourceFacts> | undefined> {
+  const absolute = joinPath(dir, directory);
+  // A directory a link places outside the project is not listed: whether it
+  // holds a `.ts` file must not decide W005, so it is refused before the
+  // listing, whatever the directory outside holds — the caller reports nothing
+  // when a scanned directory cannot be read.
+  if (fs.realPath !== undefined) {
+    try {
+      await assertRealPathInside(fs, dir, absolute);
+    } catch {
+      return undefined;
+    }
+  }
   let files: readonly string[];
   try {
-    files = await fs.readdir(joinPath(dir, directory));
+    files = await fs.readdir(absolute);
   } catch (cause) {
     // An absent directory holds nothing; any other failure leaves the scan incomplete.
     return isMissingPath(cause) ? new Map() : undefined;

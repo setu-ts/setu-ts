@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { runCli } from '../../src/cli.ts';
 import { scanSeamSpecs } from '../../src/seams/registry.ts';
 import { deriveNames } from '../../src/utils/names.ts';
+import { MAX_EXISTING_FILE_BYTES } from '../../src/utils/file-writer.ts';
 import { formatForTarget } from '../../src/utils/prettier-format.ts';
+import { heldRemedy } from '../../src/commands/sync.ts';
 
 // The real formatter, observed: a dry run interrupted before the root pass must skip it.
 vi.mock('../../src/utils/prettier-format.ts', async (original) => {
@@ -583,6 +585,349 @@ describe('sync restores and rewrites CLI-owned module files', () => {
     expect(activation(h)).toContain("from './shipping/index.ts'");
   });
 
+  it('relocates a class-based declaration import when the module index does not parse', async () => {
+    // An index that does not parse is rewritten by sync, but it is never the
+    // declaration's obstacle: the relocation walk lists and stats the paths
+    // under the module — it reads no contents — not the index's text, so a
+    // moved controller is still relocated.
+    const h = harness({
+      '/app/package.json': JSON.stringify({
+        dependencies: { '@setu-ts/decorator-plugin': '^0.10.0' },
+      }),
+      '/app/setu.config.ts': 'registerModules(app.router, app.services); MODULES;',
+      '/app/src/modules/index.ts': renderModuleBarrel(['orders']),
+      '/app/src/modules/orders/orders.module.ts':
+        "import { OrdersController } from './orders.controller.ts';\nexport class OrdersModule {}\n",
+      '/app/src/modules/orders/controllers/orders.controller.ts':
+        'export class OrdersController {}\n',
+      '/app/src/modules/orders/index.ts': `${MODULE_INDEX_MARKER}\nexport {{{ \n`,
+    });
+    expect(await h.run(['sync']), h.err.text()).toBe(0);
+    expect(h.fs.read('/app/src/modules/orders/orders.module.ts')).toContain(
+      './controllers/orders.controller.ts',
+    );
+  });
+
+  it('skips a class-based module relocation when the walk refuses an in-project link, and says so', async () => {
+    // A file link to another file INSIDE the project carries no finding — the
+    // artifact scan accepts it — but the relocation walk refuses it. One such
+    // file must not abort the whole sync: the module's relocation is skipped
+    // with one line naming the module, the path that blocked the walk and the
+    // remedy, and every other write still happens.
+    const h = harness({
+      '/app/package.json': JSON.stringify({
+        dependencies: { '@setu-ts/decorator-plugin': '^0.10.0' },
+      }),
+      '/app/setu.config.ts': 'registerModules(app.router, app.services); MODULES;',
+      '/app/src/modules/index.ts': renderModuleBarrel(['orders']),
+      '/app/src/modules/orders/orders.module.ts':
+        "import { OrdersController } from './orders.controller.ts';\nexport class OrdersModule {}\n",
+      '/app/src/modules/orders/controllers/orders.controller.ts':
+        'export class OrdersController {}\n',
+      '/app/src/modules/orders/notes.md': 'notes\n',
+      '/app/docs/notes.md': 'notes\n',
+    });
+    // The fake resolves every path to itself; this one link leaves its name.
+    const realPath = h.fs.realPath!.bind(h.fs);
+    h.fs.realPath = (path: string) =>
+      path === '/app/src/modules/orders/notes.md'
+        ? Promise.resolve('/app/docs/notes.md')
+        : realPath(path);
+    expect(await h.run(['sync']), h.err.text()).toBe(1);
+    const printed = h.err.text();
+    expect(printed).not.toContain('Cannot sync');
+    // The exact line: the module, the project-relative path that blocked the
+    // walk and the remedy — never the link's target.
+    expect(printed).toContain(
+      'setu sync did not relocate the declaration imports of module orders: src/modules/orders/notes.md cannot be read or walked; replace the link or fix the path, then run setu sync again.',
+    );
+    // The refusal names no link target, and the declaration is left alone.
+    expect(printed).not.toContain('/app/docs/notes.md');
+    expect(h.fs.read('/app/src/modules/orders/orders.module.ts')).toContain(
+      "'./orders.controller.ts'",
+    );
+    // The rest of the run still writes: the class-based index is restored.
+    expect(h.fs.has('/app/src/modules/orders/index.ts')).toBe(true);
+  });
+
+  it.each([
+    ['link-refused', 'replace the link with the files it points at'],
+    ['outside-link', 'replace the link with the files it points at'],
+    ['unsafe-directory', 'restore an ordinary readable directory'],
+    ['unreadable-directory', 'restore an ordinary readable directory'],
+    ['depth-limit', 'move it within the scan limit of 8 subdirectories'],
+    ['unsafe-name', 'rename it without the backslash'],
+    ['symbolic-link', 'replace the link with the files it points at'],
+    ['not-a-file', 'restore a regular file at that path'],
+    ['too-large', 'restore a regular, readable file under 1 MiB'],
+    ['unclassifiable', 'restore a readable file at that path'],
+  ] as const)('gives a held module the remedy its %s finding words', (reason, remedy) => {
+    expect(heldRemedy(reason)).toBe(remedy);
+  });
+
+  it('prints the self-contained skip line on a dry run, where no finding prints', async () => {
+    // A dry run returns before findings print, so the line must carry its own
+    // remedy rather than point at a setu.E013 finding the run never shows.
+    const h = harness({
+      '/app/package.json': JSON.stringify({
+        dependencies: { '@setu-ts/decorator-plugin': '^0.10.0' },
+      }),
+      '/app/setu.config.ts': 'registerModules(app.router, app.services); MODULES;',
+      '/app/src/modules/index.ts': renderModuleBarrel(['orders']),
+      '/app/src/modules/orders/orders.module.ts':
+        "import { OrdersController } from './orders.controller.ts';\nexport class OrdersModule {}\n",
+      '/app/src/modules/orders/controllers/orders.controller.ts':
+        'export class OrdersController {}\n',
+      '/app/src/modules/orders/assets/.keep': '',
+    });
+    const assets = '/app/src/modules/orders/assets';
+    const realPath = h.fs.realPath!.bind(h.fs);
+    h.fs.realPath = (path: string) =>
+      path === assets || path.startsWith(`${assets}/`)
+        ? Promise.resolve('/outside/assets')
+        : realPath(path);
+    await h.run(['sync', '--dry-run']);
+    const printed = h.err.text();
+    expect(printed).not.toContain('setu.E013');
+    expect(printed).toContain(
+      'setu sync did not relocate the declaration imports of module orders: src/modules/orders/assets cannot be read or walked; replace the link with the files it points at, then run setu sync again.',
+    );
+    expect(printed).not.toContain('/outside/assets');
+  });
+
+  it('names a class-based module held out of relocation by a refused artifact, with the path and the remedy', async () => {
+    // An outside link under the module is refused by the artifact walk
+    // (setu.E013), which holds the module out of the relocation walk before it
+    // runs: the same kind of line as the walk's own refusal names the module,
+    // the first refused path under it and the remedy — every module whose
+    // declaration imports were not relocated is named exactly once.
+    const h = harness({
+      '/app/package.json': JSON.stringify({
+        dependencies: { '@setu-ts/decorator-plugin': '^0.10.0' },
+      }),
+      '/app/setu.config.ts': 'registerModules(app.router, app.services); MODULES;',
+      '/app/src/modules/index.ts': renderModuleBarrel(['orders']),
+      '/app/src/modules/orders/orders.module.ts':
+        "import { OrdersController } from './orders.controller.ts';\nexport class OrdersModule {}\n",
+      '/app/src/modules/orders/controllers/orders.controller.ts':
+        'export class OrdersController {}\n',
+      '/app/src/modules/orders/assets/.keep': '',
+    });
+    const assets = '/app/src/modules/orders/assets';
+    const realPath = h.fs.realPath!.bind(h.fs);
+    h.fs.realPath = (path: string) =>
+      path === assets || path.startsWith(`${assets}/`)
+        ? Promise.resolve('/outside/assets')
+        : realPath(path);
+    expect(await h.run(['sync']), h.err.text()).toBe(1);
+    const printed = h.err.text();
+    expect(printed).toContain('setu.E013');
+    expect(printed).toContain(
+      'setu sync did not relocate the declaration imports of module orders: src/modules/orders/assets cannot be read or walked; replace the link with the files it points at, then run setu sync again.',
+    );
+    // The refusal names no target outside the project, and the declaration is
+    // left alone; the run completes rather than aborting — the findings print
+    // and the exit code is the diagnosis's. The module's own index is not
+    // restored here: the shared barrel-hold rule holds a module's index while
+    // a path under it is refused, which is that rule's decision, not a skip.
+    expect(printed).not.toContain('/outside/assets');
+    expect(h.fs.read('/app/src/modules/orders/orders.module.ts')).toContain(
+      "'./orders.controller.ts'",
+    );
+  });
+
+  it('holds a class-based module whose own index sync cannot read out of relocation', async () => {
+    // The index reports as setu.E004 alone, with no setu.E013 beside it, yet a
+    // module sync cannot fully read is still never rewritten.
+    const h = harness({
+      '/app/package.json': JSON.stringify({
+        dependencies: { '@setu-ts/decorator-plugin': '^0.10.0' },
+      }),
+      '/app/setu.config.ts': 'registerModules(app.router, app.services); MODULES;',
+      '/app/src/modules/index.ts': renderModuleBarrel(['orders']),
+      '/app/src/modules/orders/index.ts': 'x'.repeat(MAX_EXISTING_FILE_BYTES + 1),
+      '/app/src/modules/orders/orders.module.ts':
+        "import { OrdersController } from './orders.controller.ts';\nexport class OrdersModule {}\n",
+      '/app/src/modules/orders/controllers/orders.controller.ts':
+        'export class OrdersController {}\n',
+    });
+    expect(await h.run(['sync']), h.err.text()).toBe(1);
+    const printed = h.err.text();
+    expect(printed).toContain('setu.E004');
+    expect(printed).toContain(
+      'setu sync did not relocate the declaration imports of module orders: src/modules/orders/index.ts cannot be read or walked; restore a regular, readable file under 1 MiB, then run setu sync again.',
+    );
+    expect(h.fs.read('/app/src/modules/orders/orders.module.ts')).toContain(
+      "'./orders.controller.ts'",
+    );
+  });
+
+  it('holds a class-based module whose own index fails to read, and relocates one that only fails to parse', async () => {
+    // A failed read is told apart from a parse failure by reading the index
+    // directly: the unreadable one holds the module, the unparsable one does not.
+    const files = {
+      '/app/package.json': JSON.stringify({
+        dependencies: { '@setu-ts/decorator-plugin': '^0.10.0' },
+      }),
+      '/app/setu.config.ts': 'registerModules(app.router, app.services); MODULES;',
+      '/app/src/modules/index.ts': renderModuleBarrel(['orders']),
+      '/app/src/modules/orders/orders.module.ts':
+        "import { OrdersController } from './orders.controller.ts';\nexport class OrdersModule {}\n",
+      '/app/src/modules/orders/controllers/orders.controller.ts':
+        'export class OrdersController {}\n',
+    };
+    const index = '/app/src/modules/orders/index.ts';
+    const locked = harness({ ...files, [index]: 'export {};\n' });
+    const readFile = locked.fs.readFile.bind(locked.fs);
+    locked.fs.readFile = (path) =>
+      path === index
+        ? Promise.reject(Object.assign(new Error('permission denied'), { code: 'EACCES' }))
+        : readFile(path);
+    await locked.run(['sync']);
+    expect(locked.err.text()).toContain(
+      'setu sync did not relocate the declaration imports of module orders: src/modules/orders/index.ts cannot be read or walked; restore a readable file at that path, then run setu sync again.',
+    );
+    expect(locked.fs.read('/app/src/modules/orders/orders.module.ts')).toContain(
+      "'./orders.controller.ts'",
+    );
+    // Marked, so the diagnosis compares it and raises the parse-failure E004
+    // the old E004-based hold would have held on.
+    const unparsable = harness({ ...files, [index]: `${MODULE_INDEX_MARKER}\nexport {{{ \n` });
+    // The diagnosis sync acts on raises the parse-failure E004 for it.
+    await unparsable.run(['check']);
+    expect(unparsable.err.text()).toContain('setu.E004');
+    const afterCheck = unparsable.err.lines.length;
+    await unparsable.run(['sync']);
+    expect(unparsable.err.lines.slice(afterCheck).join('\n')).not.toContain('did not relocate');
+    expect(unparsable.fs.read('/app/src/modules/orders/orders.module.ts')).toContain(
+      './controllers/orders.controller.ts',
+    );
+  });
+
+  it('holds a class-based module with an oversized artifact out of relocation, naming the file and its remedy', async () => {
+    // A file sync cannot read leaves the module in an unknown state, so its
+    // declaration is left as it is (the rule one-home-rules pins). The line
+    // is true for a content refusal: it names the file and the read remedy,
+    // never a link, and the file's own setu.E013 prints beside it.
+    const h = harness({
+      '/app/package.json': JSON.stringify({
+        dependencies: { '@setu-ts/decorator-plugin': '^0.10.0' },
+      }),
+      '/app/setu.config.ts': 'registerModules(app.router, app.services); MODULES;',
+      '/app/src/modules/index.ts': renderModuleBarrel(['orders']),
+      '/app/src/modules/orders/orders.module.ts':
+        "import { OrdersController } from './orders.controller.ts';\nexport class OrdersModule {}\n",
+      '/app/src/modules/orders/controllers/orders.controller.ts':
+        'export class OrdersController {}\n',
+      '/app/src/modules/orders/controllers/huge.controller.ts': 'x'.repeat(
+        MAX_EXISTING_FILE_BYTES + 1,
+      ),
+    });
+    expect(await h.run(['sync']), h.err.text()).toBe(1);
+    const printed = h.err.text();
+    expect(printed).toContain('setu.E013');
+    expect(printed).toContain(
+      'setu sync did not relocate the declaration imports of module orders: src/modules/orders/controllers/huge.controller.ts cannot be read or walked; restore a regular, readable file under 1 MiB, then run setu sync again.',
+    );
+    expect(printed).not.toContain('replace the link');
+    expect(h.fs.read('/app/src/modules/orders/orders.module.ts')).toContain(
+      "'./orders.controller.ts'",
+    );
+  });
+
+  it('skips the relocation of a class-based module whose walk meets a coded filesystem failure, and says so', async () => {
+    // The diagnosis never sees this failure — the artifact walk accepts a file
+    // whose stat it refuses — so the relocation walk meets it first: a coded
+    // filesystem error skips the module with the line, and the run continues.
+    const h = harness({
+      '/app/package.json': JSON.stringify({
+        dependencies: { '@setu-ts/decorator-plugin': '^0.10.0' },
+      }),
+      '/app/setu.config.ts': 'registerModules(app.router, app.services); MODULES;',
+      '/app/src/modules/index.ts': renderModuleBarrel(['orders']),
+      '/app/src/modules/orders/orders.module.ts':
+        "import { OrdersController } from './orders.controller.ts';\nexport class OrdersModule {}\n",
+      '/app/src/modules/orders/controllers/orders.controller.ts':
+        'export class OrdersController {}\n',
+      '/app/src/modules/orders/helper.ts': 'export const helper = 1;\n',
+    });
+    const stat = h.fs.stat.bind(h.fs);
+    h.fs.stat = (path: string) =>
+      path === '/app/src/modules/orders/helper.ts'
+        ? Promise.reject(
+            Object.assign(new Error("EACCES: permission denied, stat 'helper.ts'"), {
+              code: 'EACCES',
+              path: '/app/src/modules/orders/helper.ts',
+            }),
+          )
+        : stat(path);
+    expect(await h.run(['sync']), h.err.text()).toBe(1);
+    const printed = h.err.text();
+    expect(printed).not.toContain('Cannot sync');
+    expect(printed).toContain(
+      'setu sync did not relocate the declaration imports of module orders: src/modules/orders/helper.ts cannot be read or walked; replace the link or fix the path, then run setu sync again.',
+    );
+    expect(h.fs.read('/app/src/modules/orders/orders.module.ts')).toContain(
+      "'./orders.controller.ts'",
+    );
+  });
+
+  it('names the module when the filesystem failure carries no path', async () => {
+    // A permission refusal can carry a code but no path: the line still names
+    // the module and the directory that could not be walked.
+    const h = harness({
+      '/app/package.json': JSON.stringify({
+        dependencies: { '@setu-ts/decorator-plugin': '^0.10.0' },
+      }),
+      '/app/setu.config.ts': 'registerModules(app.router, app.services); MODULES;',
+      '/app/src/modules/index.ts': renderModuleBarrel(['orders']),
+      '/app/src/modules/orders/orders.module.ts':
+        "import { OrdersController } from './orders.controller.ts';\nexport class OrdersModule {}\n",
+      '/app/src/modules/orders/controllers/orders.controller.ts':
+        'export class OrdersController {}\n',
+      '/app/src/modules/orders/helper.ts': 'export const helper = 1;\n',
+    });
+    const stat = h.fs.stat.bind(h.fs);
+    h.fs.stat = (path: string) =>
+      path === '/app/src/modules/orders/helper.ts'
+        ? Promise.reject(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }))
+        : stat(path);
+    expect(await h.run(['sync']), h.err.text()).toBe(1);
+    const printed = h.err.text();
+    expect(printed).not.toContain('Cannot sync');
+    expect(printed).toContain(
+      'setu sync did not relocate the declaration imports of module orders: src/modules/orders cannot be read or walked; replace the link or fix the path, then run setu sync again.',
+    );
+  });
+
+  it('still aborts the whole sync when the relocation walk meets a failure that is not a filesystem refusal', async () => {
+    // A plain Error carries no errno code: it is not a filesystem refusal, so
+    // it propagates — the run aborts with `Cannot sync` and writes nothing,
+    // instead of skipping the module with the line.
+    const h = harness({
+      '/app/package.json': JSON.stringify({
+        dependencies: { '@setu-ts/decorator-plugin': '^0.10.0' },
+      }),
+      '/app/setu.config.ts': 'registerModules(app.router, app.services); MODULES;',
+      '/app/src/modules/index.ts': renderModuleBarrel(['orders']),
+      '/app/src/modules/orders/orders.module.ts':
+        "import { OrdersController } from './orders.controller.ts';\nexport class OrdersModule {}\n",
+      '/app/src/modules/orders/controllers/orders.controller.ts':
+        'export class OrdersController {}\n',
+      '/app/src/modules/orders/helper.ts': 'export const helper = 1;\n',
+    });
+    const stat = h.fs.stat.bind(h.fs);
+    h.fs.stat = (path: string) =>
+      path === '/app/src/modules/orders/helper.ts'
+        ? Promise.reject(new Error('the walk met an unplanned failure'))
+        : stat(path);
+    expect(await h.run(['sync']), h.err.text()).toBe(1);
+    const printed = h.err.text();
+    expect(printed).toContain('Cannot sync /app: the walk met an unplanned failure');
+    expect(printed).not.toContain('did not relocate');
+    expect(h.fs.has('/app/src/modules/orders/index.ts')).toBe(false);
+  });
+
   it('names a hand-added statement even when the index also has set drift', async () => {
     const h = harness(CONFIG);
     expect(await h.run(['generate', 'module', 'orders'])).toBe(0);
@@ -705,4 +1050,29 @@ it('fails on a workspace root whose manifest cannot be read, writing nothing', a
   expect(await h.run(['sync'])).toBe(1);
   expect(h.fs.projectWrites.length).toBe(writes);
   expect(h.err.text()).toContain('setu.workspace.json');
+});
+
+it('holds the activation barrel back when a module index is a link leaving the project', async () => {
+  const h = harness({
+    '/app/setu.config.ts': 'registerModules(app.router, app.services);',
+    '/app/src/modules/orders/index.ts': `${MODULE_INDEX_MARKER}\nexport function registerOrdersModule() {}`,
+    '/app/src/modules/orders/orders.controller.ts': 'export function registerOrdersRoutes() {}',
+  });
+  // The fake always installs realPath (it resolves a path to itself when it
+  // exists), so the bind below cannot see undefined.
+  const base = h.fs.realPath!.bind(h.fs);
+  h.fs.realPath = (path: string) =>
+    path === '/app/src/modules/orders/index.ts'
+      ? Promise.resolve('/outside/orders-index.ts')
+      : base(path);
+  expect(await h.run(['sync']), h.err.text()).toBe(1);
+  // The module stays listed: the linked index is one E013, never an E007, and
+  // sync neither rewrites the activation barrel around an unknown activation
+  // nor writes anything at all.
+  expect(h.err.text()).toContain(
+    'error setu.E013: Skipped src/modules/orders/index.ts: it is a link that does not resolve to a file inside the project, so it is not read.',
+  );
+  expect(h.err.text()).not.toContain('setu.E007');
+  expect(h.log.text()).not.toContain('src/modules/index.ts');
+  expect(h.fs.projectWrites).toEqual([]);
 });

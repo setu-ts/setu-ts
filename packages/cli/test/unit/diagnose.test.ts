@@ -511,7 +511,7 @@ it('does not compare a barrel whose family has an unsafe-directory holdback', as
   expect(diagnosis.findings).toContainEqual({
     kind: 'artifact-unreadable',
     path: 'src/controllers/linked',
-    reason: 'unsafe-directory',
+    reason: 'link-refused',
   });
   expect(
     diagnosis.findings.some(
@@ -584,7 +584,7 @@ it('says why a marked module index missing its registrar is held back from the r
   expect(diagnosis.findings).toContainEqual({
     kind: 'artifact-unreadable',
     path: 'src/modules/orders/linked',
-    reason: 'unsafe-directory',
+    reason: 'link-refused',
   });
   expect(diagnosis.managedRenders.has('src/modules/orders/index.ts')).toBe(false);
 });

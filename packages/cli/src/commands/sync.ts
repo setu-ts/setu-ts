@@ -23,12 +23,15 @@ import { escapeName } from '../utils/names.ts';
 import {
   findExisting,
   joinPath,
+  PathEscapesProjectError,
   preflightWrites,
   reportDryRunPlan,
   resolveDir,
   writeFiles,
   type GeneratedFile,
 } from '../utils/file-writer.ts';
+import { isFileSystemFailure, refusedPathOf } from '../utils/filesystem-errors.ts';
+import type { UnreadableArtifact } from '../utils/artifact-scanner.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
 import { interruptionMessage } from '../utils/interruption.ts';
 import { EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK } from '../constants.ts';
@@ -40,6 +43,79 @@ import { MODULE_INDEX_MARKER } from '../seams/modules.ts';
 
 /** A module's CLI-owned index, the one managed file that carries an ownership marker. */
 const MODULE_INDEX_PATH = /^src\/modules\/[^/]+\/index\.ts$/;
+
+/**
+ * The line `setu sync` prints for a moved controller or service it will not
+ * re-point because its path holds a character the declaration's quoted import
+ * cannot carry as written (the literal's quote, a backslash, a line break).
+ *
+ * @param module - The module whose declaration keeps its import
+ * @param path - The project-relative path that was refused
+ * @returns One self-contained line naming the module, the path and the remedy
+ */
+function unquotableSkipLine(module: string, path: string): string {
+  return (
+    `setu sync did not re-point an import of module ${escapeName(module)} to ${escapeName(path)}: ` +
+    'an import cannot carry its name as written; rename the folder without quotes, backslashes or line breaks, then run setu sync again.'
+  );
+}
+
+/**
+ * The one line naming a module whose declaration imports were not relocated:
+ * the module, the project-relative path that held them out and the remedy.
+ * The blocked path is escaped, and a link target never reaches it. The line
+ * carries its own remedy rather than pointing at a finding: a dry run and the
+ * lost-marker refusal print no findings, and a silenced `setu.E013` still
+ * holds the module out while its finding stays hidden.
+ *
+ * @param module - The module's name
+ * @param blocked - The project-relative path that blocked the walk
+ * @param remedy - The remedy clause for this arm
+ * @returns The line for the error sink
+ */
+function relocationSkipLine(module: string, blocked: string, remedy: string): string {
+  return (
+    `setu sync did not relocate the declaration imports of module ${escapeName(module)}: ` +
+    `${escapeName(blocked)} cannot be read or walked; ${remedy}, then run setu sync again.`
+  );
+}
+
+/**
+ * The remedy for a refusal that holds a module out of relocation, by its
+ * reason, in a clause that fits the skip line — a link replaced with what it
+ * points at, an unsafe or unreadable directory restored, a too-deep path moved
+ * up, an unsafe name renamed, and a file restored as a regular file, a
+ * readable file, or one under 1 MiB. For a scan refusal it is the same fix as
+ * the path's `setu.E013` finding; for the module's own index, which setu.E004
+ * reports with one generic remedy, it is the specific fix for that reason.
+ *
+ * @param reason - Why the scan refused the path
+ * @returns The remedy clause
+ * @internal Exported for its unit test only; not part of the package surface.
+ */
+export function heldRemedy(reason: UnreadableArtifact['reason'] | 'outside-link'): string {
+  switch (reason) {
+    // `symbolic-link` reaches here only from the module's own index read
+    // through a link; the fix is the same as for any refused link.
+    case 'link-refused':
+    case 'outside-link':
+    case 'symbolic-link':
+      return 'replace the link with the files it points at';
+    case 'unsafe-directory':
+    case 'unreadable-directory':
+      return 'restore an ordinary readable directory';
+    case 'depth-limit':
+      return 'move it within the scan limit of 8 subdirectories';
+    case 'unsafe-name':
+      return 'rename it without the backslash';
+    case 'not-a-file':
+      return 'restore a regular file at that path';
+    case 'unclassifiable':
+      return 'restore a readable file at that path';
+    case 'too-large':
+      return 'restore a regular, readable file under 1 MiB';
+  }
+}
 
 /**
  * The transport module a workspace member's sync rewrites, if `dir` is a member.
@@ -229,25 +305,80 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
         // index, restored when absent, a family with an unreadable artifact held back
         // (M118 audit F7), and a module index without the marker line left alone.
         for (const [path, contents] of diagnosis.managedRenders) plan(path, contents);
+        // Any path a scan refused under a module holds that module out of the
+        // declaration-relocation walk below: a module sync cannot fully read is
+        // in an unknown state, and sync never rewrites one (the rule
+        // one-home-rules.test.ts pins). That covers a refusal that would stop
+        // the walk — a link, an unreadable or unsafe directory, an unsafe
+        // name — and one that would not: a depth-limit hold (the walk itself
+        // has no depth bound) and a file the readers refuse (too large, not a
+        // regular file, unclassifiable). The walk catches only what the scans
+        // accepted, so one refusal never turns the whole sync into
+        // `Cannot sync`: the line names the module, the path and its own
+        // remedy, and a silenced setu.E013 still holds.
         const unreadable = diagnosis.findings.flatMap((finding) =>
-          finding.kind === 'artifact-unreadable' ? [finding.path] : [],
+          finding.kind === 'artifact-unreadable'
+            ? [{ path: finding.path, reason: finding.reason }]
+            : [],
         );
         // A class controller or service moved within its module (into a subfolder,
         // say) leaves the module's own declaration importing the old path.
         if (diagnosis.mode === 'class-based')
           for (const module of diagnosis.modules) {
             const moduleDir = `src/modules/${module}`;
-            if (unreadable.some((path) => path.startsWith(`${moduleDir}/`))) continue;
             const declaration = `${moduleDir}/${module}.module.ts`;
             const read = await readBarrel(deps.fs, dir, joinPath(dir, declaration));
+            // A declaration that cannot be read as source has no imports to
+            // relocate: nothing was held out, so nothing is named.
             if (read.kind !== 'source') continue;
+            const held = unreadable.find((finding) => finding.path.startsWith(`${moduleDir}/`));
+            if (held !== undefined) {
+              deps.error(relocationSkipLine(module, held.path, heldRemedy(held.reason)));
+              continue;
+            }
+            // The module's own index is read here rather than taken from its
+            // setu.E004: that finding's `unclassifiable` also covers an index
+            // that reads and does not parse (readable, so relocated), and its
+            // `too-large` also covers a spent diagnosis parse budget. Reading
+            // it directly, with no parse and no budget, holds the module only
+            // when sync cannot read the file.
+            const moduleIndex = `${moduleDir}/index.ts`;
+            const index = await readBarrel(deps.fs, dir, joinPath(dir, moduleIndex));
+            if (index.kind === 'unreadable') {
+              deps.error(relocationSkipLine(module, moduleIndex, heldRemedy(index.reason)));
+              continue;
+            }
+            // What the scans accepted still stops the walk: it lists and stats
+            // every path under the module — it reads no contents — and a link
+            // under it, in or out of the project, or a path the filesystem
+            // refuses, throws. One such file must not abort the whole sync: the
+            // refusal leaves that module's declaration imports alone and names
+            // the module, the path and the remedy; an interruption, or anything
+            // that is not a path escape or a filesystem failure, propagates.
+            // An index that reads but does not parse is still relocated; one
+            // sync cannot read was held out above by its own read.
+            let walked: readonly string[];
+            try {
+              walked = await walkProjectFiles(deps.fs, dir, moduleDir);
+            } catch (cause) {
+              if (!(cause instanceof PathEscapesProjectError || isFileSystemFailure(cause)))
+                throw cause;
+              deps.error(
+                relocationSkipLine(
+                  module,
+                  refusedPathOf(cause, dir) ?? moduleDir,
+                  'replace the link or fix the path',
+                ),
+              );
+              continue;
+            }
             const relocated = withRelocatedDeclarationImports(
               read.source,
-              (await walkProjectFiles(deps.fs, dir, moduleDir)).map((path) =>
-                path.slice(moduleDir.length + 1),
-              ),
+              walked.map((path) => path.slice(moduleDir.length + 1)),
             );
-            if (relocated !== undefined) plan(declaration, relocated);
+            for (const path of relocated.refused)
+              deps.error(unquotableSkipLine(module, `${moduleDir}/${path}`));
+            if (relocated.source !== undefined) plan(declaration, relocated.source);
           }
         const formatted = await formatForTarget(
           [...files.values()],

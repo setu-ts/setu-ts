@@ -206,8 +206,8 @@ describe('setu check, generate and sync on the one-home findings', () => {
       expect(await h.run(['check']), style).toBe(1);
       expect(h.err.text(), style).toContain(
         style === 'functional'
-          ? 'error setu.E015: src/modules/shop/index.ts imports ./greeting.controller.ts, which does not exist.'
-          : 'error setu.E015: src/modules/shop/shop.module.ts imports ./shop.service.ts, which does not exist.',
+          ? 'error setu.E015: src/modules/shop/index.ts imports ./greeting.controller.ts, which does not resolve to a file inside src/.'
+          : 'error setu.E015: src/modules/shop/shop.module.ts imports ./shop.service.ts, which does not resolve to a file inside src/.',
       );
     }
   });
@@ -229,6 +229,23 @@ describe('setu check, generate and sync on the one-home findings', () => {
       );
     }
     expect(h.fs.projectWrites.length).toBe(writes);
+  });
+
+  it('names a moved controller whose folder an import cannot carry, and leaves the declaration', async () => {
+    const h = await project('class-based', true);
+    const declaration = '/app/src/modules/shop/shop.module.ts';
+    const before = h.fs.read(declaration);
+    const moved = h.fs.read('/app/src/modules/shop/greeting.controller.ts');
+    await h.fs.rm('/app/src/modules/shop/greeting.controller.ts');
+    await h.fs.writeFile(
+      "/app/src/modules/shop/a'b/greeting.controller.ts",
+      encode(moved.replace("'./greeting.service.ts'", "'../greeting.service.ts'")),
+    );
+    await h.run(['sync']);
+    expect(h.err.text()).toContain(
+      "setu sync did not re-point an import of module shop to src/modules/shop/a'b/greeting.controller.ts: an import cannot carry its name as written; rename the folder without quotes, backslashes or line breaks, then run setu sync again.",
+    );
+    expect(h.fs.read(declaration)).toBe(before);
   });
 
   it('re-points a class-based declaration at a controller moved into a subfolder', async () => {
@@ -298,22 +315,82 @@ describe('withRelocatedDeclarationImports', () => {
         'domain/b.service.ts',
         'other.ts',
       ]),
-    ).toBe(
-      declaration
+    ).toEqual({
+      source: declaration
         .replace("'./a.controller.ts'", "'./web/a.controller.ts'")
         .replace("'./b.service.ts'", "'./domain/b.service.ts'"),
-    );
+      refused: [],
+    });
   });
 
   it('changes nothing when every import resolves, a match is ambiguous, or the file cannot be read', () => {
     expect(
       withRelocatedDeclarationImports(declaration, ['a.controller.ts', 'b.service.ts']),
-    ).toBeUndefined();
+    ).toEqual({ source: undefined, refused: [] });
     expect(
       withRelocatedDeclarationImports(declaration, ['x/a.controller.ts', 'y/a.controller.ts']),
-    ).toBeUndefined();
+    ).toEqual({ source: undefined, refused: [] });
+    expect(withRelocatedDeclarationImports(`const t = \`\${x`, ['a.controller.ts'])).toEqual({
+      source: undefined,
+      refused: [],
+    });
+  });
+
+  it.each([["a'b"], ['a\\b'], ['a\nb'], ['a\rb']])(
+    'refuses a match whose folder %j would end or escape the single-quoted literal',
+    (folder) => {
+      const moved = `${folder}/a.controller.ts`;
+      expect(withRelocatedDeclarationImports(declaration, [moved, 'b.service.ts'])).toEqual({
+        source: undefined,
+        refused: [moved],
+      });
+    },
+  );
+
+  it.each([['a"b'], ['a`b'], ['a\u2028b'], ['a\u2029b']])(
+    'writes a match whose folder %j a single-quoted literal can carry',
+    (folder) => {
+      expect(
+        withRelocatedDeclarationImports(declaration, [`${folder}/a.controller.ts`, 'b.service.ts']),
+      ).toEqual({
+        source: declaration.replace("'./a.controller.ts'", `'./${folder}/a.controller.ts'`),
+        refused: [],
+      });
+    },
+  );
+
+  it('refuses by the quote the declaration uses', () => {
+    const doubled = declaration.replaceAll("'", '"');
     expect(
-      withRelocatedDeclarationImports(`const t = \`\${x`, ['a.controller.ts']),
-    ).toBeUndefined();
+      withRelocatedDeclarationImports(doubled, ['a"b/a.controller.ts', 'b.service.ts']),
+    ).toEqual({ source: undefined, refused: ['a"b/a.controller.ts'] });
+    expect(
+      withRelocatedDeclarationImports(doubled, ["a'b/a.controller.ts", 'b.service.ts']),
+    ).toEqual({
+      source: doubled.replace('"./a.controller.ts"', `"./a'b/a.controller.ts"`),
+      refused: [],
+    });
+  });
+
+  it('names a refused path once when the declaration imports it twice', () => {
+    const twice = declaration.replace(
+      "import { BService } from './b.service.ts';",
+      "import { BService } from './b.service.ts';\nimport type { AController as A } from './a.controller.ts';",
+    );
+    expect(withRelocatedDeclarationImports(twice, ["a'b/a.controller.ts", 'b.service.ts'])).toEqual(
+      {
+        source: undefined,
+        refused: ["a'b/a.controller.ts"],
+      },
+    );
+  });
+
+  it('still re-points the other imports beside a refused match', () => {
+    expect(
+      withRelocatedDeclarationImports(declaration, ["a'b/a.controller.ts", 'domain/b.service.ts']),
+    ).toEqual({
+      source: declaration.replace("'./b.service.ts'", "'./domain/b.service.ts'"),
+      refused: ["a'b/a.controller.ts"],
+    });
   });
 });

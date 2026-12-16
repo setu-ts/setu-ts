@@ -737,14 +737,15 @@ module under `src/shared/`, whose own imports the check follows (other `src/shar
 except in React Router `.server` modules confirmed inside `app/`: both the path the page is reached
 by and its real path must be server-only, so a file or directory symlink cannot move a page out of
 the check. Confirmed `.server` modules are skipped entirely, so neither E017 nor an oversized-file
-`setu.E018` is reported for them; a symlink leaving `app/` is still E018. Where the file system
-cannot resolve real paths, nothing is confirmed and `.server` modules are scanned like any page.
-Every path a symlink gives a page directory is scanned, each resolving its relative imports from
-where it sits, as Vite does under `resolve.preserveSymlinks`, and each path's findings are reported
-(and silenced) separately; only a link back to one of its own parent directories is skipped. A walk
-past 4,096 directories, every symlink path counted, reports the rest as `setu.E018`. It reads only a
-page's own imports, not re-exports in files outside `app/`. A page Babel or esbuild cannot parse is
-also `setu.E018`.
+`setu.E018` is reported for them; a symlink leaving `app/` is still E018, as is an `app/` or
+`src/shared/` that itself resolves outside the project, or when the real path of the project cannot
+be resolved. Where the file system cannot resolve real paths, nothing is confirmed and `.server`
+modules are scanned like any page. Every path a symlink gives a page directory is scanned, each
+resolving its relative imports from where it sits, as Vite does under `resolve.preserveSymlinks`,
+and each path's findings are reported (and silenced) separately; only a link back to one of its own
+parent directories is skipped. A walk past 4,096 directories, every symlink path counted, reports
+the rest as `setu.E018`. It reads only a page's own imports, not re-exports in files outside `app/`.
+A page Babel or esbuild cannot parse is also `setu.E018`.
 
 A module holds `<name>.controller.ts` (`GET /<name>`, `GET /<name>/:id`, `POST /<name>`,
 `PATCH /<name>/:id`), `<name>.service.ts` (an in-memory `Map` the JSDoc says to replace with a

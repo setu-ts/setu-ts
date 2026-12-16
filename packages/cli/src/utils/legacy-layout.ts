@@ -27,7 +27,7 @@
 
 import type { IFileSystem } from '@setu-ts/common';
 
-import { joinPath } from './file-writer.ts';
+import { assertRealPathInside, joinPath } from './file-writer.ts';
 import { escapeName } from './names.ts';
 import { HTTP_SEAM_BARREL, HTTP_SEAM_DIR, REGISTER_ROUTES_EXPORT } from '../seams/http.ts';
 
@@ -37,17 +37,32 @@ export const LEGACY_HTTP_DIR = 'src/routes';
 /**
  * Lists the files in a project's pre-E8 `src/routes/` directory.
  *
+ * When links can be resolved, a `src/routes` whose real path leaves the
+ * project is refused before the listing: `check` lists no directory outside
+ * the project, so no outside name can reach the E010 notice. Absence is
+ * refused the same way and answers the same empty list, and a link to a
+ * directory inside the project lists as usual.
+ *
  * @param fs - The filesystem to read through
  * @param dir - The project directory to scan
- * @returns The file names present, or an empty list when the directory is absent
- * or holds nothing — both of which mean there is nothing to migrate
+ * @returns The file names present, or an empty list when the directory is
+ *   absent, holds nothing, or a link places it outside the project — all of
+ *   which mean there is nothing to migrate
  */
 export async function readLegacyHttpFiles(
   fs: IFileSystem,
   dir: string,
 ): Promise<readonly string[]> {
+  const root = joinPath(dir, LEGACY_HTTP_DIR);
+  if (fs.realPath !== undefined) {
+    try {
+      await assertRealPathInside(fs, dir, root);
+    } catch {
+      return [];
+    }
+  }
   try {
-    const entries = await fs.readdir(joinPath(dir, LEGACY_HTTP_DIR));
+    const entries = await fs.readdir(root);
     return entries.filter((entry) => entry.endsWith('.ts')).sort();
   } catch {
     // Absent, which is the normal case: every project scaffolded since E8.

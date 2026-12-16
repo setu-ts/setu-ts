@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createConfigParseBudget } from '../../../src/diagnostics/config-ast.ts';
 import { findUnlistedRegistrars } from '../../../src/diagnostics/unlisted-registrars.ts';
 import { renderCheckFindings } from '../../../src/diagnostics/render.ts';
@@ -385,5 +385,24 @@ describe('findUnlistedRegistrars', () => {
     expect(
       await findUnlistedRegistrars(fs, '/app', ['orders'], [], createConfigParseBudget(), ''),
     ).toEqual([]);
+  });
+
+  it('reports nothing on a filesystem without realPath, where no file can be read', async () => {
+    // No link resolution, so no path can be verified inside the project: the
+    // reads refuse and the scan answers nothing rather than judging from
+    // partial evidence.
+    const fs = createFakeFs({
+      '/app/src/modules/orders/extra.ts': registrar('Extra'),
+    });
+    delete (fs as { realPath?: unknown }).realPath;
+    const readFile = vi.spyOn(fs, 'readFile');
+    expect(
+      await findUnlistedRegistrars(fs, '/app', ['orders'], [], createConfigParseBudget(), ''),
+    ).toEqual([]);
+    // The unlisted registrar's own file is never read: a scan that read it
+    // would be judging from exactly the partial evidence it refuses to use.
+    expect(readFile.mock.calls.map(([path]) => path)).not.toContain(
+      '/app/src/modules/orders/extra.ts',
+    );
   });
 });
