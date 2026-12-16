@@ -1,9 +1,10 @@
 /**
- * Swagger UI "Try it out" under form CSRF, in real Chromium (V13-60).
+ * Swagger UI "Try it out" under form CSRF, in real Chromium (V13-60), and Try it out with an empty
+ * idempotency-key box.
  *
- * A local application (kernel, the session plugin with form CSRF, this plugin self-hosting Swagger
- * UI) is served over a real socket and driven through Playwright. Skips with a named reason when
- * Chromium cannot be launched.
+ * A local application (kernel, the session plugin with form CSRF, the idempotency plugin, this
+ * plugin self-hosting Swagger UI) is served over a real socket and driven through Playwright. Skips
+ * with a named reason when Chromium cannot be launched.
  */
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -12,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Browser, Page } from 'playwright';
 import { CREDENTIAL_SOURCE_STATE_KEY } from '@setu-ts/common';
 import type { IPlugin } from '@setu-ts/common';
+import { IdempotencyPlugin, idempotent } from '@setu-ts/idempotency-plugin';
 import { createApplication } from '@setu-ts/kernel';
 import type { IKernelApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
@@ -96,6 +98,7 @@ interface Harness {
   idp: { server: Server; origin: string; seen: Array<Record<string, string>> };
   tokenRouteCalls: () => number;
   ordersCalls: () => number;
+  thingsCalls: () => number;
 }
 
 let harness: Harness | undefined;
@@ -110,9 +113,9 @@ try {
 }
 
 /** The Swagger UI versions the suite runs on: the pinned one, and the peer-range floor. */
-const VERSIONS: ReadonlyArray<readonly [string, string | undefined]> = [
-  ['5.33.3 (the pinned version)', undefined],
-  ['5.0.0 (the peer-range floor)', floorDirectory ?? 'missing'],
+const VERSIONS: ReadonlyArray<readonly [string, string | undefined, string]> = [
+  ['5.33.3 (the pinned version)', undefined, 'pinned'],
+  ['5.0.0 (the peer-range floor)', floorDirectory ?? 'missing', 'floor'],
 ];
 
 async function start(): Promise<Harness> {
@@ -136,10 +139,12 @@ async function start(): Promise<Harness> {
   });
   let tokenCalls = 0;
   let ordersCalls = 0;
+  let thingsCalls = 0;
   const app = createApplication({
     plugins: [
       RuntimePlugin(),
       bearerStrategy,
+      IdempotencyPlugin({ store: { type: 'memory' } }),
       SessionPlugin({ secret: SECRET, csrf: {}, cookie: { secure: false } }),
       OpenApiPlugin({
         securitySchemes: {
@@ -169,6 +174,15 @@ async function start(): Promise<Harness> {
     ordersCalls += 1;
     return ctx.response.status(201).json({ ok: true });
   });
+  // `principal: 'optional'` because neither an anonymous visit nor `/signin` (a session value only)
+  // sets `ctx.request.user`, which the default `principal: 'required'` reads for its 401.
+  app.router.post('/things', {
+    middleware: [idempotent({ principal: 'optional' })],
+    handler: (ctx) => {
+      thingsCalls += 1;
+      return ctx.response.status(201).json({ id: thingsCalls });
+    },
+  });
   await app.start();
   const { server, origin } = await serve((request) => app.fetch(request));
   return {
@@ -178,6 +192,7 @@ async function start(): Promise<Harness> {
     idp: { ...idp, seen },
     tokenRouteCalls: () => tokenCalls,
     ordersCalls: () => ordersCalls,
+    thingsCalls: () => thingsCalls,
   };
 }
 
@@ -227,6 +242,15 @@ async function openDocs(
   await page.waitForSelector('.opblock-summary');
 }
 
+/**
+ * Signs in on the harness session and opens the docs page, so the page's CSRF interceptor sends
+ * the token with Execute. The harness's form CSRF refuses every keyless POST without one.
+ */
+async function openSignedInDocs(page: Page, assets: string | undefined): Promise<void> {
+  await page.goto(`${harness!.origin}/signin`);
+  await openDocs(page, assets);
+}
+
 /** Runs Try-it-out on `POST /orders` and returns the sent request's headers and the status. */
 async function tryPostOrders(
   page: Page,
@@ -243,9 +267,51 @@ async function tryPostOrders(
   return { headers: response.request().headers(), status: response.status() };
 }
 
+/** The request header the page fills, lower-case as Playwright reports header names. */
+const KEY_HEADER = 'idempotency-key';
+/** The replay marker the idempotency middleware adds to a repeated key. */
+const REPLAYED_HEADER = 'idempotent-replayed';
+/** The key format the page generates: a UUID v4 built from `crypto.getRandomValues`. */
+const KEY_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+/** The `POST /things` operation block; the page has other POST operations. */
+const THINGS_BLOCK = '.opblock-post:has(.opblock-summary-path[data-path="/things"])';
+/** The `Idempotency-Key` input inside that operation block. */
+const KEY_INPUT = `${THINGS_BLOCK} tr[data-param-name="Idempotency-Key"] input`;
+
+/** Expands `POST /things` and switches Try it out on for it. */
+async function openThings(page: Page): Promise<void> {
+  await page.click(`${THINGS_BLOCK} .opblock-summary`);
+  await page.click(`${THINGS_BLOCK} .try-out__btn`);
+}
+
+interface ThingsExchange {
+  readonly requestHeaders: Record<string, string>;
+  readonly responseHeaders: Record<string, string>;
+  readonly status: number;
+  readonly body: { id: number };
+}
+
+/** Clicks Execute on `POST /things` and returns the request it sent and the response it got. */
+async function executeThings(page: Page): Promise<ThingsExchange> {
+  const origin = harness!.origin;
+  const isThings = (url: string, method: string): boolean =>
+    url === `${origin}/things` && method === 'POST';
+  const [request, response] = await Promise.all([
+    page.waitForRequest((r) => isThings(r.url(), r.method())),
+    page.waitForResponse((r) => isThings(r.url(), r.request().method())),
+    page.click(`${THINGS_BLOCK} .execute`),
+  ]);
+  return {
+    requestHeaders: request.headers(),
+    responseHeaders: response.headers(),
+    status: response.status(),
+    body: (await response.json()) as { id: number },
+  };
+}
+
 (browser === undefined ? describe.skip : describe).each(VERSIONS)(
   `Swagger UI %s Try-it-out in real Chromium${skipReason === undefined ? '' : ` — skipped: ${skipReason}`}`,
-  (_version, assets) => {
+  (_version, assets, slug) => {
     it('has its assets installed', () => {
       expect(assets).not.toBe('missing');
     });
@@ -371,6 +437,120 @@ async function tryPostOrders(
       } finally {
         await context.close();
       }
+    });
+
+    it('an Execute with an empty Idempotency-Key box sends a fresh key and empties the box again', async () => {
+      const context = await browser!.newContext();
+      try {
+        const page = await context.newPage();
+        await openSignedInDocs(page, assets);
+        await openThings(page);
+        expect(await page.inputValue(KEY_INPUT)).toBe('');
+        const sent = await executeThings(page);
+        expect(sent.status).toBe(201);
+        expect(sent.requestHeaders[KEY_HEADER]).toMatch(KEY_PATTERN);
+        expect(await page.inputValue(KEY_INPUT)).toBe('');
+      } finally {
+        await context.close();
+      }
+    });
+
+    it('two Executes with the box empty send two different keys and run the handler twice', async () => {
+      const context = await browser!.newContext();
+      try {
+        const page = await context.newPage();
+        await openSignedInDocs(page, assets);
+        await openThings(page);
+        const before = harness!.thingsCalls();
+        const first = await executeThings(page);
+        const second = await executeThings(page);
+        expect(first.status).toBe(201);
+        expect(second.status).toBe(201);
+        expect(first.requestHeaders[KEY_HEADER]).toMatch(KEY_PATTERN);
+        expect(second.requestHeaders[KEY_HEADER]).toMatch(KEY_PATTERN);
+        expect(second.requestHeaders[KEY_HEADER]).not.toBe(first.requestHeaders[KEY_HEADER]);
+        expect(harness!.thingsCalls() - before).toBe(2);
+        expect(second.responseHeaders[REPLAYED_HEADER]).toBeUndefined();
+        expect(second.body.id).not.toBe(first.body.id);
+      } finally {
+        await context.close();
+      }
+    });
+
+    it('a typed key is sent unchanged both times and the second Execute replays', async () => {
+      const context = await browser!.newContext();
+      try {
+        const page = await context.newPage();
+        await openSignedInDocs(page, assets);
+        await openThings(page);
+        // The two version blocks share one app and memory store, so each needs its own typed key
+        // or the floor run would replay the pinned run's completed record.
+        const typedKey = `typed-key-1-${slug}`;
+        await page.fill(KEY_INPUT, typedKey);
+        const before = harness!.thingsCalls();
+        const first = await executeThings(page);
+        const second = await executeThings(page);
+        expect(first.requestHeaders[KEY_HEADER]).toBe(typedKey);
+        expect(second.requestHeaders[KEY_HEADER]).toBe(typedKey);
+        expect(first.status).toBe(201);
+        expect(second.status).toBe(201);
+        expect(second.responseHeaders[REPLAYED_HEADER]).toBe('true');
+        expect(second.body.id).toBe(first.body.id);
+        expect(harness!.thingsCalls() - before).toBe(1);
+        expect(await page.inputValue(KEY_INPUT)).toBe(typedKey);
+      } finally {
+        await context.close();
+      }
+    });
+
+    it('a key typed and then cleared is replaced by a fresh key on Execute', async () => {
+      const context = await browser!.newContext();
+      try {
+        const page = await context.newPage();
+        await openSignedInDocs(page, assets);
+        await openThings(page);
+        // Swagger UI stores a box the person cleared as null, not as an empty string.
+        await page.fill(KEY_INPUT, 'about-to-clear');
+        await page.fill(KEY_INPUT, '');
+        const sent = await executeThings(page);
+        expect(sent.status).toBe(201);
+        expect(sent.requestHeaders[KEY_HEADER]).toMatch(KEY_PATTERN);
+        expect(await page.inputValue(KEY_INPUT)).toBe('');
+      } finally {
+        await context.close();
+      }
+    });
+
+    it('a signed-in empty-box Execute under form CSRF sends the key and the CSRF token', async () => {
+      const context = await browser!.newContext();
+      try {
+        const page = await context.newPage();
+        await openSignedInDocs(page, assets);
+        await openThings(page);
+        expect(await page.inputValue(KEY_INPUT)).toBe('');
+        const sent = await executeThings(page);
+        expect(sent.status).toBe(201);
+        expect(sent.requestHeaders[KEY_HEADER]).toMatch(KEY_PATTERN);
+        expect(sent.requestHeaders['x-csrf-token']).toBeDefined();
+      } finally {
+        await context.close();
+      }
+    });
+
+    it('a keyless POST /things from outside the page is still refused 400', async () => {
+      const before = harness!.thingsCalls();
+      // A bearer credential passes the harness's form CSRF (the same exemption the bearer test
+      // above uses), so the request reaches the idempotency middleware without an idempotency key.
+      const response = await fetch(`${harness!.origin}/things`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer test-token',
+          'content-type': 'application/json',
+        },
+        body: '{}',
+      });
+      expect(response.status).toBe(400);
+      expect(harness!.thingsCalls()).toBe(before);
     });
   },
 );

@@ -1016,6 +1016,10 @@ here.
   `SETU_SOURCE_MAPS` switch, a CSRF getter, a 10 s drain, Deno `no-legacy-abort` and a locked CLI
   pin, project-named Workers queues, service-binding guidance and the 2026-10-23 compatibility date;
   7 V13/V12 rows plus the template half of M143a, M143i, M143o and M143q) — complete (MR !32).
+- **Milestone 152** (`packages/openapi-plugin` — Swagger UI supplies the idempotency key: Execute
+  with an empty required box marked `x-setu-idempotency-key` sends a fresh UUID v4 from
+  `crypto.getRandomValues` and empties the box again, a typed key is sent unchanged, and a declared
+  key header stays unmarked as on develop) — complete (MR !35).
 - **Next milestone** — Milestone 143, the `v0.13.0` smoke closeout: 248 rows in eighteen letters
   (M143a–M143r) cut into eight lanes that can be built in parallel sessions, all shipping in
   `0.14.0`; the first wave (M143a, b, c, i, o, p, q and r) is complete. The 2026-12-04 plugin gap

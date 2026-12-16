@@ -3,11 +3,30 @@
  *
  * @module
  */
+import { Script } from 'node:vm';
 import { describe, expect, it } from 'vitest';
+import { createIdempotencyKeyPlugin } from '../../src/ui/swagger-idempotency-key.ts';
 import { createCsrfRequestInterceptor } from '../../src/ui/swagger-interceptor.ts';
 import { nonceAttribute, swaggerUiHtml } from '../../src/ui/swagger-ui.ts';
 
+const PLUGIN_LINE = `plugins: [(${createIdempotencyKeyPlugin.toString()})(window)],`;
+
 describe('swaggerUiHtml', () => {
+  it('embeds the idempotency key plugin on every page, including with the CSRF interceptor', () => {
+    const csrfPage = swaggerUiHtml({ specUrl: '/openapi.json', csrfTokenUrl: '/docs/csrf-token' });
+    const pages = [
+      swaggerUiHtml('/openapi.json'),
+      swaggerUiHtml({ specUrl: '/openapi.json' }),
+      swaggerUiHtml({
+        specUrl: '/openapi.json',
+        urls: [{ name: 'default', url: '/openapi.json' }],
+      }),
+      csrfPage,
+    ];
+    for (const html of pages) expect(html).toContain(PLUGIN_LINE);
+    expect(csrfPage).toContain('requestInterceptor: (');
+  });
+
   it('should generate HTML with spec URL', () => {
     const html = swaggerUiHtml('/openapi.json');
 
@@ -196,18 +215,23 @@ describe('swaggerUiHtml', () => {
 
   it('keeps marker text in the title literal and fills every marker once', () => {
     const html = swaggerUiHtml({
-      specUrl: '/openapi.json',
-      title: '__SPEC_URLS__ __CSS_ASSET__ __INTERCEPTOR__',
+      specUrl: '/__PLUGINS__/openapi.json',
+      title: '__SPEC_URLS__ __CSS_ASSET__ __INTERCEPTOR__ __PLUGINS__',
       assets: 'cdn',
     });
     // The title holds the literal text, not the spec option or asset attributes.
-    expect(html).toContain('<title>__SPEC_URLS__ __CSS_ASSET__ __INTERCEPTOR__</title>');
-    // The script carries the spec option, and no marker survives outside the title.
-    expect(html).toContain('url: "/openapi.json",');
+    expect(html).toContain(
+      '<title>__SPEC_URLS__ __CSS_ASSET__ __INTERCEPTOR__ __PLUGINS__</title>',
+    );
+    // Both user inputs keep their marker text. The template's plugin slot is filled.
+    expect(html).toContain('url: "/__PLUGINS__/openapi.json",');
+    expect(html).toContain(PLUGIN_LINE);
     expect(html).toContain('href="https://unpkg.com/swagger-ui-dist@5.33.3/swagger-ui.css"');
-    const outsideTitle = html.replace(/<title>.*?<\/title>/, '');
-    expect(outsideTitle).not.toMatch(
-      /__(?:SPEC_URLS|CSS_ASSET|BUNDLE_ASSET|PRESET_ASSET|INTERCEPTOR)__/,
+    const outsideInputs = html
+      .replace(/<title>.*?<\/title>/, '')
+      .replace('url: "/__PLUGINS__/openapi.json",', '');
+    expect(outsideInputs).not.toMatch(
+      /__(?:SPEC_URLS|CSS_ASSET|BUNDLE_ASSET|PRESET_ASSET|INTERCEPTOR|PLUGINS)__/,
     );
   });
 
@@ -282,6 +306,7 @@ describe('swaggerUiHtml CSRF interceptor', () => {
     'writes an escaped nonce on every script, style and stylesheet link (%s assets)',
     (assets) => {
       const html = swaggerUiHtml({ specUrl: '/openapi.json', assets, nonce: 'a"b' });
+      expect(html).toContain(PLUGIN_LINE);
       const tags = html.match(/<(script|style|link)\b[^>]*>/g) ?? [];
       expect(tags).toHaveLength(5);
       for (const tag of tags) expect(tag).toContain(' nonce="a&quot;b"');
@@ -375,7 +400,10 @@ describe('swaggerUiHtml multi-document options (§3.6)', () => {
     const baseline = swaggerUiHtml({ specUrl: '/openapi.json' });
     // An app with no `documents` passes no multi-doc options; the legacy
     // string form and that call both produce the single-spec page.
-    expect(swaggerUiHtml('/openapi.json')).toBe(baseline);
+    const stringPage = swaggerUiHtml('/openapi.json');
+    expect(stringPage).toBe(baseline);
+    expect(stringPage).toContain(PLUGIN_LINE);
+    expect(baseline).toContain(PLUGIN_LINE);
     // The single-spec line is unchanged, and no multi-doc option leaks in.
     expect(baseline).toContain('url: "/openapi.json"');
     expect(baseline).not.toContain('urls:');
@@ -391,11 +419,10 @@ describe('swaggerUiHtml emitted script parses (§3.6, review round 1)', () => {
     return match[1];
   }
 
-  /** Compiles the script body as a function; throws on a syntax error. */
+  /** Compiles the inline script and throws on a syntax error. */
   function parseScript(body: string): void {
-    // `new Function` is forbidden in src/ but allowed in tests to parse the page.
-    // eslint-disable-next-line no-restricted-syntax -- the test parses the emitted page script.
-    new Function(body);
+    expect(body).toContain(PLUGIN_LINE);
+    expect(() => new Script(body)).not.toThrow();
   }
 
   it('parses for a single document without an interceptor', () => {

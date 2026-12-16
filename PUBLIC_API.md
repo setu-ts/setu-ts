@@ -12458,6 +12458,19 @@ request whose method is not `GET`, `HEAD` or `OPTIONS` and sets the named header
 is left unchanged. The page, the spec and the self-hosted asset routes set `CSRF_EXEMPT_STATE_KEY`,
 so they commit no session.
 
+**Try it out with an idempotency key (0.14.0).** On the plugin's `/docs` page and any page built
+with `swaggerUiHtml()`, Execute on an operation whose required header parameter carries
+`x-setu-idempotency-key: true` sends a fresh random key (a UUID v4) for that request when the box is
+left empty, shows it in the request/Curl panel, and leaves the box empty again, so each Execute
+sends a new key. If the page's own validation stops Execute (a required body left empty, say), the
+key stays in the box and the next Execute sends it. A typed key is sent unchanged, so sending the
+same typed key twice shows a replay (`Idempotent-Replayed: true`). A marked header that is not
+required (`idempotent({ required: false })`) is not filled: an empty box sends no key. The API
+itself is unchanged — a request without a required key still gets `400` — and no option turns the
+behaviour on or off. The key comes from `crypto.getRandomValues`, so it also works on a page opened
+over plain HTTP, not only HTTPS or localhost. This sits beside the CSRF behaviour above: both apply
+to the same request.
+
 Provides automatic OpenAPI documentation.
 
 ### Registration
@@ -12676,10 +12689,12 @@ app.router.delete('/todos/:id', {
 
 A route carrying `idempotent()` is also documented with its key header (`Idempotency-Key` unless
 configured) as a header parameter on every operation except GET, HEAD and OPTIONS: `required` unless
-the route set `required: false`, a string of 1–255 characters, and never when the route declares a
-header of that name itself. The parameter carries the vendor extension
-`x-setu-idempotency-key: true`; the generated client (`@setu-ts/sdk`) reads it on a required header
-and supplies the key, and `required` is unchanged.
+the route set `required: false`, a string of 1–255 characters. The parameter carries the vendor
+extension `x-setu-idempotency-key: true`; the generated client (`@setu-ts/sdk`) reads it on a
+required header and supplies the key, and `required` is unchanged. A header the route declares
+itself in its `headers` schema under the same name (case-insensitive) wins and is documented as
+declared, without the extension; drop it to have the key derived, or add the extension in your own
+document.
 
 A route carrying `validateBody(schema)` already states its request shape, from a first-party plugin,
 on the route. `deriveRequestSchemas` (default `true`) reads that schema and fills the operation's

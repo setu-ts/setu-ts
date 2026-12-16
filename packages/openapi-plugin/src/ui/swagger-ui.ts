@@ -5,6 +5,7 @@
  *
  * @module
  */
+import { createIdempotencyKeyPlugin } from './swagger-idempotency-key.ts';
 import { createCsrfRequestInterceptor } from './swagger-interceptor.ts';
 
 /**
@@ -94,7 +95,8 @@ export function resolveSwaggerAssets(
 }
 
 /**
- * Options for Swagger UI HTML generation.
+ * Options for Swagger UI HTML generation. On Execute, the page supplies a fresh key for an empty
+ * required header marked with `x-setu-idempotency-key: true`.
  *
  * @since 0.1.0
  */
@@ -182,7 +184,7 @@ const HTML_TEMPLATE = `<!DOCTYPE html>
           SwaggerUIBundle.presets.apis,
           SwaggerUIStandalonePreset,
         ],
-        layout: "StandaloneLayout",__INTERCEPTOR__
+        layout: "StandaloneLayout",__PLUGINS____INTERCEPTOR__
       });
     };
   </script>
@@ -191,7 +193,7 @@ const HTML_TEMPLATE = `<!DOCTYPE html>
 `;
 /** The title element and every marker in {@linkcode HTML_TEMPLATE}, matched in one pass. */
 const TEMPLATE_SLOTS =
-  /<title>.*?<\/title>|__(?:SPEC_URLS|CSS_ASSET|BUNDLE_ASSET|PRESET_ASSET|INTERCEPTOR)__/g;
+  /<title>.*?<\/title>|__(?:SPEC_URLS|CSS_ASSET|BUNDLE_ASSET|PRESET_ASSET|PLUGINS|INTERCEPTOR)__/g;
 
 const AMP_ENTITY = '&amp;';
 const LT_ENTITY = '&lt;';
@@ -228,7 +230,8 @@ function htmlEscape(str: string): string {
 
 /**
  * Generates the Swagger UI HTML page. With `nonce`, every `<script>`,
- * `<style>` and stylesheet `<link>` carries it.
+ * `<style>` and stylesheet `<link>` carries it. On Execute, the page supplies a fresh key for an
+ * empty required header marked with `x-setu-idempotency-key: true`.
  *
  * @param options - Options for the UI
  * @returns The complete HTML document
@@ -301,6 +304,7 @@ export function swaggerUiPageParts(options: SwaggerUiOptions | string): readonly
     __CSS_ASSET__: attributes[0]!,
     __BUNDLE_ASSET__: attributes[1]!,
     __PRESET_ASSET__: attributes[2]!,
+    __PLUGINS__: `\n        plugins: [(${createIdempotencyKeyPlugin.toString()})(window)],`,
     __INTERCEPTOR__: interceptor,
   };
   // The template is split at its nonce sites first, then each part filled in
