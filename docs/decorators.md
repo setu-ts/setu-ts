@@ -15,8 +15,8 @@ The `DecoratorPlugin` reads the metadata and translates it into framework capabi
 - **No emitted design metadata**: Constructor parameter types are not automatically available. Use
   `@Inject(Token)` for disambiguation.
 - **Plugin-required**: the metadata decorators are inert without `DecoratorPlugin` registration; the
-  three data decorators (`@Transactional`, `@Cacheable`, `@CacheEvict`) are not — on an instance the
-  plugin never built or bound they reject with `DecoratedMethodUnboundError`.
+  four data decorators (`@Transactional`, `@Cacheable`, `@CacheEvict`, `@Retryable`) are not — on an
+  instance the plugin never built or bound they reject with `DecoratedMethodUnboundError`.
 - **No framework-shaped guard or interceptor contract**: Setu-TS has no
   `ExecutionContext`/`CanActivate`/`NestInterceptor` interfaces. Guards and interceptors are bare
   [`MiddlewareFunction`](../packages/common/src/http.ts)s attached with `@UseGuards` /
@@ -290,9 +290,11 @@ to `''`. Multiple HTTP decorators on the same method register one route per verb
 
 ### Controller Options
 
-`@Controller(path)` takes a base path prefix string. Combine it with `@Version('v1')` to add an API
-version prefix; the effective path is `version + basePath + routePath`, so the controller below
-serves `GET /v1/api/users`.
+`@Controller(path)` sets the base path. `@Version('v1')` declares an API version. With the default
+URI strategy the controller below serves `GET /v1/api/users`. With the header or media-type strategy
+it serves `GET /api/users` and uses the configured header or Accept parameter to select a version.
+Add `@RouteName('users.list')` to a method with one HTTP binding to build links through
+`app.router.urlFor('users.list')`.
 
 ```typescript
 import { Controller, Get, Version } from '@setu-ts/decorator-plugin';
@@ -306,6 +308,21 @@ export class UserController {
   }
 }
 ```
+
+### Named gateway events, gRPC and retries
+
+A gateway can have one bare `@OnMessage` fallback and one `@OnMessage('event')` handler per event
+name. A named handler's return value becomes an acknowledgement when the text frame includes a valid
+request id. See
+[the WebSocket guide](../packages/websocket-plugin/README.md#named-events-and-acknowledgements).
+
+Register `@GrpcService(definition)` classes in `DecoratorPlugin`'s `ingress` array alongside
+`GrpcPlugin`. Use `@GrpcMethod()` to expose a method. Apply HTTP auth decorators only to individual
+HTTP methods when one class serves both protocols.
+
+An async method with `@Retryable()` uses the resilience provider's default retry policy. Supply a
+partial policy to override fields. Use the provider's `wrap` method for a caller signal and forward
+the attempt signal into the I/O.
 
 ## Dependency Injection
 

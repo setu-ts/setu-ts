@@ -22,10 +22,10 @@ import { OptionalDependencyUnavailableError } from '@setu-ts/common';
  */
 export async function loadConsoleExporter(): Promise<new () => unknown> {
   try {
-    const mod = await import('@opentelemetry/sdk-trace-base');
+    const mod = await import('@opentelemetry/sdk-trace');
     return mod.ConsoleSpanExporter;
   } catch (error) {
-    throw new OptionalDependencyUnavailableError('@opentelemetry/sdk-trace-base', {
+    throw new OptionalDependencyUnavailableError('@opentelemetry/sdk-trace', {
       requiredBy: '@setu-ts/telemetry-plugin',
       cause: error,
     });

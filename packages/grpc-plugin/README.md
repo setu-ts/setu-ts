@@ -7,6 +7,17 @@ middleware pipeline, before route matching — so gRPC rides the same auth, metr
 drain as every other route. No adapter seam is involved: `GrpcService.available` is unconditionally
 `true`, and `Application.inject()` reaches gRPC handlers exactly as it reaches ordinary routes.
 
+## Decorated RPCs and outgoing interceptors
+
+Pass classes carrying `@GrpcService(definition)` and `@GrpcMethod()` in
+`DecoratorPlugin({ ingress: [...] })`. HTTP auth decorators on an RPC or its service class refuse
+startup. A class serving both protocols can apply those decorators to individual HTTP methods.
+
+Set `clientInterceptors` on the plugin for all targets. A target can configure its own
+`interceptors`; a per-call client option replaces that target's list. Global interceptors run before
+the selected local list. Define interceptor functions once and reuse their references so calls can
+reuse the client and transport.
+
 ## Features
 
 - Supports all four RPC kinds: unary, server-streaming, client-streaming, and bidi (bidi needs
@@ -132,20 +143,21 @@ const billing = grpcClient(app.services, BillingService, 'billing');
   against the instance and is not resent, and the call fails as `ResourceExhausted` with
   `GrpcExcessiveLoadError` as its `cause`. A reset after the response headers is not covered: a
   unary call then reports failure, and a streaming call surfaces it while iterating and reports
-  nothing. A few client-side faults raised before the request leaves report nothing: Connect's
-  binary serialization failure (`Internal`), its `writeMaxBytes` refusal (`ResourceExhausted`), and
-  a request header Node refuses before sending: a connection-specific header on HTTP/2
-  (`connection`, `keep-alive`, `proxy-connection`, `upgrade`, `transfer-encoding`, `http2-settings`,
-  `te` other than `trailers`) or a control character in a header value on HTTP/1.1. A header name or
-  value that `Headers` itself rejects fails the call before any instance is picked. A call whose
-  header list (RFC 7541 §4.1 sizes) is over the peer's advertised HTTP/2
-  `SETTINGS_MAX_HEADER_LIST_SIZE` is stopped before the peer processes it. Counting follows Node's
-  Latin-1 encoding; Bun sends UTF-8, so values above U+007F are undercounted there (gRPC metadata
-  values are ASCII by spec). If the list is also over 8 KiB (8192 octets), it is the caller's fault,
-  with `GrpcHeaderListTooLargeError` as its error's `cause`: no report or resend. At or under 8 KiB
-  it counts as `failure` against that instance; unary calls are resent once to another pick within
-  the remaining deadline, like a refused stream: the peer advertised less than any gRPC default. If
-  the resend meets the same fault, the call fails as `Unavailable`, with a message naming the header
+  nothing. An interceptor that fails before reaching the transport records no instance outcome.
+  Other client-side faults raised before the request leaves report nothing: Connect's binary
+  serialization failure (`Internal`), its `writeMaxBytes` refusal (`ResourceExhausted`), and a
+  request header Node refuses before sending: a connection-specific header on HTTP/2 (`connection`,
+  `keep-alive`, `proxy-connection`, `upgrade`, `transfer-encoding`, `http2-settings`, `te` other
+  than `trailers`) or a control character in a header value on HTTP/1.1. A header name or value that
+  `Headers` itself rejects fails the call before any instance is picked. A call whose header list
+  (RFC 7541 §4.1 sizes) is over the peer's advertised HTTP/2 `SETTINGS_MAX_HEADER_LIST_SIZE` is
+  stopped before the peer processes it. Counting follows Node's Latin-1 encoding; Bun sends UTF-8,
+  so values above U+007F are undercounted there (gRPC metadata values are ASCII by spec). If the
+  list is also over 8 KiB (8192 octets), it is the caller's fault, with
+  `GrpcHeaderListTooLargeError` as its error's `cause`: no report or resend. At or under 8 KiB it
+  counts as `failure` against that instance; unary calls are resent once to another pick within the
+  remaining deadline, like a refused stream: the peer advertised less than any gRPC default. If the
+  resend meets the same fault, the call fails as `Unavailable`, with a message naming the header
   size and advertised limit. Calls started before the session holds the peer's SETTINGS (the first
   on each new session, and after a reconnect or GOAWAY) skip that advertised-limit check. When no
   header-list limit was known when the call started, a `REFUSED_STREAM` on a sent header list over

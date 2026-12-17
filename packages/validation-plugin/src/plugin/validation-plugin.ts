@@ -7,10 +7,16 @@
  *
  * @module
  */
-import type { IPlugin, IPluginContext, IValidationService } from '@setu-ts/common';
+import type {
+  IPlugin,
+  IPluginContext,
+  IResponseSchemaService,
+  IValidationService,
+} from '@setu-ts/common';
 import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
 
 import { ValidationService } from '../services/validation-service.ts';
+import { ResponseSchemaService } from '../services/response-schema-service.ts';
 import type { ErrorFormat, ValidationErrorFormatter } from '../formatters/error-formatter.ts';
 import { resolveFormatter } from '../formatters/error-formatter.ts';
 import { VERSION } from '../version.ts';
@@ -84,7 +90,7 @@ export function ValidationPlugin(options?: ValidationPluginOptions): IPlugin {
   return {
     name: PLUGIN_NAME,
     version: VERSION,
-    provides: [CAPABILITIES.VALIDATION],
+    provides: [CAPABILITIES.VALIDATION, CAPABILITIES.RESPONSE_SCHEMA],
     priority: PLUGIN_PRIORITY.HIGH,
 
     register(ctx: IPluginContext): void {
@@ -95,6 +101,10 @@ export function ValidationPlugin(options?: ValidationPluginOptions): IPlugin {
         }),
       });
       ctx.services.register<IValidationService>(CAPABILITIES.VALIDATION, service);
+      ctx.services.register<IResponseSchemaService>(
+        CAPABILITIES.RESPONSE_SCHEMA,
+        new ResponseSchemaService(service),
+      );
     },
   };
 }

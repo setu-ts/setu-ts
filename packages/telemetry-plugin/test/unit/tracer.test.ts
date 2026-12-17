@@ -46,7 +46,7 @@ describe('loadOtelTracerProvider', () => {
     }
   });
 
-  it('should lazy-load the correct npm specifier for sdk-trace-base', async () => {
+  it('should lazy-load the correct npm specifier for sdk-trace', async () => {
     try {
       await loadOtelTracerProvider({
         serviceName: 'test',
@@ -229,7 +229,7 @@ describe('buildTracerHost (via fake modules)', () => {
     const startedSpans: Array<{ name: string; options?: Record<string, unknown> }> = [];
 
     return {
-      BasicTracerProvider: class {
+      TracerProvider: class {
         constructor(_config: { resource: unknown; spanProcessors: unknown[]; sampler: unknown }) {
           // constructor called — that's all we need
         }
@@ -259,15 +259,16 @@ describe('buildTracerHost (via fake modules)', () => {
         async shutdown() {
           // no-op
         }
-      } as unknown as OtelSdkModule['BasicTracerProvider'],
+      } as unknown as OtelSdkModule['TracerProvider'],
       SimpleSpanProcessor: class {
-        constructor(_exporter: unknown) {
-          // no-op
+        constructor(options: { exporter: unknown }) {
+          // 3.x takes an options object; a bare exporter argument fails here.
+          expect(options).toHaveProperty('exporter');
         }
       } as OtelSdkModule['SimpleSpanProcessor'],
       BatchSpanProcessor: class {
-        constructor(_exporter: unknown, _config?: Record<string, unknown>) {
-          // no-op
+        constructor(options: { exporter: unknown }) {
+          expect(options).toHaveProperty('exporter');
         }
       } as OtelSdkModule['BatchSpanProcessor'],
       TraceIdRatioBasedSampler: class {
@@ -280,6 +281,11 @@ describe('buildTracerHost (via fake modules)', () => {
           // no-op
         }
       } as OtelSdkModule['AlwaysOnSampler'],
+      ParentBasedSampler: class {
+        constructor(config: { root: unknown }) {
+          expect(config).toHaveProperty('root');
+        }
+      } as OtelSdkModule['ParentBasedSampler'],
     };
   }
 
@@ -660,7 +666,7 @@ describe('buildTracerHost (via fake modules)', () => {
     let capturedSpanOptions: Record<string, unknown> | null = null;
     const fakeSdkMod = {
       ...createFakeSdkModule(),
-      BasicTracerProvider: class {
+      TracerProvider: class {
         constructor(_config: { resource: unknown; spanProcessors: unknown[]; sampler: unknown }) {
           // no-op
         }
@@ -674,7 +680,7 @@ describe('buildTracerHost (via fake modules)', () => {
         }
         async forceFlush() {}
         async shutdown() {}
-      } as OtelSdkModule['BasicTracerProvider'],
+      } as OtelSdkModule['TracerProvider'],
     };
 
     class FakeConsoleExporter {
@@ -705,7 +711,7 @@ describe('buildTracerHost (via fake modules)', () => {
     let capturedHasAttributes = false;
     const fakeSdkMod = {
       ...createFakeSdkModule(),
-      BasicTracerProvider: class {
+      TracerProvider: class {
         constructor(_config: { resource: unknown; spanProcessors: unknown[]; sampler: unknown }) {
           // no-op
         }
@@ -719,7 +725,7 @@ describe('buildTracerHost (via fake modules)', () => {
         }
         async forceFlush() {}
         async shutdown() {}
-      } as OtelSdkModule['BasicTracerProvider'],
+      } as OtelSdkModule['TracerProvider'],
     };
 
     class FakeConsoleExporter {
@@ -744,7 +750,7 @@ describe('buildTracerHost (via fake modules)', () => {
     let capturedHasKind = false;
     const fakeSdkMod = {
       ...createFakeSdkModule(),
-      BasicTracerProvider: class {
+      TracerProvider: class {
         constructor(_config: { resource: unknown; spanProcessors: unknown[]; sampler: unknown }) {
           // no-op
         }
@@ -758,7 +764,7 @@ describe('buildTracerHost (via fake modules)', () => {
         }
         async forceFlush() {}
         async shutdown() {}
-      } as OtelSdkModule['BasicTracerProvider'],
+      } as OtelSdkModule['TracerProvider'],
     };
 
     class FakeConsoleExporter {
@@ -783,7 +789,7 @@ describe('buildTracerHost (via fake modules)', () => {
     let capturedParentContext: unknown = undefined;
     const fakeSdkMod = {
       ...createFakeSdkModule(),
-      BasicTracerProvider: class {
+      TracerProvider: class {
         constructor(_config: { resource: unknown; spanProcessors: unknown[]; sampler: unknown }) {}
         getTracer() {
           return {
@@ -795,7 +801,7 @@ describe('buildTracerHost (via fake modules)', () => {
         }
         async forceFlush() {}
         async shutdown() {}
-      } as OtelSdkModule['BasicTracerProvider'],
+      } as OtelSdkModule['TracerProvider'],
     };
 
     class FakeConsoleExporter {
@@ -871,7 +877,7 @@ describe('buildTracerHost (via fake modules)', () => {
     let providerConfigured = false;
     const fakeSdkMod = {
       ...createFakeSdkModule(),
-      BasicTracerProvider: class {
+      TracerProvider: class {
         constructor(config: { resource: unknown; spanProcessors: unknown[]; sampler: unknown }) {
           // With validated:true and no exporter kind, SimpleSpanProcessor is still created with null exporter.
           providerConfigured = true;
@@ -886,10 +892,11 @@ describe('buildTracerHost (via fake modules)', () => {
         }
         async forceFlush() {}
         async shutdown() {}
-      } as OtelSdkModule['BasicTracerProvider'],
+      } as OtelSdkModule['TracerProvider'],
       SimpleSpanProcessor: class {
-        constructor(_exporter: unknown) {
-          // _exporter is null when validated:true and no exporter kind.
+        constructor(options: { exporter: unknown }) {
+          // options.exporter is null when validated:true and no exporter kind.
+          expect(options).toHaveProperty('exporter');
         }
       } as OtelSdkModule['SimpleSpanProcessor'],
     };
@@ -1030,7 +1037,7 @@ describe('buildTracerHost (via fake modules)', () => {
     }
     const fakeSdkMod = {
       ...createFakeSdkModule(),
-      BasicTracerProvider: class {
+      TracerProvider: class {
         constructor() {
           // eslint-disable-next-line @typescript-eslint/no-this-alias -- records the receiver under test
           capturedProvider = this;
@@ -1044,7 +1051,7 @@ describe('buildTracerHost (via fake modules)', () => {
         }
         async forceFlush() {}
         async shutdown() {}
-      } as OtelSdkModule['BasicTracerProvider'],
+      } as OtelSdkModule['TracerProvider'],
     };
 
     const host = await buildTracerHost({
@@ -1067,7 +1074,7 @@ describe('buildTracerHost (via fake modules)', () => {
     }
     const fakeSdkMod = {
       ...createFakeSdkModule(),
-      BasicTracerProvider: class {
+      TracerProvider: class {
         constructor(_config: { resource: unknown; spanProcessors: unknown[]; sampler: unknown }) {
           // Processor is at index 0
           capturedProcessorKind = (_config.spanProcessors[0] as { kind?: string }).kind;
@@ -1081,14 +1088,18 @@ describe('buildTracerHost (via fake modules)', () => {
         }
         async forceFlush() {}
         async shutdown() {}
-      } as OtelSdkModule['BasicTracerProvider'],
+      } as OtelSdkModule['TracerProvider'],
       SimpleSpanProcessor: class {
         public kind = 'simple';
-        constructor(_exporter: unknown) {}
+        constructor(options: { exporter: unknown }) {
+          expect(options).toHaveProperty('exporter');
+        }
       } as OtelSdkModule['SimpleSpanProcessor'],
       BatchSpanProcessor: class {
         public kind = 'batch';
-        constructor(_exporter: unknown) {}
+        constructor(options: { exporter: unknown }) {
+          expect(options).toHaveProperty('exporter');
+        }
       } as OtelSdkModule['BatchSpanProcessor'],
     };
 
@@ -1113,7 +1124,7 @@ describe('buildTracerHost (via fake modules)', () => {
     }
     const fakeSdkMod = {
       ...createFakeSdkModule(),
-      BasicTracerProvider: class {
+      TracerProvider: class {
         constructor(_config: { resource: unknown; spanProcessors: unknown[]; sampler: unknown }) {
           capturedProcessorKind = (_config.spanProcessors[0] as { kind?: string }).kind;
         }
@@ -1126,14 +1137,18 @@ describe('buildTracerHost (via fake modules)', () => {
         }
         async forceFlush() {}
         async shutdown() {}
-      } as OtelSdkModule['BasicTracerProvider'],
+      } as OtelSdkModule['TracerProvider'],
       SimpleSpanProcessor: class {
         public kind = 'simple';
-        constructor(_exporter: unknown) {}
+        constructor(options: { exporter: unknown }) {
+          expect(options).toHaveProperty('exporter');
+        }
       } as OtelSdkModule['SimpleSpanProcessor'],
       BatchSpanProcessor: class {
         public kind = 'batch';
-        constructor(_exporter: unknown) {}
+        constructor(options: { exporter: unknown }) {
+          expect(options).toHaveProperty('exporter');
+        }
       } as OtelSdkModule['BatchSpanProcessor'],
     };
 
@@ -1158,7 +1173,7 @@ describe('buildTracerHost — M98g diagnostic processor composition', () => {
 
   function capturingSdkModule(captured: { spanProcessors?: unknown[] }): OtelSdkModule {
     const base: OtelSdkModule = {
-      BasicTracerProvider: class {
+      TracerProvider: class {
         constructor(config: { resource: unknown; spanProcessors: unknown[]; sampler: unknown }) {
           captured.spanProcessors = config.spanProcessors;
         }
@@ -1171,11 +1186,14 @@ describe('buildTracerHost — M98g diagnostic processor composition', () => {
         }
         async forceFlush() {}
         async shutdown() {}
-      } as unknown as OtelSdkModule['BasicTracerProvider'],
+      } as unknown as OtelSdkModule['TracerProvider'],
       SimpleSpanProcessor: class {} as unknown as OtelSdkModule['SimpleSpanProcessor'],
       BatchSpanProcessor: class {} as unknown as OtelSdkModule['BatchSpanProcessor'],
       TraceIdRatioBasedSampler: class {} as unknown as OtelSdkModule['TraceIdRatioBasedSampler'],
       AlwaysOnSampler: class {} as unknown as OtelSdkModule['AlwaysOnSampler'],
+      ParentBasedSampler: class {
+        constructor(_config: { root: unknown }) {}
+      } as unknown as OtelSdkModule['ParentBasedSampler'],
     };
     return base;
   }
@@ -1217,9 +1235,9 @@ describe('buildTracerHost — M98g diagnostic processor composition', () => {
     const { policy, collector } = collectorFor({ kind: 'always-on' });
     const exporterProcessor = new (class {})();
     const sdkMod = capturingSdkModule(captured);
-    const exporterProcessorClass = sdkMod.SimpleSpanProcessor as unknown as new (
-      exporter: unknown,
-    ) => unknown;
+    const exporterProcessorClass = sdkMod.SimpleSpanProcessor as unknown as new (options: {
+      exporter: unknown;
+    }) => unknown;
     const host = await buildTracerHost({
       sdkMod,
       resourcesMod: capturingResources(),

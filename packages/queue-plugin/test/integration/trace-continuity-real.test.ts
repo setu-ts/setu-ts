@@ -51,10 +51,10 @@ interface RealOtel {
  */
 async function realOtel(): Promise<RealOtel | null> {
   let api: typeof import('@opentelemetry/api');
-  let sdk: typeof import('@opentelemetry/sdk-trace-base');
+  let sdk: typeof import('@opentelemetry/sdk-trace');
   try {
     api = await import('@opentelemetry/api');
-    sdk = await import('@opentelemetry/sdk-trace-base');
+    sdk = await import('@opentelemetry/sdk-trace');
     const manager = await loadAsyncLocalStorageContextManager();
     api.context.setGlobalContextManager(manager as never);
   } catch {
@@ -63,8 +63,8 @@ async function realOtel(): Promise<RealOtel | null> {
 
   setOtelApi(api as never);
   const exporter = new sdk.InMemorySpanExporter();
-  const provider = new sdk.BasicTracerProvider({
-    spanProcessors: [new sdk.SimpleSpanProcessor(exporter)],
+  const provider = new sdk.TracerProvider({
+    spanProcessors: [new sdk.SimpleSpanProcessor({ exporter })],
   } as never);
   const tracer = provider.getTracer('m90i-queue-continuity');
 

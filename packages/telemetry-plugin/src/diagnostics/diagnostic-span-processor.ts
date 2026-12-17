@@ -3,10 +3,10 @@
  * that feeds finished, sampled spans into the trace-observation collector.
  *
  * It is appended AFTER the configured exporter processor in the same
- * `BasicTracerProvider` constructor, so the exporter path is untouched: the
+ * `TracerProvider` constructor, so the exporter path is untouched: the
  * existing processor still receives every span first, and this one never
  * wraps it, never exports, and never throws into OTel. Against the locked
- * `@opentelemetry/sdk-trace` 2.x contract, `onStart` is a synchronous
+ * `@opentelemetry/sdk-trace` 3.x contract, `onStart` is a synchronous
  * no-op, the optional `onEnding` hook is omitted, `onEnd` is fully
  * synchronous and catches every failure, `forceFlush` returns an
  * already-resolved promise without touching the exporter, and `shutdown`
@@ -104,7 +104,7 @@ export const OUTCOME_BY_OTEL_CODE: ReadonlyMap<number, TraceOutcome> = new Map([
 ]);
 
 /**
- * The processor. Satisfies the locked 2.x `SpanProcessor` contract
+ * The processor. Satisfies the locked 3.x `SpanProcessor` contract
  * (`onStart`/`onEnd`/`forceFlush`/`shutdown`; `onEnding` optional and
  * omitted).
  *

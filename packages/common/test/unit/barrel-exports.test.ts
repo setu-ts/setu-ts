@@ -50,6 +50,7 @@ it('exports the request-bound token constructor', () => {
 it('exports the shared OpenAPI service contract', () => {
   const service: common.IOpenApiService = {
     getSpec: () => ({ openapi: '3.1.0', paths: {} }),
+    getDocument: () => ({ openapi: '3.1.0', paths: {} }),
     addSchema: () => {},
   };
   expect(service.getSpec()).toEqual({ openapi: '3.1.0', paths: {} });
@@ -1024,6 +1025,14 @@ it('exports the breaker window from the barrel and the subpath as the same funct
   expect(common.createBreakerWindow(count, () => 0).recordFailure()).toBe(true);
 });
 
+it('serves the retry-delay schedule from the subpath and keeps fullJitterDelay on the barrel', async () => {
+  const subpath = await import('@setu-ts/common/retry-delay');
+  expect(Object.keys(subpath).sort()).toEqual(['retryDelayFor']);
+  expect(typeof common.fullJitterDelay).toBe('function');
+  // The subpath is dependency-free, so it computes the schedule on its own.
+  expect(subpath.retryDelayFor({ delay: 100, backoff: 'fixed', jitter: 'none' }, 1)).toBe(100);
+});
+
 it('exports the cron presets and the cron options type consumed by IScheduler.cron', () => {
   const options: common.CronScheduleOptions<number> = { timeZone: 'Europe/Berlin', data: 1 };
   expect(options.timeZone).toBe('Europe/Berlin');
@@ -1093,4 +1102,29 @@ describe('@setu-ts/common barrel — data-change hooks', () => {
     expect(quiet.onSettled((): void => {})).toBe(false);
     expect(quiet.isOpen()).toBe(false);
   });
+});
+
+it('exports exactly the realtime event symbols the protocol shares', async () => {
+  // Imported from the barrel, not by relative path: this is the public surface
+  // assertion. The envelope types travel as types only — using them here is
+  // the compile-time half of the check.
+  const event: common.RealtimeEvent = { event: 'chat.send', id: 'r1' };
+  const parsed: common.ParsedEventFrame = common.parseEventFrame('{"event":"chat.send"}');
+  expect(event.id).toBe('r1');
+  expect(parsed.kind).toBe('event');
+
+  // The RUNTIME realtime surface, exactly. Types never appear on a namespace,
+  // so the value exports of `realtime-events` are the whole list: the module
+  // must export exactly these and the barrel must carry all of them, and none
+  // of the reply writers the module once exported may return under its own
+  // name.
+  const realtime = Object.keys(await import('../../src/realtime-events.ts')).sort();
+  expect(realtime).toEqual(['NO_ACKNOWLEDGEMENT', 'parseEventFrame', 'sendEvent']);
+  const onBarrel = Object.keys(common)
+    .filter((name) => realtime.includes(name))
+    .sort();
+  expect(onBarrel).toEqual(realtime);
+  expect('sendAck' in common).toBe(false);
+  expect('sendAckError' in common).toBe(false);
+  expect('REALTIME_EVENT_ID_MAX_LENGTH' in common).toBe(false);
 });

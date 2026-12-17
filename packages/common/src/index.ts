@@ -23,6 +23,7 @@ export {
   errorResponderOf,
   resolveResponseStatus,
   respondWithError,
+  writeUnshapedJson,
 } from './errors/error-responder.ts';
 export type {
   ErrorResponderTarget,
@@ -187,6 +188,25 @@ export {
 } from './trace-context.ts';
 export type { TraceparentSource } from './trace-context.ts';
 
+// W3C trace/baggage header codec — the dependency-free leaf the SDK imports
+// directly (`@setu-ts/common/trace-headers`), re-exported here for the rest of
+// the workspace. `contextToTraceparent` and the header constants come from
+// `trace-context.ts` above.
+export {
+  BAGGAGE_HEADER,
+  BAGGAGE_MAX_BYTES,
+  BAGGAGE_MAX_MEMBER_BYTES,
+  BAGGAGE_MAX_MEMBERS,
+  parseBaggage,
+  serializeBaggage,
+  traceHeaders,
+} from './trace-headers.ts';
+export type {
+  ParsedTraceparent,
+  TelemetryContextSource,
+  TraceHeaderSource,
+} from './trace-headers.ts';
+
 // HTTP abstractions
 export type {
   HandlerResult,
@@ -242,6 +262,20 @@ export {
   withRateLimitMetadata,
   rateLimitMetadataOf,
 } from './http.ts';
+
+// Shared content negotiation
+export {
+  acceptsMediaType,
+  appendVary,
+  negotiateMediaType,
+  parseAcceptHeader,
+  respondByAccept,
+} from './http/media-type-negotiation.ts';
+export type {
+  AcceptMediaRange,
+  AcceptsMediaTypeOptions,
+  RespondByAcceptOptions,
+} from './http/media-type-negotiation.ts';
 
 // Form body reading (M94b) — the ONE parse every `IRequest.formData?()`
 // producer shares, and the ONE classifier both form consumers read
@@ -334,6 +368,7 @@ export type {
   IPlugin,
   IPluginContext,
   IRouterApi,
+  IRouteUrls,
   MiddlewareOptions,
   RouteInfo,
   DispatchOptions,
@@ -342,6 +377,7 @@ export type {
 
 // Domain service contracts
 export type { IOpenApiService } from './services/openapi.ts';
+export type { CompiledResponseSchema, IResponseSchemaService } from './services/response-schema.ts';
 /** Request-bound services and typed service tokens (M130). */
 export {
   RequestServiceUnavailableError,
@@ -516,6 +552,7 @@ export type { FieldKeyMaterial, IFieldKeyring } from './services/field-keys.ts';
 export type {
   ISignedValues,
   SignedValueResult,
+  SignRouteOptions,
   SignUrlOptions,
   SignValueOptions,
   VerifyUrlOptions,
@@ -819,6 +856,9 @@ export { hasConnectionLinks } from './services/realtime-links.ts';
 export type { IRealtimeConnectionLink, IRealtimeLinkBackplane } from './services/realtime-links.ts';
 export { decodeFrameData, encodeFrameData } from './realtime-codec.ts';
 export type { EncodedPayload } from './realtime-codec.ts';
+// Realtime event envelope: per-event gateway routing and acknowledgements
+export { NO_ACKNOWLEDGEMENT, parseEventFrame, sendEvent } from './realtime-events.ts';
+export type { ParsedEventFrame, RealtimeEvent } from './realtime-events.ts';
 
 // Cloudflare Workers env partition — shared by `runtime` and `cloudflare-plugin`
 export { splitWorkerEnv } from './cloudflare.ts';
@@ -832,6 +872,7 @@ export type {
   RoomBroadcastOptions,
   WebSocketCloseEvent,
   WebSocketConnectionContext,
+  WebSocketEventHandler,
   WebSocketEventSink,
   WebSocketGuardDecision,
   WebSocketHandlers,
@@ -970,11 +1011,12 @@ export {
 } from './errors/messaging.ts';
 export { StorageOperationUnsupportedError } from './errors/storage-operation-unsupported.ts';
 
-export { ReconnectSupervisor, fullJitterDelay } from './reconnect/reconnect-supervisor.ts';
+export { ReconnectSupervisor } from './reconnect/reconnect-supervisor.ts';
 export type {
   ReconnectMode,
   ReconnectSupervisorOptions,
 } from './reconnect/reconnect-supervisor.ts';
+export { fullJitterDelay } from './reconnect/reconnect-supervisor.ts';
 
 export { fromNodeRedis } from './redis/node-redis-adapter.ts';
 export type {
@@ -987,6 +1029,7 @@ export type {
 export { parseEnv } from './env-file.ts';
 
 export { RouteRegistrationError } from './errors/route-registration.ts';
+export { ResponseSchemaError } from './errors/response-schema.ts';
 
 /** Durable run contracts and persisted JSON rows. */
 export type {

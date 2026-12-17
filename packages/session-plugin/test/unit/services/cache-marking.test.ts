@@ -270,6 +270,10 @@ describe('helpers', () => {
     );
     expect(isNavigation(new Headers({ accept: 'text/html' }))).toBe(true);
     expect(isNavigation(new Headers())).toBe(false);
+    // RFC 9110 §12.4.2: q=0 means "not acceptable", and an invalid q makes the
+    // range unusable, so neither is a navigation any more.
+    expect(isNavigation(new Headers({ accept: 'text/html;q=0' }))).toBe(false);
+    expect(isNavigation(new Headers({ accept: 'text/html;q=invalid' }))).toBe(false);
   });
 
   it('appendVaryCookie never duplicates and respects Vary: *', () => {

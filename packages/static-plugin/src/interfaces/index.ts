@@ -34,8 +34,8 @@ export type StaticPluginOptions = {
   index?: string;
 
   /**
-   * Fallback file to serve for missing paths when Accept includes text/html (default: undefined).
-   * Used for SPA fallback.
+   * Fallback file to serve for missing paths when Accept names text/html with
+   * q > 0 (default: undefined). Used for SPA fallback.
    */
   fallback?: string;
 

@@ -3,6 +3,7 @@ import type {
   Constructor,
   ICommandBus,
   IEventBus,
+  IGrpcService,
   IJob,
   IMessageBroker,
   IPluginContext,
@@ -10,15 +11,21 @@ import type {
   IQueue,
   IScheduler,
   IWebSocketService,
+  GrpcServiceDefinition,
   IngressContext,
   JobProgress,
   ProcessOptions,
+  WebSocketEventHandler,
   WebSocketHandlers,
 } from '@setu-ts/common';
-import { CAPABILITIES, composeBehaviorChain } from '@setu-ts/common';
+import { CAPABILITIES, NO_ACKNOWLEDGEMENT, composeBehaviorChain } from '@setu-ts/common';
 
 import { className } from '../internal.ts';
-import type { IngressMetadata } from '../metadata/metadata-store.ts';
+import type {
+  ControllerMetadata,
+  IngressMetadata,
+  MethodMeta,
+} from '../metadata/metadata-store.ts';
 import { metadataStore } from '../metadata/metadata-store.ts';
 import { carrierOwner } from '../metadata/pending.ts';
 
@@ -57,8 +64,10 @@ function isPrimaryIngressEntry(
   entry: IngressMetadata,
 ): entry is Exclude<
   IngressMetadata,
-  { readonly kind: 'gateway' | 'ingress-behaviors' | 'pipeline-behaviors' | 'job-event' }
+  | { readonly kind: 'gateway' | 'ingress-behaviors' | 'pipeline-behaviors' | 'job-event' }
+  | { readonly kind: 'grpc-service' }
 > {
+  // `'handler' in entry` already excludes `grpc-service`, which carries none.
   return 'handler' in entry && !entry.kind.endsWith('behaviors') && entry.kind !== 'job-event';
 }
 
@@ -83,6 +92,11 @@ function refuseMultiplePrimaryIngresses(
     if (!isPrimaryIngressEntry(entry)) continue;
     const existing = primaries.get(entry.handler);
     if (existing !== undefined) {
+      // A named-event gateway handler is the ONE primary a method may carry
+      // several of: `@OnMessage('a') @OnMessage('b')` registers the same method
+      // for two events. Every other pairing still refuses, so a method can
+      // never serve two ingress lifecycles at once.
+      if (existing.kind === 'websocket-event' && entry.kind === 'websocket-event') continue;
       throw new Error(
         `${className(target)}.${entry.handler} has multiple primary ingress decorators ` +
           `(${existing.kind} and ${entry.kind}). Declare one ingress kind per method.`,
@@ -104,17 +118,201 @@ function isPipelineBehaviorEntry(
   return entry.kind === 'pipeline-behaviors';
 }
 
-function isWebsocketEntry(
-  entry: IngressMetadata,
-): entry is Extract<
+function isWebsocketEntry(entry: IngressMetadata): entry is Extract<
   IngressMetadata,
-  { readonly kind: 'websocket-open' | 'websocket-message' | 'websocket-close' }
+  {
+    readonly kind: 'websocket-open' | 'websocket-message' | 'websocket-event' | 'websocket-close';
+  }
 > {
   return (
     entry.kind === 'websocket-open' ||
     entry.kind === 'websocket-message' ||
+    entry.kind === 'websocket-event' ||
     entry.kind === 'websocket-close'
   );
+}
+
+function isGrpcServiceEntry(
+  entry: IngressMetadata,
+): entry is Extract<IngressMetadata, { readonly kind: 'grpc-service' }> {
+  return entry.kind === 'grpc-service';
+}
+
+function isGrpcMethodEntry(
+  entry: IngressMetadata,
+): entry is Extract<IngressMetadata, { readonly kind: 'grpc-method' }> {
+  return entry.kind === 'grpc-method';
+}
+
+/**
+ * The HTTP authorization decorators, by the metadata each one leaves on a
+ * class- or method-level declaration. They guard HTTP requests; on gRPC and
+ * on a gateway's handshake they would be silently ignored, so BOTH the gRPC
+ * refusal and the gateway refusal walk this one table — one list of
+ * decorators, never two that can drift.
+ */
+const HTTP_AUTH_DECORATORS: ReadonlyArray<{
+  readonly name:
+    | '@Roles'
+    | '@Permissions'
+    | '@Public'
+    | '@RequirePolicy'
+    | '@ScopedRoles'
+    | '@ScopedPermissions';
+  readonly on: (declaration: ControllerMetadata | MethodMeta) => boolean;
+}> = [
+  { name: '@Roles', on: (declaration) => declaration.roles !== undefined },
+  { name: '@Permissions', on: (declaration) => declaration.permissions !== undefined },
+  {
+    name: '@Public',
+    on: (declaration) => 'isPublic' in declaration && declaration.isPublic === true,
+  },
+  {
+    name: '@RequirePolicy',
+    on: (declaration) => 'policies' in declaration && declaration.policies !== undefined,
+  },
+  {
+    name: '@ScopedRoles',
+    on: (declaration) => declaration.scopedRoles !== undefined,
+  },
+  {
+    name: '@ScopedPermissions',
+    on: (declaration) => declaration.scopedPermissions !== undefined,
+  },
+];
+
+/**
+ * Refuses an HTTP authorization decorator on a gRPC service's class or on one
+ * of its `@GrpcMethod` handlers, at start, naming the class, the handler when
+ * the decorator sat on one, the decorator, and the way out: a server
+ * interceptor (`GrpcPluginOptions.interceptors`) sees every call, and these
+ * decorators would silently guard nothing here.
+ *
+ * One table walk for all six decorators at both levels — class-level
+ * declarations that record on the class (`@Roles`, `@Permissions`,
+ * `@ScopedRoles`, `@ScopedPermissions`) AND the class-position record a
+ * method-only decorator applied untyped lands in (`@Public`,
+ * `@RequirePolicy`), plus each handler's own record.
+ *
+ * @param target - The decorated class
+ * @param entries - The class's ingress metadata
+ */
+function refuseGrpcHttpAuth(target: Constructor, entries: readonly IngressMetadata[]): void {
+  const owner = carrierOwner(target);
+  const label =
+    owner === target ? className(target) : `${className(target)} (declared on ${className(owner)})`;
+  const methods = metadataStore.getMethods(target);
+  const atClass = classLevelRecords(owner);
+  const found: { decorator: string; handler: string | undefined }[] = [
+    ...HTTP_AUTH_DECORATORS.flatMap(({ name, on }) =>
+      atClass.some((declaration) => on(declaration))
+        ? [{ decorator: name, handler: undefined }]
+        : [],
+    ),
+    ...entries.filter(isGrpcMethodEntry).flatMap(({ handler }) => {
+      const method = methods.get(handler);
+      return method === undefined
+        ? []
+        : HTTP_AUTH_DECORATORS.flatMap(({ name, on }) =>
+            on(method) ? [{ decorator: name, handler }] : [],
+          );
+    }),
+  ];
+  const first = found[0];
+  if (first === undefined) return;
+  const at = first.handler === undefined ? label : `${label}.${first.handler}`;
+  const level = first.handler === undefined ? 'service' : 'method';
+  throw new Error(
+    `${at} uses ${first.decorator} on a gRPC ${level}. HTTP authorization decorators guard ` +
+      'HTTP requests and never reach an RPC; authorize calls in a server interceptor ' +
+      '(GrpcPluginOptions.interceptors).',
+  );
+}
+
+/**
+ * Resolves one decorated class's `@GrpcService`/`@GrpcMethod` declarations
+ * into the one `grpc.addService(definition, implementation)` call the
+ * function form makes, refusing everything the plan refuses at startup with
+ * the class and method named: a handler with no `@GrpcService` on the class,
+ * two `@GrpcMethod`s mapping to one local name, a second `@GrpcService`, and
+ * a handler naming a procedure the definition lacks.
+ *
+ * @param ctx - The plugin context the `CAPABILITIES.GRPC` provider is read
+ *   from
+ * @param grpcServiceOwners - The definition owners of THIS registration pass:
+ *   two classes of one application declaring one definition refuse here
+ * @param target - The decorated class
+ * @param entries - The class's ingress metadata
+ * @param instance - The bound instance the handlers bind to
+ */
+function registerGrpcService(
+  ctx: IPluginContext,
+  grpcServiceOwners: Map<unknown, Constructor>,
+  target: Constructor,
+  entries: readonly IngressMetadata[],
+  instance: unknown,
+): void {
+  const services = entries.filter(isGrpcServiceEntry);
+  const methods = entries.filter(isGrpcMethodEntry);
+  if (services.length === 0) {
+    throw new Error(
+      `${className(target)} has @GrpcMethod handlers but no @GrpcService(definition). ` +
+        'Declare @GrpcService(definition) on the class.',
+    );
+  }
+  if (services.length > 1) {
+    throw new Error(
+      `${className(target)} declares ${services.length} @GrpcService definitions; one class ` +
+        'implements one service.',
+    );
+  }
+  const definition = services[0]!.definition as GrpcServiceDefinition;
+  const byLocalName = new Map<string, IngressMetadata & { readonly kind: 'grpc-method' }>();
+  const implementation: Record<string, unknown> = {};
+  for (const entry of methods) {
+    const existing = byLocalName.get(entry.localName);
+    if (existing !== undefined) {
+      throw new Error(
+        `${className(target)} maps two @GrpcMethod handlers (${existing.handler}, ` +
+          `${entry.handler}) to one local name '${entry.localName}' of ${definition.typeName}. ` +
+          'Declare one handler per procedure.',
+      );
+    }
+    // `Object.hasOwn`, not an index read: an inherited key (`toString`,
+    // `constructor`, `valueOf`) would pass `!== undefined` and register a
+    // handler no procedure of the definition names.
+    if (!Object.hasOwn(definition.method, entry.localName)) {
+      throw new Error(
+        `${className(target)}.${entry.handler} declares @GrpcMethod('${entry.localName}'), ` +
+          `but ${definition.typeName} has no such procedure. Procedures of ` +
+          `${definition.typeName}: ${Object.keys(definition.method).join(', ')}.`,
+      );
+    }
+    byLocalName.set(entry.localName, entry);
+    implementation[entry.localName] = methodOf(instance, target, entry.handler);
+  }
+  // The duplicate check grpc's `addService` would make names no class; refuse
+  // here first, naming both. The map belongs to this registration pass, so
+  // two APPLICATIONS in one process each declaring the same definition (with
+  // their own classes) both start.
+  const declaredBy = grpcServiceOwners.get(definition);
+  if (declaredBy !== undefined && declaredBy !== target) {
+    throw new Error(
+      `${className(declaredBy)} and ${className(target)} both declare @GrpcService for ` +
+        `${definition.typeName}. One definition is implemented by one class.`,
+    );
+  }
+  grpcServiceOwners.set(definition, target);
+  const grpc = requireCapability<IGrpcService>(
+    ctx,
+    CAPABILITIES.GRPC,
+    'GrpcPlugin',
+    target,
+    '@GrpcService',
+  );
+  // The function form's one call, whatever declared the handlers: one
+  // capability, one implementation behind both.
+  grpc.addService(definition, implementation);
 }
 
 function ingressBehaviors(
@@ -138,6 +336,7 @@ function ingressBehaviors(
       'messaging',
       'websocket-open',
       'websocket-message',
+      'websocket-event',
       'websocket-close',
     ].includes(primary.kind)
   ) {
@@ -172,12 +371,16 @@ function pipelineBehaviors(
 }
 
 /**
- * Refuses a gateway that declares more than one handler for the same event.
+ * Refuses a gateway that declares more than one handler for the same lifecycle
+ * event.
  *
  * A WebSocket route binds exactly one open, message and close handler, so a
  * second declaration of the same kind was silently discarded in favour of the
  * last one. Fail at registration instead, naming the class, the count and
  * every handler in declaration order.
+ *
+ * Named events (`@OnMessage('event')`) are not counted here: each has its own
+ * slot, and their one-per-event rule is {@linkcode resolveGatewayEvents}.
  *
  * @param target - The gateway class
  * @param entries - The class's ingress metadata
@@ -209,6 +412,55 @@ function refuseMultipleGatewayHandlers(
   }
 }
 
+/**
+ * The class-level records of `owner`. A class can carry BOTH: a `@Controller`
+ * record, and the class-position record a method-only decorator applied
+ * untyped leaves under the class's own name. Either may carry a refused
+ * decorator, so every refusal examines both.
+ */
+function classLevelRecords(owner: Constructor): (ControllerMetadata | MethodMeta)[] {
+  const records: (ControllerMetadata | MethodMeta)[] = [];
+  const classRecord = metadataStore.getController(owner);
+  if (classRecord !== undefined) records.push(classRecord);
+  const classPosition = metadataStore.getMethods(owner).get(className(owner));
+  if (classPosition !== undefined) records.push(classPosition);
+  return records;
+}
+
+/**
+ * Resolves a gateway's named-event handlers into one binding per event.
+ *
+ * Two methods declaring the SAME event on one gateway refuse at start, naming
+ * the gateway, the event and both methods: a route binds one handler per event,
+ * so the second would otherwise be silently discarded. One method declared for
+ * two events is allowed — `@OnMessage('a') @OnMessage('b')` registers it twice,
+ * once per event.
+ *
+ * @param target - The gateway class
+ * @param entries - The class's ingress metadata
+ * @returns The handler name registered for each event, in declaration order
+ * @throws {Error} If two methods register the same event
+ */
+function resolveGatewayEvents(
+  target: Constructor,
+  entries: readonly IngressMetadata[],
+): Map<string, string> {
+  const handlers = new Map<string, string>();
+  for (const entry of entries) {
+    if (entry.kind !== 'websocket-event') continue;
+    const existing = handlers.get(entry.event);
+    if (existing !== undefined) {
+      throw new Error(
+        `${className(target)} declares two @OnMessage('${entry.event}') handlers ` +
+          `(${existing}, ${entry.handler}). Declare one handler per event, or dispatch inside ` +
+          'one handler.',
+      );
+    }
+    handlers.set(entry.event, entry.handler);
+  }
+  return handlers;
+}
+
 /** Refuses HTTP guards whose request context cannot exist on non-HTTP ingress. */
 function refuseHttpGuards(target: Constructor, entries: readonly IngressMetadata[]): void {
   // The class-level record of the class whose ingress records `target` reads:
@@ -221,6 +473,9 @@ function refuseHttpGuards(target: Constructor, entries: readonly IngressMetadata
   // An inherited declaration names the class that declares it.
   const label =
     owner === target ? className(target) : `${className(target)} (declared on ${className(owner)})`;
+  if (entries.some(isGrpcServiceEntry) || entries.some(isGrpcMethodEntry)) {
+    refuseGrpcHttpAuth(target, entries);
+  }
   if (entries.some((entry) => entry.kind === 'gateway')) {
     // Only the declarations a WebSocket handshake would have to honour: the
     // WebSocket handler methods, and the class itself. On a class that also
@@ -231,19 +486,16 @@ function refuseHttpGuards(target: Constructor, entries: readonly IngressMetadata
     const gateway = entries.find((entry) => entry.kind === 'gateway');
     const guarded = gateway?.kind === 'gateway' && (gateway.options?.guards?.length ?? 0) > 0;
     const declarations = [
-      ...(metadataStore.getRoutesFor(target).length === 0 || !guarded ? [classRecord] : []),
+      ...(metadataStore.getRoutesFor(target).length === 0 || !guarded
+        ? classLevelRecords(owner)
+        : []),
       ...entries.filter(isWebsocketEntry).map((entry) => methods.get(entry.handler)),
     ];
     for (const declaration of declarations) {
-      if (
-        declaration !== undefined &&
-        (declaration.roles !== undefined ||
-          declaration.permissions !== undefined ||
-          ('isPublic' in declaration && declaration.isPublic === true) ||
-          ('policies' in declaration && declaration.policies !== undefined) ||
-          ('scopedRoles' in declaration && declaration.scopedRoles !== undefined) ||
-          ('scopedPermissions' in declaration && declaration.scopedPermissions !== undefined))
-      ) {
+      if (declaration === undefined) continue;
+      // The same table the gRPC refusal walks: one list of decorators, never
+      // two that drift.
+      if (HTTP_AUTH_DECORATORS.some(({ on }) => on(declaration))) {
         throw new Error(
           `${label} uses @Roles, @Permissions, @Public, @RequirePolicy, @ScopedRoles or ` +
             '@ScopedPermissions on a gateway. ' +
@@ -427,14 +679,22 @@ export async function registerIngresses(
   targets: readonly Constructor[],
   instantiate: (target: Constructor) => unknown,
 ): Promise<void> {
+  // The gRPC definition owners of THIS pass. Scoped to one call: two
+  // applications in one process each declare their own class for a shared
+  // definition and both start; within one pass, two classes refuse.
+  const grpcServiceOwners = new Map<unknown, Constructor>();
   for (const target of targets) {
     const entries = metadataStore.getIngress(target);
     if (entries.length === 0) continue;
 
     refuseMultiplePrimaryIngresses(target, entries);
     refuseHttpGuards(target, entries);
+    // Before the instance is constructed, so a refused gateway never runs its
+    // constructor's side effects — the rule the lifecycle refusals follow.
+    let gatewayEvents = new Map<string, string>();
     if (entries.some((entry) => entry.kind === 'gateway')) {
       refuseMultipleGatewayHandlers(target, entries);
+      gatewayEvents = resolveGatewayEvents(target, entries);
     }
     const instance = instantiate(target);
     for (const entry of entries) {
@@ -449,6 +709,8 @@ export async function registerIngresses(
         entry.kind === 'pipeline-behaviors' ||
         entry.kind === 'gateway' ||
         entry.kind === 'job-event' ||
+        entry.kind === 'grpc-service' ||
+        entry.kind === 'grpc-method' ||
         entry.kind.startsWith('websocket-')
       )
         continue;
@@ -665,8 +927,50 @@ export async function registerIngresses(
         target,
         'gateway',
       );
+      const events = gatewayEvents;
       const handlers: WebSocketHandlers = {};
+      // A null prototype: `eventHandlers[event] = handler` with `event` equal
+      // to `__proto__` would otherwise set the prototype instead of creating
+      // an own property, and `@OnMessage('__proto__')` would silently register
+      // nothing. Every declared event is an own key here, however it spells.
+      const eventHandlers: Record<string, WebSocketEventHandler> = Object.create(null) as Record<
+        string,
+        WebSocketEventHandler
+      >;
+      for (const [event, handler] of events) {
+        if (event.length === 0) {
+          // No frame can ever address an empty event name: the parser refuses
+          // an empty `event` member, so the handler would be unreachable.
+          // Refusing at start names the class and the method to fix.
+          throw new Error(
+            `${className(target)} declares @OnMessage('') on ${handler}; ` +
+              'an event name must be a non-empty string.',
+          );
+        }
+        const method = methodOf(instance, target, handler);
+        const behaviors = ingressBehaviors(entries, target, handler);
+        eventHandlers[event] = async (connection, data) => {
+          // A behaviour that answers without calling `next()` means the method
+          // never ran, and the service must not reply on its behalf: the marker
+          // is what tells the two apart from a method that resolved nothing.
+          let ran = false;
+          let result: unknown;
+          await composeBehaviorChain<IngressContext<unknown>, unknown>(
+            { kind: 'websocket', name: `${gateway.path}#${event}`, payload: data },
+            behaviors,
+            async () => {
+              ran = true;
+              result = await method(connection, data);
+              return result;
+            },
+          );
+          return ran ? result : NO_ACKNOWLEDGEMENT;
+        };
+      }
+      if (events.size > 0) handlers.events = eventHandlers;
       for (const entry of websocketEntries) {
+        // Named events were registered above, one per event.
+        if (entry.kind === 'websocket-event') continue;
         const method = methodOf(instance, target, entry.handler);
         const behaviors = ingressBehaviors(entries, target, entry.handler);
         if (entry.kind === 'websocket-open') {
@@ -698,6 +1002,10 @@ export async function registerIngresses(
         }
       }
       websocket.route(gateway.path, handlers, gateway.options);
+    }
+
+    if (entries.some(isGrpcServiceEntry) || entries.some(isGrpcMethodEntry)) {
+      registerGrpcService(ctx, grpcServiceOwners, target, entries, instance);
     }
   }
 }

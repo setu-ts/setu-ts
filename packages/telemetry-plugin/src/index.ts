@@ -11,6 +11,7 @@
 
 export { TelemetryPlugin } from './plugin/telemetry-plugin.ts';
 export type {
+  BaggageConfig,
   InstrumentationConfig,
   InstrumentationKind,
   InstrumentationsConfig,
@@ -21,7 +22,11 @@ export type {
   TraceDiagnosticsOptions,
   TracerHost,
 } from './interfaces/index.ts';
-export { TELEMETRY_SPAN_KEY, telemetryMiddleware } from './plugin/telemetry-plugin.ts';
+export {
+  TELEMETRY_BAGGAGE_STATE_KEY,
+  TELEMETRY_SPAN_KEY,
+  telemetryMiddleware,
+} from './plugin/telemetry-plugin.ts';
 export { NoopTelemetryService } from './services/telemetry-service.ts';
 
 // Re-export common types for convenience

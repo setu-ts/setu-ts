@@ -28,21 +28,19 @@ Provide `CAPABILITIES.CONFIG`.
 
 ## Behaviour
 
-- Decorators capture metadata; registered classes activate their routes.
-- Standard decorators: `@Params(...)` goes on the method, one source per argument; constructor
-  injection is class-level `@Inject(...)`; a controller is a singleton, so it takes `'scoped'`
-  services as `@Params(Service(token))`.
+- Use `@RouteName` on one binding. Register `@GrpcService` classes in `ingress`; mark RPCs with
+  `@GrpcMethod()`. Use one `@OnMessage(name)` per event and bare `@OnMessage` for fallback.
+- `@Retryable()` uses the default policy unless given overrides. It supplies no caller signal.
+- `@Params(...)` supplies one source per method argument; constructor injection uses class-level
+  `@Inject(...)`. Singleton controllers take scoped services via `@Params(Service(token))`.
 - Plain returns serialize as JSON; `Ctx()` supplies the response writer, overriding shaping.
-- `enforceSchemas` defaults to `true`; without a validation service, schemas are descriptive and the
-  plugin warns.
-- `enforceRoles` defaults to `true`; role/permission routes fail `501` without an authorization
-  provider.
-- `@McpTool(meta?)` enables @setu-ts/mcp-plugin discovery; register `McpPlugin({})`. Name falls back
-  to operationId, then method; description, then summary. Tools need a security brand or
-  `schema.security`; `@Public()` declares public intent.
-- `Gateway(path, { guards })` supplies handshake options. HTTP auth decorators (`Roles`, `Public`…)
-  fail startup on gateway handlers and at class level unless the class serves HTTP routes and the
-  gateway has guards.
+- `enforceSchemas` defaults true; missing request validation warns.
+- `enforceRoles` defaults true; missing authorization yields 501 on protected routes.
+- Register `McpPlugin({})` from @setu-ts/mcp-plugin to discover `@McpTool` methods. Names default to
+  operationId then method; descriptions to the operation's description, then summary. Declare
+  security or `@Public()`.
+- `Gateway` guards vet handshakes. HTTP auth decorators fail on gateway methods; classes need HTTP
+  routes and gateway guards to use them.
 
 ## Other options
 
@@ -51,6 +49,6 @@ Provide `CAPABILITIES.CONFIG`.
   classes with non-HTTP handlers (HTTP + non-HTTP classes need both lists).
 - `HttpCode`, `ResponseHeader` and `Redirect` shape responses; `UseGuards`, `UseInterceptors` and
   `UseFilters` add route middleware.
-- `Transactional`/`Cacheable`/`CacheEvict` work on plugin-built instances; other calls reject with
-  `DecoratedMethodUnboundError`.
+- `Transactional`/`Cacheable`/`CacheEvict`/`Retryable` work on plugin-built instances; other calls
+  reject with `DecoratedMethodUnboundError`.
 - `autoDiscover` scans `controllersPath`; `policies` registers policy classes before controllers.

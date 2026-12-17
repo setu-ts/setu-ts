@@ -7,9 +7,11 @@
 import { describe, expect, it } from 'vitest';
 import type { MiddlewareFunction } from '@setu-ts/common';
 import { createNoopTracerHost, TelemetryPlugin } from '../../src/plugin/telemetry-plugin.ts';
-import { CAPABILITIES } from '@setu-ts/common';
+import { TELEMETRY_BAGGAGE_STATE_KEY } from '../../src/interfaces/index.ts';
+import { BAGGAGE_HEADER, CAPABILITIES, traceHeaders } from '@setu-ts/common';
 import type { IPluginContext, ITelemetryService, ITraceDiagnosticsSource } from '@setu-ts/common';
 import manifest from '../../deno.json' with { type: 'json' };
+import { createFakeTracerHost as createRecordingTracerHost } from '../fixtures/fake-tracer-host.ts';
 
 /** A recording logger satisfying the ILogger surface the reporter uses. */
 function createRecordingLogger() {
@@ -126,6 +128,112 @@ describe('TelemetryPlugin', () => {
     expect(mock.registeredTokens).toContain(CAPABILITIES.TELEMETRY);
     expect(mock.shutdownHooks).toHaveLength(1);
   });
+
+  it('with a custom tracerProviderFactory the consumer path keeps the allowed keys — the same answer HTTP ingress gives', async () => {
+    // The allowlist is compiled ONCE by the plugin and owned by the SERVICE:
+    // the application's host declares no baggage-filter member, and the
+    // consumer hops must not depend on which host was built.
+    const mock = createMockContextWithMiddlewareCapture();
+    const plugin = TelemetryPlugin({
+      serviceName: 'test',
+      exporter: 'console',
+      tracerProviderFactory: async () => createSpanLikeHost(),
+      baggage: { keys: ['tenant.id'] },
+    });
+    await plugin.register(mock.ctx);
+
+    const service = mock.ctx.services.get<ITelemetryService>(CAPABILITIES.TELEMETRY);
+    // The consumer path (queue, Workers, outbox, broker): delivered entries
+    // pass the service's one filter.
+    const delivered = service.filterDeliveredBaggage?.({
+      'tenant.id': 't-1',
+      'user.email': 'x@y.z',
+    });
+    expect(delivered).toEqual({ 'tenant.id': 't-1' });
+
+    // The HTTP path: the registered middleware keeps exactly the same keys
+    // from the same header — the two answers are the one filter's answers.
+    const state = new Map<string, unknown>();
+    await mock.capturedMiddlewareFn!(
+      {
+        request: {
+          method: 'GET',
+          url: 'http://localhost/orders',
+          headers: new Headers({ [BAGGAGE_HEADER]: 'tenant.id=t-1,user.email=x@y.z' }),
+        },
+        response: {
+          snapshot: () => ({ status: 200, headers: new Headers(), body: null }),
+          header: () => {},
+        },
+        state,
+        route: undefined,
+      } as never,
+      () => Promise.resolve(),
+    );
+    expect(state.get(TELEMETRY_BAGGAGE_STATE_KEY)).toEqual(delivered);
+  });
+
+  it.each([false, true])(
+    'copies baggage to spans only with a redaction policy (configured: %s)',
+    async (withPolicy) => {
+      const mock = createMockContextWithMiddlewareCapture();
+      const { lines, logger } = createRecordingLogger();
+      (mock.ctx as { logger: unknown }).logger = logger;
+      const host = createRecordingTracerHost();
+      let activeBaggage: Readonly<Record<string, string>> = {};
+      await TelemetryPlugin({
+        serviceName: 'test',
+        exporter: 'console',
+        tracerProviderFactory: async () => ({
+          ...host,
+          async activate(_span, run, baggage = {}) {
+            activeBaggage = baggage;
+            try {
+              return await run();
+            } finally {
+              activeBaggage = {};
+            }
+          },
+          activeBaggage: () => activeBaggage,
+        }),
+        baggage: { keys: ['tenant'], copyToSpans: true },
+        ...(withPolicy ? { redaction: { fields: { tenant: 'secret' as const } } } : {}),
+      }).register(mock.ctx);
+
+      const registrationWarnings = lines.filter((line) => line.level === 'warn');
+      const service = mock.ctx.services.get<ITelemetryService>(CAPABILITIES.TELEMETRY);
+      await mock.capturedMiddlewareFn!(
+        {
+          request: {
+            method: 'GET',
+            url: 'http://localhost/orders',
+            headers: new Headers({ [BAGGAGE_HEADER]: 'tenant=internal,ignored=value' }),
+          },
+          response: {
+            snapshot: () => ({ status: 200, headers: new Headers(), body: null }),
+            header: () => {},
+          },
+          state: new Map<string, unknown>(),
+        } as never,
+        async () => {
+          if (service.activeBaggage === undefined) throw new Error('Missing active baggage reader');
+          const headers = traceHeaders(host.recordedSpans[0]!.context, service.activeBaggage());
+          expect(headers[BAGGAGE_HEADER]).toBe('tenant=internal');
+        },
+      );
+
+      const attributes = host.recordedSpans[0]!.attributes;
+      if (withPolicy) {
+        expect(attributes['tenant']).toBe('[Redacted]');
+        expect(registrationWarnings).toHaveLength(0);
+      } else {
+        expect(attributes).not.toHaveProperty('tenant');
+        expect(registrationWarnings).toHaveLength(1);
+        expect(registrationWarnings[0]!.message).toMatch(/copyToSpans.*without a redaction policy/);
+      }
+      expect(lines.filter((line) => line.level === 'warn')).toEqual(registrationWarnings);
+    },
+  );
 
   it('should register onShutdown hook in real mode', async () => {
     const mock = createMockContext();
@@ -720,6 +828,29 @@ function createFakeTracerHost() {
 }
 
 /**
+ * A bare host whose spans the middleware can actually drive (setAttribute
+ * and friends), and which declares NO activation or baggage members — the
+ * shape an application's `tracerProviderFactory` host has.
+ */
+function createSpanLikeHost() {
+  const span = {
+    setAttribute: () => {},
+    setAttributes: () => {},
+    setStatus: () => {},
+    recordException: () => {},
+    end: () => {},
+    spanContext: () => ({ traceId: '', spanId: '', traceFlags: '' }),
+  };
+  return {
+    startSpan: () => span,
+    extractContext: () => ({ _opaque: Symbol.for('test') }) as never,
+    injectContext: () => ({}),
+    shutdown: () => Promise.resolve(),
+    forceFlush: () => Promise.resolve(),
+  };
+}
+
+/**
  * Mock context for testing plugin registration.
  */
 interface MockAdded {
@@ -844,6 +975,9 @@ function createMockContext(): MockResult {
       group(_prefix: string, _configure: unknown): void {
         // no-op
       },
+      urlFor: () => '',
+      methodFor: () => 'GET',
+      prefixesVersionsInPaths: () => true,
       listRoutes: () => [],
     },
     environment: {
@@ -1020,6 +1154,9 @@ function createMockContextWithMiddlewareCapture(): MockResultWithMiddlewareCaptu
       group(_prefix: string, _configure: unknown): void {
         // no-op
       },
+      urlFor: () => '',
+      methodFor: () => 'GET',
+      prefixesVersionsInPaths: () => true,
       listRoutes: () => [],
     },
     environment: {

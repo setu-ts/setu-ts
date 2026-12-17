@@ -18,6 +18,7 @@ import { describe, expect, it } from 'vitest';
 import { z as z4 } from 'zod-v4';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
+import { ValidationPlugin } from '@setu-ts/validation-plugin';
 import type { IKernelApplication } from '@setu-ts/kernel';
 
 import { OpenApiPlugin } from '../../src/plugin/openapi-plugin.ts';
@@ -60,7 +61,7 @@ describe('A10-1 — request bodies are documented in the input view', () => {
     });
 
     const app = createApplication({
-      plugins: [RuntimePlugin(), OpenApiPlugin({ title: 'T', version: '1' })],
+      plugins: [RuntimePlugin(), ValidationPlugin(), OpenApiPlugin({ title: 'T', version: '1' })],
     });
     app.router.post('/signup', {
       // Parses with the SAME schema the document is built from, which is what

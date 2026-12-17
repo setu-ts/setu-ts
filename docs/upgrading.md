@@ -12,6 +12,120 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Align JSON responses with their schemas (`ResponseSchemaError`)
+
+**Who:** routes that declare parseable response schemas, including schemas declared for API
+documentation.
+
+- Register `ValidationPlugin` or another response schema provider. Without one, a parseable
+  declaration refuses startup. Use branded JSON Schema or documentation metadata for
+  documentation-only declarations.
+- Make each JSON body match its declared status schema. A mismatch becomes a server error. The
+  schema's parsed output is serialized. Framework error writers bypass shaping.
+- The plugin strips extra keys for a top-level object it can rewrite. Nested schemas, unions and
+  transforms retain their own behavior.
+
+### Rename colliding metric names (`_total`)
+
+Rename one metric and update its queries. Metric registration reserves the OpenMetrics family and
+each counter's `_total` sample name across exposition formats.
+
+### Encode hashes in route patterns as `%23`
+
+Use `%23` in the route pattern and request path for a literal hash. Registration refuses raw `#`.
+
+### Use a supported retry `backoff`
+
+Replace unknown `backoff` values with `'fixed'` to keep the previous fixed waits, or use
+`'exponential'`. The resilience plugin and SDK now refuse unknown values with `RangeError`.
+
+### Review retry defaults (`WrapOptions.retry`)
+
+**Who:** resilience and SDK consumers with retry policies, and custom resilience providers.
+
+- Set `jitter: 'none'` to restore deterministic exponential waits. The computed delay is capped by
+  `maxDelay` or the timer ceiling (2,147,483,647 ms). In the SDK, set `maxRetryAfterMs` explicitly
+  to keep a separate limit for delta-seconds `Retry-After`.
+- In resilience, set `retryOn: () => true` to retry failures such as 400 or 404 again. Caller
+  cancellation still stops retries. The SDK keeps its own HTTP retry eligibility rules.
+- Custom providers must accept partial objects in `WrapOptions.retry`. Merge them over your default
+  policy and require `limit` and `delay` when no default supplies them.
+
+### Split gateway handlers by event name (`@OnMessage`)
+
+**Who:** gateway authors moving dispatch logic out of an existing message handler.
+
+Keep bare `@OnMessage` for the fallback. Give each named event its own `@OnMessage('event')`
+binding. Startup refuses two handlers for the same event name or two fallback handlers.
+
+### Review the sampling policy (`sampling.parentBased: false`)
+
+**Who:** apps using the telemetry plugin's built-in tracer provider.
+
+The sampling ratio applies to root spans, and a child keeps its parent's sampling decision. Set
+`sampling: { type: 'traceidratio', ratio: 0.1, parentBased: false }` to apply the bare ratio
+sampler, substituting your previous ratio. Without a `sampling` option, spans were always sampled;
+set `sampling: { type: 'traceidratio', ratio: 1, parentBased: false }` to keep that. Public-facing
+services should strip or regenerate an inbound `traceparent` at the edge proxy, so callers cannot
+force sampling.
+
+### Add baggage to the transactional outbox (`baggage`)
+
+**Who:** SQL-backed transactional outboxes.
+
+Apply the matching DDL using your outbox table name. Add the nullable field to the application's
+registered Drizzle table or Prisma model as well. SQL adapters reject fields missing from the
+registered entity.
+
+```sql
+-- PostgreSQL
+ALTER TABLE setu_outbox ADD COLUMN baggage text;
+-- SQLite
+ALTER TABLE setu_outbox ADD COLUMN baggage TEXT;
+-- MySQL
+ALTER TABLE setu_outbox ADD COLUMN baggage TEXT NULL;
+```
+
+In Drizzle, add `baggage: text('baggage')` using the database dialect's `text` builder. In Prisma,
+add `baggage String?` (with `@db.Text` for MySQL) and regenerate the client.
+
+### Update Node and OpenTelemetry peers (`@opentelemetry/sdk-trace`)
+
+**Who:** Node CLI users and applications exporting traces or preloading instrumentation.
+
+- Upgrade to a supported Node release. The startup floor is 22.15.0 and the supported range is
+  `^22.23.4 || ^24.22.1 || >=26.12.1`.
+- Replace the trace base SDK dependency with `@opentelemetry/sdk-trace@^3.1.2`. Use
+  `@opentelemetry/resources@^3.1.2`, `@opentelemetry/api@~1.10.0`,
+  `@opentelemetry/context-async-hooks@^3.1.2` where used, and
+  `@opentelemetry/exporter-trace-otlp-http@^0.302.0` for OTLP/HTTP. Match instrumentation peers to
+  the manifest. Preview `setu add telemetry` before updating a CLI-generated preload.
+- In custom SDK setups, construct `TracerProvider` with its resource, sampler and processors. Where
+  you used `register()`, call `trace.setGlobalTracerProvider`, install a global context manager and
+  set a global W3C propagator.
+
+### Send valid `Accept` quality values
+
+**Who:** clients sending custom `Accept` headers.
+
+Send RFC 9110 quality values. Use `q=0.5` in place of `q=.5` or `q=5e-1`, and round `q=0.1234` to at
+most three fractional digits. Invalid ranges are ignored by static files, GraphQL, the metrics
+endpoint, media-type versioning and `respondByAccept`. Auth redirects, session HTML cache marking
+and static SPA fallback require an explicit positive-quality HTML range.
+
+### Update custom `IRouterApi` and OpenAPI services
+
+**Who:** custom providers and manually built test doubles for the router, signed values and OpenAPI
+contracts.
+
+Implement `IRouterApi.urlFor`, `IRouterApi.methodFor` and `IRouterApi.prefixesVersionsInPaths()` in
+router implementations. Named routes must be unique across bindings. With URI versioning, place the
+version on the route definition and remove any version prefix you already prepended to that same
+path. Implement `IOpenApiService.getDocument(name)` for named OpenAPI documents. Implement
+`ISignedValues.signRoute(name, params, options)` by looking up the URL and signing it with the
+registered route method. Add `duplicate-name` and `invalid-version` cases to exhaustive
+`RouteRegistrationError.reason` switches.
+
 ### Generated Workers queues take the project name and a `deadLetterQueue`
 
 **Who:** Workers projects generated before this release (`@setu-ts/cli`'s microservice template).
@@ -1165,11 +1279,11 @@ Replace `--env-file <path>` with `--dotenv <path>`; the value is read exactly as
 projects already generated are unaffected. Under Node the old flag never reached `setu`, so scripts
 that relied on it under Bun or Deno are the ones to change.
 
-### `setu` and `npm create @setu-ts` need Node 22.9.0
+### `setu` and `npm create @setu-ts` need Node 22.15.0
 
 **Who:** everyone running the CLI (`@setu-ts/cli`, `@setu-ts/create`).
 
-Both refuse to start below Node 22.9.0. Upgrade to a supported line
+Both refuse to start below Node 22.15.0. Upgrade to a supported line
 (`^22.23.4 || ^24.22.1 || >=26.12.1`); versions between the floor and the supported range still run,
 with a warning.
 

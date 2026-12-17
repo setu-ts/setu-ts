@@ -150,6 +150,12 @@ await app.stop();
 
 ## Router
 
+Set a unique `name` on a route definition to build its path with `app.router.urlFor`. Set `version`
+separately from the path. The default URI strategy places the version after any route group prefix.
+The header and media-type strategies select a version from the request at the registered path. See
+the
+[kernel routing guide](../packages/kernel/README.md#named-routes-api-versioning-and-json-responses).
+
 ### Route Handler Context
 
 Route handlers receive a context object with the following properties:

@@ -8,9 +8,11 @@
  * @module
  */
 import type {
+  IRouteUrls,
   IRuntimeServices,
   ISignedValues,
   SignedValueResult,
+  SignRouteOptions,
   SignUrlOptions,
   SignValueOptions,
   VerifyUrlOptions,
@@ -182,15 +184,27 @@ function decodePayload(payload: string): { readonly v: unknown; readonly e: numb
 export class SignedValuesService implements ISignedValues {
   readonly #runtime: Pick<IRuntimeServices, 'subtle' | 'now'>;
   readonly #secrets: readonly string[];
+  /**
+   * Resolves the route-URL capability on demand: it is registered when the
+   * application starts, after this service is constructed during a plugin's
+   * `register()`.
+   */
+  readonly #routeUrls: (() => IRouteUrls) | undefined;
   #ring: Promise<readonly RingEntry[]> | undefined;
 
   /**
    * @param runtime - Web Crypto and the clock
    * @param secrets - The rotation list; index 0 signs, every entry verifies
+   * @param routeUrls - Resolves the named-route builder for `signRoute`
    */
-  constructor(runtime: Pick<IRuntimeServices, 'subtle' | 'now'>, secrets: readonly string[]) {
+  constructor(
+    runtime: Pick<IRuntimeServices, 'subtle' | 'now'>,
+    secrets: readonly string[],
+    routeUrls?: () => IRouteUrls,
+  ) {
     this.#runtime = runtime;
     this.#secrets = secrets;
+    this.#routeUrls = routeUrls;
   }
 
   /** @inheritdoc */
@@ -307,6 +321,42 @@ export class SignedValuesService implements ISignedValues {
     });
     const separator = split.query.length === 0 ? '?' : '&';
     return `${origin}${canonical}${separator}signature=${token}`;
+  }
+
+  /** @inheritdoc */
+  async signRoute(
+    name: string,
+    params: Readonly<Record<string, string>>,
+    options: SignRouteOptions,
+  ): Promise<string> {
+    const routeUrls = this.#routeUrls;
+    if (routeUrls === undefined) {
+      throw new Error(
+        'signed values: signRoute needs the route-urls capability, which this signer was not given.',
+      );
+    }
+    const urls = routeUrls();
+    // Built first: an unknown name throws urlFor's TypeError, and an invalid
+    // parameter (missing, empty, dot segment) is refused before anything is signed.
+    const target = urls.urlFor(name, params, options.query);
+    const routeMethod = urls.methodFor(name);
+    if (routeMethod === 'HEAD') {
+      throw new TypeError(
+        'signed values: signRoute cannot sign a HEAD route. Name and sign the GET route to verify the link on HEAD.',
+      );
+    }
+    const requested = options.method === undefined ? routeMethod : options.method.toUpperCase();
+    if (requested !== routeMethod) {
+      throw new TypeError(
+        `signed values: route '${name}' is ${routeMethod}; signRoute cannot bind its link to ${requested}.`,
+      );
+    }
+    return await this.signUrl(target, {
+      expiresIn: options.expiresIn,
+      method: routeMethod,
+      ...(options.origin === undefined ? {} : { origin: options.origin }),
+      ...(options.tenant === undefined ? {} : { tenant: options.tenant }),
+    });
   }
 
   /** @inheritdoc */

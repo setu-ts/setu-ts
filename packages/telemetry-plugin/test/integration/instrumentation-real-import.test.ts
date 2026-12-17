@@ -68,8 +68,8 @@ describe('Auto-instrumentation real-imports', () => {
     });
   }
 
-  it('should construct BatchSpanProcessor and SimpleSpanProcessor from sdk-trace-base', async () => {
-    const sdkMod = await import('@opentelemetry/sdk-trace-base');
+  it('should construct BatchSpanProcessor and SimpleSpanProcessor from sdk-trace', async () => {
+    const sdkMod = await import('@opentelemetry/sdk-trace');
     expect(sdkMod.BatchSpanProcessor).toBeDefined();
     expect(sdkMod.SimpleSpanProcessor).toBeDefined();
     expect(typeof sdkMod.BatchSpanProcessor).toBe('function');

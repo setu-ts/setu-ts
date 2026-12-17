@@ -3,7 +3,7 @@
  * invalid context is skipped.
  *
  * The host's `startSpan` is driven against the real `@opentelemetry/api`,
- * `sdk-trace-base` and the `AsyncLocalStorageContextManager`, with an
+ * `sdk-trace` and the `AsyncLocalStorageContextManager`, with an
  * in-memory exporter, so the links asserted are the ones OTel itself recorded
  * on the finished span. Each case carries a control: a span started with NO
  * links under the same conditions must finish with none, so a host that
@@ -23,7 +23,7 @@ import { buildTracerHost, setOtelApi } from '../../src/tracing/tracer.ts';
 import type { OtelResourcesModule, OtelSdkModule } from '../../src/tracing/tracer.ts';
 
 import * as api from '@opentelemetry/api';
-import * as sdk from '@opentelemetry/sdk-trace-base';
+import * as sdk from '@opentelemetry/sdk-trace';
 import * as resources from '@opentelemetry/resources';
 
 /** A finished span as the in-memory exporter reports it (SDK 2.x shape). */

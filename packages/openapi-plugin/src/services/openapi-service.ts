@@ -4,13 +4,15 @@ import type { OpenApiDocument, OpenApiGeneratorOptions } from '../generators/ope
 import { OpenApiGenerator } from '../generators/openapi-generator.ts';
 import { validateDocumentMetadata } from '../generators/document-metadata.ts';
 import {
+  assertOneVersionPerOperation,
   memberRoutes,
   validateDocuments,
   validateDocumentSecurity,
   validateOperationSecurity,
+  versionedRoutes,
   type OpenApiDocumentDefinition,
 } from '../generators/documents.ts';
-import { DEFAULT_EXCLUDED_OWNERS } from '../generators/declared-operation-ids.ts';
+import { DEFAULT_EXCLUDED_OWNERS, isRouteExcluded } from '../generators/declared-operation-ids.ts';
 import { OpenApiDocumentOptionsError } from '../errors.ts';
 import type { IOpenApiService } from '../interfaces/openapi-service.ts';
 
@@ -221,7 +223,7 @@ export class OpenApiService implements IOpenApiService {
    * Builds the spec lazily on first call and caches it for subsequent calls.
    *
    * @returns The complete OpenAPI document
-   * @throws {OpenApiDocumentOptionsError} reason `document-security` when an operation's security requirement names a scheme the document's `securitySchemes` does not declare
+   * @throws {OpenApiDocumentOptionsError} reason `document-security` when an operation's security requirement names a scheme the document's `securitySchemes` does not declare, or `document-version` when two versions of one operation would collide
    */
   getSpec(): Readonly<Record<string, unknown>> {
     if (this.#cachedSpec !== null) {
@@ -242,7 +244,7 @@ export class OpenApiService implements IOpenApiService {
    *
    * @param name - The document name, as registered in `documents`
    * @returns The named OpenAPI document
-   * @throws {OpenApiDocumentOptionsError} reason `unknown-document` when the name is not registered, or `document-security` when an operation's security requirement names a scheme the document's `securitySchemes` does not declare
+   * @throws {OpenApiDocumentOptionsError} reason `unknown-document` when the name is not registered, `document-security` when an operation's security requirement names a scheme the document's `securitySchemes` does not declare, or `document-version` when no `apiVersion` filter is set and two versions of one operation would collide
    * @since 0.14.0
    */
   getDocument(name: string): Readonly<Record<string, unknown>> {
@@ -251,9 +253,11 @@ export class OpenApiService implements IOpenApiService {
     // property) is refused as unknown rather than read through the prototype
     // chain.
     if (documents === undefined || !Object.hasOwn(documents, name)) {
+      const registered = documents === undefined ? [] : Object.keys(documents);
       throw new OpenApiDocumentOptionsError(
         'unknown-document',
-        `OpenAPI document ${JSON.stringify(name)} is not registered in documents.`,
+        `OpenAPI document ${JSON.stringify(name)} is not registered in documents. Registered: ` +
+          `${registered.length > 0 ? registered.join(', ') : '(none)'}.`,
       );
     }
     const def = documents[name]!;
@@ -299,6 +303,15 @@ export class OpenApiService implements IOpenApiService {
 
     // Get routes from the application
     const routes = this.#options.app.router.listRoutes();
+    // The whole document holds every version; two routes of one operation
+    // would overwrite each other, so it refuses instead. Exclusions run
+    // first, with the generator's own rule, so `exclude` is a real way out.
+    const excludedPaths = new Set(this.#options.exclude ?? []);
+    const excludedOwners = new Set(this.#options.excludeOwners ?? DEFAULT_EXCLUDED_OWNERS);
+    assertOneVersionPerOperation(
+      routes.filter((route) => !isRouteExcluded(route, excludedPaths, excludedOwners)),
+      undefined,
+    );
 
     // Generate the document, then refuse it if an operation names a scheme it
     // does not declare (the same build check every named document runs).
@@ -330,13 +343,24 @@ export class OpenApiService implements IOpenApiService {
     const excludedPaths = new Set(this.#options.exclude ?? []);
     const excludedOwners = new Set(this.#options.excludeOwners ?? DEFAULT_EXCLUDED_OWNERS);
     const members = memberRoutes(allRoutes, def.prefixes, excludedPaths, excludedOwners);
-    const doc = generator.generate(members);
+    const routes = versionedRoutes(members, def.apiVersion);
+    assertOneVersionPerOperation(routes, name);
+    const doc = generator.generate(routes);
     validateOperationSecurity(doc, name);
 
     if (members.length === 0) {
       // `#warn` dedupes per message for the life of the service, so a rebuild
       // after `addSchema` does not re-warn an empty document.
       this.#warn(`OpenAPI document ${JSON.stringify(name)} matches no route; it is empty.`);
+    } else if (routes.length === 0) {
+      // The prefixes matched, but the version filter kept nothing: a mismatch
+      // between the routes' `version` values and the document's `apiVersion`.
+      // Same once-per-message channel as the empty-document warning.
+      this.#warn(
+        `OpenAPI document ${JSON.stringify(name)} declares apiVersion ${JSON.stringify(
+          def.apiVersion,
+        )}, which none of its ${members.length} member route(s) declare; it is empty.`,
+      );
     }
     return doc;
   }

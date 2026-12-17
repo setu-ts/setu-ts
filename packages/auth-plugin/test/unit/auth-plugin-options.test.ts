@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { AuthPlugin } from '../../src/plugin/auth-plugin.ts';
 import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 import type {
   IAuthorizationDiagnosticsSource,
   IAuthService,
@@ -70,6 +71,9 @@ function createFakeContext(): {
       head: () => {},
       options: () => {},
       group: () => {},
+      urlFor: () => '',
+      methodFor: () => 'GET' as HttpMethod,
+      prefixesVersionsInPaths: () => true,
       listRoutes: () => [],
     },
     environment: {

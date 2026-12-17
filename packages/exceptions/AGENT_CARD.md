@@ -3,6 +3,11 @@
 **Add it:** REST scaffolds install this package; there is no `setu add` entry or capability. In
 `setu.config.ts`, register `errorHandler` on the global middleware pipeline.
 
+## HTTP negotiation and response shaping errors
+
+`errorHandler` writes error JSON outside route response shaping. Problem type and extension fields
+are available with the `rfc9457` or `rfc7807` formatter.
+
 ## Format thrown errors consistently
 
 ```ts

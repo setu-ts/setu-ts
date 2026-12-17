@@ -1,12 +1,23 @@
 # @setu-ts/validation-plugin
 
 Zod-compatible request validation. Registers a validation service under `CAPABILITIES.VALIDATION`
-(`'validation'`) and ships middleware helpers for body, query, params, headers, and cookies.
+(`'validation'`) and a response schema compiler under `CAPABILITIES.RESPONSE_SCHEMA`. It ships
+middleware helpers for body, query, params, headers, and cookies.
 
 Schemas are duck-typed through the public `safeParse` method. The supported Zod range is
 **`>=4.6.6 <5`**, and validation is tested with Zod 4 only. The main entry does not import Zod;
 applications install their own supported version. The optional `/zod` subpath imports Zod.
 `pnpm run check:compat` exercises validation and OpenAPI generation with Zod 4.
+
+## Enforcing declared JSON responses
+
+This plugin also provides `CAPABILITIES.RESPONSE_SCHEMA`. The kernel refuses a parseable response
+declaration without a provider. The plugin uses the parsed value for JSON at the declared status. A
+schema mismatch becomes a server error.
+
+Top-level objects with a supported strip operation lose extra fields. Nested schemas keep their own
+policy, and a top-level union or transform can retain extra fields. Framework error JSON bypasses
+the shaper. For documentation alone use a branded JSON Schema or documentation metadata.
 
 ## Installation
 

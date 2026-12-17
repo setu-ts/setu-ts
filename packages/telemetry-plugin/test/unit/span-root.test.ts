@@ -2,7 +2,7 @@
  * M107 §3.9 — `root: true` starts a parentless span on the REAL OTel SDK.
  *
  * The host's `startSpan` is driven against the real `@opentelemetry/api`,
- * `sdk-trace-base` and the `AsyncLocalStorageContextManager`, with an
+ * `sdk-trace` and the `AsyncLocalStorageContextManager`, with an
  * in-memory exporter, so the parent relation asserted is the one OTel itself
  * recorded. Each root case has a control that omits `root` under the same
  * active span and must parent to it — without that control a host that never
@@ -21,7 +21,7 @@ import { buildTracerHost, setOtelApi } from '../../src/tracing/tracer.ts';
 import type { OtelResourcesModule, OtelSdkModule } from '../../src/tracing/tracer.ts';
 
 import * as api from '@opentelemetry/api';
-import * as sdk from '@opentelemetry/sdk-trace-base';
+import * as sdk from '@opentelemetry/sdk-trace';
 import * as resources from '@opentelemetry/resources';
 
 /** A finished span as the in-memory exporter reports it (SDK 2.x shape). */

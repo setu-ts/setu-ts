@@ -11,6 +11,7 @@ import type { IRuntimeServices } from '@setu-ts/common';
 
 import type { ServiceRegistry } from '../registry/service-registry.ts';
 import { ResponseBuilder } from './response.ts';
+import type { ResponseShaper } from './response.ts';
 import { keepAlive, runDeferred } from './deferred.ts';
 import type { DeferredCleanup } from './deferred.ts';
 
@@ -36,6 +37,13 @@ export interface RequestContextHandle {
   setParams(params: Record<string, string>): void;
   /** Sets the matched route template before route middleware runs. */
   setRoute(route: string): void;
+  /**
+   * Installs (or clears) the matched route's precomputed response shaper.
+   * @param shaper - The route's shaper, or `undefined` for no shaping
+   * @since 0.14.0
+   * @internal Called by dispatch only.
+   */
+  setResponseShaper(shaper: ResponseShaper | undefined): void;
   /**
    * Marks completion and takes ownership of the lazily allocated cleanup list.
    * @returns The registered callbacks, or undefined for an unused context
@@ -198,6 +206,16 @@ class RequestContext implements IRequestContext {
   }
 
   /**
+   * Installs (or clears) the matched route's precomputed response shaper.
+   *
+   * @param shaper - The route's shaper, or `undefined` for no shaping
+   * @since 0.14.0
+   */
+  setResponseShaper(shaper: ResponseShaper | undefined): void {
+    this.response.setResponseShaper(shaper);
+  }
+
+  /**
    * Gets an owner-keyed request value without allocating storage for the first key.
    * `create` must not call `slot` with its own key.
    * @param key - The owner's private identity key
@@ -348,6 +366,9 @@ export function createRequestContext(
     },
     setRoute(route: string): void {
       ctx.setRoute(route);
+    },
+    setResponseShaper(shaper: ResponseShaper | undefined): void {
+      ctx.setResponseShaper(shaper);
     },
     takeDeferred: () => ctx.takeDeferred(),
     disarmAbort: () => ctx.disarmAbort(),

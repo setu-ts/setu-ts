@@ -6,6 +6,7 @@
 
 import type { IAuthorizationService, IRequestContext, MiddlewareFunction } from '@setu-ts/common';
 import {
+  acceptsMediaType,
   CAPABILITIES,
   CREDENTIAL_SOURCE_STATE_KEY,
   respondWithAuthorizationFailure,
@@ -110,9 +111,10 @@ const URL_BASE = 'http://localhost';
  * drop its body. An `X-Requested-With: XMLHttpRequest` request is script, never
  * a navigation. `Sec-Fetch-Mode` decides when present —
  * a browser sends `navigate` for a page load and something else for `fetch()`.
- * Without it, `Accept` must NAME `text/html` or `application/xhtml+xml`; the bare
- * any-type wildcard is not enough, because `curl` and most HTTP clients send
- * only that.
+ * Without it, `Accept` must NAME `text/html` or `application/xhtml+xml` with
+ * `q > 0`; the bare any-type wildcard is not enough, because `curl` and most
+ * HTTP clients send only that, and `q=0` means "not acceptable"
+ * (RFC 9110 §12.4.2).
  *
  * @param method - The request method
  * @param headers - The request headers
@@ -133,10 +135,10 @@ function isNavigation(method: string, headers: Headers): boolean {
   if (accept === null) {
     return false;
   }
-  return accept.split(',').some((range) => {
-    const type = (range.split(';')[0] ?? '').trim().toLowerCase();
-    return type === 'text/html' || type === 'application/xhtml+xml';
-  });
+  return (
+    acceptsMediaType(accept, 'text/html', { explicit: true }) ||
+    acceptsMediaType(accept, 'application/xhtml+xml', { explicit: true })
+  );
 }
 
 /**

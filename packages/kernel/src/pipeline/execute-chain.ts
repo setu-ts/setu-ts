@@ -12,6 +12,7 @@
  */
 import type { DiagnosticsEventOutcome, IRequestContext, MiddlewareFunction } from '@setu-ts/common';
 
+import { isPromiseLike } from '@setu-ts/common';
 import type { ResponseBuilder } from '../context/response.ts';
 import { monotonicElapsed } from '../diagnostics/projection.ts';
 
@@ -73,6 +74,7 @@ export interface ChainObserver {
  * a throw is recorded and re-thrown with its identity intact, and the
  * `downstream-skipped` outcome records a stage that called `next()` after the
  * response had already ended.
+ * @param checkResponseShape - Whether a stage can leave a failed response shape check
  * @returns A promise settling when the chain completes; a stage or terminal
  * that throws synchronously rejects it rather than throwing to the caller
  * @throws {Error} If `next()` is called multiple times within a single middleware
@@ -84,10 +86,11 @@ export function executeChain(
   terminal: () => Promise<void>,
   names?: readonly string[],
   observer?: ChainObserver,
+  checkResponseShape = false,
 ): Promise<void> {
   return observer === undefined
-    ? executeUnobserved(chain, ctx, terminal, names)
-    : executeObserved(chain, ctx, terminal, names, observer);
+    ? executeUnobserved(chain, ctx, terminal, names, checkResponseShape)
+    : executeObserved(chain, ctx, terminal, names, observer, checkResponseShape);
 }
 
 const SETTLED: Promise<void> = Promise.resolve();
@@ -119,18 +122,21 @@ function doubleNextError(
 
 /**
  * The dispatch path when no diagnostics observer is attached — every request
- * unless diagnostics are enabled. It is the composed-middleware shape: each stage's own
- * promise is handed back as `next()`'s result, with no `async` wrapper per
- * stage (half the chain's cost on Bun and Node). A synchronous throw from a
- * stage or the terminal becomes a rejection, as it was under the `async` form.
+ * unless diagnostics are enabled. A shaping stage checks the kept response
+ * before returning to its caller. Other stages return their own promises.
  */
 function executeUnobserved(
   chain: readonly MiddlewareFunction[],
   ctx: IRequestContext,
   terminal: () => Promise<void>,
   names: readonly string[] | undefined,
+  checkResponseShape: boolean,
 ): Promise<void> {
   let index = 0;
+  const response = ctx.response as Partial<ResponseBuilder> | undefined;
+  const verifyResponse = checkResponseShape
+    ? (): void => response?.assertResponseShape?.()
+    : undefined;
   const dispatch = (): Promise<void> => {
     // Defense in depth: a prior stage ended the response — run neither the
     // next stage nor the terminal.
@@ -152,11 +158,16 @@ function executeUnobserved(
       return dispatch();
     };
     try {
-      // A stage may return its HandlerResult (`return ctx.response.json(…)`).
-      // That value is never read — `next()` and the chain resolve for
-      // sequencing only — so it is passed through rather than discarded with
-      // an extra `.then()` per stage.
-      return Promise.resolve(fn(ctx, next)) as Promise<void>;
+      const result = fn(ctx, next);
+      if (verifyResponse === undefined) return Promise.resolve(result) as Promise<void>;
+      if (isPromiseLike(result)) {
+        return Promise.resolve(result).then((value) => {
+          verifyResponse();
+          return value;
+        }) as Promise<void>;
+      }
+      verifyResponse();
+      return Promise.resolve(result) as Promise<void>;
     } catch (error) {
       return Promise.reject(error);
     }
@@ -171,6 +182,7 @@ async function executeObserved(
   terminal: () => Promise<void>,
   names: readonly string[] | undefined,
   observer: ChainObserver,
+  checkResponseShape: boolean,
 ): Promise<void> {
   let index = 0;
 
@@ -210,6 +222,9 @@ async function executeObserved(
     const startedAtMs = observer.clock();
     try {
       await fn(ctx, next);
+      if (checkResponseShape) {
+        (ctx.response as Partial<ResponseBuilder> | undefined)?.assertResponseShape?.();
+      }
     } catch (error) {
       observer.onStage({
         position,

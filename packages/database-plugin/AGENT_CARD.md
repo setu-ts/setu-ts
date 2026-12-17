@@ -37,12 +37,12 @@ await db.transaction((uow) =>
 
 ## Behaviour
 
+- SQL outboxes need nullable text `baggage` in both table and registered entity.
 - Memory adapter data is lost at exit.
 - `findById`/`findOne` return `null` if absent.
-- Only unit-of-work repositories write in it; a nested `db.transaction` joins the caller (an inner
-  throw fails the commit with `TransactionRollbackOnlyError`); a watched `db.getRepository()` write
-  opens its own transaction, or throws `OuterWriteInTransactionError` inside one; an ended unit of
-  work or unsupported isolation rejects.
+- Only unit-of-work repositories join the transaction. Nested `db.transaction` joins it too; an
+  inner throw marks it rollback-only. Watched outer writes open a transaction or throw
+  `OuterWriteInTransactionError` inside one. Ended units and unsupported isolation reject.
 - Watched writes emit via `CAPABILITIES.DATA_CHANGES`; a listener rejection rolls back.
 - `query` rejects on memory; `migrate` everywhere.
 - DynamoDB/Cosmos/Bigtable calls end at `requestTimeoutMs` (15000, `0` off): 504.
@@ -51,12 +51,11 @@ await db.transaction((uow) =>
 
 ## Other options
 
-- `type` also: `'prisma'`, `'drizzle'`, `'mongodb'`, `'dynamodb'`, `'cosmos'`, `'bigtable'`,
-  `'custom'`.
+- Other types: prisma, drizzle, mongodb, dynamodb, cosmos, bigtable, custom.
 - `name` names a token; `readiness`: migrations.
 - `createDatabaseTenantRegistry()` feeds multi-tenancy `tenants`.
 - `findAll` filters and orders; `findPage` pages by cursor.
 - `encryption` encrypts fields; only `blindIndex` equality finds them; change events show
   `'[encrypted]'`.
 - `stamps` stamps `createdAt`/`updatedAt` (+`*By` with `actor`) per listed entity's table; create
-  overwrites, update strips creation attribution.
+  overwrites and update strips creation stamps.

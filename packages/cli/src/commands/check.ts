@@ -9,15 +9,12 @@ import {
   readExistingText,
   resolveDir,
 } from '../utils/file-writer.ts';
-import {
-  readBoundedManifest,
-  refuseSymlinkedMember,
-  type AncestorManifestWarning,
-} from '../utils/symlinked-member.ts';
+import { refuseSymlinkedMember, type AncestorManifestWarning } from '../utils/symlinked-member.ts';
 import {
   manifestProblemDetail,
   readWorkspaceManifest,
   WORKSPACE_MANIFEST,
+  type WorkspaceManifestProblem,
 } from '../workspace/manifest.ts';
 import { EXIT_ERROR, EXIT_OK, EXIT_USAGE, VERSION } from '../constants.ts';
 import { escapeName } from '../utils/names.ts';
@@ -95,16 +92,46 @@ export async function memberEnvProblem(
 }
 
 /**
+ * Reports a workspace manifest that could not be used and fails the run. An
+ * unreadable manifest — a filesystem failure (EACCES, EIO) included — prints
+ * the reader's message, the same text the CLI boundary would print for it, so
+ * `setu check --json` still writes its document; any other problem names its
+ * kind and, where there is one, its detail.
+ *
+ * @param deps - The command dependencies
+ * @param dir - The workspace root (absolute)
+ * @param problem - Why the manifest could not be used
+ * @returns EXIT_ERROR
+ */
+function reportManifestProblem(
+  deps: ICheckDependencies,
+  dir: string,
+  problem: WorkspaceManifestProblem,
+): number {
+  if (problem.kind === 'unreadable') {
+    deps.error(problem.message);
+    return EXIT_ERROR;
+  }
+  deps.error(`Cannot read ${escapeName(joinPath(dir, WORKSPACE_MANIFEST))}: ${problem.kind}`);
+  const detail = manifestProblemDetail(problem);
+  if (detail !== undefined) deps.error(detail);
+  return EXIT_ERROR;
+}
+
+/**
  * Resolves one project or every member, preserving manifest order and output
  * prefixes. The run callback receives the member name only when the run
  * reached the project from a workspace root; a directly addressed project
- * receives `undefined`.
+ * receives `undefined`. When `outcome` is passed, its `manifestRefused` is set
+ * once the workspace manifest itself was refused, so a later pass over the same
+ * manifest does not report it a second time.
  */
 export async function forEachProject(
   dir: string,
   deps: ICheckDependencies,
   run: (dir: string, deps: ICheckDependencies, member?: string) => Promise<number>,
   command: string,
+  outcome?: { manifestRefused: boolean },
 ): Promise<number> {
   const project = await detectProject(deps.fs, dir);
   if (project.kind === 'none') {
@@ -120,17 +147,8 @@ export async function forEachProject(
   if (project.kind === 'project') return run(dir, deps);
   const read = await readWorkspaceManifest(deps.fs, dir);
   if (!read.ok) {
-    if (read.problem.kind === 'unreadable') {
-      if (read.problem.filesystemError !== undefined) throw read.problem.filesystemError.error;
-      deps.error(read.problem.message);
-      return EXIT_ERROR;
-    }
-    deps.error(
-      `Cannot read ${escapeName(joinPath(dir, WORKSPACE_MANIFEST))}: ${read.problem.kind}`,
-    );
-    const detail = manifestProblemDetail(read.problem);
-    if (detail !== undefined) deps.error(detail);
-    return EXIT_ERROR;
+    if (outcome !== undefined) outcome.manifestRefused = true;
+    return reportManifestProblem(deps, dir, read.problem);
   }
   let code: number = EXIT_OK;
   for (const member of read.manifest.members) {
@@ -181,10 +199,18 @@ export async function forEachProject(
   return code;
 }
 
+/** The stale-brief check's answer: its findings, and a refusal to print when AGENTS.md could not be read. */
+interface BriefCheck {
+  readonly findings: readonly Finding[];
+  readonly refusal?: string;
+}
+
+const NO_BRIEF_FINDINGS: BriefCheck = { findings: [] };
+
 /**
  * The stale-brief findings for one project or workspace member, empty when its
- * AGENTS.md holds no brief markers, cannot be read, or is current or differs
- * only by its version stamp.
+ * AGENTS.md holds no brief markers, is refused by the bounded reader, or is
+ * current or differs only by its version stamp.
  *
  * `setu check` runs the shared staleness computation ONLY when the project's
  * AGENTS.md holds the brief markers. A brief the bounded reader refuses —
@@ -196,45 +222,58 @@ export async function forEachProject(
  * reports such files loudly. Rendering the section is deliberately outside
  * every quiet zone: a throw there is a programming error or a filesystem
  * failure; either fails the gate loudly instead of turning W008 off silently.
- * A member's brief is rendered with the member flag and the workspace root's
- * from the root, exactly as `setu agents` writes them.
+ * A filesystem-level failure reading AGENTS.md itself (an errno code, such as
+ * EACCES) is not quiet either: it comes back as a refusal naming the path and
+ * the reason, which the caller prints on stderr with exit status 1 while the
+ * rest of the project is still checked. A member's brief is rendered with the
+ * member flag and the workspace root's from the root, exactly as `setu agents`
+ * writes them.
  *
  * @param fs - The CLI's filesystem
  * @param dir - The project or member directory (absolute)
  * @param renderSection - The section this CLI renders for the brief, called only when markers are present
- * @returns None, or the single W008 finding for a stale brief
+ * @returns None, the single W008 finding for a stale brief, or a refusal for an AGENTS.md the filesystem would not read
  */
 async function briefStaleFindings(
   fs: IFileSystem,
   dir: string,
   renderSection: () => string | Promise<string>,
-): Promise<readonly Finding[]> {
+): Promise<BriefCheck> {
+  const path = joinPath(dir, 'AGENTS.md');
+  const refused = (error: unknown): BriefCheck => ({
+    findings: [],
+    refusal: `Cannot read ${escapeName(path)}: ${escapeName(messageOf(error))}`,
+  });
   let existing: string | undefined;
   try {
-    existing = await readExistingText(fs, joinPath(dir, 'AGENTS.md'));
+    existing = await readExistingText(fs, path);
   } catch (error) {
     // The bounded reader's refusals — oversized, not a regular file, not UTF-8,
-    // a link — stay quiet; a filesystem-level failure (an errno code) surfaces.
-    // A missing AGENTS.md never reaches this catch: the reader returns
+    // a link — stay quiet; a filesystem-level failure (an errno code) is refused
+    // by name. A missing AGENTS.md never reaches this catch: the reader returns
     // undefined for it, and that is not a refusal.
-    if (isFileSystemFailure(error)) throw error;
-    return [];
+    if (isFileSystemFailure(error)) return refused(error);
+    return NO_BRIEF_FINDINGS;
   }
-  if (existing === undefined) return [];
-  if (!existing.includes(BRIEF_BEGIN) || !existing.includes(BRIEF_END)) return [];
+  if (existing === undefined) return NO_BRIEF_FINDINGS;
+  if (!existing.includes(BRIEF_BEGIN) || !existing.includes(BRIEF_END)) return NO_BRIEF_FINDINGS;
   // Rendering the section is the caller's work and deliberately outside every
   // quiet zone: a throw there is a programming error or a filesystem failure;
   // either fails the gate loudly instead of turning W008 off silently.
   const section = await renderSection();
   try {
     const [state] = await collectBriefStates(fs, dir, [{ dir, section }]);
-    return state.state === 'stale' ? [{ kind: 'agent-brief-stale', path: 'AGENTS.md' }] : [];
+    return state.state === 'stale'
+      ? { findings: [{ kind: 'agent-brief-stale', path: 'AGENTS.md' }] }
+      : NO_BRIEF_FINDINGS;
   } catch (error) {
     // Expected: the brief resolves outside the project through a link, or its
-    // markers are malformed. Matched by class, never by message text; anything
-    // else — a filesystem failure, a programming error — surfaces.
+    // markers are malformed. Matched by class, never by message text. A
+    // filesystem failure on the comparison's own re-read is refused by name;
+    // anything else — a programming error — surfaces.
     if (error instanceof PathEscapesProjectError || error instanceof MalformedBriefMarkersError)
-      return [];
+      return NO_BRIEF_FINDINGS;
+    if (isFileSystemFailure(error)) return refused(error);
     throw error;
   }
 }
@@ -242,8 +281,8 @@ async function briefStaleFindings(
 /**
  * The workspace root's own brief, checked only when the run targets the root:
  * `setu check --dir <member>` checks that member's brief alone. The manifest is
- * read through the bounded, link-refusing reader `setu agents` and
- * `forEachProject` use, so a manifest that is a link can never make this pass
+ * read through the bounded, link-refusing `readWorkspaceManifest` that
+ * `forEachProject` uses, so a manifest that is a link can never make this pass
  * read through it.
  *
  * @param target - The run's target directory (absolute)
@@ -264,12 +303,18 @@ async function workspaceRootBrief(
 ): Promise<number> {
   const project = await detectProject(deps.fs, target);
   if (project.kind !== 'workspace-root') return EXIT_OK;
-  const manifest = await readBoundedManifest(deps.fs, target);
-  // forEachProject already reported a broken manifest; nothing new to say.
-  if (manifest === undefined) return EXIT_OK;
-  const findings = await briefStaleFindings(deps.fs, target, () =>
-    renderWorkspaceRoot(manifest, VERSION),
+  const read = await readWorkspaceManifest(deps.fs, target);
+  // The manifest read for the members but fails now (it changed mid-run):
+  // reported exactly as forEachProject reports a refused manifest.
+  if (!read.ok) return reportManifestProblem(deps, target, read.problem);
+  const brief = await briefStaleFindings(deps.fs, target, () =>
+    renderWorkspaceRoot(read.manifest, VERSION),
   );
+  if (brief.refusal !== undefined) {
+    deps.error(brief.refusal);
+    return EXIT_ERROR;
+  }
+  const findings = brief.findings;
   // A root with nothing to report stays as quiet as it is today: no summary
   // line, no JSON entry, and its own .setu-ts/check.json stays unread.
   if (findings.length === 0) return EXIT_OK;
@@ -320,6 +365,7 @@ export async function runCheckCommand(args: ParsedArgs, deps: ICheckDependencies
   const seen = new Set<string>();
   const jsonProjects: ICheckJsonProject[] = [];
   const target = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
+  const outcome = { manifestRefused: false };
   const code = await forEachProject(
     target,
     deps,
@@ -327,13 +373,14 @@ export async function runCheckCommand(args: ParsedArgs, deps: ICheckDependencies
       const installed = await detectPlugins(deps.fs, dir);
       const diagnosis = await diagnoseProject(deps.fs, dir, installed);
       const workspace = await findBriefWorkspace(deps.fs, dir, deps.warnAboutAncestorManifest);
-      const findings = [
-        ...diagnosis.findings,
-        ...(await briefStaleFindings(deps.fs, dir, async () => {
-          const facts = await gatherFacts(deps.fs, dir);
-          return workspace === undefined ? renderBrief(facts) : renderBrief(facts, true);
-        })),
-      ];
+      const brief = await briefStaleFindings(deps.fs, dir, async () => {
+        const facts = await gatherFacts(deps.fs, dir);
+        return workspace === undefined ? renderBrief(facts) : renderBrief(facts, true);
+      });
+      // An unreadable AGENTS.md is refused by name and fails the run; the rest
+      // of the project is still checked, as for a member whose .env is a link.
+      if (brief.refusal !== undefined) deps.error(brief.refusal);
+      const findings = [...diagnosis.findings, ...brief.findings];
       const result =
         args.flags['no-silence'] === true
           ? { findings, silenced: 0 }
@@ -348,9 +395,9 @@ export async function runCheckCommand(args: ParsedArgs, deps: ICheckDependencies
           strict,
         });
         jsonProjects.push(entry);
-        return entry.errors > 0 ? EXIT_ERROR : EXIT_OK;
+        return entry.errors > 0 || brief.refusal !== undefined ? EXIT_ERROR : EXIT_OK;
       }
-      if (!diagnosis.hasSeams && result.findings.length === 0)
+      if (!diagnosis.hasSeams && result.findings.length === 0 && brief.refusal === undefined)
         deps.log(`No CLI-owned seams in ${escapeName(dir)}; nothing to check.`);
       const counts = renderCheckFindings(result.findings, deps.error, strict, {
         seen,
@@ -359,20 +406,24 @@ export async function runCheckCommand(args: ParsedArgs, deps: ICheckDependencies
       deps.log(
         `setu check: ${counts.errors} error(s), ${counts.warnings} warning(s), ${result.silenced} silenced in ${escapeName(dir)}.`,
       );
-      return counts.errors > 0 ? EXIT_ERROR : EXIT_OK;
+      return counts.errors > 0 || brief.refusal !== undefined ? EXIT_ERROR : EXIT_OK;
     },
     'setu check',
+    outcome,
   );
   // The workspace root's own brief is checked only when the run targets the
-  // root; a member addressed directly checks its brief alone.
-  const rootCode = await workspaceRootBrief(
-    target,
-    strict,
-    args.flags['no-silence'] === true,
-    deps,
-    { seen, member: false },
-    json ? jsonProjects : undefined,
-  );
+  // root; a member addressed directly checks its brief alone. A manifest
+  // forEachProject already refused is not read or reported again.
+  const rootCode = outcome.manifestRefused
+    ? EXIT_OK
+    : await workspaceRootBrief(
+        target,
+        strict,
+        args.flags['no-silence'] === true,
+        deps,
+        { seen, member: false },
+        json ? jsonProjects : undefined,
+      );
   if (json) deps.log(JSON.stringify(checkJsonDocument(jsonProjects), null, 2));
   return Math.max(code, rootCode);
 }

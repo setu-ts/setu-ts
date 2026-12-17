@@ -6,9 +6,9 @@
  * shared {@linkcode metadataStore} at class-definition time, but only this
  * plugin's `register()` reads that store and calls `ctx.router` /
  * `ctx.services` / `ctx.middleware`. It also registers the store under
- * `CAPABILITIES.METADATA_STORE` so `ctx.metadata` resolves to it. The three
- * data decorators — `@Transactional`, `@Cacheable` and `@CacheEvict` — are
- * NOT inert: on an instance this plugin never built they REJECT with
+ * `CAPABILITIES.METADATA_STORE` so `ctx.metadata` resolves to it. The data
+ * decorators `@Transactional`, `@Cacheable`, `@CacheEvict` and `@Retryable`
+ * require a plugin-bound instance. An unbound call rejects with
  * `DecoratedMethodUnboundError`, and at start their provider walk refuses a
  * decorated method whose capability has no provider.
  *
@@ -26,10 +26,12 @@ import type {
   IContainer,
   IPlugin,
   IPluginContext,
+  IResilienceService,
   IResponse,
   IValidationService,
   MiddlewareFunction,
   ProviderOptions,
+  RetryPolicy,
   RouteDefinition,
   RouteHandler,
   RouteSchema,
@@ -215,7 +217,7 @@ function providedName(token: ModuleFactoryProvider['provide']): string {
  * registered there, which needs string tokens throughout.
  *
  * A factory product whose RUNTIME constructor carries intercepted methods
- * (`@Transactional`/`@Cacheable`/`@CacheEvict`) is bound like a constructed
+ * (`@Transactional`/`@Cacheable`/`@CacheEvict`/`@Retryable`) is bound like a constructed
  * service, and its class gets the capability check. The registry arm runs
  * the factory here, so its product's class joins the start walk. The
  * container arm stays LAZY: the container builds the product when something
@@ -942,9 +944,10 @@ function requireProviderFor(
 
 /**
  * The start-time walk over the registered classes' decorator metadata: every
- * `@Transactional`, `@Cacheable` and `@CacheEvict` must find the provider it
- * calls, under its own token, and no method may carry the SAME interceptor
- * decorator twice.
+ * `@Transactional`, `@Cacheable`, `@CacheEvict` and `@Retryable` must find the
+ * provider it calls, under its own token, no method may carry the SAME
+ * interceptor decorator twice, and every recorded `@Retryable` policy must
+ * survive a synchronous `wrap` probe against that provider.
  *
  * Runs in `onInit` — after every plugin has registered, so a named
  * `database.<name>` / `cache.<name>` token registered after `DecoratorPlugin`
@@ -1042,6 +1045,71 @@ function assertDecoratedCapabilities(
           );
         }
       }
+      const retryable = meta.retryable;
+      if (retryable !== undefined) {
+        refuseRepeatedDecorator(label, retryable.length, '@Retryable');
+        // The partial policy merges over the plugin's `defaultRetry` inside
+        // `ResilienceService#wrap` — the one merge seam a hand-written wrap
+        // call passes through too.
+        requireProviderFor(
+          ctx,
+          CAPABILITIES.RESILIENCE,
+          ['wrap'],
+          label,
+          '@Retryable',
+          'ResiliencePlugin',
+          '@setu-ts/resilience-plugin',
+          undefined,
+          deferred,
+        );
+        // A recorded policy is refused at START, not on the first call: probe
+        // it through the provider's own `wrap` (validation is synchronous;
+        // the returned callable is never invoked, so no application code
+        // runs). While the provider is still unresolved the deferred
+        // re-check above owns the presence refusal, and the probe rides along
+        // with it.
+        const found = providerFor(ctx, CAPABILITIES.RESILIENCE);
+        if (found.state === 'resolved') {
+          refuseInvalidRetryPolicies(label, found.provider as IResilienceService, retryable);
+        } else if (deferred !== undefined) {
+          deferred.push(() => {
+            const late = providerFor(ctx, CAPABILITIES.RESILIENCE);
+            if (late.state === 'resolved') {
+              refuseInvalidRetryPolicies(label, late.provider as IResilienceService, retryable);
+            }
+          });
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Runs each recorded `@Retryable` policy through the provider's own `wrap`
+ * once, so a policy `wrap` would refuse — an out-of-range field, or a bare
+ * `@Retryable()` with no `defaultRetry` configured — refuses start instead of
+ * the first call. `wrap` validates the merged policy synchronously; the
+ * returned callable is never invoked, so the probe runs no application code.
+ *
+ * @param label - `ClassName.methodName`
+ * @param resilience - The resolved resilience provider
+ * @param policies - The recorded `retry` values, in application order
+ * @throws {Error} Naming the class, the method and the refusal
+ */
+function refuseInvalidRetryPolicies(
+  label: string,
+  resilience: IResilienceService,
+  policies: readonly (boolean | Partial<RetryPolicy>)[],
+): void {
+  for (const retry of policies) {
+    try {
+      resilience.wrap(() => Promise.resolve(undefined), { retry });
+    } catch (error) {
+      throw new Error(
+        `${label} is decorated with @Retryable, but its policy was refused: ` +
+          `${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
     }
   }
 }
@@ -1611,17 +1679,41 @@ function registerController(
     };
   }
   if (resolveInstance === undefined) bindIfDecoratedInstance(instance, target, resolver);
-  for (const route of metadataStore.getRoutesFor(target)) {
-    const fullPath = joinPaths(ctrlMeta.version ?? '', ctrlMeta.path, route.path);
+  const routes = metadataStore.getRoutesFor(target);
+  const bindings = new Set<string>();
+  const repeatedBindings = new Set<string>();
+  for (const route of routes) {
+    if (bindings.has(route.handler)) repeatedBindings.add(route.handler);
+    bindings.add(route.handler);
+  }
+  for (const route of routes) {
+    if (route.name !== undefined && repeatedBindings.has(route.handler)) {
+      throw new TypeError(
+        `@RouteName requires a single HTTP binding on ${target.name}.${route.handler}.`,
+      );
+    }
+  }
+  for (const route of routes) {
+    // The version is a route property, not a path segment: the kernel applies
+    // the application's versioning strategy (under `'uri'` it registers the
+    // same `/v1/...` path this used to join here).
+    const fullPath = joinPaths(ctrlMeta.path, route.path);
+    // Register-time refusals name the route the way the configured strategy
+    // serves it: with the version in the path under `'uri'`, without one
+    // otherwise (`/users` under `'header'`/`'media-type'`). The router is the
+    // one source of that rule.
+    const labelPath = ctx.router.prefixesVersionsInPaths()
+      ? joinPaths(ctrlMeta.version ?? '', fullPath)
+      : fullPath;
     warnUnresolvableParameters(ctx, target, route);
     let render: RenderRoute | undefined;
     if (route.view !== undefined) {
       // Boot refusal only: the engine itself is resolved per request by the
       // render branch through resolveViewEngine, not snapshotted here.
-      requireViewEngine(viewEngineAvailable(), target, route, fullPath);
+      requireViewEngine(viewEngineAvailable(), target, route, labelPath);
       render = { view: route.view };
     }
-    const shaping = validateResponseShaping(route, routeLabel(target, route, fullPath));
+    const shaping = validateResponseShaping(route, routeLabel(target, route, labelPath));
     const handler = createHandler(
       instance,
       route.handler,
@@ -1640,7 +1732,7 @@ function registerController(
     // inert before M89a; `@RequirePolicy` has no inert history to preserve.
     const requiresPolicyPrincipal = appendPolicyMiddleware(
       metadataStore,
-      routeLabel(target, route, fullPath),
+      routeLabel(target, route, labelPath),
       route.policies ?? [],
       middleware,
       policies,
@@ -1648,7 +1740,7 @@ function registerController(
     // `@ScopedRoles`/`@ScopedPermissions` (M110b): the same band, after
     // `@RequirePolicy`, and always enforced for the same reason.
     const requiresScopedPrincipal = appendScopedRbacMiddleware(
-      routeLabel(target, route, fullPath),
+      routeLabel(target, route, labelPath),
       ctrlMeta,
       route,
       middleware,
@@ -1660,7 +1752,7 @@ function registerController(
     }
     // Appended AFTER the validation band whether or not `enforceSchemas` is on,
     // so a `@ValidateBody` route always runs idempotency last (M109a §3.9).
-    appendIdempotencyMiddleware(target, route, fullPath, middleware, idempotency);
+    appendIdempotencyMiddleware(target, route, labelPath, middleware, idempotency);
     if (route.mcpTool !== undefined) {
       middleware.push(
         withMcpToolMetadata((_ctx, next) => next(), {
@@ -1679,8 +1771,10 @@ function registerController(
       handler,
       ...(middleware.length > 0 ? { middleware } : {}),
       ...(schema !== undefined ? { schema } : {}),
+      ...(route.name !== undefined ? { name: route.name } : {}),
+      ...(ctrlMeta.version !== undefined ? { version: ctrlMeta.version } : {}),
     };
-    registerOnRouter(ctx, route.method, fullPath, routeDef, routeLabel(target, route, fullPath));
+    registerOnRouter(ctx, route.method, fullPath, routeDef, routeLabel(target, route, labelPath));
   }
 }
 
@@ -1774,6 +1868,7 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
             CAPABILITIES.WEBSOCKET,
             CAPABILITIES.COMMAND_BUS,
             CAPABILITIES.QUERY_BUS,
+            CAPABILITIES.GRPC,
           ],
     priority: PLUGIN_PRIORITY.LOW,
 

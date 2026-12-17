@@ -28,6 +28,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { CAPABILITIES } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 import type {
   IAsyncContext,
   IDataChangeSource,
@@ -142,6 +143,9 @@ function createFakeContext(): {
       head: (): void => {},
       options: (): void => {},
       group: (): void => {},
+      urlFor: () => '',
+      methodFor: () => 'GET' as HttpMethod,
+      prefixesVersionsInPaths: () => true,
       listRoutes: (): [] => [],
     },
     environment: {

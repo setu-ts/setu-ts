@@ -61,6 +61,7 @@ export function registerStatusRoutes(router: IRouterApi): void {
 - `IRouterApi` also has `post`, `put`, `patch`, `delete`, `head`, `options` and `group`.
 - `ctx.response.status` and `ctx.response.header` chain; terminals include `json`, `text`, `html`,
   `redirect` and `send`.
-- `RouteDefinition.schema` carries documentation metadata; enforcing validation requires middleware.
+- A Zod response schema in `RouteDefinition.schema` is enforced; without a response-schema provider
+  the app refuses to start.
 - `IPrincipal` may also carry `scopes` (OAuth 2.0 scopes, not tenant grants) and `actor` (the
   outermost RFC 8693 `act`); `RouteSecurityMetadata.scopes` holds a guard's required scopes.

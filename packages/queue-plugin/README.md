@@ -2,6 +2,12 @@
 
 Background job queue plugin for Setu-TS with Memory, Redis, RabbitMQ, and SQS adapters.
 
+## Baggage propagation
+
+With telemetry and baggage enabled, traced queue publishers and the SNS publisher send allowlisted
+W3C baggage alongside the trace headers. For traced queue jobs, delivery filters baggage against the
+consumer's allowlist before activating the job span.
+
 ## Installation
 
 ```bash

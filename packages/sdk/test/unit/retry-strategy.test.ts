@@ -9,10 +9,16 @@
  * path.
  */
 
-import { describe, expect, it } from 'vitest';
-import { runWithRetry } from '../../src/retry/retry-strategy.ts';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { runWithRetry, validateRetryPolicy } from '../../src/retry/retry-strategy.ts';
 import { HttpClientError } from '../../src/errors.ts';
 import type { IClientTiming } from '../../src/http/contracts.ts';
+
+const TIMER_MAX = 2_147_483_647;
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 function createTiming(): { timing: IClientTiming; sleepCalls: Array<{ ms: number }> } {
   const sleepCalls: Array<{ ms: number }> = [];
@@ -66,20 +72,57 @@ describe('runWithRetry', () => {
       if (attempts < 3) return Promise.reject(new Error('network'));
       return Promise.resolve('ok');
     };
-    await runWithRetry(fn, { limit: 3, delay: 100, backoff: 'exponential' }, 'GET', timing);
+    // Jitter pinned to `'none'` so the growth is asserted by value; the
+    // default full-jitter schedule has its own test below.
+    await runWithRetry(
+      fn,
+      { limit: 3, delay: 100, backoff: 'exponential', jitter: 'none' },
+      'GET',
+      timing,
+    );
     expect(sleepCalls[0].ms).toEqual(100); // 100 * 2^0
     expect(sleepCalls[1].ms).toEqual(200); // 100 * 2^1
+  });
+
+  it('jitters the exponential wait through the shared schedule', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const { timing, sleepCalls } = createTiming();
+    let attempts = 0;
+    const fn = () => {
+      attempts++;
+      if (attempts < 3) return Promise.reject(new Error('network'));
+      return Promise.resolve('ok');
+    };
+    // The default exponential policy jitters fully: floor(0.5 * 101) = 50,
+    // floor(0.5 * 201) = 100 — half of the unjittered 100 and 200.
+    await runWithRetry(fn, { limit: 3, delay: 100, backoff: 'exponential' }, 'GET', timing);
+    expect(sleepCalls[0].ms).toEqual(50);
+    expect(sleepCalls[1].ms).toEqual(100);
+  });
+
+  it('caps the exponential schedule at maxDelay', async () => {
+    const { timing, sleepCalls } = createTiming();
+    await expect(
+      runWithRetry(
+        () => Promise.reject(new Error('network')),
+        { limit: 4, delay: 1000, backoff: 'exponential', maxDelay: 1500, jitter: 'none' },
+        'GET',
+        timing,
+      ),
+    ).rejects.toThrow('network');
+    expect(sleepCalls.map((call) => call.ms)).toEqual([1000, 1500, 1500]);
   });
 
   it('keeps exponential backoff growing past the int32 shift boundary', async () => {
     const { timing, sleepCalls } = createTiming();
     // `1 << (attempt - 1)` coerces its operand to int32: attempt 32 shifts by 31
     // and yields a NEGATIVE multiplier, and attempt 33 wraps back to 1. `2 **`
-    // keeps growing, so every delay must stay positive and monotonic.
+    // keeps growing, so every delay must stay positive; the shared schedule
+    // then caps each wait at the timer maximum once the growth passes it.
     await expect(
       runWithRetry(
         () => Promise.reject(new Error('network')),
-        { limit: 36, delay: 1, backoff: 'exponential' },
+        { limit: 36, delay: 1, backoff: 'exponential', jitter: 'none' },
         'GET',
         timing,
       ),
@@ -87,12 +130,13 @@ describe('runWithRetry', () => {
 
     expect(sleepCalls.length).toEqual(35);
     for (const [i, call] of sleepCalls.entries()) {
-      expect(call.ms).toEqual(2 ** i);
+      expect(call.ms).toEqual(Math.min(2 ** i, TIMER_MAX));
       expect(call.ms).toBeGreaterThan(0);
     }
-    // The specific values that the shift implementation got wrong.
-    expect(sleepCalls[31]!.ms).toEqual(2 ** 31);
-    expect(sleepCalls[32]!.ms).toEqual(2 ** 32);
+    // The specific values that the shift implementation got wrong: past the
+    // boundary the schedule grows no further — every wait sits at the cap.
+    expect(sleepCalls[31]!.ms).toEqual(TIMER_MAX);
+    expect(sleepCalls[32]!.ms).toEqual(TIMER_MAX);
   });
 
   it('does not retry unsafe method (POST)', async () => {
@@ -186,6 +230,80 @@ describe('runWithRetry', () => {
       ),
     ).rejects.toBeInstanceOf(HttpClientError);
     expect(sleepCalls).toEqual([]);
+  });
+
+  it('bounds the default Retry-After cap at maxDelay', async () => {
+    const { timing, sleepCalls } = createTiming();
+    let attempts = 0;
+    const fn = () => {
+      attempts++;
+      return Promise.reject(httpError(429, { 'Retry-After': '86400' }));
+    };
+    // The uncapped growth would be 100 * 2^49 — far past the 5000ms cap, so
+    // a 24-hour Retry-After surfaces instead of replacing the backoff.
+    await expect(
+      runWithRetry(
+        fn,
+        { limit: 50, delay: 100, backoff: 'exponential', maxDelay: 5000 },
+        'GET',
+        timing,
+      ),
+    ).rejects.toBeInstanceOf(HttpClientError);
+    expect(attempts).toEqual(1);
+    expect(sleepCalls).toEqual([]);
+  });
+
+  it('keeps the default cap finite when the exponential growth overflows', async () => {
+    const { timing, sleepCalls } = createTiming();
+    // 1 * 2 ** 1024 is Infinity; the cap bounds the default, so a large
+    // Retry-After still surfaces instead of being honored without bound.
+    await expect(
+      runWithRetry(
+        () => Promise.reject(httpError(429, { 'Retry-After': '86400' })),
+        { limit: 1025, delay: 1, backoff: 'exponential', maxDelay: 500 },
+        'GET',
+        timing,
+      ),
+    ).rejects.toBeInstanceOf(HttpClientError);
+    expect(sleepCalls).toEqual([]);
+  });
+
+  it('gives a zero-delay policy a zero bound, so a positive Retry-After is not honored', async () => {
+    const { timing, sleepCalls } = createTiming();
+    let attempts = 0;
+    const fn = () => {
+      attempts++;
+      return Promise.reject(httpError(429, { 'Retry-After': '5' }));
+    };
+    // `0 * 2 ** 1024` is NaN — a NaN bound would honor EVERY Retry-After. The
+    // zero-delay policy's largest schedule delay is 0, so none is.
+    await expect(
+      runWithRetry(fn, { limit: 1025, delay: 0, backoff: 'exponential' }, 'GET', timing),
+    ).rejects.toBeInstanceOf(HttpClientError);
+    expect(attempts).toEqual(1);
+    expect(sleepCalls).toEqual([]);
+  });
+
+  it('lets an explicit maxRetryAfterMs win over the computed bound', async () => {
+    const { timing, sleepCalls } = createTiming();
+    let attempts = 0;
+    const fn = () => {
+      attempts++;
+      if (attempts < 2) {
+        return Promise.reject(httpError(429, { 'Retry-After': '2' }));
+      }
+      return Promise.resolve('ok');
+    };
+    // The computed bound is 0 (zero delay), yet the explicit cap honors the
+    // hint — the explicit value keeps winning, unchanged.
+    const result = await runWithRetry(
+      fn,
+      { limit: 2, delay: 0, backoff: 'fixed', maxRetryAfterMs: 5000 },
+      'GET',
+      timing,
+    );
+    expect(result).toEqual('ok');
+    expect(sleepCalls[0].ms).toEqual(2000);
   });
 
   it('honors Retry-After delta-seconds of 30 (30000ms)', async () => {
@@ -333,5 +451,68 @@ describe('runWithRetry', () => {
       runWithRetry(fn, { limit: 3, delay: 10, backoff: 'fixed' }, 'GET', timing),
     ).rejects.toBeInstanceOf(HttpClientError);
     expect(attempts).toEqual(1);
+  });
+});
+
+describe('validateRetryPolicy — jitter, maxDelay and the overflow refusals', () => {
+  it('accepts in-range jitter and maxDelay values', () => {
+    expect(() =>
+      validateRetryPolicy({ limit: 3, delay: 10, backoff: 'exponential', jitter: 'none' }),
+    ).not.toThrow();
+    expect(() =>
+      validateRetryPolicy({ limit: 3, delay: 10, backoff: 'exponential', jitter: 'full' }),
+    ).not.toThrow();
+    expect(() =>
+      validateRetryPolicy({ limit: 3, delay: 10, backoff: 'fixed', maxDelay: 0 }),
+    ).not.toThrow();
+    expect(() =>
+      validateRetryPolicy({ limit: 3, delay: 10, backoff: 'fixed', maxDelay: TIMER_MAX }),
+    ).not.toThrow();
+  });
+
+  it('refuses an out-of-range maxDelay', () => {
+    for (const maxDelay of [-1, NaN, Infinity, TIMER_MAX + 1]) {
+      expect(() =>
+        validateRetryPolicy({ limit: 3, delay: 10, backoff: 'fixed', maxDelay }),
+      ).toThrow(/maxDelay/);
+    }
+  });
+
+  it.each(['linear', null])('rejects invalid backoff %s with RangeError', (backoff) => {
+    const validate = () => validateRetryPolicy({ limit: 3, delay: 10, backoff: backoff as never });
+    expect(validate).toThrow(RangeError);
+    expect(validate).toThrow("retry.backoff must be 'fixed' or 'exponential'");
+  });
+
+  it('refuses an unknown jitter', () => {
+    // The union type cannot express a JavaScript caller's wrong value.
+    expect(() =>
+      validateRetryPolicy({ limit: 3, delay: 10, backoff: 'fixed', jitter: 'half' as never }),
+    ).toThrow(/jitter/);
+  });
+
+  it('skips the exponential-overflow refusals when maxDelay caps the schedule', () => {
+    // Uncapped this policy overflows (100 * 2^39); the cap bounds every wait,
+    // so the overflow refusals no longer apply.
+    expect(() =>
+      validateRetryPolicy({ limit: 40, delay: 100, backoff: 'exponential', maxDelay: 500 }),
+    ).not.toThrow();
+    expect(() => validateRetryPolicy({ limit: 40, delay: 100, backoff: 'exponential' })).toThrow(
+      /exponential backoff exceeds the maximum timer delay/,
+    );
+  });
+
+  it('still refuses a finite exponential overflow without maxDelay', () => {
+    // 100 * 2^32 is finite but past the timer maximum.
+    expect(() => validateRetryPolicy({ limit: 33, delay: 100, backoff: 'exponential' })).toThrow(
+      /exponential backoff exceeds the maximum timer delay/,
+    );
+  });
+
+  it('still refuses a non-finite exponential schedule without maxDelay', () => {
+    // 1 * 2^1024 is Infinity.
+    expect(() => validateRetryPolicy({ limit: 1025, delay: 1, backoff: 'exponential' })).toThrow(
+      /exponential backoff must remain finite/,
+    );
   });
 });

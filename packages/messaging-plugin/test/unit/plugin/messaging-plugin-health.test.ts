@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CAPABILITIES } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 import type { HealthCheckResult, IPluginContext, IRuntimeServices } from '@setu-ts/common';
 import { MessagingPlugin } from '../../../src/plugin/messaging-plugin.ts';
 import type { IRedisStreamsClient } from '../../../src/interfaces/index.ts';
@@ -102,6 +103,9 @@ function makeContext(runtime?: IRuntimeServices): {
       head: () => {},
       options: () => {},
       group: () => {},
+      urlFor: () => '',
+      methodFor: () => 'GET' as HttpMethod,
+      prefixesVersionsInPaths: () => true,
       listRoutes: () => [],
     },
     environment: { validate: () => {} },

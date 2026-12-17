@@ -44,6 +44,33 @@ describe('MetricsRegistry', () => {
     );
   });
 
+  it.each(['gauge', 'counter'] as const)(
+    'refuses a counter whose normalized family collides with a %s',
+    (type) => {
+      const registry = new MetricsRegistry();
+      registry.insert('jobs', { type, help: 'Jobs' }, { name: 'jobs' });
+      expect(() =>
+        registry.insert('jobs_total', { type: 'counter', help: 'Jobs' }, { name: 'jobs_total' }),
+      ).toThrow(/family or sample "jobs".*already registered/);
+    },
+  );
+
+  it.each([false, true])(
+    'reserves the counter sample name regardless of order (reverse=%s)',
+    (reverse) => {
+      const registry = new MetricsRegistry();
+      const entries = [
+        ['requests', 'counter'],
+        ['requests_total', 'gauge'],
+      ] as const;
+      const [first, second] = reverse ? [entries[1], entries[0]] : entries;
+      registry.insert(first[0], { type: first[1], help: 'Requests' }, {});
+      expect(() => registry.insert(second[0], { type: second[1], help: 'Requests' }, {})).toThrow(
+        /"requests_total".*already registered/,
+      );
+    },
+  );
+
   it('same name + same type is idempotent', () => {
     const registry = new MetricsRegistry();
     const config: MetricConfig = {

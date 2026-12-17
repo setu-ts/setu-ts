@@ -38,6 +38,7 @@ model Outbox {
   orderingKey String? @db.VarChar(191) @map("ordering_key")
   tenantId String? @db.VarChar(191) @map("tenant_id")
   traceparent String? @db.VarChar(191)
+  baggage String? @db.Text
   position String @db.VarChar(191)
   createdAt BigInt @map("created_at")
   status String @db.VarChar(191)

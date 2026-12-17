@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import type { IPluginContext, IRuntimeServices, IValidationService } from '@setu-ts/common';
 import { CAPABILITIES } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 
 import { ValidationPlugin } from '../../src/plugin/validation-plugin.ts';
 import { ValidationService } from '../../src/services/validation-service.ts';
@@ -54,6 +55,9 @@ function createFakePluginContext(): {
       head: () => {},
       options: () => {},
       group: () => {},
+      urlFor: () => '',
+      methodFor: () => 'GET' as HttpMethod,
+      prefixesVersionsInPaths: () => true,
       listRoutes: () => [],
     },
     lifecycle: {

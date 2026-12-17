@@ -198,6 +198,7 @@ describe('enforceRoles option (§3.4, §3.5)', () => {
       CAPABILITIES.WEBSOCKET,
       CAPABILITIES.COMMAND_BUS,
       CAPABILITIES.QUERY_BUS,
+      CAPABILITIES.GRPC,
     ]);
   });
 });

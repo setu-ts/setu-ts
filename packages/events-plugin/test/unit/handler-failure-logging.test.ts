@@ -9,6 +9,7 @@
  */
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CAPABILITIES } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 import type {
   IDomainEvent,
   IEventBus,
@@ -86,6 +87,9 @@ describe('EventsPlugin — handler failure logging (X2-5)', () => {
         head: () => {},
         options: () => {},
         group: () => {},
+        urlFor: () => '',
+        methodFor: () => 'GET' as HttpMethod,
+        prefixesVersionsInPaths: () => true,
         listRoutes: () => [],
       },
       config: { get: () => {}, getOrThrow: () => ({}) as never, has: () => false },

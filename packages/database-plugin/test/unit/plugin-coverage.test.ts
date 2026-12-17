@@ -8,6 +8,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { CAPABILITIES } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 import { DatabasePlugin } from '../../src/plugin/database-plugin.ts';
 import { createDrizzleDatabase } from '../../src/index.ts';
 import type { IDatabaseService } from '../../src/interfaces/index.ts';
@@ -120,6 +121,9 @@ function createFakeRouter(): IRouterApi {
     head: () => {},
     options: () => {},
     group: () => {},
+    urlFor: () => '',
+    methodFor: () => 'GET' as HttpMethod,
+    prefixesVersionsInPaths: () => true,
     listRoutes: () => [],
   };
 }

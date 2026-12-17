@@ -7,6 +7,12 @@ Registers an `ISessionService` under `CAPABILITIES.SESSION`. The default is a se
 encrypted cookie — AES-256-GCM under a key derived by HKDF-SHA256, entirely through `runtime.subtle`
 — so there is **no npm dependency** and it runs on Node, Deno, Bun, and Cloudflare Workers alike.
 
+## HTML navigation and cache marking
+
+When classifying a request as HTML navigation from `Accept`, the session middleware requires an
+explicit `text/html` range with positive quality. Wildcards alone and malformed ranges do not opt
+into HTML cache marking.
+
 ## Installation
 
 ```bash
@@ -578,8 +584,8 @@ requests carrying no cookie); read the CSRF token in a loader rather than in def
 
 **A missing asset starts no session.** A new session holding only reserved keys is not committed on
 a `404` to a request that is not a document navigation (`Sec-Fetch-Dest: document`, or, without
-`Sec-Fetch-Dest`, an `Accept` that includes `text/html`). Application data written during the
-request still commits.
+`Sec-Fetch-Dest`, an `Accept` with an explicit positive-quality `text/html` range). Application data
+written during the request still commits.
 
 **Other packages reading the token.** The form-CSRF middleware publishes a frozen `ICsrfTokenAccess`
 (`@setu-ts/common`) under `CSRF_TOKEN_ACCESS_STATE_KEY`: the configured `headerName`, and

@@ -172,10 +172,11 @@ describe('DecoratorPlugin registration (integration)', () => {
     }
     const { ctx, routes } = createFakeContext();
     await DecoratorPlugin({ controllers: [C] }).register(ctx);
-    expect(routes.map((r) => `${r.method} ${r.path}`)).toEqual([
-      'GET /v1/users',
-      'POST /v1/users/:id',
-    ]);
+    // The version is a route property now: the kernel applies the strategy
+    // (under `uri` it registers the same `/v1/...` path), so this fake router
+    // sees the un-prefixed path plus the version.
+    expect(routes.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /users', 'POST /users/:id']);
+    expect(routes.map((r) => (r.route as RouteDefinition).version)).toEqual(['v1', 'v1']);
   });
 
   it('composes class- and method-level middleware in order', async () => {

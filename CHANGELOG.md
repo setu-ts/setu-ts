@@ -8,6 +8,43 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — kernel** (M150, !37) — Route patterns refuse raw `#`. Use `%23` for a literal hash in
+  the URL path ([upgrade step](docs/upgrading.md#encode-hashes-in-route-patterns-as-23)).
+- **BREAKING — metrics-plugin** (M150, !37) — Rename metrics with colliding OpenMetrics family or
+  counter `_total` sample names
+  ([upgrade step](docs/upgrading.md#rename-colliding-metric-names-_total)).
+- **BREAKING — resilience-plugin, sdk** (M150, !37) — An unknown `backoff` raises `RangeError`. Use
+  `'fixed'` to keep fixed waits ([upgrade step](docs/upgrading.md#use-a-supported-retry-backoff)).
+- **BREAKING — auth-plugin, common, graphql-plugin, kernel, metrics-plugin, session-plugin,
+  static-plugin** (M150, !37) — The shared `Accept` parser ignores ranges with invalid quality
+  values. An explicit HTML opt-in requires `q > 0`
+  ([upgrade step](docs/upgrading.md#send-valid-accept-quality-values)).
+- **BREAKING — common, kernel, validation-plugin** (M150, !37) — Declared parseable JSON responses
+  are enforced and require a response schema provider. Correct the payload or use documentation-only
+  JSON Schema
+  ([upgrade step](docs/upgrading.md#align-json-responses-with-their-schemas-responseschemaerror)).
+- **BREAKING — common, kernel, openapi-plugin** (M150, !37) — Custom `IRouterApi`, `ISignedValues`
+  and `IOpenApiService` implementations must implement the new named-route methods. Handle the added
+  `RouteRegistrationError` reasons in exhaustive switches
+  ([upgrade step](docs/upgrading.md#update-custom-irouterapi-and-openapi-services)).
+- **BREAKING — common, resilience-plugin** (M150, !37) — `WrapOptions.retry` accepts partial
+  policies and the default predicate skips most 4xx errors. Use `retryOn: () => true` to retry those
+  failures again ([upgrade step](docs/upgrading.md#review-retry-defaults-wrapoptionsretry)).
+- **BREAKING — resilience-plugin, sdk** (M150, !37) — Exponential retries use full jitter by
+  default. Set `jitter: 'none'` for deterministic waits and configure `maxDelay` or the SDK's
+  `maxRetryAfterMs` as needed
+  ([upgrade step](docs/upgrading.md#review-retry-defaults-wrapoptionsretry)).
+- **BREAKING — database-plugin, messaging-plugin** (M150, !37) — The transactional outbox requires a
+  nullable `baggage` column in SQL and in the registered entity
+  ([upgrade step](docs/upgrading.md#add-baggage-to-the-transactional-outbox-baggage)).
+- **BREAKING — cli, create, telemetry-plugin** (M150, !37) — `setu` and `npm create @setu-ts` refuse
+  Node versions below 22.15.0. Tracing uses OpenTelemetry JS 3.x peers and
+  `@opentelemetry/sdk-trace`
+  ([upgrade step](docs/upgrading.md#update-node-and-opentelemetry-peers-opentelemetrysdk-trace)).
+- **BREAKING — telemetry-plugin** (M150, !37) — The built-in sampler preserves the parent's
+  decision. Set `sampling.parentBased: false` to restore the bare sampler
+  ([upgrade step](docs/upgrading.md#review-the-sampling-policy-samplingparentbased-false)).
+
 - **BREAKING — cli** (M143k, !28) — Bare `setu generate` lists the schematics on stderr and exits
   `2` again, reversing the `0` exit `0.5.0` introduced; a script branching on the code sees `2` now
   ([upgrade step](docs/upgrading.md#bare-setu-generate-exits-2-again)).
@@ -282,6 +319,42 @@ All notable changes to this project are documented here. The format follows
   function for URLs a user supplied, on Node, Deno and Bun (absent on Workers) — it refuses internal
   addresses at connect time and redirects, and bounds time and response size. New `common` exports:
   `GuardedFetch`, `GuardedFetchOptions`, `OutboundRequestRefusedError`, `OutboundRefusalReason`.
+- **common** (M150, !37) — `parseAcceptHeader`, `AcceptMediaRange`, `negotiateMediaType`,
+  `acceptsMediaType`, `AcceptsMediaTypeOptions`, `respondByAccept`, `RespondByAcceptOptions` and
+  `appendVary` share media negotiation across HTTP features.
+- **common** (M150, !37) — `CompiledResponseSchema`, `IResponseSchemaService`, `ResponseSchemaError`
+  and `writeUnshapedJson` support shaped route JSON and unshaped error responses.
+- **common, auth-plugin, kernel** (M150, !37) — `IRouteUrls` resolves a named route's path and
+  method. `signRoute` takes `SignRouteOptions`. Named HEAD routes throw `TypeError`. Sign the named
+  GET route to verify on HEAD.
+- **common, decorator-plugin, websocket-plugin** (M150, !37) — `RealtimeEvent`, `ParsedEventFrame`,
+  `parseEventFrame`, `WebSocketEventHandler`, `sendEvent` and `NO_ACKNOWLEDGEMENT` support named
+  events and acknowledgements. Use `@OnMessage(event)` for one handler per name and bare
+  `@OnMessage` for the fallback
+  ([upgrade step](docs/upgrading.md#split-gateway-handlers-by-event-name-onmessage)).
+- **common** (M150, !37) — The `@setu-ts/common/trace-headers` subpath exposes `BAGGAGE_HEADER`,
+  `BAGGAGE_MAX_BYTES`, `BAGGAGE_MAX_MEMBER_BYTES`, `BAGGAGE_MAX_MEMBERS`, `parseBaggage`,
+  `serializeBaggage`, `traceHeaders`, `TraceHeaderSource`, `TelemetryContextSource`,
+  `parseTraceparentValue` and `ParsedTraceparent`.
+- **common** (M150, !37) — The `@setu-ts/common/retry-delay` subpath exports `retryDelayFor` for the
+  shared capped and jittered schedule.
+- **decorator-plugin** (M150, !37) — `RouteName` gives one HTTP binding a stable name.
+- **decorator-plugin, grpc-plugin** (M150, !37) — `GrpcService`, `GrpcMethod` and client
+  interceptors support decorated RPC registration and outgoing call hooks.
+- **decorator-plugin** (M150, !37) — `Retryable` applies the configured resilience retry policy to
+  an asynchronous method.
+- **kernel** (M150, !37) — `VersioningStrategy` selects URI, header or media-type versioning.
+- **cli, openapi-plugin** (M150, !37) — `getDocument` and `apiVersion` support named per-version
+  documents. Select a document with `setu client --document`.
+- **sdk** (M150, !37) — Realtime `request` awaits an acknowledgement using `RealtimeRequestOptions`,
+  `RealtimeAckError`, `RealtimeAckTimeoutError` and `RealtimeDisconnectedError`.
+- **telemetry-plugin, messaging-plugin, queue-plugin, cloudflare-plugin, sdk** (M150, !37) —
+  `BaggageConfig`, `TELEMETRY_BAGGAGE_STATE_KEY` and `activeBaggage` support allowlisted W3C baggage
+  propagation.
+- **cli, telemetry-plugin** (M150, !37) — Node auto-instrumentation supports `pg`, `mysql2` and
+  `mongodb`. `setu add telemetry` can detect the driver and prepare its preload.
+- **metrics-plugin** (M150, !37) — `MetricsPluginOptions.export.otlp` configures OTLP export. Opt
+  into trace exemplars and request OpenMetrics from the scrape endpoint.
 - **cli** (M144, !36) — `@setu-ts/cli` ships `skills/setu-check/SKILL.md`, a repair section per
   `setu check` finding id, and the generated `findings.json` catalog beside it; a gate keeps the
   catalog equal to the finding ids, the `docs/cli.md` table and the skill sections
@@ -301,11 +374,12 @@ All notable changes to this project are documented here. The format follows
 - **website** (M144, !36) — The site builds `llms.txt`, an index of every docs page with a one-line
   description, and `llms-full.txt`, the same pages concatenated; the build fails when a rendered
   docs page has no entry.
-- **openapi-plugin** (!35) — Swagger UI's Try-it-out fills an empty required header parameter marked
-  `x-setu-idempotency-key: true` with a fresh UUID v4 per Execute and empties the box again; a typed
-  key is sent unchanged, so the same key twice replays (`Idempotent-Replayed: true`). The API is
-  unchanged: a request without a required key still gets `400`.
-- **testing** (!30) — `fakeMailer`, `fakeQueue` and `fakeNotifier` record mail, jobs and
+- **openapi-plugin** (M152, !35) — Swagger UI's Try-it-out fills an empty required header parameter
+  marked `x-setu-idempotency-key: true` with a fresh UUID v4 per Execute and empties the box again;
+  a typed key is sent unchanged, so the same key twice replays (`Idempotent-Replayed: true`). The
+  API is unchanged: a request without a required key still gets `400`.
+
+- **testing** (M151, !30) — `fakeMailer`, `fakeQueue` and `fakeNotifier` record mail, jobs and
   notifications for capability overrides (`FakeMailer`, `FakeMailEntry`, `FakeQueue`,
   `FakeQueueEntry`, `FakeNotifier`).
 - **decorator-plugin** (!30) — `@Transactional`, `@Cacheable` and `@CacheEvict` method decorators:
@@ -971,9 +1045,9 @@ All notable changes to this project are documented here. The format follows
   WebSocket upgrade, and `499` with `aborted: true` (was the handler's status) for a request whose
   client left before the response, so alerts that count 5xx request lines no longer count those
   requests.
-- **cli, create** (M143b, #610) — `setu` and `npm create @setu-ts` refuse to start below Node 22.9.0
-  (exit 1, naming the supported range); between that floor and the supported range they warn and
-  continue. The check is the new `@setu-ts/cli/node-version` subpath (`nodeFloorRefusal`,
+- **cli, create** (M143b, #610) — `setu` and `npm create @setu-ts` refuse to start below Node
+  22.15.0 (exit 1, naming the supported range); between that floor and the supported range they warn
+  and continue. The check is the new `@setu-ts/cli/node-version` subpath (`nodeFloorRefusal`,
   `isNodeBelowFloor`, `isSupportedNode`, `HARD_FLOOR_NODE`, `SUPPORTED_NODE`).
 - **auth-plugin** (M142, #604) — The sign-in login, callback and logout routes, the SAML login, ACS
   and metadata routes, and the RFC 9728 protected-resource metadata route leave the OpenAPI document
@@ -1081,6 +1155,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **cli** (!38) — `setu check` no longer crashes with a stack trace on an `AGENTS.md` the filesystem
+  refuses to read: it prints `Cannot read <path>: <reason>` on stderr, still checks the rest of the
+  project and exits `1`, so `setu build`, which runs it first, stops with the same line.
+- **cli** (!38) — `setu check --json` writes its document (with an empty `projects` list) when
+  `setu.workspace.json` cannot be read for a filesystem reason such as `EACCES`, instead of leaving
+  stdout empty; the refusal on stderr and exit status `1` are unchanged.
+- **cli** (!38) — `setu check` fails with the manifest's refusal when `setu.workspace.json` becomes
+  unusable after the members were read, instead of skipping the root brief and passing.
 - **cli** (!34) — `setu sync` no longer re-points a module declaration's import into a folder whose
   name holds the import's quote, a backslash or a line break, which wrote that name into the file as
   source text; it names the folder in one line, and `setu check` reports the import as `setu.E015`.

@@ -110,6 +110,10 @@ export const CAPABILITIES = {
   CONFIG: 'config' as StandardCapabilityToken<'config'>,
   /** Request/data validation. */
   VALIDATION: 'validation' as StandardCapabilityToken<'validation'>,
+  /** URL generation for named routes (`IRouteUrls`). @since 0.14.0 */
+  ROUTE_URLS: 'route-urls' as StandardCapabilityToken<'route-urls'>,
+  /** Response-schema compilation and shaping (`IResponseSchemaService`). @since 0.14.0 */
+  RESPONSE_SCHEMA: 'response-schema' as StandardCapabilityToken<'response-schema'>,
   /** Database access (repositories, unit of work). */
   DATABASE: 'database' as StandardCapabilityToken<'database'>,
   /** Key/value caching. */

@@ -1,49 +1,57 @@
 /**
  * SDK trace-context request interceptor.
  *
- * The SDK keeps imports from `@setu-ts/common` type-only (apart from the
- * dependency-free `@setu-ts/common/breaker-window`), so this module mirrors
- * the W3C validation performed by common's `contextToTraceparent`.
+ * The propagation headers — `traceparent` (and `tracestate` when the source
+ * reports one) beside the source's `baggage` — come from the dependency-free
+ * `@setu-ts/common/trace-headers` leaf, so the SDK writes the
+ * W3C headers with the same codec every framework site uses instead of its
+ * own mirror of the validation.
  *
  * @module
  */
 
 import type { SpanContext } from '@setu-ts/common';
+import { traceHeaders, type TraceHeaderSource } from '@setu-ts/common/trace-headers';
 
 import type { ClientRequestInterceptor } from '../http/contracts.ts';
 
-const TRACE_ID_RE = /^[0-9a-f]{32}$/;
-const SPAN_ID_RE = /^[0-9a-f]{16}$/;
-const TRACE_FLAGS_RE = /^[0-9a-f]{2}$/;
-const ZERO_TRACE_ID = '00000000000000000000000000000000';
-const ZERO_SPAN_ID = '0000000000000000';
-
 /**
- * Creates an interceptor that propagates the active W3C trace parent.
+ * Creates an interceptor that propagates the active W3C trace parent — and the
+ * baggage the active telemetry context carries.
  *
- * The source is read for every request. An existing `traceparent` header wins.
- * Missing or malformed span identities are ignored.
+ * The source is read for every request. An existing header of the same name
+ * wins. Missing or malformed span identities are ignored; baggage arrives
+ * already allowlisted by the telemetry plugin, and is written only when the
+ * source reports entries.
  *
- * @param source - Provider of the currently active span
+ * @param source - Provider of the currently active span, and of its allowlisted
+ *   baggage
  * @returns A request interceptor
  * @since 0.9.0
  */
 export function createTraceContextInterceptor(source: {
   readonly activeSpanContext?: () => SpanContext | undefined;
+  /**
+   * The active telemetry context's allowlisted W3C baggage entries, when the
+   * application wires a provider that can report them.
+   * @since 0.14.0
+   */
+  readonly activeBaggage?: () => Readonly<Record<string, string>> | undefined;
 }): ClientRequestInterceptor {
   return (ctx): void => {
+    // A caller-supplied `traceparent` means the caller owns the propagation
+    // context: adding our active baggage beside their trace would misattribute
+    // the entries to a trace we know nothing about.
     if (ctx.headers.has('traceparent')) return;
     const active = source.activeSpanContext?.();
     if (active === undefined) return;
-    const { traceId, spanId, traceFlags } = active;
-    if (
-      !TRACE_ID_RE.test(traceId) ||
-      !SPAN_ID_RE.test(spanId) ||
-      !TRACE_FLAGS_RE.test(traceFlags) ||
-      traceId === ZERO_TRACE_ID ||
-      spanId === ZERO_SPAN_ID
-    )
-      return;
-    ctx.headers.set('traceparent', `00-${traceId}-${spanId}-${traceFlags}`);
+    const baggage = source.activeBaggage?.();
+    const headers = traceHeaders(
+      active as TraceHeaderSource,
+      baggage !== undefined && Object.keys(baggage).length > 0 ? baggage : undefined,
+    );
+    for (const [name, value] of Object.entries(headers)) {
+      if (!ctx.headers.has(name)) ctx.headers.set(name, value);
+    }
   };
 }

@@ -1,7 +1,6 @@
 # @setu-ts/sdk — HTTP and realtime API clients
 
-**Add it:** `setu add sdk` adds the dependency. Construct a client in application code; there is no
-plugin registration or provided capability.
+**Add it:** `setu add sdk` adds the dependency. Create clients in app code; no plugin.
 
 ## Fetch JSON with retries
 
@@ -18,8 +17,6 @@ console.log(response.data);
 
 ## Subscribe to server-sent updates
 
-Keep the returned client and close it when the subscription is no longer needed:
-
 ```ts
 import { createSseClient } from "@setu-ts/sdk";
 import type { ISseClient } from "@setu-ts/sdk";
@@ -35,19 +32,19 @@ export function watchUpdates(signal: AbortSignal): ISseClient {
 
 ## Behaviour the types do not show
 
-- A `deprecated: true` operation gets `@deprecated` on its generated interface member, so editors
-  flag the call site.
+- Wait for `'open'` before realtime `emit` or `request`; use `on` for pushes. Disconnect rejects
+  pending requests without replay. HTTP retry honors `jitter` and `maxDelay`.
+- `deprecated: true` marks the generated operation `@deprecated`.
 - `request` returns status, headers and parsed data; a Blob when `binaryResponse` is set,
   `undefined` for `204` or an empty body. Non-2xx responses throw `HttpClientError`.
-- `retry.limit` counts total attempts, not extra retries; `delay` is milliseconds. Request
-  interceptors run once before retries.
+- `retry.limit` counts total attempts; `delay` is ms. Request interceptors run once.
 - A per-request `idempotencyKey` enables retries on any method and on `409`; client `idempotency`
   generates one key per request and reuses it across attempts; generated keyed operations supply one
   unless you pass `request.idempotencyKey`.
 - The bearer interceptor leaves an existing authorization header alone.
 - SSE payloads default to JSON parsing. Reconnects are unlimited unless bounded by `maxAttempts`;
   `client.close()` or the abort signal stops the stream and future reconnects.
-- SSE reconnect delay defaults to `1000` milliseconds and its ceiling to `30000` milliseconds.
+- SSE reconnect delay defaults to 1000 ms, capped at 30000 ms.
 
 ## Other options
 

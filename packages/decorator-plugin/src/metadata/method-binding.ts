@@ -1,8 +1,8 @@
 /**
- * The per-instance binding table behind `@Transactional`, `@Cacheable` and
- * `@CacheEvict`.
+ * The per-instance binding table behind `@Transactional`, `@Cacheable`,
+ * `@CacheEvict` and `@Retryable`.
  *
- * The three decorators REPLACE the method they decorate with a wrapper whose
+ * The four decorators REPLACE the method they decorate with a wrapper whose
  * first job is to look up the instance in this table. `DecoratorPlugin` binds
  * every instance it builds — through `instantiate()` and through the DI
  * container's provider factories — to a resolver over the application's own
@@ -49,11 +49,11 @@ export class DecoratedMethodUnboundError extends Error {
    */
   constructor(className: string, method: string) {
     super(
-      `${className}.${method} is decorated with @Transactional/@Cacheable/@CacheEvict, but ` +
-        'this instance was never bound by DecoratorPlugin, so the decoration would ' +
+      `${className}.${method} is decorated with @Transactional/@Cacheable/@CacheEvict/@Retryable, ` +
+        'but this instance was never bound by DecoratorPlugin, so the decoration would ' +
         `silently not run. List ${className} in DecoratorPlugin({ services }) or ` +
         'controllers (or a @Module that contributes it) and call the method on that ' +
-        'built instance — or call transaction()/getOrSet() by hand.',
+        'built instance — or call transaction()/getOrSet()/wrap() by hand.',
     );
   }
 }
@@ -227,8 +227,9 @@ export type InterceptedMethod = {
 };
 
 /**
- * Lists the `@Transactional`, `@Cacheable` and `@CacheEvict` methods declared
- * anywhere in `target`'s constructor chain — its own and every base class's.
+ * Lists the `@Transactional`, `@Cacheable`, `@CacheEvict` and `@Retryable`
+ * methods declared anywhere in `target`'s constructor chain — its own and
+ * every base class's.
  *
  * A base's decorated method stays listed even when the subclass overrides it:
  * the override can reach the base's replacement through `super`, which needs
@@ -253,7 +254,8 @@ export function interceptedMethodsOf(target: Constructor): InterceptedMethod[] {
       if (
         meta.transactional !== undefined ||
         meta.cacheable !== undefined ||
-        meta.cacheEvict !== undefined
+        meta.cacheEvict !== undefined ||
+        meta.retryable !== undefined
       ) {
         out.push({ owner, name, meta });
       }
@@ -264,8 +266,8 @@ export function interceptedMethodsOf(target: Constructor): InterceptedMethod[] {
 
 /**
  * Reports whether any class in a class's constructor chain declares a method
- * decorated with `@Transactional`, `@Cacheable` or `@CacheEvict` — so its
- * instances must be bound.
+ * decorated with `@Transactional`, `@Cacheable`, `@CacheEvict` or
+ * `@Retryable` — so its instances must be bound.
  *
  * @param target - The class being registered
  * @returns Whether the plugin must bind the instances it builds of it

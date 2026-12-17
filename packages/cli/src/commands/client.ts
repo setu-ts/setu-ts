@@ -49,10 +49,11 @@ export async function runClientCommand(
 ): Promise<number> {
   if (args.flags.help === true || args.flags.h === true) {
     deps.log(
-      'Usage: setu client [--output <path>] [--input <file|url>] [--factory <name>] [--type-name <name>] [--dir <path>] [--config <path>] [--dry-run] [--check]',
+      'Usage: setu client [--output <path>] [--input <file|url>] [--document <name>] [--factory <name>] [--type-name <name>] [--dir <path>] [--config <path>] [--dry-run] [--check]',
     );
     deps.log('  --output <path>    Write inside the project (default src/clientsdk/api.ts)');
     deps.log('  --input <file|url> Read JSON instead of booting the app');
+    deps.log('  --document <name>  Read one named OpenAPI document instead of the whole spec');
     deps.log('  --factory <name>   Factory name (default createApi)');
     deps.log('  --type-name <name> Client interface name (default Api)');
     deps.log('  --dir <path>       Target project instead of the CWD');
@@ -61,7 +62,7 @@ export async function runClientCommand(
     deps.log('  --check            Check drift, write nothing');
     return EXIT_OK;
   }
-  for (const name of ['output', 'input', 'factory', 'type-name', 'dir', 'config']) {
+  for (const name of ['output', 'input', 'document', 'factory', 'type-name', 'dir', 'config']) {
     if (
       args.flags[name] !== undefined &&
       (typeof args.flags[name] !== 'string' || args.flags[name] === '')
@@ -85,6 +86,11 @@ export async function runClientCommand(
   const config = stringFlag(args.flags, 'config');
   if (input !== undefined && config !== undefined) {
     deps.error('--config cannot be used with --input.');
+    return EXIT_USAGE;
+  }
+  const documentName = stringFlag(args.flags, 'document');
+  if (documentName !== undefined && input !== undefined) {
+    deps.error('--document cannot be used with --input.');
     return EXIT_USAGE;
   }
   if (
@@ -161,7 +167,7 @@ export async function runClientCommand(
         return EXIT_ERROR;
       }
     }
-    const document = await readClientDocument(deps, dir, config, input);
+    const document = await readClientDocument(deps, dir, config, input, documentName);
     const factoryName = stringFlag(args.flags, 'factory');
     const apiTypeName = stringFlag(args.flags, 'type-name');
     const file = await generateClientFile(

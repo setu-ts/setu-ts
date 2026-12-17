@@ -17,11 +17,7 @@ import type {
   IRuntimeServices,
   ITelemetryService,
 } from '@setu-ts/common';
-import {
-  contextToTraceparent,
-  publishIdProblem,
-  ScheduledDeliveryUnsupportedError,
-} from '@setu-ts/common';
+import { publishIdProblem, ScheduledDeliveryUnsupportedError, traceHeaders } from '@setu-ts/common';
 
 import { describeError } from '../brokers/describe-error.ts';
 import type { IntegrationEventDefinition } from '../integration/definition.ts';
@@ -216,8 +212,21 @@ export class OutboxService implements IOutbox {
         'a future-dated row would block its ordering key; enqueue a delayed queue job that writes the row instead',
       );
     }
+    // The propagation the row carries — `traceparent` beside
+    // the allowlisted `baggage` — is written by `common`'s `traceHeaders` from
+    // the active span context and the active telemetry context's accepted
+    // entries, never hand-built here. The relay restores both.
     const active = telemetry?.activeSpanContext?.();
-    const traceparent = active === undefined ? null : contextToTraceparent(active);
+    const activeBaggage = telemetry?.activeBaggage?.();
+    const propagation =
+      active === undefined
+        ? null
+        : traceHeaders(
+            active,
+            activeBaggage !== undefined && Object.keys(activeBaggage).length > 0
+              ? activeBaggage
+              : undefined,
+          );
     const tenantId = validateTenantId(rawTenantId);
     const store = this.#select(stores, tenantId);
     const now = runtime.now();
@@ -229,7 +238,8 @@ export class OutboxService implements IOutbox {
       createdAt: now,
       maxEnvelopeBytes: this.#deps.options.maxEnvelopeBytes,
       ...(tenantId !== undefined ? { tenantId } : {}),
-      ...(traceparent !== null ? { traceparent } : {}),
+      ...(propagation?.traceparent !== undefined ? { traceparent: propagation.traceparent } : {}),
+      ...(propagation?.baggage !== undefined ? { baggage: propagation.baggage } : {}),
     });
     await store.append(scope, record);
     return record.id;
