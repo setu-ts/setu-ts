@@ -1239,9 +1239,10 @@ describe('src/shared/ data modules a page imports by value', () => {
 
   it('drains a queue fed by many shared files in linear time', async () => {
     // Was one queue entry per import, drained with shift(): 70 s for 32 files of
-    // 20,000 imports. Either fix alone keeps this input linear (importer/target
+    // 20,000 imports. The queue stays linear if either fix remains (importer/target
     // pairs queued once, or a cursor drain); the ratio below fails, at about 15,
-    // only when both are lost, which is the shape that shipped.
+    // when both are lost, which is the shape that shipped, or when the per-file
+    // line lookup turns quadratic.
     // Timed at two sizes in one run, so a slow or loaded machine slows both:
     // quadrupling the imports takes about 4x as long when linear, 16x when quadratic.
     const timed = async (imports: number): Promise<number> => {
