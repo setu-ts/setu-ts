@@ -32,6 +32,10 @@ const repository = defineCollection({
         `${directory}/README.md`,
         `${directory}/AGENT_CARD.md`,
       ]),
+      // The CLI's shipped `setu check` repair guide, rendered at /packages/cli/check-repairs/
+      // through the same route mechanism as the agent cards. Its `name`/`description`
+      // frontmatter is parsed by the loader (schema strips it), never rendered as text.
+      'packages/cli/skills/setu-check/SKILL.md',
       'apps/*/README.md',
       'apps/README.md',
       'CHANGELOG.md',

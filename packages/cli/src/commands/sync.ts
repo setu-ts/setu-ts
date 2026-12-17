@@ -1,6 +1,7 @@
 /** Rewrites only CLI-managed barrels using their schematic renderers. @module */
 import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
 import { reportAgentsHint } from '../utils/agents-hint.ts';
+import { findBriefWorkspace } from '../agents/workspace-walk.ts';
 import { stringFlag, type ParsedArgs } from '../args.ts';
 import { forEachProject, type ICheckDependencies } from './check.ts';
 import { refuseSymlinkedMember } from '../utils/symlinked-member.ts';
@@ -247,6 +248,9 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
     return EXIT_OK;
   }
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
+  // One set per invocation, as in `setu check`: the first finding of an id
+  // prints its Docs and Repair lines once, across every member of the run.
+  const seen = new Set<string>();
   const code = await forEachProject(
     dir,
     deps,
@@ -254,6 +258,11 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
       try {
         const installed = await detectPlugins(deps.fs, dir);
         const transportModule = await workspaceTransportModule(deps.fs, dir);
+        // The membership answer the Repair pointer's form follows, found by the
+        // same walk `setu check` uses: a member's pointer names the path two
+        // levels up. One walk per project; both of this project's finding
+        // prints share the answer.
+        const workspace = await findBriefWorkspace(deps.fs, dir, deps.warnAboutAncestorManifest);
         const diagnosis = await diagnoseProject(deps.fs, dir, installed);
         if (refuseDuplicateNames(diagnosis, deps.error)) return EXIT_ERROR;
         // Hand registrations are read from `setu.config.ts`; without it the scan cannot
@@ -261,7 +270,10 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
         // twice. So nothing is written, whatever a silence entry says about E012.
         if (diagnosis.findings.some((finding) => finding.kind === 'config-unreadable')) {
           const result = await readSilence(deps.fs, dir, diagnosis.findings);
-          renderCheckFindings(result.findings, deps.error);
+          renderCheckFindings(result.findings, deps.error, false, {
+            seen,
+            member: workspace !== undefined,
+          });
           // The transport module does not depend on the config, so it is still
           // regenerated: it is what a member migrating to it needs first.
           if (transportModule !== undefined && args.flags['dry-run'] !== true) {
@@ -417,7 +429,10 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
           dir,
           (await diagnoseProject(deps.fs, dir, installed)).findings,
         );
-        const counts = renderCheckFindings(result.findings, deps.error);
+        const counts = renderCheckFindings(result.findings, deps.error, false, {
+          seen,
+          member: workspace !== undefined,
+        });
         return counts.errors > 0 ? EXIT_ERROR : EXIT_OK;
       } catch (cause) {
         const interrupted = interruptionMessage(cause);

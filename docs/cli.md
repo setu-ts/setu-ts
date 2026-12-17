@@ -1159,10 +1159,24 @@ setu agents --dir ./services/orders
 
 The framework section covers a warning not to guess its APIs from other frameworks, Rule 0 (read the
 package's card before using a symbol this file and the project's code do not show, and treat
-anything documented in neither as nonexistent), the project's commands (each production, development
-and debug entry glossed), the schematics available for its plugin set, numbered rules, the project
-map, the installed packages with their `CAPABILITIES` keys and card paths, and the packages it could
-add but has not.
+anything documented in neither as nonexistent; for packages that are not installed, the brief names
+https://setu-ts.dev/llms.txt), the project's commands (each production, development and debug entry
+glossed), the schematics available for its plugin set, numbered rules, a `## Corrections` section,
+the project map, the installed packages with their `CAPABILITIES` keys and card paths, and the
+packages it could add but has not.
+
+`## Corrections` sits between the numbered rules and the project map of a project brief, and each of
+its lines appears only where the project's installed packages make the pair applicable — the
+module-level-cache pair applies to every project, so a project brief always carries the section; the
+workspace root's brief has none. Each line is one bullet pairing the mistake with the Setu-TS shape,
+`- Wrong: … Right: …` with the right side in a code span, one pair per measured mistake: rate
+limiting with `rateLimitMiddleware` instead of a hand-kept `Map` of attempt times (`auth-plugin`;
+through `pagePolicies` with an `intent` when `react-router-plugin` is installed, otherwise as route
+middleware), upload checks with `createUploadMiddleware` instead of hand-written size and type
+checks (`storage-plugin`; the same two placements), a module-level `Map` cache replaced by
+`ICacheStore` from `CAPABILITIES.CACHE` (`cache-plugin`) or `setu add cache` where it is not
+installed, and a page calling its own `/api` handlers through its `action` and `getService`
+(`react-router-plugin`).
 
 ### What it writes
 
@@ -1486,6 +1500,7 @@ and a test sees it only for the routes it requests. `setu check` is the read-onl
 setu check                       # this project, or every member from a workspace root
 setu check --strict              # warnings fail too
 setu check --no-silence          # ignore .setu-ts/check.json
+setu check --json                # print findings as one JSON document on stdout
 setu check --dir apps/orders
 setu sync                        # rewrite managed barrels; at a workspace root also regenerate workspace files
 setu sync --dry-run              # print every managed file it would write
@@ -1503,6 +1518,71 @@ error setu.E003: src/controllers/index.ts has barrel drift: unlisted src/control
   Run `setu sync` to rewrite src/controllers/index.ts from src/controllers.
 setu check: 1 error(s), 0 warning(s), 0 silenced in /work/shop.
 ```
+
+The first finding of each id in one run also prints two indented pointer lines, so an unfamiliar id
+leads straight to its repair; `setu build` prints them through the same check, and `setu sync`
+prints them the same way for the findings it leaves:
+
+```text
+  Docs: https://setu-ts.dev/packages/cli/check-repairs/#setue003
+  Repair: node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setue003
+```
+
+`Docs:` names the id's section on the repair page the site renders from the skill `@setu-ts/cli`
+ships; `Repair:` names the same section in the installed copy,
+`node_modules/@setu-ts/cli/skills/setu-check/SKILL.md` — in a workspace member the path starts
+`../../node_modules/` and is relative to the member's directory, also on a run started at the
+workspace root. The pair prints once per id per run, across every workspace member and the root
+brief, and a silenced finding prints nothing, so it does not use up its id's pair. Beside the skill
+the package ships `findings.json`, a generated catalog of every id with its severity, trigger,
+one-sentence repair and `docsUrl`, generated from the skill and the finding table below.
+
+With `--json` the command prints nothing but one JSON document on stdout, written at the end of the
+run: no per-finding text, no summary line, and no `No CLI-owned seams` line. Each checked project
+becomes one entry, and every finding carries both pointers as data:
+
+```json
+{
+  "version": 1,
+  "projects": [
+    {
+      "dir": "/work/shop",
+      "errors": 1,
+      "warnings": 0,
+      "silenced": 0,
+      "findings": [
+        {
+          "id": "setu.E003",
+          "severity": "error",
+          "path": "src/controllers/index.ts",
+          "message": "src/controllers/index.ts has barrel drift: unlisted src/controllers/admin.controller.ts; stale (none).",
+          "lines": [
+            "  Run `setu sync` to rewrite src/controllers/index.ts from src/controllers."
+          ],
+          "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue003",
+          "repair": "node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setue003"
+        }
+      ]
+    }
+  ]
+}
+```
+
+`message` is the finding's first printed line and `lines` the fix hints that follow it; `severity`
+is the effective one, so every finding reads `error` under `--strict`. A workspace run orders the
+entries as it checked them — one per member with its `member` name, then the root brief when the run
+targets the root and the brief is stale. Refusals that stop a member before it is checked — a linked
+member, an unreadable manifest — stay as text on stderr, and the exit status is the same as the
+run's without `--json`, so read it: a non-zero exit with no error findings means a refusal on
+stderr, as for a member whose `.env` is a link, which is still checked. Stdout holds exactly one
+parseable document (with an empty `projects` list when no project was checked), except when the run
+ends before the document is written, leaving stdout empty with exit status 1: a `--dir` that names a
+file, or a filesystem error reading `setu.workspace.json` or a project's `AGENTS.md`. An unreadable
+`package.json` or `deno.json` is a refusal like the others: its error goes to stderr and the
+document is still written. The flag takes no value: `--json=x`, like `--no-silence=x`, is refused on
+stderr with exit 2 and nothing on stdout. `--help`, with or without `--json`, prints the usage text
+and exits 0: `setu check --help` prints
+`Usage: setu check [--dir <path>] [--strict] [--no-silence] [--json]`.
 
 From a workspace root it checks every `apps/<member>`, prefixing each line with the member's name,
 and exits with the worst result; a run that targets the root also checks the root's own `AGENTS.md`

@@ -350,9 +350,14 @@ installed plugin with no call, or whose call's result is discarded (`setu.W006`)
 brief whose `setu agents` section differs from what this CLI renders (`setu.W008`; a difference only
 in the heading's version stamp passes). It parses `setu.config.ts` with `@babel/parser`. Each
 finding has a stable id (`setu.E003`); errors exit `1`, warnings print and exit `0` unless
-`--strict`. Silence an accepted finding in `.setu-ts/check.json`, by id or by id and path. From a
-workspace root it checks every member. Generated projects carry `@setu-ts/cli` as a development
-dependency and run `setu check` from their `check` script. See
+`--strict`. Silence an accepted finding in `.setu-ts/check.json`, by id or by id and path. The first
+finding of each id in a run of `setu check`, `setu build` or `setu sync` prints `Docs:` and
+`Repair:` pointers to that id's repair — the page at
+[setu-ts.dev/packages/cli/check-repairs/](https://setu-ts.dev/packages/cli/check-repairs/) and the
+installed `skills/setu-check/SKILL.md`. `setu check --json` prints every finding as one JSON
+document on stdout, with both pointers on each finding, instead of the text report. From a workspace
+root it checks every member. Generated projects carry `@setu-ts/cli` as a development dependency and
+run `setu check` from their `check` script. See
 [the CLI guide](https://github.com/setu-ts/setu-ts/blob/main/docs/cli.md#wiring-check-setu-check-and-setu-sync).
 
 At a workspace root, `setu sync` also regenerates, from the manifest, every member's discovery and

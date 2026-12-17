@@ -55,6 +55,7 @@ import {
   startOverlay,
   withNodeServer,
 } from '../fixtures/node-project.ts';
+import { expectRepairResolves } from './repair-pointer.ts';
 import {
   renderReleaseAgeBunInstall,
   renderReleaseAgeNpmrc,
@@ -4433,6 +4434,30 @@ export default function IndexRoute() {
           expect(installed.code, installed.output).toBe(0);
           const config = `${project}/setu.config.ts`;
           const original = await nodeFs.readFile(config, 'utf8');
+
+          // The brief carries the corrections and names the site index.
+          expect(await run(['agents', '--dir', project])).toBe(0);
+          const brief = await nodeFs.readFile(`${project}/AGENTS.md`, 'utf8');
+          expect(brief).toContain('## Corrections');
+          expect(brief).toContain('https://setu-ts.dev/llms.txt');
+          await nodeFs.rm(`${project}/AGENTS.md`);
+
+          // The Repair: path the check script prints resolves in the installed
+          // CLI package and opens the finding's section; removing the planted
+          // controller makes the script pass again.
+          const planted = `${project}/src/controllers/extra.controller.ts`;
+          await nodeFs.writeFile(planted, 'export function registerExtraRoutes() {}\n');
+          const drift = await npmRun(project, 'check');
+          expect(drift.code, drift.output).toBe(1);
+          expect(await expectRepairResolves(drift.output, project, 'setu.E003')).toBe(
+            'node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setue003',
+          );
+          expect(
+            (await nodeFs.lstat(`${project}/node_modules/@setu-ts/cli`)).isSymbolicLink(),
+          ).toBe(false);
+          await nodeFs.rm(planted);
+          const clean = await npmRun(project, 'check');
+          expect(clean.code, clean.output).toBe(0);
 
           // V13-162: a re-exported createApp is one W001, not E006, and no W006.
           await nodeFs.writeFile(

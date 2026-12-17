@@ -18191,8 +18191,8 @@ part of the product.
 **The problem.** Setu-TS already ships an agent card in every published library package, and
 `setu agents` writes a brief that names each installed card. Three things are missing:
 
-- **A finding does not say how to repair it in one known place.** `setu check` has 25 stable ids
-  (`setu.E001`–`setu.E018`, `setu.W001`–`setu.W007`). Some findings print a fix line and some do
+- **A finding does not say how to repair it in one known place.** `setu check` has 28 stable ids
+  (`setu.E001`–`setu.E020`, `setu.W001`–`setu.W008`). Some findings print a fix line and some do
   not, the only description of an id is one table in `docs/cli.md`, and the output is text only. In
   the guarded-writes build, one builder's page-policy middleware failed `setu check` (V13-194). Both
   fix lines it could print assume the file should be registered for every request, and the builder
@@ -18245,11 +18245,11 @@ not a pass threshold.
 
 **Deliverables:**
 
-- [ ] The repair file and generated catalog in `@setu-ts/cli`
-- [ ] Pointer lines in `setu check` output, and `--json`
-- [ ] The corrections section in the brief
-- [ ] `/llms.txt` and `/llms-full.txt` in the website build
-- [ ] **docs/cli.md** — `--json`, the pointer lines and the repair file
+- [x] The repair file and generated catalog in `@setu-ts/cli`
+- [x] Pointer lines in `setu check` output, and `--json`
+- [x] The corrections section in the brief
+- [x] `/llms.txt` and `/llms-full.txt` in the website build
+- [x] **docs/cli.md** — `--json`, the pointer lines and the repair file
 - [x] **ROADMAP.md** — this section and the Progress Tracking row `144`
 
 ---
@@ -18921,7 +18921,7 @@ acknowledgement over a real socket; every changed file at the 90% per-file bar; 
 | 143t      | ✅     | Identity lane: auth + multi-tenancy + cache + database + audit — identity, tenancy and shared caches; 10 gap-hunt rows (security-audited)                                                                                                                                                 |
 | 143u      | ✅     | Protocols lane: sse + graphql + websocket + events — realtime and query protocols; 6 gap-hunt rows (security-audited)                                                                                                                                                                     |
 | 143v      | ✅     | Background lane: queue + resilience + feature-flags + secrets + localization + cloudflare — background work, resilience and provider arms; 8 gap-hunt rows (security-audited)                                                                                                             |
-| 144       | ⬜     | cli + website + docs — agent guidance: a repair section per `setu check` finding, `--json`, corrections in the brief, `llms.txt`                                                                                                                                                          |
+| 144       | ✅     | cli + website + docs — agent guidance: a repair section per `setu check` finding, `--json`, corrections in the brief, `llms.txt`                                                                                                                                                          |
 | 146       | ✅     | common + static-plugin + react-router-plugin + http-security-plugin + openapi + graphql + cli + database + secrets — cached public files, a nonce-based CSP, field-level encryption                                                                                                       |
 | 145       | ✅     | scheduler-plugin + common + decorator-plugin — scheduler ergonomics: per-job IANA time zones with a stated daylight-saving rule, `CRON_PRESETS`, `@Delay`, README led by decorators and `jobs`; the `data-retention` example                                                              |
 | 147       | ✅     | auth + session + http-security + secrets — account flows and signed tokens                                                                                                                                                                                                                |

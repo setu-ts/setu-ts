@@ -1,5 +1,6 @@
 /** The gate and repair commands over real scaffolded project files. @module */
 import * as nodeFs from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { createNodeRuntimeServices } from '@setu-ts/runtime';
 import { tempDir } from '../../../../test/node-helpers.ts';
@@ -8,6 +9,7 @@ import { detectPlugins } from '../../src/utils/plugin-detector.ts';
 import { scanSeamSpecs } from '../../src/seams/registry.ts';
 import { deriveNames } from '../../src/utils/names.ts';
 import { createRecorder } from '../fixtures/fake-fs.ts';
+import { expectRepairResolves } from './repair-pointer.ts';
 
 const runtime = createNodeRuntimeServices();
 let root = '';
@@ -329,6 +331,149 @@ it('warns on a stale brief, never on a stamp-only difference, and honours --stri
   );
   expect((await run(['check', '--strict', '--dir', project])).code).toBe(0);
 }, 120_000);
+
+it('prints the docs and repair pointer lines for a planted finding', async () => {
+  expect((await run(['new', 'shop', '--template', 'rest'])).code).toBe(0);
+  const project = `${root}/shop`;
+  await nodeFs.writeFile(
+    `${project}/src/controllers/extra.controller.ts`,
+    'export function registerExtraRoutes() {}',
+  );
+  const result = await run(['check', '--dir', project]);
+  expect(result.code).toBe(1);
+  const lines = result.err.split('\n');
+  expect(lines).toContain('  Docs: https://setu-ts.dev/packages/cli/check-repairs/#setue003');
+  expect(lines).toContain(
+    '  Repair: node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setue003',
+  );
+});
+
+/**
+ * Installs this tree's CLI package at `<dir>/node_modules/@setu-ts/cli` as a
+ * directory link to `packages/cli` — the link a pnpm workspace install makes —
+ * because these projects are scaffolded but never installed.
+ */
+async function linkCli(dir: string): Promise<void> {
+  await nodeFs.mkdir(`${dir}/node_modules/@setu-ts`, { recursive: true });
+  await nodeFs.symlink(
+    fileURLToPath(new URL('../..', import.meta.url)),
+    `${dir}/node_modules/@setu-ts/cli`,
+    'dir',
+  );
+}
+
+it('the printed repair path opens the finding section from a project and from a workspace member', async () => {
+  expect((await run(['new', 'shop', '--template', 'rest'])).code).toBe(0);
+  const project = `${root}/shop`;
+  await linkCli(project);
+  await nodeFs.writeFile(
+    `${project}/src/controllers/extra.controller.ts`,
+    'export function registerExtraRoutes() {}',
+  );
+  const standalone = await run(['check', '--dir', project]);
+  expect(standalone.code).toBe(1);
+  expect(await expectRepairResolves(standalone.err, project, 'setu.E003')).toBe(
+    'node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setue003',
+  );
+
+  expect((await run(['new', 'workspace', '--workspace'])).code).toBe(0);
+  const workspace = `${root}/workspace`;
+  expect(
+    (await run(['generate', 'app', 'billing', '--template', 'rest', '--dir', workspace])).code,
+  ).toBe(0);
+  await linkCli(workspace);
+  const member = `${workspace}/apps/billing`;
+  await nodeFs.writeFile(
+    `${member}/src/controllers/extra.controller.ts`,
+    'export function registerExtraRoutes() {}',
+  );
+  for (const dir of [workspace, member]) {
+    const result = await run(['check', '--dir', dir]);
+    expect(result.code, dir).toBe(1);
+    expect(await expectRepairResolves(result.err, member, 'setu.E003')).toBe(
+      '../../node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setue003',
+    );
+  }
+}, 120_000);
+
+it('a real --json run writes one parseable document with the documented shape', async () => {
+  expect((await run(['new', 'shop', '--template', 'rest'])).code).toBe(0);
+  const project = `${root}/shop`;
+  const clean = await run(['check', '--json', '--dir', project]);
+  expect(clean.code).toBe(0);
+  expect(clean.err).toBe('');
+  const cleanDoc = JSON.parse(clean.log) as {
+    version: number;
+    projects: {
+      dir: string;
+      errors: number;
+      warnings: number;
+      silenced: number;
+      findings: unknown[];
+    }[];
+  };
+  expect(cleanDoc.version).toBe(1);
+  expect(cleanDoc.projects).toHaveLength(1);
+  expect(cleanDoc.projects[0]).toEqual({
+    dir: project,
+    errors: 0,
+    warnings: 0,
+    silenced: 0,
+    findings: [],
+  });
+  await nodeFs.writeFile(
+    `${project}/src/controllers/extra.controller.ts`,
+    'export function registerExtraRoutes() {}',
+  );
+  const result = await run(['check', '--json', '--dir', project]);
+  expect(result.code).toBe(1);
+  expect(result.err).toBe('');
+  const doc = JSON.parse(result.log) as {
+    version: number;
+    projects: {
+      dir: string;
+      member?: string;
+      errors: number;
+      warnings: number;
+      silenced: number;
+      findings: {
+        id: string;
+        severity: string;
+        path: string;
+        message: string;
+        lines: string[];
+        docsUrl: string;
+        repair: string;
+      }[];
+    }[];
+  };
+  expect(doc.version).toBe(1);
+  expect(doc.projects).toHaveLength(1);
+  const entry = doc.projects[0]!;
+  expect(Object.keys(entry)).toEqual(['dir', 'errors', 'warnings', 'silenced', 'findings']);
+  expect(entry.dir).toBe(project);
+  expect(entry.errors).toBe(1);
+  expect(entry.warnings).toBe(0);
+  expect(entry.silenced).toBe(0);
+  expect(entry.findings).toHaveLength(1);
+  const finding = entry.findings[0]!;
+  expect(Object.keys(finding)).toEqual([
+    'id',
+    'severity',
+    'path',
+    'message',
+    'lines',
+    'docsUrl',
+    'repair',
+  ]);
+  expect(finding.id).toBe('setu.E003');
+  expect(finding.severity).toBe('error');
+  expect(finding.path).toBe('src/controllers/index.ts');
+  expect(finding.message).toContain('src/controllers/index.ts has barrel drift');
+  expect(finding.message).toContain('extra.controller.ts');
+  expect(finding.docsUrl).toBe('https://setu-ts.dev/packages/cli/check-repairs/#setue003');
+  expect(finding.repair).toBe('node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setue003');
+});
 
 it('checks the workspace root brief only when the run targets the root', async () => {
   expect((await run(['new', 'workspace', '--workspace'])).code).toBe(0);

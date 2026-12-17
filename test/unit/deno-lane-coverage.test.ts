@@ -158,10 +158,12 @@ function fullTable(overrides: Readonly<Record<string, boolean>> = {}): string {
 }
 
 describe('script-coverage target-set completeness', () => {
-  it('has exactly twenty-seven canonical targets', () => {
-    expect(SCRIPT_TARGETS.length).toBe(27);
+  it('has exactly twenty-eight canonical targets', () => {
+    expect(SCRIPT_TARGETS.length).toBe(28);
     // The example manifest generator behind `setu new --example`.
     expect(SCRIPT_TARGETS).toContain('scripts/generate-example-manifest.ts');
+    // The generated finding catalog beside the repair skill.
+    expect(SCRIPT_TARGETS).toContain('scripts/generate-finding-catalog.ts');
     // M111a: the manifest generator whole, and the boot gate's core but not
     // its spawning runner.
     for (const file of ['side-effects', 'npm-release-gate', 'npm-placeholders', 'tar-read']) {

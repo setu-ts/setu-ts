@@ -1076,3 +1076,111 @@ it('holds the activation barrel back when a module index is a link leaving the p
   expect(h.log.text()).not.toContain('src/modules/index.ts');
   expect(h.fs.projectWrites).toEqual([]);
 });
+
+describe('sync prints the check pointer lines on its findings', () => {
+  const DOCS = (id: string): string =>
+    `  Docs: https://setu-ts.dev/packages/cli/check-repairs/#${id}`;
+  const REPAIR = (id: string): string =>
+    `  Repair: node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#${id}`;
+
+  it('prints one id pointer once per run, on the first of its findings', async () => {
+    // Two controllers that export nothing are two setu.E001 findings in one
+    // run: the pointer lines belong to the first only.
+    const h = harness({
+      '/app/src/controllers/a.controller.ts': '',
+      '/app/src/controllers/b.controller.ts': '',
+      '/app/setu.config.ts': 'registerGeneratedRoutes;',
+    });
+    expect(await h.run(['sync'])).toBe(1);
+    const printed = h.err.lines;
+    expect(printed.filter((line) => line.startsWith('error setu.E001:')).length).toBe(2);
+    expect(printed.filter((line) => line === DOCS('setue001')).length).toBe(1);
+    expect(printed.filter((line) => line === REPAIR('setue001')).length).toBe(1);
+  });
+
+  it('shares the pointer set across the members of one workspace run', async () => {
+    // Both members hold the same setu.E001 finding; the run prints its pointer
+    // once, under the first member's finding, and the second member's finding
+    // carries none.
+    const h = harness({
+      '/app/setu.workspace.json': JSON.stringify({
+        version: 2,
+        runtime: 'node',
+        basePort: 3000,
+        broker: 'memory',
+        members: [
+          { name: 'orders', port: 3000 },
+          { name: 'billing', port: 3001 },
+        ],
+      }),
+      '/app/apps/orders/package.json': '{}',
+      '/app/apps/orders/setu.config.ts': 'registerGeneratedRoutes;',
+      '/app/apps/orders/src/controllers/bad.controller.ts': '',
+      '/app/apps/billing/package.json': '{}',
+      '/app/apps/billing/setu.config.ts': 'registerGeneratedRoutes;',
+      '/app/apps/billing/src/controllers/bad.controller.ts': '',
+    });
+    expect(await h.run(['sync'])).toBe(1);
+    const printed = h.err.lines;
+    expect(printed.filter((line) => line.startsWith('orders: error setu.E001:')).length).toBe(1);
+    expect(printed.filter((line) => line.startsWith('billing: error setu.E001:')).length).toBe(1);
+    expect(printed.filter((line) => line === `orders: ${DOCS('setue001')}`).length).toBe(1);
+    expect(
+      printed.filter((line) => line.startsWith(`orders:   Repair: ../../node_modules/`)).length,
+    ).toBe(1);
+    expect(printed.some((line) => line.startsWith('billing:   Docs:'))).toBe(false);
+    expect(printed.some((line) => line.startsWith('billing:   Repair:'))).toBe(false);
+  });
+
+  it('prints a member Repair pointer in the two-levels-up form', async () => {
+    const h = harness({
+      '/app/setu.workspace.json': JSON.stringify({
+        version: 2,
+        runtime: 'node',
+        basePort: 3000,
+        broker: 'memory',
+        members: [{ name: 'orders', port: 3000 }],
+      }),
+      '/app/apps/orders/package.json': '{}',
+      '/app/apps/orders/setu.config.ts': 'registerGeneratedRoutes;',
+      '/app/apps/orders/src/controllers/bad.controller.ts': '',
+    });
+    expect(await h.run(['sync'])).toBe(1);
+    expect(h.err.lines).toContain(
+      'orders:   Repair: ../../node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setue001',
+    );
+  });
+
+  it('prints the same pointers on the findings a dry run reports', async () => {
+    // A dry run reports findings only when setu.config.ts cannot be read; that
+    // print follows the same rule — each id carries its pointer once, in the
+    // project form this run takes.
+    const h = harness({
+      '/app/src/controllers/bad.controller.ts': '',
+      '/app/setu.config.ts/child': '',
+    });
+    expect(await h.run(['sync', '--dry-run'])).toBe(1);
+    const printed = h.err.lines;
+    expect(printed.some((line) => line.startsWith('error setu.E012:'))).toBe(true);
+    expect(printed.some((line) => line.startsWith('error setu.E001:'))).toBe(true);
+    expect(printed.filter((line) => line === DOCS('setue012')).length).toBe(1);
+    expect(printed.filter((line) => line === REPAIR('setue012')).length).toBe(1);
+    expect(printed.filter((line) => line === DOCS('setue001')).length).toBe(1);
+    expect(printed.filter((line) => line === REPAIR('setue001')).length).toBe(1);
+    expect(h.fs.projectWrites).toEqual([]);
+  });
+
+  it('gives each invocation its own set, so a second run prints the pointer again', async () => {
+    const h = harness({
+      '/app/src/controllers/bad.controller.ts': '',
+      '/app/setu.config.ts': 'registerGeneratedRoutes;',
+    });
+    expect(await h.run(['sync'])).toBe(1);
+    const first = h.err.lines.filter((line) => line === DOCS('setue001')).length;
+    expect(first).toBe(1);
+    expect(await h.run(['sync'])).toBe(1);
+    // The set is per invocation, not per process: the second run's finding
+    // carries the pointer again, so the two runs print it once each.
+    expect(h.err.lines.filter((line) => line === DOCS('setue001')).length).toBe(2);
+  });
+});

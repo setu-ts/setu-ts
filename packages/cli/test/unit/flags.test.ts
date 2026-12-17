@@ -183,7 +183,7 @@ describe('unknown-option refusal', () => {
       [['workspace', 'bogus-sub', '--bogus'], 'setu workspace'],
       [['commands', '--bogus'], 'setu commands'],
       [['help', '--bogus'], 'setu help'],
-      [['check', '--json'], 'setu check'],
+      [['check', '--bogus'], 'setu check'],
       [['sync', '--json'], 'setu sync'],
     ];
     for (const [argv, label] of cases) {
