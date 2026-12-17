@@ -142,6 +142,12 @@ const PUBLISHED_SOURCE = /^packages\/(?:starters\/)?[^/]+\/src\//;
  */
 const BACK_MERGE_BRANCH = /^chore\/back-merge-v\d+\.\d+\.\d+$/;
 
+/** A work branch whose own commits a merge commit brings in: never `release/*`, `main` or `develop`. */
+const WORK_BRANCH = /^(?:feat|fix|hotfix|docs|chore)\//;
+
+/** The commit GitHub checks out for a pull request's CI run: `Merge <head> into <base>`. */
+const PR_TEST_MERGE = /^Merge [0-9a-f]{40} into [0-9a-f]{40}$/;
+
 /** The milestone tag in an entry's bold lead: `- **… (M101d).**` / `(M101b, V8-2)` / `(M111e1)`. */
 const ENTRY_LEAD_TAG = /^- \*\*[^\n]*?\((M\d+(?:[a-z]\d?)?)(?=[,) ])/gm;
 
@@ -392,7 +398,8 @@ export async function runGit(args: readonly string[]): Promise<string> {
  * @throws {Error} When no tag is reachable — a shallow clone — because a check
  *   that then found nothing to compare would pass while checking nothing; and when
  *   GitHub committed a non-merge commit whose subject names no PR outside every
- *   branch a feature, fix or hotfix PR merged with a merge commit, because skipping
+ *   `feat/`, `fix/`, `hotfix/`, `docs/` or `chore/` branch (not a back-merge) a PR
+ *   merged with a merge commit, and outside the PR a CI run checks out, because skipping
  *   it would pass with that PR unchecked
  */
 export async function mergedPullRequests(
@@ -421,16 +428,20 @@ export async function mergedPullRequests(
   // One record per merge, ended by \x1e: GitLab names its merge request in the body.
   const log = await git(['log', '--merges', '--format=%H%x1f%s%x1f%b%x1e', `${previousTag}..HEAD`]);
   const merged: MergedPullRequest[] = [];
-  // A PR merged with a merge commit, other than a release or back-merge: its branch commits are
-  // its own, so a commit GitHub made there (a web-editor edit) is not a squash merge.
+  // A feat, fix, hotfix, docs or chore PR merged with a merge commit: its branch commits are its
+  // own, so a commit GitHub made there (a web-editor edit) is not a squash merge. So is the PR
+  // a CI run checks out, whose commits are not merged yet.
   const branchMerges: string[] = [];
+  if (PR_TEST_MERGE.test((await git(['log', '-1', '--format=%s', 'HEAD'])).trim())) {
+    branchMerges.push('HEAD');
+  }
   for (const record of log.split('\x1e')) {
     if (record.trim() === '') continue;
     const [hash, subject, body] = record.replace(/^\n+/, '').split('\x1f');
     const parsed = parseMergeCommit(subject ?? '', body ?? '');
     if (parsed === null) continue;
-    if (!/^release\//.test(parsed.branch) && parsed.branch !== 'main') {
-      if (!BACK_MERGE_BRANCH.test(parsed.branch)) branchMerges.push(hash ?? '');
+    if (WORK_BRANCH.test(parsed.branch) && !BACK_MERGE_BRANCH.test(parsed.branch)) {
+      branchMerges.push(hash ?? '');
     }
     merged.push({ ...parsed, changedPaths: await changedPaths(git, hash ?? '') });
   }

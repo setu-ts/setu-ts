@@ -409,7 +409,7 @@ describe('GitHub squash merges', () => {
     );
   });
 
-  it('lets no release, main or back-merge merge exempt a GitHub commit', async () => {
+  it('lets no release, main, develop or back-merge merge exempt a GitHub commit', async () => {
     const revLists: string[] = [];
     const git = (args: readonly string[]): Promise<string> => {
       if (args[0] === 'tag') return Promise.resolve('');
@@ -420,6 +420,7 @@ describe('GitHub squash merges', () => {
             'r1\x1fMerge pull request #701 from setu-ts/release/v0.14.0\x1f\x1e',
             'm1\x1fMerge pull request #702 from setu-ts/main\x1f\x1e',
             'b1\x1fMerge pull request #703 from setu-ts/chore/back-merge-v0.14.0\x1f\x1e',
+            'd1\x1fMerge pull request #704 from setu-ts/develop\x1f\x1e',
           ].join(''),
         );
       }
@@ -433,7 +434,7 @@ describe('GitHub squash merges', () => {
     expect(revLists).toEqual([]);
   });
 
-  it('refuses a GitHub commit on the line even when its subject is empty', async () => {
+  it('refuses a GitHub commit even when its subject is empty', async () => {
     const git = (args: readonly string[]): Promise<string> => {
       if (args[0] === 'tag') return Promise.resolve('');
       if (args[0] === 'describe') return Promise.resolve('v0.13.0\n');
@@ -556,7 +557,8 @@ describe('mergedPullRequests (git seam)', () => {
     expect(calls[0]).toEqual(['tag', '--points-at', 'HEAD', '--list', 'v*']);
     expect(calls[1]).toEqual(['describe', '--tags', '--abbrev=0', '--match', 'v*', 'HEAD']);
     expect(calls[2]).toEqual(['log', '--merges', '--format=%H%x1f%s%x1f%b%x1e', 'v0.8.0..HEAD']);
-    expect(calls[3]).toEqual(['diff', '--name-only', 'aaa^1', 'aaa']);
+    expect(calls[3]).toEqual(['log', '-1', '--format=%s', 'HEAD']);
+    expect(calls[4]).toEqual(['diff', '--name-only', 'aaa^1', 'aaa']);
   });
 
   it('describes from the parent when the release tag sits on HEAD (a tag-triggered run)', async () => {
@@ -726,6 +728,16 @@ describe('a GitHub squash merge into develop (real git)', () => {
         'Merge pull request #700 from setu-ts/fix/x',
       ]);
       await expect(mergedPullRequests(git)).resolves.toMatchObject({ previousTag: 'v0.13.0' });
+
+      // The PR's own CI run: GitHub checks out `Merge <head> into <base>` before the PR merges.
+      await git(['checkout', '-q', '-b', 'fix/y']);
+      await commitAs('noreply@github.com', 'c.md', 'Apply suggestions from code review');
+      const head = (await git(['rev-parse', 'HEAD'])).trim();
+      const base = (await git(['rev-parse', 'develop'])).trim();
+      await git(['checkout', '-q', '--detach', 'develop']);
+      await git(['merge', '-q', '--no-ff', head, '-m', `Merge ${head} into ${base}`]);
+      await expect(mergedPullRequests(git)).resolves.toMatchObject({ previousTag: 'v0.13.0' });
+      await git(['checkout', '-q', 'develop']);
 
       // A squash whose subject lost its (#N), then the release merged into main.
       await commitAs('noreply@github.com', 'b.md', 'feat: a hand typed subject');
