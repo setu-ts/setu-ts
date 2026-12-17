@@ -305,13 +305,16 @@ export function markdownLinkTargets(markdown) {
  * @param {Readonly<Record<string, readonly string[]>>} exampleFiles - The example reading lists.
  * @param {string} [pageRoute] - The docs route of the page the Markdown belongs to, as
  *   `docsPageRoute` produces. Required when the Markdown holds in-page links.
- * @returns {string} The Markdown with rendered-route links absolutized.
+ * @returns {{ markdown: string, count: number }} The Markdown with rendered-route links
+ *   absolutized, and how many link and definition targets the source holds, which
+ *   `assertAbsoluteLinks` checks the rewrite against.
  * @since 0.14.0
  */
 export function rewriteMarkdownLinks(source, sourceDirectory, exampleFiles, pageRoute) {
   const markdown = withoutByteOrderMark(source);
+  const ranges = linkTargetRanges(markdown);
   const edits = [];
-  for (const range of linkTargetRanges(markdown)) {
+  for (const range of ranges) {
     const href = markdown.slice(...range);
     // The site reads a target decoded, so an encoded one is judged by its decoded form: left
     // alone when that needs no rewrite, refused when it does.
@@ -329,7 +332,7 @@ export function rewriteMarkdownLinks(source, sourceDirectory, exampleFiles, page
   for (const { range, absolute } of edits.sort((a, b) => b.range[0] - a.range[0])) {
     rewritten = `${rewritten.slice(0, range[0])}${absolute}${rewritten.slice(range[1])}`;
   }
-  return rewritten;
+  return { markdown: rewritten, count: ranges.length };
 }
 
 /** Renders one `- [Title](url): description` line, refusing an unnameable page. */
@@ -397,15 +400,15 @@ export function buildLlmsIndex({ grouped, more, descriptions, packages, checkRep
  * since raw HTML is not rewritten. Inline image targets are not checked; an empty target is
  * allowed.
  *
- * @param {string} source - The page's Markdown before the rewrite.
+ * @param {number} before - How many link and definition targets the page's Markdown held
+ *   before the rewrite, as `rewriteMarkdownLinks` returns it in `count`.
  * @param {string} markdown - The rewritten Markdown.
  * @param {string} file - The source file, named in the error.
  * @throws {Error} Naming the file, and the line and target of the first relative link.
  * @since 0.14.0
  */
-export function assertAbsoluteLinks(source, markdown, file) {
+export function assertAbsoluteLinks(before, markdown, file) {
   const text = withoutByteOrderMark(markdown);
-  const before = linkTargetRanges(withoutByteOrderMark(source)).length;
   const targets = linkTargetRanges(text);
   if (targets.length !== before) {
     throw new Error(
@@ -451,13 +454,13 @@ export function buildLlmsFull(pages, exampleFiles = {}) {
   return (
     pages
       .map((page) => {
-        const markdown = rewriteMarkdownLinks(
+        const { markdown, count } = rewriteMarkdownLinks(
           page.markdown,
           'docs',
           exampleFiles,
           docsPageRoute(page.slug),
         );
-        assertAbsoluteLinks(page.markdown, markdown, page.file);
+        assertAbsoluteLinks(count, markdown, page.file);
         return `<!-- ${page.file} -->\n${markdown}`;
       })
       .join('\n\n---\n\n') + '\n'
