@@ -13,20 +13,26 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { sourceExport } from '../scripts/codemods/workspace-sources.ts';
 import { workspaceMembers } from '../scripts/lib/workspace.ts';
 import { SNIPPET_CONFIG } from './fixtures/snippets/fence-engine.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
+/** The fields of a member's `deno.json` this test reads. */
+const MANIFEST = z.object({
+  name: z.string().startsWith('@setu-ts/'),
+  exports: z.union([z.string(), z.record(z.string().startsWith('.'), z.string())]),
+});
+
 /** Every workspace specifier, `@setu-ts/<name>` and each `@setu-ts/<name>/<subpath>`. */
 async function workspaceSpecifiers(): Promise<string[]> {
   const specifiers: string[] = [];
   for (const member of await workspaceMembers(root)) {
-    const manifest = JSON.parse(readFileSync(resolve(root, member, 'deno.json'), 'utf8')) as {
-      name: string;
-      exports: string | Record<string, string>;
-    };
+    const manifest = MANIFEST.parse(
+      JSON.parse(readFileSync(resolve(root, member, 'deno.json'), 'utf8')),
+    );
     const keys = typeof manifest.exports === 'string' ? ['.'] : Object.keys(manifest.exports);
     for (const key of keys) specifiers.push(manifest.name + key.slice(1));
   }
