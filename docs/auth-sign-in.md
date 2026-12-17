@@ -265,11 +265,13 @@ The login page's action (`app/routes/_auth/login.tsx`) calls it and keeps the te
 `requireUser` (`app/server/require-user.server.ts`) reads the `userEmail` the placeholder wrote,
 which a real sign-in never writes: read the signed-in principal from `userContext` instead, which
 the plugin sets on every authenticated request, and keep setting `currentUserContext`, which the
-products loader reads through `getCurrentUser`. The session cookie reaches the browser on the
-action's redirect, because the session plugin commits the session after the page has rendered. A
-page may import only a module's `*.token.ts` by value (`setu check` refuses anything else as
-`setu.E017`, except in React Router `.server` files and `.server/` directories), through the
-template's aliases, `~kernel/*` for `src/` and `~/*` for `app/`:
+products loader reads through `getCurrentUser`.
+
+The session cookie reaches the browser on the action's redirect, because the session plugin commits
+the session after the page has rendered. A page may import only a module's `*.token.ts` by value
+(`setu check` refuses anything else as `setu.E017`, except in React Router `.server` files and
+`.server/` directories), through the template's aliases, `~kernel/*` for `src/` and `~/*` for
+`app/`:
 
 `app/routes/_auth/login.tsx` — the action:
 
@@ -374,16 +376,20 @@ Keep a stamp on your user record — a `sessionVersion` counter, or a prefix of 
 and give `signIn` a reader for it. `IAuthSessionService.signIn` records a SHA-256 digest of the
 stamp; every request compares the digest of the current stamp with it, in constant time. Change the
 stamp and every session of that user answers anonymous on its next request — `ctx.request.user` is
-unset, and passkey registration refuses it. A definite mismatch removes the auth record and
-regenerates the writable HTTP session when the old cookie is next presented on a request the session
-strategy authenticates, even if that request throws (strategies answer first-match, so a request
-that also carries a valid bearer token is authenticated by the JWT strategy and leaves the cookie
-unchecked); the store strategy deletes the old session id then, so a later stamp restore cannot
-revive it. When that request completes normally, the browser also receives a replacement cookie
-without its auth record; a request that throws sends none. Revocation needs that presentation: an id
-never presented while the stamp differed, and any copy of an encrypted-cookie session (which has no
+unset, and passkey registration refuses it.
+
+A definite mismatch removes the auth record and regenerates the writable HTTP session when the old
+cookie is next presented on a request the session strategy authenticates, even if that request
+throws (strategies answer first-match, so a request that also carries a valid bearer token is
+authenticated by the JWT strategy and leaves the cookie unchecked); the store strategy deletes the
+old session id then, so a later stamp restore cannot revive it.
+
+When that request completes normally, the browser also receives a replacement cookie without its
+auth record; a request that throws sends none. Revocation needs that presentation: an id never
+presented while the stamp differed, and any copy of an encrypted-cookie session (which has no
 server-side record, even after it was presented), authenticate again if the stamp is restored. So a
 stamp must only move forward on either strategy: to end sessions, set a new value, never an old one.
+
 A throwing reader or malformed return suspends only this request and leaves the record and id
 unchanged, so an identity-store outage does not sign everyone out. `verifiedCurrent(ctx)` applies
 the same mutation for the plugin's own identity reads. Read-only `fromHeaders` callers (including
@@ -555,12 +561,14 @@ response envelope is unsigned when only the assertion is, so its own `InResponse
 assertion); `NotBefore`/`NotOnOrAfter` must hold with 60 seconds of skew; the response's
 `InResponseTo` must name a pending request this server issued for this provider, and that request is
 consumed — once; the assertion `ID` must not have been used before; and the browser must present the
-binding cookie set at login. Two posts of one captured response cannot both sign in. The `Issuer`
-and `NameID` the plugin checks and hands to `toPrincipal` are read from the signed assertion's own
-`<Issuer>` and `<Subject><NameID>` elements — never from the library's profile object, where a
-same-named IdP attribute could stand in for them — and an assertion missing either is refused.
-**IdP-initiated (unsolicited) login is refused**: it has no request to bind to. XML signature
-verification, including resistance to signature-wrapping, is delegated to
+binding cookie set at login.
+
+Two posts of one captured response cannot both sign in. The `Issuer` and `NameID` the plugin checks
+and hands to `toPrincipal` are read from the signed assertion's own `<Issuer>` and
+`<Subject><NameID>` elements — never from the library's profile object, where a same-named IdP
+attribute could stand in for them — and an assertion missing either is refused. **IdP-initiated
+(unsolicited) login is refused**: it has no request to bind to. XML signature verification,
+including resistance to signature-wrapping, is delegated to
 [`@node-saml/node-saml`](https://github.com/node-saml/node-saml) rather than hand-written.
 
 **Refusals** answer `401` — or redirect to `failureRedirect` with `?error=<code>` — with one of two
@@ -923,15 +931,18 @@ Credentials are the application's data: `PasskeyOptions.store` is a required `IP
 the shipped `MemoryPasskeyStore` is single-process. A multi-instance application supplies a shared
 implementation and **must implement `updateCounter` as an atomic compare-and-advance** — it stores
 the observed counter only when it is greater than the stored one (or both are zero) and reports
-whether it did. A read-then-write lets two concurrent assertions both validate against the same
-stored value and lets the lower one overwrite the higher, which is exactly how a cloned
-authenticator's stale counter slips through. **`save` must be an atomic compare-and-set** — it
-stores a NEW credential only when its id is absent AND the principal holds fewer than
-`options.maxPerPrincipal` credentials, both checked in the same atomic step as the insert, and
-answers `'saved'`, `'duplicate'` or `'limit'`. A blind write lets two concurrent registrations of
-the same credential id both succeed and lets the later record silently replace the earlier one,
-`principalId` included; a count read before a separate write lets a burst of concurrent
-registrations overshoot the cap. `claimChallenge` must be atomic too.
+whether it did.
+
+A read-then-write lets two concurrent assertions both validate against the same stored value and
+lets the lower one overwrite the higher, which is exactly how a cloned authenticator's stale counter
+slips through. **`save` must be an atomic compare-and-set** — it stores a NEW credential only when
+its id is absent AND the principal holds fewer than `options.maxPerPrincipal` credentials, both
+checked in the same atomic step as the insert, and answers `'saved'`, `'duplicate'` or `'limit'`.
+
+A blind write lets two concurrent registrations of the same credential id both succeed and lets the
+later record silently replace the earlier one, `principalId` included; a count read before a
+separate write lets a burst of concurrent registrations overshoot the cap. `claimChallenge` must be
+atomic too.
 
 Under the default `userVerification: 'required'` a UV-unset assertion is refused everywhere — the
 options told the browser user verification is required, so the server enforces it. Under
@@ -953,8 +964,9 @@ whose later assertions are recorded as `pop` and pass `requireMfa()`. That is re
 The FIRST passkey depends on whether `signIn.mfa` is configured. Without it (a passkey-only
 application) the first passkey is trusted on first use. **With it, and no `mayRegister`, the first
 passkey needs a proven second factor too** — the principal may hold a TOTP factor this plugin cannot
-see, and a stolen password must not enrol an authenticator that then satisfies `requireMfa()`. A
-user with no factor yet therefore cannot add a first passkey until the application says so:
+see, and a stolen password must not enrol an authenticator that then satisfies `requireMfa()`.
+
+A user with no factor yet therefore cannot add a first passkey until the application says so:
 `PasskeyOptions.mayRegister` receives the principal, the session's recorded `methods` and the
 principal's `credentialCount`, is consulted after the built-in rules, and decides the first passkey
 when it is set — admit a password-only first enrolment only for a principal that holds no other

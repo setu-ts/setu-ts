@@ -57,13 +57,15 @@ records "already processed" with a unique insert). Unlike a serialization confli
 retryable: the same write fails the same way. The memory, DynamoDB and Bigtable adapters raise it
 themselves, and it carries the targeted `entity` when the failing call names one. A duplicate found
 at `commit()` (D1's batch, a Cosmos transactional batch, a DynamoDB `TransactWriteItems` cancelled
-by a create's guard, a buffered memory or Bigtable create) is mapped too. Since 0.14.0 a DynamoDB,
-Cosmos DB or Bigtable commit whose precondition failed (a conditional write, or a buffered plain
-update of a row deleted meanwhile) or that DynamoDB cancelled with a `TransactionConflict` reason is
-`SerializationConflictError` (`409`): each of those primitives applies nothing when it refuses.
-Commit also maps serialization and lock conflicts, foreign-key violations, and NOT NULL violations:
-each is a server refusal. An `UnknownTransactionCommitResult` label always passes through, as do
-unavailable and timeout failures, because their outcome can be unknown.
+by a create's guard, a buffered memory or Bigtable create) is mapped too.
+
+Since 0.14.0 a DynamoDB, Cosmos DB or Bigtable commit whose precondition failed (a conditional
+write, or a buffered plain update of a row deleted meanwhile) or that DynamoDB cancelled with a
+`TransactionConflict` reason is `SerializationConflictError` (`409`): each of those primitives
+applies nothing when it refuses. Commit also maps serialization and lock conflicts, foreign-key
+violations, and NOT NULL violations: each is a server refusal. An `UnknownTransactionCommitResult`
+label always passes through, as do unavailable and timeout failures, because their outcome can be
+unknown.
 
 **Through `query()` on MySQL (since 0.14.0).** Prisma reports a raw statement's failure as `P2010`,
 with the driver error under `meta.driverAdapterError.cause`. Its `kind` is read on every connector:
@@ -105,8 +107,10 @@ own database-specific signals or a Drizzle query wrapper. An application error w
 stays itself, including an error carrying an HTTP status hint; bound values in its Drizzle cause are
 still scrubbed. A frozen hinted error whose cause must be relinked is replaced by a scrubbed copy, a
 plain `Error` that keeps its status but not its class. Already-classified repository errors keep
-their hints. Generic errno codes, AWS/Cosmos timeout names and numeric codes are excluded here, so a
-refused webhook is not reported as database unavailability. An error with a numeric `statusCode` (an
+their hints.
+
+Generic errno codes, AWS/Cosmos timeout names and numeric codes are excluded here, so a refused
+webhook is not reported as database unavailability. An error with a numeric `statusCode` (an
 `HttpError`, an HTTP client's error), thrown or as a Drizzle wrapper's cause, is never classified
 here, whatever its message or code copies from a driver. Outside a transaction, `getDrizzleDatabase`
 errors reach the application as thrown; inspect the Drizzle `cause` when handling them. Value
@@ -151,11 +155,13 @@ A cursor the backend cannot use is not one of these. A `?cursor=` token that is 
 made under a different sort (a sort-fingerprint mismatch), or whose decoded key-value list is the
 wrong shape for the target is refused with `InvalidCursorError` (from `@setu-ts/common`), answered
 **`400 Bad Request`** with the fixed detail `The pagination cursor is not valid for this query.`,
-before any backend call. The error's `message` names the entity and which check failed, and never
-the token or its values. On Drizzle and Prisma, a cursor that decodes cleanly but carries a value of
-the wrong type for its sort column — PostgreSQL refuses it with `22P02`, `22003`, `22007` or
-`22008`, Prisma with its own validation error — is answered the same `400`; a page requested without
-a cursor keeps the driver's error. `501` remains for a backend that cannot page the query at all.
+before any backend call.
+
+The error's `message` names the entity and which check failed, and never the token or its values. On
+Drizzle and Prisma, a cursor that decodes cleanly but carries a value of the wrong type for its sort
+column — PostgreSQL refuses it with `22P02`, `22003`, `22007` or `22008`, Prisma with its own
+validation error — is answered the same `400`; a page requested without a cursor keeps the driver's
+error. `501` remains for a backend that cannot page the query at all.
 
 **The error's `message` is never served.** It is the full diagnostic — it names entities, columns
 and sort keys — and it reaches the log alone, where `errorHandler` records it unmasked along with
@@ -172,7 +178,9 @@ former is answered `501`; the latter keeps the masked `500` that is correct for 
 Branding the constructor unconditionally made a blank `columnFamily` — a value the developer wrote —
 answer every request
 `501 "Query feature 'mapping' is not supported by the 'bigtable' database adapter."`, which is a lie
-twice over. The split is an allowlist of `feature` values (`attribute-value`, `composite-key`,
+twice over.
+
+The split is an allowlist of `feature` values (`attribute-value`, `composite-key`,
 `conditional-write`, `cursor-pagination`, `key`, `nested-path`, `offset`, `order-by`/`orderBy`,
 `row-key`, `update`); `mapping`, `endpoint`, `date-encoding` and `transaction` are excluded, and
 **an unclassified value is not branded** — so a feature name added later keeps its masked `500`
@@ -189,19 +197,24 @@ On a SQL call the plugin adds no JavaScript race. (On SQL its one race is outsid
 bounded `sql_mode` read at `connect()` on Drizzle over mysql2, which fails start rather than a
 request.) The DynamoDB, Cosmos DB and Bigtable calls differ: they pass the driver a cancelling
 signal or deadline AND reject the caller at `requestTimeoutMs` (below), since an SDK can keep
-waiting without observing the signal; the driver's own work may then run on. On SQL, a JavaScript
-deadline cannot cancel the statement — the connection stays occupied, so a deadline only moves the
-hang from the caller to pool exhaustion — and inside a transaction it rejects while the statement
-may still commit. The bound is the driver's own, enforced by the driver that owns the connection.
+waiting without observing the signal; the driver's own work may then run on.
+
+On SQL, a JavaScript deadline cannot cancel the statement — the connection stays occupied, so a
+deadline only moves the hang from the caller to pool exhaustion — and inside a transaction it
+rejects while the statement may still commit. The bound is the driver's own, enforced by the driver
+that owns the connection.
+
 For a SQL pool the application builds, the application sets it; for the DynamoDB, Cosmos DB and
 Bigtable clients, which the plugin can build itself, the plugin sets the driver's own cancelling
 deadline by default (`requestTimeoutMs`, below); on node-postgres a query that hits `query_timeout`
 rejects with the driver's `Query read timeout`, and the timed-out client is released with the error
-and removed from the pool, so the bound does not leak a connection. A call that hits the bound is
-answered `504 Gateway Timeout` with `DatabaseTimeoutError`; the statement may have run, so a write's
-outcome is unknown and a retry of a write must be idempotent. A connection lost under a statement is
-answered the same way for the same reason, but its message says the connection closed before the
-call completed, so the log does not claim a bound fired (since 0.13.0).
+and removed from the pool, so the bound does not leak a connection.
+
+A call that hits the bound is answered `504 Gateway Timeout` with `DatabaseTimeoutError`; the
+statement may have run, so a write's outcome is unknown and a retry of a write must be idempotent. A
+connection lost under a statement is answered the same way for the same reason, but its message says
+the connection closed before the call completed, so the log does not claim a bound fired (since
+0.13.0).
 
 | Adapter                                     | The driver's own call bound                                                                                                                                                                                           | Status                         |
 | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
@@ -228,14 +241,17 @@ included, and applies by default: a call still running after 15 000 ms rejects w
 receive an `AbortSignal` and Bigtable a gRPC deadline, and the call rejects at the deadline even
 when the SDK keeps waiting (the Cosmos SDK sleeps through a throttle retry-after without observing
 the signal). The `cause` is the driver's error when the driver answers the abort, else the signal's
-`TimeoutError`. Bigtable's SDK gives each attempt of a streaming read its own deadline and retries a
-failed attempt, so the lazy arm also ends the read as a whole when `requestTimeoutMs` passes; its
-conditional write is not retried by the SDK, so its gRPC deadline already bounds the whole call.
-Inside a unit of work the bound applies to each call, the commit's single batch included. `0`
-disables it on calls, leaving the SDK's own defaults (the readiness probe keeps its 2000 ms bound);
-a non-finite or negative value, or one above 2147483647, is refused when the adapter is constructed.
-An injected facade receives the signal (DynamoDB, Cosmos DB) or `{ timeoutMs }` (Bigtable); one that
-ignores it is still rejected at the deadline, but its own work runs on.
+`TimeoutError`.
+
+Bigtable's SDK gives each attempt of a streaming read its own deadline and retries a failed attempt,
+so the lazy arm also ends the read as a whole when `requestTimeoutMs` passes; its conditional write
+is not retried by the SDK, so its gRPC deadline already bounds the whole call. Inside a unit of work
+the bound applies to each call, the commit's single batch included.
+
+`0` disables it on calls, leaving the SDK's own defaults (the readiness probe keeps its 2000 ms
+bound); a non-finite or negative value, or one above 2147483647, is refused when the adapter is
+constructed. An injected facade receives the signal (DynamoDB, Cosmos DB) or `{ timeoutMs }`
+(Bigtable); one that ignores it is still rejected at the deadline, but its own work runs on.
 
 This is not the SDKs' own per-request setting, which `clientOptions` can still carry — a DynamoDB
 `requestHandler` with its `requestTimeout`, a Cosmos `connectionPolicy` with its `requestTimeout`.
@@ -260,44 +276,50 @@ carries `reachable` whenever the adapter can probe:
 | `'unknown'` while the pool is saturated and queries are completing | `up`       | 200      |
 | omitted                                                            | `up`       | 200      |
 
-The rows are the whole decision. **Since M101a** a saturated pool is not an outage. When the Drizzle
-adapter's capacity snapshot (`poolStats`, or pg-pool's counters by default) reports every connection
-busy with callers waiting (`idle === 0` and `waiting > 0`), the probe queues no `SELECT 1` behind
-the callers it would be measuring, and the indicator reports `up` with `reachable: 'unknown'` and
-the snapshot in `data.capacity` — failing `/ready` there would pull every saturated replica out of
-rotation at once. **Since 0.13.0** a probe that timed out waiting for a pool client (node-postgres's
-`timeout exceeded when trying to connect`) is the same evidence: pg-pool removes the timed-out
-waiter before it rejects, so with `connectionTimeoutMillis` under the 2-second probe bound the
-snapshot already reads `waiting: 0`. An explicit `poolStats` callback wins. Without it, a Drizzle
-instance whose public `$client` has numeric `totalCount`, `idleCount` and `waitingCount` gets
-pg-pool counters by default. mysql2 and Prisma expose no matching public counters; an explicit
-callback is still needed where supported. A callback that throws or returns malformed data leaves
-this saturation case `degraded`. A new-connection handshake timeout does not count as pool
-saturation.
+The rows are the whole decision. **Since M101a** a saturated pool is not an outage.
+
+When the Drizzle adapter's capacity snapshot (`poolStats`, or pg-pool's counters by default) reports
+every connection busy with callers waiting (`idle === 0` and `waiting > 0`), the probe queues no
+`SELECT 1` behind the callers it would be measuring, and the indicator reports `up` with
+`reachable: 'unknown'` and the snapshot in `data.capacity` — failing `/ready` there would pull every
+saturated replica out of rotation at once. **Since 0.13.0** a probe that timed out waiting for a
+pool client (node-postgres's `timeout exceeded when trying to connect`) is the same evidence:
+pg-pool removes the timed-out waiter before it rejects, so with `connectionTimeoutMillis` under the
+2-second probe bound the snapshot already reads `waiting: 0`.
+
+An explicit `poolStats` callback wins. Without it, a Drizzle instance whose public `$client` has
+numeric `totalCount`, `idleCount` and `waitingCount` gets pg-pool counters by default. mysql2 and
+Prisma expose no matching public counters; an explicit callback is still needed where supported. A
+callback that throws or returns malformed data leaves this saturation case `degraded`. A
+new-connection handshake timeout does not count as pool saturation.
 
 A full pool can also mean a hung database. With pg-pool, the plugin counts `release` events as
 progress for all traffic, including queries through `getDrizzleDatabase`, `getDrizzleTransaction`
 and the application's own Drizzle instance. A `pool.query` release that carries an error (a failed
 query, a client-side query timeout, a broken client) does not count. A transaction's client, or one
 the application checked out with `pool.connect()`, is released without an error even when its work
-failed, so it counts. The plugin removes its listener on shutdown. The indicator samples progress on
-each poll: no observed completion in the last 10 seconds makes saturation `degraded`, with
-`/ready` 503. Detection lags by one poll interval plus that window, and by longer while transactions
-that were in flight when the database stopped answering are still ending. A busy pool that keeps
-releasing clients stays `up` with `reachable: 'unknown'`. Other clients (mysql2 with an explicit
-`poolStats`) count completed adapter calls only. Once such an application takes a native handle,
-progress is unobservable and a saturated pool stays `up` with `reachable: 'unknown'`.
+failed, so it counts. The plugin removes its listener on shutdown.
+
+The indicator samples progress on each poll: no observed completion in the last 10 seconds makes
+saturation `degraded`, with `/ready` 503. Detection lags by one poll interval plus that window, and
+by longer while transactions that were in flight when the database stopped answering are still
+ending. A busy pool that keeps releasing clients stays `up` with `reachable: 'unknown'`. Other
+clients (mysql2 with an explicit `poolStats`) count completed adapter calls only. Once such an
+application takes a native handle, progress is unobservable and a saturated pool stays `up` with
+`reachable: 'unknown'`.
 
 The vector-store plugin owns a different pool/probe. Its pgvector arm also treats `idle === 0` and
 `totalCount >= options.max` as saturation, and counts its own statement completions. DatabasePlugin
 uses `idle === 0 && waiting > 0`, or a probe acquire timeout, plus recent progress. Without a
 readable counter source, the indicator cannot identify saturation: a pool timeout or unanswered
-probe is `degraded`. A probe that **exists and did not answer** inside the 2-second bound is
-evidence of trouble and reports `degraded` — never `up`, which is the claim that let a stopped
-database keep taking traffic (X51-1: the indicator used to read the lifecycle `isReady()`, which
-only says `connect()` once succeeded). An adapter that ships **no probe** is the opposite case: a
-probe that was never written is evidence of nothing, so the payload omits `reachable` and the status
-is today's: a probe that was never written says nothing about the backend.
+probe is `degraded`.
+
+A probe that **exists and did not answer** inside the 2-second bound is evidence of trouble and
+reports `degraded` — never `up`, which is the claim that let a stopped database keep taking traffic
+(X51-1: the indicator used to read the lifecycle `isReady()`, which only says `connect()` once
+succeeded). An adapter that ships **no probe** is the opposite case: a probe that was never written
+is evidence of nothing, so the payload omits `reachable` and the status is today's: a probe that was
+never written says nothing about the backend.
 
 Shipped probes: MongoDB (`db.command({ ping: 1 })` through the optional `IMongoDatabase.command?`
 facade member), Prisma and Drizzle (`SELECT 1`; Drizzle omits the probe for instances without
@@ -318,14 +340,16 @@ entity in `entities` / `tables`. With no entity mapped and no option, the adapte
 before 0.14.0, and logs one `warn` at `connect()` naming `readinessEntity`. The DynamoDB key is
 built from the table's own key attribute names, as strings; a `ValidationException` (a table whose
 key is not a string) still means the service answered, so it counts as reachable. An answer of any
-kind, a found or an absent row, is `true`. The probe is cached for 5 seconds, so a connection costs
-at most one such read per 5 seconds, billed by the provider (a point read for DynamoDB and Bigtable,
-`database.read()` for Cosmos DB); poll `/ready` less often to read less. A custom adapter opts in by
-declaring `isHealthy?(): Promise<boolean>` on the adapter — `true` when the backend answered,
-`false` when it refused, or omit the member rather than inventing an answer. The lifecycle read
-still gates the probe, so an adapter whose probe forgets to re-derive `isReady()` cannot report `up`
-for a connection it has already dropped; a probe SHOULD still answer `false` once disconnected,
-because `DatabaseService.reachability()` is also read directly.
+kind, a found or an absent row, is `true`.
+
+The probe is cached for 5 seconds, so a connection costs at most one such read per 5 seconds, billed
+by the provider (a point read for DynamoDB and Bigtable, `database.read()` for Cosmos DB); poll
+`/ready` less often to read less. A custom adapter opts in by declaring
+`isHealthy?(): Promise<boolean>` on the adapter — `true` when the backend answered, `false` when it
+refused, or omit the member rather than inventing an answer. The lifecycle read still gates the
+probe, so an adapter whose probe forgets to re-derive `isReady()` cannot report `up` for a
+connection it has already dropped; a probe SHOULD still answer `false` once disconnected, because
+`DatabaseService.reachability()` is also read directly.
 
 ## Migrations and readiness
 
@@ -345,11 +369,13 @@ replicas stay ready during rolling deploys. Names never appear in health data. *
 (V10-31)** the ledger is read only when the connection result is not `down` and its `data.reachable`
 is not `false` or `'unknown'`; otherwise the result is returned unchanged with
 `data.migrations.state: 'unknown'` added — an adapter with no reachability check (`reachable`
-omitted) is still checked. A paused database therefore reads `degraded` within one ~2 s bound
-instead of `down` after two stacked bounds. Expected names must be unique non-empty strings, at most
-10,000; `ledgerEntity`, when supplied, must be non-empty. Invalid options throw `TypeError` at
-construction without echoing values. This checks migration history, not every application table: an
-intact ledger cannot prove that someone has not independently dropped a business table.
+omitted) is still checked.
+
+A paused database therefore reads `degraded` within one ~2 s bound instead of `down` after two
+stacked bounds. Expected names must be unique non-empty strings, at most 10,000; `ledgerEntity`,
+when supplied, must be non-empty. Invalid options throw `TypeError` at construction without echoing
+values. This checks migration history, not every application table: an intact ledger cannot prove
+that someone has not independently dropped a business table.
 
 `createMigrationLedger(database, { entity? })` returns `IMigrationLedger`: `applied()` reads names,
 `record(name, appliedAt)` inserts caller-supplied ISO-8601 time, and `remove(name)` resolves even if

@@ -122,32 +122,38 @@ traceparent), adding `x-setu-attempt` (absent means initial attempt 1). Copies o
 `userId` and the `CC`/`BCC` headers: RabbitMQ refuses another user's `user_id` by closing the
 channel, and CC/BCC would deliver the copy to the queues they name. Malformed attempt headers
 dead-letter immediately. Dead letters add `x-setu-attempts`, `x-setu-topic` and `x-setu-error`,
-rendered via `describeError` and bounded to 1 KiB UTF-8. Error descriptions and payloads may contain
-sensitive data: grant queue and diagnostic-log access only to readers trusted with that data, and
-apply retention policy. Dead-letter log lines normalize control and format characters in queue,
-topic and error text, and cap the complete diagnostic at 8192 Unicode code points with a visible
-truncation marker. Routing names and retained topic headers preserve their original values. When the
-dead queue exceeds its cap, RabbitMQ drops its oldest ready messages. Drain and delete `Q.dead`
-before changing `deadLetterMaxLength`; RabbitMQ rejects different `x-max-length` arguments with 406.
+rendered via `describeError` and bounded to 1 KiB UTF-8.
+
+Error descriptions and payloads may contain sensitive data: grant queue and diagnostic-log access
+only to readers trusted with that data, and apply retention policy. Dead-letter log lines normalize
+control and format characters in queue, topic and error text, and cap the complete diagnostic at
+8192 Unicode code points with a visible truncation marker. Routing names and retained topic headers
+preserve their original values. When the dead queue exceeds its cap, RabbitMQ drops its oldest ready
+messages. Drain and delete `Q.dead` before changing `deadLetterMaxLength`; RabbitMQ rejects
+different `x-max-length` arguments with 406.
 
 The copy is always persistent, even if original publishes use `persistentMessages: false`. It uses
 the same confirmed publish path and timeout as normal publishes, and the original is acked only
 after that publish succeeds. Copies use mandatory publishing: an unroutable `basic.return` rejects
 the disposition even if RabbitMQ sends a positive confirm. The framework-owned
 `x-setu-disposition-id` header is replaced for each copy and correlates concurrent returns without
-changing the original message ID. Return listeners are removed on confirm, return, close or timeout.
-A failed disposition leaves the original unacked and logs the failure, then the broker closes that
-channel (returning the original to `Q`) and runs its reconnect-and-replay recovery, which
-re-declares the retry and dead queues before consuming again; otherwise the unacked originals would
-fill `prefetch` on a live channel and stall the consumer. The RabbitMQ user needs configure
-permission on `Q.dead` and `Q.retry.<delay>ms`, read permission on `Q.retry.<delay>ms`, and write
-permission on the default exchange, `amq.default`, which carries every retry and dead-letter copy
-(measured on RabbitMQ 4: without them `subscribe()` fails with `403 ACCESS_REFUSED` on the first
-helper declaration, and a copy published without `amq.default` write closes the channel). Recovery
-requires confirm channels with channel `on`/`off` return listeners and `close()`; `subscribe()`
-refuses a retrying consumer group on an injected facade missing any of them, before declaring
-anything, and names `consumerRetry: false` as the alternative. Normal publishes retain their
-documented unconfirmed-publish limitation. Use `consumerRetry: false` for legacy nack behavior.
+changing the original message ID.
+
+Return listeners are removed on confirm, return, close or timeout. A failed disposition leaves the
+original unacked and logs the failure, then the broker closes that channel (returning the original
+to `Q`) and runs its reconnect-and-replay recovery, which re-declares the retry and dead queues
+before consuming again; otherwise the unacked originals would fill `prefetch` on a live channel and
+stall the consumer.
+
+The RabbitMQ user needs configure permission on `Q.dead` and `Q.retry.<delay>ms`, read permission on
+`Q.retry.<delay>ms`, and write permission on the default exchange, `amq.default`, which carries
+every retry and dead-letter copy (measured on RabbitMQ 4: without them `subscribe()` fails with
+`403 ACCESS_REFUSED` on the first helper declaration, and a copy published without `amq.default`
+write closes the channel). Recovery requires confirm channels with channel `on`/`off` return
+listeners and `close()`; `subscribe()` refuses a retrying consumer group on an injected facade
+missing any of them, before declaring anything, and names `consumerRetry: false` as the alternative.
+Normal publishes retain their documented unconfirmed-publish limitation. Use `consumerRetry: false`
+for legacy nack behavior.
 
 Private exclusive fan-out queues and RPC reply inboxes keep nack with requeue disabled. Measured:
 TTL dead-lettering reaches an exclusive queue while its connection lives, but discards the copy once
@@ -275,12 +281,16 @@ its filter matches the topic.
 `respond()` with no queue included — the subscription uses ONE durable JetStream consumer per topic,
 named from `defaultQueue` (default `'messaging-consumers'`): the group is `<defaultQueue>.<topic>`.
 Every replica shares the one consumer, so each message is delivered to ONE replica; a restart
-re-attaches to the existing consumer and resumes from its acknowledgement floor. A group created for
-the first time starts at messages published after it, as a new Kafka group does; an explicit `queue`
-is unchanged. Before 0.11.0 each process created its own durable `messaging-<uuid>` consumer that
-replayed the whole stream on every start and was never removed. To have every replica receive every
-message, pass a `queue` that is stable and unique per replica (for example the pod name); a queue
-made from a random per-start value would leave a durable consumer behind on every start.
+re-attaches to the existing consumer and resumes from its acknowledgement floor.
+
+<!-- version:history -->
+
+A group created for the first time starts at messages published after it, as a new Kafka group does;
+an explicit `queue` is unchanged. Before 0.11.0 each process created its own durable
+`messaging-<uuid>` consumer that replayed the whole stream on every start and was never removed. To
+have every replica receive every message, pass a `queue` that is stable and unique per replica (for
+example the pod name); a queue made from a random per-start value would leave a durable consumer
+behind on every start.
 
 **The reply inbox is ephemeral.** The `request()` reply inbox (`rr.inbox.<uuid>`) is an ephemeral
 consumer: it is deleted on shutdown, and if the server removes it the broker re-creates it, so
@@ -350,7 +360,9 @@ Pub/Sub counts every nack as a delivery attempt, so with a `deadLetterTopic` the
 failing key spend attempts too and can be dead-lettered with it. A key resumes on the first
 redelivery of any tracked held-back message, so a later message can run while the failed one still
 waits for redelivery, before it is dead-lettered. Order is best effort; `connect()` warns once about
-this. The broker retains up to 1,000 nacked IDs per key: the failed message's own ID and the newest
+this.
+
+The broker retains up to 1,000 nacked IDs per key: the failed message's own ID and the newest
 held-back ones, evicting the oldest held-back ID on overflow. It keeps hold-back state for at most
 10,000 ordering keys per subscription and forgets the least recently used idle key beyond that, so
 keys whose failed message was dead-lettered cannot grow memory without bound. When the forgotten key
@@ -389,12 +401,14 @@ arrived. Classification checks refusal codes `UnauthorizedAccess`, `MessagingEnt
 SDK `UnauthorizedAccess` with `retryable: true` is returned unchanged and does not mark the data
 plane down. An `AggregateError` whose last inner error has one of these refusal codes stays a
 refusal; every other aggregate is an outage, even with a final `SessionLockLost` and
-`retryable: false`. For non-aggregate errors, outages are `retryable: true`, codes
-`ServiceCommunicationProblem`, `ServiceTimeout` or `ServiceBusy`, and socket codes `ECONNREFUSED`,
-`ECONNRESET`, `ETIMEDOUT`, `EHOSTUNREACH`, `ENETUNREACH`, `EPIPE`, `ENOTFOUND` and `EAI_AGAIN`. The
-fallback applies only when `code` and `retryable` are undefined and `statusCode` is not a number.
-Status-only errors with a numeric `statusCode` are returned unchanged without changing reachability
-evidence. Publish deadline expiry is `PublishTimeoutError` (504).
+`retryable: false`.
+
+For non-aggregate errors, outages are `retryable: true`, codes `ServiceCommunicationProblem`,
+`ServiceTimeout` or `ServiceBusy`, and socket codes `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`,
+`EHOSTUNREACH`, `ENETUNREACH`, `EPIPE`, `ENOTFOUND` and `EAI_AGAIN`. The fallback applies only when
+`code` and `retryable` are undefined and `statusCode` is not a number. Status-only errors with a
+numeric `statusCode` are returned unchanged without changing reachability evidence. Publish deadline
+expiry is `PublishTimeoutError` (504).
 
 Since 0.14.0 a failing Service Bus handler is retried with a delay by default. The broker holds the
 message for the delay while the SDK renews its lock, then abandons it; on the final attempt, or when
@@ -462,11 +476,13 @@ detail "The backend did not answer; the request may have been applied." On Redis
 failure is classified the same way. A refusal before any send — a refused or unresolvable
 connection, a closed or offline client, ioredis with its offline queue switched off — means the
 message was not sent: `BackendUnavailableError` from `@setu-ts/common`, `503` with "The request was
-not applied.". A lost connection (`MaxRetriesPerRequestError`, "Connection is closed.", a reset) or
-an expired bound (`Command timed out`) answers `BackendOutcomeUnknownError`, `504`, in every case:
-the message may already be stored, because ioredis rejects commands already sent with these errors
-and both drivers write a command queued while disconnected as soon as a socket opens. A stopped
-Redis therefore answers `504` once the retry budget or the bound runs out, except node-redis's first
+not applied.".
+
+A lost connection (`MaxRetriesPerRequestError`, "Connection is closed.", a reset) or an expired
+bound (`Command timed out`) answers `BackendOutcomeUnknownError`, `504`, in every case: the message
+may already be stored, because ioredis rejects commands already sent with these errors and both
+drivers write a command queued while disconnected as soon as a socket opens. A stopped Redis
+therefore answers `504` once the retry budget or the bound runs out, except node-redis's first
 refused connect, which is a `503`. A client that retries a `504` should send an idempotency key.
 Both are exported by `@setu-ts/common` and keep the driver error as `cause` for the log; it is never
 served. Any other driver error is rethrown unchanged and answers a masked `500`.
@@ -491,24 +507,27 @@ still-uncommitted partitions to the minimum start offset advertised by the curre
 message published after `subscribe()` resolves on any member is delivered to the group, including
 when several members first start together; nothing published before the first member’s `subscribe()`
 is replayed. `subscribe()` returns without waiting for the join. A group with any committed offset
-captures nothing; committed partitions and subsequent joins are left untouched. A member handles and
-commits nothing until that first-join decision has settled, and heartbeats the group while it waits.
-kafkajs applies a seek only at the next fetch, so a page the seek makes stale (one fetched before
-the decision on a partition the decision rewinds) is dropped unhandled and uncommitted, and the seek
-replays it from the start offset; any other page fetched meanwhile is handled once the decision
-settles. A member that stops before the seek takes effect therefore loses no message, and the rewind
-delivers no message twice. Ordinary Kafka redelivery after failures or rebalances keeps its
-at-least-once contract.
+captures nothing; committed partitions and subsequent joins are left untouched.
+
+A member handles and commits nothing until that first-join decision has settled, and heartbeats the
+group while it waits. kafkajs applies a seek only at the next fetch, so a page the seek makes stale
+(one fetched before the decision on a partition the decision rewinds) is dropped unhandled and
+uncommitted, and the seek replays it from the start offset; any other page fetched meanwhile is
+handled once the decision settles. A member that stops before the seek takes effect therefore loses
+no message, and the rewind delivers no message twice. Ordinary Kafka redelivery after failures or
+rebalances keeps its at-least-once contract.
 
 **Group members are trusted.** The minimum is taken over what every current member advertises, so
 any client able to join the group can move a new group's start earlier, which replays history to it;
 it can never move the start later. Kafka authorizes joining a group with Read on the group alone,
 while committing offsets also needs Read on the topic, so where group and topic ACLs are split a
 principal that cannot commit the group's offsets (and cannot read the topic) can still make a new
-group replay the topic's retained history. The lowering is not logged. Restrict group membership
-(Kafka Read ACLs on the group, not only on the topic) where replay matters. Advertisements are keyed
-by topic, member metadata above 64 KiB is skipped, and an offset longer than 19 digits is refused;
-only the first refusal per subscription is logged.
+group replay the topic's retained history.
+
+The lowering is not logged. Restrict group membership (Kafka Read ACLs on the group, not only on the
+topic) where replay matters. Advertisements are keyed by topic, member metadata above 64 KiB is
+skipped, and an offset longer than 19 digits is refused; only the first refusal per subscription is
+logged.
 
 This requires an admin-capable factory and a loadable `kafkajs` module. With an injected factory,
 the module is tried once at `connect()` for the round-robin wrapper and metadata codec. If absent,
@@ -524,12 +543,13 @@ minimum. Admin or seek failures leave affected partitions with latest-offset beh
 The broker creates no topic. On a broker with `auto.create.topics.enable` (Kafka's default), the
 metadata request that creates a topic answers `UNKNOWN_TOPIC_OR_PARTITION` — measured on Kafka 4.0
 in KRaft mode — and kafkajs does not retry that answer, so a subscription to a topic that did not
-exist yet used to die at boot with a raw `KafkaJSProtocolError` naming no topic. `subscribe()` now
-retries that one error with exponential backoff within `retry` (kafkajs's defaults: 5 retries from
-300 ms, about 9 s in all), and the next attempt finds the new topic. When the topic is still unknown
-after the budget — a broker that does not auto-create — it rejects with `KafkaTopicUnavailableError`
-naming the topic and the consumer group; `retry: { retries: 0 }` names it at once. Pre-create the
-topic, or enable auto-creation.
+exist yet used to die at boot with a raw `KafkaJSProtocolError` naming no topic.
+
+`subscribe()` now retries that one error with exponential backoff within `retry` (kafkajs's
+defaults: 5 retries from 300 ms, about 9 s in all), and the next attempt finds the new topic. When
+the topic is still unknown after the budget — a broker that does not auto-create — it rejects with
+`KafkaTopicUnavailableError` naming the topic and the consumer group; `retry: { retries: 0 }` names
+it at once. Pre-create the topic, or enable auto-creation.
 
 `retry` is also forwarded to `new Kafka({ retry })` for kafkajs's own retries, unless a `client` is
 injected. A consumer's `run()` can reject — kafkajs's crash handler rethrows a disconnect that fails
@@ -646,12 +666,14 @@ Streams `XREADGROUP COUNT`, NATS `fetch`, Service Bus `receiveMessages`, the Wor
 and by accumulation under `maxWaitMs` for RabbitMQ (its batch subscription gets its own channel with
 prefetch `maxSize`, leaving other consumers' prefetch untouched), Pub/Sub (a serial flush; batches
 carry no per-key ordering) and memory. These accumulators make a full batch ready immediately and a
-partial batch ready when the wait bound passes. Handlers on the same subscription run serially. NATS
-and Service Bus batch receive loops retry after transient errors. NATS recreates its consumer.
-Service Bus retries on the same receiver. On the Workers broker wrangler's `max_batch_size` (at
-most 100) and `max_batch_timeout` (at most 60 s) bound the wait there, and a topic with a batch
-subscriber delivers its publishes only to batch subscribers. On the other brokers a batch
-subscription is one more consumer and does not take the topic away from its per-message subscribers.
+partial batch ready when the wait bound passes.
+
+Handlers on the same subscription run serially. NATS and Service Bus batch receive loops retry after
+transient errors. NATS recreates its consumer. Service Bus retries on the same receiver. On the
+Workers broker wrangler's `max_batch_size` (at most 100) and `max_batch_timeout` (at most 60 s)
+bound the wait there, and a topic with a batch subscriber delivers its publishes only to batch
+subscribers. On the other brokers a batch subscription is one more consumer and does not take the
+topic away from its per-message subscribers.
 
 Ingress behaviours run once per batch with `kind: 'messaging-batch'`, the array as the payload and
 no `headers` member. A custom broker without the method is refused by the plugin's wrapper with
@@ -710,13 +732,14 @@ longer than that idle lifetime can expire it. A receive report of `MessagingEnti
 send confirming that the shared reply topic is missing, invalidates the local cached inbox. The next
 request recreates it once the shared reply topic exists; when the topic itself is missing the
 request fails with `ReplyInboxUnavailableError` when the refusal arrives within `timeoutMs` (a later
-one surfaces as `RequestTimeoutError`), because the broker creates no topics. Requests already in
-flight may still time out. A request whose inbox is retired while it opens waits for the next one,
-and is refused after three in a row. `disconnect()` waits at most 5 s for reply-inbox cleanup still
-in flight, then logs one warning and continues; an inbox open that answers later is still closed.
-Transient receive errors retain the inbox, and clean shutdown still deletes it.
-`MessagingNotSupportedError` is also still exported but **deprecated** — it existed for the Kafka
-broker's former refusal and no broker throws it now.
+one surfaces as `RequestTimeoutError`), because the broker creates no topics.
+
+Requests already in flight may still time out. A request whose inbox is retired while it opens waits
+for the next one, and is refused after three in a row. `disconnect()` waits at most 5 s for
+reply-inbox cleanup still in flight, then logs one warning and continues; an inbox open that answers
+later is still closed. Transient receive errors retain the inbox, and clean shutdown still deletes
+it. `MessagingNotSupportedError` is also still exported but **deprecated** — it existed for the
+Kafka broker's former refusal and no broker throws it now.
 
 ## Writing a custom broker
 
@@ -767,29 +790,33 @@ delivered application and reply-inbox messages as **data-plane** evidence. `reac
 it FIRST: a successful publish or delivery resolves `true` for
 `ServiceBusOptions.dataPlaneEvidenceMs` (default `5000`); a publish outage or deadline, or a receive
 outage, resolves `false` until a successful publish, delivery or positive management probe
-contradicts it. Refusal codes take precedence over `retryable`. An `AggregateError` stays a refusal
-only when its last inner error has a refusal code; every other aggregate is an outage. See
-[Service Bus retries](#service-bus-retries) for the full classification. Refusals stay unchanged and
-do not mark the data plane down. **Since M101a** that retained failure is answered at once: the
-management probe runs in the background, and only a `true` answer clears the outcome, for the NEXT
-read — before, `reachability()` awaited the probe, whose own 2 s bound tied the indicator's, so the
-indicator's bound fired first and a recorded outage was reported `up`. A failure inside a window the
-indicator has already cached as `up` is reported at the first poll after that 5 s cache expires. The
-plane distinction is the substance: the management round trip proves the **management** plane is
+contradicts it. Refusal codes take precedence over `retryable`.
+
+An `AggregateError` stays a refusal only when its last inner error has a refusal code; every other
+aggregate is an outage. See [Service Bus retries](#service-bus-retries) for the full classification.
+Refusals stay unchanged and do not mark the data plane down. **Since M101a** that retained failure
+is answered at once: the management probe runs in the background, and only a `true` answer clears
+the outcome, for the NEXT read — before, `reachability()` awaited the probe, whose own 2 s bound
+tied the indicator's, so the indicator's bound fired first and a recorded outage was reported `up`.
+A failure inside a window the indicator has already cached as `up` is reported at the first poll
+after that 5 s cache expires.
+
+The plane distinction is the substance: the management round trip proves the **management** plane is
 reachable — evidence about the data plane, never proof of it — and that gap is what let a stopped
 namespace report `up` while every publish threw. Two further changes, and the first has **two
 layers** because the health indicator is not the only caller. The indicator wraps every arm's
 `reachability()` in its own `createCachedProbe` (5-second TTL, 2-second bound), which is the
 universal outer bound: a probe that cannot answer — a **hung** broker, the condition a stopped one
-never produces — settles `reachable: 'unknown'` instead of holding `/health` open. `RabbitMqBroker`,
-`ServiceBusBroker`, `KafkaBroker` and `GcpPubSubBroker` additionally build their own cached, bounded
-probes, which is what `isHealthy()` reads; that inner layer is what protects a **direct** caller,
-such as `realtime-backplane-plugin`'s `'messaging'` transport, which resolves the broker itself and
-never passes through this indicator. Second, the RabbitMQ probe is a real round trip (a throwaway
-channel open/close), replacing the connection-fault flag read that a hung broker never trips.
-Residual exposure, stated rather than implied: a deployment whose Service Bus management plane is
-unreachable and that has no publish outcome, receive outage or delivery keeps reporting
-`reachable: 'unknown'` with status `up` — an operator who needs the signal can publish
+never produces — settles `reachable: 'unknown'` instead of holding `/health` open.
+
+`RabbitMqBroker`, `ServiceBusBroker`, `KafkaBroker` and `GcpPubSubBroker` additionally build their
+own cached, bounded probes, which is what `isHealthy()` reads; that inner layer is what protects a
+**direct** caller, such as `realtime-backplane-plugin`'s `'messaging'` transport, which resolves the
+broker itself and never passes through this indicator. Second, the RabbitMQ probe is a real round
+trip (a throwaway channel open/close), replacing the connection-fault flag read that a hung broker
+never trips. Residual exposure, stated rather than implied: a deployment whose Service Bus
+management plane is unreachable and that has no publish outcome, receive outage or delivery keeps
+reporting `reachable: 'unknown'` with status `up` — an operator who needs the signal can publish
 synthetically.
 
 A Kafka publish bound covers everything `send()` waits for, including leader election for a topic

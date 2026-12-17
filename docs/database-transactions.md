@@ -207,17 +207,20 @@ async context across the live services — per-tenant services included, since t
 `DatabaseService` instances too — and invokes it once after all of them have ended, with `committed`
 true only when every one committed. It returns `false`, registering nothing, when none is open, so
 the caller then runs its work immediately; a throwing callback is logged at `warn` by the settling
-transaction and never reaches the transaction's caller. `isOpen()` reports — registering nothing —
-whether any live service has an open (not `done`) transaction in the calling async context, so a
-caller that must choose its path before doing the work can ask first: the cache's `getOrSet` takes
-the joined loader path when it answers true and the coalesced path when it does not. No context is
-ever cleared and no `run` chain is built: a transaction ends on its own terms, and the callback is
-owed that moment. Reach for it when work a caller's request triggered must run AFTER that caller's
-transaction rather than inside it: the cache plugin resolves its configured transaction-scope token
-at call time — the bare token by default, `CachePlugin({ transactionScope })` for a named instance —
-so inside an open transaction a `getOrSet` miss runs its loader joined (it sees the caller's own
-writes) and writes the cache only after the transaction commits, and a stale hit starts its refresh
-after the transaction ends.
+transaction and never reaches the transaction's caller.
+
+`isOpen()` reports — registering nothing — whether any live service has an open (not `done`)
+transaction in the calling async context, so a caller that must choose its path before doing the
+work can ask first: the cache's `getOrSet` takes the joined loader path when it answers true and the
+coalesced path when it does not. No context is ever cleared and no `run` chain is built: a
+transaction ends on its own terms, and the callback is owed that moment.
+
+Reach for it when work a caller's request triggered must run AFTER that caller's transaction rather
+than inside it: the cache plugin resolves its configured transaction-scope token at call time — the
+bare token by default, `CachePlugin({ transactionScope })` for a named instance — so inside an open
+transaction a `getOrSet` miss runs its loader joined (it sees the caller's own writes) and writes
+the cache only after the transaction commits, and a stale hit starts its refresh after the
+transaction ends.
 
 ### Only the unit of work writes inside it
 
@@ -228,12 +231,13 @@ through it never runs inside the caller's transaction. Only `uow.getRepository()
 commit or roll back together — but only when no transaction is open on that service. Inside an open
 one it throws `OuterWriteInTransactionError` before any transaction opens: the second transaction
 could wait on the first forever, nothing is written, and catching the refusal does not make the
-caller's transaction rollback-only. The refusal reads the service's ambient context, so on a runtime
-without `createAsyncContext` nothing is refused and the second transaction can still wait on the
-first. Deliberate writes that must not join the caller's transaction — an outbox relay, an audit on
-failure — keep their own scope only for an UNWATCHED entity, whose write opens no transaction, or
-after the caller's transaction has ended; inside an open transaction a watched entity's write is the
-refusal above.
+caller's transaction rollback-only.
+
+The refusal reads the service's ambient context, so on a runtime without `createAsyncContext`
+nothing is refused and the second transaction can still wait on the first. Deliberate writes that
+must not join the caller's transaction — an outbox relay, an audit on failure — keep their own scope
+only for an UNWATCHED entity, whose write opens no transaction, or after the caller's transaction
+has ended; inside an open transaction a watched entity's write is the refusal above.
 
 Once a transaction's work has settled — committed, rolled back or thrown — its unit of work is
 ended. A `getRepository()` on it, or any call through a repository it handed out, then throws
@@ -278,14 +282,16 @@ order, one at a time, AFTER the write returned and INSIDE the write's own transa
 rejection propagates unchanged and later listeners do not run, so a listener failure rolls the write
 back whether or not the work sees it: a rejection the work catches inside `db.transaction(...)`
 marks the transaction rollback-only, so the commit throws `TransactionRollbackOnlyError` and the
-write is rolled back anyway. A watched entity's write made OUTSIDE a transaction runs in its own
-transaction, so the write and its listeners are atomic with each other. The same write through a
-`db.getRepository()` repository INSIDE an open transaction of the same service throws
-`OuterWriteInTransactionError` before any transaction opens, because a second transaction could wait
-on the first forever. The refusal reads the service's ambient context, so on a runtime without
-`createAsyncContext` nothing is refused and the second transaction can still wait on the first.
-Nothing is written, and catching it does not make the open transaction rollback-only. Write through
-`uow.getRepository()` inside the transaction, or after it ends. Unwatched entities are unaffected.
+write is rolled back anyway.
+
+A watched entity's write made OUTSIDE a transaction runs in its own transaction, so the write and
+its listeners are atomic with each other. The same write through a `db.getRepository()` repository
+INSIDE an open transaction of the same service throws `OuterWriteInTransactionError` before any
+transaction opens, because a second transaction could wait on the first forever. The refusal reads
+the service's ambient context, so on a runtime without `createAsyncContext` nothing is refused and
+the second transaction can still wait on the first. Nothing is written, and catching it does not
+make the open transaction rollback-only. Write through `uow.getRepository()` inside the transaction,
+or after it ends. Unwatched entities are unaffected.
 
 Subscriptions match entity names through the WRITING service's adapter key
 (`IDatabaseAdapter.entityKey`), so a subscription on one name receives the writes of every name
@@ -343,24 +349,27 @@ whose key equals a listed name's key is stamped — Prisma's `'Post'` and `'post
 name, a case-folded name on D1 — and any other name is untouched. A custom adapter without
 `entityKey` is matched by exact name, so one that sends several names to one table must implement
 it. Two Drizzle table objects for one SQLite or MySQL table that differ only in letter case get two
-keys, so declare each table once. `createdAt` and `updatedAt` are on by default; `createdBy` and
-`updatedBy` are on only when `actor` is set, because the framework never guesses the current user —
-naming one without an `actor` is refused at construction, as is two enabled fields mapping to one
-column. `stamps` and `fields` must be plain objects, and `fields` accepts only `createdAt`,
-`updatedAt`, `createdBy` and `updatedBy`: a string renames the field, `false` disables it, and any
-other member is refused at construction — a typo such as `createAt` would otherwise leave the real
-field stamped over the application's own value. A malformed option is refused at `DatabasePlugin`
-construction — and at a per-tenant `databases(tenant)` build — never at the first write.
+keys, so declare each table once.
+
+`createdAt` and `updatedAt` are on by default; `createdBy` and `updatedBy` are on only when `actor`
+is set, because the framework never guesses the current user — naming one without an `actor` is
+refused at construction, as is two enabled fields mapping to one column. `stamps` and `fields` must
+be plain objects, and `fields` accepts only `createdAt`, `updatedAt`, `createdBy` and `updatedBy`: a
+string renames the field, `false` disables it, and any other member is refused at construction — a
+typo such as `createAt` would otherwise leave the real field stamped over the application's own
+value. A malformed option is refused at `DatabasePlugin` construction — and at a per-tenant
+`databases(tenant)` build — never at the first write.
 
 A `create` sets every enabled field, OVERWRITING caller-supplied values, so a request body passed
 straight to `create` cannot forge attribution. An `update`/`updateWhere` sets `updatedAt`/
 `updatedBy` and removes caller-supplied creation attribution at the ENABLED fields' names only: a
 disabled `createdAt` (or a `*By` with no `actor`) is not a stamp field, so the application owns that
-column and its value passes through on update exactly as on create. `actor()` is called at most once
-per write, and an `undefined` answer — no signed-in user, a background job — leaves the `*By` fields
-unset rather than forged. Time is read once per write from the runtime's clock. The caller's data
-object is never mutated: the layer stamps a copy. Stamped values reach the data-change hooks'
-`after`.
+column and its value passes through on update exactly as on create.
+
+`actor()` is called at most once per write, and an `undefined` answer — no signed-in user, a
+background job — leaves the `*By` fields unset rather than forged. Time is read once per write from
+the runtime's clock. The caller's data object is never mutated: the layer stamps a copy. Stamped
+values reach the data-change hooks' `after`.
 
 `value` is the form a timestamp is written in: `'date'` (a `Date`, the default), `'iso-string'` or
 `'epoch-ms'`. D1's `bind()` takes primitives, so a D1 deployment needs `'iso-string'` or

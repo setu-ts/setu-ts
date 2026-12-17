@@ -82,12 +82,13 @@ with `requireAccessTokenType: true`: the verifier then refuses, before key looku
 `typ` other than `at+jwt` or `application/at+jwt` (ASCII-case-insensitive), reporting the fixed
 reason `typ-mismatch`. It is off by default because Entra, Keycloak and others do not stamp it, so a
 provider's **ID token** whose `aud` equals a configured audience could still verify as an access
-token. That happens when an API reuses a sign-in client's id as its audience; configure a distinct
-resource identifier for the API instead, or turn the check on. A token carrying Keycloak's
-`typ: "ID"` claim is refused either way, but other providers do not mark their ID tokens.
-**Multi-tenant Entra ID** (`common`/`organizations`) is not supported, because its discovery
-document carries a `{tenantid}` issuer template that cannot equal a configured issuer; a
-single-tenant Entra issuer works.
+token.
+
+That happens when an API reuses a sign-in client's id as its audience; configure a distinct resource
+identifier for the API instead, or turn the check on. A token carrying Keycloak's `typ: "ID"` claim
+is refused either way, but other providers do not mark their ID tokens. **Multi-tenant Entra ID**
+(`common`/`organizations`) is not supported, because its discovery document carries a `{tenantid}`
+issuer template that cannot equal a configured issuer; a single-tenant Entra issuer works.
 
 ## Acting as a resource server
 
@@ -149,18 +150,21 @@ untouched, and nothing from the request is echoed into the header.
 **The challenge is written only where a bearer applies (0.14.0).** A `401` to a request that carried
 the configured API-key header and no bearer credential gets no `WWW-Authenticate` header — the
 challenge names a credential the route does not take, and RFC 9110 §11.6.1 asks for one applicable
-to the resource. `requireAuth({ strategies: ['api-key'] })` makes a route accept only API keys and
-send no Bearer challenge: `RequireAuthOptions.strategies` is the names of the strategies whose
-principal the route accepts (built-in names `jwt`, `issuers`, `api-key`, `session`, `auth-session`,
-or a caller-supplied strategy's `name`); unset means any, as today, an empty list is refused when
-the guard is built, and a principal authenticated by a strategy that is not listed is treated as
-unauthenticated (`401` `authentication-required`, beside the `credentials` check). A strategy name
-with a typo refuses every request on that route with `401`, which is loud. The recorded strategy
-applies only while `ctx.request.user` is the principal the plugin recorded: application middleware
-that replaces the principal (an impersonation middleware, a test double) leaves the stale name
-behind, and the swapped principal is refused with `401` — the strategy is unknown for it. A custom
-`IAuthService` that lacks `authenticateWithSource` records no strategy, so every request on a
-`strategies` route is refused with `401`.
+to the resource.
+
+`requireAuth({ strategies: ['api-key'] })` makes a route accept only API keys and send no Bearer
+challenge: `RequireAuthOptions.strategies` is the names of the strategies whose principal the route
+accepts (built-in names `jwt`, `issuers`, `api-key`, `session`, `auth-session`, or a caller-supplied
+strategy's `name`); unset means any, as today, an empty list is refused when the guard is built, and
+a principal authenticated by a strategy that is not listed is treated as unauthenticated (`401`
+`authentication-required`, beside the `credentials` check).
+
+A strategy name with a typo refuses every request on that route with `401`, which is loud. The
+recorded strategy applies only while `ctx.request.user` is the principal the plugin recorded:
+application middleware that replaces the principal (an impersonation middleware, a test double)
+leaves the stale name behind, and the swapped principal is refused with `401` — the strategy is
+unknown for it. A custom `IAuthService` that lacks `authenticateWithSource` records no strategy, so
+every request on a `strategies` route is refused with `401`.
 
 **Per-host resource (0.14.0).** `resourceServer.resourceHosts` is a predicate over the request's
 `RequestOrigin` (`{ protocol, host, origin }`). When set, a request whose origin differs from
@@ -168,15 +172,17 @@ behind, and the swapped principal is refused with `401` — the strategy is unkn
 substituted resource (`resource` with its origin replaced by the request's) and a challenge whose
 `resource_metadata` points at the request's host (path unchanged, so the route registration is
 unchanged), and a token whose `aud` is that substituted resource is accepted on that host's requests
-only — a token for one tenant host is refused on every other host. The predicate is called before
-the per-origin cache on every challenge and metadata request for a non-base host, and on every
-bearer request to one when `issuers` is configured, so a host the application stops accepting is
-refused on its next request; the bounded LRU (1,000 entries) holds only the built document, never
-the predicate's answer. A throw, or a result other than `true` (a Promise from an async lookup, any
-non-boolean), is treated as `false` and warned once; a substituted URL that fails the `resource` URL
-check (https, or http on a localhost name) falls back to the fixed value, warned once per origin,
-the warned set evicting like the cache. Omit the predicate to keep the fixed value for every
-request.
+only — a token for one tenant host is refused on every other host.
+
+The predicate is called before the per-origin cache on every challenge and metadata request for a
+non-base host, and on every bearer request to one when `issuers` is configured, so a host the
+application stops accepting is refused on its next request; the bounded LRU (1,000 entries) holds
+only the built document, never the predicate's answer.
+
+A throw, or a result other than `true` (a Promise from an async lookup, any non-boolean), is treated
+as `false` and warned once; a substituted URL that fails the `resource` URL check (https, or http on
+a localhost name) falls back to the fixed value, warned once per origin, the warned set evicting
+like the cache. Omit the predicate to keep the fixed value for every request.
 
 ### Requiring OAuth scopes
 
@@ -224,6 +230,7 @@ app.router.post('/billing', { middleware: [directOnly], handler });
 `delegation` is `'allow'` (the default), `'forbid'` or `'require'`; a refusal is `403`. A present
 but malformed `act` — not an object, or an object with no usable `sub`/`client_id` — refuses the
 token itself (`401`), so an unidentifiable delegation cannot pass as a direct user.
+
 `RefreshTokenService` keeps a delegated principal delegated: the access token it mints, and every
 rotation, carries the actor back as the `act` claim (a rotation takes `actor` and `scopes` from the
 stored principal, whatever `resolvePrincipal` returns), so exchanging a delegated token for a
@@ -251,14 +258,15 @@ guard is built. A request authenticated by the other kind is treated as signed o
 recorded. Header strategies run before session strategies, so a request carrying both a bearer token
 and a session cookie counts as `'header'`, and a `'cookie'` route refuses it. When the plugin
 recorded nothing — a replaced `IAuthService`, or application middleware that set the principal —
-both `'cookie'` and `'header'` refuse. A strategy you pass in `strategies` counts only if it
-declares `credential: 'header'` or `'cookie'`; one that declares neither satisfies only `'any'`.
-Middleware that swaps the principal must also set `CREDENTIAL_SOURCE_STATE_KEY`, or the route uses
-`'any'`. The recorded strategy applies only to the principal the plugin recorded, and its key is
-internal, so a principal swapped after `authMiddleware()` is refused with `401` on a
-`requireAuth({ strategies })` route; on any other route the strategy check does not refuse it, and a
-route's `credentials` and `delegation` options, where set, still apply to it. `delegation` is
-checked after the credential.
+both `'cookie'` and `'header'` refuse.
+
+A strategy you pass in `strategies` counts only if it declares `credential: 'header'` or `'cookie'`;
+one that declares neither satisfies only `'any'`. Middleware that swaps the principal must also set
+`CREDENTIAL_SOURCE_STATE_KEY`, or the route uses `'any'`. The recorded strategy applies only to the
+principal the plugin recorded, and its key is internal, so a principal swapped after
+`authMiddleware()` is refused with `401` on a `requireAuth({ strategies })` route; on any other
+route the strategy check does not refuse it, and a route's `credentials` and `delegation` options,
+where set, still apply to it. `delegation` is checked after the credential.
 
 ### Binding tokens to the tenant
 
@@ -288,11 +296,12 @@ The tenant must be resolved before authentication (priority 300): the multi-tena
 built-in resolvers run at 40, but a resolver that derives the tenant from the signed-in principal
 runs after authentication and cannot be combined with `tenantClaim`. With `tenantClaim` set and a
 tenant resolved for the request (`request.tenant`), the token is refused unless that claim, read
-from the verified token, is a string equal to the tenant's id. On a request with no tenant, a token
-without the claim is accepted and a token carrying it is refused, so a tenant's token never acts on
-a platform route. An issuer token refused this way is reported as `tenant-mismatch`, without the
-tenant id. There is no default claim name, because providers differ (`tid`, `org_id`); without
-`tenantClaim` nothing is compared.
+from the verified token, is a string equal to the tenant's id.
+
+On a request with no tenant, a token without the claim is accepted and a token carrying it is
+refused, so a tenant's token never acts on a platform route. An issuer token refused this way is
+reported as `tenant-mismatch`, without the tenant id. There is no default claim name, because
+providers differ (`tid`, `org_id`); without `tenantClaim` nothing is compared.
 
 `tenantClaim` binds **bearer tokens only**: it verifies the tenant when the JWT or issuer strategy
 is what authenticated the request. An API key, a custom strategy or a session is not compared
@@ -300,12 +309,14 @@ against it. A session is sealed to the tenant that created it by the session plu
 binding, which is on by default (`tenantBinding: false` turns it off) and compares only when both
 the session and the request carry a tenant. An API key's `validate(key, request)` receives the
 request and must bind the key to `request.tenant` itself; a custom strategy must do the same in its
-`authenticate(request)`. This matters most with the multi-tenancy plugin's `jwt` resolver, which
-reads the tenant from an **unverified** bearer token: a forged bearer can choose the tenant while a
-valid API key authenticates the request, and nothing verifies that tenant. With that resolver,
-either accept only bearer tokens on tenant routes (`requireAuth({ credentials: 'header' })` does not
-distinguish an API key from a bearer, so do not configure `apiKey` beside it), or bind every other
-credential to the tenant yourself.
+`authenticate(request)`.
+
+This matters most with the multi-tenancy plugin's `jwt` resolver, which reads the tenant from an
+**unverified** bearer token: a forged bearer can choose the tenant while a valid API key
+authenticates the request, and nothing verifies that tenant. With that resolver, either accept only
+bearer tokens on tenant routes (`requireAuth({ credentials: 'header' })` does not distinguish an API
+key from a bearer, so do not configure `apiKey` beside it), or bind every other credential to the
+tenant yourself.
 
 ## Refresh Tokens
 
@@ -403,16 +414,19 @@ the user's **current** roles and permissions, not the issue-time snapshot. A ret
 whose `id` differs from the stored one, or `null` (a disabled or deleted user, a changed session
 stamp), refuses the refresh: `refresh()` returns `null` and the whole token family is revoked,
 together with its paired access tokens when `accessTokenRevocationStore` is set. A resolver that
-throws makes `refresh()` reject with that error and revokes nothing. The family end is
-`refreshTokenFamilyMaxAge` (`'30d'`) fixed at `issue()` — rotation never extends it, and each
-successor's store record and JWT expire at the earlier of `refreshTokenExpiresIn` from now and the
-family end; a family past its end (or with less than 1 s left) refuses and is revoked, and a family
-max age under 1 s throws `TypeError` at construction. `(stored) => stored` keeps the issue-time
-snapshot behaviour. A custom store must persist `familyExpiresAt` — a record without a finite value
-refuses to refresh, so a refresh token stored before 0.14.0 is refused once and its user signs in
-again. A resolver that rebuilds the principal decides the roles, permissions and claims that are
-minted; the token's OAuth `scopes` and delegation `actor` always come from the stored principal, so
-a resolver cannot widen a scope-confined token or turn a delegated one into the user.
+throws makes `refresh()` reject with that error and revokes nothing.
+
+The family end is `refreshTokenFamilyMaxAge` (`'30d'`) fixed at `issue()` — rotation never extends
+it, and each successor's store record and JWT expire at the earlier of `refreshTokenExpiresIn` from
+now and the family end; a family past its end (or with less than 1 s left) refuses and is revoked,
+and a family max age under 1 s throws `TypeError` at construction. `(stored) => stored` keeps the
+issue-time snapshot behaviour.
+
+A custom store must persist `familyExpiresAt` — a record without a finite value refuses to refresh,
+so a refresh token stored before 0.14.0 is refused once and its user signs in again. A resolver that
+rebuilds the principal decides the roles, permissions and claims that are minted; the token's OAuth
+`scopes` and delegation `actor` always come from the stored principal, so a resolver cannot widen a
+scope-confined token or turn a delegated one into the user.
 
 ## Signed values and signed links
 
@@ -453,12 +467,14 @@ every query parameter, in order. Any other change, an added parameter included, 
 space, control character or `#` in the target is refused: percent-encode it. `requireSignedUrl()`
 answers `403 Invalid Signature` for an altered, unsigned or expired link and does not run the
 handler. Pass `origin` to `signUrl` and `absolute: true` to the guard to bind the host too; relative
-links stay valid behind a proxy that rewrites the host. The HTTP method is signed too: a link is for
-`GET` unless you pass `method` (a `HEAD` request is checked as `GET`; signing a link for `HEAD` is
-refused), so a download link can never reach a `DELETE` route behind the same guard. Sign one link
-per method: a page whose form posts back to its own signed URL needs a second link signed for
-`POST`. Under multi-tenancy pass `tenant` to `signUrl`: the guard binds the request's resolved
-tenant, so a link signed for one tenant, or for none, is refused for any other.
+links stay valid behind a proxy that rewrites the host.
+
+The HTTP method is signed too: a link is for `GET` unless you pass `method` (a `HEAD` request is
+checked as `GET`; signing a link for `HEAD` is refused), so a download link can never reach a
+`DELETE` route behind the same guard. Sign one link per method: a page whose form posts back to its
+own signed URL needs a second link signed for `POST`. Under multi-tenancy pass `tenant` to
+`signUrl`: the guard binds the request's resolved tenant, so a link signed for one tenant, or for
+none, is refused for any other.
 
 ```typescript
 import { CAPABILITIES } from '@setu-ts/common';

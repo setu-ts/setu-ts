@@ -311,6 +311,17 @@ and the gate that checks it. D1 and D2 were decided by the maintainer on 2026-12
     where a sentence boundary allows, without changing what they say.
   - **`docs/deployment.md`** gets the same treatment as the CLI guide: a short path through "deploy
     a scaffolded project" first, and reference detail moved to closing "Details" sections.
+- **As built:** the order rule (`findSectionsAboveInstallation` in `scripts/check-docs.ts`) also
+  admits "features", "runtime support" and a compatibility or version-support section above
+  Installation, which seven READMEs open with as orientation; it moved 21 sections in 20 READMEs.
+  The three READMEs became nine pages: `database-transactions`, `database-backends`,
+  `database-errors-health`, `database-stores`, `messaging-brokers`, `messaging-reliability`,
+  `auth-sign-in`, `auth-tokens` and `auth-limits-events`; each README ends with a "Guides" list.
+  Paragraph splits changed no text (compared whitespace-normalized before and after); tables and
+  list items are left whole. `deployment.md` opens with the scaffolded project, then a workspace,
+  shutdown, the reverse proxy, backup and Workers; this repository's own images, Compose stack,
+  chart, discovery RBAC and the deployment gate move under a closing "Details" section, and
+  "Deploying a project the CLI scaffolded" is renamed "Deploy a workspace".
 - **Why:** the survey (side notes `m143n-docs-survey.md`): 28 READMEs open on an advanced feature,
   and three package pages are each as long as the CLI guide.
 - **Test home:** the new `check:docs` rule and its test in `test/docs-gate.test.ts`;

@@ -38,12 +38,13 @@ app.register(
 **Identity.** `_id` is mapped to the configured primary key on read and back to `_id` on write. An
 `ObjectId` is rendered as its 24-hex string so a row stays `JSON.stringify`-able; a JSON scalar
 (`string`, `number`, `boolean`, `null`) keeps its own type, so the value `create()` returns is the
-value `findById()` accepts. Under the default `idType: 'auto'` a 24-hex **string** id is converted
-to an `ObjectId`, because `findOne({ _id: '<24-hex>' })` misses an `ObjectId` key; anything else —
-including a numeric primary key — is passed to the driver verbatim. `'objectId'` forces the
-conversion and refuses a value it cannot convert by name; `'raw'` forbids it, which is the setting
-for a collection whose `_id` values genuinely are 24-hex strings (no runtime test can tell that case
-from an `ObjectId` one).
+value `findById()` accepts.
+
+Under the default `idType: 'auto'` a 24-hex **string** id is converted to an `ObjectId`, because
+`findOne({ _id: '<24-hex>' })` misses an `ObjectId` key; anything else — including a numeric primary
+key — is passed to the driver verbatim. `'objectId'` forces the conversion and refuses a value it
+cannot convert by name; `'raw'` forbids it, which is the setting for a collection whose `_id` values
+genuinely are 24-hex strings (no runtime test can tell that case from an `ObjectId` one).
 
 **`contains`.** Compiles to an escaped `$regex`. This is the inverse of the SQL case: `%` and `_`
 are ordinary data in Mongo, while `.` and `*` are wildcards, so the value is regex-escaped and a
@@ -77,6 +78,7 @@ pointed at a Cosmos connection string, not by this one. That route is documented
 and the reason is a **version floor rather than a dead image**: the emulator's MongoDB endpoint
 (`AZURE_COSMOS_EMULATOR_ENABLE_MONGODB_ENDPOINT`) tops out at API version **4.0**, which reports
 wire version 7, while the `mongodb` driver this package pins requires wire version 9 (MongoDB 4.4).
+
 Measured: the endpoint completes a handshake and then refuses with
 `reports maximum wire version 7, but this version of the Node.js Driver requires at least 9 (MongoDB 4.4)`.
 A live Azure Cosmos for MongoDB account offers server versions above that floor, so the route is
@@ -146,10 +148,11 @@ special meaning, so nothing is escaped — the inverse of the SQL case. The matc
 **Pagination** uses the framework's portable keyset cursor rather than a Cosmos continuation token.
 That is this adapter's design choice, and it is what the tested backend supports: measured against
 the emulator, an `ORDER BY` query returns no continuation token even when `maxItemCount` is supplied
-as a query option — the option is ignored and the whole result set arrives in one page. The claim is
-scoped to what was measured rather than asserted of every Cosmos deployment, and a page without a
-stable sort is not a page in any case. On a real account a multi-property `ORDER BY` needs a
-composite index, and keyset paging always adds the key column as its tiebreaker — so define a
+as a query option — the option is ignored and the whole result set arrives in one page.
+
+The claim is scoped to what was measured rather than asserted of every Cosmos deployment, and a page
+without a stable sort is not a page in any case. On a real account a multi-property `ORDER BY` needs
+a composite index, and keyset paging always adds the key column as its tiebreaker — so define a
 composite index over `(sort field, id)` for every container you page.
 
 **`rawQuery` is refused by name** with `UnsupportedRawQueryError`. Cosmos has a SQL dialect, but
@@ -326,11 +329,13 @@ scanned rows would read and bill them.
 **Three things reach the server, and nothing else.** The row set (an `eq` on every key field is an
 exact key; an `eq` pinning a leading prefix is a prefix range; a pinned prefix plus an `in` on the
 final field is an explicit key list), byte-exact value equality for each conjunctive non-key `eq`,
-and the column projection. Everything else — `contains`, the ordered comparisons, `in` on a non-key
-field, any disjunction — is evaluated by the same `matchesFilter` the memory adapter uses as the
-portable reference, so the six backends cannot drift about what a `FilterExpression` means. The
-invariant is that **a push-down may only ever match a superset** of what the client-side evaluator
-keeps; every fallback widens rather than narrows.
+and the column projection.
+
+Everything else — `contains`, the ordered comparisons, `in` on a non-key field, any disjunction — is
+evaluated by the same `matchesFilter` the memory adapter uses as the portable reference, so the six
+backends cannot drift about what a `FilterExpression` means. The invariant is that **a push-down may
+only ever match a superset** of what the client-side evaluator keeps; every fallback widens rather
+than narrows.
 
 Two details of that push-down are correctness requirements rather than tuning. A value test is an
 exact BYTE RANGE and never the SDK's string form, which is a **regex** — measured,
@@ -475,21 +480,23 @@ Cosmos DB, Cloud Bigtable and the D1 adapter in `@setu-ts/cloudflare-plugin` —
 `updateWhere` payload that carries a key column whose value is not `undefined` and differs from the
 addressed key's value is refused with `PrimaryKeyChangeError` (`400`), before any I/O. An equal
 value is accepted; it is compared as a string for `string`, `number`, `bigint` and `ObjectId`-like
-values, and by time for `Date` values. That is why `update('5', { id: 5 })` is accepted — a route
-parameter is a string, a JSON body carries a number — while `'05'` against `5` is refused. The check
-covers scalar key columns. Through Prisma, a body passed straight to `update` can still change a key
-column that is also a relation's foreign key with a nested relation write such as
-`{ tenant: { connect: … } }`; this case has not been tested against a generated client, so write the
-fields you mean rather than forwarding a body.
+values, and by time for `Date` values.
+
+That is why `update('5', { id: 5 })` is accepted — a route parameter is a string, a JSON body
+carries a number — while `'05'` against `5` is refused. The check covers scalar key columns. Through
+Prisma, a body passed straight to `update` can still change a key column that is also a relation's
+foreign key with a nested relation write such as `{ tenant: { connect: … } }`; this case has not
+been tested against a generated client, so write the fields you mean rather than forwarding a body.
 
 The first two rows are things this adapter can decide, and it does. The primary key is the one
 constraint it knows, and every lookup by id addresses the first match, so a `create` whose
-caller-supplied key is already stored is refused instead of leaving a second, unaddressable row. For
-`select`/`orderBy`: a `select` or `orderBy` field that **no stored row carries** is refused with the
-entity, the clause and the observed column list, matching what Drizzle answers for the same call.
-Two consequences of measuring rather than declaring are worth knowing: a field carried by at least
-one row counts as known (so a sparse optional column works), and an entity holding no rows at all
-accepts anything, because there is nothing to observe and nothing to return.
+caller-supplied key is already stored is refused instead of leaving a second, unaddressable row.
+
+For `select`/`orderBy`: a `select` or `orderBy` field that **no stored row carries** is refused with
+the entity, the clause and the observed column list, matching what Drizzle answers for the same
+call. Two consequences of measuring rather than declaring are worth knowing: a field carried by at
+least one row counts as known (so a sparse optional column works), and an entity holding no rows at
+all accepts anything, because there is nothing to observe and nothing to return.
 
 `where` and `filter` are deliberately **not** checked. Without a schema this adapter cannot tell an
 unknown column from one that is absent on every row, and returning no rows is a defensible answer to

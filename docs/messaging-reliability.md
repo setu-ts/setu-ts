@@ -254,12 +254,14 @@ retry guarantee. RabbitMQ durable groups now send deterministic rejections direc
 log the failure; private queues, reply inboxes and `consumerRetry: false` retain nack with requeue
 disabled (operator DLX if configured, otherwise discard). NATS naks, which redelivers while the
 stream retains the message, and (since PR #287) also logs it. The in-memory broker reports through
-`onDispatchError` and drops. Because a rejection here is deterministic — the same envelope fails the
-same way on every delivery — redelivery cannot resolve it, so a dead-letter queue rather than a
-retry is where a refused event is inspected. The error's `message` carries the whole diagnostic
-(reason, topic, expected against observed), because the in-memory default composition logs exactly
-`error.message` through the application's logger; the structured fields serve an `instanceof` branch
-on a path that surfaces the error object, such as a dead-letter consumer or a bespoke sink on the
+`onDispatchError` and drops.
+
+Because a rejection here is deterministic — the same envelope fails the same way on every delivery —
+redelivery cannot resolve it, so a dead-letter queue rather than a retry is where a refused event is
+inspected. The error's `message` carries the whole diagnostic (reason, topic, expected against
+observed), because the in-memory default composition logs exactly `error.message` through the
+application's logger; the structured fields serve an `instanceof` branch on a path that surfaces the
+error object, such as a dead-letter consumer or a bespoke sink on the
 [`'custom'` broker arm](#options).
 
 ### Behaviour ordering
@@ -445,10 +447,11 @@ The ordering limit is measured, not theoretical. On real PostgreSQL 16, transact
 and stayed open while B wrote and committed; the relay published B; then A committed. The relay
 published A on its next tick — a watermark relay (`id > lastSeen` or `createdAt > lastSeen`) would
 never have published A at all, which is why the relay reads the PENDING set rather than a watermark
-— but B, written second, was published first, because it committed first. A relay can order only the
-rows it can see. Clock skew is the cross-replica version of the same limit: a row's position is
-taken from its writer's clock, clamped per process, so two writers whose clocks disagree interleave
-by clock rather than by real time.
+— but B, written second, was published first, because it committed first.
+
+A relay can order only the rows it can see. Clock skew is the cross-replica version of the same
+limit: a row's position is taken from its writer's clock, clamped per process, so two writers whose
+clocks disagree interleave by clock rather than by real time.
 
 | Crash or fault                                       | Outcome                                                                                                    |
 | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
@@ -643,12 +646,13 @@ Without `outbox.dispatch()` after the transaction resolves, a committed row wait
 `relay.intervalMs` (default 1000 ms) for a scheduled sweep. Every sweep is limited by `publishLimit`
 (default 100), and rows run serially: claim, publish, then mark. A full sweep with zero failures
 starts a follow-up, including with `relay.schedule: false` after `dispatch()`. Follow-ups yield
-through `runtime.setTimeout(..., 0)`, so event-loop timers can run between batches. During a backlog
-the relay runs back-to-back until it drains; throughput is bounded by the serial cost of a row. The
-extra store work is one claim and one mark per delivered row, the cost of delivering the backlog.
-There is no switch or tuning option for this chain; `publishLimit` caps each sweep and `intervalMs`
-spaces scheduled sweeps, but neither throttles the chain. A sweep with any failure is never followed
-up; retry backoff still applies. Closing stops the chain.
+through `runtime.setTimeout(..., 0)`, so event-loop timers can run between batches.
+
+During a backlog the relay runs back-to-back until it drains; throughput is bounded by the serial
+cost of a row. The extra store work is one claim and one mark per delivered row, the cost of
+delivering the backlog. There is no switch or tuning option for this chain; `publishLimit` caps each
+sweep and `intervalMs` spaces scheduled sweeps, but neither throttles the chain. A sweep with any
+failure is never followed up; retry backoff still applies. Closing stops the chain.
 
 The first full sweep warns `outbox relay is at its sweep budget` with `publishLimit` and
 `intervalMs`; the first failure-free completed lap logs `outbox relay caught up` at info. A sweep
@@ -667,6 +671,7 @@ A publish failure is retried with backoff (`baseBackoffMs` doubled per attempt u
 decoded — its envelope is not JSON, too large or carries another id; its options are longer than any
 the outbox writes, fail validation or disagree with its `orderingKey` column; or its topic is empty,
 over 255 bytes or carries a control character — is `failed` at once with `lastError: 'invalid-row'`.
+
 Invalid claim fields also become `failed`: a stored version must be an integer in
 `[0, Number.MAX_SAFE_INTEGER - 1]`, and a lease must be a nonnegative safe integer no farther than
 `now + 3 660 000` ms. This global horizon accepts other replicas' longer leases during a rollout.
@@ -683,11 +688,13 @@ release takes effect at the relay's next lap.
 the whole sweep and purge, EXCEPT that the status write settling an already-invoked publish runs to
 its own `storeTimeoutMs` even when a pause has exhausted the budget: a sweep that overran by a pause
 can outlive the deadline by at most one `storeTimeoutMs`, and the shutdown drain that waits for it
-is bounded by the same amount. Each publish and store call has its own bound (default 5 000 each). A
-row starts only while `publishTimeoutMs + 2 × storeTimeoutMs` fits: the claim, publish and status
-write reserve 15 000 ms by default, leaving the first 15 000 ms for row starts. Construction
-requires `publishTimeoutMs + 2 × storeTimeoutMs < sweepDeadlineMs`; equality is refused naming all
-three options.
+is bounded by the same amount.
+
+Each publish and store call has its own bound (default 5 000 each). A row starts only while
+`publishTimeoutMs + 2 × storeTimeoutMs` fits: the claim, publish and status write reserve 15 000 ms
+by default, leaving the first 15 000 ms for row starts. Construction requires
+`publishTimeoutMs + 2 × storeTimeoutMs < sweepDeadlineMs`; equality is refused naming all three
+options.
 
 **Several relays may sweep one store.** Each row is claimed through an atomic compare-and-set on
 `claimVersion`, incrementing it once and recording `leaseUntil`. Another relay waits until
@@ -706,11 +713,12 @@ status write found another version) and `duplicate` (`markSent` found the row al
 `markFailure` did after the relay's publish timed out — the copy may have duplicated). A settlement
 answer is recorded even when it arrives after the call's own bound or the sweep deadline; a relay
 paused inside its publish or at a settlement write (`markSent` or `markFailure`) may also report the
-`store-write-failing` health reason for that sweep. Any kind, including a dispatch sweep, adds the
-health reason `relay-overlap` inside the configured window. Losing at CLAIM time is ordinary
-contention and has no shipped signal. `retainSentMs: 0` disables only `duplicate`; `fenced` and
-`claim-lost` still work. `sentBy` remains an operator diagnostic, and is absent from transition
-outcomes.
+`store-write-failing` health reason for that sweep.
+
+Any kind, including a dispatch sweep, adds the health reason `relay-overlap` inside the configured
+window. Losing at CLAIM time is ordinary contention and has no shipped signal. `retainSentMs: 0`
+disables only `duplicate`; `fenced` and `claim-lost` still work. `sentBy` remains an operator
+diagnostic, and is absent from transition outcomes.
 
 On DynamoDB a stale GSI page cannot cause a publish: the claim's conditional write checks the latest
 base item. This follows AWS's documented model and is exercised against DynamoDB Local, not the
@@ -725,9 +733,10 @@ the application stopping is never counted against `maxAttempts`.
 `mandatory`, so a message no queue is bound for comes back, the publish rejects with
 `UnroutableMessageError` (naming the topic and routing key, never the payload), and the row is
 retried and, after `maxAttempts`, marked `failed`, instead of being marked `sent`. Bind the queue
-before the rows are relayed, or `release` failed rows once it exists. Ordinary `publish()` calls are
-unchanged. This needs publisher confirms: with an injected connection that has no
-`createConfirmChannel` (with return listeners), the outbox refuses to start with
+before the rows are relayed, or `release` failed rows once it exists.
+
+Ordinary `publish()` calls are unchanged. This needs publisher confirms: with an injected connection
+that has no `createConfirmChannel` (with return listeners), the outbox refuses to start with
 `OutboxPublisherConfirmsRequiredError`; a connection from `amqplib`'s `connect()` always has one.
 Consumers never see the internal header the relay uses to match a returned message.
 
@@ -807,9 +816,10 @@ they are as fresh as the last `/health` poll, and stale if nothing polls it.
 publishes each row inside an `outbox relay <topic>` span whose parent is that stored context, so
 request → relay → publish → receive is one trace even though the sweep runs later, from a clean
 context. A row with no valid `traceparent` — written outside a span, or edited — gets a ROOT relay
-span (`SpanOptions.root`), never the span of whatever request happened to dispatch the sweep. Both
-are driven against the real OpenTelemetry SDK in `test/integration/outbox-trace-real.test.ts`. The
-relay span is active only when a context manager is registered (`TelemetryPlugin`'s
+span (`SpanOptions.root`), never the span of whatever request happened to dispatch the sweep.
+
+Both are driven against the real OpenTelemetry SDK in `test/integration/outbox-trace-real.test.ts`.
+The relay span is active only when a context manager is registered (`TelemetryPlugin`'s
 `contextPropagation`, on by default); without one the producer span is a root. A custom broker
 without the framework-header channel — `WorkersBroker` today — drops the producer's `traceparent`,
 so the consumer cannot continue the trace.
@@ -965,13 +975,15 @@ event look new. The topic in the key keeps one consumer's topics apart, so an ev
 never suppresses an event with the same id on another. Unless you set `queue`, the broker `queue` is
 `inbox.` plus 16 hex characters of a 64-bit FNV-1a hash of the consumer and the topic (one queue per
 pair, legal on every broker; set `queue` for a readable name). The hash guards against accidental
-collisions only, so build neither name from untrusted input. Service Bus creates no subscriptions:
-set `queue` explicitly there and create that subscription. A named queue matters because on RabbitMQ
-a queue-less subscriber gets a private queue whose failed messages are discarded, which would leave
-the inbox nothing to de-duplicate, and a queue shared by two topics hands each handler the other
-topic's messages. Two inbox subscriptions with the same consumer name on one topic in one
-application are refused with `InboxConsumerConflictError`, because each would skip the other's
-events. Across processes this cannot be detected: give each consumer its own name.
+collisions only, so build neither name from untrusted input.
+
+Service Bus creates no subscriptions: set `queue` explicitly there and create that subscription. A
+named queue matters because on RabbitMQ a queue-less subscriber gets a private queue whose failed
+messages are discarded, which would leave the inbox nothing to de-duplicate, and a queue shared by
+two topics hands each handler the other topic's messages. Two inbox subscriptions with the same
+consumer name on one topic in one application are refused with `InboxConsumerConflictError`, because
+each would skip the other's events. Across processes this cannot be detected: give each consumer its
+own name.
 
 ### The promise
 
@@ -986,6 +998,7 @@ transaction, creates the marker FIRST, runs the handler, and commits. A concurre
 that race on the marker's primary key — PostgreSQL blocks the second insert until the first
 transaction ends, a MongoDB replica set rejects the loser with a write conflict, and the deferred
 backends (memory, D1, DynamoDB) refuse it at commit — and its business writes roll back with it.
+
 After ANY rejection the inbox reads the marker again: present means another delivery handled the
 event, so it acknowledges; absent means the handler failed (a duplicate key in your OWN writes
 included), and the failure is reported. Both race shapes are driven against real PostgreSQL and a
@@ -1026,19 +1039,22 @@ applies:
 With `maxAttempts`, each failure is counted on a separate row OUTSIDE the rolled-back transaction,
 and at the limit the delivery is PARKED and acknowledged: its marker becomes `parked` with the
 envelope (up to `maxParkedEnvelopeBytes`), so the partition moves on and every redelivery is
-skipped. A parse rejection parks at once — redelivery cannot fix it. The count is a lower bound (two
-concurrent failures can record one increment), so parking comes one attempt late, never early. On
-RabbitMQ, Redis Streams, Service Bus and Pub/Sub (with a `deadLetterTopic`) `consumerRetry` (default
-5 attempts) also applies, and whichever budget runs out first wins: set `maxAttempts` at or below
-`consumerRetry.maxAttempts`, or set `consumerRetry: false`, or the broker dead-letters the delivery
-before it is ever parked. On Service Bus the subscription's platform `maxDeliveryCount` still
-applies even with `consumerRetry: false`: set it above the inbox `maxAttempts`. An existing Pub/Sub
-subscription's dead-letter policy likewise still applies. With Pub/Sub ordering and a
-`deadLetterTopic`, a held-back later message can exhaust its broker delivery budget through nacks
-without ever reaching the inbox handler, even with inbox `maxAttempts: 1`. Aligning these budgets
-does not guarantee parking for held-back messages. On a backend that defers writes, a concurrent
-delivery's park can commit while a sibling's successful transaction is still open; the sibling then
-rolls back and acknowledges, and the event ends parked — recoverable through `release('retry')`.
+skipped. A parse rejection parks at once — redelivery cannot fix it.
+
+The count is a lower bound (two concurrent failures can record one increment), so parking comes one
+attempt late, never early. On RabbitMQ, Redis Streams, Service Bus and Pub/Sub (with a
+`deadLetterTopic`) `consumerRetry` (default 5 attempts) also applies, and whichever budget runs out
+first wins: set `maxAttempts` at or below `consumerRetry.maxAttempts`, or set
+`consumerRetry: false`, or the broker dead-letters the delivery before it is ever parked.
+
+On Service Bus the subscription's platform `maxDeliveryCount` still applies even with
+`consumerRetry: false`: set it above the inbox `maxAttempts`. An existing Pub/Sub subscription's
+dead-letter policy likewise still applies. With Pub/Sub ordering and a `deadLetterTopic`, a
+held-back later message can exhaust its broker delivery budget through nacks without ever reaching
+the inbox handler, even with inbox `maxAttempts: 1`. Aligning these budgets does not guarantee
+parking for held-back messages. On a backend that defers writes, a concurrent delivery's park can
+commit while a sibling's successful transaction is still open; the sibling then rolls back and
+acknowledges, and the event ends parked — recoverable through `release('retry')`.
 
 ```typescript
 import { CAPABILITIES, type IMessageBroker } from '@setu-ts/common';
@@ -1060,11 +1076,12 @@ for (const parked of await inbox.parked()) {
 redeliveries stay skipped. The inbox never re-runs a handler itself — that would bypass the
 messaging behaviour chain. A re-publish reaches every consumer group of the topic: groups using an
 inbox skip it, groups without one process it again. `parked()` never returns an envelope, and the
-health indicator carries a count only. Parked rows are purged by `retainMs` like every other row,
-envelope included, so a parked row does not outlive the window: release or discard a parked delivery
-within that window (the `inbox` indicator stays `up` with parked rows in `data.parked` and
-`data.reasons`), and `discard` clears one sooner. These are operator capabilities — gate any route
-that calls them.
+health indicator carries a count only.
+
+Parked rows are purged by `retainMs` like every other row, envelope included, so a parked row does
+not outlive the window: release or discard a parked delivery within that window (the `inbox`
+indicator stays `up` with parked rows in `data.parked` and `data.reasons`), and `discard` clears one
+sooner. These are operator capabilities — gate any route that calls them.
 
 ### Backends
 

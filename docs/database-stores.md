@@ -10,9 +10,10 @@ surface.
 `encryption` stores named fields as ciphertext on every adapter and reads them back decrypted. It
 sits below the repository, so repositories, units of work, `updateVersioned`, conditional writes and
 the tenant data-store bridge all go through it unchanged. `logQueries` records the entity, the
-operation and its duration, never a value, so it logs nothing encryption would hide. Entity names
-are matched through the adapter's key (`IDatabaseAdapter.entityKey`): every name whose key equals
-the entry's is covered by the entry, and two entries with one key refuse start with
+operation and its duration, never a value, so it logs nothing encryption would hide.
+
+Entity names are matched through the adapter's key (`IDatabaseAdapter.entityKey`): every name whose
+key equals the entry's is covered by the entry, and two entries with one key refuse start with
 `FieldEncryptionConfigError` before the adapter connects. Drizzle keys a table object by its
 declared schema and name, so two objects for one SQLite or MySQL table that differ only in letter
 case get two keys and only the listed one is encrypted: declare each table once. A keyring and one
@@ -72,11 +73,13 @@ Rows with equal values share an index value, which is what the index reveals. Th
 `normalize` accepts a string, a finite number, a boolean or a valid `Date`, refuses anything else
 with `FieldEncryptionConfigError`, and indexes a value by its text, so `1` and `'1'`, `true` and
 `'true'`, and a `Date` and its ISO string find each other; give the field its own `normalize` to
-keep them apart. On a tenant-scoped entity the lookup needs an equality on `tenantColumn` in the
-same query, as the tenant bridge always adds. The column is filled on every write that names its
-field and never returned in a row. A blind-indexed value must be well-formed Unicode text: a string
-holding a lone surrogate is refused with `FieldEncryptionConfigError` on a write and on a lookup,
-because it would index the same as its U+FFFD form.
+keep them apart.
+
+On a tenant-scoped entity the lookup needs an equality on `tenantColumn` in the same query, as the
+tenant bridge always adds. The column is filled on every write that names its field and never
+returned in a row. A blind-indexed value must be well-formed Unicode text: a string holding a lone
+surrogate is refused with `FieldEncryptionConfigError` on a write and on a lookup, because it would
+index the same as its U+FFFD form.
 
 **What is refused** with `EncryptedFieldQueryError`, instead of silently matching nothing:
 
@@ -156,13 +159,15 @@ between tenants). The tenant column comes from that strategy — `'tenant_id'` b
 `database: new ColumnPerTenant('org_id')` for another — so there is one place to name it. Lookups by
 key go through the repository's own `findById`, so an entity whose primary key is not `id` (a
 MongoDB `primaryKey: 'user_id'`, a composite key) is addressed the way its adapter is configured;
-the tenant column is then checked on the row that comes back. `update` and `delete` guard the tenant
-column in the write itself through `updateWhere` / `deleteWhere`, which every built-in
-non-transactional data source offers. A custom data source without them falls back to an ownership
-read followed by a key-addressed write: if the row is deleted and a row from another tenant is
-created under the same caller-supplied key in between, the write lands on that row (a `delete` still
-reports `true`; an `update` refuses to return the foreign row, but has already written it).
-Generated keys never reuse a key, so let the backend generate them, or implement the two members.
+the tenant column is then checked on the row that comes back.
+
+`update` and `delete` guard the tenant column in the write itself through `updateWhere` /
+`deleteWhere`, which every built-in non-transactional data source offers. A custom data source
+without them falls back to an ownership read followed by a key-addressed write: if the row is
+deleted and a row from another tenant is created under the same caller-supplied key in between, the
+write lands on that row (a `delete` still reports `true`; an `update` refuses to return the foreign
+row, but has already written it). Generated keys never reuse a key, so let the backend generate
+them, or implement the two members.
 
 The **schema and database arms** are served by the same factory through
 `DatabaseTenantDataStoreOptions` —
@@ -171,13 +176,14 @@ work that touches a second tenant's schema throws `TenantSchemaConflictError`. T
 refuses a tenant id that is not a string matching `^[A-Za-z0-9_-]{1,128}$` with the exported
 `TenantIdRefusedError` — answered `404 Not Found`, the same status the registry answers
 `Unknown Tenant` with by default — naming the grammar and never echoing the id, before
-`databases(tenantId)` runs, as the schema arm checks its names. `onClose(tenantId, options)` runs
-after a tenant's database service has closed — or after a build that failed once
-`databases(tenantId)` returned its options, the build error rethrown after the callback — with the
-options `databases(tenantId)` returned for it, so the application ends the pool it built — without
-it, a closed Drizzle service keeps its connections. `maxOpen` is not a connection bound: when every
-open service is leased and nothing is closing or building, the pool builds past it. Both arms, their
-refusals and their budgets are documented in the
+`databases(tenantId)` runs, as the schema arm checks its names.
+
+`onClose(tenantId, options)` runs after a tenant's database service has closed — or after a build
+that failed once `databases(tenantId)` returned its options, the build error rethrown after the
+callback — with the options `databases(tenantId)` returned for it, so the application ends the pool
+it built — without it, a closed Drizzle service keeps its connections. `maxOpen` is not a connection
+bound: when every open service is leased and nothing is closing or building, the pool builds past
+it. Both arms, their refusals and their budgets are documented in the
 [multi-tenancy-plugin README](https://github.com/setu-ts/setu-ts/tree/main/packages/multi-tenancy-plugin#isolation-strategies).
 
 The bridge also implements the optional `updateWhere` / `deleteWhere` of `ITenantDataStore` (M128),
@@ -267,6 +273,7 @@ increments the version once and writes the lease. `markSent` and `markFailure` r
 version; `deleteNow` uses the same predicate through `deleteWhere`. A version miss on a pending row
 answers `claim-lost` and writes nothing. `markFailure` clears the lease; `markInvalid` requires only
 `kind` and `pending`, writes `failed`/`invalid-row`, clears the lease and preserves attempts.
+
 `release('retry')` requires `failed`, resets attempts, the lease and `lastError`, and keeps the
 version — so a row poisoned for an exhausted `claimVersion` (`MAX_SAFE_INTEGER`, stored by a normal
 claim of a row at `MAX_SAFE_INTEGER - 1`, which takes 2^53 − 1 claims of one row or an edit) is
