@@ -309,9 +309,21 @@ export function markdownLinkTargets(markdown) {
  * @since 0.14.0
  */
 export function rewriteMarkdownLinks(source, sourceDirectory, exampleFiles, pageRoute) {
+  return rewriteLinksCounted(source, sourceDirectory, exampleFiles, pageRoute).markdown;
+}
+
+/**
+ * `rewriteMarkdownLinks`, also returning how many link targets the source holds, so
+ * `buildLlmsFull` checks the rewrite against that count without parsing the source again.
+ *
+ * @returns {{ markdown: string, count: number }} The rewritten Markdown and the source's
+ *   link-target count.
+ */
+function rewriteLinksCounted(source, sourceDirectory, exampleFiles, pageRoute) {
   const markdown = withoutByteOrderMark(source);
+  const ranges = linkTargetRanges(markdown);
   const edits = [];
-  for (const range of linkTargetRanges(markdown)) {
+  for (const range of ranges) {
     const href = markdown.slice(...range);
     // The site reads a target decoded, so an encoded one is judged by its decoded form: left
     // alone when that needs no rewrite, refused when it does.
@@ -329,7 +341,7 @@ export function rewriteMarkdownLinks(source, sourceDirectory, exampleFiles, page
   for (const { range, absolute } of edits.sort((a, b) => b.range[0] - a.range[0])) {
     rewritten = `${rewritten.slice(0, range[0])}${absolute}${rewritten.slice(range[1])}`;
   }
-  return rewritten;
+  return { markdown: rewritten, count: ranges.length };
 }
 
 /** Renders one `- [Title](url): description` line, refusing an unnameable page. */
@@ -404,8 +416,12 @@ export function buildLlmsIndex({ grouped, more, descriptions, packages, checkRep
  * @since 0.14.0
  */
 export function assertAbsoluteLinks(source, markdown, file) {
+  assertAbsoluteLinksCounted(linkTargetRanges(withoutByteOrderMark(source)).length, markdown, file);
+}
+
+/** `assertAbsoluteLinks` given the source's link-target count rather than the source. */
+function assertAbsoluteLinksCounted(before, markdown, file) {
   const text = withoutByteOrderMark(markdown);
-  const before = linkTargetRanges(withoutByteOrderMark(source)).length;
   const targets = linkTargetRanges(text);
   if (targets.length !== before) {
     throw new Error(
@@ -451,13 +467,13 @@ export function buildLlmsFull(pages, exampleFiles = {}) {
   return (
     pages
       .map((page) => {
-        const markdown = rewriteMarkdownLinks(
+        const { markdown, count } = rewriteLinksCounted(
           page.markdown,
           'docs',
           exampleFiles,
           docsPageRoute(page.slug),
         );
-        assertAbsoluteLinks(page.markdown, markdown, page.file);
+        assertAbsoluteLinksCounted(count, markdown, page.file);
         return `<!-- ${page.file} -->\n${markdown}`;
       })
       .join('\n\n---\n\n') + '\n'

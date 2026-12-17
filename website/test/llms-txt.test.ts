@@ -464,13 +464,13 @@ describe('buildLlmsFull', () => {
     expect(new Set(comments)).toEqual(new Set(docPages.map((entry) => entry.file)));
     // Every link outside a fence carries a scheme, a fragment, or a site-absolute path;
     // anything filesystem-relative would be a rewriting gap.
-    const relative = markdownLinkTargets(full).filter(
-      (href) => !/^(?:[a-z][a-z0-9+.-]*:|#|\/)/i.test(href),
-    );
+    // One parse of the whole file serves both checks.
+    const targets = markdownLinkTargets(full);
+    const relative = targets.filter((href) => !/^(?:[a-z][a-z0-9+.-]*:|#|\/)/i.test(href));
     expect(relative).toEqual([]);
     // No bare in-page link survives either: each fragment names its own page, so the link
     // check can verify the fragment on it.
-    expect(markdownLinkTargets(full).filter((href) => href.startsWith('#'))).toEqual([]);
+    expect(targets.filter((href) => href.startsWith('#'))).toEqual([]);
     // A nav page is concatenated before the pages outside the navigation.
     expect(full.indexOf('<!-- docs/getting-started.md -->')).toBeLessThan(
       full.indexOf('<!-- docs/authorization.md -->'),
