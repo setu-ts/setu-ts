@@ -51,8 +51,10 @@ defineWorkerTask<Uint8Array, Uint8Array>(async (imageBytes) => {
 });
 ```
 
-> On **Node**, a `.ts` task module needs a loader/build to execute — that is your application's
-> build concern, exactly as installing a database driver is. Deno and Bun run `.ts` workers
+> On **Node**, a `.ts` task module needs a loader/build to execute. A project built with
+> `setu build` and run with the generated scripts needs nothing more: `setu build` bundles each task
+> and rewrites its specifier, and the generated dev tasks load the source. Only an application that
+> builds or runs outside the CLI supplies its own loader or build. Deno and Bun run `.ts` workers
 > directly. The plugin consumes the module specifier as given.
 
 ## Usage

@@ -1,9 +1,9 @@
 # @setu-ts/session-plugin — cookie sessions and form CSRF
 
-**Add it:** `setu add session` prints config registration. Use `SessionPlugin({ csrf: {} })` for
+**Add it:** `setu add session` prints registration. Use `SessionPlugin({ csrf: {} })` for
 `CAPABILITIES.SESSION` (`ISessionService`).
 
-## Save and read a shopping cart
+## Save and read a cart
 
 ```ts
 import type { IRouterApi } from '@setu-ts/common';
@@ -22,7 +22,7 @@ export function registerCartRoutes(router: IRouterApi): void {
 }
 ```
 
-## Render a form that passes CSRF verification
+## Render a form that passes CSRF
 
 ```ts
 import type { IRouterApi } from '@setu-ts/common';
@@ -37,25 +37,27 @@ export function registerCartFormRoutes(router: IRouterApi): void {
 }
 ```
 
-## Behaviour the types do not show
+## Behaviour the types hide
 
-- Accept-based HTML detection requires explicit `text/html` with valid positive quality.
-- Cookies encrypt by default; `mode: 'sign'` exposes payloads. `maxAge`: 7200 seconds; optional
-  `idleTimeoutMs`: milliseconds. Defaults: secure, httpOnly, sameSite lax; local HTTP needs
+- HTML detection needs explicit `text/html` with q > 0.
+- Cookies encrypt by default; `mode: 'sign'` exposes them. `maxAge`: 7200 s; optional
+  `idleTimeoutMs` in ms. Defaults: secure, httpOnly, sameSite lax; local HTTP needs
   `cookie: { secure: false }`.
-- Missing keys yield `undefined`; persist nested changes with `set`.
+- Missing keys yield `undefined`; commit nested changes with `set`.
 - `csrf: {}` checks unsafe methods: `_csrf` field or `x-csrf-token` header.
-- `csrf.exemptBearer` defaults true: authenticated header credentials with a new session skip CSRF
-  and commit no cookie, even on excluded paths; not for restored sessions or non-Bearer
-  Authorization. Token-to-cookie exchanges need false.
-- Secrets: option → secrets manager → config → env; ≥32 characters. Arrays rotate (index 0 seals).
+- `csrf.exemptBearer` defaults true: a header credential (Bearer, X-API-Key) that restored no
+  session skips CSRF and commits no cookie, even on excluded paths; not for restored sessions or
+  non-Bearer Authorization. Token-to-cookie exchanges need false.
+- `csrf.exclude`: only for a route no browser session ever reaches (a mounted machine surface or an
+  unauthenticated webhook), never a form route.
+- Secrets: option → secrets manager → config → env; ≥32 chars. Arrays rotate, index 0 seals.
 
 ## Other options
 
-- `store: 'memory'`, `'cache'` or an `ISessionStore` enables server-side storage.
-- `regenerate` rotates id, keeps session data and clears CSRF; refetch after sign-in or MFA.
-  `destroy` logs out.
-- Remember-me uses `rememberMaxAge` and `setPersistence`. Commit rotates id and keeps CSRF.
-- `rolling` renews expiry; `tenantBinding` defaults to true and refuses tenant mismatches (403).
-- Per-visitor responses get private, no-store and Vary: Cookie. Handler Cache-Control combines by
+- `store: 'memory'`, `'cache'` or `ISessionStore` stores server-side.
+- `regenerate` rotates id, keeps data and clears CSRF; refetch after sign-in/MFA; `destroy` logs
+  out.
+- Remember-me: `rememberMaxAge`, `setPersistence`. Commit rotates id and keeps CSRF.
+- `rolling` renews expiry; `tenantBinding` defaults true, tenant mismatch refuses (403).
+- Per-visitor responses get private, no-store, Vary: Cookie. Handler Cache-Control combines by
   middleware order. Public forms for new visitors fail CSRF.

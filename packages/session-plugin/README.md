@@ -396,8 +396,9 @@ the header is read FIRST, so a client that sends it triggers no body parse at al
 multipart FILE part is refused (a client chooses freely whether a part carries a `filename`, so a
 non-string value never reaches the comparison)), `ignoreMethods` (default `GET`/`HEAD`/`OPTIONS`),
 `exclude` (exact paths or regular expressions that skip form CSRF), and `exemptBearer` (default
-`true`). `exclude` is only for a separately-mounted non-browser protocol surface such as
-Connect/gRPC — never use it for an application form route.
+`true`). `exclude` is only for a surface no browser session ever reaches — a separately mounted
+machine surface such as Connect/gRPC, or an unauthenticated machine endpoint such as a webhook
+receiver — never use it for an application form route.
 
 <!-- version:history -->
 

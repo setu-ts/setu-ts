@@ -58,7 +58,16 @@ describe('full-stack app files', () => {
     expect(section).toContain('`src/shared/require-signed-in.ts`');
     expect(section).not.toContain('not behind sign-in');
     expect(section).toContain('`x-csrf-token`');
-    expect(section).toContain('a plain POST answers 403 by\ndesign');
+    expect(section).toContain('a plain POST answers 403 by design');
+    // V13-191 (D1): the two machine-client routes are both named — a header
+    // credential, which needs no exclusion, and `csrf.exclude`, which is only
+    // for a route no browser session ever reaches, never a form route.
+    expect(section).toContain(
+      'header credential (`Authorization: Bearer` or `X-API-Key` through an auth strategy), which\nskips form CSRF with no exclusion',
+    );
+    expect(section).toContain(
+      'route no browser session ever reaches (an unauthenticated machine endpoint such as a webhook\nreceiver, or a separately mounted protocol surface) goes in `csrf.exclude`; never list a form\nroute there',
+    );
     expect(section).toContain('`VITE_PORT`');
   });
 

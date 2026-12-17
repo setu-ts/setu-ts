@@ -1015,10 +1015,12 @@ action writes through the service, and no \`/api\` routes); add \`--api\` to \`-
 
 Every unsafe request (POST, PUT, PATCH, DELETE) passes the session's CSRF check, \`/api\` included.
 A page's form posts the token as its \`_csrf\` field. Other browser code sends it in an
-\`x-csrf-token\` header with the session cookie. A client
-outside the browser authenticates with a bearer token once an \`auth\` arm is configured: the CSRF
-check exempts bearer-authenticated requests. Without an auth arm, a plain POST answers 403 by
-design.
+\`x-csrf-token\` header with the session cookie. A client outside the browser authenticates with a
+header credential (\`Authorization: Bearer\` or \`X-API-Key\` through an auth strategy), which
+skips form CSRF with no exclusion. Without an auth arm, a plain POST answers 403 by design. A
+route no browser session ever reaches (an unauthenticated machine endpoint such as a webhook
+receiver, or a separately mounted protocol surface) goes in \`csrf.exclude\`; never list a form
+route there.
 
 Routes \`setu generate module\` writes are behind sign-in: it writes a \`requireSignedIn\`
 middleware to \`src/shared/require-signed-in.ts\` — once, and never overwritten — and lists it
@@ -1026,9 +1028,9 @@ on every route it writes, so an anonymous GET, or an unsafe request from a sessi
 signed in (even with its CSRF token), answers a Problem Details 401 before the handler runs, while
 an unsafe request without the token is refused 403 by the CSRF check first. The shipped \`/api/products\` route is open and that file does not exist yet:
 run \`setu generate module <name>\` once to write it, then add \`middleware: [requireSignedIn]\`
-to the products route before it serves real data. A client outside the browser needs a
-signed-in session cookie; a bearer-token client needs a bearer check added to
-\`requireSignedIn\` (the CSRF check exempts bearer-authenticated requests).
+to the products route before it serves real data. A client outside the browser with a session
+cookie signs in like the page does; a header-credential client needs a credential check added to
+\`requireSignedIn\` (the CSRF check exempts header-credential requests that restored no session).
 
 ## Styling and theme
 

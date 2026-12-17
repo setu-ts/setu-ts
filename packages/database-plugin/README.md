@@ -14,9 +14,10 @@ through the service and is logged as the driver wrote it; and the scrub walks at
 so a value nested deeper survives. It is not a general log-redaction policy, and request paths
 logged by the request logger are outside it.
 
-Four adapters ship: `MemoryAdapter` (zero-dependency default), `PrismaAdapter`, `DrizzleAdapter`,
-and `MongoAdapter` (the native `mongodb` driver). The application owns the optional ORM and driver
-clients and injects them into the plugin.
+Seven built-in adapter arms ship — `memory` (the zero-dependency default), `prisma`, `drizzle`,
+`mongodb` (the native `mongodb` driver), `dynamodb`, `cosmos` and `bigtable` — plus `custom` for an
+application-supplied `IDatabaseAdapter`; D1 ships in `@setu-ts/cloudflare-plugin`. The application
+owns the optional ORM and driver clients and injects them into the plugin.
 
 ## Outbox entity schema
 
@@ -136,7 +137,7 @@ every backend supports every query.
 | `findAll(options?: FindOptions)`                                        | `Entity[]`; no matches gives `[]`                                                                                    |
 | `findOne(options?: FindOptions)`                                        | `Entity \| null`; applies a limit of one                                                                             |
 | `create(data: Partial<Entity>)`                                         | Persisted `Entity`, including generated fields                                                                       |
-| `update(id: Id, data: Partial<Entity>)`                                 | Updated `Entity`; missing record rejects                                                                             |
+| `update(id: Id, data: Partial<Entity>)`                                 | The row the adapter's update returned; missing record rejects                                                        |
 | `delete(id: Id)`                                                        | `boolean`; `false` when missing                                                                                      |
 | `updateWhere?(id: Id, where: WritePrecondition, data: Partial<Entity>)` | `Entity \| null`; `null` when missing or predicate mismatches                                                        |
 | `deleteWhere?(id: Id, where: WritePrecondition)`                        | `boolean`; `false` when missing or predicate mismatches                                                              |
@@ -165,15 +166,15 @@ numbers.
 
 `FindOptions` fields:
 
-| Field     | Type                             | Meaning                                    |
-| --------- | -------------------------------- | ------------------------------------------ |
-| `where`   | `Record<string, unknown>`        | Equality conditions                        |
-| `filter`  | `FilterExpression`               | Portable expression conjoined with `where` |
-| `orderBy` | `Record<string, OrderDirection>` | Field directions (`'asc'` / `'desc'`)      |
-| `limit`   | `number`                         | Maximum results                            |
-| `offset`  | `number`                         | Results to skip                            |
-| `select`  | `readonly string[]`              | Projected fields                           |
-| `cursor`  | `string`                         | Continuation position for `findPage`       |
+| Field     | Type                             | Meaning                                                                               |
+| --------- | -------------------------------- | ------------------------------------------------------------------------------------- |
+| `where`   | `Record<string, unknown>`        | Equality conditions                                                                   |
+| `filter`  | `FilterExpression`               | Portable expression conjoined with `where`                                            |
+| `orderBy` | `Record<string, OrderDirection>` | Field directions (`'asc'` / `'desc'`); without it, the entity's key columns ascending |
+| `limit`   | `number`                         | Maximum results                                                                       |
+| `offset`  | `number`                         | Results to skip                                                                       |
+| `select`  | `readonly string[]`              | Projected fields                                                                      |
+| `cursor`  | `string`                         | Continuation position for `findPage`                                                  |
 
 `PageOptions` is an alias of `FindOptions`. `findPage` refuses a cursor with a non-zero offset with
 `PageNormalizationError`; `findAll` is the offset/limit path and does not consume a cursor. See the
@@ -207,6 +208,12 @@ export async function readInvoices(invoices: IRepository<Invoice>): Promise<Invo
 }
 ```
 
+Without `orderBy` the resolved sort is the entity's key columns, ascending — on the memory adapter
+the framework fills a missing key with `crypto.randomUUID()`, which is not creation order; to walk
+in creation order, order by a field you set at creation, as in `orderBy: { createdAt: 'asc' }`.
+Bigtable instead reads row-key order, and DynamoDB a `Query`'s sort-key order (a `Scan` has no
+order).
+
 Check for the optional conditional method, then distinguish a mismatch from a successful write:
 
 ```typescript
@@ -222,7 +229,10 @@ export async function payInvoice(invoices: IRepository<Invoice>, id: string): Pr
 
 ## Transaction isolation
 
-Pass an isolation level when a read-modify-write needs an explicit concurrency guarantee:
+Pass an isolation level when a read-modify-write needs an explicit concurrency guarantee. Note that
+MySQL's default `repeatable-read` does not refuse a lost update: a second writer's committed row is
+invisible to the open transaction's read, and the write succeeds. Use `serializable`, or
+`updateVersioned`/`deleteVersioned`, to refuse one:
 
 ```typescript
 await db.transaction(
@@ -241,13 +251,13 @@ A nested `transaction()` call JOINS the outer transaction and cannot change its 
 for a level the outer transaction is not running at throws `NestedTransactionOptionsError` before
 the nested work runs. See [Transactions](#a-nested-transaction-joins-the-caller).
 
-| Adapter                           | Supported isolation                                                                                |
-| --------------------------------- | -------------------------------------------------------------------------------------------------- |
-| Prisma                            | PostgreSQL, MySQL, and SQL Server: all four; CockroachDB and SQLite: `serializable`; MongoDB: none |
-| Drizzle                           | All four, when its bridge is explicitly wrapped with `withIsolationSupport()`                      |
-| Memory                            | `serializable`, process-local only                                                                 |
-| MongoDB                           | None                                                                                               |
-| D1, DynamoDB, Cosmos DB, Bigtable | None; their transactional primitives are not levelled                                              |
+| Adapter                           | Supported isolation                                                                                                                                                                           |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Prisma                            | PostgreSQL, MySQL, and SQL Server: all four (MySQL's `repeatable-read` accepts a lost update; use `serializable` or `updateVersioned`); CockroachDB and SQLite: `serializable`; MongoDB: none |
+| Drizzle                           | All four, when its bridge is explicitly wrapped with `withIsolationSupport()`                                                                                                                 |
+| Memory                            | `serializable`, process-local only                                                                                                                                                            |
+| MongoDB                           | None                                                                                                                                                                                          |
+| D1, DynamoDB, Cosmos DB, Bigtable | None; their transactional primitives are not levelled                                                                                                                                         |
 
 A custom `IDatabaseAdapter` must declare `transactionIsolationLevels` before callers can request
 isolation through the database service; an omitted declaration is refused rather than silently using
@@ -283,11 +293,11 @@ export async function editArticle(
 }
 ```
 
-- A stale version throws `VersionConflictError` (`409 Conflict`, "The record was changed after it
-  was read. Reload it and try again."); a missing record throws `EntityNotFoundError`
-  (`404 Not Found`). With `errorHandler` registered both are served as Problem Details, with no id
-  or version in the body's `detail`. Pass `{ entity: 'Article' }` to have the errors carry the
-  entity for your logs.
+- Outside a transaction, a stale version throws `VersionConflictError` (`409 Conflict`, "The record
+  was changed after it was read. Reload it and try again."); a missing record throws
+  `EntityNotFoundError` (`404 Not Found`). With `errorHandler` registered both are served as Problem
+  Details, with no id or version in the body's `detail`. Pass `{ entity: 'Article' }` to have the
+  errors carry the entity for your logs.
 - The helper owns the version field (default `version`, or `{ field: 'lockVersion' }`): `data` must
   not set it, the expected version must be a non-negative safe integer, and both are refused before
   any I/O. `create` does not stamp a first version — include `version: 1` yourself.
@@ -348,7 +358,10 @@ export async function editArticle(
   any read when the calls run one after another; two concurrent calls on one row may both read, and
   the second is refused when it buffers) (`CosmosTransactionScopeError`,
   `BigtableTransactionScopeError`, and on DynamoDB the existing one-write-per-key refusal). A
-  Bigtable conditional write must be the unit of work's only write.
+  Bigtable conditional write must be the unit of work's only write. Inside a transaction on MongoDB,
+  and on SQL at `repeatable-read` or `serializable`, a lost race raises `SerializationConflictError`
+  (`409`, safe to retry the whole transaction) from the conflicting write, so one retry loop catches
+  both shapes.
 - On a miss the record is read once to choose the error, so a delete that lands in between is
   reported as not found.
 - An invalid expected version (a missing `?version` read with `Number(...)` is `NaN`) or a payload
@@ -1069,10 +1082,9 @@ either an `endpoint`/`key` pair or a `client`; `type: 'bigtable'` requires `inst
 union**, so omitting one is a compile error rather than a startup throw. Three arms carry their own
 option bag rather than the shared `DatabaseAdapterOptions`: the `'mongodb'` arm its
 `MongoAdapterOptions` — see [the MongoDB backend](#the-mongodb-backend) below — the `'cosmos'` arm
-its `CosmosAdapterOptions`, see [the Azure Cosmos DB backend](#the-azure-cosmos-db-backend), and the
-`'dynamodb'` arm its `DynamoAdapterOptions` (see the `DynamoDB backend` section of
-[PUBLIC_API.md](https://github.com/setu-ts/setu-ts/blob/main/PUBLIC_API.md#dynamodb-backend-dynamodb-arm)),
-and the `'bigtable'` arm its `BigtableAdapterOptions` — see
+its `CosmosAdapterOptions`, see [the Azure Cosmos DB backend](#the-azure-cosmos-db-backend), the
+`'dynamodb'` arm its `DynamoAdapterOptions`, see [the DynamoDB backend](#the-dynamodb-backend), and
+the `'bigtable'` arm its `BigtableAdapterOptions` — see
 [the Cloud Bigtable backend](#the-cloud-bigtable-backend).
 
 | `options` field      | Type                      | Default | Read by                                                                                                                                                              |
@@ -1241,6 +1253,13 @@ read-back sees committed data, which a later writer may already have changed. Th
 `warn` per adapter at `connect()` saying so. A `create` that needs `$returningId()` is refused
 there, since an empty result could not be rolled back.
 
+### Prisma on MySQL
+
+Prisma serves MySQL through Prisma's `@prisma/adapter-mariadb` driver adapter, passed as `adapter`;
+its pool argument is a mariadb `PoolConfig`. Keep the driver's `foundRows` default on, so a
+conditional write's affected-row count reads matched rows (see
+[Optimistic locking](#optimistic-locking)).
+
 ### Nested JSON path filters
 
 A `filter` whose `field` is a path array (`['profile', 'city']`) addresses inside a JSON column, and
@@ -1338,6 +1357,80 @@ freely selected generic cannot claim another database's transaction surface. Use
 intentionally exposes only Drizzle's transaction-safe callback surface. Memory, Prisma, and custom
 services throw an error naming their configured adapter. Objects not created by this plugin throw an
 invalid-scope error.
+
+### The DynamoDB backend
+
+`DynamoAdapter` is a key-value backend over the native AWS SDK v3 client
+(`@aws-sdk/client-dynamodb`):
+
+```typescript
+import { DatabasePlugin } from '@setu-ts/database-plugin';
+
+export const database = DatabasePlugin({
+  type: 'dynamodb',
+  options: {
+    region: 'us-east-1',
+    // `endpoint` addresses the local emulator in development and tests; absent
+    // in production, where the SDK's own endpoint resolution applies.
+    entities: { Order: { partitionKey: 'tenantId', sortKey: 'orderId' } },
+  },
+});
+```
+
+`DynamoAdapterOptions` is a **union of two arms**: one requires `region` (with an optional
+`endpoint` — the emulator address — and `credentials`), the other requires `client`, an
+already-constructed client behind the structural `IDynamoClient` facade. Supplying neither is a
+compile error rather than a `connect()` throw; when `client` is present the lazy
+`import('@aws-sdk/client-dynamodb')` never runs. The adapter owns marshalling and deliberately does
+not use `lib-dynamodb`'s `DocumentClient`: DynamoDB has no date type, so the encoding of a `Date`
+comparison is the mapping's decision, and a DynamoDB `N` is an arbitrary-precision decimal that
+`Number()` degrades.
+
+`entities` maps each entity to its table and key
+(`{ table?, partitionKey, sortKey?, indexes?, dateAttributes? }`); an unmapped entity uses its own
+name as the table and `'id'` as the partition key. A scalar key is accepted only for a
+partition-only entity — against a sort-keyed entity it is refused by name, because a `GetItem`
+carrying only the partition key is a server-side `ValidationException`. A composite-key record is
+projected down to exactly the resolved key columns, and a record missing a column, or carrying an
+empty-string value, is refused by name. The key map itself is order-insensitive — the opposite of a
+Mongo compound `_id` subdocument.
+
+Both single-row writes are conditional, because the unguarded forms violate the `IDataSource`
+contracts silently: `create` carries `attribute_not_exists(<partitionKey>)` (an unguarded `PutItem`
+on an existing key silently overwrites the item and drops every attribute absent from the new one),
+`update` carries `attribute_exists(<partitionKey>)` with `ReturnValues: 'ALL_NEW'` (an unguarded
+`UpdateItem` on a missing key upserts a ghost item), and `delete` reads `ReturnValues: 'ALL_OLD'`
+for its boolean — no read-before-delete round trip.
+
+The access path is resolved from the caller's query: an equality on the entity's partition key (or
+on a configured index's partition key, selecting that GSI) is a `Query`; everything else is a
+`Scan`, because a `Query` without a partition-key equality is a server-side `ValidationException`.
+Every predicate not folded into the key condition becomes a `FilterExpression`, and every attribute
+name is aliased through a generated placeholder, so a reserved word like `status` cannot reach the
+server raw. A non-empty `select` is pushed down as a `ProjectionExpression` (repeated and empty
+field names are dropped first, because DynamoDB refuses a projection naming one path twice and
+refuses an empty attribute name outright); push-down is safe for cursor paging, since
+`LastEvaluatedKey` is computed independently of the projection. `orderBy` is served only when it
+names exactly the resolved access path's sort key (as `ScanIndexForward`); a non-key or multi-field
+`orderBy`, and a non-zero `offset`, are refused by name with `UnsupportedQueryFeatureError` — the
+SDK accepts and silently discards both, so forwarding one would return confidently wrong rows.
+
+Pagination is the server's own continuation token carried inside the portable cursor codec:
+`nextCursor` is non-`null` exactly when the response carried a `LastEvaluatedKey`, never derived
+from `rows.length`, because `Limit` is applied before `FilterExpression` and a filtered page can
+return fewer rows than the limit, or zero, and still not be the last. A bounded fill loop
+(`maxPageFetches`, default `10`) keeps fetching while a page is short and a token remains; at the
+bound it returns what it has with a non-`null` cursor. The option must be a positive integer,
+validated at construction: `Infinity` would silently remove the very bound it imposes and `NaN`
+would collapse the loop to a single server page — neither raises on its own. `count()` loops to
+exhaustion for the same reason. A `Date` comparison must be declared per attribute
+(`dateAttributes: { createdAt: 'iso' | 'epochMs' }`) or it is refused by name naming the option.
+Transactions buffer writes and flush them as one `TransactWriteItems` at commit — refused by name
+past 100 items, or on two operations for one item key — and reads inside a transaction see committed
+state, not the buffer (documented rather than emulated). Plain writes inside a unit of work pre-read
+the current item; see [DynamoDB buffered pre-reads](#dynamodb-buffered-pre-reads). `IDynamoClient`
+and `DynamoSdkModule` are the exported injection seam; the internal expression builder, marshaller
+and access-path resolver are not exported.
 
 ## The MongoDB backend
 
@@ -2017,10 +2110,10 @@ Branding the constructor unconditionally made a blank `columnFamily` — a value
 answer every request
 `501 "Query feature 'mapping' is not supported by the 'bigtable' database adapter."`, which is a lie
 twice over. The split is an allowlist of `feature` values (`attribute-value`, `composite-key`,
-`cursor-pagination`, `key`, `nested-path`, `offset`, `order-by`/`orderBy`, `row-key`, `update`);
-`mapping`, `endpoint`, `date-encoding` and `transaction` are excluded, and **an unclassified value
-is not branded** — so a feature name added later keeps its masked `500` until someone decides
-otherwise.
+`conditional-write`, `cursor-pagination`, `key`, `nested-path`, `offset`, `order-by`/`orderBy`,
+`row-key`, `update`); `mapping`, `endpoint`, `date-encoding` and `transaction` are excluded, and
+**an unclassified value is not branded** — so a feature name added later keeps its masked `500`
+until someone decides otherwise.
 
 The transaction and concurrency errors (`MongoTransactionUnavailableError`,
 `CosmosTransactionScopeError`, `CosmosConcurrentModificationError`, `BigtableTransactionScopeError`)
@@ -2047,15 +2140,18 @@ outcome is unknown and a retry of a write must be idempotent. A connection lost 
 answered the same way for the same reason, but its message says the connection closed before the
 call completed, so the log does not claim a bound fired (since 0.13.0).
 
-| Adapter                  | The driver's own call bound                                                                                                                  | Status                         |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| Drizzle on node-postgres | Set `query_timeout` and `connectionTimeoutMillis` on the `Pool` you pass Drizzle                                                             | **verified** (M113g)           |
-| Prisma                   | no per-call option; Prisma 7 runs over a driver adapter, so set that driver's bound (for `@prisma/adapter-pg`, the same `pg` `Pool` options) | **unverified**                 |
-| MongoDB                  | `MongoClient`'s `timeoutMS` (client-side operation timeout), or a per-operation `maxTimeMS`                                                  | **unverified**                 |
-| DynamoDB                 | `requestTimeoutMs`, default 15 000 ms: an `abortSignal` on every `send`                                                                      | **set by the plugin** (0.14.0) |
-| Cosmos DB                | `requestTimeoutMs`, default 15 000 ms: an `abortSignal` in the request options of every call                                                 | **set by the plugin** (0.14.0) |
-| Bigtable                 | `requestTimeoutMs`, default 15 000 ms: `gaxOptions.timeout` on every read and conditional write, and a whole-read deadline                   | **set by the plugin** (0.14.0) |
-| D1                       | none the binding exposes; only the platform's own query limits apply                                                                         | **unverified**                 |
+| Adapter                                     | The driver's own call bound                                                                                                                                                                                           | Status                         |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| Drizzle on node-postgres                    | Set `query_timeout` and `connectionTimeoutMillis` on the `Pool` you pass Drizzle                                                                                                                                      | **verified** (M113g)           |
+| Drizzle on mysql2                           | no pool acquire-wait timeout; bound the pool with `queueLimit` (beside `waitForConnections`), and a call with the per-query `timeout` option — `connectTimeout` bounds only new connections                           | **unverified**                 |
+| Prisma                                      | no per-call option; Prisma 7 runs over a driver adapter, so set that driver's bound (for `@prisma/adapter-pg`, the same `pg` `Pool` options)                                                                          | **unverified**                 |
+| Prisma on MySQL (`@prisma/adapter-mariadb`) | the pool config's `acquireTimeout` bounds the acquire wait (default 10 s); a wait that expires surfaces as mariadb `45028`, classified `DatabaseUnavailableError` (503), and the pool config carries a `queryTimeout` | **unverified**                 |
+| libsql                                      | none verified                                                                                                                                                                                                         | **unverified**                 |
+| MongoDB                                     | `MongoClient`'s `timeoutMS` (client-side operation timeout), or a per-operation `maxTimeMS`                                                                                                                           | **unverified**                 |
+| DynamoDB                                    | `requestTimeoutMs`, default 15 000 ms: an `abortSignal` on every `send`                                                                                                                                               | **set by the plugin** (0.14.0) |
+| Cosmos DB                                   | `requestTimeoutMs`, default 15 000 ms: an `abortSignal` in the request options of every call                                                                                                                          | **set by the plugin** (0.14.0) |
+| Bigtable                                    | `requestTimeoutMs`, default 15 000 ms: `gaxOptions.timeout` on every read and conditional write, and a whole-read deadline                                                                                            | **set by the plugin** (0.14.0) |
+| D1                                          | none the binding exposes; only the platform's own query limits apply                                                                                                                                                  | **unverified**                 |
 
 Inside `service.transaction(...)` the bound applies twice. The timed-out statement rejects after
 `query_timeout`, and the `ROLLBACK` that follows waits behind it on the same connection until its

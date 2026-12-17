@@ -2274,6 +2274,101 @@ describe('the generated report job', () => {
       );
     });
 
+    describe('a class-based ws-route gateway joins and broadcasts like the functional route', () => {
+      const hasNpm = spawnSync('npm', ['--version']).status === 0;
+      const noNpm = !hasNpm && process.env['CI'] !== 'true';
+
+      /** Resolves once the socket is open, or rejects on error. */
+      function opened(socket: WebSocket): Promise<void> {
+        return new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('timed out waiting for open')), 5000);
+          socket.onopen = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          socket.onerror = () => {
+            clearTimeout(timer);
+            reject(new Error('socket errored before opening'));
+          };
+        });
+      }
+
+      /** Resolves with the next inbound frame. */
+      function nextMessage(socket: WebSocket): Promise<string> {
+        return new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('timed out waiting for message')), 5000);
+          socket.onmessage = (event: MessageEvent) => {
+            clearTimeout(timer);
+            resolve(String(event.data));
+          };
+          socket.onerror = () => {
+            clearTimeout(timer);
+            reject(new Error('socket errored before the frame arrived'));
+          };
+        });
+      }
+
+      it(
+        'g ws-route in a class-based scaffold injects the websocket service and relays one frame',
+        { skip: noNpm, timeout: 900_000 },
+        async () => {
+          // V13-160 (D2): the class-based template must produce a working room —
+          // proved here where a type-check cannot see the wiring, by two real
+          // clients exchanging one frame through the generated gateway.
+          expect(await run(['new', 'shop', '--template', 'class-based'])).toBe(0);
+          const project = `${root}/shop`;
+          expect(await run(['add', 'websocket', '--dir', project])).toBe(0);
+          expect(await run(['g', 'ws-route', 'chat', '--dir', project])).toBe(0);
+          const gateway = await nodeFs.readFile(
+            `${project}/src/ingress/chat-ws-route.ingress.ts`,
+            'utf8',
+          );
+          expect(gateway).toContain('@Inject(CAPABILITIES.WEBSOCKET)');
+          expect(gateway).toContain('this.websocket.room(room).add(connection);');
+          expect(gateway).toContain(
+            'this.websocket.room(room).broadcast(data, { except: connection });',
+          );
+          const overlay = await startOverlay();
+          try {
+            const installed = await npmInstall(project, overlay);
+            expect(installed.code, installed.output).toBe(0);
+            const checked = await npmRun(project, 'check');
+            expect(checked.code, checked.output).toBe(0);
+            const built = await npmRun(project, 'build');
+            expect(built.code, built.output).toBe(0);
+            const booted = await withNodeServer(project, async (origin) => {
+              const port = new URL(origin).port;
+              const alice = new WebSocket(`ws://127.0.0.1:${port}/ws/chat?room=r1`);
+              const bob = new WebSocket(`ws://127.0.0.1:${port}/ws/chat?room=r1`);
+              try {
+                await Promise.all([opened(alice), opened(bob)]);
+                const heardByBob = nextMessage(bob);
+                let aliceHeardOwnEcho = false;
+                alice.onmessage = () => {
+                  aliceHeardOwnEcho = true;
+                };
+                alice.send('hi room');
+                // The other member of the room receives the frame...
+                expect(await heardByBob).toBe('hi room');
+                // ...and after the event loop turns over, the sender has heard
+                // nothing — the broadcast excludes it. Without `except` the echo
+                // would already be in Alice's socket buffer.
+                await new Promise((resolve) => setTimeout(resolve, 250));
+                expect(aliceHeardOwnEcho).toBe(false);
+              } finally {
+                alice.close();
+                bob.close();
+              }
+              return true;
+            });
+            expect(booted.result, booted.output).toBe(true);
+          } finally {
+            await overlay.close();
+          }
+        },
+      );
+    });
+
     describe('a scaffolded project configures itself from a dotenv file', () => {
       it('emits an ignored dotenv file beside a tracked example', async () => {
         expect(await run(['new', '--runtime', 'deno', 'shop', '--template', 'rest'])).toBe(0);

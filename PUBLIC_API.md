@@ -232,9 +232,8 @@ function createApplication(options?: ApplicationOptions): Application;
 
 interface ApplicationOptions {
   plugins?: IPlugin[];
-  onError?: (error: Error, ctx: RequestContext) => void;
-  onRequest?: (ctx: RequestContext) => void | Promise<void>;
-  onResponse?: (ctx: RequestContext) => void | Promise<void>;
+  diagnostics?: KernelDiagnosticsOptions;
+  versioning?: VersioningStrategy;
 }
 
 interface Application {
@@ -3017,6 +3016,8 @@ The cursor is opaque and carries a fingerprint of the sort it was minted under, 
 under a different `orderBy` is refused rather than served a silently wrong page. The resolved sort
 always ends in the entity's key columns: over rows sharing a sort value, a walk without that
 tiebreaker silently **loses rows** — measured at four of six against live PostgreSQL and MongoDB.
+Without `orderBy` at all, the resolved sort is the entity's key columns ascending — on the memory
+adapter, random-UUID keys, which are not creation order.
 
 `ORDER BY` on a `Date` column requires the `Date` arm of the ordered comparison, which is why that
 widening ships alongside. Cloudflare D1 refuses a `Date` by name: SQLite has no date type, so the

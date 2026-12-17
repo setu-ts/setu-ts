@@ -405,8 +405,8 @@ output: exit 0 when current, 1 when missing, different, or generation fails (dri
 differing line); usage errors exit 2. `setu add sdk` adds `client` and `client:check` scripts (Deno
 tasks) without changing existing scripts or adding the drift gate to `check`.
 
-Full-stack documents currently include page and asset routes until M130; configure OpenApiPlugin's
-`exclude` option to omit those paths. See the
+Full-stack page and asset routes are left out of the document — the `react-router-plugin` owner and
+the `/__vite/*` dev proxy. OpenApiPlugin's `exclude` option adds more. See the
 [CLI guide](https://setu-ts.dev/docs/cli/#typed-client-setu-client).
 
 ## Encrypted credentials
@@ -804,8 +804,10 @@ application-local `src/hooks/use-<name>.ts` React hook that imports `createSseCl
 with `setu add sdk` before generating the hook. React belongs to the consuming application, never a
 published Setu package.
 
-`setu generate ws-route <name>` writes a WebSocket plugin under `src/plugins/`. It registers an
-exact `/ws/<name>` route, joins the requested room, and broadcasts to other members.
+`setu generate ws-route <name>` writes a WebSocket plugin under `src/plugins/` — in a class-based
+project, a `@Gateway` ingress class under `src/ingress/` that takes the websocket service through
+`@Inject(CAPABILITIES.WEBSOCKET)`. Either shape registers an exact `/ws/<name>` route, joins the
+requested room, and broadcasts to other members.
 
 Generated HTTP artifacts register through `registerGeneratedRoutes(app.router, app.services)`;
 regenerated barrels also accept older one-argument route registrars.
@@ -938,9 +940,11 @@ questions the same way.
 
 Non-interactive by construction in three layers: `runCli`'s dependency bundle takes prompting as an
 OPTIONAL `ask` member no programmatic caller passes; the installed executable supplies it only when
-stdin is a terminal and `CI` is unset, empty, or `0`/`false` in any letter case; and the reader
-answers `null` once input ends. All three fail closed to the documented defaults. `--yes` is the
-explicit escape hatch.
+stdin is a terminal and `CI` is unset, empty, or `0`/`false` in any letter case, so the documented
+defaults apply only when there is no terminal or `CI` is set; and end of input (Ctrl+D), an
+interrupt or a stream error reads as `null`, which cancels the run with
+`Cancelled; nothing was written.` and exit `130` — never "take the defaults". `--yes` (or `-y`) is
+the explicit escape hatch: it takes every default of `new` and `add` and asks nothing.
 
 ## Not yet supported
 

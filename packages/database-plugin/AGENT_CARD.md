@@ -37,8 +37,8 @@ await db.transaction((uow) =>
 
 ## Behaviour
 
-- SQL outboxes need nullable text `baggage` in both table and registered entity.
-- Memory adapter data is lost at exit.
+- SQL outboxes need nullable text `baggage` in table and entity.
+- Memory data is lost at exit.
 - `findById`/`findOne` return `null` if absent.
 - Only unit-of-work repositories join the transaction. Nested `db.transaction` joins it too; an
   inner throw marks it rollback-only. Watched outer writes open a transaction or throw
@@ -54,8 +54,9 @@ await db.transaction((uow) =>
 - Other types: prisma, drizzle, mongodb, dynamodb, cosmos, bigtable, custom.
 - `name` names a token; `readiness`: migrations.
 - `createDatabaseTenantRegistry()` feeds multi-tenancy `tenants`.
-- `findAll` filters and orders; `findPage` pages by cursor.
+- `findAll` filters and orders; `findPage` pages by cursor; without `orderBy`, keys ascending
+  (memory: UUIDs).
 - `encryption` encrypts fields; only `blindIndex` equality finds them; change events show
   `'[encrypted]'`.
-- `stamps` stamps `createdAt`/`updatedAt` (+`*By` with `actor`) per listed entity's table; create
-  overwrites and update strips creation stamps.
+- `stamps` stamps `createdAt`/`updatedAt` (+`*By` with `actor`) per listed entity; create overwrites
+  and update strips creation stamps.

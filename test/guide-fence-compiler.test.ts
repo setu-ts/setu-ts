@@ -147,9 +147,10 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
   'docs/how-it-fits-together.md': {
     // Startup order, the registry-versus-container split and the test
     // overrides, each with a compiling example.
-    total: 4,
-    ts: 4,
-    compile: 4,
+    // M143n: +1 for the outbound propagation interceptor (V13-226).
+    total: 5,
+    ts: 5,
+    compile: 5,
     external: 0,
     pseudocode: 0,
     skipped: 0,
@@ -335,9 +336,11 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // Credentials file: +1 skipped shell fence in docs/cli.md (`setu credentials init`).
   // M144: +2 skipped fences in docs/cli.md (the pointer-lines text fence and the
   // `setu check --json` JSON example output).
-  total: 378,
-  ts: 275,
-  compile: 242,
+  // M143n: +1 compiling fence in docs/how-it-fits-together.md (the outbound
+  // propagation interceptor, V13-226).
+  total: 379,
+  ts: 276,
+  compile: 243,
   external: 33,
   pseudocode: 0,
   skipped: 103,

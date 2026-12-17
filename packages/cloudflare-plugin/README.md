@@ -943,5 +943,6 @@ create and bill an object.
 D1 `create`, `update` and `updateWhere` refuse invalid payload identifiers or unknown payload
 columns with `UnknownPayloadFieldError` from `@setu-ts/common` (400). The SQLite unknown-column
 mapping applies only when the reported column belongs to the payload; precondition-column errors
-keep their existing behavior. A STRICT-table type refusal becomes `InvalidFieldValueError` (400).
-Both HTTP details are fixed and contain no field names or supplied values.
+keep their existing behavior. On an ordinary table SQLite's type affinity stores a wrong-typed value
+as written; a `STRICT` table is what turns a type refusal into `InvalidFieldValueError` (400). Both
+HTTP details are fixed and contain no field names or supplied values.

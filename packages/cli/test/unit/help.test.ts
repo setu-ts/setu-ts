@@ -104,10 +104,13 @@ describe('help output', () => {
     expect(text).toContain(listQueues().join(' | '));
   });
 
-  it('documents --yes as the escape hatch', async () => {
+  it('documents --yes as the escape hatch taking every `new` and `add` default', async () => {
+    // V13-178: `add` prompts for its backends too, so the top-level line names
+    // both commands rather than `new` alone.
     const text = await helpText(['new', '--help']);
     expect(text).toContain('--yes, -y');
     const top = await helpText(['--help']);
     expect(top).toContain('--yes, -y');
+    expect(top).toContain('Take every `new` and `add` default and ask nothing');
   });
 });

@@ -203,7 +203,9 @@ const READMES: Readonly<Record<string, number>> = {
   // M149: +1 for the createDatabaseNotificationStore example (the SQL table
   // fence beside it is not compilable and does not count).
   // Write stamps: +1 for the DatabasePlugin({ stamps }) example.
-  'packages/database-plugin/README.md': 25,
+  // M143n: +1 for the DynamoDB backend example (V13-250 moved the arm section
+  // into the README; the fence keeps the PUBLIC_API wording).
+  'packages/database-plugin/README.md': 26,
   // M149: +1 for the store-channel and inbox example.
   'packages/notification-plugin/README.md': 4,
   // M143l: +1 for the `documents` + `swagger` (urls/primaryName/persistAuthorization) example.

@@ -60,8 +60,8 @@ version or timestamp in the header.
 Exit 0 means a successful write, dry-run, or current check. Exit 1 means a missing or stale client,
 or a document/generation failure; the message distinguishes them and names `setu client` to
 regenerate. Invalid usage exits 2; interruption exits 130 (SIGINT), 143 (SIGTERM) or 129 (SIGHUP).
-Full-stack page and asset operations remain in the document until M130; use OpenApiPlugin's
-`exclude` option when needed.
+Full-stack page and asset routes are left out of the document (the `react-router-plugin` owner and
+`/__vite/*`); OpenApiPlugin's `exclude` option adds more.
 
 ## Install
 
@@ -391,9 +391,11 @@ option's value, or Enter for the default. `setu add` asks its backend questions 
 
 It fails closed in three layers, so scripts, CI and editors are never blocked: programmatic callers
 pass no prompter at all; the installed executable supplies one only when stdin is a terminal and
-`CI` is unset, empty, or `0`/`false` in any letter case; and its line reader resolves `null` when it
-cannot read, which ends the question unanswered. `--yes` (or `-y`) is the explicit escape hatch:
-take every default and ask nothing.
+`CI` is unset, empty, or `0`/`false` in any letter case, so the documented defaults apply only
+without a terminal or with `CI` set; and end of input (Ctrl+D), an interrupt or a stream error reads
+as `null`, which cancels with `Cancelled; nothing was written.` and exit `130` rather than taking
+the defaults. `--yes` (or `-y`) is the explicit escape hatch: it takes every default of `new` and
+`add` and asks nothing.
 
 ## Generating code
 

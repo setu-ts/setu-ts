@@ -38,18 +38,19 @@ export function registerDeployRoutes(router: IRouterApi): void {
   both to build an `ioredis` pair. node-redis:
   `client: nodeRedisClient(url), subscriber: nodeRedisClient(url)`.
 - Once the backplane installs its connected pair, any close UNSUBSCRIBEs then QUITs both clients
-  (disconnect on failed QUIT), even after a later plugin fails or `app.stop()` cancels application
-  start. Retry with a new app and clients.
+  (disconnect on failed QUIT), even after a later plugin fails or `app.stop()` cancels start. Retry
+  with a new app and clients.
 - Failed/cancelled/timed-out backplane opens never QUIT/disconnect injected clients; own
   listeners/watches come off, and late subscriptions are undone unless a newer open uses the
-  subscriber. Owned clients force-close on cancelled SUBSCRIBE, even with a finite bound.
+  subscriber. Owned clients force-close on cancelled SUBSCRIBE.
 - Replicas share `topic` (default `setu-ts.realtime`); generated `origin` prevents self-replay.
-- WebSocket/SSE broadcasts fan out; membership stays local. Outages keep health up and local
-  delivery working; inspect `data.reachable`.
-- `commandTimeoutMs` (default 15000 ms, 0 disables) bounds built commands and injected connect +
-  first subscribe; injected open expiry is `BackendUnavailableError`. Injected commands after
-  connect keep their own settings. Timed-out publishes may arrive. Cancelling application start
-  during open ends waits without late service/health registration.
+- Broadcasts fan out; membership stays local; the indicator stays `up` in an outage. On
+  `'messaging'` a broker outage takes `/ready` to 503 (`readiness.exclude` opts out); inspect
+  `data.reachable`.
+- `commandTimeoutMs` (default 15000 ms, 0 off) bounds built commands and injected connect + first
+  subscribe; injected open expiry is `BackendUnavailableError`. Injected commands after connect keep
+  their own settings. Timed-out publishes may arrive. Cancelling start during open ends waits
+  without late service/health registration.
 
 ## Options
 

@@ -12,7 +12,7 @@ restarted server finishes. [Examples](./examples.md#durable-agent) walks through
 ## Install and register
 
 ```sh
-pnpm add @setu-ts/agent-runs-plugin @setu-ts/database-plugin @setu-ts/idempotency-plugin ai@^7.0.159
+pnpm add @setu-ts/agent-runs-plugin @setu-ts/database-plugin @setu-ts/idempotency-plugin @setu-ts/auth-plugin @setu-ts/messaging-plugin @ai-sdk/openai-compatible ai@^7.0.159 zod
 ```
 
 This complete route composition accepts a model chosen by the application. Replace the memory
@@ -68,11 +68,12 @@ run, is the same 404 as a missing id. `get` supplies status, rebuilt messages an
 for a page reload. Input messages may be `user` or `assistant`; the system prompt belongs to the
 definition's `system`, and a `system` message is refused at `start`. Their parts pass through except
 tool parts (`tool-call`, `tool-result`, `tool-approval-*`), and `role: 'tool'` messages are dropped.
-`image` and `file` parts survive a JSON round trip, so their `data` must already be a JSON value: a
-base64 string or a URL. A `Uint8Array` becomes an index-keyed object, not bytes. The whole encoded
-input counts against `maxInputBytes` (default 262144; over it, `start` is refused with 413). A
-tool's result reaches the model as `{ type: 'json' }` or `{ type: 'error-text' }`, so a tool cannot
-return an image to the model as an image.
+`image` and `file` parts survive a JSON round trip, so an image part's `image` field and a file
+part's `data` field must already be JSON values: a base64 string or a URL. A `Uint8Array` becomes an
+index-keyed object, not bytes. The whole encoded input counts against `maxInputBytes` (default
+262144; over it, `start` is refused with 413). A tool's result reaches the model as
+`{ type: 'json' }` or `{ type: 'error-text' }`, so a tool cannot return an image to the model as an
+image.
 
 ## Tools and approvals
 

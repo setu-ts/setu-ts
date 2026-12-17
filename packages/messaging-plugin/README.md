@@ -1202,6 +1202,12 @@ The suffix guard locks out a topic that predates this policy — a live `orders.
 version suffix cannot be expressed as a definition. The raw `broker.publish` / `broker.subscribe`
 surface is unchanged and remains the documented route for such a topic.
 
+During the window, a consumer subscribed to **both** versions applies each business event twice:
+each version is its own publish, so each carries its own envelope id, and the inbox key includes the
+topic, so the inbox cannot see them as duplicates. Either subscribe a consumer to one version only
+for the window, or de-duplicate in the handler by a business key, or by the envelope's
+`aggregateId` + `aggregateVersion`.
+
 ### What the publisher does NOT do
 
 `publishIntegrationEvent` never runs `parse`. The parser is a narrowing function `unknown → T`, and
@@ -1888,7 +1894,9 @@ At-least-once delivery means duplicates by design: an outbox relay that crashes 
 sends the row again, and every broker redelivers after a lost acknowledgement. The inbox records
 each event a consumer applied, keyed by `(consumer, topic, envelope id)`, in the SAME database
 transaction as the handler's own writes. A duplicate delivery is acknowledged without running the
-handler; a handler that fails leaves no record, so the redelivery runs it again.
+handler; a handler that fails leaves no record, so the redelivery runs it again. A dual-published
+version pair is not deduplicated — each version's publish mints its own envelope id and the key
+includes the topic, so a consumer subscribed to both versions applies each event twice.
 
 ```typescript
 import { createApplication } from '@setu-ts/kernel';
