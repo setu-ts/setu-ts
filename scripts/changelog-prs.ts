@@ -432,7 +432,7 @@ export async function mergedPullRequests(
   const log = await git(['log', '--merges', '--format=%H%x1f%s%x1f%b%x1e', `${previousTag}..HEAD`]);
   const merged: MergedPullRequest[] = [];
   // A feat, fix, hotfix, docs or chore PR merged with a merge commit: its branch commits are its
-  // own, so a commit GitHub made there (a web-editor edit) is not a squash merge. So is such a
+  // own, so a commit GitHub made there (a web-editor edit) with no `(#N)` is not refused. So is such a
   // PR a CI run checks out (`Merge <head> into <base>`), whose commits are not merged yet; a release
   // or back-merge PR's test merge exempts nothing, as it carries develop's or main's squashes.
   const branchMerges: string[] = [];
@@ -466,10 +466,11 @@ export async function mergedPullRequests(
   let insideBranchMerge: Set<string> | undefined;
   for (const line of squashLog.split('\n')) {
     const [hash, committer, subject] = line.split('\x1f');
-    // Known limit, kept because it fails closed: a suggestion applied in GitHub's editor whose
-    // subject ends in an issue's `(#N)`, inside a PR merged with a merge commit, reads as PR N and
-    // asks for an entry naming it. Reword such a commit before its branch merges. Skipping every
-    // commit inside a merged branch instead would hide develop's squashes a hotfix pulled in.
+    // Known limit: a suggestion applied in GitHub's editor whose subject ends in `(#N)`, inside a
+    // PR merged with a merge commit, reads as PR N. For an issue's number that asks for an entry
+    // naming it when the commit changed published source; for a merged PR's number it can take
+    // the place of that PR's own title. Reword such a commit before its branch merges. Skipping
+    // every commit inside a merged branch instead would hide develop's squashes a hotfix pulled in.
     const parsed = parseSquashCommit(subject ?? '', committer ?? '');
     if (parsed === null) {
       // GitHub committed it outside any branch a PR merged with a merge commit, which is where a
