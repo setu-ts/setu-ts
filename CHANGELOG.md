@@ -1159,11 +1159,11 @@ All notable changes to this project are documented here. The format follows
   stdout empty; the refusal on stderr and exit status `1` are unchanged.
 - **cli** (!38) — `setu check` fails with the manifest's refusal when `setu.workspace.json` becomes
   unusable after the members were read, instead of skipping the root brief and passing.
-- **cli** (!MR) — `setu check` also fails with `Cannot read <path>: absent` when
+- **cli** (#624) — `setu check` also fails with `Cannot read <path>: absent` when
   `setu.workspace.json` is deleted after the members were read in a workspace root that declares no
   workspace (no `workspaces` key in `package.json`, no `workspace` key in `deno.json` or
   `deno.jsonc`), instead of passing without the root brief.
-- **cli** (!MR) — `setu sync` names the refusal when `setu.workspace.json` becomes unusable after
+- **cli** (#624) — `setu sync` names the refusal when `setu.workspace.json` becomes unusable after
   the members were synced, instead of exiting `1` without a message, and fails with
   `Cannot read <path>: absent` when it is deleted in a root that declares no workspace, instead of
   exiting `0` without regenerating the root's files.
