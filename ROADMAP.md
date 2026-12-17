@@ -18611,6 +18611,90 @@ acknowledgement over a real socket; every changed file at the 90% per-file bar; 
 
 ---
 
+## Milestone 151: Outbound Requests to User-Supplied URLs, and Webhooks
+
+**Package(s):** `packages/runtime` (a new `ipaddr.js` dependency), additive `packages/common`, a new
+example `apps/webhooks`, the CLI's example catalog in `packages/cli`, and docs. Release not yet
+assigned.
+
+**Source:** maintainer decisions of 2026-12-17. Outbound webhooks are built from existing plugins
+and shown in an example app rather than shipped as a plugin; the one piece every application would
+otherwise get wrong, refusing requests to internal addresses, is owned by the framework.
+
+**The problem.**
+
+- **Nothing refuses a request to an internal address.** An application that fetches a URL a user or
+  a tenant supplied (a webhook endpoint, a callback, a link preview) can be made to call
+  `169.254.169.254`, a loopback port or a private service. The only related code,
+  `isLoopbackAddress` in `packages/auth-plugin/src/utils/loopback.ts`, recognises loopback names.
+- **A check before the request is not a guard.** Resolving the name, checking the addresses, then
+  fetching by name lets the second lookup return a different address (DNS rebinding). The check
+  holds only inside the connection's own lookup, on the address the socket uses. A host written as
+  an IP literal never reaches that lookup, so it is checked before connecting.
+- **The built-in `fetch` has no such hook on Bun or Deno.** Neither `Deno.createHttpClient` nor
+  Bun's `fetch` accepts a lookup or a dispatcher, and a dispatcher-based guard passed to Bun's
+  `fetch` is ignored: a probe on 2026-12-17 reached a loopback server through a public name on Bun
+  1.4.5. The same probe showed that a `lookup` on `node:http`/`node:https` requests is called once
+  per connection, and decides the address, on Node 24.22, Deno 2.9.6 and Bun 1.4.5.
+- **Sending webhooks has no recipe.** `docs/webhooks.md` covers receiving them only, in an
+  illustrative signature format of its own.
+
+**Decisions.**
+
+- **D1 — Setu builds the guard** on `node:http`/`node:https` in `packages/runtime`, rather than
+  adopting a dispatcher-based library (Node and Deno only, fails open on Bun) or requiring an egress
+  proxy everywhere. Workers keep plain `fetch`: the platform refuses private, loopback and
+  link-local targets itself.
+- **D2 — Standard Webhooks in both directions**, through the `standardwebhooks` library in the
+  example and in `docs/webhooks.md`, replacing the guide's own format.
+- **D3 — Addresses are classified by an allow-list on `ipaddr.js`:** IPv4 only when it is `unicast`;
+  IPv6 only when it is `unicast` and inside `2000::/3`; IPv4-mapped addresses unmapped first and
+  checked as IPv4. No Setu-written address parser.
+
+**What ships.**
+
+1. `IRuntimeServices.createGuardedFetch?(options)` in `common`, and its implementation in `runtime`
+   on Node, Deno and Bun (absent on Workers). It returns a `fetch`-compatible function that
+   validates every connection inside `lookup` and refuses IP-literal targets before connecting;
+   refuses redirects; takes a timeout and an abort signal; caps the response size; allows exact
+   trusted origins from configuration only; can resolve through the runtime's own resolver
+   (`createDnsResolver`); and refuses with a named error that says which rule refused.
+2. The address classifier of D3, internal to `runtime`.
+3. A docs page on outbound requests to user-supplied URLs: the guarded fetch, passing it wherever a
+   `fetch` is taken (the SDK's `ClientOptions.fetch` included), the Workers platform rule, and an
+   egress proxy as a second layer.
+4. `apps/webhooks`, built only from existing plugins and the guarded fetch: endpoints per tenant
+   with secrets under field encryption; the order change written through the outbox; an
+   integration-event handler queueing one delivery job per endpoint; delivery with the guarded
+   fetch, success only on `2xx`, `retry-after` honoured, the endpoint disabled on `410` or after
+   repeated failure; Standard Webhooks signatures with secret rotation; a delivery log with
+   redelivery and scheduled cleanup; a receiver in the same app, reached through a configured
+   trusted origin, so its smoke run proves both ends and shows a registered loopback endpoint
+   refused.
+5. `docs/webhooks.md` covering both directions in Standard Webhooks format, a README walkthrough in
+   the shape of the other examples, and every list of examples (`docs/examples.md`, `docs/cli.md`,
+   `apps/README.md`, the CLI example catalog and manifest, `scripts/check-deploy.ts`).
+
+**Not in scope.** A webhooks plugin; an egress proxy shipped by Setu; a guard inside the built-in
+`fetch` of any runtime.
+
+**Gate:** probes on Node, Deno and Bun against a real listener: refusal for names that resolve to
+loopback, private and link-local addresses, for IP literals in non-standard forms (`127.1`, octal,
+`::ffff:127.0.0.1`, `::7f00:1`, NAT64) and the metadata address, and for a redirect, each with a
+positive control that reaches a public target and a trusted origin; the example's smoke run; every
+changed file at the 90% per-file bar; `release:publish --dry-run` and `release:verify` (the
+`runtime` manifest changes); a committed-tree security audit.
+
+**Deliverables:**
+
+- [ ] Rows 1–2 in `common` and `runtime`, with the probes on three runtimes
+- [ ] Row 3 in the docs
+- [ ] Rows 4–5: `apps/webhooks`, its walkthrough, `docs/webhooks.md`, and every list of examples
+- [ ] READMEs, agent cards, `PUBLIC_API.md` and `CHANGELOG.md`
+- [x] **ROADMAP.md** — this section and the Progress Tracking row `151`
+
+---
+
 ## Progress Tracking
 
 | Milestone | Status | Package                                                                                                                                                                                                                                                                                   |
@@ -18928,3 +19012,4 @@ acknowledgement over a real socket; every changed file at the 90% per-file bar; 
 | 148       | ✅     | database + audit + cache + multi-tenancy — transactions, audit, caching and tenancy                                                                                                                                                                                                       |
 | 149       | ✅     | queue + messaging + worker-pool + notification + storage + mail — background work and app services                                                                                                                                                                                        |
 | 150       | ⬜     | kernel + decorator + openapi + websocket + grpc + resilience + metrics + telemetry — HTTP, protocols and observability                                                                                                                                                                    |
+| 151       | ⬜     | runtime + common + cli + apps/webhooks — outbound requests to user-supplied URLs, and webhooks                                                                                                                                                                                            |

@@ -1,13 +1,12 @@
-# Milestone 151 — Decorator ergonomics (`@setu-ts/decorator-plugin`, `database-plugin`, `cache-plugin`, `testing`, additive `common`)
+# Decorator ergonomics (!30) (`@setu-ts/decorator-plugin`, `database-plugin`, `cache-plugin`, `testing`, additive `common`)
 
-> **Status:** Complete; archived with the merge request. Branch: `feat/m151-decorator-ergonomics`.
-> `develop` and `main` are protected; all work (implementation and fixes) stays on this one branch
-> until it merges through a single merge request. No ROADMAP entry, by the maintainer's direction
-> (2026-12-10: "No need to create a roadmap entry, just start after M148 is merged to develop").
-> Every decision in §3 is the RECOMMENDED option and is held for the maintainer's approval (D1–D10);
-> no piece starts until the plan is approved and the maintainer names its implementer. The fakes
-> piece (§3.9) also waits for M149 to merge, because M149 adds required members to `IQueue` and
-> `IJob`.
+> **Status:** Complete; archived with the merge request. Merge request !30. `develop` and `main` are
+> protected; all work (implementation and fixes) stays on this one branch until it merges through a
+> single merge request. No ROADMAP entry, by the maintainer's direction (2026-12-10: "No need to
+> create a roadmap entry, just start after M148 is merged to develop"). Every decision in §3 is the
+> RECOMMENDED option and is held for the maintainer's approval (D1–D10); no piece starts until the
+> plan is approved and the maintainer names its implementer. The fakes piece (§3.9) also waits for
+> M149 to merge, because M149 adds required members to `IQueue` and `IJob`.
 
 ## 0. Objective & scope
 
@@ -34,8 +33,8 @@ never guesses a cache key or the current user.
 ### 0.1 Screening — the three questions, per deliverable (maintainer rule 2026-12-07)
 
 Q1: does the edge, hosting platform or orchestrator own this job? Q2: does an existing tool or
-library already do it? Q3: what do other frameworks do? Full survey with every URL:
-`m151-framework-survey.md` in the session notes folder; the URLs relied on are in §11.
+library already do it? Q3: what do other frameworks do? Full survey with every URL: the framework
+survey in the session notes folder; the URLs relied on are in §11.
 
 | #   | Deliverable                     | Q1 (platform owns it?)                   | Q2 (library does it?)                                                                                                                                                                                           | Q3 (frameworks)                                                                                                                       | Outcome                                                                                 |
 | --- | ------------------------------- | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
@@ -57,7 +56,7 @@ Read on this branch at `7b9d51746` (`origin/develop`, 2026-12-11), and on
 | Method metadata                            | `packages/decorator-plugin/src/metadata/metadata-store.ts:836`                                                                                                                                                                                           | `mutateMethod(target, handler, mutate)` writes per-method metadata. M149 piece 2 also edits this file (`@OnJobEvent`).                                                                                                                                                                                                                                                                                                                                        |
 | Instance creation                          | `packages/decorator-plugin/src/plugin/decorator-plugin.ts:305-338` (`registerInContainer`), `:353-377` (`instantiate`), `:383-401` (`registerService`)                                                                                                   | DI: a `ClassProvider { useClass, inject }` under the token and the class; an already-registered token is aliased. Without DI: the registry instance, else `new target(...deps)`.                                                                                                                                                                                                                                                                              |
 | Container providers                        | `packages/common/src/container.ts:91-144, 176-189`; `packages/di-plugin/src/container/compiler.ts:250-252`                                                                                                                                               | `ProviderOptions` has only `scope` and `dispose` (no post-construct hook). The compiler builds `useClass` and `useFactory` from the same resolved `inject` arguments.                                                                                                                                                                                                                                                                                         |
-| Ingress wrapper                            | `packages/decorator-plugin/src/plugin/ingress-registration.ts:21-47`                                                                                                                                                                                     | `methodOf` binds an instance method; `requireCapability` looks in services, then the container, then throws. Edited by M149; M151 does not touch it.                                                                                                                                                                                                                                                                                                          |
+| Ingress wrapper                            | `packages/decorator-plugin/src/plugin/ingress-registration.ts:21-47`                                                                                                                                                                                     | `methodOf` binds an instance method; `requireCapability` looks in services, then the container, then throws. Edited by M149; this change does not touch it.                                                                                                                                                                                                                                                                                                   |
 | Decorator-plugin dependencies              | `packages/decorator-plugin/package.json`                                                                                                                                                                                                                 | `@setu-ts/common` only.                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `IDatabaseService.transaction`             | `packages/database-plugin/src/interfaces/index.ts:212, 237, 1625-1630`                                                                                                                                                                                   | `transaction<T>(work: (uow: IUnitOfWork) => Promise<T>, options?: TransactionOptions): Promise<T>`; declared in `database-plugin`, not `common`; augments `database: IDatabaseService`.                                                                                                                                                                                                                                                                       |
 | `TransactionOptions`                       | `packages/common/src/services/database.ts:343-351`                                                                                                                                                                                                       | `{ readonly isolation?: TransactionIsolationLevel }`.                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -84,17 +83,17 @@ Read on this branch at `7b9d51746` (`origin/develop`, 2026-12-11), and on
 
 ## 2. Committed-doc conflicts — resolved here, shipped as named doc deliverables
 
-| #   | Conflict                                                                                                                                                                                                                                                                      | Resolution (picked side)                                                                       | Doc deliverable (same PR)                                                                                    |
-| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| C1  | `decorator-plugin`'s module JSDoc, README and `docs/decorators.md:17, 72` say decorators are inert unless `DecoratorPlugin` is registered; §3.1 makes the three new decorators fail closed when unbound.                                                                      | §3.1: the statement stays true for metadata decorators and is narrowed for the three new ones. | `decorator-plugin` README, module JSDoc, `docs/decorators.md`, `PUBLIC_API.md` decorator-plugin intro.       |
-| C2  | The auth-event docs say a global `rateLimitMiddleware` keyed per client "bounds both floods"; it bounds the backlog only below the listener's sustained delivery rate, and per-client keys do not bound the total (M148 CodeRabbit cr-c047effc, deferred and handed to M151). | The finding. Keep the point that one shared `'anonymous'` key bounds all callers together.     | `packages/auth-plugin/README.md` (~2396), `PUBLIC_API.md` (~3852), `packages/audit-plugin/README.md` (~349). |
-| C3  | `createDecorator`'s JSDoc example (`decorators/custom.ts:32`), `ARCHITECTURE.md:3175` and `PUBLIC_API.md:14799` define an example `Cacheable` that collides with the new export.                                                                                              | Rename the example's decorator in all three.                                                   | `custom.ts` JSDoc, `ARCHITECTURE.md`, `PUBLIC_API.md`.                                                       |
+| #   | Conflict                                                                                                                                                                                                                                                                             | Resolution (picked side)                                                                       | Doc deliverable (same PR)                                                                                    |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| C1  | `decorator-plugin`'s module JSDoc, README and `docs/decorators.md:17, 72` say decorators are inert unless `DecoratorPlugin` is registered; §3.1 makes the three new decorators fail closed when unbound.                                                                             | §3.1: the statement stays true for metadata decorators and is narrowed for the three new ones. | `decorator-plugin` README, module JSDoc, `docs/decorators.md`, `PUBLIC_API.md` decorator-plugin intro.       |
+| C2  | The auth-event docs say a global `rateLimitMiddleware` keyed per client "bounds both floods"; it bounds the backlog only below the listener's sustained delivery rate, and per-client keys do not bound the total (M148 CodeRabbit cr-c047effc, deferred and handed to this change). | The finding. Keep the point that one shared `'anonymous'` key bounds all callers together.     | `packages/auth-plugin/README.md` (~2396), `PUBLIC_API.md` (~3852), `packages/audit-plugin/README.md` (~349). |
+| C3  | `createDecorator`'s JSDoc example (`decorators/custom.ts:32`), `ARCHITECTURE.md:3175` and `PUBLIC_API.md:14799` define an example `Cacheable` that collides with the new export.                                                                                                     | Rename the example's decorator in all three.                                                   | `custom.ts` JSDoc, `ARCHITECTURE.md`, `PUBLIC_API.md`.                                                       |
 
 ## 3. Design decisions
 
 Each decision is the recommended option of its comparison table (D1–D10, in the plan report), held
-for the maintainer's approval. The fresh plan review (`m151-plan-review-1.md`, 14 findings) is
-folded in; its design questions are D2, D5 and D7's value form.
+for the maintainer's approval. The fresh plan review (14 findings) is folded in; its design
+questions are D2, D5 and D7's value form.
 
 ### 3.1 Interception: the decorator replaces the method; the plugin binds each instance it builds (D1)
 
@@ -355,8 +354,8 @@ provider without `getOrSet` refuses the start (new decorator, no prior behaviour
 
 ## 5. Implementation files
 
-Files M149 also edits are marked **(shared with M149)**; M151's change in each is additive lines,
-and M149 merges first (agreed with the M149 session 2026-12-11).
+Files M149 also edits are marked **(shared with M149)**; this change's change in each is additive
+lines, and M149 merges first (agreed with the M149 session 2026-12-11).
 
 | File                                                                                                                  | Purpose                                                                                       |
 | --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
@@ -380,9 +379,9 @@ and M149 merges first (agreed with the M149 session 2026-12-11).
 | `scripts/generate-package-exports.ts`                                                                                 | F2: rewrite only the table span                                                               |
 | READMEs, agent cards, `PUBLIC_API.md`, `CHANGELOG.md`, `docs/decorators.md` **(shared with M149)**, `ARCHITECTURE.md` | docs, C1–C3                                                                                   |
 
-M151 edits neither `decorators/ingress.ts` nor `plugin/ingress-registration.ts` (M149), nor any file
-in `cli`, `sdk`, `runtime`, or the queue, messaging, worker-pool, notification, storage and mail
-plugins.
+This change edits neither `decorators/ingress.ts` nor `plugin/ingress-registration.ts` (M149), nor
+any file in `cli`, `sdk`, `runtime`, or the queue, messaging, worker-pool, notification, storage and
+mail plugins.
 
 ## 6. Test plan (every `src/` file mapped; per-file 90% bar)
 
@@ -407,7 +406,7 @@ The `decorator-plugin` integration suites need `database-plugin` and `cache-plug
 ## 7. Verification gates
 
 ```bash
-git branch --show-current   # MUST be feat/m151-decorator-ergonomics
+git branch --show-current   # MUST be this change's feature branch
 pnpm run check:plan
 pnpm run fmt:check
 pnpm run lint
@@ -432,8 +431,8 @@ Implementers end with `setu-handback-gate --no-suites`; the reviewing session ru
   `@Post`, `@Transactional` and `@Cacheable` on one controller method, through `inject`.
 - A tenant-scoped `@Cacheable` key without the tenant leaks data across tenants → README warning,
   agent-card line, and audit obligation O2.
-- Two writers of `metadata-store.ts` (M149 piece 2) → M151's edit is additive fields only; whichever
-  merges second resolves the conflict on its own branch.
+- Two writers of `metadata-store.ts` (M149 piece 2) → this change's edit is additive fields only;
+  whichever merges second resolves the conflict on its own branch.
 - `IQueue` changes again before M149 merges → the fakes piece starts only after M149 is on
   `develop`.
 
@@ -476,7 +475,7 @@ then be restored.
 
 ## 11. Framework survey (primary sources, fetched 2026-12-11)
 
-Full notes: `m151-framework-survey.md` in the session notes folder.
+Full notes: the framework survey in the session notes folder.
 
 1. **Transactions.** Spring `@Transactional`
    (https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/annotations.html,

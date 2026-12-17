@@ -1009,15 +1009,15 @@ here.
   generated clients type responses by media type with `idempotencyHeader`, multipart form bodies and
   JSON parts, a realtime client that keeps binary frames in order, and `_OTHER` for unknown HTTP
   methods; 15 V13/V12 rows, security-audited) — complete (MR !28).
-- **Milestone 151** (`decorator-plugin` + `database-plugin` + `cache-plugin` + `testing` + `common`
-  — transaction and cache decorators, write stamps, test fakes) — complete (MR !30).
+- **Decorator ergonomics** (`decorator-plugin` + `database-plugin` + `cache-plugin` + `testing` +
+  `common` — transaction and cache decorators, write stamps, test fakes) — complete (MR !30).
 - **Milestone 143j** (`packages/cli` + `apps/*` + docs — the full-stack and Workers templates: a
   logged, bounded SSR render with `streamTimeout`, source maps without source text behind one
   `SETU_SOURCE_MAPS` switch, a CSRF getter, a 10 s drain, Deno `no-legacy-abort` and a locked CLI
   pin, project-named Workers queues, service-binding guidance and the 2026-10-23 compatibility date;
   7 V13/V12 rows plus the template half of M143a, M143i, M143o and M143q) — complete (MR !32).
-- **Milestone 152** (`packages/openapi-plugin` — Swagger UI supplies the idempotency key: Execute
-  with an empty required box marked `x-setu-idempotency-key` sends a fresh UUID v4 from
+- **Swagger UI idempotency key** (`packages/openapi-plugin` — Swagger UI supplies the idempotency
+  key: Execute with an empty required box marked `x-setu-idempotency-key` sends a fresh UUID v4 from
   `crypto.getRandomValues` and empties the box again, a typed key is sent unchanged, and a declared
   key header stays unmarked as on develop) — complete (MR !35).
 - **Milestone 144** (`packages/cli` + `website/` + docs — agent guidance: a repair section per
