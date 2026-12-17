@@ -137,7 +137,7 @@ self-host from, the starter selects the CDN itself when no Swagger asset mode is
 The inherited `auth` arm accepts any `AuthPluginOptions` with at least one passive strategy (`jwt`,
 `apiKey`, `session`, or `strategies`); a `signIn` block counts as one, so a password-only
 `signIn: { providers: [] }` with `local.verify` is a complete arm — see
-[the full-stack sign-in recipe](https://setu-ts.dev/packages/auth-plugin/#in-the-full-stack-template).
+[the full-stack sign-in recipe](https://setu-ts.dev/docs/auth-sign-in/#in-the-full-stack-template).
 When present, `AuthPlugin` installs authentication middleware globally at priority 300 unless
 `auth.middleware` disables or moves it.
 

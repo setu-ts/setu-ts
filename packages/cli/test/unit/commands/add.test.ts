@@ -3547,7 +3547,7 @@ describe('runAddCommand', () => {
       expect(h.out.join('\n')).toContain(`https://setu-ts.dev/packages/${pkg}/`);
       expect(h.out.join('\n')).not.toContain('/blob/develop/');
       // X89-3: the recipe URL is printed only for auth on the full-stack starter.
-      const recipe = 'https://setu-ts.dev/packages/auth-plugin/#in-the-full-stack-template';
+      const recipe = 'https://setu-ts.dev/docs/auth-sign-in/#in-the-full-stack-template';
       if (pkg === 'full-stack-starter') {
         expect(h.out.join('\n')).toContain(recipe);
       } else {
@@ -5262,7 +5262,7 @@ describe('starter handler-arm wiring', () => {
           // whether or not this run wrote the arm.
           ...(bare === 'auth-plugin'
             ? [
-                '  Password reset and email verification need an AccountDirectory over your own user table: https://setu-ts.dev/packages/auth-plugin/#password-reset-and-email-verification',
+                '  Password reset and email verification need an AccountDirectory over your own user table: https://setu-ts.dev/docs/auth-sign-in/#password-reset-and-email-verification',
               ]
             : []),
           bare === 'queue-plugin'
@@ -7102,7 +7102,7 @@ describe('account-flow choices', () => {
   const JWT = 'j'.repeat(64);
   const SIGNING = 's'.repeat(64);
   const RECIPE =
-    '  Password reset and email verification need an AccountDirectory over your own user table: https://setu-ts.dev/packages/auth-plugin/#password-reset-and-email-verification';
+    '  Password reset and email verification need an AccountDirectory over your own user table: https://setu-ts.dev/docs/auth-sign-in/#password-reset-and-email-verification';
 
   /**
    * A project with the functional config and a generator that answers in turn, so

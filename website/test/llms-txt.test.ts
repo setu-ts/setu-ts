@@ -475,7 +475,9 @@ describe('buildLlmsFull', () => {
     expect(full.indexOf('<!-- docs/getting-started.md -->')).toBeLessThan(
       full.indexOf('<!-- docs/authorization.md -->'),
     );
-  });
+    // The whole corpus (about 1.7 MB) is rewritten and scanned here: about 5 s on a
+    // developer machine, past Vitest's 5 s default, and growing with the guides.
+  }, 30_000);
 });
 
 describe('writeLlmsFiles', () => {

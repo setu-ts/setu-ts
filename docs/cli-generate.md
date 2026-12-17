@@ -239,7 +239,7 @@ prints the could-not-confirm line, never an arm value carrying `signedValues`. W
 at all, every run — a re-run included — names the starter's `auth` arm or the call to add, with
 `signedValues: {}` in it, the sign-in recipe's arm too. `accounts` is never generated: every
 `setu add auth` prints the
-[password-reset and email-verification](https://setu-ts.dev/packages/auth-plugin/#password-reset-and-email-verification)
+[password-reset and email-verification](https://setu-ts.dev/docs/auth-sign-in/#password-reset-and-email-verification)
 recipe, because the directory is the application's user table.
 
 `setu add session --remember <seconds>` writes `SessionPlugin({ rememberMaxAge: <seconds> })`: a

@@ -51,6 +51,7 @@ export const DOCS_NAV: DocsNavGroup[] = [
       { slug: 'plugins', label: 'Plugin catalog' },
       { slug: 'custom-plugins', label: 'Custom plugins' },
       { slug: 'health-indicators', label: 'Health indicators' },
+      { slug: 'problem-types', label: 'Database problem types' },
       { slug: 'database-transactions', label: 'Database: transactions' },
       { slug: 'database-backends', label: 'Database: backends' },
       { slug: 'database-errors-health', label: 'Database: errors and health' },
@@ -60,7 +61,6 @@ export const DOCS_NAV: DocsNavGroup[] = [
       { slug: 'auth-sign-in', label: 'Auth: signing users in' },
       { slug: 'auth-tokens', label: 'Auth: tokens and resource servers' },
       { slug: 'auth-limits-events', label: 'Auth: limits and events' },
-      { slug: 'problem-types', label: 'Database problem types' },
       { slug: 'mcp', label: 'Tools for AI agents (MCP)' },
       { slug: 'ai', label: 'AI calls and budgets' },
       { slug: 'durable-runs', label: 'Durable agent runs' },
@@ -102,6 +102,38 @@ export const NAV_SLUGS: ReadonlySet<string> = new Set(
  * @since 0.14.0
  */
 export const DOCS_DESCRIPTIONS: Readonly<Record<string, string>> = {
+  'cli-scaffolding':
+    'Scaffolding a project with setu new: templates, runtimes, brokers, interactive prompts and the devtool.',
+  'cli-generate':
+    'setu generate: controllers, services, modules, jobs and realtime routes generated already wired.',
+  'cli-add':
+    'setu add: installing a Setu-TS package, choosing its backend, and what the command writes.',
+  'cli-workspaces':
+    'Monorepo workspaces: members, adoption, images, and building, testing and deploying every member.',
+  'cli-check':
+    'setu check and setu sync: the wiring check, its findings, and the files the CLI owns.',
+  'cli-build':
+    'setu build, the typed API client, encrypted credentials and plugin-contributed commands.',
+  'cli-agents':
+    'setu agents: writing and checking the AGENTS.md brief a project gives coding agents.',
+  'database-transactions':
+    'Database transactions: isolation levels per backend, optimistic locking, nesting, data-change hooks and write stamps.',
+  'database-backends':
+    'The MongoDB, Cosmos DB and Bigtable backends, filtering, the memory adapter and DynamoDB pre-reads.',
+  'database-errors-health':
+    'What a refused write or query returns to the client, bounding a database call, health, readiness and migrations.',
+  'database-stores':
+    'Stores the database plugin provides to other plugins: tenancy, outbox, inbox, notifications, RBAC, and field encryption.',
+  'messaging-brokers':
+    "Each messaging broker's options and behaviour, fan-out, batch consumption, request-reply and custom brokers.",
+  'messaging-reliability':
+    'Versioned integration events, the transactional outbox, the consumer inbox and process managers.',
+  'auth-sign-in':
+    'Signing users in: sessions and outside providers, SAML, TOTP, passkeys, password reset and email verification.',
+  'auth-tokens':
+    'Tokens from an identity provider, resource-server checks, refresh tokens, and signed values and links.',
+  'auth-limits-events':
+    'Rate limiting, weighted quotas, authorization diagnostics, guards in OpenAPI and authentication events.',
   readme: 'The documentation hub: where to start, the core concepts, and a link to every guide.',
   'getting-started':
     'From an empty directory to a running, tested application, then the plugins most applications add.',
