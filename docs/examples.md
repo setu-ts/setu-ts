@@ -21,11 +21,11 @@ npm start       # serves until stopped
 matching the CLI version. GitHub must be reachable when scaffolding; `--dry-run` only lists paths
 and fetches nothing. Offered examples are `minimal`, `rest-api`, `mcp-tools` (from 0.12.0),
 `semantic-search` (from 0.12.0), `durable-agent` (from 0.12.0), `data-retention` (from 0.14.0),
-`database`, `di-decorators`, `cqrs`, `multi-tenant`, `static-site`, `worker-pool`, `graphql-demo`,
-`grpc`, `microservices` and `realtime`. The Redis-backed smoke checks can exit `77` when Redis is
-unavailable. For `full-stack`, use `--template full-stack`; the other excluded examples, including
-`ai-chat`, need repository scripts or source. See [the CLI guide](./cli.md#start-from-an-example)
-for the flag restrictions.
+`webhooks` (from 0.14.0), `database`, `di-decorators`, `cqrs`, `multi-tenant`, `static-site`,
+`worker-pool`, `graphql-demo`, `grpc`, `microservices` and `realtime`. The Redis-backed smoke checks
+can exit `77` when Redis is unavailable. For `full-stack`, use `--template full-stack`; the other
+excluded examples, including `ai-chat`, need repository scripts or source. See
+[the CLI guide](./cli.md#start-from-an-example) for the flag restrictions.
 
 An example is a teaching project, not a production starting point. Some carry fixed demonstration
 values: `rest-api` signs and verifies its tokens with the fixed `DEMO_JWT_SECRET` in
@@ -534,6 +534,48 @@ pnpm --dir apps/data-retention run smoke
 - [`postgres.test.ts`](../apps/data-retention/test/postgres.test.ts) — the hold path and the purge's
   claim on PostgreSQL, run when `OUTBOX_POSTGRES_URL` is set.
 - [`smoke.ts`](../apps/data-retention/smoke.ts) — create, hold and purge over HTTP.
+
+### webhooks
+
+**Concept.** The [webhooks example](../apps/webhooks) sends and receives Standard Webhooks with
+existing plugins only. An order change commits with its integration event through the transactional
+outbox; an inbox subscription fans the committed event out to one delivery per enabled endpoint of
+the tenant, each with its own queue job; the delivery job signs with the endpoint's secrets — every
+secret it still honours during a rotation window — and POSTs through the guarded fetch. Only `2xx`
+delivers, a `410` disables the endpoint, a guard refusal is permanent, and a failed attempt re-adds
+the job with the endpoint's `Retry-After` or the backoff schedule: the job returns normally in every
+case, because the queue has no per-job retry delay. The same app receives too — `POST /receiver`
+verifies the signature over the exact bytes it read, de-duplicates on `webhook-id`, and answers
+`204`. The smoke run delivers over the app's own trusted origin, has the guarded fetch refuse the
+same server's untrusted `localhost` spelling, rotates a secret inside its window, and redelivers to
+meet the receiver's de-duplication.
+
+```bash
+pnpm --dir apps/webhooks run smoke
+```
+
+**Read, in order:**
+
+- [`deliveries.service.ts`](../apps/webhooks/src/modules/deliveries/deliveries.service.ts) — the
+  delivery job: signing with every active secret, the guarded fetch, the outcome branches, the retry
+  re-add, the fan-out, redelivery and the retention sweep.
+- [`deliveries.wiring.ts`](../apps/webhooks/src/modules/deliveries/deliveries.wiring.ts) — the
+  plugin wiring: the inbox subscription, the queue processor and the hourly scheduler job.
+- [`guarded-fetch.plugin.ts`](../apps/webhooks/src/plugins/guarded-fetch.plugin.ts) — the ONE
+  guarded fetch, built at startup; refuses to start on a runtime without the factory.
+- [`receiver.service.ts`](../apps/webhooks/src/modules/receiver/receiver.service.ts) — verification
+  over the exact bytes and `webhook-id` de-duplication.
+- [`endpoints.service.ts`](../apps/webhooks/src/modules/endpoints/endpoints.service.ts) —
+  registration, rotation and the encrypted secrets.
+- [`orders.service.ts`](../apps/webhooks/src/modules/orders/orders.service.ts) — the business write
+  and its integration event through the outbox.
+- [`setu.config.ts`](../apps/webhooks/setu.config.ts) — the composition and the `WEBHOOKS_*`
+  configuration section.
+- [`smoke.ts`](../apps/webhooks/smoke.ts) — delivered, refused, rotation and de-duplication over
+  HTTP.
+
+See [Webhooks](./webhooks.md) for both directions in the format, and
+[Outbound requests](./outbound-requests.md) for the guard.
 
 ### multi-tenant
 

@@ -331,6 +331,68 @@ export interface DnsResolverOptions {
 }
 
 /**
+ * A `fetch`-compatible function that refuses internal addresses, redirects and
+ * oversized responses.
+ *
+ * Offered by {@linkcode IRuntimeServices.createGuardedFetch} for calls whose
+ * target a user or tenant supplied — a webhook endpoint, a callback, a link
+ * preview. The shape is a drop-in for `fetch` seams (for example an SDK
+ * client's `(input: RequestInfo, init?) => Promise<Response>`): a `string`,
+ * `URL` or `Request` in, one `Response` out. Every refusal rejects with an
+ * {@linkcode OutboundRequestRefusedError} naming the rule in its `reason`,
+ * except timeouts and caller aborts, which reject with the same
+ * `TimeoutError` / abort reason a plain `fetch` produces, so caller code
+ * handles both fetches alike.
+ *
+ * @since 0.14.0
+ */
+export type GuardedFetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+
+/**
+ * Options for a new guarded fetch.
+ *
+ * A guarded call is never unbounded: `timeoutMs` and `maxResponseBytes` have
+ * defaults, and `0` is refused, so a URL a user chose can neither hang a job
+ * forever nor buffer a memory-sized body. Invalid values throw `RangeError` at
+ * creation, like {@linkcode createDnsResolver}.
+ *
+ * @since 0.14.0
+ */
+export interface GuardedFetchOptions {
+  /**
+   * Exact origins (`new URL(x).origin`) the guard may reach without the
+   * address check — internal endpoints of the application itself, named in
+   * configuration, never inferred from the request. Skipping covers the
+   * address rule only: protocol, redirect, size and time rules still apply.
+   *
+   * @throws {RangeError} (at creation) A value that is not an exact origin,
+   *   such as `'http://x/path'` or `'nope'`
+   */
+  readonly trustedOrigins?: readonly string[];
+  /**
+   * Whole-request bound in milliseconds, covering connection, request,
+   * response headers and the full body read.
+   *
+   * @default 30_000
+   */
+  readonly timeoutMs?: number;
+  /**
+   * Largest response body in bytes. A declared `Content-Length` above the cap
+   * refuses before reading; a streamed body errors its stream once it passes
+   * the cap.
+   *
+   * @default 1_048_576
+   */
+  readonly maxResponseBytes?: number;
+  /**
+   * Answers the hostname lookup the address check classifies — for example
+   * `runtime.createDnsResolver({ servers, timeoutMs })` to pin the name
+   * servers. Absent, the runtime's own `node:dns` lookup answers.
+   */
+  readonly resolver?: IDnsResolver;
+}
+
+/**
  * A value carried through the current asynchronous execution context — the
  * runtime-agnostic twin of `AsyncLocalStorage`, so no other package reaches
  * for a runtime API (AI_GUIDELINES §4).
@@ -516,6 +578,40 @@ export interface IRuntimeServices {
    * @since 0.14.0
    */
   createDnsResolver?(options: DnsResolverOptions): IDnsResolver;
+
+  /**
+   * Creates a `fetch`-compatible function that refuses internal addresses at
+   * the moment the socket picks its address, refuses IP-literal targets before
+   * connecting, refuses redirects, and bounds every call in time and response
+   * size. For URLs a user or tenant supplied (webhook endpoints, callbacks,
+   * link previews); drop the returned {@linkcode GuardedFetch} into any
+   * library that takes a `fetch`.
+   *
+   * Refusals reject with `OutboundRequestRefusedError` (`reason`:
+   * `'protocol'`, `'address'`, `'redirect'`, `'response-too-large'`); a timeout
+   * rejects with `DOMException('…', 'TimeoutError')` and a caller abort with
+   * `init.signal.reason`, matching plain `fetch`.
+   *
+   * **Absent on Cloudflare Workers:** the platform resolves names inside its
+   * own `fetch` and exposes no socket lookup, so there is no address to check
+   * at connect time — its egress controls are the Worker's own. A caller must
+   * treat this member as optional (`runtime.createGuardedFetch?.(…)`), the same
+   * as {@linkcode IRuntimeServices.dns}.
+   *
+   * @param options - Trusted origins and the request bounds; invalid values
+   *   throw `RangeError` at creation
+   * @returns A new guarded fetch, independent of other calls
+   * @throws {RangeError} If an option value is invalid
+   * @example
+   * ```typescript
+   * const fetchGuarded = runtime.createGuardedFetch?.({
+   *   trustedOrigins: ['http://127.0.0.1:8080'],
+   * });
+   * await fetchGuarded?.('https://hooks.example.com/x', { method: 'POST', body });
+   * ```
+   * @since 0.14.0
+   */
+  createGuardedFetch?(options?: GuardedFetchOptions): GuardedFetch;
 
   /**
    * Registers a handler for a process-termination signal, so an application

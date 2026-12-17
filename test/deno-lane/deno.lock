@@ -50,6 +50,7 @@
     "npm:graphql@16": "16.14.2",
     "npm:hono@^4.12.30": "4.13.13",
     "npm:ioredis@5": "5.11.1",
+    "npm:ipaddr.js@^2.5.0": "2.5.0",
     "npm:kafkajs@2": "2.2.4",
     "npm:mongodb@^7.8.0": "7.10.0",
     "npm:nats@2": "2.29.3",
@@ -2615,6 +2616,9 @@
         "standard-as-callback"
       ]
     },
+    "ipaddr.js@2.5.0": {
+      "integrity": "sha512-aq+t5NAc+cS6rZQQVWC2x98CPqGtKKTMDd4Gaodv0wShnItdKg/51djkGJ1hqH+Oy0ivDftCbSLCQob8zso01w=="
+    },
     "is-docker@3.0.0": {
       "integrity": "sha512-eljcgEDlEns/7AXFosB5K/2nCM4P7FQPkGc/DWLy5rmFEWvZayGrik1d9/QIY5nJ4f9YsVvBkA6kJpHn9rISdQ==",
       "bin": true
@@ -3778,6 +3782,7 @@
       "npm:esbuild@0.28.2",
       "npm:graphql@16",
       "npm:ioredis@5",
+      "npm:ipaddr.js@^2.5.0",
       "npm:kafkajs@2",
       "npm:mongodb@^7.8.0",
       "npm:nats@2",
@@ -4075,6 +4080,7 @@
         "dependencies": [
           "npm:@hono/node-server@2",
           "npm:esbuild@0.28",
+          "npm:ipaddr.js@^2.5.0",
           "npm:vitest@5.0.3",
           "npm:ws@^8.23.0"
         ]

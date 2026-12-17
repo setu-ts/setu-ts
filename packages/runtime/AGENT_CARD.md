@@ -36,23 +36,23 @@ export const runtimePlugin = RuntimePlugin({ maxBodyBytes: 10 * 1024 * 1024 });
 
 ## Behaviour the types do not show
 
-- `RuntimePlugin` detects the platform unless `platform` is supplied.
-- `maxBodyBytes` counts bytes read; it does not bound `ctx.request.raw.body`. Omitted means
-  unbounded; zero refuses bodies. Negative, fractional or unsafe-integer limits throw at
-  construction.
-- A body over the limit rejects with `RequestBodyTooLargeError` (413). Its optional cap is Infinity
-  for an unknown native bound, with generic detail. Native read failures become
-  `RequestBodyReadError` (400), with fixed detail and the native cause retained.
-- The kernel honors 4xx hints at warn even without errorHandler; 5xx hints and unhinted failures
-  keep its opaque 500/error fallback. HTTP metrics count hinted 4xx without a 5xx error increment.
-- `IHttpAdapter.listen` and an injected `NodeServeHost.serve` resolve once bound and reject on bind
-  failure. The default Node host waits for listening/error.
+- `maxBodyBytes` counts bytes read, not `ctx.request.raw.body`; omitted is unbounded, zero refuses
+  bodies; a negative, fractional or unsafe-integer limit throws at construction.
+- A body over the limit rejects with `RequestBodyTooLargeError` (413), its cap Infinity for an
+  unknown native bound, with generic detail; native read failures become `RequestBodyReadError`
+  (400) with fixed detail and the native cause retained.
+- The kernel honors 4xx hints at warn without errorHandler; 5xx and unhinted failures keep its
+  opaque 500/error fallback; metrics count hinted 4xx without a 5xx increment.
+- `IHttpAdapter.listen` and an injected `NodeServeHost.serve` resolve once bound and reject on
+  failure; the default Node host waits for listening/error.
 - `runtime.hrtime()` and `ctx.startTime` are monotonic milliseconds; `runtime.now()` is epoch time.
+- Fetch a user-supplied URL only through `runtime.createGuardedFetch`.
 - Workers: only string `env` entries fill `runtime.env`; `waitUntil` keeps cleanups alive. Workers
-  omit `fs`, `workers`, `dns`, `createDnsResolver`, `onSignal`, `onFatalError`.
+  omit `fs`, `workers`, `dns`, `createDnsResolver`, `createGuardedFetch`, `onSignal`,
+  `onFatalError`.
 
 ## Other options
 
-- `platform` selects node, deno, bun or cloudflare-workers explicitly.
+- `platform` selects node, deno, bun or cloudflare-workers; `RuntimePlugin` detects it when omitted.
 - `createRuntimeServices()` builds standalone services before an application exists.
 - `adapters` and `httpAdapters` inject factories for tests.

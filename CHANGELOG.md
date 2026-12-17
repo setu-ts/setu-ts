@@ -278,6 +278,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **common, runtime** (M151) — `IRuntimeServices.createGuardedFetch?(options)`: a `fetch`-compatible
+  function for URLs a user supplied, on Node, Deno and Bun (absent on Workers) — it refuses internal
+  addresses at connect time and redirects, and bounds time and response size. New `common` exports:
+  `GuardedFetch`, `GuardedFetchOptions`, `OutboundRequestRefusedError`, `OutboundRefusalReason`.
 - **cli** (M144, !36) — `@setu-ts/cli` ships `skills/setu-check/SKILL.md`, a repair section per
   `setu check` finding id, and the generated `findings.json` catalog beside it; a gate keeps the
   catalog equal to the finding ids, the `docs/cli.md` table and the skill sections

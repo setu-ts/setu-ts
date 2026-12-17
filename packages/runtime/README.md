@@ -252,6 +252,31 @@ On all four resolver implementations (default and chosen-server), `resolveHost` 
 AAAA. When both fail, the outer error has an `AggregateError` cause with `errors` in A-then-AAAA
 order. A single successful family still wins, even if it returns an empty list.
 
+## Guarded fetch (since 0.14.0)
+
+`IRuntimeServices.createGuardedFetch(options?)` returns a `GuardedFetch` — a `fetch`-compatible
+function for URLs a user or tenant supplied (webhook endpoints, callbacks, link previews) — on Node,
+Bun and Deno; Workers omits the member: its platform resolves names inside its own `fetch` and
+already refuses private, loopback and link-local targets. Call it as
+`runtime.createGuardedFetch?.(options)`.
+
+It refuses internal addresses at the moment the socket picks its address (inside `lookup`, so a name
+that rebinds after registration is still caught), refuses IP-literal targets before connecting,
+refuses redirects — 301, 302, 303, 307, 308 — and bounds every call in time and response size.
+Address classification is an allow-list on `ipaddr.js`: IPv4 only public unicast, IPv6 only public
+unicast inside `2000::/3`, IPv4-mapped addresses judged as IPv4. A name whose DNS answer mixes
+public and refused addresses is refused whole.
+
+`GuardedFetchOptions` has `trustedOrigins` (exact origins that skip the address check only),
+`timeoutMs` (default 30_000, the whole-request bound), `maxResponseBytes` (default 1_048_576) and
+`resolver` (an `IDnsResolver` answering the lookup, e.g. one from `createDnsResolver`). Invalid
+values throw `RangeError` at creation. Refusals reject with `OutboundRequestRefusedError` (`reason`:
+`'protocol'`, `'address'`, `'redirect'`, `'response-too-large'`); a timeout rejects with the
+`DOMException('…', 'TimeoutError')` plain `fetch` produces, and a caller abort with its own reason.
+See
+[the outbound-requests guide](https://github.com/setu-ts/setu-ts/blob/main/docs/outbound-requests.md)
+for the full contract.
+
 ## Worker transfer (since 0.14.0)
 
 The runtime's worker hosts move buffers instead of copying them. `IWorkerHandle.postMessage`'s
@@ -294,11 +319,11 @@ across Node 22+, Deno, and Bun because they rely on web-standard APIs on `global
 framework's floor is Node 22; `globalThis.crypto` alone would have put it at 19). They are
 implemented once in `src/services/cross-runtime.ts`.
 
-Divergent operations (platform, version, hostname, env, exit, fs, workers, dns, createDnsResolver)
-are implemented per-adapter via dependency injection: each factory accepts a `*Host` interface
-describing only what it needs, defaulting to the real runtime global via a single boundary cast.
-This makes every adapter fully unit-testable on Deno by passing a fake host — no real Node/Bun, no
-OS permissions.
+Divergent operations (platform, version, hostname, env, exit, fs, workers, dns, createDnsResolver,
+createGuardedFetch) are implemented per-adapter via dependency injection: each factory accepts a
+`*Host` interface describing only what it needs, defaulting to the real runtime global via a single
+boundary cast. This makes every adapter fully unit-testable on Deno by passing a fake host — no real
+Node/Bun, no OS permissions.
 
 ## Reserved drain response
 
@@ -317,8 +342,8 @@ adapter implements `IHttpAdapter` and is registered under `CAPABILITIES.HTTP_ADA
 `RuntimePlugin`; `app.start({ port })` throws when none is registered for the detected platform.
 
 Platform coverage is not uniform, and the gaps are deliberate rather than pending: on Cloudflare
-Workers `fs` is `undefined` (no edge filesystem), `workers`, `dns` and `createDnsResolver` are
-omitted, and `exit()` throws — there is no process to end.
+Workers `fs` is `undefined` (no edge filesystem), `workers`, `dns`, `createDnsResolver` and
+`createGuardedFetch` are omitted, and `exit()` throws — there is no process to end.
 
 `createAsyncContext()` is backed by `AsyncLocalStorage` from `node:async_hooks` on every runtime,
 Workers included. A Worker whose compatibility date is before 2026-08-04 must set the

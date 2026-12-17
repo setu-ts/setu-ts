@@ -1,0 +1,205 @@
+/**
+ * Child probe for the guarded fetch on Bun and Deno (plan M151 §6): the same
+ * real-listener cases as `guarded-fetch-real.test.ts`, run in this process
+ * against this runtime's own services. Prints one JSON line per case; the
+ * parent test asserts each. Started by the parent with `deno run
+ * --allow-net` (Deno needs net only — probe 5) or plain `bun`.
+ *
+ * The Deno host is a minimal fake because the child runs with `--allow-net`
+ * alone: the real factory would snapshot `Deno.env`, which that permission
+ * set does not grant. The guarded fetch reads nothing from the host, so the
+ * fake carries the env snapshot only; the factory wiring and the real
+ * `node:http` transport in this file are the real ones.
+ *
+ * @module
+ */
+import * as nodeHttp from 'node:http';
+import type { Server } from 'node:http';
+import process from 'node:process';
+import { OutboundRequestRefusedError } from '@setu-ts/common';
+import type { IDnsResolver } from '@setu-ts/common';
+import { createBunRuntimeServices, createDenoRuntimeServices } from '../../src/index.ts';
+import { isPublicAddress } from '../../src/adapters/shared/address-policy.ts';
+import {
+  createGuardedFetchWith,
+  defaultGuardedFetchDependencies,
+} from '../../src/adapters/shared/guarded-fetch.ts';
+import type { IGuardedLookup } from '../../src/adapters/shared/guarded-fetch.ts';
+
+/** One JSON line on stdout. */
+function emit(record: Record<string, unknown>): void {
+  process.stdout.write(`${JSON.stringify(record)}\n`);
+}
+
+/** Starts a recording listener that answers `ok`, a 302, or a 2 MiB chunked body. */
+async function startListener(host: '127.0.0.1' | '::1'): Promise<{
+  readonly port: number;
+  readonly requests: () => number;
+  readonly setMode: (mode: 'ok' | 'redirect' | 'large') => void;
+  readonly close: () => Promise<void>;
+}> {
+  let seen = 0;
+  let mode: 'ok' | 'redirect' | 'large' = 'ok';
+  const server: Server = nodeHttp.createServer((_request, response) => {
+    seen += 1;
+    if (mode === 'redirect') {
+      response.writeHead(302, { location: 'http://example.com/' });
+      response.end();
+      return;
+    }
+    if (mode === 'large') {
+      response.writeHead(200);
+      response.write(Buffer.alloc(2 * 1024 * 1024, 0x61));
+      response.end();
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'text/plain' });
+    response.end('ok');
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen({ host, port: 0 }, resolve);
+  });
+  const address = server.address();
+  return {
+    port: address === null || typeof address === 'string' ? 0 : address.port,
+    requests: () => seen,
+    setMode: (next: 'ok' | 'redirect' | 'large') => {
+      mode = next;
+    },
+    close: () => new Promise((resolve) => server.close(() => resolve())),
+  };
+}
+
+/** A lookup standing in for the name server, answering one address. */
+function lookupAnswering(address: string, family: number): IGuardedLookup {
+  return (_hostname, options, callback) => {
+    if (options.all === true) {
+      callback(null, [{ address, family }]);
+      return;
+    }
+    callback(null, address, family);
+  };
+}
+
+const isDeno = typeof (globalThis as { Deno?: unknown }).Deno !== 'undefined';
+
+// The Deno host is a fake ONLY because the child runs `--allow-net` alone;
+// see the module doc. Everything the guarded fetch touches is real.
+const denoHost = {
+  build: { os: 'linux' },
+  env: { toObject: () => ({}) },
+  version: { deno: 'probe' },
+  hostname: () => 'probe',
+} as unknown as Parameters<typeof createDenoRuntimeServices>[0];
+
+const services = isDeno
+  ? createDenoRuntimeServices(denoHost, undefined, undefined, null)
+  : createBunRuntimeServices();
+
+emit({ case: 'wiring', member: typeof services.createGuardedFetch });
+const guarded = services.createGuardedFetch!();
+
+const loop4 = await startListener('127.0.0.1');
+const loop6 = await startListener('::1');
+
+const pinnedResolver: IDnsResolver = {
+  resolveHost: () => Promise.resolve(['10.0.0.1']),
+  resolveSrv: () => Promise.resolve([]),
+};
+const withPinnedResolver = services.createGuardedFetch!({ resolver: pinnedResolver });
+const withTrustedOrigin = services.createGuardedFetch!({
+  trustedOrigins: [`http://127.0.0.1:${loop4.port}`],
+});
+
+/** One refused case: prints the refusal and the requests the listener saw. */
+async function expectRefused(
+  name: string,
+  fetch: (url: string) => Promise<Response>,
+  url: string,
+): Promise<void> {
+  const before = url.includes(`:${loop6.port}`) ? loop6.requests() : loop4.requests();
+  let refused: unknown;
+  try {
+    await fetch(url);
+  } catch (error) {
+    refused = error;
+  }
+  const after = url.includes(`:${loop6.port}`) ? loop6.requests() : loop4.requests();
+  const refusal = refused instanceof OutboundRequestRefusedError ? refused : undefined;
+  emit({
+    case: name,
+    refused: refusal !== undefined,
+    reason: refusal === undefined ? undefined : refusal.reason,
+    status: refusal === undefined ? undefined : refusal.status,
+    saw: after - before,
+  });
+}
+
+await expectRefused('localhost', guarded, `http://localhost:${loop4.port}/`);
+await expectRefused('127.0.0.1', guarded, `http://127.0.0.1:${loop4.port}/`);
+await expectRefused('127.1', guarded, `http://127.1:${loop4.port}/`);
+await expectRefused('0177.0.0.1', guarded, `http://0177.0.0.1:${loop4.port}/`);
+await expectRefused('0x7f.1', guarded, `http://0x7f.1:${loop4.port}/`);
+await expectRefused('2130706433', guarded, `http://2130706433:${loop4.port}/`);
+await expectRefused('ipv6-loopback', guarded, `http://[::1]:${loop6.port}/`);
+await expectRefused('mapped-loopback', guarded, `http://[::ffff:127.0.0.1]:${loop4.port}/`);
+await expectRefused(
+  'pinned-to-10.0.0.1',
+  withPinnedResolver,
+  `http://internal.invalid:${loop4.port}/`,
+);
+
+// Positive control: the trusted origin reaches the listener.
+{
+  const response = await withTrustedOrigin(`http://127.0.0.1:${loop4.port}/trusted`);
+  const body = await response.text();
+  emit({
+    case: 'trusted-origin',
+    reached: response.status === 200 && body === 'ok',
+    saw: loop4.requests() > 0,
+  });
+}
+
+// Positive control: a classifier that calls 127.0.0.1 public reaches the
+// listener through the default transport — the ADDRESS check refused the
+// refusals above, not the network.
+{
+  const deps = {
+    ...defaultGuardedFetchDependencies(),
+    lookup: lookupAnswering('127.0.0.1', 4),
+    isPublicAddress: (literal: string): boolean =>
+      literal === '127.0.0.1' || isPublicAddress(literal),
+  };
+  const seam = createGuardedFetchWith(deps);
+  const response = await seam(`http://decide.invalid:${loop4.port}/decided`);
+  const body = await response.text();
+  emit({ case: 'decided-public', reached: response.status === 200 && body === 'ok' });
+}
+
+// A 302 from the listener is refused, status carried.
+loop4.setMode('redirect');
+await expectRefused('redirect-302', withTrustedOrigin, `http://127.0.0.1:${loop4.port}/redirect`);
+loop4.setMode('ok');
+
+// A 2 MiB chunked body is refused mid-stream.
+loop4.setMode('large');
+{
+  const response = await withTrustedOrigin(`http://127.0.0.1:${loop4.port}/large`);
+  let refused: unknown;
+  try {
+    await response.arrayBuffer();
+  } catch (error) {
+    refused = error;
+  }
+  emit({
+    case: 'two-mib-body',
+    refused: refused instanceof OutboundRequestRefusedError,
+    reason: refused instanceof OutboundRequestRefusedError ? refused.reason : undefined,
+  });
+}
+loop4.setMode('ok');
+
+await loop4.close();
+await loop6.close();
+emit({ case: 'done', listeners: 'closed' });

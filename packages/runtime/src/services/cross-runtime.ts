@@ -101,6 +101,7 @@ export function mergeRuntimeServices(
     | 'workers'
     | 'dns'
     | 'createDnsResolver'
+    | 'createGuardedFetch'
     | 'onSignal'
     | 'onFatalError'
     | 'reportError'

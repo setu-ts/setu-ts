@@ -36,6 +36,7 @@ export const EXTERNAL_RANGES: Readonly<Record<string, string>> = {
   vitest: '5.0.3',
   'zod-v4': 'npm:zod@^4.6.6',
   'xml-crypto': '^6',
+  'ipaddr.js': '^2.5.0',
   '@simplewebauthn/server': '14.0.3',
   '@prisma/adapter-pg': '^7.10.0',
   '@prisma/adapter-mariadb': '^7.10.1',

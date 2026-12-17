@@ -925,6 +925,7 @@ interface IRuntimeServices {
   workers?: IWorkerHost;
   dns?: IDnsResolver;
   createDnsResolver?(options: DnsResolverOptions): IDnsResolver; // since 0.14.0
+  createGuardedFetch?(options?: GuardedFetchOptions): GuardedFetch; // since 0.14.0
   onSignal?(signal: RuntimeSignal, handler: () => void): void;
   onFatalError?(handler: (error: unknown, origin: FatalErrorOrigin) => void): () => void;
   waitUntil?(promise: Promise<unknown>): void; // since 0.14.0
@@ -1005,15 +1006,16 @@ that resolves names internally and exposes no lookup surface. Callers must degra
 it is not present; the `ServiceDiscoveryPlugin`'s `'dns'` provider throws a typed
 `DiscoveryUnavailableError` during `register()`, naming the alternatives.
 
-| Member              | Node | Deno           | Bun | Workers                                  |
-| ------------------- | ---- | -------------- | --- | ---------------------------------------- |
-| `fs`                | ✅   | ✅             | ✅  | ❌                                       |
-| `workers`           | ✅   | ✅             | ✅  | ❌                                       |
-| `dns`               | ✅   | ✅             | ✅  | ❌                                       |
-| `createDnsResolver` | ✅   | ✅             | ✅  | ❌                                       |
-| `onSignal`          | ✅   | ✅ (not Win32) | ✅  | ❌                                       |
-| `onFatalError`      | ✅   | ✅             | ✅  | ❌                                       |
-| `waitUntil`         | ❌   | ❌             | ❌  | ✅ (with `RuntimePlugin({ waitUntil })`) |
+| Member               | Node | Deno           | Bun | Workers                                  |
+| -------------------- | ---- | -------------- | --- | ---------------------------------------- |
+| `fs`                 | ✅   | ✅             | ✅  | ❌                                       |
+| `workers`            | ✅   | ✅             | ✅  | ❌                                       |
+| `dns`                | ✅   | ✅             | ✅  | ❌                                       |
+| `createDnsResolver`  | ✅   | ✅             | ✅  | ❌                                       |
+| `createGuardedFetch` | ✅   | ✅             | ✅  | ❌                                       |
+| `onSignal`           | ✅   | ✅ (not Win32) | ✅  | ❌                                       |
+| `onFatalError`       | ✅   | ✅             | ✅  | ❌                                       |
+| `waitUntil`          | ❌   | ❌             | ❌  | ✅ (with `RuntimePlugin({ waitUntil })`) |
 
 `waitUntil` (0.14.0) keeps the current invocation alive until a promise settles, on a platform that
 may end an invocation with its response. Only the Cloudflare Workers runtime has it, and only when
@@ -1126,6 +1128,58 @@ record at all. Since 0.14.0 the outer error's cause is an `AggregateError` whose
 A-then-AAAA order, retaining both runtime failures. One successful family wins. The runtime package
 exports both resolver factories: `createNodeDnsResolver(dns?)` (shared by the Node and Bun adapters,
 over `node:dns/promises`) and `createDenoDnsResolver(host)` (over `Deno.resolveDns`).
+
+#### Guarded fetch (since 0.14.0)
+
+`IRuntimeServices.createGuardedFetch?(options?)` returns a `GuardedFetch` — a `fetch`-compatible
+function — on Node, Bun and Deno; Workers omits the member: the platform resolves names inside its
+own `fetch`, exposes no socket lookup, and its edge already refuses private, loopback and link-local
+targets. A caller must treat the member as optional (`runtime.createGuardedFetch?.(…)`), the same as
+`dns`. The returned function refuses internal addresses at the moment the socket picks its address,
+refuses IP-literal targets before connecting, refuses redirects, and bounds every call in time and
+response size — for URLs a user or tenant supplied (webhook endpoints, callbacks, link previews).
+
+```typescript
+type GuardedFetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+
+interface GuardedFetchOptions { // since 0.14.0
+  readonly trustedOrigins?: readonly string[]; // exact origins; a non-origin throws RangeError
+  readonly timeoutMs?: number; // default 30_000; a positive integer up to 2_147_483_647
+  readonly maxResponseBytes?: number; // default 1_048_576; a positive integer
+  readonly resolver?: IDnsResolver; // answers the hostname lookup when given
+}
+
+type OutboundRefusalReason = 'protocol' | 'address' | 'redirect' | 'response-too-large';
+
+class OutboundRequestRefusedError extends Error {
+  readonly reason: OutboundRefusalReason;
+  readonly origin: string; // the scheme and host only, never the path or query
+  readonly address?: string; // the refused address, for the 'address' reason
+  readonly status?: number; // the redirect status, for the 'redirect' reason
+}
+```
+
+`trustedOrigins` skips the address rule for an exact origin named in configuration — protocol,
+redirect, size and time rules still apply. Invalid option values throw `RangeError` at creation, so
+a guarded call is never unbounded (`0` is refused for both bounds). Refusals reject with
+`OutboundRequestRefusedError` naming the rule in `reason`: `'protocol'` (not an `http:`/`https:`
+URL), `'address'` (the target is, or resolves to, a non-public address — the message names the
+address and its range), `'redirect'` (a 301, 302, 303, 307 or 308 response; the guard never follows,
+whatever `init.redirect` says) or `'response-too-large'` (the declared `Content-Length`, or the
+streamed body, passed `maxResponseBytes`). A timeout is NOT this class: it rejects with the same
+`DOMException('…', 'TimeoutError')` a plain `fetch` produces, and a caller abort with
+`init.signal.reason`. See [Outbound requests to user-supplied URLs](docs/outbound-requests.md) for
+the refused address ranges and the full contract.
+
+```typescript
+const guarded = runtime.createGuardedFetch?.({
+  trustedOrigins: ['https://hooks.example.com'],
+  timeoutMs: 15_000,
+});
+if (guarded !== undefined) {
+  await guarded('https://hooks.example.com/orders', { method: 'POST', body: payload });
+}
+```
 
 The runtime package also exports the worker host factories `createWebWorkerHost(globals?)`
 (Deno/Bun, over the web `Worker` API) and `createNodeWorkerHost(mods?)` (Node, over
@@ -16195,6 +16249,7 @@ reaches `redactors[<string>]`):
 | `replaceTenant(request, tenant)`                       | function  | Deliberately replaces `request.tenant` after it has been guarded                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `replaceLocale(request, locale)`                       | function  | Deliberately replaces `request.locale` after it has been guarded — the localization middleware's write, and the application's way to apply a signed-in user's saved preference once authentication has run (M103)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `isPromiseLike(value)`                                 | function  | Duck-typed thenable test (M87) — see the note below the Types table                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `OutboundRequestRefusedError`                          | class     | The one named refusal of a guarded outbound request (M151, since 0.14.0): `reason: OutboundRefusalReason` (`'protocol'`, `'address'`, `'redirect'`, `'response-too-large'`), `origin` (scheme and host only — never the path or query, which may carry tokens), and `address?` / `status?` for the `'address'` and `'redirect'` reasons. The message names the rule; a timeout is NOT this class — it rejects with the `DOMException('…', 'TimeoutError')` a plain `fetch` produces. Thrown by `IRuntimeServices.createGuardedFetch` on Node, Deno and Bun. Ships in 0.14.0                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
 ### Types
 
@@ -16209,7 +16264,7 @@ reaches `redactors[<string>]`):
 | Plugin context APIs    | `IMiddlewareApi`, `MiddlewareOptions`, `IRouterApi`, `IEnvironmentApi`, `EnvVarSpec`, `IHealthApi`, `IMetricsApi`, `IOpenApiApi`, `IDecoratorApi`, `DecoratorHandler`, `ICliApi`, `CliCommandHandler`, `ILifecycleApi`, `IMetadataStore`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | Service registry       | `IServiceRegistry` (token-checked reads and writes since 0.13.0), `CapabilityServices`, `KeysServing<T>`, `KeysAccepting<T>`, `TokenEntry<Tok>`, `UnboundCapability`, `UnboundToken`, `RegisterOptions`, `ServiceFactory<T>`, `RegistryFactory<T>`, `resolveRegistryEntry`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | HTTP                   | `IRequest`, `IResponse`, `IRequestContext`, `IMiddleware`, `MiddlewareFunction`, `NextFunction`, `RouteHandler`, `RouteDefinition`, `RouteMiddlewareGroups`, `routeMiddlewareOf`, `RouteSchema`, `SecurityRequirement`, `SECURITY_METADATA`, `RouteSecurityMetadata`, `withSecurityMetadata`, `securityMetadataOf`, `IDEMPOTENCY_METADATA`, `RouteIdempotencyMetadata`, `withIdempotencyMetadata`, `idempotencyMetadataOf`, `RATE_LIMIT_METADATA`, `RouteRateLimitMetadata`, `withRateLimitMetadata`, `rateLimitMetadataOf`, `RouteMediaTypeDocumentation`, `RouteResponseDocumentation`, `RouteResponseHeader`, `MCP_TOOL_METADATA`, `RouteMcpToolMetadata`, `withMcpToolMetadata`, `mcpToolMetadataOf`, `VALIDATION_METADATA`, `RouteValidationMetadata`, `withValidationMetadata`, `validationMetadataOf`, `RESPONSE_METADATA`, `RouteResponseMetadata`, `withResponseMetadata`, `responseMetadataOf`, `HandlerResult`, `ResponseSnapshot`, `ResponseSnapshotInit`, `StreamOptions`, `UPGRADE_INTENT`, `WebSocketUpgradeIntent`, `setUpgradeIntent`, `upgradeIntentOf`, `isWebSocketUpgradeRequest`, `HTTP_STATUS_HINT`, `HttpStatusHint`, `withHttpStatusHint`, `httpStatusHintOf`, `fallbackErrorStatus`, `fallbackErrorHint`, `FORM_JSON_METADATA`, `FormJsonMetadata`, `withFormJsonMetadata`, `formJsonMetadataOf`, `JSON_SCHEMA_BRAND`, `withJsonSchema`, `jsonSchemaOf`, `ConditionalOptions`, `computeETag`, `shouldReturn304`, `formatHttpDate` |
-| Runtime                | `IRuntimeServices`, `FatalErrorOrigin`, `IFileSystem` (with the optional `writeStream?` and `rename?`, since 0.14.0), `IHttpAdapter`, `IWorkerHost`, `IWorkerHandle`, `TimerHandle`, `ServerHandle`, `StatResult`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Runtime                | `IRuntimeServices`, `FatalErrorOrigin`, `IFileSystem` (with the optional `writeStream?` and `rename?`, since 0.14.0), `IHttpAdapter`, `IWorkerHost`, `IWorkerHandle`, `TimerHandle`, `ServerHandle`, `StatResult`; since 0.14.0 the guarded-fetch contract of `IRuntimeServices.createGuardedFetch`: `GuardedFetch` (the `fetch`-compatible function it returns), `GuardedFetchOptions` (`trustedOrigins`, `timeoutMs`, `maxResponseBytes`, `resolver`) and `OutboundRefusalReason` (the `OutboundRequestRefusedError` discriminant)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | DI (optional)          | `IContainer`, `Constructor<T>`, `ServiceScope`, `Provider<T>`, `ClassProvider<T>`, `FactoryProvider<T>`, `ValueProvider<T>`, `ProviderOptions<T>`, `InjectionToken<T>`, `ContainerToken<T>` — `string \| InjectionToken<T> \| Constructor<T>`, the token any `IContainer` method accepts — and `InjectEntry`, one `inject` element: a `ContainerToken` or `{ token, optional: true }`; `ModuleFactoryProvider<T>` (`0.13.0`) is a `FactoryProvider<T>` that names its own token (`provide`: a string or an `InjectionToken<T>`) and an optional `scope`, the factory entry `@Module({ providers })` takes. See "DI container contract (M125)" below                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Logging                | `ILogger`, `LogMetadata`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | Config                 | `IConfig`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -17171,16 +17226,19 @@ Cloudflare Workers.
 
 Bun filesystem methods reject with the original error, preserving `ENOENT` and `EACCES` codes.
 
-The injected factory signatures (since 0.14.0 for the creator parameter) are:
+The injected factory signatures (the creator parameters are since 0.14.0) are:
 
 ```typescript
 createNodeRuntimeServices(host?: NodeHost, workers?: IWorkerHost, dns?: IDnsResolver,
-  createDnsResolver?: (options: DnsResolverOptions) => IDnsResolver): IRuntimeServices;
+  createDnsResolver?: (options: DnsResolverOptions) => IDnsResolver,
+  createGuardedFetch?: (options?: GuardedFetchOptions) => GuardedFetch): IRuntimeServices;
 createBunRuntimeServices(host?: BunHost, workers?: IWorkerHost, dns?: IDnsResolver,
-  createDnsResolver?: (options: DnsResolverOptions) => IDnsResolver): IRuntimeServices;
+  createDnsResolver?: (options: DnsResolverOptions) => IDnsResolver,
+  createGuardedFetch?: (options?: GuardedFetchOptions) => GuardedFetch): IRuntimeServices;
 createDenoRuntimeServices(host?: DenoHost, workers?: IWorkerHost, dns?: IDnsResolver,
   globalEvents?: GlobalEventHost | null,
-  createDnsResolver?: (options: DnsResolverOptions) => IDnsResolver): IRuntimeServices;
+  createDnsResolver?: (options: DnsResolverOptions) => IDnsResolver,
+  createGuardedFetch?: (options?: GuardedFetchOptions) => GuardedFetch): IRuntimeServices;
 ```
 
 Both exported `DenoDnsHost` and `DenoHost` accept an optional trailing options parameter on both

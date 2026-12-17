@@ -166,12 +166,13 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     // site/--example adds one shell fence. M135: the semantic-search section
     // adds one shell fence. The realtime-clients section adds one. M136: the
     // durable-agent section adds one. The data-retention section adds one.
-    total: 29,
+    // M151: the webhooks section adds one.
+    total: 30,
     ts: 1,
     compile: 1,
     external: 0,
     pseudocode: 0,
-    skipped: 28,
+    skipped: 29,
   },
   'docs/decorators.md': {
     // 28 at M76. Two blocks left the guide there: the `deno.json` "Enable
@@ -263,9 +264,13 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     skipped: 0,
   },
   'docs/webhooks.md': {
-    total: 3,
-    ts: 3,
-    compile: 3,
+    // M151: rewritten for both directions in Standard Webhooks format — the
+    // three inbound fences were kept (updated to the library's verify and the
+    // webhook-id key) and three sending fences were added (the outbox write,
+    // the fan-out, the delivery job), every one compiling.
+    total: 6,
+    ts: 6,
+    compile: 6,
     external: 0,
     pseudocode: 0,
     skipped: 0,
@@ -335,12 +340,15 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // Credentials file: +1 skipped shell fence in docs/cli.md (`setu credentials init`).
   // M144: +2 skipped fences in docs/cli.md (the pointer-lines text fence and the
   // `setu check --json` JSON example output).
-  total: 378,
-  ts: 275,
-  compile: 242,
+  // M151: docs/webhooks.md rewritten for both directions in Standard Webhooks
+  // format (+3 compiling fences), and the webhooks example section adds one
+  // skipped shell fence in docs/examples.md.
+  total: 382,
+  ts: 278,
+  compile: 245,
   external: 33,
   pseudocode: 0,
-  skipped: 103,
+  skipped: 104,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {

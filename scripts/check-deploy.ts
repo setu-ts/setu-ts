@@ -125,6 +125,12 @@ export const EXCLUDED_EXAMPLES: readonly ExcludedExample[] = [
       'Same build shape as rest-api; proves the retention purge through a fixed-clock test and an HTTP smoke.',
   },
   {
+    app: 'webhooks',
+    kind: 'redundant',
+    reason:
+      'Same build shape as rest-api; proves guarded delivery and Standard Webhooks signing through an HTTP smoke.',
+  },
+  {
     app: 'durable-agent',
     kind: 'redundant',
     reason:

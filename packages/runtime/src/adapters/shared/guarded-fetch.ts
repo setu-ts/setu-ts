@@ -1,0 +1,786 @@
+/**
+ * The guarded fetch: a `fetch`-compatible outbound request function for URLs a
+ * user or tenant supplied (plan M151 D1).
+ *
+ * The guard refuses internal addresses at the moment the socket picks its
+ * address (inside `lookup`, so a name that rebinds to an internal address
+ * after registration is still caught), refuses IP-literal targets before
+ * connecting, refuses redirects, bounds every call in time and response size,
+ * and lets through only exact trusted origins named in configuration. It is
+ * built on `node:http`/`node:https` with `agent: false` — a fresh connection
+ * per call, so every connection passes `lookup` — and the SAME file serves
+ * Node, Deno and Bun, all of which implement those modules. A
+ * dispatcher-based guard fails open on Bun; this one cannot: Bun implements
+ * `lookup` too (probe 1, plan §1).
+ *
+ * Everything the rules need arrives through `createGuardedFetchWith`'s
+ * dependency seam — the request transport, the name lookup and the address
+ * policy — so unit tests drive the real guard logic against a recording fake,
+ * and the public `createGuardedFetch` wires the real `node:` transports in.
+ * Neither this file nor `address-policy.ts` is exported from the package
+ * barrel: the only public surface is `IRuntimeServices.createGuardedFetch`.
+ *
+ * TLS verification is the runtime's default, never relaxed.
+ *
+ * @module
+ */
+
+import * as nodeHttp from 'node:http';
+import * as nodeHttps from 'node:https';
+import * as nodeDns from 'node:dns';
+import { isIP } from 'node:net';
+import { Readable } from 'node:stream';
+import { OutboundRequestRefusedError } from '@setu-ts/common';
+import type { GuardedFetch, GuardedFetchOptions, IDnsResolver } from '@setu-ts/common';
+import type { OutgoingHttpHeaders } from 'node:http';
+import { addressRangeOf, isPublicAddress } from './address-policy.ts';
+
+// ---------------------------------------------------------------------------
+// Contract
+// ---------------------------------------------------------------------------
+
+/** The largest delay a runtime timer accepts. */
+const MAX_TIMER_MS = 2_147_483_647;
+
+/** The default whole-request bound (plan §3.5). */
+const DEFAULT_TIMEOUT_MS = 30_000;
+
+/** The default response body cap: one mebibyte (plan §3.5). */
+const DEFAULT_MAX_RESPONSE_BYTES = 1_048_576;
+
+/** The statuses a guarded fetch refuses instead of following (plan §3.7). */
+const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
+
+/** The statuses whose responses carry no body, like plain `fetch`. */
+const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([204, 205, 304]);
+
+/**
+ * One resolved address and its family — the shape `node:dns` lookup answers
+ * with when asked for all records.
+ *
+ * @since 0.14.0
+ */
+export interface IResolvedAddress {
+  /** The address literal. */
+  readonly address: string;
+  /** `4` or `6`. */
+  readonly family: number;
+}
+
+/**
+ * Options a `node:dns`-shaped lookup accepts. Wide on purpose: the seam takes
+ * whatever the runtime's own lookup passes, which carries `hints` and string
+ * `family` spellings the guard itself never sets.
+ *
+ * @since 0.14.0
+ */
+export interface ILookupOptions {
+  /** Answer every record as an array instead of one address. */
+  readonly all?: boolean | undefined;
+  /** The requested family: `4`, `6`, `0` (any), or the `'IPv4'`/`'IPv6'` spellings. */
+  readonly family?: number | string | undefined;
+}
+
+/**
+ * The callback a `node:dns`-shaped lookup settles with. The second parameter
+ * is the single address (with `family`) in the single form, or the array of
+ * `{ address, family }` records in the `all` form — exactly what `node:dns`
+ * lookup hands its caller, so a runtime lookup fits the seam unchanged. A
+ * callback that refuses passes an empty record list with the error, and the
+ * transport reads only the error.
+ *
+ * @since 0.14.0
+ */
+export type IGuardedLookupCallback = (
+  error: Error | null,
+  address: string | IResolvedAddress[],
+  family?: number,
+) => void;
+
+/**
+ * A name lookup in the `node:dns` shape the guard passes to its transport.
+ *
+ * @since 0.14.0
+ */
+export type IGuardedLookup = (
+  hostname: string,
+  options: ILookupOptions,
+  callback: IGuardedLookupCallback,
+) => void;
+
+/**
+ * One response head plus body, in web-adjacent shape. The guard turns this
+ * into a web `Response` after its redirect and size checks.
+ *
+ * @since 0.14.0
+ */
+export interface IGuardedResponse {
+  /** The HTTP status code. */
+  readonly status: number;
+  /** The status phrase, as received. */
+  readonly statusText: string;
+  /** The response headers. */
+  readonly headers: Headers;
+  /** The body stream, or `null` when the transport read none. */
+  readonly body: ReadableStream<Uint8Array> | null;
+}
+
+/**
+ * One request the transport is asked to issue, after every check passed.
+ *
+ * @since 0.14.0
+ */
+export interface IGuardedRequest {
+  /** The exact URL to request — the one the guard classified. */
+  readonly url: URL;
+  /** The normalised request method. */
+  readonly method: string;
+  /** The normalised headers, without `host`. */
+  readonly headers: Headers;
+  /** The normalised body bytes, when the request carries one. */
+  readonly body?: Uint8Array;
+  /**
+   * The lookup to resolve names with. For an untrusted origin this VALIDATES:
+   * it refuses with `OutboundRequestRefusedError` when any resolved address is
+   * not public, and the transport must surface that error as its own failure.
+   * For a trusted origin it is the dependency's own lookup, unchecked.
+   */
+  readonly lookup: IGuardedLookup;
+  /** Aborts when the caller aborts or the time bound fires. */
+  readonly signal: AbortSignal;
+}
+
+/** Issues one request after every check passed. */
+export type IGuardedRequestFn = (request: IGuardedRequest) => Promise<IGuardedResponse>;
+
+/**
+ * The dependencies `createGuardedFetchWith` runs on: the transport, the raw
+ * name lookup and the address policy. The defaults are the real `node:`
+ * implementations; tests substitute a recording fake for `request` and
+ * `lookup`, and may widen or narrow `isPublicAddress` to prove which layer
+ * refused.
+ *
+ * @since 0.14.0
+ */
+export interface IGuardedFetchDependencies {
+  /** Issues the request once the target passed every check. */
+  readonly request: IGuardedRequestFn;
+  /** Resolves names, in the `node:dns` shape. */
+  readonly lookup: IGuardedLookup;
+  /** Answers whether an address literal is reachable. */
+  readonly isPublicAddress: (literal: string) => boolean;
+  /** Names the range an address sits in, for refusal text. */
+  readonly addressRangeOf: (literal: string) => string;
+}
+
+/**
+ * The validated options a guarded fetch was created with (plan §4.1).
+ *
+ * @since 0.14.0
+ */
+export interface IResolvedGuardedFetchOptions {
+  /** Exact origins the address rule does not apply to. */
+  readonly trustedOrigins: readonly string[];
+  /** The whole-request bound in milliseconds. */
+  readonly timeoutMs: number;
+  /** The response body cap in bytes. */
+  readonly maxResponseBytes: number;
+  /** The resolver answering the lookup, when one was given. */
+  readonly resolver?: IDnsResolver;
+}
+
+// ---------------------------------------------------------------------------
+// Option validation
+// ---------------------------------------------------------------------------
+
+/**
+ * Validates guarded-fetch options, filling the defaults (plan §3.5). A
+ * guarded call is never unbounded: `0`, a negative, a non-integer, `NaN` or
+ * (for the timeout) a value past the runtime timer range is refused.
+ *
+ * @param options - The caller's options
+ * @returns The resolved settings
+ * @throws {RangeError} Naming the option, for any invalid value
+ */
+export function resolveGuardedFetchOptions(
+  options?: GuardedFetchOptions,
+): IResolvedGuardedFetchOptions {
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_TIMER_MS) {
+    throw new RangeError(
+      `timeoutMs must be a positive integer up to ${MAX_TIMER_MS} milliseconds — ` +
+        'a guarded request is never unbounded',
+    );
+  }
+  const maxResponseBytes = options?.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+  if (!Number.isInteger(maxResponseBytes) || maxResponseBytes <= 0) {
+    throw new RangeError('maxResponseBytes must be a positive integer — 0 refuses every response');
+  }
+  for (const entry of options?.trustedOrigins ?? []) {
+    let parsed: URL;
+    try {
+      parsed = new URL(entry);
+    } catch {
+      throw new RangeError(`trustedOrigins entry '${entry}' is not a URL`);
+    }
+    if (parsed.origin !== entry) {
+      throw new RangeError(
+        `trustedOrigins entry '${entry}' is not an exact origin — ` +
+          `trustedOrigins takes origins like '${parsed.origin}', never a path or query`,
+      );
+    }
+  }
+  const resolver = options?.resolver;
+  return {
+    trustedOrigins: [...(options?.trustedOrigins ?? [])],
+    timeoutMs,
+    maxResponseBytes,
+    ...(resolver === undefined ? {} : { resolver }),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The seam — unit tests drive the guard through here
+// ---------------------------------------------------------------------------
+
+/**
+ * Builds the guarded fetch on explicit dependencies (plan §3.2). The public
+ * {@linkcode createGuardedFetch} is this over the real `node:` transports;
+ * tests pass a recording fake request function and lookup, and may widen the
+ * classifier — which is how a test proves a refusal came from the address
+ * rule and not from the network.
+ *
+ * @param deps - The transport, raw lookup and address policy to run on
+ * @param options - Trusted origins and the request bounds; invalid values
+ *   throw `RangeError` at creation, before any request
+ * @returns A `fetch`-compatible guarded function
+ * @throws {RangeError} If an option value is invalid
+ */
+export function createGuardedFetchWith(
+  deps: IGuardedFetchDependencies,
+  options?: GuardedFetchOptions,
+): GuardedFetch {
+  const settings = resolveGuardedFetchOptions(options);
+  const trustedOrigins = new Set(settings.trustedOrigins);
+
+  return async (input, init) => {
+    // An already-aborted signal rejects without touching anything, like fetch.
+    // A Request input carries its own signal, which fetch honours; init.signal
+    // wins over it.
+    const callerSignal =
+      init?.signal ?? (input instanceof Request ? input.signal : undefined) ?? undefined;
+    if (callerSignal?.aborted === true) {
+      throw callerSignal.reason;
+    }
+    // The URL is parsed once and classified once; the transport is handed the
+    // same URL object, so the guard and the socket can never disagree about
+    // the target (WHATWG canonicalisation folds `127.1`, `0177.0.0.1`,
+    // `0x7f.1` and `2130706433` to `127.0.0.1`, and `[::ffff:127.0.0.1]` to
+    // `[::ffff:7f00:1]`, before either side reads it).
+    const targetUrl = parseTargetUrl(input);
+    const origin = targetUrl.origin;
+    if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') {
+      throw new OutboundRequestRefusedError('protocol', origin);
+    }
+    const request = new Request(input, init);
+    const headers = headersWithoutHost(request.headers);
+    const body = request.body === null ? undefined : new Uint8Array(await request.arrayBuffer());
+    // The body is fully buffered, so its length is known: state it from the
+    // bytes, whatever the caller declared (fetch does the same, and a stale
+    // declared length would hang or truncate the real request).
+    headers.delete('content-length');
+    if (body !== undefined) {
+      headers.set('content-length', String(body.byteLength));
+    }
+
+    const trusted = trustedOrigins.has(origin);
+    if (!trusted) {
+      const literal = literalHostOf(targetUrl.hostname);
+      // A literal target skips the lookup entirely on every runtime (probe 2),
+      // so the literal is classified here, before any socket exists.
+      if (literal !== null && !deps.isPublicAddress(literal)) {
+        throw new OutboundRequestRefusedError('address', origin, {
+          address: literal,
+          range: deps.addressRangeOf(literal),
+        });
+      }
+    }
+
+    const lookup = trusted ? deps.lookup : createValidatingLookup(deps, settings, origin);
+    const controller = new AbortController();
+    let armedTimer: ReturnType<typeof setTimeout> | undefined;
+    let rejectOverrun: ((reason: unknown) => void) | undefined;
+    const overrun = new Promise<never>((_resolve, reject) => {
+      rejectOverrun = reject;
+      armedTimer = setTimeout(() => {
+        const error = new DOMException(
+          `Outbound request to '${origin}' ran past its ${settings.timeoutMs} ms limit`,
+          'TimeoutError',
+        );
+        controller.abort(error);
+        reject(error);
+      }, settings.timeoutMs);
+    });
+    const onCallerAbort = (): void => {
+      // The caller's own reason wins: it rejects the operation while the
+      // response head is outstanding and errors the body afterwards, and the
+      // internal abort stops the socket under both.
+      const reason: unknown = callerSignal?.reason;
+      controller.abort(reason);
+      rejectOverrun?.(reason);
+    };
+    if (callerSignal !== undefined) {
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+    const dispose = (): void => {
+      // Clearing an undefined handle is a no-op on every runtime.
+      clearTimeout(armedTimer);
+      armedTimer = undefined;
+      callerSignal?.removeEventListener('abort', onCallerAbort);
+    };
+
+    try {
+      // The race below owns the outcome; normalising here keeps any rejection
+      // (an Error on every real runtime, anything on the seam) an Error, and
+      // keeps the losing branch from surfacing as an unhandled rejection when
+      // the bound fires first.
+      const transport = deps
+        .request({
+          url: targetUrl,
+          method: request.method,
+          headers,
+          ...(body === undefined ? {} : { body }),
+          lookup,
+          signal: controller.signal,
+        })
+        .catch((error: unknown) => {
+          throw asError(error);
+        });
+      void transport.catch(() => {});
+      // No post-race "aborted" check: the transport participant of the race is
+      // the derived promise above, which settles one microtask AFTER the
+      // synchronous overrun rejection — so after an abort (bound or caller)
+      // the race always rejects with the abort reason, and a response that
+      // still arrives is dropped here. Its socket dies with the signal.
+      const response = await Promise.race([transport, overrun]);
+      if (REDIRECT_STATUSES.has(response.status)) {
+        // The socket is destroyed with the body unread: a redirect target
+        // would be classified too late to matter, and the guard never follows.
+        discard(response.body);
+        throw new OutboundRequestRefusedError('redirect', origin, { status: response.status });
+      }
+      const declaredLength = declaredContentLength(response.headers);
+      if (declaredLength !== null && declaredLength > settings.maxResponseBytes) {
+        discard(response.body);
+        throw new OutboundRequestRefusedError('response-too-large', origin);
+      }
+      const statusText = response.statusText;
+      const responseHeaders = response.headers;
+      if (response.body === null || NULL_BODY_STATUSES.has(response.status)) {
+        // Nothing left to bound: the time rule covered the whole call.
+        dispose();
+        discard(response.body);
+        return new Response(null, {
+          status: response.status,
+          statusText,
+          headers: responseHeaders,
+        });
+      }
+      const guardedBody = guardBody(
+        response.body,
+        settings.maxResponseBytes,
+        origin,
+        controller.signal,
+        dispose,
+      );
+      return new Response(guardedBody, {
+        status: response.status,
+        statusText,
+        headers: responseHeaders,
+      });
+    } catch (error) {
+      dispose();
+      throw error;
+    }
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Public path
+// ---------------------------------------------------------------------------
+
+/**
+ * Builds the guarded fetch on the real `node:http`/`node:https` transports
+ * and the `node:dns` lookup — the implementation behind
+ * `IRuntimeServices.createGuardedFetch` on Node, Deno and Bun.
+ *
+ * @param options - Trusted origins and the request bounds
+ * @returns A `fetch`-compatible guarded function
+ * @throws {RangeError} If an option value is invalid
+ */
+export function createGuardedFetch(options?: GuardedFetchOptions): GuardedFetch {
+  return createGuardedFetchWith(defaultGuardedFetchDependencies(), options);
+}
+
+/**
+ * The real dependencies: the `node:` transports, the `node:dns` lookup and
+ * the address policy of this package.
+ *
+ * @returns The default dependency set
+ */
+export function defaultGuardedFetchDependencies(): IGuardedFetchDependencies {
+  return {
+    request: nodeGuardedRequest,
+    lookup: nodeDnsLookup,
+    isPublicAddress,
+    addressRangeOf,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Real transports (node:, implemented by Node, Deno and Bun)
+// ---------------------------------------------------------------------------
+
+/**
+ * The default request transport: one `node:http`/`node:https` request per
+ * call with `agent: false`, so every connection passes the validating
+ * `lookup`, and the guard's abort signal destroys the socket. TLS
+ * verification is the runtime's default.
+ *
+ * @param request - The checked request to issue
+ * @returns The response head and body
+ */
+export const nodeGuardedRequest: IGuardedRequestFn = (request) => {
+  const transport = request.url.protocol === 'https:' ? nodeHttps : nodeHttp;
+  const outgoingHeaders = outgoingHeadersOf(request.headers);
+  return new Promise<IGuardedResponse>((resolve, reject) => {
+    const client = transport.request(
+      request.url,
+      {
+        method: request.method,
+        headers: outgoingHeaders,
+        agent: false,
+        lookup: request.lookup,
+        signal: request.signal,
+      },
+      (incoming) => {
+        // Node sets both before emitting 'response' for HTTP/1.x.
+        resolve({
+          status: incoming.statusCode!,
+          statusText: incoming.statusMessage!,
+          headers: headersOf(incoming),
+          body: Readable.toWeb(incoming) as ReadableStream<Uint8Array>,
+        });
+      },
+    );
+    client.on('error', reject);
+    if (request.body === undefined) {
+      client.end();
+    } else {
+      client.end(request.body);
+    }
+  });
+};
+
+/**
+ * The default name lookup: `node:dns` lookup, answered in the form the caller
+ * asked for. The guard's validating lookup always asks for `all: true` so it
+ * can classify every address; the single form is kept so any other caller of
+ * the transport gets the shape `node:http` may pass (probe 1 recorded
+ * `all: true` on all three runtimes).
+ *
+ * @param hostname - The name to resolve
+ * @param options - The requested form
+ * @param callback - Settled once, with the records or the error
+ */
+export const nodeDnsLookup: IGuardedLookup = (hostname, options, callback) => {
+  if (options.all === true) {
+    nodeDns.lookup(hostname, { all: true }, (error, addresses) => {
+      // `addresses` is typed non-optional but arrives undefined on error; the
+      // caller reads only the error in that case.
+      callback(
+        error,
+        (addresses ?? []).map((entry) => ({ address: entry.address, family: entry.family })),
+      );
+    });
+    return;
+  }
+  const wanted = options.family;
+  nodeDns.lookup(
+    hostname,
+    typeof wanted === 'number' ? { family: wanted } : {},
+    (error, address, family) => {
+      callback(error, address, family);
+    },
+  );
+};
+
+// ---------------------------------------------------------------------------
+// Per-call helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Builds the validating lookup for one call (plan §3.2, §3.4): every address
+ * the answer carries is classified, and ONE refused address refuses the whole
+ * request — a refused address inside a public answer is a misconfiguration or
+ * an attack, and the lookup pins what the socket may connect to. The callback
+ * is answered in the form it asked for, so the transport's `node:http`
+ * contract holds on every runtime.
+ *
+ * @param deps - The raw lookup and address policy
+ * @param settings - The resolved creation options, carrying an optional resolver
+ * @param origin - The request origin, for the refusal error
+ * @returns A `node:dns`-shaped lookup that refuses internal answers
+ */
+function createValidatingLookup(
+  deps: IGuardedFetchDependencies,
+  settings: IResolvedGuardedFetchOptions,
+  origin: string,
+): IGuardedLookup {
+  const resolveAddresses = (hostname: string): Promise<readonly string[]> =>
+    settings.resolver !== undefined
+      ? settings.resolver.resolveHost(hostname)
+      : lookupAll(deps, hostname);
+
+  return (hostname, options, callback) => {
+    resolveAddresses(hostname).then(
+      (addresses) => {
+        const refused = addresses.find((address) => !deps.isPublicAddress(address));
+        if (refused !== undefined) {
+          callback(
+            new OutboundRequestRefusedError('address', origin, {
+              address: refused,
+              range: deps.addressRangeOf(refused),
+            }),
+            [],
+          );
+          return;
+        }
+        if (addresses.length === 0) {
+          callback(
+            Object.assign(new Error(`no address resolved for '${hostname}'`), {
+              code: 'ENOTFOUND',
+            }),
+            [],
+          );
+          return;
+        }
+        if (options.all === true) {
+          callback(
+            null,
+            addresses.map((address) => ({ address, family: familyOf(address) })),
+          );
+          return;
+        }
+        const wanted = options.family;
+        const address =
+          addresses.find((candidate) => familyOf(candidate) === wanted) ?? addresses[0]!;
+        callback(null, address, familyOf(address));
+      },
+      (error: unknown) => {
+        callback(asError(error), []);
+      },
+    );
+  };
+}
+
+/**
+ * Reads every address the raw lookup answers for a name, in the `all` form.
+ *
+ * @param deps - The raw lookup
+ * @param hostname - The name to resolve
+ * @returns The address literals, possibly empty
+ */
+function lookupAll(deps: IGuardedFetchDependencies, hostname: string): Promise<readonly string[]> {
+  return new Promise<readonly string[]>((resolve, reject) => {
+    deps.lookup(hostname, { all: true }, (error, address) => {
+      if (error !== null) {
+        reject(error);
+        return;
+      }
+      resolve(Array.isArray(address) ? address.map((entry) => entry.address) : []);
+    });
+  });
+}
+
+/** The family of an address literal, as `node:dns` numbers it. Every address here passed the classifier, so it is `4` or `6`. */
+function familyOf(address: string): number {
+  return isIP(address);
+}
+
+/**
+ * Cancels an unread transport body, destroying its socket. A cancel that
+ * rejects is dropped: the refusal that led here is the outcome that matters,
+ * and a dead socket surfaces on its own.
+ *
+ * @param body - The transport body, when the response carries one
+ */
+function discard(body: ReadableStream<Uint8Array> | null): void {
+  if (body !== null) {
+    void body.cancel().catch(() => {});
+  }
+}
+
+/** Narrows an unknown rejection to an `Error` for a lookup callback. */
+function asError(error: unknown): Error {
+  return error instanceof Error ? error : new Error(String(error));
+}
+
+/** Parses the call target, whatever shape the caller passed. */
+function parseTargetUrl(input: string | URL | Request): URL {
+  return new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+}
+
+/**
+ * The IP literal a URL hostname names, without its IPv6 brackets, or `null`
+ * when the hostname is a name the lookup must answer.
+ */
+function literalHostOf(hostname: string): string | null {
+  const unbracketed =
+    hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
+  return isIP(unbracketed) === 0 ? null : unbracketed;
+}
+
+/** Copies request headers, dropping `host`, which `fetch` forbids a caller to set. */
+function headersWithoutHost(headers: Headers): Headers {
+  const withoutHost = new Headers();
+  headers.forEach((value, name) => {
+    if (name !== 'host') {
+      withoutHost.append(name, value);
+    }
+  });
+  return withoutHost;
+}
+
+/** The declared `Content-Length`, or `null` when absent or not a byte count. */
+function declaredContentLength(headers: Headers): number | null {
+  const raw = headers.get('content-length');
+  if (raw === null) {
+    return null;
+  }
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+/**
+ * Flattens a `Headers` into `node:http` outgoing headers. The normalised
+ * request's headers carry one entry per name — undici combines repeated names
+ * into one comma-joined value in the Request constructor — so the mapping is
+ * direct, with no duplicate arms to maintain.
+ */
+function outgoingHeadersOf(headers: Headers): OutgoingHttpHeaders {
+  const outgoing: OutgoingHttpHeaders = {};
+  headers.forEach((value, name) => {
+    outgoing[name] = value;
+  });
+  return outgoing;
+}
+
+/** Copies response headers from the incoming message, duplicates included. */
+function headersOf(incoming: nodeHttp.IncomingMessage): Headers {
+  const headers = new Headers();
+  const raw = incoming.rawHeaders;
+  for (let index = 0; index + 1 < raw.length; index += 2) {
+    headers.append(raw[index]!, raw[index + 1]!);
+  }
+  return headers;
+}
+
+/**
+ * The bounded body: one wrapper stream over the transport's body that (plan
+ * §3.5, §3.7) errors with `'response-too-large'` the moment the count passes
+ * the cap — a body exactly at the cap is delivered whole — and errors with
+ * the abort reason when the time bound fires mid-read. Every exit (end,
+ * error, overflow, cancel, abort) runs `onDone`, which releases the time
+ * bound, and cancels the transport's stream, destroying its socket.
+ *
+ * @param source - The transport's body stream
+ * @param cap - The maximum number of bytes the caller may read
+ * @param origin - The request origin, for the refusal error
+ * @param signal - Aborted on timeout or caller abort; the body errors with its reason
+ * @param onDone - Runs once when the body settles by any route
+ * @returns The capped, abort-aware body stream
+ */
+function guardBody(
+  source: ReadableStream<Uint8Array>,
+  cap: number,
+  origin: string,
+  signal: AbortSignal,
+  onDone: () => void,
+): ReadableStream<Uint8Array> {
+  // Assigned in `start`, which the constructor runs synchronously — before an
+  // abort observable here can exist.
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  let settled = false;
+  let counted = 0;
+  // The reader is acquired once, with the wrapper, and held for the wrapper's
+  // whole life: every exit (abort, overflow, cancel) cancels through it, and
+  // the lock it holds is what carries those cancels to the transport stream.
+  const reader = source.getReader();
+
+  // `finish` is idempotent by construction rather than by a `settled` check:
+  // its three steps (the flag, the listener removal, `onDone` → `dispose`)
+  // are each safe to repeat, so no caller needs to run guarded.
+  const finish = (): void => {
+    settled = true;
+    signal.removeEventListener('abort', onAbort);
+    onDone();
+  };
+  // Runs at most once: the internal signal aborts once (the platform ignores
+  // later aborts), the listener is `once`, and `finish` removes it on every
+  // other exit — so no `settled` check is needed here either.
+  const onAbort = (): void => {
+    settled = true;
+    const error: unknown = signal.reason;
+    void reader.cancel(error).catch(() => {});
+    controller.error(error);
+    onDone();
+  };
+  signal.addEventListener('abort', onAbort, { once: true });
+
+  return new ReadableStream<Uint8Array>({
+    start(underlying) {
+      controller = underlying;
+    },
+    async pull(underlying) {
+      // ReadableStream runs one pull at a time, so the reader has one read in
+      // flight and this loop always ends: each pass either enqueues a chunk,
+      // closes, errors or returns settled.
+      try {
+        const next = await reader.read();
+        if (settled) {
+          // An abort or cancel raced the read; the stream is already settled.
+          return;
+        }
+        if (next.done) {
+          finish();
+          underlying.close();
+          return;
+        }
+        counted += next.value.byteLength;
+        if (counted > cap) {
+          finish();
+          const error = new OutboundRequestRefusedError('response-too-large', origin);
+          void reader.cancel(error).catch(() => {});
+          underlying.error(error);
+          return;
+        }
+        underlying.enqueue(next.value);
+      } catch (error) {
+        // No `settled` check: every setter of the flag (cancel, abort,
+        // overflow) also cancels the reader, which RESOLVES an in-flight read
+        // with `done` — so this catch cannot run after a settle. Should a
+        // runtime diverge, `finish` is idempotent and a redundant
+        // `underlying.error` throws inside this pull, where the stream
+        // machinery treats it as a no-op.
+        finish();
+        underlying.error(asError(error));
+      }
+    },
+    cancel(reason) {
+      finish();
+      void reader.cancel(reason).catch(() => {});
+      return Promise.resolve();
+    },
+  });
+}

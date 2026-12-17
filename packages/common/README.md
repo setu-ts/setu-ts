@@ -125,6 +125,16 @@ may send that request again.
 `uploadMetadataOf` treats throwing brand or metadata getters as absent and returns valid metadata by
 identity.
 
+## Guarded outbound requests (since 0.14.0)
+
+`GuardedFetch` — the `fetch`-compatible function the optional `IRuntimeServices.createGuardedFetch`
+returns on Node, Bun and Deno (Workers omits the member); `GuardedFetchOptions` — its
+`trustedOrigins`, `timeoutMs` (default 30 000), `maxResponseBytes` (default 1 048 576) and
+`resolver` settings; `OutboundRequestRefusedError` — the one named refusal, carrying `origin`
+(scheme and host only, never the path or query) and `address`/`status` for the address and redirect
+reasons; `OutboundRefusalReason` — `'protocol' | 'address' | 'redirect' | 'response-too-large'`, the
+rule the refusal names.
+
 ## Usage
 
 Since 0.13.0, standard tokens infer their interfaces from the augmentable `CapabilityServices` map.
@@ -517,6 +527,7 @@ package fits the plugin architecture.
 | `JobTimeoutError`                     | class     |
 | `MalformedRequestBodyError`           | class     |
 | `OptionalDependencyUnavailableError`  | class     |
+| `OutboundRequestRefusedError`         | class     |
 | `PrimaryKeyChangeError`               | class     |
 | `QueueRateLimitUnsupportedError`      | class     |
 | `QueueShutdownError`                  | class     |
@@ -664,6 +675,7 @@ package fits the plugin architecture.
 | `GraphqlRequestParams`                | interface |
 | `GrpcClientOptions`                   | interface |
 | `GrpcServiceDefinition`               | interface |
+| `GuardedFetchOptions`                 | interface |
 | `HandlerResult`                       | interface |
 | `HealthCheckResult`                   | interface |
 | `HealthDiagnosticsObservation`        | interface |
@@ -1031,6 +1043,7 @@ package fits the plugin architecture.
 | `GrantQuery`                          | type      |
 | `GraphqlSubscriptionOutcome`          | type      |
 | `GrpcServingStatus`                   | type      |
+| `GuardedFetch`                        | type      |
 | `HardenedCall`                        | type      |
 | `HealthIndicatorFn`                   | type      |
 | `HealthObservationState`              | type      |
@@ -1074,6 +1087,7 @@ package fits the plugin architecture.
 | `Option`                              | type      |
 | `OrderDirection`                      | type      |
 | `OutboundHttpStatusClass`             | type      |
+| `OutboundRefusalReason`               | type      |
 | `OutboxStatus`                        | type      |
 | `OutboxTransition`                    | type      |
 | `PasswordResetOutcome`                | type      |

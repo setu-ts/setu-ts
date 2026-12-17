@@ -25,6 +25,7 @@
         "../../../packages/telemetry-plugin/node_modules/@opentelemetry/api/dist/index.d.mts"
       ],
       "redis": ["../../../packages/common/node_modules/redis/dist/index.d.ts"],
+      "standardwebhooks": ["../../../apps/webhooks/node_modules/standardwebhooks/dist/index.d.mts"],
       "@setu-ts/kernel": ["../../../packages/kernel/src/index.ts"],
       "@setu-ts/runtime": ["../../../packages/runtime/src/index.ts"],
       "@setu-ts/exceptions": ["../../../packages/exceptions/src/index.ts"],
