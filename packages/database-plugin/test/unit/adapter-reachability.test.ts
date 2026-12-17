@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CAPABILITIES } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 import type {
   IAdapterTransaction,
   IDataSource,
@@ -140,6 +141,9 @@ function makeContext(runtime?: IRuntimeServices): {
       head: () => {},
       options: () => {},
       group: () => {},
+      urlFor: () => '',
+      methodFor: () => 'GET' as HttpMethod,
+      prefixesVersionsInPaths: () => true,
       listRoutes: () => [],
     },
     environment: { validate: () => {} },

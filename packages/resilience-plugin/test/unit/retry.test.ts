@@ -1,24 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import type { RetryPolicy } from '@setu-ts/common';
-import { computeBackoffMs, runWithRetry } from '../../src/patterns/retry.ts';
+import { runWithRetry } from '../../src/patterns/retry.ts';
 import { FakeRuntime } from '../fixtures/fake-runtime.ts';
 
 const FIXED: RetryPolicy = { limit: 3, delay: 100, backoff: 'fixed' };
 const EXP: RetryPolicy = { limit: 3, delay: 100, backoff: 'exponential' };
-
-describe('computeBackoffMs', () => {
-  it('fixed backoff is constant at every attempt', () => {
-    expect(computeBackoffMs(1, FIXED)).toBe(100);
-    expect(computeBackoffMs(2, FIXED)).toBe(100);
-    expect(computeBackoffMs(3, FIXED)).toBe(100);
-  });
-
-  it('exponential backoff doubles per attempt', () => {
-    expect(computeBackoffMs(1, EXP)).toBe(100);
-    expect(computeBackoffMs(2, EXP)).toBe(200);
-    expect(computeBackoffMs(3, EXP)).toBe(400);
-  });
-});
+/**
+ * The exponential policy with jitter pinned to `'none'`, for the tests that
+ * assert the armed backoff by value. The default full-jitter schedule is
+ * covered with a stubbed Math.random in `retry-policy.test.ts` and in
+ * `@setu-ts/common`'s `retry-delay` tests.
+ */
+const EXP_NO_JITTER: RetryPolicy = { ...EXP, jitter: 'none' };
 
 describe('runWithRetry', () => {
   it('returns on the first attempt without arming a timer', async () => {
@@ -46,12 +39,12 @@ describe('runWithRetry', () => {
         if (calls === 1) return Promise.reject(new Error('transient'));
         return Promise.resolve('recovered');
       },
-      EXP,
+      EXP_NO_JITTER,
       runtime,
     );
     expect(result).toBe('recovered');
     expect(calls).toBe(2);
-    // One backoff armed before the 2nd attempt: computeBackoffMs(1) = 100.
+    // One backoff armed before the 2nd attempt: retryDelayFor(policy, 1) = 100.
     expect(runtime.armedDelays).toEqual([100]);
   });
 
@@ -65,7 +58,7 @@ describe('runWithRetry', () => {
           calls++;
           return Promise.reject(new Error(`fail-${calls}`));
         },
-        EXP,
+        EXP_NO_JITTER,
         runtime,
       );
     } catch (error) {
@@ -265,17 +258,5 @@ describe('M131b audit F4: timer-bounded delays', () => {
     expect(() =>
       validateRetryPolicy({ limit: 2, delay: 2_147_483_647, backoff: 'fixed' }, 'test'),
     ).not.toThrow();
-  });
-
-  it('caps a long exponential schedule at the timer maximum', () => {
-    const policy: RetryPolicy = { limit: 40, delay: 1_000_000_000, backoff: 'exponential' };
-    expect(computeBackoffMs(1, policy)).toBe(1_000_000_000);
-    expect(computeBackoffMs(2, policy)).toBe(2_000_000_000);
-    expect(computeBackoffMs(3, policy)).toBe(2_147_483_647);
-    expect(computeBackoffMs(30, policy)).toBe(2_147_483_647);
-  });
-
-  it('keeps a zero exponential delay at zero past 2^1024 (re-audit O-2)', () => {
-    expect(computeBackoffMs(1025, { limit: 2000, delay: 0, backoff: 'exponential' })).toBe(0);
   });
 });

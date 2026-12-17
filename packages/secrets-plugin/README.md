@@ -277,7 +277,7 @@ the configuration declares — a new file created owner-only, and prints the key
 loads no dotenv file. To create or edit the file, run a script with the helpers that reads the key
 from your shell; after `setu credentials init` the key is in that dotenv file, so load it into the
 environment first (`node --env-file=.env script.ts` on Node 22.18 or newer; add
-`--experimental-strip-types` on 22.9 to 22.17; `--env-file=.dev.vars` on Workers); never write the
+`--experimental-strip-types` on 22.15 to 22.17; `--env-file=.dev.vars` on Workers); never write the
 key into the repository:
 
 ```typescript

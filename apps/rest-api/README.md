@@ -21,3 +21,9 @@ token signed with the example's demo secret. Click **Authorize**, paste the toke
 
 Read the [example deep dive](../../docs/examples.md#rest-api) for the concept and source
 walkthrough.
+
+## Response schemas
+
+The REST starter registers `ValidationPlugin`. The successful Todo JSON is checked against its
+declared status schema. The `ProblemDetails` declarations describe 401 and 404 responses in OpenAPI.
+The starter's framework error writer produces those bodies and bypasses response shaping.

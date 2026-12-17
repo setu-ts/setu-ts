@@ -1022,7 +1022,7 @@ export type TraceCoverage =
  * @since 0.8.0
  */
 export type TraceInstrumentationKind =
-  'http' | 'fetch' | 'ioredis' | 'redis' | 'amqplib' | 'kafkajs';
+  'http' | 'fetch' | 'ioredis' | 'redis' | 'amqplib' | 'kafkajs' | 'pg' | 'mysql2' | 'mongodb';
 
 /**
  * The configured sampler as the batch reports it (M98g).

@@ -135,7 +135,7 @@ describe('validateDocuments (§3.6 name grammar and prefix refusal)', () => {
   it.each([
     { prefix: '/api/v1/', why: 'a trailing slash' },
     { prefix: '/api/v1/*', why: 'a trailing glob' },
-    { prefix: '/api/v1/**', why: 'the springdoc double-glob habit' },
+    { prefix: '/api/v1/**', why: 'a double-glob habit' },
   ])('refuses the string prefix $prefix ($why) with reason document-prefix', ({ prefix }) => {
     expect(() => validateDocuments({ v1: { prefixes: [prefix] } })).toThrow(
       expect.objectContaining({ name: 'OpenApiDocumentOptionsError', reason: 'document-prefix' }),

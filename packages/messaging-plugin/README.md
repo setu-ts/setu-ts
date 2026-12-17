@@ -8,6 +8,13 @@ Eight brokers ship: `InMemoryBroker` (zero-dependency default), `RedisStreamsBro
 (`@google-cloud/pubsub`), `ServiceBusBroker` (`@azure/service-bus`), and a custom-injected arm. Each
 cloud client is an **optional** dependency, lazily imported or injected.
 
+## Baggage on broker and outbox hops
+
+The traced broker propagates allowlisted baggage with trace headers and filters it again at
+delivery. Transactional outbox rows can carry the encoded header through relay. Update existing SQL
+tables and registered entities before using the new writer. See
+[the outbox migration](https://github.com/setu-ts/setu-ts/blob/main/docs/upgrading.md#add-baggage-to-the-transactional-outbox-baggage).
+
 ## Installation
 
 Install with `pnpm add @setu-ts/messaging-plugin`. Import `MessagingPlugin` as shown below.
@@ -1497,6 +1504,7 @@ CREATE TABLE setu_outbox (
   ordering_key  text,
   tenant_id     text,
   traceparent   text,
+  baggage       text,
   position      text    NOT NULL,
   created_at    bigint  NOT NULL,
   status        text    NOT NULL,
@@ -1525,6 +1533,7 @@ CREATE TABLE setu_outbox (
   orderingKey TEXT,
   tenantId    TEXT,
   traceparent TEXT,
+  baggage     TEXT,
   position    TEXT    NOT NULL,
   createdAt   INTEGER NOT NULL,
   status      TEXT    NOT NULL,
@@ -1561,6 +1570,7 @@ export const outbox = pgTable('setu_outbox', {
   orderingKey: text('ordering_key'),
   tenantId: text('tenant_id'),
   traceparent: text('traceparent'),
+  baggage: text('baggage'),
   position: text('position').notNull(),
   createdAt: bigint('created_at', { mode: 'number' }).notNull(),
   status: text('status').notNull(),
@@ -1787,16 +1797,16 @@ they are as fresh as the last `/health` poll, and stale if nothing polls it.
 
 ### Trace continuity
 
-`write` stores the active `traceparent`; the relay publishes each row inside an
-`outbox relay <topic>` span whose parent is that stored context, so request → relay → publish →
-receive is one trace even though the sweep runs later, from a clean context. A row with no valid
-`traceparent` — written outside a span, or edited — gets a ROOT relay span (`SpanOptions.root`),
-never the span of whatever request happened to dispatch the sweep. Both are driven against the real
-OpenTelemetry SDK in `test/integration/outbox-trace-real.test.ts`. The relay span is active only
-when a context manager is registered (`TelemetryPlugin`'s `contextPropagation`, on by default);
-without one the producer span is a root. A custom broker without the framework-header channel —
-`WorkersBroker` today — drops the producer's `traceparent`, so the consumer cannot continue the
-trace.
+`write` stores the active `traceparent` and the allowlisted `baggage`, which the relay restores; it
+publishes each row inside an `outbox relay <topic>` span whose parent is that stored context, so
+request → relay → publish → receive is one trace even though the sweep runs later, from a clean
+context. A row with no valid `traceparent` — written outside a span, or edited — gets a ROOT relay
+span (`SpanOptions.root`), never the span of whatever request happened to dispatch the sweep. Both
+are driven against the real OpenTelemetry SDK in `test/integration/outbox-trace-real.test.ts`. The
+relay span is active only when a context manager is registered (`TelemetryPlugin`'s
+`contextPropagation`, on by default); without one the producer span is a root. A custom broker
+without the framework-header channel — `WorkersBroker` today — drops the producer's `traceparent`,
+so the consumer cannot continue the trace.
 
 ### Cloudflare Workers
 

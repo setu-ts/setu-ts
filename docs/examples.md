@@ -746,8 +746,8 @@ A server with SSE and WebSocket routes, driven by the `@setu-ts/sdk` realtime cl
 authenticated streams send their credentials, and a WebSocket stays alive across the server's
 keep-alive. Its smoke check needs Bun installed and runs Wrangler through `npx`, from the example's
 own pinned devDependency; a missing one fails the check rather than skipping it. It builds
-`@setu-ts/common` first: the SDK's circuit breaker imports `@setu-ts/common/breaker-window`, which
-resolves to common's compiled output under plain Node, Bun and workerd.
+`@setu-ts/common` first. The SDK imports the `breaker-window`, `retry-delay` and `trace-headers`
+subpaths. They resolve to common's compiled output under plain Node, Bun and workerd.
 
 ```bash
 pnpm --dir apps/realtime-clients run start 3400

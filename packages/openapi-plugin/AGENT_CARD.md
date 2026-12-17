@@ -1,12 +1,9 @@
 # @setu-ts/openapi-plugin — API documentation and Swagger UI
 
-**Add it:** `setu add openapi` adds the dependency and inserts `OpenApiPlugin()` in recognized
-scaffolds (already registered in REST projects). It provides `CAPABILITIES.OPENAPI`
-(`IOpenApiService`).
+**Add it:** `setu add openapi` registers `OpenApiPlugin()` in recognized configs; REST already has
+it. Provides `CAPABILITIES.OPENAPI` (`IOpenApiService`).
 
 ## Serve a spec with bearer-auth documentation
-
-Configure the existing registration in `setu.config.ts`:
 
 ```ts
 import { OpenApiPlugin } from "@setu-ts/openapi-plugin";
@@ -35,13 +32,15 @@ export function registerStatusRoutes(router: IRouterApi): void {
 
 ## Behaviour the types do not show
 
+- Set `documents[name].apiVersion` to select the version over its neutral sibling. Read named docs
+  with `IOpenApiService.getDocument(name)`.
 - Duplicate `tags` names or a `license` with both `identifier` and `url` refuse startup.
   `schema.excludeFromDocument` hides an operation; the route is still served.
 
-- `endpoint` defaults to `/docs`, `specEndpoint` to `/openapi.json`; served documentation and
-  self-hosted asset routes are excluded from the generated document.
+- `endpoint` defaults to `/docs`, `specEndpoint` to `/openapi.json`; docs and asset routes are
+  excluded.
 - `swagger` defaults to `true` with self-hosted assets: this needs `swagger-ui-dist` and a runtime
-  filesystem. Missing assets fail registration. The CDN mode above avoids that filesystem need.
+  filesystem. Missing assets fail registration. CDN mode needs no filesystem.
 - `title` defaults to `"API"` and `version` to `"1.0.0"`.
 - `security` describes requirements; it does not enforce authentication. Route `security: []`
   overrides the document default. A required scheme absent from `securitySchemes` refuses startup.

@@ -30,6 +30,7 @@ import {
   Public,
   ValidateBody,
 } from '@setu-ts/decorator-plugin';
+import { ValidationPlugin } from '@setu-ts/validation-plugin';
 
 describe('OpenAPI Integration', () => {
   it('serves the bootstrap build: declared, programmatic, and a post-start route after invalidation', async () => {
@@ -248,6 +249,9 @@ describe('OpenAPI Integration', () => {
     const app = createApplication({
       plugins: [
         RuntimePlugin(),
+        // The kernel enforces a declared response schema, so an app that
+        // declares one needs the provider even when it only documents it.
+        ValidationPlugin(),
         OpenApiPlugin({
           title: 'Test API',
           version: '1.0.0',
@@ -508,6 +512,7 @@ describe('OpenAPI Integration', () => {
     const app = createApplication({
       plugins: [
         RuntimePlugin(),
+        ValidationPlugin(),
         // Register the schema contributor before the OpenAPI plugin
         schemaContributorPlugin,
         OpenApiPlugin({
@@ -593,6 +598,7 @@ describe('OpenAPI Integration', () => {
     const app = createApplication({
       plugins: [
         RuntimePlugin(),
+        ValidationPlugin(),
         DecoratorPlugin({ controllers: [ProductController] }),
         OpenApiPlugin({ title: 'Decorator API', version: '2.0.0' }),
       ],

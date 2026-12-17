@@ -109,6 +109,9 @@ describe('createStaticHandler', () => {
           this._body = body;
           return this;
         },
+        snapshot() {
+          return { headers: new Headers([...this._headers]) };
+        },
         getSnapshot() {
           return {
             status: this._status,
@@ -378,6 +381,7 @@ describe('createStaticHandler', () => {
       fallback: 'index.html',
     }) as RouteHandler;
 
+    ctx.response._headers.set('Vary', 'Origin');
     ctx.request.path = '/missing.html';
     ctx.request.headers.set('Accept', 'text/html');
     const result = await handler(ctx as never);
@@ -385,6 +389,7 @@ describe('createStaticHandler', () => {
     expect(result).toBeDefined();
     expect(ctx.response._status).toBe(200);
     expect(ctx.response._headers.get('Content-Type')).toBe('text/html');
+    expect(ctx.response._headers.get('Vary')).toBe('Origin, Accept, Accept-Encoding');
   });
 
   it('should not serve fallback for missing file without text/html Accept', async () => {
@@ -396,8 +401,32 @@ describe('createStaticHandler', () => {
       fallback: 'index.html',
     }) as RouteHandler;
 
+    ctx.response._headers.set('Vary', 'Origin');
     ctx.request.path = '/missing.html';
     ctx.request.headers.set('Accept', 'application/json');
+    const result = await handler(ctx as never);
+
+    expect(result).toBeDefined();
+    expect(ctx.response._status).toBe(404);
+    expect(ctx.response._headers.get('Vary')).toBe('Origin, Accept');
+  });
+
+  it.each([
+    ['q=0', 'text/html;q=0'],
+    ['an invalid q', 'text/html;q=invalid'],
+    ['q above 1', 'text/html;q=1.5'],
+  ])('should not serve fallback for missing file with %s', async (_name, accept) => {
+    await fs.writeFile('/root/index.html', new TextEncoder().encode('<html>fallback</html>'));
+    const handler = createStaticHandler({
+      fs,
+      root: '/root',
+      urlPrefix: '/',
+      index: 'index.html',
+      fallback: 'index.html',
+    }) as RouteHandler;
+
+    ctx.request.path = '/missing.html';
+    ctx.request.headers.set('Accept', accept);
     const result = await handler(ctx as never);
 
     expect(result).toBeDefined();

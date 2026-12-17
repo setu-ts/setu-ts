@@ -32,7 +32,7 @@ import type {
 } from '@setu-ts/common';
 
 import { carrierOwner, takePending } from './pending.ts';
-import type { HttpMethod } from '@setu-ts/common';
+import type { HttpMethod, RetryPolicy } from '@setu-ts/common';
 // Type-only back-import (the `pending.ts` pattern): the decorators import the
 // store's bridge, so the store must not import them at runtime.
 import type { TransactionalOptions } from '../decorators/transactional.ts';
@@ -157,7 +157,7 @@ export interface RouteBinding {
 export interface ControllerMetadata {
   /** Base path prefix for all routes in this controller. */
   path: string;
-  /** API version prefix (e.g. `'v1'`). */
+  /** API version assigned to every route of the controller (e.g. `'v1'`). */
   version?: string;
   /** Class-level middleware appended to every route. */
   middleware: MiddlewareFunction[];
@@ -262,9 +262,28 @@ export type IngressMetadata =
   | { readonly kind: 'gateway'; readonly path: string; readonly options?: WebSocketRouteOptions }
   | { readonly kind: 'websocket-open'; readonly handler: string }
   | { readonly kind: 'websocket-message'; readonly handler: string }
+  | {
+      readonly kind: 'websocket-event';
+      readonly handler: string;
+      /** The event name this method handles. */
+      readonly event: string;
+    }
   | { readonly kind: 'websocket-close'; readonly handler: string }
   | { readonly kind: 'command'; readonly handler: string; readonly type: string }
   | { readonly kind: 'query'; readonly handler: string; readonly type: string }
+  | {
+      /** One `@GrpcService(definition)` application on the class (since 0.14.0). */
+      readonly kind: 'grpc-service';
+      /** The service descriptor, as given to the decorator. */
+      readonly definition: unknown;
+    }
+  | {
+      /** One `@GrpcMethod(name?)` handler of a `@GrpcService` class (since 0.14.0). */
+      readonly kind: 'grpc-method';
+      readonly handler: string;
+      /** The connect-es local name the handler answers under. */
+      readonly localName: string;
+    }
   | {
       readonly kind: 'ingress-behaviors';
       readonly handler: string;
@@ -346,6 +365,8 @@ export interface RouteMetadata {
   readonly view?: Component<unknown>;
   /** Success status declared by `@HttpCode(status)`. */
   readonly httpCode?: number;
+  /** Stable route name declared by `@RouteName(name)`. */
+  readonly name?: string;
   /** Redirect declared by `@Redirect(url, status?)`. */
   readonly redirect?: RedirectMetadata;
   /** Response headers declared by `@ResponseHeader(name, value)`. */
@@ -446,6 +467,13 @@ export interface MethodMeta {
   view?: Component<unknown>;
   /** Success status declared by `@HttpCode(status)` (mutable twin). */
   httpCode?: number;
+  /**
+   * Stable route name declared by `@RouteName(name)` (mutable twin). It
+   * requires exactly one HTTP binding. Decorator registration throws
+   * `TypeError` for a named method with multiple bindings, before registering
+   * its routes. Applied twice, the decorator above wins.
+   */
+  name?: string;
   /** Redirect declared by `@Redirect(url, status?)` (mutable twin). */
   redirect?: RedirectMetadata;
   /**
@@ -486,6 +514,15 @@ export interface MethodMeta {
    * (mutable twin; second application refused at start).
    */
   cacheEvict?: RecordedCacheEvictOptions[];
+  /**
+   * Every `@Retryable` application on this method, in application order
+   * (mutable twin; a second application is refused at start). Each entry is
+   * the `retry` value the replacement passes to `wrap` — `true` for a bare
+   * `@Retryable()`, otherwise the partial policy — merged over the plugin's
+   * `defaultRetry` by `ResilienceService#wrap`, so the decorated call and a
+   * hand-written `resilience.wrap` with the same value share ONE merge.
+   */
+  retryable?: Array<boolean | Partial<RetryPolicy>>;
 }
 
 /**
@@ -1018,6 +1055,7 @@ export class MetadataStore implements IMetadataStore {
       ...(meta.permissions !== undefined ? { permissions: [...meta.permissions] } : {}),
       ...(meta.view !== undefined ? { view: meta.view } : {}),
       ...(meta.httpCode !== undefined ? { httpCode: meta.httpCode } : {}),
+      ...(meta.name !== undefined ? { name: meta.name } : {}),
       ...(meta.idempotent !== undefined ? { idempotent: meta.idempotent } : {}),
       ...(meta.mcpTool !== undefined ? { mcpTool: meta.mcpTool } : {}),
       ...(meta.redirect !== undefined ? { redirect: meta.redirect } : {}),

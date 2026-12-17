@@ -12,8 +12,17 @@ function harness() {
   const fs = createFakeFs({ '/cwd/doc.json': JSON_TEXT });
   const app = createFakeApp();
   const getSpec = vi.fn(() => DOCUMENT);
+  const getDocument = vi.fn((name: string) => {
+    if (name === 'missing') {
+      throw Object.assign(
+        new Error('OpenAPI document "missing" is not registered in documents. Registered: v1, v2.'),
+        { reason: 'unknown-document' },
+      );
+    }
+    return DOCUMENT;
+  });
   const has = vi.fn(() => true);
-  const services = { has, get: () => ({ getSpec }) } as unknown as IServiceRegistry;
+  const services = { has, get: () => ({ getSpec, getDocument }) } as unknown as IServiceRegistry;
   const start = vi.fn(app.start);
   const stop = vi.fn(app.stop);
   const loadApp = vi.fn(() =>
@@ -26,11 +35,13 @@ function harness() {
   return {
     ...deps,
     getSpec,
+    getDocument,
     has,
     start,
     stop,
     errors,
-    read: (input?: string) => readClientDocument(deps, '/project', undefined, input),
+    read: (input?: string, documentName?: string) =>
+      readClientDocument(deps, '/project', undefined, input, documentName),
   };
 }
 
@@ -71,6 +82,58 @@ describe('client document boot', () => {
         'Warning: the application did not shut down cleanly: stop failed',
       );
     }
+  });
+});
+
+describe('client named document', () => {
+  it('reads the named document instead of the whole spec, with teardown', async () => {
+    const h = harness();
+    expect(await h.read(undefined, 'v1')).toEqual(DOCUMENT);
+    expect(h.getDocument).toHaveBeenCalledWith('v1');
+    expect(h.getSpec).not.toHaveBeenCalled();
+    expect(h.stop).toHaveBeenCalledOnce();
+  });
+  it('refuses an unknown name once, listing the registered names', async () => {
+    const h = harness();
+    await expect(h.read(undefined, 'missing')).rejects.toThrow(
+      'OpenAPI document "missing" is not registered in documents. Registered: v1, v2. ' +
+        'Pass one of them to --document.',
+    );
+    expect(h.getDocument).toHaveBeenCalledWith('missing');
+    expect(h.errors.join('\n')).not.toContain('did not shut down cleanly');
+  });
+  it('keeps a build refusal for an existing document at its own message', async () => {
+    const h = harness();
+    h.getDocument.mockImplementation(() => {
+      throw new Error('OpenAPI document "v1": two routes would share GET /items.');
+    });
+    await expect(h.read(undefined, 'v1')).rejects.toThrow(
+      'OpenAPI document "v1": two routes would share GET /items.',
+    );
+    await expect(h.read(undefined, 'v1')).rejects.not.toThrow('Pass one of them to --document.');
+  });
+  it('picks the unknown-document refusal by its reason, not its wording', async () => {
+    const h = harness();
+    h.getDocument.mockImplementation(() => {
+      throw new Error('OpenAPI document "v1" is not registered in documents. Registered: v2.');
+    });
+    await expect(h.read(undefined, 'v1')).rejects.not.toThrow('Pass one of them to --document.');
+    h.getDocument.mockImplementation(() => {
+      throw Object.assign(new Error('Reworded: no document v1. Registered: v2.'), {
+        reason: 'unknown-document',
+      });
+    });
+    await expect(h.read(undefined, 'v1')).rejects.toThrow(
+      'Reworded: no document v1. Registered: v2. Pass one of them to --document.',
+    );
+  });
+  it('tears down when getDocument throws', async () => {
+    const h = harness();
+    h.getDocument.mockImplementation(() => {
+      throw new Error('build failed');
+    });
+    await expect(h.read(undefined, 'v1')).rejects.toThrow('build failed');
+    expect(h.stop).toHaveBeenCalledOnce();
   });
 });
 

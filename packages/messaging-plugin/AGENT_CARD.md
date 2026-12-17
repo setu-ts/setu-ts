@@ -40,18 +40,20 @@ export const messaging = MessagingPlugin({
 
 ## Behaviour
 
-- Memory is process-local. Queue-less subscribers each get a copy; shared queues compete. `publish`
-  resolves before handlers finish; make consumers idempotent.
-- Factories resolve at `onInit`; this example needs `LoggerPlugin`.
-- `name` provides `messaging.<name>`, not the bare token.
+- Tracing forwards allowlisted baggage. SQL outboxes need nullable text `baggage` in the table and
+  entity.
+- Memory is process-local. Shared queues compete; other subscribers get copies. `publish` resolves
+  before handlers finish; make consumers idempotent.
+- Factories resolve at `onInit`; this example needs a logger.
+- `name` provides only `messaging.<name>`.
 - Pub/Sub and Service Bus retry by default; `consumerRetry: false` disables.
 - `{ fanOut: true }`: one copy per instance; verify `subscription.fanOut`.
-- Service Bus `publishTimeoutMs`: 15000, 0 unbounded. `maxConcurrentCalls`: 1 (1–1000); above 1
-  delivery can reorder. Reply inboxes and fan-out subscriptions expire after 5 min idle (recovery:
-  README); receive outages affect readiness.
-- RPC timeout is 504, remote handler failure 502 via `errorHandler`, without remote text.
-- Call `outbox.dispatch()` after commit to avoid up to `relay.intervalMs` latency. Full failure-free
-  sweeps yield a macrotask; saturation warns once, recovery logs at info.
+- Service Bus: `publishTimeoutMs` 15000 (0 unbounded); `maxConcurrentCalls` 1 (1–1000), with
+  reordering above 1. Reply inboxes and fan-out subscriptions expire after 5 min idle. Receive
+  outages affect readiness.
+- With `errorHandler`, RPC timeout is 504 and remote failure is 502 without remote text.
+- After commit, `outbox.dispatch()` avoids a relay interval of latency. Full successful sweeps
+  yield; one saturation warning, info on recovery.
 
 ## Other options
 
@@ -59,6 +61,4 @@ export const messaging = MessagingPlugin({
 - Custom `ICustomMessageBroker`: can support `delayMs` and `subscribeBatch`. Tracing uses
   `publishWithHeaders`/`requestWithHeaders`. `subscribe` supplies headers and confirms `fanOut`.
   `isHealthy` feeds reachability.
-- `request`/`respond`: RPC; `behaviors`: consumers; `outbox`/`inbox`: durability.
-
-<!-- card-allow: LoggerPlugin -->
+- RPC: `request`/`respond`; consumer `behaviors`; durable `outbox`/`inbox`.

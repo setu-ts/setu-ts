@@ -91,6 +91,8 @@ export const VALUE_FLAGS: ReadonlySet<string> = new Set([
   'example',
   'style',
   'config',
+  // `setu client --document <name>`: one named OpenAPI document.
+  'document',
   'port',
   'devtool-port',
   'transport',

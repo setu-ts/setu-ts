@@ -51,6 +51,8 @@ export class OpenApiDocumentOptionsError extends Error {
     | 'document-prefix'
     | 'unknown-document'
     | 'document-security'
+    | 'document-version'
+    | 'spec-endpoint'
     | 'json-schema-defs';
 
   /**
@@ -69,6 +71,8 @@ export class OpenApiDocumentOptionsError extends Error {
       | 'document-prefix'
       | 'unknown-document'
       | 'document-security'
+      | 'document-version'
+      | 'spec-endpoint'
       | 'json-schema-defs',
     message: string,
   ) {

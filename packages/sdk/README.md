@@ -7,8 +7,24 @@ generator that turns OpenAPI 3.1 documents into type-checked TypeScript client s
 
 This package does **not** register a plugin or resolve capability tokens. It is an external-consumer
 library with no dependency on `kernel`, `runtime`, or any plugin. Its imports from `@setu-ts/common`
-are type-level, except `@setu-ts/common/breaker-window`: the circuit-breaker trip rule, a module
-that imports nothing at run time.
+use the type layer and the dependency-free `breaker-window`, `retry-delay` and `trace-headers`
+subpaths.
+
+## Realtime events, acknowledgements and retry timing
+
+Call `client.emit(event, data)` once the socket is open for a fire-and-forget event, or
+`await client.request(event, data)` for the acknowledgement. Wait for `onStateChange` to report
+`'open'` before sending. `client.on(event, handler)` subscribes to server pushes and returns an
+unsubscribe function.
+
+An error acknowledgement rejects with `RealtimeAckError`, a deadline with `RealtimeAckTimeoutError`
+and a closed connection with `RealtimeDisconnectedError`. Requests expire after 10 seconds by
+default and are never replayed on reconnect. A late acknowledgement is discarded. A server push with
+no event listener goes to `onMessage`.
+
+Exponential HTTP retry defaults to full jitter. Use `jitter: 'none'` for deterministic waits and
+`maxDelay` to cap the calculated schedule. The default delta-seconds `Retry-After` limit follows the
+policy's largest capped delay. Set `maxRetryAfterMs` to bound it separately.
 
 ## Realtime clients
 
@@ -247,8 +263,12 @@ const client = createClient({
 Retries transport rejections and statuses 408, 425, 429, 500-599. By default, only retries safe
 methods (GET, HEAD, OPTIONS, PUT, DELETE). When a retryable response carries a `Retry-After` header
 with delta-seconds, that delay replaces the computed backoff only when it is within the policy cap.
-Set `maxRetryAfterMs` explicitly, or omit it to use the policy's largest fixed/exponential backoff.
-A larger hint surfaces the original `HttpClientError` immediately, with its headers intact.
+Set `maxRetryAfterMs` explicitly, or omit it to use the policy's largest backoff after applying
+`maxDelay` and before jitter. A larger hint surfaces the original `HttpClientError` immediately,
+with its headers intact.
+
+A supplied `backoff` must be `'fixed'` or `'exponential'`. An unknown value raises `RangeError` at
+construction.
 
 At construction, `limit` must be a positive safe integer, `delay` must be finite and non-negative,
 and every explicit or derived delay must be at most `2_147_483_647` ms, the portable JavaScript
@@ -706,6 +726,9 @@ registering its `plugin` in a second one throws. The helper needs `crypto.getRan
 | `ClientCircuitOpenError`        | class     |
 | `HttpClientError`               | class     |
 | `OpenApiCodegenError`           | class     |
+| `RealtimeAckError`              | class     |
+| `RealtimeAckTimeoutError`       | class     |
+| `RealtimeDisconnectedError`     | class     |
 | `ClientIdempotencyOptions`      | interface |
 | `ClientOptions`                 | interface |
 | `ClientRateLimitPolicy`         | interface |
@@ -725,6 +748,7 @@ registering its `plugin` in a second one throws. The helper needs `crypto.getRan
 | `RealtimeClientOptions`         | interface |
 | `RealtimeMessage`               | interface |
 | `RealtimeReconnectOptions`      | interface |
+| `RealtimeRequestOptions`        | interface |
 | `RetryPolicy`                   | interface |
 | `SdkOpenApiDocument`            | interface |
 | `SdkOpenApiOperation`           | interface |

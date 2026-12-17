@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { ICacheStore, IPluginContext } from '@setu-ts/common';
 import { CAPABILITIES } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 
@@ -110,6 +111,9 @@ function createFakeContext(): {
       head: () => {},
       options: () => {},
       group: () => {},
+      urlFor: () => '',
+      methodFor: () => 'GET' as HttpMethod,
+      prefixesVersionsInPaths: () => true,
       listRoutes: () => [],
     },
     environment: {

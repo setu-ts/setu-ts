@@ -11,15 +11,18 @@ import {
   createRedactionService,
   describeError,
   ERROR_RESPONDER_STATE_KEY,
+  ERROR_TYPE_BASE,
   errorResponderOf,
   isPromiseLike,
   isWebSocketUpgradeRequest,
   requestOriginOf,
   respondWithError,
   fallbackErrorHint,
+  ResponseSchemaError,
   maskUrlUserinfo,
   serializeError,
   setUpgradeIntent,
+  appendVary,
 } from '@setu-ts/common';
 import type {
   DispatchOptions,
@@ -44,6 +47,7 @@ import type {
   IRequestContext,
   IRouterApi,
   IRuntimeServices,
+  IResponseSchemaService,
   ITelemetryService,
   IWebSocketService,
   MetricConfig,
@@ -63,6 +67,9 @@ import { ServiceRegistry } from '../registry/service-registry.ts';
 import { Router } from '../router/router.ts';
 import type { RouteEntry } from '../router/router.ts';
 import { isPathDecodable } from '../router/route-matcher.ts';
+import { resolveVersioning, versionFromAccept, versionFromHeader } from '../router/versioning.ts';
+import type { ResolvedVersioning, VersioningStrategy } from '../router/versioning.ts';
+import { prepareRouteResponseSchemas } from './response-schemas.ts';
 import { LifecycleManager } from '../lifecycle/lifecycle-manager.ts';
 import { createRequestContext } from '../context/request-context.ts';
 import { keepAlive, runDeferred, wrapDeferredStream } from '../context/deferred.ts';
@@ -165,6 +172,17 @@ export interface ApplicationOptions {
    * @since 0.8.0
    */
   diagnostics?: KernelDiagnosticsOptions;
+  /**
+   * How the application resolves a route's API version.
+   *
+   * Omitted, routes are keyed by method and path exactly as before. A
+   * `'header'` or `'media-type'` strategy lets one method and path answer
+   * several `RouteDefinition.version` values, and answers `400` when the
+   * request names an unsupported version (or none, with no default).
+   *
+   * @since 0.14.0
+   */
+  versioning?: VersioningStrategy;
 }
 
 /**
@@ -306,11 +324,33 @@ export interface IKernelApplication extends IApplication {
 // Application class (internal — not exported from index)
 // ---------------------------------------------------------------------------
 
+/**
+ * The log-only facts of a response-schema failure: its route, status and issue
+ * field paths — never the body, a value, or a validator message.
+ *
+ * @param error - The thrown value
+ * @returns The fields to add, or an empty object for every other error
+ */
+function schemaFailureMetadata(
+  error: Error,
+):
+  | { readonly route: string; readonly status: number; readonly issues: readonly string[] }
+  | Record<string, never> {
+  if (!(error instanceof ResponseSchemaError)) return {};
+  return {
+    route: error.route,
+    status: error.status,
+    issues: error.issues.map((issue) => issue.path),
+  };
+}
+
 class Application implements IKernelApplication {
   readonly #registry = new ServiceRegistry();
   readonly #pipeline = new MiddlewarePipeline();
   #registeringPlugin: string | undefined;
-  readonly #router = new Router(() => this.#registeringPlugin);
+  readonly #router: Router;
+  #hasResponseShapers = false;
+  readonly #versioning: ResolvedVersioning;
   readonly #lifecycle = new LifecycleManager();
   readonly #plugins: IPlugin[] = [];
   readonly #envSpecs: {
@@ -382,7 +422,10 @@ class Application implements IKernelApplication {
    */
   readonly #diagnostics: IDiagnosticsSource | undefined;
 
-  constructor(diagnostics?: KernelDiagnosticsOptions) {
+  constructor(options?: ApplicationOptions) {
+    this.#versioning = resolveVersioning(options?.versioning);
+    this.#router = new Router(() => this.#registeringPlugin, this.#versioning);
+    const diagnostics = options?.diagnostics;
     // Bound so `fetch` survives being passed around as a bare function. The
     // Workers entry this framework documents is `export default { fetch:
     // app.fetch }`, and Cloudflare invokes it as `exported.fetch(request, …)`,
@@ -1003,9 +1046,34 @@ class Application implements IKernelApplication {
     //     publishes into `ctx.state` for in-pipeline sites.
     this.#errorResponder = this.#resolveErrorResponder(chain);
 
+    // 6c. Publish URL generation for named routes before any hook can consume
+    //     it. The router is the implementation: `urlFor` builds from the
+    //     pattern registration already parsed.
+    registry.register(CAPABILITIES.ROUTE_URLS, this.#router);
+
     // 7. Run bootstrap hooks
     await this.#raceStart(this.#lifecycle.runBootstrap());
     this.#continueStart();
+
+    // 7b. Compile declared response schemas once, now that every plugin has
+    //     registered (and the bootstrap hooks may have added routes). The
+    //     compiled shaper is stored on the entry; dispatch only installs it.
+    const schemaService = registry.has(CAPABILITIES.RESPONSE_SCHEMA)
+      ? registry.get<IResponseSchemaService>(CAPABILITIES.RESPONSE_SCHEMA)
+      : undefined;
+    const responseLogger = registry.has(CAPABILITIES.LOGGER)
+      ? registry.get<ILogger>(CAPABILITIES.LOGGER)
+      : undefined;
+    // Registration after start() has always been allowed, so a route
+    // registered from here on is compiled (and refused when it declares an
+    // enforceable schema and no provider exists) at its registration.
+    this.#router.setResponseSchemaInstaller((entry) => {
+      prepareRouteResponseSchemas([entry], schemaService, responseLogger);
+      this.#hasResponseShapers ||= entry.shapeResponse !== undefined;
+    });
+    const routes = this.#router.getAll();
+    prepareRouteResponseSchemas(routes, schemaService, responseLogger);
+    this.#hasResponseShapers = routes.some((entry) => entry.shapeResponse !== undefined);
     registry.seal();
 
     // 8. Set the handler (always, so app.fetch works even without listen — CF Workers path)
@@ -1586,10 +1654,14 @@ class Application implements IKernelApplication {
         await this.#dispatch(ctx, handle, path, request);
       },
       this.#chainObserver('global', parentOperationId, undefined),
+      this.#hasResponseShapers,
     );
 
     for (const hook of responseHooks) {
-      await this.#observeRequestStage('response-hook', parentOperationId, () => hook(ctx));
+      await this.#observeRequestStage('response-hook', parentOperationId, async () => {
+        await hook(ctx);
+        (ctx.response as ResponseBuilder).assertResponseShape();
+      });
     }
   }
 
@@ -1814,11 +1886,65 @@ class Application implements IKernelApplication {
     path: string,
     request: IRequest,
   ): undefined | Promise<unknown> {
-    const routeResult = this.#router.match(request.method, path);
+    // Resolve the request's API version before matching, so selection sees it.
+    // `'uri'` passes nothing and keeps today's match call byte-for-byte.
+    const versioning = this.#versioning;
+    let version: string | undefined;
+    let vary: string | undefined;
+    switch (versioning.strategy) {
+      case 'uri':
+        break;
+      case 'header':
+        version =
+          versionFromHeader(request.headers.get(versioning.header)) ?? versioning.defaultVersion;
+        vary = versioning.header;
+        break;
+      case 'media-type':
+        version =
+          versionFromAccept(request.headers.get('accept'), versioning.parameter) ??
+          versioning.defaultVersion;
+        vary = 'Accept';
+        break;
+      default: {
+        const unreachable: never = versioning;
+        throw new Error(`Unsupported versioning strategy: ${JSON.stringify(unreachable)}.`);
+      }
+    }
+    const routeResult = this.#router.match(request.method, path, version);
 
     if (routeResult === null) {
       respondWithError(ctx, { status: 404, title: 'Not Found' });
       return undefined;
+    }
+
+    if (routeResult.versionMismatch === true) {
+      // The kernel read the request's version from this header, so the refusal
+      // varies on it. The body lists only the versions the path supports,
+      // never the request's own value (security review item 3).
+      if (vary !== undefined) {
+        appendVary(ctx.response, vary);
+      }
+      respondWithError(ctx, {
+        status: 400,
+        title: 'Bad Request',
+        detail:
+          version === undefined
+            ? 'This endpoint is versioned; send one of the supported versions.'
+            : 'The requested API version is not supported.',
+        problem: {
+          type: `${ERROR_TYPE_BASE}/unsupported-api-version`,
+          title: 'Bad Request',
+          extensions: { versions: routeResult.versions },
+        },
+      });
+      return undefined;
+    }
+
+    // The router reports whether the matched path had ANY versioned candidate:
+    // a neutral route that answers for its versioned siblings still varies,
+    // because the same URL would answer differently with another header value.
+    if (vary !== undefined && routeResult.versioned) {
+      appendVary(ctx.response, vary);
     }
 
     if (
@@ -1834,6 +1960,9 @@ class Application implements IKernelApplication {
     const { definition, params, entry } = routeResult;
     handle.setParams(params);
     handle.setRoute(entry.pattern);
+    // The route's response shaper was compiled once at start (never per
+    // request); `undefined` clears any earlier value.
+    handle.setResponseShaper(entry.shapeResponse);
 
     // Route middleware uses the same next()-chaining semantics as the global
     // pipeline: a stage that responds without calling next() short-circuits,
@@ -1850,13 +1979,14 @@ class Application implements IKernelApplication {
         ctx,
         async () => {
           const pending = this.#observeHandler(ctx, entry, async () => {
-            await definition.handler(ctx);
+            await this.#invokeHandler(ctx, entry);
           });
           this.#trackHandler(handle, pending);
           await pending;
         },
         undefined,
         this.#chainObserver('route', this.#collector?.requestOperationIdOf(ctx), entry.index),
+        entry.shapeResponse !== undefined,
       );
     }
 
@@ -1869,7 +1999,7 @@ class Application implements IKernelApplication {
     if ((ctx.response as ResponseBuilder).ended) {
       return undefined;
     }
-    return this.#invokeHandlerObserved(ctx, entry, definition, handle);
+    return this.#invokeHandlerObserved(ctx, entry, handle);
   }
 
   /** Runs the optional selected-group path without allocating on the M87 bypass. */
@@ -1897,7 +2027,7 @@ class Application implements IKernelApplication {
       }
       if (selected.length === 0) {
         if (!(ctx.response as ResponseBuilder).ended) {
-          await this.#invokeHandlerObserved(ctx, entry, definition, handle);
+          await this.#invokeHandlerObserved(ctx, entry, handle);
         }
         return;
       }
@@ -1905,7 +2035,7 @@ class Application implements IKernelApplication {
         selected,
         ctx,
         async () => {
-          await this.#invokeHandlerObserved(ctx, entry, definition, handle);
+          await this.#invokeHandlerObserved(ctx, entry, handle);
         },
         undefined,
         this.#chainObserver(
@@ -1914,6 +2044,7 @@ class Application implements IKernelApplication {
           entry.index,
           staticMiddleware.length,
         ),
+        entry.shapeResponse !== undefined,
       );
     };
     const runSelected = (): Promise<void> => {
@@ -1930,6 +2061,7 @@ class Application implements IKernelApplication {
         runSelected,
         undefined,
         this.#chainObserver('route', this.#collector?.requestOperationIdOf(ctx), entry.index),
+        entry.shapeResponse !== undefined,
       );
     }
   }
@@ -1942,18 +2074,16 @@ class Application implements IKernelApplication {
    *
    * @param ctx - The live request context
    * @param entry - The matched route entry, naming the handler's node
-   * @param definition - The route definition holding the handler
    * @returns `undefined` when complete synchronously, else the handler's promise
    */
   #invokeHandlerObserved(
     ctx: IRequestContext,
     entry: RouteEntry,
-    definition: RouteDefinition,
     handle: RequestContextHandle,
   ): undefined | Promise<unknown> {
     const collector = this.#collector;
     if (collector === undefined) {
-      const result = definition.handler(ctx);
+      const result = this.#invokeHandler(ctx, entry);
       // Duck-typed, not `instanceof Promise`: a cross-realm or userland promise
       // satisfies `RouteHandler`'s declared return type structurally but fails
       // `instanceof`, and treating one as "already finished" would send the
@@ -1968,9 +2098,9 @@ class Application implements IKernelApplication {
     const parentOperationId = collector.requestOperationIdOf(ctx) ?? '<unkeyed>';
     const nodeId = collector.routeNodeIdOf(entry.index) ?? null;
     const startedAtMs = collector.monotonicMs();
-    let result: ReturnType<typeof definition.handler>;
+    let result: ReturnType<RouteDefinition['handler']>;
     try {
-      result = definition.handler(ctx);
+      result = this.#invokeHandler(ctx, entry);
     } catch (error) {
       collector.observeHandlerStage({
         parentOperationId,
@@ -2023,6 +2153,21 @@ class Application implements IKernelApplication {
       statusCode: (ctx.response as ResponseBuilder).statusCode,
     });
     return undefined;
+  }
+
+  /** Checks an unreplaced JSON body before the handler returns to middleware. */
+  #invokeHandler(ctx: IRequestContext, entry: RouteEntry): ReturnType<RouteDefinition['handler']> {
+    const result = entry.definition.handler(ctx);
+    if (entry.shapeResponse === undefined) return result;
+    const response = ctx.response as ResponseBuilder;
+    if (isPromiseLike(result)) {
+      return Promise.resolve(result).then((value) => {
+        response.assertResponseShape();
+        return value;
+      });
+    }
+    response.assertResponseShape();
+    return result;
   }
 
   /**
@@ -2129,6 +2274,12 @@ class Application implements IKernelApplication {
     handle: RequestContextHandle,
   ): ResponseBuilder | Promise<ResponseBuilder> {
     try {
+      // The kernel's own failure path never shapes its body: clearing the
+      // shaper here answers the masked 500 and the fallback refusal unshaped
+      // even when the error handler is absent. (A validation 400 and every
+      // responder-written body bypass the shaper through common's shared
+      // `writeUnshapedJson` helper, so a shaping failure cannot recur there.)
+      handle.setResponseShaper(undefined);
       // One read of the hint decides both the status and the body.
       const hint = fallbackErrorHint(err);
       this.#reportUnhandledError(err, ctx, hint === undefined ? 'error' : 'warn');
@@ -2937,6 +3088,7 @@ class Application implements IKernelApplication {
             level,
             msg: 'Unhandled request error',
             ...serializeError(error),
+            ...schemaFailureMetadata(error),
             requestId: ctx.id,
             method: ctx.request.method,
             path: ctx.request.path,
@@ -2947,6 +3099,7 @@ class Application implements IKernelApplication {
       const logger = this.#registry.get<ILogger>(CAPABILITIES.LOGGER);
       logger[level]('Unhandled request error', {
         ...serializeError(error),
+        ...schemaFailureMetadata(error),
         requestId: ctx.id,
         method: ctx.request.method,
         path: ctx.request.path,
@@ -3216,7 +3369,7 @@ class Application implements IKernelApplication {
  * @since 0.1.0
  */
 export function createApplication(options?: ApplicationOptions): IKernelApplication {
-  const app = new Application(options?.diagnostics);
+  const app = new Application(options);
   if (options?.plugins) {
     for (const plugin of options.plugins) {
       app.register(plugin);

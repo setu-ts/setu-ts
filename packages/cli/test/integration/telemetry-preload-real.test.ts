@@ -48,9 +48,9 @@ function resolvePackages(): Record<string, string> | undefined {
         fromInstrumentation.resolve('@opentelemetry/instrumentation'),
         '@opentelemetry/instrumentation',
       ),
-      '@opentelemetry/sdk-trace-base': dirOf(
-        telemetry.resolve('@opentelemetry/sdk-trace-base'),
-        '@opentelemetry/sdk-trace-base',
+      '@opentelemetry/sdk-trace': dirOf(
+        telemetry.resolve('@opentelemetry/sdk-trace'),
+        '@opentelemetry/sdk-trace',
       ),
       '@opentelemetry/instrumentation-http': dirOf(
         telemetry.resolve('@opentelemetry/instrumentation-http'),
@@ -67,12 +67,12 @@ function resolvePackages(): Record<string, string> | undefined {
 /** The application: enable the instrumentation, then import ioredis lazily. */
 const MAIN = `import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-const sdk = require('@opentelemetry/sdk-trace-base');
+const sdk = require('@opentelemetry/sdk-trace');
 const { IORedisInstrumentation } = require('@opentelemetry/instrumentation-ioredis');
 const { HttpInstrumentation } = require('@opentelemetry/instrumentation-http');
 const exporter = new sdk.InMemorySpanExporter();
-const provider = new sdk.BasicTracerProvider({
-  spanProcessors: [new sdk.SimpleSpanProcessor(exporter)],
+const provider = new sdk.TracerProvider({
+  spanProcessors: [new sdk.SimpleSpanProcessor({ exporter })],
 });
 const instrumentation = new IORedisInstrumentation({ requireParentSpan: false });
 instrumentation.setTracerProvider(provider);

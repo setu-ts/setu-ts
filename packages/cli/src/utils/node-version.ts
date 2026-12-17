@@ -7,16 +7,14 @@
 export const SUPPORTED_NODE = '^22.23.4 || ^24.22.1 || >=26.12.1';
 
 /**
- * Lowest Node version on which the CLI and a freshly generated project both
- * work, measured on the official Node images: the CLI crashes on import on
- * Node 18; on 20 and 21 the generated `npm test` fails; 22.0.0 to 22.8.x
- * refuse the generated start script's `--env-file-if-exists`.
+ * Node startup floor. The OpenTelemetry JS 3.x packages installed by
+ * `setu add telemetry` declare `engines.node >=22.15.0`.
  * @since 0.14.0
  */
-export const HARD_FLOOR_NODE = '22.9.0';
+export const HARD_FLOOR_NODE = '22.15.0';
 
 /**
- * Checks the measured startup floor before command modules can be loaded.
+ * Checks the declared startup floor before command modules can be loaded.
  *
  * @param version - Host Node version without a leading v
  * @returns Whether the recognizable numeric version is below the floor
@@ -40,7 +38,7 @@ export function isNodeBelowFloor(version: string): boolean {
  * @param isDeno - Whether this host is Deno
  * @returns The exact refusal below the floor, or no refusal for other hosts
  * @example
- * nodeFloorRefusal({ node: '22.9.0' }, false); // undefined
+ * nodeFloorRefusal({ node: '22.15.0' }, false); // undefined
  * @since 0.14.0
  */
 export function nodeFloorRefusal(

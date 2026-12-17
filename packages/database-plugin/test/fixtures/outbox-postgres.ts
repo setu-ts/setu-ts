@@ -26,6 +26,7 @@ export const outboxTable = pgTable('setu_outbox', {
   orderingKey: text('ordering_key'),
   tenantId: text('tenant_id'),
   traceparent: text('traceparent'),
+  baggage: text('baggage'),
   position: text('position').notNull(),
   createdAt: bigint('created_at', { mode: 'number' }).notNull(),
   status: text('status').notNull(),

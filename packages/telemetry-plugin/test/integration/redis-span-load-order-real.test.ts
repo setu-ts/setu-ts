@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { fromNodeRedis, PLUGIN_PRIORITY, type IPlugin } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
-import * as sdk from '@opentelemetry/sdk-trace-base';
+import * as sdk from '@opentelemetry/sdk-trace';
 import * as resources from '@opentelemetry/resources';
 import { TelemetryPlugin } from '../../src/index.ts';
 import { buildTracerHost } from '../../src/tracing/tracer.ts';

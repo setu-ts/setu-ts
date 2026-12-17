@@ -57,3 +57,15 @@ Raw `query()` and native transaction work do not turn field-value refusals into 
 need a repository entity. Commit-time unavailable and timeout errors are not reclassified, because
 the commit outcome can be unknown. The types describe classified errors, not every possible driver
 rejection. See [upgrading](upgrading.md) for the application changes.
+
+Resilience's default retry predicate skips 409. When using `wrap` or `@Retryable` for transaction
+retries, supply a predicate that selects the transaction faults you can safely retry.
+
+## HTTP negotiation problem types
+
+These types and extensions apply with `errorHandler({ format: 'rfc9457' })` or `'rfc7807'`.
+
+- **406 `not-acceptable`.** Select a representation from the `offered` extension. The default
+  formatter lists the offers in `details.detail`.
+- **400 `unsupported-api-version`.** Use a value from the `versions` extension in the configured
+  header or Accept parameter.

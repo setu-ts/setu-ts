@@ -1,6 +1,11 @@
 import { createRuntimeServices } from '@setu-ts/runtime';
 import { describe, expect, it } from 'vitest';
-import { CAPABILITIES, ERROR_RESPONDER_STATE_KEY, withHttpStatusHint } from '@setu-ts/common';
+import {
+  CAPABILITIES,
+  ERROR_RESPONDER_STATE_KEY,
+  ResponseSchemaError,
+  withHttpStatusHint,
+} from '@setu-ts/common';
 import type { IErrorResponder } from '@setu-ts/common';
 import { errorHandler, HttpError, notFound } from '../../src/index.ts';
 import { createFakeContext, FakeLogger } from '../fixtures/fake-runtime.ts';
@@ -92,6 +97,71 @@ describe('errorHandler logging and pure status prediction', () => {
     expect(records).toHaveLength(1);
     expect(JSON.stringify(records[0])).not.toContain('canary-pw');
     expect(records[0]?.['message']).toBe('connect failed: postgres://***@db/x');
+  });
+
+  // A failed response shape is a routing fact. The
+  // log adds the route, the status and the ISSUE PATHS — never a field value
+  // or a validator message.
+  it('logs route, status and issue paths for a thrown ResponseSchemaError', async () => {
+    const logger = new FakeLogger();
+    const { ctx } = createFakeContext({ services: new Map([[CAPABILITIES.LOGGER, logger]]) });
+    await errorHandler()(ctx, () => {
+      throw new ResponseSchemaError('GET /me', 200, [
+        { path: 'passwordHash', message: 'Required' },
+      ]);
+    });
+    expect(logger.calls).toHaveLength(1);
+    expect(logger.calls[0]?.meta).toMatchObject({
+      route: 'GET /me',
+      responseStatus: 200,
+      issues: ['passwordHash'],
+    });
+    expect(JSON.stringify(logger.calls[0]?.meta)).not.toContain('Required');
+  });
+
+  it('reads the failure from the cause of the normalized error', async () => {
+    const logger = new FakeLogger();
+    const { ctx } = createFakeContext({ services: new Map([[CAPABILITIES.LOGGER, logger]]) });
+    await errorHandler()(ctx, () => {
+      // A plain Error is normalized into a masked 500 whose cause is the raw
+      // throw — the ResponseSchemaError arrives here, not as `error` itself.
+      throw new ResponseSchemaError('POST /users', 201, [{ path: 'profile.name', message: 'x' }]);
+    });
+    expect(logger.calls[0]?.meta).toMatchObject({
+      route: 'POST /users',
+      responseStatus: 201,
+      issues: ['profile.name'],
+    });
+  });
+
+  it('carries the same facts into the runtime sink', async () => {
+    const records: Readonly<Record<string, unknown>>[] = [];
+    const { ctx } = createFakeContext();
+    ctx.services.register(CAPABILITIES.RUNTIME, {
+      ...createRuntimeServices(),
+      reportError: (record: Readonly<Record<string, unknown>>) => records.push(record),
+    });
+    await errorHandler()(ctx, () => {
+      throw new ResponseSchemaError('GET /me', 200, [{ path: 'passwordHash', message: 'x' }]);
+    });
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      route: 'GET /me',
+      responseStatus: 200,
+      issues: ['passwordHash'],
+    });
+    expect(JSON.stringify(records[0])).not.toContain('passwordHash:');
+  });
+
+  it('adds nothing to the log for other errors', async () => {
+    const logger = new FakeLogger();
+    const { ctx } = createFakeContext({ services: new Map([[CAPABILITIES.LOGGER, logger]]) });
+    await errorHandler()(ctx, () => {
+      throw new Error('plain failure');
+    });
+    expect(logger.calls).toHaveLength(1);
+    expect(logger.calls[0]?.meta).not.toHaveProperty('route');
+    expect(logger.calls[0]?.meta).not.toHaveProperty('issues');
   });
 
   for (const withLogger of [false, true]) {

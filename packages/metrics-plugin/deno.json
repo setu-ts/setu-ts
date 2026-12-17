@@ -14,6 +14,9 @@
     }
   },
   "imports": {
+    "@opentelemetry/exporter-metrics-otlp-http": "npm:@opentelemetry/exporter-metrics-otlp-http@^0.302.0",
+    "@opentelemetry/resources": "npm:@opentelemetry/resources@^3.1.2",
+    "@opentelemetry/sdk-metrics": "npm:@opentelemetry/sdk-metrics@^3.1.2",
     "vitest": "npm:vitest@5.0.3"
   }
 }

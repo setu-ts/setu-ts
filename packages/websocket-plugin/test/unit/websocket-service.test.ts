@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { NO_ACKNOWLEDGEMENT } from '@setu-ts/common';
 import type {
   IIngressBehavior,
   IngressContext,
@@ -56,6 +57,32 @@ function build(
     service: new WebSocketService(runtime, resolveOptions(options), available, logger),
   };
 }
+
+describe('websocket acknowledgements', () => {
+  it('preserves data and the acknowledgement marker through a void ingress behaviour', async () => {
+    const { service } = build();
+    service.replaceIngressBehaviors([
+      {
+        async handle(_ctx, next) {
+          await next();
+        },
+      },
+    ]);
+    const quiet = vi.fn(() => NO_ACKNOWLEDGEMENT);
+    service.route('/ws', { events: { echo: (_conn, data) => Promise.resolve(data), quiet } });
+    const sink = await accept(service, 'http://localhost/ws');
+    const transport = open(sink);
+    try {
+      sink.onMessage('{"event":"echo","id":"1","data":7}');
+      sink.onMessage('{"event":"quiet","id":"2"}');
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(quiet).toHaveBeenCalledOnce();
+      expect(transport.sent).toEqual(['{"id":"1","data":7}']);
+    } finally {
+      service.closeAll();
+    }
+  });
+});
 
 describe('resolveOptions', () => {
   it.each([Number.NaN, Infinity, -Infinity, -1, 1.5, 2 ** 31])(

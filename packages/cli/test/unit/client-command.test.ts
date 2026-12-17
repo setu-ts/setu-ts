@@ -32,7 +32,21 @@ function harness(seed: Readonly<Record<string, string>> = {}, load?: ClientPacka
   const out: string[] = [];
   const err: string[] = [];
   const app = createFakeApp();
-  const service: IOpenApiService = { getSpec: vi.fn(() => DOCUMENT), addSchema: () => {} };
+  const service: IOpenApiService = {
+    getSpec: vi.fn(() => DOCUMENT),
+    getDocument: vi.fn((name: string) => {
+      if (name !== 'v1') {
+        throw Object.assign(
+          new Error(
+            `OpenAPI document ${JSON.stringify(name)} is not registered in documents. Registered: v1, v2.`,
+          ),
+          { reason: 'unknown-document' },
+        );
+      }
+      return DOCUMENT;
+    }),
+    addSchema: () => {},
+  };
   const services = { has: () => true, get: () => service } as unknown as IServiceRegistry;
   const start = vi.fn(app.start);
   const stop = vi.fn(app.stop);
@@ -183,7 +197,10 @@ describe('setu client', () => {
     ['--output', 'src\\a.ts'],
     ['--input', 'ftp://host/a'],
     ['--input', 'file:///a.json'],
-    ...['output', 'input', 'factory', 'type-name', 'dir', 'config'].map((name) => [`--${name}`]),
+    ...['output', 'input', 'document', 'factory', 'type-name', 'dir', 'config'].map((name) => [
+      `--${name}`,
+    ]),
+    ['--document', 'v1', '--input', 'a.json'],
   ])
     it(`refuses usage ${argv.join(' ')} before loading or writing`, async () => {
       const h = harness();
@@ -192,6 +209,42 @@ describe('setu client', () => {
       expect(h.fs.writes).toEqual([]);
       expect(h.err.length).toBeGreaterThan(0);
     });
+
+  it('refuses usage --document with --input naming one source only', async () => {
+    const h = harness();
+    expect(await h.run(['--document', 'v1', '--input', 'a.json'])).toBe(2);
+    expect(h.err.join('\n')).toBe('--document cannot be used with --input.');
+    expect(h.loadApp).not.toHaveBeenCalled();
+  });
+
+  it('reads the named document instead of the whole spec', async () => {
+    const h = harness();
+    expect(await h.run(['--document', 'v1'])).toBe(0);
+    expect(h.service.getDocument).toHaveBeenCalledWith('v1');
+    expect(h.service.getSpec).not.toHaveBeenCalled();
+    expect(h.fs.read(OUTPUT)).toBe(TEXT);
+  });
+
+  it('refuses an unknown document name, listing the registered ones once', async () => {
+    const h = harness();
+    expect(await h.run(['--document', 'v9'])).toBe(1);
+    const printed = h.err.join('\n');
+    expect(printed).toContain('OpenAPI document "v9" is not registered in documents');
+    expect(printed).toContain('Pass one of them to --document.');
+    expect(printed).toContain('Registered: v1, v2');
+    expect(printed.match(/Registered: v1, v2/g)).toHaveLength(1);
+    expect(h.fs.writes).toEqual([]);
+  });
+
+  it('checks drift for a named document', async () => {
+    const h = harness({ [OUTPUT]: TEXT });
+    expect(await h.run(['--check', '--document', 'v1'])).toBe(0);
+    expect(h.service.getDocument).toHaveBeenCalledWith('v1');
+    expect(h.out.join('\n')).toContain('is up to date');
+    const drifted = harness({ [OUTPUT]: `${TEXT}old` });
+    expect(await drifted.run(['--check', '--document', 'v1'])).toBe(1);
+    expect(drifted.err.join('\n')).toContain('is out of date');
+  });
 
   it('refuses links inside the project before loading', async () => {
     const h = harness();

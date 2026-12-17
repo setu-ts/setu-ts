@@ -90,3 +90,36 @@ export const Head: HttpMethodDecorator = createMethodDecorator('HEAD');
  * @since 0.1.0
  */
 export const Options: HttpMethodDecorator = createMethodDecorator('OPTIONS');
+
+/**
+ * Names the route the decorated method registers, for `urlFor` and
+ * `signRoute`.
+ *
+ * The method must have exactly one HTTP binding. Registration refuses named
+ * methods with several bindings.
+ * Applied twice to one method, the decorator written ABOVE wins, because
+ * decorators evaluate bottom-up.
+ *
+ * @param name - The stable route name (e.g. `'users.show'`)
+ * @returns A method decorator
+ * @example
+ * ```typescript
+ * import { Controller, Get, Param, Params, RouteName } from '@setu-ts/decorator-plugin';
+ *
+ * @Controller('/users')
+ * class UserController {
+ *   @Get('/:id')
+ *   @RouteName('users.show')
+ *   @Params(Param('id'))
+ *   show(id: string) { return { id }; }
+ * }
+ * ```
+ * @since 0.14.0
+ */
+export function RouteName(name: string): SetuMethodDecorator {
+  return methodDecorator((store, target, handler) => {
+    store.mutateMethod(target, handler, (meta) => {
+      meta.name = name;
+    });
+  });
+}

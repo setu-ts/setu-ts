@@ -7,6 +7,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { CLIENT_IP_STATE_KEY } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 
 import type {
   HandlerResult,
@@ -85,6 +86,9 @@ function createPluginContext(): {
       head: () => {},
       options: () => {},
       group: () => {},
+      urlFor: () => '',
+      methodFor: () => 'GET' as HttpMethod,
+      prefixesVersionsInPaths: () => true,
       listRoutes: () => [],
     },
     environment: { validate: () => {} },

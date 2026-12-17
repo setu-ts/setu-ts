@@ -12,6 +12,23 @@ This package is the framework's contract layer: every other package depends on i
 nothing. It contains only interfaces, type aliases, constants, and pure zero-dependency type
 utilities — no runtime behavior beyond those.
 
+## HTTP negotiation, named routes and propagation
+
+Use `parseAcceptHeader` to read media ranges. Invalid quality values remove their range.
+`negotiateMediaType` selects a representation, `acceptsMediaType` tests one representation and
+`respondByAccept` dispatches between handlers and adds `Vary: Accept`. For an explicit HTML
+navigation check use `{ explicit: true }`, which requires an exact range with positive quality.
+
+`IRouteUrls` resolves registered names to origin-relative paths and HTTP methods.
+`IResponseSchemaService` is the kernel's provider port for compiling declared response schemas.
+Named-event clients and servers share `RealtimeEvent`, `parseEventFrame`, `sendEvent` and
+`NO_ACKNOWLEDGEMENT`.
+
+Use the dependency-free `@setu-ts/common/retry-delay` subpath for `retryDelayFor`; the root entry
+continues to export `fullJitterDelay(attempt, initialMs, maxMs, random?)`. The
+`@setu-ts/common/trace-headers` subpath provides the W3C trace and baggage wire codec. Use an
+allowlist for baggage before forwarding it.
+
 ## Installation
 
 ```bash
@@ -358,6 +375,8 @@ package fits the plugin architecture.
 
 | Export                                | Kind      |
 | ------------------------------------- | --------- |
+| `acceptsMediaType`                    | function  |
+| `appendVary`                          | function  |
 | `assertFieldKeyIds`                   | function  |
 | `assertPrimaryKeyUnchanged`           | function  |
 | `assertRealPathContained`             | function  |
@@ -434,11 +453,15 @@ package fits the plugin architecture.
 | `maskUrlUserinfo`                     | function  |
 | `mcpToolMetadataOf`                   | function  |
 | `mintNextCursor`                      | function  |
+| `negotiateMediaType`                  | function  |
 | `none`                                | function  |
 | `ok`                                  | function  |
+| `parseAcceptHeader`                   | function  |
+| `parseBaggage`                        | function  |
 | `parseBatchSubscribeOptions`          | function  |
 | `parseCookie`                         | function  |
 | `parseEnv`                            | function  |
+| `parseEventFrame`                     | function  |
 | `parseFormBody`                       | function  |
 | `parseJsonBody`                       | function  |
 | `parsePublishOptions`                 | function  |
@@ -460,6 +483,7 @@ package fits the plugin architecture.
 | `resolveRequestService`               | function  |
 | `resolveResponseStatus`               | function  |
 | `resolveViewEngine`                   | function  |
+| `respondByAccept`                     | function  |
 | `respondWithAuthorizationFailure`     | function  |
 | `respondWithError`                    | function  |
 | `responseMetadataOf`                  | function  |
@@ -470,7 +494,9 @@ package fits the plugin architecture.
 | `scopeFromTenant`                     | function  |
 | `sealRequestIdentity`                 | function  |
 | `securityMetadataOf`                  | function  |
+| `sendEvent`                           | function  |
 | `sendStaticFile`                      | function  |
+| `serializeBaggage`                    | function  |
 | `serializeCookie`                     | function  |
 | `serializeError`                      | function  |
 | `serviceToken`                        | function  |
@@ -481,6 +507,7 @@ package fits the plugin architecture.
 | `splitWorkerEnv`                      | function  |
 | `tenantBindingMismatch`               | function  |
 | `toBackendFault`                      | function  |
+| `traceHeaders`                        | function  |
 | `unwrap`                              | function  |
 | `upgradeIntentOf`                     | function  |
 | `uploadMetadataOf`                    | function  |
@@ -500,6 +527,7 @@ package fits the plugin architecture.
 | `withSecurityMetadata`                | function  |
 | `withUploadMetadata`                  | function  |
 | `withValidationMetadata`              | function  |
+| `writeUnshapedJson`                   | function  |
 | `AgentRunApprovalError`               | class     |
 | `AgentRunDefinitionError`             | class     |
 | `AgentRunLeaseLostError`              | class     |
@@ -522,6 +550,7 @@ package fits the plugin architecture.
 | `QueueShutdownError`                  | class     |
 | `ReconnectSupervisor`                 | class     |
 | `RequestServiceUnavailableError`      | class     |
+| `ResponseSchemaError`                 | class     |
 | `RouteRegistrationError`              | class     |
 | `ScheduledDeliveryUnsupportedError`   | class     |
 | `StorageObjectNotFoundError`          | class     |
@@ -537,6 +566,10 @@ package fits the plugin architecture.
 | `VectorScopeInvalidError`             | class     |
 | `VectorScopeRequiredError`            | class     |
 | `VectorVersionConflictError`          | class     |
+| `BAGGAGE_HEADER`                      | const     |
+| `BAGGAGE_MAX_BYTES`                   | const     |
+| `BAGGAGE_MAX_MEMBER_BYTES`            | const     |
+| `BAGGAGE_MAX_MEMBERS`                 | const     |
 | `CAPABILITIES`                        | const     |
 | `CLIENT_IP_STATE_KEY`                 | const     |
 | `COOKIE_DEPENDENT_RESPONSE_STATE_KEY` | const     |
@@ -567,6 +600,7 @@ package fits the plugin architecture.
 | `MAX_PUBLISH_ID_BYTES`                | const     |
 | `MAX_SCOPE_ID_LENGTH`                 | const     |
 | `MCP_TOOL_METADATA`                   | const     |
+| `NO_ACKNOWLEDGEMENT`                  | const     |
 | `ORDERING_KEY_HEADER`                 | const     |
 | `OUTBOX_RECORD_KIND`                  | const     |
 | `PER_VISITOR_RESPONSE_STATE_KEY`      | const     |
@@ -592,6 +626,8 @@ package fits the plugin architecture.
 | `UPGRADE_INTENT`                      | const     |
 | `UPLOAD_METADATA`                     | const     |
 | `VALIDATION_METADATA`                 | const     |
+| `AcceptMediaRange`                    | interface |
+| `AcceptsMediaTypeOptions`             | interface |
 | `AddJobOptions`                       | interface |
 | `AgentRunApprovalRow`                 | interface |
 | `AgentRunChunkBatch`                  | interface |
@@ -617,6 +653,7 @@ package fits the plugin architecture.
 | `CircuitBreakerCountPolicy`           | interface |
 | `CircuitBreakerRatePolicy`            | interface |
 | `ClassProvider`                       | interface |
+| `CompiledResponseSchema`              | interface |
 | `ConfigDiagnosticsSnapshot`           | interface |
 | `ConfigProvenanceEntry`               | interface |
 | `ConnectionErrorReporter`             | interface |
@@ -783,7 +820,9 @@ package fits the plugin architecture.
 | `IRequestContext`                     | interface |
 | `IResilienceService`                  | interface |
 | `IResponse`                           | interface |
+| `IResponseSchemaService`              | interface |
 | `IRouterApi`                          | interface |
+| `IRouteUrls`                          | interface |
 | `IRuntimeServices`                    | interface |
 | `IScheduler`                          | interface |
 | `ISchedulerDiagnosticsSource`         | interface |
@@ -853,6 +892,7 @@ package fits the plugin architecture.
 | `PageResult`                          | interface |
 | `ParsedBatchBounds`                   | interface |
 | `ParsedPublishOptions`                | interface |
+| `ParsedTraceparent`                   | interface |
 | `PendingSignIn`                       | interface |
 | `PickOptions`                         | interface |
 | `PluralForms`                         | interface |
@@ -878,6 +918,7 @@ package fits the plugin architecture.
 | `RealtimeDiagnosticsRecord`           | interface |
 | `RealtimeDiagnosticsResponse`         | interface |
 | `RealtimeDiagnosticsSnapshot`         | interface |
+| `RealtimeEvent`                       | interface |
 | `RealtimeFrame`                       | interface |
 | `RealtimeGaugeReading`                | interface |
 | `RealtimeHandlerErrorReporterOptions` | interface |
@@ -889,6 +930,7 @@ package fits the plugin architecture.
 | `RegisterOptions`                     | interface |
 | `RequestBoundService`                 | interface |
 | `RequestOptions`                      | interface |
+| `RespondByAcceptOptions`              | interface |
 | `RetryOptions`                        | interface |
 | `RetryPolicy`                         | interface |
 | `RoleDefinition`                      | interface |
@@ -925,6 +967,7 @@ package fits the plugin architecture.
 | `SignedUploadUrlOptions`              | interface |
 | `SignedUrlOptions`                    | interface |
 | `SignInOptions`                       | interface |
+| `SignRouteOptions`                    | interface |
 | `SignUrlOptions`                      | interface |
 | `SignValueOptions`                    | interface |
 | `Some`                                | interface |
@@ -944,7 +987,9 @@ package fits the plugin architecture.
 | `SubscribeOptions`                    | interface |
 | `TaskPoolStats`                       | interface |
 | `TelemetryContext`                    | interface |
+| `TelemetryContextSource`              | interface |
 | `TraceDiagnosticsBatch`               | interface |
+| `TraceHeaderSource`                   | interface |
 | `TraceLinkRelationship`               | interface |
 | `TraceObservation`                    | interface |
 | `TraceparentSource`                   | interface |
@@ -1076,6 +1121,7 @@ package fits the plugin architecture.
 | `OutboundHttpStatusClass`             | type      |
 | `OutboxStatus`                        | type      |
 | `OutboxTransition`                    | type      |
+| `ParsedEventFrame`                    | type      |
 | `PasswordResetOutcome`                | type      |
 | `PathPattern`                         | type      |
 | `PluginPriority`                      | type      |
@@ -1147,6 +1193,7 @@ package fits the plugin architecture.
 | `VectorFieldType`                     | type      |
 | `VectorFilter`                        | type      |
 | `VectorMetadataValue`                 | type      |
+| `WebSocketEventHandler`               | type      |
 | `WebSocketGuardDecision`              | type      |
 | `WebSocketReadyState`                 | type      |
 | `WebSocketUpgradeDecision`            | type      |
@@ -1162,6 +1209,31 @@ package fits the plugin architecture.
 | `breakerPolicyRangeError` | function  |
 | `createBreakerWindow`     | function  |
 | `IBreakerWindow`          | interface |
+
+### `@setu-ts/common/retry-delay`
+
+| Export          | Kind     |
+| --------------- | -------- |
+| `retryDelayFor` | function |
+
+### `@setu-ts/common/trace-headers`
+
+| Export                     | Kind      |
+| -------------------------- | --------- |
+| `contextToTraceparent`     | function  |
+| `parseBaggage`             | function  |
+| `parseTraceparentValue`    | function  |
+| `serializeBaggage`         | function  |
+| `traceHeaders`             | function  |
+| `BAGGAGE_HEADER`           | const     |
+| `BAGGAGE_MAX_BYTES`        | const     |
+| `BAGGAGE_MAX_MEMBER_BYTES` | const     |
+| `BAGGAGE_MAX_MEMBERS`      | const     |
+| `TRACEPARENT_HEADER`       | const     |
+| `TRACESTATE_HEADER`        | const     |
+| `ParsedTraceparent`        | interface |
+| `TelemetryContextSource`   | interface |
+| `TraceHeaderSource`        | interface |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.

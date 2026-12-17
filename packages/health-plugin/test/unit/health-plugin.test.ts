@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { HealthPlugin } from '../../src/plugin/health-plugin.ts';
 import type { HealthService } from '../../src/services/health-service.ts';
 import { CAPABILITIES } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 import type {
   IApplication,
   ICliApi,
@@ -52,6 +53,9 @@ describe('HealthPlugin', () => {
       head: () => {},
       options: () => {},
       group: () => {},
+      urlFor: () => '',
+      methodFor: () => 'GET' as HttpMethod,
+      prefixesVersionsInPaths: () => true,
       listRoutes: () => [],
     };
 
@@ -160,6 +164,9 @@ describe('HealthPlugin', () => {
         head: () => {},
         options: () => {},
         group: () => {},
+        urlFor: () => '',
+        methodFor: () => 'GET' as HttpMethod,
+        prefixesVersionsInPaths: () => true,
         listRoutes: () => [],
       } as IRouterApi,
       lifecycle: {
@@ -239,6 +246,9 @@ describe('HealthPlugin', () => {
         head: () => {},
         options: () => {},
         group: () => {},
+        urlFor: () => '',
+        methodFor: () => 'GET' as HttpMethod,
+        prefixesVersionsInPaths: () => true,
         listRoutes: () => [],
       } as IRouterApi,
       lifecycle: {
@@ -307,6 +317,9 @@ describe('HealthPlugin', () => {
         head: () => {},
         options: () => {},
         group: () => {},
+        urlFor: () => '',
+        methodFor: () => 'GET' as HttpMethod,
+        prefixesVersionsInPaths: () => true,
         listRoutes: () => [],
       } as IRouterApi,
       lifecycle: {
@@ -375,6 +388,9 @@ describe('HealthPlugin', () => {
         head: () => {},
         options: () => {},
         group: () => {},
+        urlFor: () => '',
+        methodFor: () => 'GET' as HttpMethod,
+        prefixesVersionsInPaths: () => true,
         listRoutes: () => [],
       } as IRouterApi,
       lifecycle: {
@@ -443,6 +459,9 @@ describe('HealthPlugin', () => {
         head: () => {},
         options: () => {},
         group: () => {},
+        urlFor: () => '',
+        methodFor: () => 'GET' as HttpMethod,
+        prefixesVersionsInPaths: () => true,
         listRoutes: () => [],
       } as IRouterApi,
       lifecycle: {
@@ -521,6 +540,9 @@ describe('HealthPlugin', () => {
         head: () => {},
         options: () => {},
         group: () => {},
+        urlFor: () => '',
+        methodFor: () => 'GET' as HttpMethod,
+        prefixesVersionsInPaths: () => true,
         listRoutes: () => [],
       } as IRouterApi,
       lifecycle: {
@@ -597,6 +619,9 @@ describe('HealthPlugin', () => {
         head: () => {},
         options: () => {},
         group: () => {},
+        urlFor: () => '',
+        methodFor: () => 'GET' as HttpMethod,
+        prefixesVersionsInPaths: () => true,
         listRoutes: () => [],
       } as IRouterApi,
       lifecycle: {
@@ -715,6 +740,9 @@ describe('HealthPlugin', () => {
         head: () => {},
         options: () => {},
         group: () => {},
+        urlFor: () => '',
+        methodFor: () => 'GET' as HttpMethod,
+        prefixesVersionsInPaths: () => true,
         listRoutes: () => [],
       } as IRouterApi,
       lifecycle: fakeLifecycle,
@@ -819,6 +847,9 @@ describe('HealthPlugin', () => {
           head: () => {},
           options: () => {},
           group: () => {},
+          urlFor: () => '',
+          methodFor: () => 'GET' as HttpMethod,
+          prefixesVersionsInPaths: () => true,
           listRoutes: () => [],
         } as IRouterApi,
         lifecycle: {
@@ -924,6 +955,9 @@ describe('HealthPlugin', () => {
           head: () => {},
           options: () => {},
           group: () => {},
+          urlFor: () => '',
+          methodFor: () => 'GET' as HttpMethod,
+          prefixesVersionsInPaths: () => true,
           listRoutes: () => [],
         } as IRouterApi,
         lifecycle: {
@@ -1029,6 +1063,9 @@ describe('HealthPlugin', () => {
           head: () => {},
           options: () => {},
           group: () => {},
+          urlFor: () => '',
+          methodFor: () => 'GET' as HttpMethod,
+          prefixesVersionsInPaths: () => true,
           listRoutes: () => [],
         } as IRouterApi,
         lifecycle: {
@@ -1136,6 +1173,9 @@ describe('HealthPlugin', () => {
           head: () => {},
           options: () => {},
           group: () => {},
+          urlFor: () => '',
+          methodFor: () => 'GET' as HttpMethod,
+          prefixesVersionsInPaths: () => true,
           listRoutes: () => [],
         } as IRouterApi,
         lifecycle: {
@@ -1248,6 +1288,9 @@ describe('HealthPlugin', () => {
           head: () => {},
           options: () => {},
           group: () => {},
+          urlFor: () => '',
+          methodFor: () => 'GET' as HttpMethod,
+          prefixesVersionsInPaths: () => true,
           listRoutes: () => [],
         } as IRouterApi,
         lifecycle: {
@@ -1363,6 +1406,9 @@ describe('HealthPlugin', () => {
           head: () => {},
           options: () => {},
           group: () => {},
+          urlFor: () => '',
+          methodFor: () => 'GET' as HttpMethod,
+          prefixesVersionsInPaths: () => true,
           listRoutes: () => [],
         } as IRouterApi,
         lifecycle: {
@@ -1485,6 +1531,9 @@ describe('HealthPlugin', () => {
           head: () => {},
           options: () => {},
           group: () => {},
+          urlFor: () => '',
+          methodFor: () => 'GET' as HttpMethod,
+          prefixesVersionsInPaths: () => true,
           listRoutes: () => [],
         } as IRouterApi,
         lifecycle: {

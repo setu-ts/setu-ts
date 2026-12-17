@@ -83,7 +83,7 @@ describe.each(bins)('the built %s Node floor', (name) => {
     ).toEqual(['nodeFloorRefusal']);
   });
 
-  it.each(['18.20.8', '20.20.2', '21.7.3', '22.8.0'])(
+  it.each(['18.20.8', '20.20.2', '21.7.3', '22.8.0', '22.14.9'])(
     'refuses Node %s before loading the command modules',
     async (version) => {
       const preload = `${root}/${name}-${version}.mjs`;
@@ -100,12 +100,12 @@ describe.each(bins)('the built %s Node floor', (name) => {
       expect(result.status, result.stderr).toBe(1);
       expect(result.stdout).toBe('');
       expect(result.stderr).toBe(
-        `setu needs Node 22.9.0 or newer; this is Node ${version}. Supported: ^22.23.4 || ^24.22.1 || >=26.12.1.\n`,
+        `setu needs Node 22.15.0 or newer; this is Node ${version}. Supported: ^22.23.4 || ^24.22.1 || >=26.12.1.\n`,
       );
     },
   );
 
-  it.each(['22.9.0', '22.12.0'])(
+  it.each(['22.15.0', '22.23.3'])(
     'warns and continues for Node %s in the soft band',
     async (version) => {
       const preload = `${root}/${name}-${version}.mjs`;

@@ -15,6 +15,7 @@ import type {
   SpanStatus,
   TelemetryContext,
 } from '@setu-ts/common';
+import { filterBaggage } from './filter-baggage.ts';
 import type { TracerHost } from '../interfaces/index.ts';
 import { normalizeTraceFlags } from '../tracing/trace-flags.ts';
 
@@ -151,9 +152,20 @@ class OtelSpan implements ISpan {
  */
 export class TelemetryService implements ITelemetryService {
   readonly #tracerHost: TracerHost;
+  readonly #deliveredAllowlist: ((key: string) => boolean) | undefined;
 
-  constructor(tracerHost: TracerHost) {
+  /**
+   * @param tracerHost - The host seam this service drives
+   * @param deliveredAllowlist - The plugin's compiled W3C baggage allowlist —
+   *   the SAME function inbound HTTP filters with — applied to entries
+   *   delivered out of band. Absent (baggage off), delivered baggage is not
+   *   restored. Owned HERE, not by the host: a host from the application's
+   *   `tracerProviderFactory` cannot see the plugin's options, and the filter
+   *   must not depend on which host was built.
+   */
+  constructor(tracerHost: TracerHost, deliveredAllowlist?: (key: string) => boolean) {
     this.#tracerHost = tracerHost;
+    this.#deliveredAllowlist = deliveredAllowlist;
   }
 
   async withSpan<T>(
@@ -192,9 +204,21 @@ export class TelemetryService implements ITelemetryService {
     const span = this.#tracerHost.startSpan(name, startSpanOptions) as SpanHandle;
     const heSpan = new OtelSpan(span);
 
+    // An implicit child inherits the active span's baggage. An explicit
+    // parent supplies its own entries, and an independent root starts empty.
+    const parent = options?.parentContext;
+    let baggage: Readonly<Record<string, string>> | undefined;
+    if (options?.root !== true) {
+      baggage = parent === undefined ? this.activeBaggage() : parent.baggage;
+    }
+
     try {
       if (this.#tracerHost.activate) {
-        return await this.#tracerHost.activate(span, () => fn(heSpan));
+        return await this.#tracerHost.activate(
+          span,
+          () => fn(heSpan),
+          baggage !== undefined && Object.keys(baggage).length > 0 ? baggage : undefined,
+        );
       }
       return await fn(heSpan);
     } catch (error) {
@@ -237,6 +261,47 @@ export class TelemetryService implements ITelemetryService {
     } catch {
       return undefined;
     }
+  }
+
+  /**
+   * Reports the W3C baggage entries the active span carries — the request's
+   * allowlisted entries, scoped by activation — by asking the tracer host.
+   *
+   * Declared unconditionally while the HOST's member is optional, for the same
+   * reason {@linkcode TelemetryService.activeSpanContext} is: a consumer
+   * holding an `ITelemetryService` enriches nothing in every failure case, so
+   * the host-level distinction (cannot see vs. nothing carried) collapses to
+   * `{}` here. No-throw by contract.
+   *
+   * @returns The active allowlisted baggage entries, or `{}` when none is
+   * carried
+   * @since 0.14.0
+   */
+  activeBaggage(): Readonly<Record<string, string>> {
+    try {
+      return this.#tracerHost.activeBaggage?.() ?? {};
+    } catch {
+      return {};
+    }
+  }
+
+  /**
+   * Filters delivered entries through the plugin's baggage allowlist — the
+   * one shared gate every consumer hop (queue, Workers, outbox, broker) uses
+   * and inbound HTTP filters with: the plugin compiles the allowlist once at
+   * construction and hands the same compiled filter to this service and to
+   * the middleware, so a key refused on HTTP is refused here too, whatever
+   * host the application supplied. Unwired (baggage off), delivered baggage
+   * is not restored, so the answer is `{}`.
+   *
+   * @param entries - The delivered baggage entries
+   * @returns The accepted entries, or `{}` when baggage is off
+   * @since 0.14.0
+   */
+  filterDeliveredBaggage(
+    entries: Readonly<Record<string, string>>,
+  ): Readonly<Record<string, string>> {
+    return filterBaggage(this.#deliveredAllowlist, entries);
   }
 }
 

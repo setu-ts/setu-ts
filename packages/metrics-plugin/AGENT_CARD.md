@@ -35,7 +35,9 @@ app.register(MetricsPlugin({
 
 ## Behaviour the types do not show
 
-- `endpoint` defaults to `/metrics`; scrapes serve Prometheus text with version `0.0.4`.
+- Push with `export.otlp`. Set `exemplars: true` to record sampled span references for OpenMetrics
+  scrapes. Prometheus text wins Accept ties.
+- `endpoint` defaults to `/metrics`; scrapes default to Prometheus text with version `0.0.4`.
 - `defaultMetrics` and `httpMetrics` both default to `true`; HTTP collection runs only when both are
   enabled. The scrape endpoint is always excluded from HTTP collection.
 - `excludePaths` replaces the default health/live/ready exclusions rather than extending them.

@@ -9,6 +9,7 @@ import {
   type IPipelineBehavior,
   PLUGIN_PRIORITY,
 } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 import type { ICommandBus, ICqrsFacade, IPluginContext, IQueryBus } from '@setu-ts/common';
 import manifest from '../../deno.json' with { type: 'json' };
 
@@ -68,6 +69,9 @@ describe('CqrsPlugin', () => {
           head: () => {},
           options: () => {},
           group: () => {},
+          urlFor: () => '',
+          methodFor: () => 'GET' as HttpMethod,
+          prefixesVersionsInPaths: () => true,
           listRoutes: () => [],
         },
         lifecycle: {
@@ -155,6 +159,9 @@ describe('CqrsPlugin', () => {
           head: () => {},
           options: () => {},
           group: () => {},
+          urlFor: () => '',
+          methodFor: () => 'GET' as HttpMethod,
+          prefixesVersionsInPaths: () => true,
           listRoutes: () => [],
         },
         lifecycle: {
@@ -225,6 +232,9 @@ describe('CqrsPlugin', () => {
           head: () => {},
           options: () => {},
           group: () => {},
+          urlFor: () => '',
+          methodFor: () => 'GET' as HttpMethod,
+          prefixesVersionsInPaths: () => true,
           listRoutes: () => [],
         },
         lifecycle: {
@@ -290,6 +300,9 @@ describe('CqrsPlugin', () => {
           head: () => {},
           options: () => {},
           group: () => {},
+          urlFor: () => '',
+          methodFor: () => 'GET' as HttpMethod,
+          prefixesVersionsInPaths: () => true,
           listRoutes: () => [],
         },
         lifecycle: {
@@ -356,6 +369,9 @@ describe('CqrsPlugin', () => {
           head: () => {},
           options: () => {},
           group: () => {},
+          urlFor: () => '',
+          methodFor: () => 'GET' as HttpMethod,
+          prefixesVersionsInPaths: () => true,
           listRoutes: () => [],
         },
         lifecycle: {
@@ -419,6 +435,9 @@ describe('CqrsPlugin', () => {
           head: () => {},
           options: () => {},
           group: () => {},
+          urlFor: () => '',
+          methodFor: () => 'GET' as HttpMethod,
+          prefixesVersionsInPaths: () => true,
           listRoutes: () => [],
         },
         lifecycle: {
@@ -481,6 +500,9 @@ describe('CqrsPlugin', () => {
           head: () => {},
           options: () => {},
           group: () => {},
+          urlFor: () => '',
+          methodFor: () => 'GET' as HttpMethod,
+          prefixesVersionsInPaths: () => true,
           listRoutes: () => [],
         },
         lifecycle: {
@@ -538,6 +560,9 @@ describe('CqrsPlugin', () => {
           head: () => {},
           options: () => {},
           group: () => {},
+          urlFor: () => '',
+          methodFor: () => 'GET' as HttpMethod,
+          prefixesVersionsInPaths: () => true,
           listRoutes: () => [],
         },
         lifecycle: {
@@ -595,6 +620,9 @@ describe('CqrsPlugin', () => {
           head: () => {},
           options: () => {},
           group: () => {},
+          urlFor: () => '',
+          methodFor: () => 'GET' as HttpMethod,
+          prefixesVersionsInPaths: () => true,
           listRoutes: () => [],
         },
         lifecycle: {

@@ -3,6 +3,7 @@ import { MessagingPlugin } from '../../src/plugin/messaging-plugin.ts';
 import { InMemoryBroker } from '../../src/brokers/in-memory-broker.ts';
 import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
 import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 import type {
   HealthCheckResult,
   HealthStatus,
@@ -314,6 +315,9 @@ function createFakeContext(): {
       head: () => {},
       options: () => {},
       group: () => {},
+      urlFor: () => '',
+      methodFor: () => 'GET' as HttpMethod,
+      prefixesVersionsInPaths: () => true,
       listRoutes: () => [],
     },
     environment: {

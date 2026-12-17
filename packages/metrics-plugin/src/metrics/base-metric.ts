@@ -4,6 +4,7 @@
  * @module
  */
 import type { IMetric, MetricConfig, MetricType } from '@setu-ts/common';
+import type { ExemplarLookup } from '../services/exemplar-store.ts';
 
 interface ILabelKeyNode {
   readonly children: Map<string, ILabelKeyNode>;
@@ -26,6 +27,24 @@ export abstract class MetricBase implements IMetric {
    */
   readonly #shapeProvesValidity: boolean;
   readonly #labelKeys: ILabelKeyNode = { children: new Map() };
+  /**
+   * The exemplar store the service attached when the `exemplars` option is on.
+   * Set once at creation; `undefined` — the default — means the
+   * instrument records no exemplars.
+   */
+  protected exemplars?: ExemplarLookup;
+
+  /**
+   * Attaches the exemplar store. Called by the service at instrument creation
+   * when the `exemplars` option is on; later calls replace it, though the
+   * service never does that.
+   *
+   * @param store - The exemplar store
+   * @since 0.14.0
+   */
+  attachExemplars(store: ExemplarLookup): void {
+    this.exemplars = store;
+  }
 
   /**
    * Creates a new metric.

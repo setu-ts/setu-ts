@@ -40,7 +40,7 @@ describe('setu add workspace peers through the packed registry overlay (M119f)',
       const conflict = JSON.parse(await nodeFs.readFile(conflictPath, 'utf8')) as {
         dependencies: Record<string, string>;
       };
-      conflict.dependencies['@opentelemetry/api'] = '1.10.0';
+      conflict.dependencies['@opentelemetry/api'] = '1.9.1';
       await nodeFs.writeFile(conflictPath, JSON.stringify(conflict));
       expect(
         await cli(['add', 'telemetry', '--dir', `${project}/apps/api`]),
@@ -51,7 +51,7 @@ describe('setu add workspace peers through the packed registry overlay (M119f)',
         '@opentelemetry/api',
         '@opentelemetry/context-async-hooks',
         '@opentelemetry/resources',
-        '@opentelemetry/sdk-trace-base',
+        '@opentelemetry/sdk-trace',
       ];
       for (const path of [`${project}/package.json`, `${project}/apps/api/package.json`]) {
         const manifest = JSON.parse(await nodeFs.readFile(path, 'utf8')) as {
@@ -106,7 +106,7 @@ describe('setu add workspace peers through the packed registry overlay (M119f)',
           // member; no member needs a redundant copy.
           const outsideExporter = copies.filter(
             (path) =>
-              !/^node_modules\/@opentelemetry\/(?!api\/|resources\/|context-async-hooks\/|sdk-trace-base\/)[^/]+\/node_modules\//.test(
+              !/^node_modules\/@opentelemetry\/(?!api\/|resources\/|context-async-hooks\/|sdk-trace\/)[^/]+\/node_modules\//.test(
                 path,
               ),
           );
@@ -115,9 +115,9 @@ describe('setu add workspace peers through the packed registry overlay (M119f)',
           );
         }
         expect(lock.packages['apps/conflict/node_modules/@opentelemetry/api']?.version).toBe(
-          '1.10.0',
+          '1.9.1',
         );
-        expect(lock.packages['node_modules/@opentelemetry/api']?.version).toMatch(/^1\.9\./);
+        expect(lock.packages['node_modules/@opentelemetry/api']?.version).toMatch(/^1\.10\./);
       } finally {
         await overlay.close();
       }

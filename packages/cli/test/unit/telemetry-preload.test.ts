@@ -58,6 +58,9 @@ it('V12-47 scopes the hook to the instrumentation module table', () => {
     redis: ['redis', '@redis/client', '@node-redis/client'],
     amqplib: ['amqplib'],
     kafkajs: ['kafkajs'],
+    pg: [],
+    mysql2: [],
+    mongodb: [],
   } satisfies Record<InstrumentationKind, readonly string[]>;
   expect(TELEMETRY_HOOK_MODULES).toEqual(Object.values(modules).flat());
   expect(TELEMETRY_PRELOAD_CONTENTS).toContain('data: {\n      include: [');

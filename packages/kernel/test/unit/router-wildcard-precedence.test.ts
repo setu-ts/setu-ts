@@ -33,7 +33,7 @@ function matchWith(
   for (const pattern of ordered) router.get(pattern, handlerFor(pattern));
 
   const result = router.match('GET', path);
-  return result === null ? null : (labels.get(result.definition.handler) ?? null);
+  return result === null ? null : (labels.get(result.definition!.handler) ?? null);
 }
 
 /** Asserts the winner is the same whichever route was registered first. */

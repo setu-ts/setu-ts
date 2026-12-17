@@ -6,7 +6,7 @@
  *
  * @module
  */
-import type { IMetricsService, IPlugin } from '@setu-ts/common';
+import type { IMetricsService, IPlugin, ITelemetryService } from '@setu-ts/common';
 import { CAPABILITIES } from '@setu-ts/common';
 import type { MetricsPluginOptions } from '../interfaces/index.ts';
 import { MetricsService } from '../services/metrics-service.ts';
@@ -15,6 +15,9 @@ import {
   HttpCollector,
   MIDDLEWARE_PRIORITY,
 } from '../collectors/http-collector.ts';
+import { createOtlpMetricsExport } from '../export/otlp-producer.ts';
+import { acceptsOpenMetrics } from '../renderers/accepts-openmetrics.ts';
+import { OPENMETRICS_CONTENT_TYPE } from '../renderers/openmetrics-renderer.ts';
 import { VERSION } from '../version.ts';
 
 /**
@@ -45,6 +48,22 @@ export function MetricsPlugin(options?: MetricsPluginOptions): IPlugin {
     0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10,
   ];
   const defaultQuantiles = options?.defaultQuantiles ?? [0.5, 0.9, 0.99];
+  // Validate OTLP configuration before the exporter starts.
+  const otlp = options?.export?.otlp;
+  if (otlp !== undefined && otlp.endpoint.length === 0) {
+    throw new Error("MetricsPlugin: 'export.otlp.endpoint' must be a non-empty URL");
+  }
+  const intervalMs = otlp?.intervalMs;
+  if (
+    intervalMs !== undefined &&
+    (!Number.isSafeInteger(intervalMs) || intervalMs < 1 || intervalMs > 2_147_483_647)
+  ) {
+    throw new RangeError(
+      "MetricsPlugin: 'export.otlp.intervalMs' must be an integer from 1 to 2147483647 milliseconds",
+    );
+  }
+  // Exemplar recording, off by default.
+  const exemplars = options?.exemplars === true;
 
   return {
     name: 'metrics-plugin',
@@ -52,12 +71,34 @@ export function MetricsPlugin(options?: MetricsPluginOptions): IPlugin {
     provides: [CAPABILITIES.METRICS],
     priority: 100,
 
-    register(ctx) {
+    async register(ctx) {
       // Create the metrics service
       const service = new MetricsService({
         defaultBuckets,
         defaultQuantiles,
       });
+
+      // The telemetry capability resolves lazily, on the first observation
+      // after start — this plugin registers at the same priority band the
+      // telemetry plugin does, so ordering is not assumed. Absence is not
+      // fixed: until the capability appears the answer is re-checked on every
+      // observation, so a plugin that registers later still feeds the
+      // exemplars; an observation before it records none.
+      if (exemplars) {
+        let telemetry: ITelemetryService | undefined;
+        // The CAPABILITY is found once and kept; the active span context is
+        // read fresh per observation by the store.
+        let resolved = false;
+        service.enableExemplars(() => {
+          if (!resolved) {
+            telemetry = ctx.services.has(CAPABILITIES.TELEMETRY)
+              ? ctx.services.get<ITelemetryService>(CAPABILITIES.TELEMETRY)
+              : undefined;
+            if (telemetry !== undefined) resolved = true;
+          }
+          return telemetry;
+        });
+      }
 
       // Register the service
       ctx.services.register<IMetricsService>(CAPABILITIES.METRICS, service);
@@ -79,13 +120,22 @@ export function MetricsPlugin(options?: MetricsPluginOptions): IPlugin {
         }
       }
 
-      // Register the /metrics route.
-      // The kernel's `text()` sets `content-type: text/plain; charset=utf-8`
-      // and clobbers any pre-set value, so the Prometheus `version=0.0.4`
-      // parameter must be applied AFTER `text()` or it is stripped.
+      // Register the /metrics route. Negotiation: the OpenMetrics
+      // 1.0.0 exposition when `Accept` prefers it, the Prometheus `version=0.0.4`
+      // text otherwise — unchanged. The kernel's `text()` sets
+      // `content-type: text/plain; charset=utf-8` and clobbers any pre-set
+      // value, so the content type is applied AFTER `text()` or it is stripped.
+      // Both answers carry `Vary: Accept`: the body depends on the header.
       ctx.router.get(endpoint, (c) => {
+        if (acceptsOpenMetrics(c.request.headers.get('accept'))) {
+          const result = c.response.status(200).text(service.renderOpenMetrics());
+          c.response.header('Content-Type', OPENMETRICS_CONTENT_TYPE);
+          c.response.header('Vary', 'Accept');
+          return result;
+        }
         const result = c.response.status(200).text(service.render());
         c.response.header('Content-Type', 'text/plain; version=0.0.4; charset=utf-8');
+        c.response.header('Vary', 'Accept');
         return result;
       });
 
@@ -107,6 +157,28 @@ export function MetricsPlugin(options?: MetricsPluginOptions): IPlugin {
           service.register(metric.name, metric);
         }
       });
+
+      // The second exit. The producer reads THIS registry; the provider
+      // shuts down in onShutdown, running the final export. Point timestamps
+      // are epoch wall clock — the registry's start, and a fresh reading on
+      // every collection — read through the runtime like any other clock.
+      if (otlp !== undefined) {
+        const startMs = ctx.runtime.now();
+        const exportHandle = await createOtlpMetricsExport(
+          service,
+          {
+            endpoint: otlp.endpoint,
+            ...(otlp.headers !== undefined ? { headers: otlp.headers } : {}),
+            ...(intervalMs !== undefined ? { intervalMs } : {}),
+            ...(otlp.serviceName !== undefined ? { serviceName: otlp.serviceName } : {}),
+          },
+          startMs,
+          () => ctx.runtime.now(),
+        );
+        ctx.lifecycle.onShutdown(async () => {
+          await exportHandle.shutdown();
+        });
+      }
     },
   };
 }

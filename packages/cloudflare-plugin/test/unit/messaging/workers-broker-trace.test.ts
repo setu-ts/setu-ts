@@ -46,6 +46,102 @@ class RecordingTelemetry implements ITelemetryService {
 
 const TRACEPARENT = `00-${TRACE_ID}-${SPAN_ID}-01`;
 
+/** A RecordingTelemetry whose active telemetry context carries fixed baggage. */
+class BaggageTelemetry extends RecordingTelemetry {
+  constructor(
+    readonly baggage: Readonly<Record<string, string>> | undefined,
+    private readonly allowed?: ReadonlySet<string>,
+  ) {
+    super();
+  }
+  activeBaggage(): Readonly<Record<string, string>> {
+    return this.baggage ?? {};
+  }
+  filterDeliveredBaggage(
+    entries: Readonly<Record<string, string>>,
+  ): Readonly<Record<string, string>> {
+    const allowed = this.allowed;
+    if (allowed === undefined) return {};
+    return Object.fromEntries(Object.entries(entries).filter(([key]) => allowed.has(key)));
+  }
+}
+
+describe('WorkersBroker baggage propagation', () => {
+  it('publish writes the allowlisted baggage into the envelope beside the trace', async () => {
+    const producer = new FakeQueueProducer();
+    const broker = new WorkersBroker(producer, new FakeBrokerRuntime(), {
+      telemetry: () => new BaggageTelemetry({ 'tenant.id': 't-1', 'session.ref': 'abc' }),
+    });
+    await broker.publish('orders', { n: 1 });
+    expect(producer.sends[0]?.body).toMatchObject({
+      trace: TRACEPARENT,
+      baggage: 'tenant.id=t-1,session.ref=abc',
+    });
+  });
+
+  it('request writes the baggage field too', async () => {
+    const runtime = new FakeBrokerRuntime();
+    const producer = new FakeQueueProducer();
+    const inbox = new FakeDurableObjectNamespace('reply-inbox');
+    const broker = new WorkersBroker(producer, runtime, {
+      telemetry: () => new BaggageTelemetry({ 'tenant.id': 't-1' }),
+      replyInbox: { namespace: inbox, binding: 'INBOX', defaultTimeoutMs: 50 },
+    });
+    await broker.respond('price', (payload: number) => Promise.resolve(payload * 2));
+    const pending = broker.request<number, number>('price', 21);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const sent = producer.sends.at(-1)?.body as { trace?: string; baggage?: string };
+    expect(sent.trace).toBe(TRACEPARENT);
+    expect(sent.baggage).toBe('tenant.id=t-1');
+    await broker.dispatch(new FakeQueueBatch('q', [new FakeQueueMessage('r', sent)]));
+    await expect(pending).resolves.toBe(42);
+  });
+
+  it('writes no baggage field without reported entries, and restores delivered baggage on the consumer', async () => {
+    const producer = new FakeQueueProducer();
+    const empty = new WorkersBroker(producer, new FakeBrokerRuntime(), {
+      telemetry: () => new BaggageTelemetry({}),
+    });
+    await empty.publish('t', 1);
+    expect(producer.sends[0]?.body).not.toHaveProperty('baggage');
+    expect(producer.sends[0]?.body).toHaveProperty('trace');
+
+    // The consumer's allowlist keeps only `tenant.id`.
+    const telemetry = new BaggageTelemetry(undefined, new Set(['tenant.id']));
+    const broker = new WorkersBroker(new FakeQueueProducer(), new FakeBrokerRuntime(), {
+      telemetry: () => telemetry,
+    });
+    await broker.subscribe('orders', () => {});
+    await broker.dispatch(
+      new FakeQueueBatch('q', [
+        new FakeQueueMessage('m1', {
+          v: 1,
+          kind: 'msg',
+          topic: 'orders',
+          id: 'id-8',
+          payload: { n: 1 },
+          trace: TRACEPARENT,
+          baggage: 'tenant.id=t-1,user.email=x%40y.z',
+        }),
+        new FakeQueueMessage('m2', {
+          v: 1,
+          kind: 'msg',
+          topic: 'orders',
+          id: 'id-9',
+          payload: { n: 2 },
+          baggage: 'x'.repeat(9000),
+        }),
+      ]),
+    );
+    expect(telemetry.spans[0]?.options?.parentContext).toMatchObject({
+      traceId: TRACE_ID,
+      baggage: { 'tenant.id': 't-1' },
+    });
+    // An oversized hostile baggage field is dropped, not parsed.
+    expect(telemetry.spans[1]?.options?.parentContext).not.toHaveProperty('baggage');
+  });
+});
+
 describe('WorkersBroker trace propagation', () => {
   it('writes the producer span traceparent into the envelope, never into the caller headers', async () => {
     const producer = new FakeQueueProducer();
@@ -159,5 +255,105 @@ describe('WorkersBroker trace propagation', () => {
 
     expect(telemetry.spans.map((s) => s.name)).toEqual(['publish rr.req.price', 'receive price']);
     expect(telemetry.spans[1]?.options?.parentContext).toMatchObject({ traceId: TRACE_ID });
+  });
+});
+
+/** A RecordingTelemetry whose filter keeps only allowlisted keys. */
+class FilteredTelemetry extends RecordingTelemetry {
+  constructor(
+    readonly active: Readonly<Record<string, string>> | undefined,
+    readonly allowed: ReadonlySet<string> | undefined,
+  ) {
+    super();
+  }
+  activeBaggage(): Readonly<Record<string, string>> {
+    return this.active ?? {};
+  }
+  filterDeliveredBaggage(
+    entries: Readonly<Record<string, string>>,
+  ): Readonly<Record<string, string>> {
+    if (this.allowed === undefined) return {};
+    return Object.fromEntries(Object.entries(entries).filter(([key]) => this.allowed!.has(key)));
+  }
+}
+
+describe('WorkersBroker delivered-baggage allowlist', () => {
+  const parent = (telemetry: FilteredTelemetry): Record<string, unknown> =>
+    (telemetry.spans[0]?.options?.parentContext ?? {}) as Record<string, unknown>;
+
+  it('baggage OFF: delivered entries restore nothing', async () => {
+    const telemetry = new FilteredTelemetry(undefined, undefined);
+    const broker = new WorkersBroker(new FakeQueueProducer(), new FakeBrokerRuntime(), {
+      telemetry: () => telemetry,
+    });
+    await broker.subscribe('orders', () => {});
+    await broker.dispatch(
+      new FakeQueueBatch('q', [
+        new FakeQueueMessage('m1', {
+          v: 1,
+          kind: 'msg',
+          topic: 'orders',
+          id: 'id-h2',
+          payload: { n: 1 },
+          trace: TRACEPARENT,
+          baggage: 'tenant.id=t-1,user.email=x%40y.z',
+        }),
+      ]),
+    );
+    expect('baggage' in parent(telemetry)).toBe(false);
+  });
+
+  it('an allowlist keeps only accepted keys on the consumer span', async () => {
+    const telemetry = new FilteredTelemetry({ 'tenant.id': 't-1' }, new Set(['tenant.id']));
+    const broker = new WorkersBroker(new FakeQueueProducer(), new FakeBrokerRuntime(), {
+      telemetry: () => telemetry,
+    });
+    await broker.subscribe('orders', () => {});
+    await broker.dispatch(
+      new FakeQueueBatch('q', [
+        new FakeQueueMessage('m1', {
+          v: 1,
+          kind: 'msg',
+          topic: 'orders',
+          id: 'id-h2b',
+          payload: { n: 1 },
+          trace: TRACEPARENT,
+          baggage: 'tenant.id=t-1,user.email=x%40y.z',
+        }),
+      ]),
+    );
+    expect(parent(telemetry).traceId).toBe(TRACE_ID);
+    expect(parent(telemetry).baggage).toEqual({ 'tenant.id': 't-1' });
+  });
+
+  it('a re-publish inside the consumer forwards only accepted keys', async () => {
+    const producer = new FakeQueueProducer();
+    const telemetry = new FilteredTelemetry({ 'tenant.id': 't-1' }, new Set(['tenant.id']));
+    const broker = new WorkersBroker(producer, new FakeBrokerRuntime(), {
+      telemetry: () => telemetry,
+    });
+    let delivered: { trace?: string; baggage?: string } | undefined;
+    await broker.subscribe('orders', () => {});
+    const originalDispatch = broker.dispatch.bind(broker);
+    broker.dispatch = async (batch: Parameters<typeof broker.dispatch>[0]) => {
+      await originalDispatch(batch);
+      await broker.publish('orders', { n: 2 });
+      delivered = producer.sends.at(-1)!.body as { trace?: string; baggage?: string };
+    };
+    await broker.dispatch(
+      new FakeQueueBatch('q', [
+        new FakeQueueMessage('m1', {
+          v: 1,
+          kind: 'msg',
+          topic: 'orders',
+          id: 'id-h2c',
+          payload: { n: 1 },
+          trace: TRACEPARENT,
+          baggage: 'tenant.id=t-1,user.email=x%40y.z',
+        }),
+      ]),
+    );
+    expect(delivered?.baggage).toBe('tenant.id=t-1');
+    expect(delivered?.baggage).not.toContain('user.email');
   });
 });

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { ICacheStore, IPluginContext } from '@setu-ts/common';
 import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 
 import { CachePlugin } from '../../src/plugin/cache-plugin.ts';
 import { createFakeIoredis } from '../fixtures/fake-ioredis-client.ts';
@@ -71,6 +72,9 @@ describe('CachePlugin', () => {
         head: () => {},
         options: () => {},
         group: () => {},
+        urlFor: () => '',
+        methodFor: () => 'GET' as HttpMethod,
+        prefixesVersionsInPaths: () => true,
         listRoutes: () => [],
       },
       environment: {

@@ -12,6 +12,12 @@ a response cache over the platform's own edge cache.
 passes `env` in, which keeps the package type-checkable on Deno, Node, and Bun, and trivially
 testable with a plain object.
 
+## Workers message trace context
+
+Workers broker envelopes can carry W3C baggage alongside the trace parent. Set the telemetry baggage
+allowlist on the producing and consuming applications. The consumer applies its own allowlist before
+restoring delivered entries to the active context.
+
 ## Installation
 
 ```bash

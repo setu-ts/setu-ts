@@ -37,7 +37,13 @@ import type {
   OutboxTransition,
   SpanOptions,
 } from '@setu-ts/common';
-import { parseTraceparentToContext, resolveProbeTiming, withDeadline } from '@setu-ts/common';
+import {
+  BAGGAGE_MAX_BYTES,
+  parseBaggage,
+  parseTraceparentToContext,
+  resolveProbeTiming,
+  withDeadline,
+} from '@setu-ts/common';
 
 import { describeError } from '../brokers/describe-error.ts';
 import { OutboxLap } from './lap.ts';
@@ -219,14 +225,28 @@ function lastErrorOf(error: unknown): string {
 /**
  * The span options for a row: a stored `traceparent` that parses to BOTH ids
  * re-parents the relay span; anything else — absent, malformed, edited —
- * starts a ROOT span, never one under whatever span happens to be active.
+ * starts a ROOT span, never one under whatever span happens to be active. A
+ * stored `baggage` (bounded before parsing) is decoded and filtered
+ * through the telemetry plugin's allowlist — the one shared gate inbound HTTP
+ * uses — so the relay span's publish propagates only the keys the app
+ * allowed; with the baggage option off, nothing is restored. Baggage without
+ * a usable parent trace has no carrier and is dropped.
  */
-function spanOptionsFor(record: OutboxRecord): SpanOptions {
+function spanOptionsFor(record: OutboxRecord, telemetry: ITelemetryService): SpanOptions {
   const stored = typeof record.traceparent === 'string' ? record.traceparent : null;
   const parent = parseTraceparentToContext(stored);
-  return parent.traceId !== undefined && parent.spanId !== undefined
-    ? { kind: 'internal', parentContext: parent }
-    : { kind: 'internal', root: true };
+  if (parent.traceId === undefined || parent.spanId === undefined) {
+    return { kind: 'internal', root: true };
+  }
+  const storedBaggage =
+    typeof record.baggage === 'string' && record.baggage.length <= BAGGAGE_MAX_BYTES
+      ? record.baggage
+      : null;
+  const baggage = telemetry.filterDeliveredBaggage?.(parseBaggage(storedBaggage)) ?? {};
+  return {
+    kind: 'internal',
+    parentContext: Object.keys(baggage).length > 0 ? { ...parent, baggage } : parent,
+  };
 }
 
 /** Publishes one decoded row, inside a relay span when telemetry is present. */
@@ -237,7 +257,11 @@ function publish(ctx: RelayContext, record: OutboxRecord, row: DecodedOutboxRow)
       [PUBLISH_REQUIRE_ROUTE]: true,
     } as import('@setu-ts/common').PublishOptions);
   if (ctx.telemetry === undefined) return send();
-  return ctx.telemetry.withSpan(`outbox relay ${row.topic}`, send, spanOptionsFor(record));
+  return ctx.telemetry.withSpan(
+    `outbox relay ${row.topic}`,
+    send,
+    spanOptionsFor(record, ctx.telemetry),
+  );
 }
 
 /**

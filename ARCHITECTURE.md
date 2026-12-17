@@ -1628,7 +1628,7 @@ application registers `MessagingPlugin` **or** the Cloudflare `messaging` arm, n
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Portable, zero-npm-dependency client SDK for consuming Setu-TS APIs from browsers and servers                                                                                                                                                                                                                                               |
 | **Responsibilities** | Injectable HTTP client (`IHttpClient`); bearer/API-key auth interceptors; per-origin retry with backoff, circuit breaker, sliding-window rate limiting; pure OpenAPI 3.1 → TypeScript codegen                                                                                                                                               |
-| **Dependencies**     | `common` only (type-level imports of `RetryPolicy`, `CircuitBreakerPolicy`, `BackoffStrategy`, and one value import of the dependency-free `@setu-ts/common/breaker-window`; no kernel, no runtime, no plugins, no npm dependencies)                                                                                                                                                                                      |
+| **Dependencies**     | `common` only (type-level imports of `RetryPolicy`, `CircuitBreakerPolicy`, `BackoffStrategy`, and value imports of the dependency-free `@setu-ts/common/breaker-window`, `@setu-ts/common/retry-delay` and `@setu-ts/common/trace-headers` subpaths; no kernel, no runtime, no plugins, no npm dependencies)                                                                                                                                                                                      |
 | **Public API**       | Interfaces + factory functions + error classes (`IHttpClient`, `createClient()`, interceptor types, `IClientTiming`, `createDefaultClientTiming()`, `ClientRateLimitPolicy`, re-exported policy types, auth factories, errors, `generateOpenApiClient`, `SdkOpenApi*` types, `OpenApiCodegenOptions`) — NOT the concrete `HttpClient` class |
 | **Extension Points** | Custom request/response interceptors (`ClientRequestInterceptor`, `ClientResponseInterceptor`); injected `fetch` and `IClientTiming` seams                                                                                                                                                                                                  |
 | **Rules**            | Not a plugin; does not register capabilities or resolve tokens; runtime-independent (web `URL`, `Headers`, `AbortSignal`, `performance.now()` only); zero npm dependencies                                                                                                                                                                  |
@@ -2757,10 +2757,10 @@ is isolated as `collection-failed` without breaking the read.
 Trace observations apply the pattern to the telemetry plugin, whose structural difference is the
 observation SEAM: spans are produced by OpenTelemetry, and the framework does not own a completed
 -span feed. Rather than a competing tracer or a wrapper around the exporter, the plugin appends one
-internal `SpanProcessor` AFTER the exporter processor in the SAME `BasicTracerProvider` constructor
-— the exporter path is untouched (measured: it still receives every span), the diagnostic processor
-never exports, `forceFlush` resolves without touching the exporter, and `shutdown` closes the
-collector only when the provider shuts down, after the connector session's `onStopping` revocation.
+internal `SpanProcessor` AFTER the exporter processor in the SAME `TracerProvider` constructor — the
+exporter path is untouched (measured: it still receives every span), the diagnostic processor never
+exports, `forceFlush` resolves without touching the exporter, and `shutdown` closes the collector
+only when the provider shuts down, after the connector session's `onStopping` revocation.
 Minimization happens IN the processor, before retention: `onEnd` reads only name, kind, span
 context, parent context, link contexts, status code and duration; the exact raw-name allowlist
 replaces the name with its approved alias before anything is buffered; attributes, events,

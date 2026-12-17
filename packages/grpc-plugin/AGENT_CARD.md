@@ -1,10 +1,8 @@
 # @setu-ts/grpc-plugin — RPC services
 
-**Add it:** `setu add grpc` adds it with its `@connectrpc/connect` and `@bufbuild/protobuf` peers,
-and prints `GrpcPlugin({ services: [] })` for `setu.config.ts`; an outbound client also needs
-`@connectrpc/connect-node`, and runs on Node and Bun only: on Workers `grpcClient()` throws a
-TypeError, and on Deno the client can crash the process when a peer leaves. Provides
-`CAPABILITIES.GRPC` (`IGrpcService`).
+**Add it:** `setu add grpc` adds Connect and Protobuf peers and prints registration. Provides
+`CAPABILITIES.GRPC` (`IGrpcService`). Clients need `@connectrpc/connect-node` and Node or Bun.
+Workers refuse; on Deno a departing peer may crash the process.
 
 ## Serve generated service descriptors
 
@@ -22,8 +20,6 @@ export function rpcPlugin(definition: GrpcServiceDefinition, implementation: unk
 
 ## Add another service after startup
 
-Call from a module initializer once services are available:
-
 ```ts
 import { CAPABILITIES } from '@setu-ts/common';
 import type { GrpcServiceDefinition, IGrpcService, IServiceRegistry } from '@setu-ts/common';
@@ -39,11 +35,13 @@ export function registerRpcService(
 
 ## Behaviour the types do not show
 
+- Global client interceptors run first; call overrides replace target lists. Reuse interceptor
+  functions across calls. Register decorated services in the decorator plugin's `ingress`.
 - `basePath` defaults to `/`; a prefix needs a matching client URL.
 - `reflection` and `health` default to `true`.
 - Native gRPC needs Node/Bun with `RuntimePlugin({ http2 })`; otherwise status 12. Connect and
   gRPC-Web are served.
-- A duplicate service type name throws; no implementation means reflection only.
+- Duplicate service names throw; omit implementation for reflection only.
 - Server answers (handler errors) succeed; status Connect cannot decode, no answer, unavailable,
   unimplemented, deadline and peer cancel fail. Abort, pre-send faults and early ENHANCE_YOUR_CALM
   resets report nothing, as do headers over a peer's advertised limit and 8 KiB, or over 64 KiB

@@ -426,8 +426,9 @@ an injected multipart upload parse as an empty form.
 <!-- version:history -->
 
 Since 0.10.0, common exports `ReconnectSupervisor`, `ReconnectSupervisorOptions`, `ReconnectMode`
-and `fullJitterDelay(attempt, initialMs, maxMs)`. Messaging's RabbitMQ, NATS and Kafka brokers and
-the RabbitMQ queue adapter share this implementation. Messaging does not re-export these symbols.
+and `fullJitterDelay(attempt, initialMs, maxMs, random?)`. Messaging's RabbitMQ, NATS and Kafka
+brokers and the RabbitMQ queue adapter share this implementation. Messaging does not re-export these
+symbols.
 
 `ReconnectMode` is `'drive' | 'observe'`. The options require `runtime`, `mode` and
 `attachFaultListener(onFault)`, which returns a disposer. Drive mode additionally requires
@@ -1914,6 +1915,9 @@ app.register(
 ---
 
 ## DatabasePlugin() (`@setu-ts/database-plugin`)
+
+`DatabaseOutboxStore` reads and writes a nullable `baggage` field on its registered outbox entity.
+Update the table and entity together when upgrading.
 
 <!-- version:history -->
 
@@ -3872,6 +3876,15 @@ app.router.get('/analytics', async (ctx) => {
 
 ## AuthPlugin() (`@setu-ts/auth-plugin`)
 
+### Signing named routes
+
+`ISignedValues.signRoute(name, params, options)` resolves the route path and method, appends and
+signs any query entries, and returns a signed URL, absolute when an origin is supplied. Set the
+expiration in `SignRouteOptions`. Call after startup. An explicit method that differs from the
+registered method throws `TypeError`, as does signing a named HEAD route. Name and sign the GET
+route for a link that also verifies on HEAD. With header or media-type versioning, the signature can
+verify for another version of the same method and path with the same bindings.
+
 With `jwt: {}`, registration resolves JWT_SECRET from the explicit secret option, then the secrets
 manager, then configuration, then the runtime environment. HS256 requires at least 32 UTF-8 bytes
 for a string or 32 raw bytes for a byte array (RFC 7518 §3.2). Missing or short keys throw
@@ -5822,6 +5835,10 @@ Omitting `retryMs` sends no retry field.
 
 ## WebSocketPlugin() (`@setu-ts/websocket-plugin`)
 
+`WebSocketHandlers.events` dispatches named text frames. With named handlers configured, malformed
+request ids are dropped and unmatched frames reach the fallback when present. A valid id requests an
+acknowledgement.
+
 `WebSocketEventSink.maxMessageBytes?: number` carries the resolved message limit to the runtime.
 Node keeps one `ws` server per distinct limit and enforces `maxPayload` while reading; `0` means
 unlimited and an absent sink field preserves the transport default. Bun keeps its 16 MB transport
@@ -6226,6 +6243,9 @@ reports `'unknown'`. `/ready` therefore remains 200 for this shared dependency c
 `'unknown'`.
 
 ## SessionPlugin() (`@setu-ts/session-plugin`)
+
+When inferring an HTML navigation from `Accept`, session cache marking requires an explicit
+positive-quality `text/html` range.
 
 `ISession.regenerate()` rotates the id and clears the form-CSRF token while preserving all other
 data, including the tenant binding. Fetch a fresh token after sign-in or MFA promotion. Session
@@ -7877,6 +7897,9 @@ app.router.get('/users/:id', async (ctx) => {
 ---
 
 ## Messaging (`@setu-ts/messaging-plugin`)
+
+A traced broker propagates allowlisted baggage, and the consumer applies its own allowlist.
+`OutboxRecord.baggage` carries the serialized header through the relay.
 
 Provides message broker abstraction for cross-service integration events.
 
@@ -9543,6 +9566,9 @@ the store's.
 
 ## Queue (`@setu-ts/queue-plugin`)
 
+Traced queue jobs and SNS publishes can carry allowlisted baggage. Queue delivery applies the
+receiving telemetry service’s allowlist.
+
 Provides background job queue with Memory and Redis adapters.
 
 ### Queue bounds and polling options (0.14.0)
@@ -10591,6 +10617,22 @@ An `onClose` hook clears all armed timers and disconnects the Redis lock on shut
 
 ## Resilience (`@setu-ts/resilience-plugin`)
 
+### Retry policy resolution
+
+A timeout can reject while non-cooperative I/O continues to use resources until its own deadline or
+completion. Forward the attempt signal and use an operation-level bound for I/O that ignores it.
+
+`RetryPolicy.jitter` defaults to `'full'` for exponential backoff and `'none'` for fixed backoff.
+`maxDelay` caps the base before jitter, up to 2,147,483,647 ms; a full-jitter delay is a whole
+number of milliseconds at or below the cap. `retryOn(error)` selects failures eligible for another
+attempt. By default, recognized 4xx failures are skipped except 408, 425 and 429. A caller abort
+stops the sequence before the predicate can schedule another attempt. Set `retryOn: () => true` and
+`jitter: 'none'` for the previous failure eligibility and deterministic waits.
+
+`WrapOptions.retry` is `boolean | Partial<RetryPolicy>`. An object merges over `defaultRetry`.
+Without a default it must supply `limit` and `delay`, and omitted `backoff` is fixed. A custom
+resilience provider must implement the partial-policy contract. `true` requires a default.
+
 Composes four pure, in-process resilience patterns — circuit breaker, retry with backoff, timeout,
 and bulkhead — around an arbitrary `() => Promise<T>`. Zero external dependencies.
 
@@ -10633,10 +10675,11 @@ asymmetry: a fixed window genuinely knows when it resets.
   `timeout / 10` ms expire at bucket granularity. Invalid policies throw the shared
   `breakerPolicyRangeError` refusal during plugin registration for `defaultCircuitBreaker` and at
   `wrap()` for the selected explicit or default policy; fields of both arms are refused.
-- **`RetryPolicy`** — `limit`, `delay`, `backoff` (re-exported). `limit` is a safe integer at least
-  1 (total attempts); `delay` is finite and non-negative in milliseconds. `ResiliencePlugin`
-  registration throws `RangeError` for an invalid `defaultRetry`. `IResilienceService.wrap` throws
-  `RangeError` when the selected per-call/default retry policy is invalid, before calling fn.
+- **`RetryPolicy`** — `limit`, `delay`, `backoff`, `jitter?`, `maxDelay?`, `retryOn?` (re-exported).
+  `limit` is a safe integer at least 1 (total attempts); `delay` is finite and non-negative in
+  milliseconds. `ResiliencePlugin` registration throws `RangeError` for an invalid `defaultRetry`.
+  `IResilienceService.wrap` throws `RangeError` when the selected per-call/default retry policy is
+  invalid, before calling fn.
 - **`BulkheadPolicy`** — `maxConcurrent`, `maxQueue?` (re-exported). `maxConcurrent` is a safe
   integer of at least 1 and `maxQueue`, when set, a safe integer of at least 0; `Infinity` means "no
   limit" for both. Anything else throws `RangeError` at `wrap()` for the selected policy, and at
@@ -10697,7 +10740,7 @@ interface IResilienceService {
 
 interface WrapOptions {
   readonly circuitBreaker?: boolean | CircuitBreakerPolicy;
-  readonly retry?: boolean | RetryPolicy;
+  readonly retry?: boolean | Partial<RetryPolicy>;
   readonly timeout?: number;
   readonly bulkhead?: boolean | BulkheadPolicy;
 }
@@ -12050,6 +12093,22 @@ wire shape and inspector manifest are in `docs/diagnostics-protocol.md`.
 
 ## Metrics (`@setu-ts/metrics-plugin`)
 
+### OTLP export and OpenMetrics exemplars
+
+Metric registration reserves OpenMetrics family names and counter `_total` sample names. Collisions
+are refused for every exposition format. OTLP omits non-finite points.
+
+`MetricsService.renderOpenMetrics()` renders OpenMetrics text with the closing EOF marker.
+
+| `MetricsPluginOptions` field | Behavior                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `export.otlp`                | Exports the same registry as OTLP/HTTP. Supply `endpoint` and optional `headers`, `intervalMs` (default 60,000) and `serviceName` (default `'hono-app'`). A supplied `intervalMs` outside the integer range 1–2147483647 ms raises `RangeError` at construction. These fields have the internal `MetricsExportOptions` and `OtlpEndpointOptions` shapes. The reader attempts a final export at shutdown. |
+| `exemplars`                  | Defaults to false. When enabled with telemetry, records sampled trace and span ids on counters and per histogram bucket.                                                                                                                                                                                                                                                                                 |
+
+The scrape route serves OpenMetrics 1.0.0 when it outranks Prometheus text in `Accept`, with
+Prometheus text on ties. OpenMetrics emits recorded exemplars on counter and histogram samples. An
+OTLP configuration requires the optional metrics SDK, OTLP/HTTP metrics exporter and resource peers.
+
 Built-in HTTP series carry `method` and `status` labels. The method label preserves `GET`, `HEAD`,
 `POST`, `PUT`, `DELETE`, `CONNECT`, `OPTIONS`, `TRACE`, and `PATCH`, compared case-sensitively; all
 other methods use `_OTHER` on both success and error paths.
@@ -12185,16 +12244,48 @@ http_request_duration_seconds_bucket{le="0.5"} 150
 
 ## Telemetry (`@setu-ts/telemetry-plugin`)
 
+### Sampling and baggage
+
+`InstrumentationsConfig` and `InstrumentationKind` include `pg`, `mysql2` and `mongodb`. Database
+instrumentation is Node-only. `mysql2` masks quoted strings and numeric literals by default,
+including hex, binary and exponent forms, and masks SQL comments. From an executable comment or
+optimizer hint (`/*!`, `/*M!`, `/*+`), or an unclosed quote or backtick, it masks the rest of the
+statement, and so does the first non-ASCII character, because the connection's character set decides
+how the server reads it. A number is masked even when letters follow it. The built-in tracer
+provider reduces mysql2 span names to the leading SQL verb or `mysql` and, with masking enabled,
+truncates error messages at their first quote. With `tracerProviderFactory`, those span-level
+protections are the custom provider's responsibility. Set `maskStatementHook` in the instrumentation
+config to replace the masker, or `maskStatement: false` to record statements unmasked. With the
+`NO_BACKSLASH_ESCAPES` or `ANSI_QUOTES` SQL mode, supply a `maskStatementHook`: the default treats
+backslash as an escape and a double quote as a string. `telemetryMiddleware` accepts optional
+baggage allowlist and copy-to-span arguments; the copy argument takes effect only with a redaction
+argument.
+
+`SamplingConfig` takes `type: 'traceidratio'`, an optional `ratio` (default 1) and `parentBased`
+(default true). The ratio applies to root spans. Child spans inherit the sampling decision,
+including from remote parents. Set `parentBased: false` for the bare sampler. The ratio sampler
+decides by trace id, so a public-facing service strips or regenerates an inbound `traceparent` at
+its edge to stop callers forcing sampling.
+
+`BaggageConfig.keys` is a list of allowed names or a key predicate. Set it through
+`TelemetryPluginOptions.baggage` to carry accepted W3C baggage on the request and active context.
+The request state uses `TELEMETRY_BAGGAGE_STATE_KEY`. `copyToSpans` requires redaction to add
+baggage attributes. If no policy is configured, registration warns and propagation continues without
+those attributes. With baggage omitted, propagation is off. A custom `TracerHost` can receive
+baggage in `activate` and expose it through `activeBaggage`. With the built-in service, an implicit
+child inherits active baggage. A span with `SpanOptions.parentContext` uses that parent's baggage or
+starts empty if the parent carries none. A root starts with empty baggage.
+
 Provides OpenTelemetry distributed tracing. The `TelemetryPlugin` registers an `ITelemetryService`
 under `CAPABILITIES.TELEMETRY` (`'telemetry'`), exposing manual span creation via `withSpan` plus a
 request-span middleware at priority 30 (inside metrics at 20, outside auth at 300) that wraps every
 inbound HTTP request in a server span with W3C `traceparent`/`tracestate` propagation.
 
 The OpenTelemetry SDK is a **heavy optional dependency**: the plugin lazy-loads
-`@opentelemetry/sdk-trace-base` and an exporter via dynamic imports of the bare package names,
-failing with a clear error when the package is absent. A `NoopTelemetryService` is the default when
-no exporter is configured, so the plugin always registers a usable service with zero npm deps in
-that mode.
+`@opentelemetry/sdk-trace` and an exporter via dynamic imports of the bare package names, failing
+with a clear error when the package is absent. A `NoopTelemetryService` is the default when no
+exporter is configured, so the plugin always registers a usable service with zero npm deps in that
+mode.
 
 An injectable `tracerProviderFactory` option lets tests (and consumers with a pre-built provider)
 bypass the lazy import entirely.
@@ -12281,7 +12372,7 @@ outcomes are still recorded on the registry handle and nothing is emitted.
 ### Span Processor
 
 The `spanProcessor` option selects between `'simple'` (default) and `'batch'` span processing. Both
-are exported from the pinned `@opentelemetry/sdk-trace-base@^2.9.0`.
+are exported from the pinned `@opentelemetry/sdk-trace@^3.1.2`.
 
 ### Registration
 
@@ -12419,6 +12510,19 @@ section for the field names and the absent-telemetry behaviour.
 
 ## OpenAPI (`@setu-ts/openapi-plugin`)
 
+### Named API versions
+
+`OpenApiService.getDocument(name)` implements the named lookup. `addSchema` invalidates the cached
+documents.
+
+`OpenApiDocumentDefinition.apiVersion` selects the version to show in a named document. After path
+membership and exclusions, a matching versioned route shadows its version-neutral sibling for the
+same method and path. Operations without a matching version keep their neutral route where
+available. Without a filter, two versions of the same operation cannot share a document.
+`OpenApiDocumentOptionsError` identifies version collisions with `document-version` and missing
+names with `unknown-document`. `IOpenApiService.getDocument(name)` builds and caches the named
+document. Use `setu client --document <name>` to generate from it.
+
 `OpenApiPluginOptions.swagger?: boolean | SwaggerOptions` defaults to self-hosted Swagger UI.
 Install optional peer `swagger-ui-dist` (`^5`) and provide `runtime.fs` (Deno needs `--allow-read`).
 `true` and `{}` select self-hosting; `false` disables UI. Registration loads the guarded CommonJS
@@ -12540,11 +12644,11 @@ Since 0.13.0, `OpenApiGeneratorOptions` (also accepted by `OpenApiPluginOptions`
 
 New exports from `@setu-ts/openapi-plugin`:
 
-| Export                        | Kind      | Contract                                                                                                                                                                                                                                                                                                                                                             |
-| ----------------------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `OpenApiExternalDocs`         | interface | `{ readonly url: string; readonly description?: string }`                                                                                                                                                                                                                                                                                                            |
-| `OpenApiTag`                  | interface | `{ readonly name: string; readonly description?: string; readonly externalDocs?: OpenApiExternalDocs }`                                                                                                                                                                                                                                                              |
-| `OpenApiDocumentOptionsError` | class     | `extends Error`; constructor `(reason: 'license-identifier-and-url' \| 'duplicate-tag' \| 'error-schema' \| 'response-schema-and-content' \| 'document-name' \| 'document-prefix' \| 'unknown-document' \| 'document-security' \| 'json-schema-defs', message: string)`; readonly `reason`, `name: 'OpenApiDocumentOptionsError'`, diagnostic naming the keys or tag |
+| Export                        | Kind      | Contract                                                                                                                                                                                                                                                                                                                                                                                   |
+| ----------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `OpenApiExternalDocs`         | interface | `{ readonly url: string; readonly description?: string }`                                                                                                                                                                                                                                                                                                                                  |
+| `OpenApiTag`                  | interface | `{ readonly name: string; readonly description?: string; readonly externalDocs?: OpenApiExternalDocs }`                                                                                                                                                                                                                                                                                    |
+| `OpenApiDocumentOptionsError` | class     | `extends Error`; constructor `(reason: 'license-identifier-and-url' \| 'duplicate-tag' \| 'error-schema' \| 'response-schema-and-content' \| 'document-name' \| 'document-prefix' \| 'unknown-document' \| 'document-security' \| 'json-schema-defs' \| 'document-version', message: string)`; readonly `reason`, `name: 'OpenApiDocumentOptionsError'`, diagnostic naming the keys or tag |
 
 All fields are optional at the option and document level. Objects contain only their defined keys;
 `tags: []` is omitted. Tag entries retain order and must have unique names within the document list;
@@ -13149,7 +13253,7 @@ the chosen port; `new --devtool` also writes it into the project README. Re-enab
 standalone entry retains its recorded port without probing again.
 
 `@setu-ts/cli` ships the `setu` executable: project scaffolding and plugin-aware code generation. It
-is a Node program (Node 22.9.0 or newer; supported `^22.23.4 || ^24.22.1 || >=26.12.1`), published
+is a Node program (Node 22.15.0 or newer; supported `^22.23.4 || ^24.22.1 || >=26.12.1`), published
 to npm with a `bin`, so it runs without an install or installs globally; `@setu-ts/create` makes
 `npm create @setu-ts` the same as `setu new`:
 
@@ -13216,7 +13320,7 @@ Dependency-free, so an executable can import it before anything else. Both `setu
 | Export             | Kind     | Description                                                                                                                                                                                        |
 | ------------------ | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `SUPPORTED_NODE`   | constant | `'^22.23.4 \|\| ^24.22.1 \|\| >=26.12.1'`, the `engines.node` range of both packages                                                                                                               |
-| `HARD_FLOOR_NODE`  | constant | `'22.9.0'`, the lowest Node on which the CLI and a generated project both work                                                                                                                     |
+| `HARD_FLOOR_NODE`  | constant | `'22.15.0'`, the Node startup floor                                                                                                                                                                |
 | `isSupportedNode`  | function | `(version: string) => boolean` — whether a three-part version satisfies `SUPPORTED_NODE`                                                                                                           |
 | `isNodeBelowFloor` | function | `(version: string) => boolean` — whether a recognizable version is below `HARD_FLOOR_NODE`                                                                                                         |
 | `nodeFloorRefusal` | function | `(versions, isDeno: boolean) => string \| undefined` — the refusal message below the floor; `undefined` at or above it, under Bun (`versions.bun` set), under Deno, or for an unrecognized version |
@@ -13233,7 +13337,7 @@ exactly what `setu new` accepts. Like `setu`, it first checks the Node floor thr
 
 ### Commands
 
-`setu client [--output <path>] [--input <file|url>] [--factory <name>] [--type-name <name>] [--dir <path>] [--config <path>] [--dry-run] [--check]`
+`setu client [--output <path>] [--input <file|url>] [--document <name>] [--factory <name>] [--type-name <name>] [--dir <path>] [--config <path>] [--dry-run] [--check]`
 uses the project's own `@setu-ts/sdk` to write `src/clientsdk/api.ts` by default. Without input, it
 boots with no port, reads `IOpenApiService` after bootstrap, and always stops; startup hooks still
 run. Input is JSON from a CWD-relative file or HTTP(S) URL (16 MiB cap; HTTP timeout 30s,
@@ -15839,6 +15943,61 @@ app.register({
 
 ## API Reference: @setu-ts/common
 
+### Realtime envelopes, retry timing and trace headers
+
+| Export                                                                                   | Contract                                                                                                                                           |
+| ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `RealtimeEvent`                                                                          | Named event envelope with optional `data` and an optional correlation `id` of 1–64 printable ASCII characters.                                     |
+| `ParsedEventFrame`, `parseEventFrame(text)`                                              | Classify a text frame as `event`, `invalid-request` for a malformed id on a named event, or `not-a-request`.                                       |
+| `WebSocketEventHandler`                                                                  | Receives the connection and decoded data. A request with an id acknowledges the resolved value.                                                    |
+| `NO_ACKNOWLEDGEMENT`                                                                     | Return this marker after writing a reply yourself to suppress the automatic acknowledgement. Returning `undefined` acknowledges with the id alone. |
+| `sendEvent(connection, event, data?)`                                                    | Sends a server push with `event` and optional `data`.                                                                                              |
+| `retryDelayFor(policy, attempt, random?)`                                                | Import from `@setu-ts/common/retry-delay`. The one-based retry delay is capped before jitter. A zero base stays zero.                              |
+| `fullJitterDelay(attempt, initialMs, maxMs, random?)`                                    | Reconnect delay with a zero-based attempt and an optional random source.                                                                           |
+| `traceHeaders`                                                                           | Builds W3C propagation headers from valid trace identifiers and optional encoded baggage.                                                          |
+| `contextToTraceparent`, `TRACEPARENT_HEADER`, `TRACESTATE_HEADER`                        | Available from the trace-header subpath and the root barrel. The root also retains `parseTraceparentToContext`.                                    |
+| `parseTraceparentValue`, `ParsedTraceparent`                                             | The dependency-free parser and its parsed identifier type. Import the parser from `@setu-ts/common/trace-headers`.                                 |
+| `TraceHeaderSource`, `TelemetryContextSource`                                            | Structural inputs for formatting a span context or a telemetry context.                                                                            |
+| `BAGGAGE_HEADER`, `BAGGAGE_MAX_BYTES`, `BAGGAGE_MAX_MEMBER_BYTES`, `BAGGAGE_MAX_MEMBERS` | W3C baggage header name and codec limits (8192 bytes, 4096 bytes per member, 64 members).                                                          |
+| `parseBaggage`, `serializeBaggage`                                                       | Decode bounded baggage fields or encode them to a header value. Apply your allowlist before forwarding.                                            |
+
+The `@setu-ts/common/trace-headers` subpath has no runtime dependencies. `TelemetryContext.baggage`
+carries accepted entries. Optional `ITelemetryService.activeBaggage()` reads baggage from the active
+scope, returning an empty record when none is carried. Optional `filterDeliveredBaggage(entries)`
+applies the same allowlist to delivered entries.
+
+### HTTP negotiation, response schemas and named routes
+
+| Export                                                                | Contract                                                                                                                                                                                                                                              |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `parseAcceptHeader`, `AcceptMediaRange`                               | Return parsed `type`, `subtype`, `params` and `q` in header order. Parameter names are case-insensitive. A malformed quality value invalidates its range.                                                                                             |
+| `negotiateMediaType(accept, offered)`                                 | Returns the best acceptable offered type or `undefined`. The most specific matching range supplies each offer's quality. The offered order breaks equal-quality ties. An absent, empty or wholly malformed header accepts all offers.                 |
+| `acceptsMediaType(accept, type, options?)`, `AcceptsMediaTypeOptions` | Tests one type. `explicit: true` requires an exact range with positive quality.                                                                                                                                                                       |
+| `respondByAccept(ctx, offered, options?)`, `RespondByAcceptOptions`   | Adds `Vary: Accept` and runs the selected handler. A mismatch runs the first offer by default. `onUnacceptable: 'refuse'` throws a 406, with an `offered` extension under the Problem Details formatter.                                              |
+| `appendVary(response, name)`                                          | Adds a field name without case-insensitive duplicates and preserves an existing wildcard.                                                                                                                                                             |
+| `IResponseSchemaService`                                              | Under `CAPABILITIES.RESPONSE_SCHEMA`, `compile(schema)` returns a compiled shaper or `undefined` for unsupported declarations.                                                                                                                        |
+| `CompiledResponseSchema`                                              | `shape(body)` returns a `Result` with the parsed value or validation issues.                                                                                                                                                                          |
+| `ResponseSchemaError`                                                 | Server-side shape failure for a route and status. Its message identifies the route and status without including the response payload.                                                                                                                 |
+| `writeUnshapedJson`                                                   | Writes error JSON without invoking the route response shaper.                                                                                                                                                                                         |
+| `IRouteUrls`                                                          | Available under `CAPABILITIES.ROUTE_URLS` after startup. `urlFor` returns an origin-relative path. Unknown names, invalid parameters and paths that fail to select the named route throw `TypeError`. `methodFor` returns the registered HTTP method. |
+| `SignRouteOptions`                                                    | URL signing options plus optional query entries. A named HEAD route throws `TypeError`. Name and sign the GET route for a link that also verifies on HEAD.                                                                                            |
+
+`IRouterApi.urlFor` uses the same path builder. Required parameters must be present. Omitted
+optional parameters are allowed. Extra, empty and dot-segment values are refused. A named parameter
+is encoded as one segment. A wildcard value keeps slash separators and encodes each segment.
+`IRouterApi.prefixesVersionsInPaths()` reports whether registration puts the version in the path.
+`RouteDefinition.name` must be unique across bindings. `RouteDefinition.version` describes the route
+version independently of the selected strategy.
+
+`RouteSchema.response` maps status codes to schemas or documentation wrappers. Parseable schemas,
+including wrapped `schema` values, require a provider. `json()` shapes at the current status and a
+later `status()` change to a status with an enforced schema re-checks the original body; a change to
+any other status leaves the body, and any failed re-check, as they were. A failed `json()` throws
+`ResponseSchemaError` at the call. A failed status re-check throws when the handler, middleware, or
+`onResponse` hook returns with the rejected body still in place. Branded JSON Schema and
+metadata-only wrappers remain documentation. Streams, raw responses and framework error writers
+bypass shaping.
+
 ### Signed values and account flows (0.14.0)
 
 - `ISignedValues` (`sign`, `verify`, `signUrl`, `verifyUrl`), `SignValueOptions`,
@@ -15897,8 +16056,9 @@ app.register({
 
 `IOpenApiService` (since 0.1.0; shared from common since 0.12.0) is the interface bound to
 `CAPABILITIES.OPENAPI`: `getSpec(): Readonly<Record<string, unknown>>` returns the generated OpenAPI
-document and `addSchema(name: string, schema: unknown): void` registers a named schema. The CLI
-reads it after app startup. `@setu-ts/openapi-plugin` retains its type re-export.
+document and `addSchema(name: string, schema: unknown): void` registers a named schema.
+`getDocument(name)` retrieves a named slice. The CLI reads it after app startup.
+`@setu-ts/openapi-plugin` retains its type re-export.
 
 | Runtime/error contract member                                                    | Consumer                                                              | Behavior                                                                                                                       |
 | -------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
@@ -16011,7 +16171,8 @@ bidi overrides and zero-width format characters. Each refusal reads "contains a 
 line-separator character". Diagnostics sources, kernel labels and the connector wire validation
 share this pure predicate; each keeps its byte limit and fixed error message. Printable Unicode such
 as `é` remains accepted. The browser SDK maintains the same policy locally to preserve its type-only
-common imports (its one value import is the dependency-free `@setu-ts/common/breaker-window`).
+common imports. Its runtime imports use the dependency-free `@setu-ts/common/breaker-window`,
+`@setu-ts/common/retry-delay` and `@setu-ts/common/trace-headers` subpaths.
 
 ### Redaction
 
@@ -16134,7 +16295,7 @@ reaches `redactors[<string>]`):
 | `InvalidCursorError`                                   | class     | **Since M113g.** A cursor the backend cannot use — a malformed token, a sort-fingerprint mismatch, or a decoded key-value list whose length or kinds do not fit the target — branded `400 Bad Request` at construction with the fixed detail "The pagination cursor is not valid for this query." Thrown (rejected) by the eight `findPage` implementations before any backend call; the `message` names the entity and which check failed, never the token or its values; `errorHandler` reads its hint. In `common` for the `DuplicateKeyError` reason. Ships in 0.10.0                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `OptionalDependencyUnavailableError`                   | class     | Thrown when an optional, lazily-loaded dependency could not be imported (M113d). Constructor: `(dependency: string, options?: { cause?: unknown; requiredBy?: string })`. Carries the bare package name in `dependency` and the original rejection as `cause`. Since 0.11.0, optional `requiredBy` names the loading npm package in the message only (no instance field); omitted names use generic wording. The message directs installation where that package is installed, within the version range that package declares for it, usually the workspace root in npm/Yarn/Bun workspaces, or choosing an option that does not need it. A startup/configuration fault, so no HTTP status hint. In `common` because every converted loader `catch` (14 published packages and `cli`) throws it, and the named-error wrappers in gRPC, SAML and GraphQL carry it as `cause`; §2.2 forbids a plugin importing another plugin. Ships in 0.10.0                                                                                                                                                                                                                                                                                                                                 |
 | `MalformedRequestBodyError`                            | class     | The malformed request body rejection, branded `400 Bad Request` at construction with the fixed detail "The request body could not be parsed as JSON." The `cause` is the platform `SyntaxError` — kept for the log, never served (M90f)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `RouteRegistrationError`                               | class     | Router registration refusal (0.12.0): `reason: 'regex-parameter'` / `'unsupported-pattern'` / `'duplicate'`, readonly `method` and `path`, stable name and optional `cause`. Constructor `(reason, method, path, message, options?: ErrorOptions)`; decorator registration prefixes `Route METHOD /path (Ctrl.method):` and preserves the original refusal as cause.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `RouteRegistrationError`                               | class     | Router registration refusal (0.12.0): `reason: 'regex-parameter'` / `'unsupported-pattern'` / `'duplicate'` / `'duplicate-name'` / `'invalid-version'`, readonly `method` and `path`, stable name and optional `cause`. Constructor `(reason, method, path, message, options?: ErrorOptions)`; decorator registration prefixes `Route METHOD /path (Ctrl.method):` and preserves the original refusal as cause.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `parseFormBody(body, contentType)`                     | function  | Parses one request body as a form — the ONE parse all three `IRequest.formData?()` implementations (`@setu-ts/runtime`'s served HTTP path, the kernel's `inject()`, `@setu-ts/testing`'s `MockRequest`) share, and the function every accessor-less fallback path calls (M94b). Adopts the web `FormData` semantics — ordered `getAll` for repeated names, `entries()` in wire order, file-versus-text discriminated on `filename !== undefined` (`filename=""` is still a file) — over a framework-owned value whose bytes stay synchronous. Throws `UnsupportedFormEncodingError` (`415`) for a non-form content-type (JSON, a missing content-type, a multipart type with no `boundary=`); an UNPARSEABLE multipart body yields an EMPTY form, the promoted parser's released behaviour, documented as the accessor's limit (M94b)                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `formEncodingOf(contentType)`                          | function  | Classifies a content-type as `'urlencoded'` or `'multipart'` — case-insensitively and parameter-tolerantly — or `undefined` when the type is not a parseable form, a multipart type with no `boundary=` included. The ONE classifier the upload middleware's multipart guard and the CSRF verifier's form guard both read, replacing two private `includes()` checks that had drifted on case folding (M94b)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `FormBody` / `FormFile` / `FormValue` / `FormEncoding` | types     | The form read `IRequest.formData?()` resolves: a read-only `get`/`getAll`/`entries` view over `string \| FormFile` values, where `FormFile` carries the parser's own SYNCHRONOUS `Uint8Array` — the web `File`'s async, copying byte access is deliberately not adopted, because it would add a second full copy per file part on the upload path this abstraction exists to make cheaper. Named `FormBody`, never `FormData`, so it cannot shadow the global. The write side is not adopted: a request body is a fact about the request, not a collection a handler edits (M94b)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -17031,6 +17192,16 @@ bearer-challenge validates and reads them to produce `WWW-Authenticate`.
 
 ## API Reference: @setu-ts/kernel
 
+### API versioning
+
+`ApplicationOptions.versioning` accepts the exported `VersioningStrategy` union. Use
+`{ strategy: 'uri' }` (default), `{ strategy: 'header', header, defaultVersion? }` or
+`{ strategy: 'media-type', parameter, defaultVersion? }`. For URI routing, put the version on the
+route definition. It follows any route group prefix. The other strategies keep the path and select a
+version from the request. The media-type strategy takes the highest-quality valid range carrying the
+configured parameter and uses header order for ties. An unsupported version can produce a 400 with
+the supported versions under the Problem Details formatter.
+
 The plugin kernel: resolves plugin dependencies, builds the middleware pipeline and router,
 validates environment variables, and dispatches requests. Implemented in **Milestone 2**; route
 matching was delegated to Hono in **Milestone 22** (behind the unchanged `IRouterApi` contract).
@@ -17402,6 +17573,9 @@ Contract notes:
 
 ## API Reference: @setu-ts/exceptions
 
+`STATUS_TITLES[406]` is `Not Acceptable`. The built-in error writer bypasses route response schema
+enforcement.
+
 Exception factory functions, `HttpError`, error formatters, and the global error handler middleware.
 This is a **plain package** (not a plugin) — it depends on `@setu-ts/common` only. Register the
 middleware via the application's pipeline.
@@ -17636,6 +17810,19 @@ Contract notes:
 
 ## API Reference: @setu-ts/decorator-plugin
 
+### Route, gateway and service decorators
+
+`IngressMetadata` includes `websocket-event`, `grpc-service`, and `grpc-method` entries for these
+bindings.
+
+| Export                                    | Behavior                                                                                                                                                                                                       |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `RouteName(name)`                         | Names a single HTTP binding. Multiple bindings on the method repeat the name and refuse registration. If two decorators name the same method, the upper decorator wins.                                        |
+| `Version(version)`                        | Associates an API version with a controller. The kernel's strategy determines whether it becomes a path prefix.                                                                                                |
+| `OnMessage`, `OnMessage(event)`           | Registers one fallback and up to one handler per event name on a gateway. Duplicate names or fallbacks refuse startup.                                                                                         |
+| `GrpcService(definition)`, `GrpcMethod()` | Bind a class and method to gRPC registration. Pass the service descriptor to `GrpcService`; `GrpcMethod()` uses the method name unless a local (camelCase) method name is supplied.                            |
+| `Retryable(policy?)`                      | Wraps an async method with the resilience provider. An omitted argument selects `defaultRetry`. A partial policy is passed through for the provider to resolve. The decorator supplies no cancellation signal. |
+
 `@Gateway(path, options)` accepts WebSocket route options, including handshake guards, protocols and
 heartbeat participation. Use `@Gateway('/ws', { guards: [guard] })` to authorize an upgrade. HTTP
 `@Roles`, `@Permissions`, `@RequirePolicy`, `@ScopedRoles`, `@ScopedPermissions` and method-level
@@ -17650,10 +17837,10 @@ kernel's programmatic API. Decorators capture metadata in a plain `MetadataStore
 services, and middleware with the kernel. The store is published under `CAPABILITIES.METADATA_STORE`
 so `ctx.metadata` resolves to it. The metadata decorators are inert unless the `DecoratorPlugin` is
 registered — they write to the shared singleton regardless, but only the plugin reads it; the three
-data decorators (`@Transactional`, `@Cacheable` and `@CacheEvict`, since 0.14.0) are not: on an
-instance the plugin never built or bound they reject with `DecoratedMethodUnboundError` before the
-method body runs. Implemented in **Milestone 9**; this section is the authoritative export list
-(AI_GUIDELINES §10.5). All exports carry full JSDoc.
+data decorators (`@Transactional`, `@Cacheable`, `@CacheEvict` and `@Retryable`, since 0.14.0) are
+not: on an instance the plugin never built or bound they reject with `DecoratedMethodUnboundError`
+before the method body runs. Implemented in **Milestone 9**; this section is the authoritative
+export list (AI_GUIDELINES §10.5). All exports carry full JSDoc.
 
 > **TC39 standard decorators — no compiler option required.** The surface needs no
 > `experimentalDecorators`, no `emitDecoratorMetadata`, and no `compilerOptions` entry of any kind:
@@ -17687,7 +17874,7 @@ method body runs. Implemented in **Milestone 9**; this section is the authoritat
 | `MetadataStore`                                              | class    | `IMetadataStore` implementation (the concrete store)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `metadataStore`                                              | value    | The process-wide singleton decorators write to and the plugin reads                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `Controller`                                                 | function | Class decorator — base path prefix                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `Version`                                                    | function | Class decorator — API version prefix                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `Version`                                                    | function | Class decorator — API version, resolved by the kernel strategy                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `Get`/`Post`/`Put`/`Patch`/`Delete`/`Head`/`Options`         | function | HTTP method decorators                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `Processor`                                                  | function | Method decorator — registers a bound handler with `IQueue.process(name, handler, options)` during `onInit`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `OnJobEvent`                                                 | function | Method decorator (since 0.14.0) — observes one lifecycle event of a job the class processes, mapping onto the matching `ProcessOptions` callback: `'completed'` → `onCompleted(job, result)`, `'failed'` → `onFailed(job, error)` (final attempt only), `'progress'` → `onProgress(job, progress)`. One implementation behind both forms — the decorator and the option reach the same `queue.process` registration. `jobName` may be omitted only when the class registers exactly one `@Processor`; a handler with no matching processor, a second handler for the same event and name, a handler beside the same event's explicit option, or an untyped use at class level (TypeScript rejects a typed one at compile time) refuses `start()`, naming the class and method. `OnJobEventType` is the `'completed' \| 'failed' \| 'progress'` union.                                                                                                                                                                |
@@ -17715,7 +17902,7 @@ method body runs. Implemented in **Milestone 9**; this section is the authoritat
 | `Transactional`                                              | function | Method decorator (since 0.14.0) — runs the method as `transaction()`'s work over `CAPABILITIES.DATABASE`, or `database.<name>` with `TransactionalOptions.database`. The transaction commits when the method resolves, rolls back and rethrows when it rejects, and a decorated call inside an open transaction of the same service joins it; a differing `isolation` throws `NestedTransactionOptionsError`. `TransactionalOptions`: `database?`, `isolation?`. Only `Promise`-returning methods decorate                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `Cacheable`                                                  | function | Method decorator (since 0.14.0) — reads the method's result through the cache: `getOrSet` over `CAPABILITIES.CACHE`, or `cache.<name>` with `CacheableOptions.cache`. `CacheableOptions`: a required `key` function (never derived — the method declares exactly its parameters), `ttlSeconds?`, `staleSeconds?`. Per-process coalescing, the stale-while-revalidate envelope and the transaction rules are `CacheService`'s, unchanged; its keys carry no tenant segment, so a tenant-scoped method puts the tenant in its key. A resolved type admitting `undefined` is refused at compile time; a `null` result is a miss and re-runs the method                                                                                                                                                                                                                                                                                                                                                                  |
 | `CacheEvict`                                                 | function | Method decorator (since 0.14.0) — after the method's promise resolves, deletes one key (`key`) or calls the cache instance's `clear()` (`allEntries: true`: the memory store's own entries, the Redis store's prefixed keys, but the whole wrapped store for `store: 'custom'`), then returns the method's result; a throwing method evicts nothing and an eviction failure propagates. `CacheEvictOptions` is the `CacheEvictByKeyOptions` / `CacheEvictAllEntriesOptions` union: exactly one of `key`/`allEntries`; both or neither is refused at start                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `DecoratedMethodUnboundError`                                | class    | The rejection `@Transactional`, `@Cacheable` and `@CacheEvict` throw on an instance `DecoratorPlugin` never built or bound — before the method body runs — so a decorated method never silently runs without its transaction or its cache read-through. The message names the class, the method and the remedy (since 0.14.0)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `DecoratedMethodUnboundError`                                | class    | The rejection `@Transactional`, `@Cacheable`, `@CacheEvict` and `@Retryable` throw on an instance `DecoratorPlugin` never built or bound — before the method body runs — so a decorated method never silently runs without its transaction or its cache read-through. The message names the class, the method and the remedy (since 0.14.0)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `Policy` / `Ability` / `RequirePolicy`                       | function | **Since M110a.** `@Policy(name)` marks a class as an authorization policy; `@Ability({ anonymous? })` marks each ability method (a method named `before` is the policy's `before` hook). `DecoratorPlugin({ policies })` constructs each class like a controller — with constructor injection — and registers it with AuthPlugin's `IAuthorizationPolicyService` before any controller. `@RequirePolicy(policy, ability, target?)` (repeatable, all-of, top to bottom) takes a `@Policy` class or a `definePolicy` definition and requires the ability on a route: `501` with no policy service, `401` / `403` on a denial (`503` when the scoped evaluator marked the denial as a grant outage and the target carries `context`), the same bodies as AuthPlugin's `requirePolicy`                                                                                                                                                                                                                                   |
 | `ScopedRoles` / `ScopedPermissions`                          | function | **Since M110b.** Class/method decorators requiring catalogue roles (any-of) or permissions (all-of) in the request's scope, over AuthPlugin's built-in `scoped-rbac` policy; the optional second argument is a `ScopeSource` (default `scopeFromTenant()`). Validated at `register()`; `501` / `401` / `403` / `503` (a grant source that cannot resolve) like `requireScopedRole` / `requireScopedPermission`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `RenderDecorator`                                            | type     | The type `Render` returns: a standard method decorator whose `value` parameter is narrowed to `(...args: never[]) => P \| HandlerResult \| Promise<P \| HandlerResult>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -18283,6 +18470,22 @@ console.log(stream.text); // → "hello world"
 
 ## SDK — Client SDK (`@setu-ts/sdk`)
 
+### Realtime acknowledgements and tracing
+
+`IRealtimeClient.emit(event, data?)` sends an event without waiting.
+`request(event, data?, options?)` sends on an open client and resolves with the response data;
+called before the client is `'open'`, it rejects with `RealtimeDisconnectedError`.
+`RealtimeRequestOptions.timeoutMs` defaults to 10,000 ms. A timeout rejects with
+`RealtimeAckTimeoutError`, a server error acknowledgement with `RealtimeAckError` (status and
+title), and a disconnect with `RealtimeDisconnectedError`. Pending requests are dropped on
+disconnect and are never replayed. `on(event, handler)` subscribes to pushes and returns an
+unsubscribe function.
+
+`ClientRetryPolicy` shares the capped and jittered backoff, with HTTP method and status eligibility
+controlled by the SDK. `maxRetryAfterMs` explicitly bounds delta-seconds retries.
+`createTraceContextInterceptor` accepts an optional `activeBaggage` source alongside the active span
+source. An existing `traceparent` reserves propagation for the caller.
+
 Portable, zero-npm-dependency client SDK for consuming Setu-TS APIs from browsers and servers. Does
 not register a plugin or resolve capability tokens — it is an external-consumer library.
 
@@ -18349,7 +18552,7 @@ interface ClientOptions {
 `ClientRetryPolicy` adds the client-side server-hint cap to the shared retry policy:
 
 ```typescript
-type ClientRetryPolicy = RetryPolicy & {
+type ClientRetryPolicy = Omit<RetryPolicy, 'retryOn'> & {
   readonly maxRetryAfterMs?: number;
 };
 ```
@@ -18367,11 +18570,10 @@ type ClientRetryPolicy = RetryPolicy & {
 | `requestInterceptors`  | request pipeline             | Run once in array order before resilient execution                                                                                                        |
 | `responseInterceptors` | response pipeline            | Run in array order after successful parse; skipped on failure                                                                                             |
 
-When `maxRetryAfterMs` is absent, the cap is the policy's largest computed backoff: `delay` for
-fixed backoff, or `delay * 2 ** (limit - 1)` for exponential backoff. A `Retry-After` at or below
-the effective cap replaces the computed delay. Policy validation rejects runtime strings and
-non-finite or timer-overflowing values so the derived cap cannot fail open or be clamped into an
-immediate retry by the runtime.
+When `maxRetryAfterMs` is absent, the bound is the policy's largest pre-jitter backoff, capped by
+`maxDelay` or the timer ceiling. A `Retry-After` at or below the effective cap replaces the computed
+delay. Policy validation rejects runtime strings and non-finite or timer-overflowing values so the
+derived cap cannot fail open or be clamped into an immediate retry by the runtime.
 
 ### ClientRequest
 
@@ -18760,6 +18962,15 @@ as JSON parts — the part typed with the first concrete JSON type in the encodi
 
 ## API Reference: @setu-ts/grpc-plugin
 
+### Decorated services and client interceptors
+
+Register `DecoratorPlugin` and `GrpcPlugin` to consume `@GrpcService(descriptor)` and
+`@GrpcMethod()`. `GrpcPluginOptions.clientInterceptors` supplies global client interceptors.
+`GrpcClientOptions.interceptors` supplies the target list. Both are typed `readonly unknown[]` and
+receive Connect client interceptors. Global interceptors run first. A per-call client list replaces
+the configured target's list. Define the interceptor functions once and reuse their references for
+client and transport reuse.
+
 gRPC/Connect co-serving on the same port as ordinary Hono routes. Registered under
 `CAPABILITIES.GRPC`. Added in Milestone 49.
 
@@ -18843,7 +19054,7 @@ grpc.addService(AnotherDefinition, anotherImpl);
 | `GrpcExcessiveLoadError`      | class    | `@since 0.14.0`. The `cause` of a `ResourceExhausted` client call whose stream was reset with HTTP/2 `ENHANCE_YOUR_CALM` before the response headers, by the server or by this client's own session over its memory cap (this client's behaviour looked excessive); never reported against the instance and not resent                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `GrpcHeaderListTooLargeError` | class    | `@since 0.14.0`. The `cause` of a call over both the peer's advertised HTTP/2 header-list limit and 8 KiB, or over 65536 octets when no header-list limit was known when the call started and its stream is refused on an open session (on Node, the client's HTTP/2 library refused to send it). `size` is the sent list's RFC 7541 §4.1 size; `limit` is the advertised limit or the client's 65536-octet threshold. Constructor: `(size, limit, reason?: 'unadvertised-refusal')`; the optional reason selects the message for the latter case. Never reported or resent. At or under 8 KiB, exceeding an advertised limit instead counts against the instance and is resent once. Calls started before peer SETTINGS skip the advertised-limit check |
 | `GrpcPluginOptions`           | type     | The factory parameter shape; `readMaxBytes`, `serve`, `clients` are `@since 0.13.0`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `GrpcClientOptions`           | type     | Re-exported from `@setu-ts/common`: `basePath`, `protocol`, `httpVersion`, `timeoutMs`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `GrpcClientOptions`           | type     | Re-exported from `@setu-ts/common`: `basePath`, `protocol`, `httpVersion`, `timeoutMs`, `interceptors`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `ConnectModuleLike`           | type     | The four-module bundle `adaptConnectModule` accepts                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 > `ConnectRuntime` and the structural Connect facades are **not** exported. They are an internal
@@ -19072,6 +19283,9 @@ metadata values are ASCII by spec.
 ---
 
 ## API Reference: @setu-ts/cloudflare-plugin
+
+Workers broker envelopes can carry baggage with the trace parent. The consumer applies the telemetry
+allowlist before activating the message span.
 
 Cloudflare Workers platform bindings, published under `CAPABILITIES.CLOUDFLARE`, plus optional
 KV-backed cache, R2-backed storage, and a Queues-backed `IQueue`. Zero npm dependencies. Added in
@@ -19660,6 +19874,9 @@ validates its binding too, where the adapter is built.
 
 ## GraphQL (`@setu-ts/graphql-plugin`)
 
+The GraphQL response media type requires an explicit positive-quality
+`application/graphql-response+json` range. Otherwise the endpoint uses `application/json`.
+
 Schema-first and code-first GraphQL support over the kernel router.
 
 ### Overview
@@ -19967,6 +20184,9 @@ GraphqlPlugin({ schema });
 ---
 
 ## Static Files Plugin (`@setu-ts/static-plugin`)
+
+`StaticPluginOptions.fallback` applies on a missing path only when `Accept` explicitly names
+`text/html` with positive quality.
 
 **Package:** `@setu-ts/static-plugin`
 

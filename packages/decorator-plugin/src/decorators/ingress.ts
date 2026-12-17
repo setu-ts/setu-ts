@@ -231,8 +231,65 @@ export const OnOpen: SetuMethodDecorator = methodDecorator((store, target, handl
   store.addIngress(target, { kind: 'websocket-open', handler });
 });
 
-/** Registers a method as a gateway's message handler. */
-export const OnMessage: SetuMethodDecorator = methodDecorator((store, target, handler) => {
+/**
+ * Registers a method as a gateway's message handler.
+ *
+ * Two forms, told apart by their arguments:
+ *
+ * - **Bare `@OnMessage`** is the fallback: every frame no named event claims
+ *   reaches it — a binary frame, a text frame that is not an event envelope,
+ *   and an envelope naming an event the gateway does not declare. Without it,
+ *   a routable gateway drops what would have reached the fallback: a
+ *   non-envelope or an id-less unknown event with one `debug` log, an unknown
+ *   event WITH an `id` as a `404` error reply (the caller asked for an answer),
+ *   a binary frame with one `debug` log. An envelope whose `id` is outside the
+ *   1–64 printable-ASCII grammar is dropped either way, never routed.
+ * - **`@OnMessage('event')`** registers the method for one named event of the
+ *   `{ event, data, id? }` envelope. The method receives the connection and the
+ *   frame's `data`; its resolved value is the acknowledgement when the frame
+ *   carried an `id`, and a throw is answered as `{ id, error: { status, title
+ *   } }`, masked unless the thrown value carries a status hint. An event name
+ *   that spells an inherited member — `__proto__`, `constructor` — is an
+ *   ordinary name: it registers and dispatches like any other.
+ *
+ * One method may carry several `@OnMessage('a')` / `@OnMessage('b')` decorators,
+ * registering it for each of those events. Two methods declaring the SAME event
+ * on one gateway refuse at start, naming the gateway, the event and both
+ * methods; two fallbacks keep the one-fallback rule.
+ *
+ * @param event - The event name, in the called form
+ * @returns A standard method decorator (called form)
+ * @since 0.14.0
+ */
+export function OnMessage(event: string): SetuMethodDecorator;
+export function OnMessage(value: unknown, context: ClassMethodDecoratorContext): void;
+export function OnMessage(
+  eventOrMethod: unknown,
+  context?: ClassMethodDecoratorContext,
+): SetuMethodDecorator | void {
+  // A decorator is invoked as `(value, context)`, so a string first argument is
+  // always the called form: a decorated method is a function.
+  if (typeof eventOrMethod === 'string') {
+    return eventMessage(eventOrMethod);
+  }
+  if (context === undefined) {
+    // Unreachable from a decorator position: TypeScript passes the context
+    // whenever it applies a method decorator, and the signature rejects a
+    // direct call with one argument.
+    throw new TypeError('@OnMessage takes an event name, or decorates a gateway method.');
+  }
+  fallbackMessage(eventOrMethod, context);
+}
+
+/** The named-event form of {@linkcode OnMessage}. */
+function eventMessage(event: string): SetuMethodDecorator {
+  return methodDecorator((store, target, handler) => {
+    store.addIngress(target, { kind: 'websocket-event', handler, event });
+  });
+}
+
+/** The fallback (`onMessage`) form of {@linkcode OnMessage}. */
+const fallbackMessage: SetuMethodDecorator = methodDecorator((store, target, handler) => {
   store.addIngress(target, { kind: 'websocket-message', handler });
 });
 

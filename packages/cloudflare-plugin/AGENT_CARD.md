@@ -1,12 +1,10 @@
 # @setu-ts/cloudflare-plugin — use Workers bindings
 
 **Add it:** on Workers, `setu add cloudflare` registers `CloudflarePlugin({ env })` or prints the
-steps. `CloudflarePlugin` provides `CAPABILITIES.CLOUDFLARE` (`ICloudflareBindings`), plus the
-capabilities its arms select.
+steps; an older scaffold also gets a `waitUntil` sink and the `_waitUntil` rename. Provides
+`CAPABILITIES.CLOUDFLARE` (`ICloudflareBindings`) and selected arm capabilities.
 
 ## Register platform cache and storage
-
-Call it from the Workers composition; put the result in the config's plugins array:
 
 ```ts
 import { CloudflarePlugin, type CloudflareWorkerEnv, type WaitUntilHost } from '@setu-ts/cloudflare-plugin';
@@ -38,12 +36,12 @@ export function registerCatalogRoutes(router: IRouterApi): void {
 
 ## Behaviour the types do not show
 
+- Workers broker consumers reapply their telemetry baggage allowlist.
 - Missing `requireBindings` entries fail registration; a missing binding throws
   `CloudflareBindingMissingError`.
 - Omitted arms register nothing. Cache supplies `CAPABILITIES.CACHE` (`ICacheStore`), storage
   `CAPABILITIES.STORAGE` (`IStorage`); named arms derive separate tokens.
-- KV default expiry and edge `ttlSeconds` use seconds. KV only: omitted means no expiry; a
-  non-finite TTL is a RangeError; TTL ≤ 0 deletes the key.
+- KV and edge TTLs use seconds. KV: omitted means no expiry; nonfinite throws; ≤0 deletes.
 - The edge cache is per datacenter; without one, middleware passes through.
 - Edge hits skip the handler; put per-route caching after guards. Per-visitor responses are never
   stored; `purgeCacheApi` evicts.

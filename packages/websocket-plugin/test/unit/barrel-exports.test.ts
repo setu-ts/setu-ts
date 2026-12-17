@@ -21,6 +21,16 @@ describe('package barrel', () => {
   it('re-exports the capability token constant', () => {
     expect(barrel.CAPABILITIES.WEBSOCKET).toBe('websocket');
   });
+
+  it('keeps the realtime event protocol internals off the barrel', () => {
+    // The reply writers are the service's private half of the protocol: a
+    // public writer would let an application push an unmasked error reply.
+    expect('sendAck' in barrel).toBe(false);
+    expect('sendAckError' in barrel).toBe(false);
+    // The routing decision and its error mapping are the service's seams.
+    expect('routeEventFrame' in barrel).toBe(false);
+    expect('acknowledgementErrorFor' in barrel).toBe(false);
+  });
 });
 
 describe('WebSocketUnavailableError', () => {

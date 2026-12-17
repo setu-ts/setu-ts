@@ -16,7 +16,7 @@ import { planWorkspacePeers, withPeerDependencies } from '../../src/utils/peer-d
 const COMMON_PEERS = Object.fromEntries(
   [
     '@opentelemetry/api',
-    '@opentelemetry/sdk-trace-base',
+    '@opentelemetry/sdk-trace',
     '@opentelemetry/resources',
     '@opentelemetry/context-async-hooks',
   ].map((name) => [name, CLIENT_RANGES[name]!]),

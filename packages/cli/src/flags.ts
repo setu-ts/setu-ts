@@ -269,7 +269,7 @@ const CHECK: ICommandFlagSpec = spec('check', ['dir', 'strict', 'no-silence', 'j
 });
 const CLIENT: ICommandFlagSpec = spec(
   'client',
-  ['output', 'input', 'factory', 'type-name', 'dir', 'config', 'dry-run', 'check'],
+  ['output', 'input', 'document', 'factory', 'type-name', 'dir', 'config', 'dry-run', 'check'],
   [],
   { fixed: 1, taken: 0, noun: 'no arguments' },
 );

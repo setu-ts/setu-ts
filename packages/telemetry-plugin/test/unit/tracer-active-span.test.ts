@@ -8,7 +8,7 @@
  * `tracer.ts` below its own package's per-file bar.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { contextToTraceparent, TELEMETRY_CONTEXT_OPAQUE } from '@setu-ts/common';
+import { contextToTraceparent } from '@setu-ts/common';
 
 import { TelemetryService } from '../../src/services/telemetry-service.ts';
 import { buildTracerHost, setOtelApi } from '../../src/tracing/tracer.ts';
@@ -17,7 +17,7 @@ import type { OtelResourcesModule, OtelSdkModule } from '../../src/tracing/trace
 /** The minimal SDK surface `buildTracerHost` destructures. */
 function fakeSdk(): OtelSdkModule {
   return {
-    BasicTracerProvider: class {
+    TracerProvider: class {
       constructor(_config: { resource: unknown; spanProcessors: unknown[]; sampler: unknown }) {}
       getTracer() {
         return { startSpan: () => ({ end() {} }) };
@@ -30,15 +30,22 @@ function fakeSdk(): OtelSdkModule {
       }
     },
     SimpleSpanProcessor: class {
-      constructor(_exporter: unknown) {}
+      constructor(options: { exporter: unknown }) {
+        if (!('exporter' in options)) throw new TypeError('expected { exporter }');
+      }
     },
     BatchSpanProcessor: class {
-      constructor(_exporter: unknown) {}
+      constructor(options: { exporter: unknown }) {
+        if (!('exporter' in options)) throw new TypeError('expected { exporter }');
+      }
     },
     TraceIdRatioBasedSampler: class {
       constructor(_ratio: number) {}
     },
     AlwaysOnSampler: class {},
+    ParentBasedSampler: class {
+      constructor(_config: { root: unknown }) {}
+    },
   } as unknown as OtelSdkModule;
 }
 
@@ -170,7 +177,7 @@ describe('TracerHost.activeSpanContext', () => {
     installApi({ spanContext: () => context });
     const read = host().activeSpanContext?.();
     expect(read).toEqual(context);
-    expect(contextToTraceparent({ _opaque: TELEMETRY_CONTEXT_OPAQUE, ...read! })).toBe(
+    expect(contextToTraceparent(read!)).toBe(
       '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01',
     );
   });

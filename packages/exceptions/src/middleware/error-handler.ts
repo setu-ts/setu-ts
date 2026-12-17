@@ -34,6 +34,7 @@ import {
   httpStatusHintOf,
   maskUrlUserinfo,
   resolveResponseStatus,
+  ResponseSchemaError,
   serializeError,
 } from '@setu-ts/common';
 
@@ -321,10 +322,9 @@ export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction 
       // the content-type header we set is not overwritten by json()'s own
       // `application/json` default — RFC 9457 requires `application/problem+json`.
       const bytes = new TextEncoder().encode(stringifyMasked(body));
-      return ctx.response
-        .status(responseError.statusCode)
-        .header('content-type', contentType)
-        .send(bytes);
+      const output = ctx.response.header('content-type', contentType).send(bytes);
+      ctx.response.status(responseError.statusCode);
+      return output;
     }
   };
 
@@ -351,11 +351,17 @@ function logError(ctx: IRequestContext, error: HttpError, statusCode: number): v
   // message, and the runtime sink has no redaction at all, so the message, the
   // stack and the cause are masked here before they reach either sink.
   const message = maskUrlUserinfo(error.message);
+  // A failed response shape is a routing fact, not a body dump: the log adds
+  // the route, the status and the ISSUE PATHS only — never a field value or a
+  // validator message. The raw error reaches here as the built error's cause,
+  // because the handler normalizes every foreign throw into an HttpError.
+  const schemaFailure = responseSchemaFailureOf(error);
   if (!ctx.services.has(CAPABILITIES.LOGGER)) {
     if (statusCode >= 500 && ctx.services.has(CAPABILITIES.RUNTIME)) {
       ctx.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME).reportError?.({
         level: 'error',
         ...maskUrlUserinfoDeep(serializeError(error)),
+        ...schemaFailure,
         statusCode,
         requestId: ctx.id,
         method: ctx.request.method,
@@ -371,5 +377,29 @@ function logError(ctx: IRequestContext, error: HttpError, statusCode: number): v
     statusCode,
     requestId: ctx.id,
     ...(error.cause !== undefined && { cause: maskUrlUserinfoDeep(serializeError(error.cause)) }),
+    ...schemaFailure,
   });
+}
+
+/**
+ * The log-only facts of a response-schema failure: the route, the response's
+ * status and the issue field paths — never the body, a value, or a validator
+ * message. The field is `responseStatus`, not `status`, so it never reads as
+ * a second meaning beside the log line's `statusCode`.
+ *
+ * @param error - The normalized error the handler built
+ * @returns The fields to add, or an empty object for every other error
+ */
+function responseSchemaFailureOf(error: HttpError): {
+  readonly route?: string;
+  readonly responseStatus?: number;
+  readonly issues?: readonly string[];
+} {
+  const source = error.cause instanceof ResponseSchemaError ? error.cause : undefined;
+  if (source === undefined) return {};
+  return {
+    route: source.route,
+    responseStatus: source.status,
+    issues: source.issues.map((issue) => issue.path),
+  };
 }

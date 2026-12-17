@@ -2,6 +2,12 @@
 
 Static file serving plugin for the Setu-TS framework.
 
+## Accept negotiation for SPA fallback
+
+The SPA fallback on a missing path requires an explicit `text/html` media range with positive
+quality. A wildcard, `q=0` or an invalid quality value gets a 404 for the missing path. Both
+outcomes append `Accept` to `Vary`.
+
 ## Overview
 
 Provides configurable static file serving with support for:
@@ -47,7 +53,7 @@ await app.start({ port: 3000 });
 | `root`           | `string`                                    | (required)     | The filesystem directory to serve files from                                                                                              |
 | `urlPrefix`      | `string`                                    | `'/'`          | URL prefix for static routes                                                                                                              |
 | `index`          | `string`                                    | `'index.html'` | Index file to serve for directories. Set to `''` to disable                                                                               |
-| `fallback`       | `string`                                    | `undefined`    | Fallback file for SPA routing (served when Accept includes text/html)                                                                     |
+| `fallback`       | `string`                                    | `undefined`    | Fallback file for SPA routing (served for an explicit positive-quality text/html range)                                                   |
 | `cacheControl`   | `string \| (requestPath: string) => string` | auto           | Cache-Control header. A callback receives the full **leading-slash request path including `urlPrefix`** — see below                       |
 | `etag`           | `boolean`                                   | `true`         | Enable ETag generation                                                                                                                    |
 | `ranges`         | `boolean`                                   | `true`         | Enable Range request handling                                                                                                             |
@@ -115,9 +121,10 @@ StaticPlugin({
 });
 ```
 
-When a requested path doesn't exist and the request's `Accept` header includes `text/html`, the
-plugin serves the fallback file instead of returning 404. A fallback, or a directory's index, whose
-real path leaves `root` (a symlink pointing outside) is treated as missing and answers 404.
+When a requested path doesn't exist and the request's `Accept` explicitly names `text/html` with
+positive quality, the plugin serves the fallback file instead of returning 404. A fallback, or a
+directory's index, whose real path leaves `root` (a symlink pointing outside) is treated as missing
+and answers 404.
 
 ## Precompressed Sidecars
 

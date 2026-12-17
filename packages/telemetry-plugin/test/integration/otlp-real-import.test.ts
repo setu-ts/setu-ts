@@ -10,18 +10,18 @@ describe('OTel real-import integration', () => {
   it('should load OTLP exporter and build a real span', async () => {
     // Not swallowed: a real failure inside must fail the test.
     // Lazy-load the OTel packages
-    const sdkMod = await import('@opentelemetry/sdk-trace-base');
+    const sdkMod = await import('@opentelemetry/sdk-trace');
     const resourcesMod = await import('@opentelemetry/resources');
 
-    const { BasicTracerProvider, SimpleSpanProcessor, InMemorySpanExporter } = sdkMod;
+    const { TracerProvider, SimpleSpanProcessor, InMemorySpanExporter } = sdkMod;
     const { resourceFromAttributes } = resourcesMod;
 
     // Create an in-memory exporter (no network, no console noise)
     const exporter = new InMemorySpanExporter();
     const resource = resourceFromAttributes({ 'service.name': 'test-service' });
-    const provider = new BasicTracerProvider({
+    const provider = new TracerProvider({
       resource,
-      spanProcessors: [new SimpleSpanProcessor(exporter)],
+      spanProcessors: [new SimpleSpanProcessor({ exporter })],
     });
 
     const tracer = provider.getTracer('test', '1.0.0');
@@ -64,19 +64,19 @@ describe('OTel real-import integration', () => {
   // The parent span ID lives on `parentSpanContext?.spanId` of the
   // ReadableSpan, not on spanContext().
   it('should parent real OTel span to incoming traceparent context', async () => {
-    const sdkMod = await import('@opentelemetry/sdk-trace-base');
+    const sdkMod = await import('@opentelemetry/sdk-trace');
     const resourcesMod = await import('@opentelemetry/resources');
     const apiMod = await import('@opentelemetry/api');
 
-    const { BasicTracerProvider, SimpleSpanProcessor, InMemorySpanExporter } = sdkMod;
+    const { TracerProvider, SimpleSpanProcessor, InMemorySpanExporter } = sdkMod;
     const { resourceFromAttributes } = resourcesMod;
     const { trace, context } = apiMod;
 
     const exporter = new InMemorySpanExporter();
     const resource = resourceFromAttributes({ 'service.name': 'test-service' });
-    const provider = new BasicTracerProvider({
+    const provider = new TracerProvider({
       resource,
-      spanProcessors: [new SimpleSpanProcessor(exporter)],
+      spanProcessors: [new SimpleSpanProcessor({ exporter })],
     });
 
     // Register globally so the SDK's context propagation works correctly.
