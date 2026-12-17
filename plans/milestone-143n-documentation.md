@@ -266,6 +266,26 @@ and the gate that checks it. D1 and D2 were decided by the maintainer on 2026-12
   template, runs `g ws-route`, boots it and has one of two clients receive the other's frame (no
   scaffold-runs case generates a ws-route today, so the injection is otherwise unproven).
 
+### 3.10 The CLI guide split into pages (maintainer request, 2026-12-17)
+
+- **Decision:** (maintainer, 2026-12-17: option A, implemented by Claude inline, after pieces A and
+  B are reviewed) `docs/cli.md` becomes a short overview — install, a quick start of about ten
+  lines, and a command table linking to the topic pages — and the rest moves, text kept, into flat
+  topic pages beside it (`docs/cli-*.md`: scaffolding, generating code, workspaces, checks and
+  builds, agent briefs, and a reference holding flags, the finding table and exit codes). Each page
+  leads with the common commands; refusal rules and edge cases move to a closing "Details" section
+  of the same page. The website's "On this page" list opens by default. `packages/cli/README.md`
+  keeps install, a quick start and the command table, and links to the website pages for the rest.
+- **Why:** one 23,100-word page with 37 paragraphs over 120 words, opening on `setu client`, is the
+  barrier; NestJS and Angular split their CLI documentation by task.
+- **Test home:** `check:docs` (anchors and links into the new pages, rewritten in the same commit);
+  `test/guide-fence-compiler.test.ts` and `GUIDES` list the new pages with their fence counts;
+  `scripts/generate-finding-catalog.ts` and `test/finding-catalog.test.ts` read the finding table
+  from its new page; every CLI unit test that reads `packages/cli/README.md` or `docs/cli.md`
+  (`readme-table`, `workspace-docs`, `zero-config-docs`, `broker-flags` and the others found by
+  grep) reads the page that now holds the text; `website` `DOCS_NAV` lists the pages and the website
+  build passes.
+
 ## 4. Exported surface — every symbol names its consumer
 
 **Breaking for implementors:** none.
@@ -340,6 +360,10 @@ pnpm run release:publish --dry-run
 
 ## 8. Risks & mitigations
 
+- Splitting `docs/cli.md` breaks a script or test that reads it by path
+  (`generate-finding-catalog.ts`, `toolchain-prose.ts`, `check-docs.ts`, the CLI README-reading unit
+  tests) → grep both paths across `scripts/`, `test/` and `packages/cli/test` before moving text,
+  and move each reader with its text.
 - An implementer invents a third-party option name in prose (mysql2, libsql, Prisma mariadb) → every
   third-party name in the brief is supplied from the installed typings, and review greps each name
   written against `node_modules/.pnpm/<pkg>/**/*.d.ts`.
