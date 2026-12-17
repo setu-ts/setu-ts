@@ -83,6 +83,7 @@ function harness(
     plainReads,
     boundedReads,
     error,
+    log,
     run: (argv: readonly string[], cwd = root, logicalCwd?: string) => {
       const deps = {
         fs,
@@ -426,15 +427,32 @@ describe('workspace brief and member walks surface filesystem failures', () => {
     expect(h.error.lines).toEqual([errnoMessage(manifest)]);
   });
 
-  it('reports EACCES during the root brief pass of check', async () => {
-    const h = harness((read) => (read === 2 ? denied : undefined));
-    // With no members, the second open of the manifest is the root brief pass.
+  it.each([[['check']], [['check', '--json']]])(
+    'reports EACCES during the root brief pass of %j once, and --json still writes its document',
+    async (argv) => {
+      const h = harness((read) => (read === 2 ? denied : undefined));
+      // With no members, the second open of the manifest is the root brief pass.
+      await h.fs.writeFile(
+        manifest,
+        new TextEncoder().encode('{"version":2,"runtime":"node","basePort":3000,"members":[]}'),
+      );
+      await expect(h.run(argv)).resolves.toBe(1);
+      expect(h.error.lines).toEqual([errnoMessage(manifest)]);
+      if (argv.includes('--json'))
+        expect(JSON.parse(h.log.lines.at(-1)!)).toEqual({ version: 1, projects: [] });
+    },
+  );
+
+  it('reports a root brief pass that finds the manifest refused for any other reason', async () => {
+    // The manifest reads for the members, then is refused as a link: the run
+    // fails with the refusal forEachProject would print, never silently passes.
+    const h = harness((read) => (read === 2 ? new Error(`${manifest}: ${linkReason}`) : undefined));
     await h.fs.writeFile(
       manifest,
       new TextEncoder().encode('{"version":2,"runtime":"node","basePort":3000,"members":[]}'),
     );
     await expect(h.run(['check'])).resolves.toBe(1);
-    expect(h.error.lines).toEqual([errnoMessage(manifest)]);
+    expect(h.error.lines).toEqual([linkMessage]);
   });
 
   it('reports a workspace root EACCES once when the first check pass cannot read it', async () => {
