@@ -455,6 +455,30 @@ describe('workspace brief and member walks surface filesystem failures', () => {
     expect(h.error.lines).toEqual([linkMessage]);
   });
 
+  it.each([[['check']], [['check', '--json']]])(
+    'fails %j when the manifest is deleted after the members were read, in a root with no workspaces key',
+    async (argv) => {
+      const h = harness(() => undefined);
+      // Without the manifest this root no longer classifies as a workspace, so
+      // the root pass must keep the first pass's classification, not re-detect.
+      await h.fs.writeFile('/ws/package.json', new TextEncoder().encode('{}'));
+      await h.fs.writeFile(
+        manifest,
+        new TextEncoder().encode('{"version":2,"runtime":"node","basePort":3000,"members":[]}'),
+      );
+      const read = h.fs.readRegularFile;
+      h.fs.readRegularFile = async (path, maxBytes) => {
+        const bytes = await read(path, maxBytes);
+        if (path === manifest) await h.fs.rm(manifest);
+        return bytes;
+      };
+      await expect(h.run(argv)).resolves.toBe(1);
+      expect(h.error.lines).toEqual([`Cannot read ${manifest}: absent`]);
+      if (argv.includes('--json'))
+        expect(JSON.parse(h.log.lines.at(-1)!)).toEqual({ version: 1, projects: [] });
+    },
+  );
+
   it('reports a workspace root EACCES once when the first check pass cannot read it', async () => {
     const h = harness(() => denied);
     await expect(h.run(['check'])).resolves.toBe(1);
