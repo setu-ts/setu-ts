@@ -21,6 +21,8 @@ import { SecretsPlugin } from '@setu-ts/secrets-plugin';
 import { MessagingPlugin } from '@setu-ts/messaging-plugin';
 import { SchedulerPlugin } from '@setu-ts/scheduler-plugin';
 import { QueuePlugin } from '@setu-ts/queue-plugin';
+import { IdempotencyPlugin } from '@setu-ts/idempotency-plugin';
+import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';
 import { errorHandler } from '@setu-ts/exceptions';
 import { WebhooksFetchPlugin } from './src/plugins/guarded-fetch.plugin.ts';
 import { ENDPOINT_FIELD_ENCRYPTION, WEBHOOKS_CONFIG } from './src/modules/config.ts';
@@ -55,6 +57,7 @@ export function createPlugins(
     readonly adapter?: MemoryAdapter;
     readonly fetch?: GuardedFetch;
     readonly queue?: IPlugin;
+    readonly idempotency?: IPlugin;
   } = {},
 ): readonly IPlugin[] {
   return [
@@ -107,6 +110,13 @@ export function createPlugins(
       subscriptions: [webhookSubscription()],
     }),
     SchedulerPlugin({ jobs: [retentionJob()] }),
+    // Tier C for the receiver's receipt: the claim, the receipt and the
+    // idempotency record commit in ONE transaction keyed on the verified
+    // webhook id, so concurrent copies of one message de-duplicate whatever
+    // the store's latency. The purge is scheduled — SchedulerPlugin is above.
+    ...(options.idempotency === undefined
+      ? [IdempotencyPlugin({ transactional: { store: createDatabaseIdempotencyStore() } })]
+      : [options.idempotency]),
     ...(options.queue === undefined
       ? [QueuePlugin({ processors: [deliveryProcessor()] })]
       : [options.queue]),

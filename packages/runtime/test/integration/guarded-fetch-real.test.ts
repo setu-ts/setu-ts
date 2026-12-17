@@ -369,4 +369,46 @@ describe('guarded fetch on real sockets', () => {
     expect(encodings.at(-1)).toBeUndefined();
     expect(encodings).not.toContain('gzip');
   });
+
+  it('stops at the bound on a body that never ends — the listener receives no request', async () => {
+    const guarded = createGuardedFetch({
+      trustedOrigins: [`http://127.0.0.1:${loop4.port}`],
+      timeoutMs: 300,
+    });
+    const before = loop4.requests().length;
+    const neverBody = new ReadableStream<Uint8Array>({
+      start() {
+        // Never enqueues, never closes: the buffering cannot finish on its own.
+      },
+    });
+    // `duplex` is required by undici for a stream body; the DOM types omit it.
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      body: neverBody,
+      duplex: 'half',
+    };
+    // The bound (300 ms) must win long before the suite's 1.5 s ceiling.
+    await expect(guarded(`http://127.0.0.1:${loop4.port}/never-ends`, init)).rejects.toMatchObject({
+      name: 'TimeoutError',
+    });
+    expect(loop4.requests().length).toBe(before);
+  }, 1_500);
+
+  it('refuses credentials in a request URL with a TypeError naming only the origin', async () => {
+    const guarded = createGuardedFetch({ trustedOrigins: [`http://127.0.0.1:${loop4.port}`] });
+    const before = loop4.requests().length;
+    let refused: unknown;
+    try {
+      await guarded(`http://canary-user:canary-pass@127.0.0.1:${loop4.port}/secret?token=hunter2`);
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused).toBeInstanceOf(TypeError);
+    const rendered = `${(refused as Error).message} ${JSON.stringify(refused)}`;
+    expect(rendered).not.toContain('canary-user');
+    expect(rendered).not.toContain('canary-pass');
+    expect(rendered).not.toContain('/secret');
+    expect(rendered).not.toContain('hunter2');
+    expect(loop4.requests().length).toBe(before);
+  });
 });

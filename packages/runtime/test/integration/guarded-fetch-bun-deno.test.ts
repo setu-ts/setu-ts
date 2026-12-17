@@ -143,5 +143,9 @@ describe.runIf(runtimes.length > 0).each(runtimes)('guarded fetch probe on $name
     expect(byCase.get('redirect-302')!['status']).toBe(302);
     expect(byCase.get('two-mib-body')!['refused']).toBe(true);
     expect(byCase.get('two-mib-body')!['reason']).toBe('response-too-large');
+
+    // A request body that never ends is stopped at the bound, sending nothing.
+    expect(byCase.get('endless-body')!['timedOut']).toBe(true);
+    expect(byCase.get('endless-body')!['saw']).toBe(0);
   }, 90_000);
 });

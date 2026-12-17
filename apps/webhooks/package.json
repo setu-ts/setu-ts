@@ -16,6 +16,7 @@
     "@setu-ts/validation-plugin": "workspace:^",
     "@setu-ts/exceptions": "workspace:^",
     "@setu-ts/database-plugin": "workspace:^",
+    "@setu-ts/idempotency-plugin": "workspace:^",
     "@setu-ts/secrets-plugin": "workspace:^",
     "@setu-ts/multi-tenancy-plugin": "workspace:^",
     "@setu-ts/messaging-plugin": "workspace:^",

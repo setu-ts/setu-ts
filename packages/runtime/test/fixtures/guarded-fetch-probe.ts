@@ -177,6 +177,37 @@ await expectRefused(
   emit({ case: 'decided-public', reached: response.status === 200 && body === 'ok' });
 }
 
+// A request body that never ends is stopped at the bound: nothing is sent.
+const withHangBound = services.createGuardedFetch!({
+  trustedOrigins: [`http://127.0.0.1:${loop4.port}`],
+  timeoutMs: 300,
+});
+{
+  const before = loop4.requests();
+  const neverBody = new ReadableStream<Uint8Array>({
+    start() {
+      // Never enqueues, never closes.
+    },
+  });
+  let rejection: unknown;
+  try {
+    // `duplex` is required by undici for a stream body; the DOM types omit it.
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      body: neverBody,
+      duplex: 'half',
+    };
+    await withHangBound(`http://127.0.0.1:${loop4.port}/never-ends`, init);
+  } catch (error) {
+    rejection = error;
+  }
+  emit({
+    case: 'endless-body',
+    timedOut: (rejection as { name?: string } | undefined)?.name === 'TimeoutError',
+    saw: loop4.requests() - before,
+  });
+}
+
 // A 302 from the listener is refused, status carried.
 loop4.setMode('redirect');
 await expectRefused('redirect-302', withTrustedOrigin, `http://127.0.0.1:${loop4.port}/redirect`);

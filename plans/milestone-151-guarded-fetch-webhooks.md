@@ -333,3 +333,67 @@ the audit record in the merge request.
 - Adopting the guard inside existing plugins: none fetches a user-supplied URL today (§1).
 - A per-job retry delay in `queue-plugin` (§2 C2) — no milestone owns it.
 - Asymmetric (`v1a`/ed25519) Standard Webhooks signatures: the example uses symmetric `v1`.
+
+## 10. Design security review
+
+Added 2026-12-18 at the maintainer's direction (option A), after the first committed-tree audit
+found the plan had none; the obligations below are the re-audit's probe list.
+
+**Reviewed flow.** A tenant or user supplies a URL; the application calls `GuardedFetch`; the guard
+parses the URL, refuses non-HTTP schemes and IP-literal hosts outside the allow-list, resolves the
+name through its validating `lookup` on the connection itself, sends, and bounds the answer in time
+and size. In `apps/webhooks`, an order's change is written to the outbox in the order's transaction,
+fanned out to one delivery row and one queue job per enabled endpoint of that tenant, signed with
+the endpoint's secret(s) and POSTed through the one guarded fetch; the receiver verifies a Standard
+Webhooks signature over the raw bytes, then commits one receipt per `webhook-id`.
+
+**Assets.** The application's internal network and the hosts' metadata services (169.254.169.254,
+`fd00:ec2::254`); credentials in URLs; each endpoint's signing secret; one tenant's endpoints,
+deliveries and payloads; the receiver's integrity (a delivery acted on once, and only when signed).
+
+**Attackers.** A tenant registering a URL that names, resolves or rebinds to an internal address, or
+redirects there; a subscriber that answers slowly, endlessly or hugely; a caller that streams a
+request body that never ends; anyone on the network replaying, forging or flooding the receiver; a
+tenant reading or rotating another tenant's endpoints.
+
+**Budgets.** `timeoutMs` 30 000 for the whole exchange, request body buffering included;
+`maxResponseBytes` 1 MiB, declared or streamed; the example's delivery bound 15 000 ms, receiver
+body 1 MiB, ±300 s signature window, secrets of at least 32 bytes.
+
+**Obligations to probe (each with a positive control and a negative control):**
+
+1. §3.3: every non-public literal — loopback, private, link-local, CGNAT, reserved and benchmarking
+   blocks, multicast, the metadata addresses, IPv4-mapped, 6to4, Teredo, NAT64 and the alternate
+   IPv4 spellings — is refused before a socket opens, on Node, Deno and Bun.
+2. §3.2 and §3.4: a name resolving to a refused address, or to any mix of public and refused
+   addresses, is refused whole at connect time; a rebinding name is checked on every connection; an
+   empty answer fails closed.
+3. §3.7: the five redirect statuses are refused whatever `init.redirect` says; a trusted origin is
+   an exact origin and skips only the address rule.
+4. §3.5: the time bound and a caller abort settle the call in every phase — body buffering, headers
+   and body — and send nothing when they fire before the request; the size cap holds declared and
+   streamed; nothing outlives a refusal (timers, sockets).
+5. §3.6: no refusal's message or field carries a path, query or credential; a URL with userinfo is
+   refused before any lookup.
+6. TLS verification stays on; a caller `Host` header and proxy environment variables cannot steer
+   the connection.
+7. §3.8: Workers offers no `createGuardedFetch`, and the example refuses to start without it.
+8. §3.9: the receiver verifies before any parse or write, refuses stale, future, tampered and
+   wrong-secret deliveries, and commits exactly one receipt for concurrent copies of one message;
+   its body is bounded.
+9. §3.9: a tenant can neither read nor change another tenant's endpoints or deliveries; a secret is
+   shown once, stored encrypted, at least 32 bytes and accepted by the library; rotation keeps the
+   old secret for 24 hours and refuses an overlapping second rotation.
+10. §3.9: every delivery leaves through the guarded fetch; no other outbound path reaches a tenant
+    URL.
+
+**Design-review findings** (each a claim about the code the audit checks):
+
+| Threat                                                       | Resolution                                                                           |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
+| A check-then-connect guard loses to DNS rebinding            | The address is checked inside `lookup`, on the connection (§3.2)                     |
+| A mixed DNS answer lets the socket pick the internal address | The whole answer is refused (§3.4)                                                   |
+| A request body that never ends holds the call open           | Buffering is raced against the bound and the abort; the body is cancelled            |
+| Credentials in the URL leak through errors or are forwarded  | Userinfo URLs are refused up front with an origin-only message                       |
+| Concurrent replays of one delivery act twice                 | The receiver commits through the idempotency tier-C record                           |
+| An env-configured proxy is assumed to see guarded calls      | Documented: the guard connects directly; make the proxy the network's only route out |

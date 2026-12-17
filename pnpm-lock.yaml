@@ -1440,6 +1440,9 @@ importers:
       '@setu-ts/exceptions':
         specifier: workspace:^
         version: link:../../packages/exceptions
+      '@setu-ts/idempotency-plugin':
+        specifier: workspace:^
+        version: link:../../packages/idempotency-plugin
       '@setu-ts/kernel':
         specifier: workspace:^
         version: link:../../packages/kernel

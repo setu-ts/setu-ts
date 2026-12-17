@@ -35,8 +35,7 @@ export function registerReceiverRoutes(router: IRouterApi, services?: IServiceRe
       } catch (error) {
         if (error instanceof SignatureVerificationError) throw unauthorized(error.message);
         throw error;
-      }
-      // Both a first delivery and a repeat answer 204 No Content.
+      } // Both a first delivery and a repeat answer 204 No Content.
       return ctx.response.status(204).send();
     },
   });

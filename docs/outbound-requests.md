@@ -57,12 +57,12 @@ export async function deliver(ctx: IRequestContext, url: string, payload: string
 
 ## The options
 
-| Option             | Default             | Meaning                                                                                                                                                                                                       |
-| ------------------ | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `trustedOrigins`   | —                   | Exact origins (`new URL(x).origin === x`, checked at creation) the guard may reach without the address check. Skipping covers the address rule only: the protocol, redirect, size and time rules still apply. |
-| `timeoutMs`        | `30_000`            | The whole-request bound: connection, request, response headers and the full body read.                                                                                                                        |
-| `maxResponseBytes` | `1_048_576` (1 MiB) | The largest response body. A declared `Content-Length` above the cap refuses before reading; a streamed body errors once it passes the cap.                                                                   |
-| `resolver`         | —                   | An `IDnsResolver` answering the hostname lookup — for example one from `runtime.createDnsResolver`. Absent, the runtime's own lookup answers.                                                                 |
+| Option             | Default             | Meaning                                                                                                                                                                                                                                          |
+| ------------------ | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `trustedOrigins`   | —                   | Exact origins (`new URL(x).origin === x`, checked at creation) the guard may reach without the address check. Skipping covers the address rule only: the protocol, redirect, size and time rules still apply. An origin covers every path on it. |
+| `timeoutMs`        | `30_000`            | The whole-request bound: connection, request, response headers and the full body read.                                                                                                                                                           |
+| `maxResponseBytes` | `1_048_576` (1 MiB) | The largest response body. A declared `Content-Length` above the cap refuses before reading; a streamed body errors once it passes the cap.                                                                                                      |
+| `resolver`         | —                   | An `IDnsResolver` answering the hostname lookup — for example one from `runtime.createDnsResolver`. Absent, the runtime's own lookup answers.                                                                                                    |
 
 A guarded call is never unbounded: `0` is refused for both bounds, and an invalid value throws
 `RangeError` at creation, like `createDnsResolver`.
@@ -138,3 +138,8 @@ The guard checks every address in-process, but a deployment that fetches untrust
 a second layer outside the application: an egress proxy the network enforces, so a bug in the
 application cannot open a path inward even in principle. Setu does not ship one; it is a deployment
 concern, configured beside the guard rather than instead of it.
+
+The guard connects directly: it ignores `HTTP_PROXY`, `HTTPS_PROXY` and `NODE_USE_ENV_PROXY` on
+every runtime, so a proxy set only through those variables never sees a guarded call. Make the proxy
+a property of the network instead — the only route out of the application's host or pod — so it
+applies whatever the process does.

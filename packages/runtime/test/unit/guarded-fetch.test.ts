@@ -954,6 +954,126 @@ describe('guarded fetch | timeout and abort', () => {
     expect(fake.seen).toHaveLength(0);
   });
 
+  it('rejects a body that never ends at the time bound, cancelling it and sending nothing', async () => {
+    let cancelled = false;
+    const neverBody = new ReadableStream<Uint8Array>({
+      start() {
+        // Never enqueues, never closes.
+      },
+      cancel: () => {
+        cancelled = true;
+      },
+    });
+    const fake = recordedRequests();
+    const guard = createGuardedFetchWith(depsWith({ request: fake.request }), { timeoutMs: 300 });
+    // `duplex` is required by undici for a stream body; the DOM types omit it.
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      body: neverBody,
+      duplex: 'half',
+    };
+    // A string input: the guard's normalised Request keeps this exact stream,
+    // so `cancel` reaches the caller's stream (a Request-from-Request would
+    // derive a new body).
+    const pending = guard('http://8.8.8.8/endless', init);
+    await expect(pending).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(fake.seen).toHaveLength(0);
+    expect(cancelled).toBe(true);
+  });
+
+  it('drops a refusing cancellation at the bound and still rejects with the timeout', async () => {
+    const neverBody = new ReadableStream<Uint8Array>({
+      start() {
+        // Never enqueues, never closes.
+      },
+      cancel: () => Promise.reject(new Error('cancel refused')),
+    });
+    const fake = recordedRequests();
+    const guard = createGuardedFetchWith(depsWith({ request: fake.request }), { timeoutMs: 300 });
+    // `duplex` is required by undici for a stream body; the DOM types omit it.
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      body: neverBody,
+      duplex: 'half',
+    };
+    await expect(guard('http://8.8.8.8/endless-refusing', init)).rejects.toMatchObject({
+      name: 'TimeoutError',
+    });
+    expect(fake.seen).toHaveLength(0);
+  });
+
+  it('rejects a never-ending body when the caller aborts, cancelling it and sending nothing', async () => {
+    let cancelled = false;
+    const neverBody = new ReadableStream<Uint8Array>({
+      start() {
+        // Never enqueues, never closes.
+      },
+      cancel: () => {
+        cancelled = true;
+      },
+    });
+    const fake = recordedRequests();
+    const guard = createGuardedFetchWith(depsWith({ request: fake.request }));
+    const controller = new AbortController();
+    const reason = new Error('the caller gave up on the endless body');
+    // `duplex` is required by undici for a stream body; the DOM types omit it.
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      body: neverBody,
+      duplex: 'half',
+    };
+    const pending = guard('http://8.8.8.8/endless-abort', { ...init, signal: controller.signal });
+    setTimeout(() => controller.abort(reason), 100);
+    await expect(pending).rejects.toBe(reason);
+    expect(fake.seen).toHaveLength(0);
+    expect(cancelled).toBe(true);
+  });
+
+  it('refuses a URL with credentials before any lookup or request, without echoing them', async () => {
+    const user = 'canary-user';
+    const password = 'canary-pass';
+    const fake = recordedRequests();
+    const lookups: string[] = [];
+    const lookup: IGuardedLookup = (hostname, _options, callback) => {
+      lookups.push(hostname);
+      callback(null, [{ address: '8.8.8.8', family: 4 }]);
+    };
+    const guard = createGuardedFetchWith(depsWith({ request: fake.request, lookup }));
+    let refused: unknown;
+    try {
+      await guard(`http://${user}:${password}@8.8.8.8:8080/secret?token=hunter2`);
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused).toBeInstanceOf(TypeError);
+    expect((refused as Error).message).toContain('credentials');
+    // The message and every enumerable field carry only the origin: no
+    // canary username, password, path or query anywhere.
+    const refusal = refused as Error;
+    const rendered = `${refusal.message} ${JSON.stringify(refusal)} ${Object.entries(refusal)
+      .map(([key, value]) => `${key}=${String(value)}`)
+      .join(' ')}`;
+    expect(rendered).not.toContain(user);
+    expect(rendered).not.toContain(password);
+    expect(rendered).not.toContain('/secret');
+    expect(rendered).not.toContain('hunter2');
+    expect(refusal.message).toContain('http://8.8.8.8:8080');
+    // Refused up front: no lookup ran, no request was sent.
+    expect(lookups).toEqual([]);
+    expect(fake.seen).toHaveLength(0);
+  });
+
+  it('refuses credentials in a trusted origin too', async () => {
+    const fake = recordedRequests();
+    const guard = createGuardedFetchWith(depsWith({ request: fake.request }), {
+      trustedOrigins: ['http://8.8.8.8'],
+    });
+    await expect(guard('http://canary-user:canary-pass@8.8.8.8/secret')).rejects.toBeInstanceOf(
+      TypeError,
+    );
+    expect(fake.seen).toHaveLength(0);
+  });
+
   it('times out during body buffering with the TimeoutError', async () => {
     const fake = recordedRequests();
     const guard = createGuardedFetchWith(depsWith({ request: fake.request }), { timeoutMs: 50 });
@@ -1186,6 +1306,25 @@ describe('guarded fetch | response shape', () => {
     const guard = createGuardedFetchWith(depsWith({ request: failing }));
     await expect(guard('http://8.8.8.8/fail')).rejects.toMatchObject({
       message: 'not an error instance',
+    });
+  });
+
+  it('wraps a Response the web type refuses, dropping a refusing cancellation', async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start() {
+        // Never enqueues: the refusal happens before any read.
+      },
+      cancel: () => Promise.reject(new Error('cancel refused')),
+    });
+    const fake = requestAnswering(() => ({
+      status: 600,
+      statusText: 'weird',
+      headers: new Headers(),
+      body,
+    }));
+    const guard = createGuardedFetchWith(depsWith({ request: fake.request }));
+    await expect(guard('http://8.8.8.8/invalid')).rejects.toMatchObject({
+      message: "the response from 'http://8.8.8.8' is not a valid HTTP response (status 600)",
     });
   });
 

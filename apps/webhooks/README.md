@@ -12,8 +12,10 @@ disables the endpoint, a guard refusal is permanent unless the subscriber accept
 re-adds the job with the endpoint's `Retry-After` or the backoff schedule: the job schedules its own
 next attempt and returns normally, because the queue has no per-job retry delay. Redelivery is for
 settled deliveries only — `409` while a delivery is `pending` or `delivered`. The same app also
-receives: `POST /receiver` verifies the signature over the exact bytes it read, de-duplicates on
-`webhook-id`, and answers `204`.
+receives: `POST /receiver` verifies the signature over the exact bytes it read, then commits the
+receipt through a tier-C idempotency record keyed on the verified `webhook-id` — exactly one copy of
+a concurrent replay writes a receipt, a malformed `webhook-id` answers `400`, and the route answers
+`204`.
 
 Endpoints are per tenant (`x-tenant-id`), their secrets are stored as AES-256-GCM ciphertext keyed
 through the secrets plugin's field keyring, and every delivery reaches the network through

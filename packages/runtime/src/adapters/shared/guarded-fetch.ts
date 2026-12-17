@@ -279,6 +279,16 @@ export function createGuardedFetchWith(
     // `[::ffff:7f00:1]`, before either side reads it).
     const targetUrl = parseTargetUrl(input);
     const origin = targetUrl.origin;
+    if (targetUrl.username !== '' || targetUrl.password !== '') {
+      // Refused up front, before any lookup or socket: Node's own fetch
+      // refuses credentials in a request URL, while Bun and Deno would send
+      // them as a Basic authorization header. The message carries only the
+      // origin — never the credentials, path or query.
+      throw new TypeError(
+        `Outbound request to '${origin}' refused: URLs that carry credentials ` +
+          '(user:password before the host) are not allowed',
+      );
+    }
     if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') {
       throw new OutboundRequestRefusedError('protocol', origin);
     }
@@ -339,11 +349,61 @@ export function createGuardedFetchWith(
 
     try {
       const headers = requestHeadersOf(request.headers);
-      const body = request.body === null ? undefined : new Uint8Array(await request.arrayBuffer());
-      // An abort during the buffering await cannot interrupt the read, and
-      // nothing has been sent yet: reject here with the abort's own reason.
-      if (controller.signal.aborted) {
-        throw controller.signal.reason;
+      let body: Uint8Array | undefined;
+      const bodyStream = request.body;
+      if (bodyStream !== null) {
+        // The body is buffered under the same bound and abort that cover the
+        // request itself: a body that never ends cannot hold the call past
+        // the time rule, and a cancelled call sends nothing. The stream is
+        // read through this function's OWN reader, so the bound and the
+        // abort can cancel through the lock — undici's `arrayBuffer` would
+        // hold a reader no one else can reach, and a `cancel` on the locked
+        // stream would be refused.
+        const reader = bodyStream.getReader();
+        const bytes = new Promise<Uint8Array>((resolve, reject) => {
+          const chunks: Uint8Array[] = [];
+          let total = 0;
+          const drain = async (): Promise<void> => {
+            try {
+              for (;;) {
+                const next = await reader.read();
+                if (next.done) {
+                  const all = new Uint8Array(total);
+                  let offset = 0;
+                  for (const chunk of chunks) {
+                    all.set(chunk, offset);
+                    offset += chunk.byteLength;
+                  }
+                  resolve(all);
+                  return;
+                }
+                chunks.push(next.value);
+                total += next.value.byteLength;
+              }
+            } catch (error) {
+              reject(asError(error));
+            }
+          };
+          void drain();
+        });
+        // The race below owns the outcome; the losing branch's rejection (the
+        // buffering cancelled by the bound or the abort) is never unhandled.
+        void bytes.catch(() => {});
+        try {
+          body = await Promise.race([bytes, overrun]);
+        } catch (error) {
+          // The bound or the abort won while the body was still open: cancel
+          // through the reader — reaching the caller's own stream — and
+          // propagate, sending nothing.
+          void reader.cancel(error).catch(() => {});
+          throw error;
+        }
+        // An abort that landed just as the buffering finished still stops the
+        // call: nothing has been sent.
+        if (controller.signal.aborted) {
+          void reader.cancel(controller.signal.reason).catch(() => {});
+          throw controller.signal.reason;
+        }
       }
       // The body is fully buffered, so its length is known: state it from the
       // bytes, whatever the caller declared (fetch does the same, and a stale

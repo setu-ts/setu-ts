@@ -1,18 +1,27 @@
 /**
  * The receiver over the composed application: a bad signature is refused
- * before anything is recorded, a good one is receipted exactly once, and a
- * replayed `webhook-id` is acknowledged without a second receipt.
+ * before anything is recorded, a good one is receipted exactly once, a
+ * replayed `webhook-id` is acknowledged without a second receipt — and
+ * concurrent copies of one message de-duplicate through the tier-C record,
+ * whatever the store's latency.
  */
 import assert from 'node:assert/strict';
 import { createServer } from 'node:net';
 import { after, before, describe, it } from 'node:test';
 import { CAPABILITIES } from '@setu-ts/common';
+import type { IServiceRegistry } from '@setu-ts/common';
+import type { IPlugin } from '@setu-ts/common';
+import type { ITransactionalIdempotencyStore } from '@setu-ts/common';
 import type { IDatabaseService } from '@setu-ts/database-plugin';
-import { createTestApp, inject } from '@setu-ts/testing';
+import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';
+import { IdempotencyPlugin } from '@setu-ts/idempotency-plugin';
+import { createApplication } from '@setu-ts/kernel';
 import type { IKernelApplication } from '@setu-ts/kernel';
+import { createTestApp, inject } from '@setu-ts/testing';
+import { createApp, createPlugins } from '../setu.config.ts';
 import { Webhook } from 'standardwebhooks';
-import { createApp } from '../setu.config.ts';
 import { RECEIPTS_ENTITY } from '../src/modules/entities.ts';
+import { registerModules } from '../src/modules/index.ts';
 import type { WebhookReceipt } from '../src/modules/entities.ts';
 
 // Set before createApp() runs in `before`: config and secrets snapshot the
@@ -184,5 +193,137 @@ describe('the receiver body bound', () => {
     });
     assert.equal(response.status, 413);
     assert.equal((await receiptsFor(app, webhookId)).length, 0);
+  });
+});
+
+/** Wraps every store call with `delayMs` of latency, like a real backend. */
+function withLatency(
+  store: ITransactionalIdempotencyStore,
+  delayMs: number,
+): ITransactionalIdempotencyStore {
+  const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, delayMs));
+  return {
+    find: async (id) => {
+      await pause();
+      return store.find(id);
+    },
+    run: async (claim, work) => {
+      await pause();
+      return store.run(claim, async (scope) => {
+        await pause();
+        return work(scope);
+      });
+    },
+    purge: async (before, limit) => {
+      await pause();
+      return store.purge(before, limit);
+    },
+    verify: async () => {
+      await pause();
+      return store.verify();
+    },
+  };
+}
+
+/** The idempotency plugin over the real store, every call delayed. */
+function latencyIdempotencyPlugin(delayMs: number): IPlugin {
+  return IdempotencyPlugin({
+    transactional: {
+      store: (services: IServiceRegistry) =>
+        withLatency(createDatabaseIdempotencyStore()(services), delayMs),
+    },
+  });
+}
+
+describe('the receiver de-duplicates concurrent copies', () => {
+  /** Twenty copies of one signed message, fired together. */
+  async function postRace(app: IKernelApplication, webhookId: string): Promise<number[]> {
+    const responses = await Promise.all(
+      Array.from({ length: 20 }, () =>
+        inject(app, {
+          method: 'POST',
+          url: '/receiver',
+          headers: signedHeaders(webhookId, PAYLOAD),
+          body: PAYLOAD,
+        }),
+      ),
+    );
+    return responses.map((response) => response.statusCode);
+  }
+
+  it('20 concurrent copies over the composed app keep one receipt, all 2xx', async () => {
+    const app = await createTestApp({ app: createApp() });
+    try {
+      const statuses = await postRace(app, 'msg_race_plain_1');
+      assert.deepEqual(
+        statuses.filter((status) => status < 200 || status >= 300),
+        [],
+      );
+      assert.equal((await receiptsFor(app, 'msg_race_plain_1')).length, 1);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('a store that adds latency per call does not change that', async () => {
+    const composed = createApplication({
+      plugins: [...createPlugins({ idempotency: latencyIdempotencyPlugin(5) })],
+    });
+    registerModules(composed.router, composed.services);
+    await composed.start();
+    try {
+      const statuses = await postRace(composed, 'msg_race_latency_1');
+      assert.deepEqual(
+        statuses.filter((status) => status < 200 || status >= 300),
+        [],
+      );
+      assert.equal((await receiptsFor(composed, 'msg_race_latency_1')).length, 1);
+    } finally {
+      await composed.stop();
+    }
+  });
+
+  it('a replay with the same id but different bytes is refused 422', async () => {
+    const app = await createTestApp({ app: createApp() });
+    try {
+      assert.equal(
+        (
+          await inject(app, {
+            method: 'POST',
+            url: '/receiver',
+            headers: signedHeaders('msg_race_fp_1', PAYLOAD),
+            body: PAYLOAD,
+          })
+        ).statusCode,
+        204,
+      );
+      const tampered = `${PAYLOAD} `;
+      const tamperedResponse = await inject(app, {
+        method: 'POST',
+        url: '/receiver',
+        headers: signedHeaders('msg_race_fp_1', tampered),
+        body: tampered,
+      });
+      assert.equal(tamperedResponse.statusCode, 422);
+      assert.equal((await receiptsFor(app, 'msg_race_fp_1')).length, 1);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('refuses a webhook-id outside the key grammar with 400', async () => {
+    const app = await createTestApp({ app: createApp() });
+    try {
+      const headers = signedHeaders('msg with "quote"', PAYLOAD);
+      const response = await inject(app, {
+        method: 'POST',
+        url: '/receiver',
+        headers,
+        body: PAYLOAD,
+      });
+      assert.equal(response.statusCode, 400);
+    } finally {
+      await app.stop();
+    }
   });
 });
