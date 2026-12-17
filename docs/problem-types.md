@@ -51,7 +51,7 @@ database error adds `Retry-After`.
 even when a connection was lost during a write. This includes bare Cosmos socket errors. In that
 case the status cannot establish that nothing was applied; retry only idempotently. DynamoDB's SDK
 renames these socket failures to `TimeoutError`, which maps to 504. See the
-[database driver signal table](../packages/database-plugin/README.md#what-a-driver-condition-returns-to-the-client).
+[database driver signal table](./database-errors-health.md#what-a-driver-condition-returns-to-the-client).
 
 Raw `query()` and native transaction work do not turn field-value refusals into 400: those mappings
 need a repository entity. Commit-time unavailable and timeout errors are not reclassified, because

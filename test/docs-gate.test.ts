@@ -2795,7 +2795,7 @@ describe('docs/upgrading.md release attribution', () => {
 
 describe('documentation gate — diagnostics field tables match their fences (M101h)', () => {
   const DIAGNOSTIC_READMES: readonly string[] = [
-    'packages/auth-plugin/README.md',
+    'docs/auth-limits-events.md',
     'packages/events-plugin/README.md',
   ];
 

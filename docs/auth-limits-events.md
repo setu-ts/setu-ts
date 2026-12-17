@@ -1,0 +1,336 @@
+# Auth: rate limits, quotas, diagnostics and events
+
+Abuse controls and observability in `@setu-ts/auth-plugin`: rate limiting, weighted quotas,
+authorization diagnostics, how guards reach the OpenAPI document, and authentication events. The
+[package README](../packages/auth-plugin/README.md) covers installation and the options table.
+
+## Rate Limiting
+
+`rateLimitMiddleware(options)` is a standalone fixed-window limiter, independent of `AuthPlugin` and
+registered under no capability token. Over-limit requests are short-circuited with **429**
+(`Retry-After` always set; the draft-11 `RateLimit` and `RateLimit-Policy` fields set unless
+`standardHeaders: false`). Both fields are Structured Field Lists (RFC 9651), and each limiter
+appends one member:
+
+```
+RateLimit-Policy: "default";q=100;w=60
+RateLimit: "default";r=99;t=60
+```
+
+`q` is the quota (0 to 999999999999999), `w` the window in whole seconds (rounded up), `r` the
+remaining budget, and `t` the non-negative delta-seconds until reset. `t` and `Retry-After` are
+capped at 999999999999999 (the RFC 9651 sf-integer maximum). Give two stacked limiters distinct
+`policyName`s — both append to the same two lists, so a shared name makes their budgets
+indistinguishable (`RateLimit-Policy: "a";q=10;w=60, "b";q=5;w=60`).
+
+Each counter key is `p:<length of policyName>:<policyName>|w:<windowMs>|<keyGenerator(ctx)>` — for
+the default policy name and a 60 s window, `p:7:default|w:60000|anonymous`. Limiters sharing one
+`store` count separately unless they have the same `policyName` AND the same `windowMs`, in which
+case they share one budget on purpose.
+
+The factory validates its options once and throws before any request: `max` must be an integer from
+0 to 999999999999999 (`RangeError`), `windowMs` a positive integer number of milliseconds
+(`RangeError`), and `policyName` a non-empty printable-ASCII string (`TypeError`).
+
+A store result whose `count` is not a non-negative whole number, or whose `resetTime` is not finite,
+answers 429 for a full window (fail closed): the limiter refuses rather than serves when it cannot
+read its own counter.
+
+The default store is in-memory (single-process); use `RedisRateLimitStore` for multi-instance
+deployments (pass an ioredis-compatible `client`, or `ioredis` is lazily imported on first use).
+`RedisRateLimitStore` re-arms a key it finds without an expiry, so a lost `PEXPIRE` cannot leave a
+counter that answers 429 for ever.
+
+The 429 body uses `@setu-ts/common`'s error-responder seam, so it follows the application's
+configured error format. Under the Problem Details formats (`rfc9457`, `rfc7807`) it identifies
+itself as the registered `quota-exceeded` problem:
+
+```json
+{
+  "type": "https://iana.org/assignments/http-problem-types#quota-exceeded",
+  "title": "Quota Exceeded",
+  "status": 429,
+  "detail": "Rate limit exceeded",
+  "instance": "/orders",
+  "violated-policies": ["default"]
+}
+```
+
+The default `'default'` format is unchanged. The operational paths `/live`, `/ready`, `/health`,
+`/metrics`, `/openapi.json`, and `/docs` are exempt by default through
+`DEFAULT_RATE_LIMIT_EXCLUDED_PATHS`; an `exclude` list replaces the defaults, so spread the constant
+to extend them. `RedisRateLimitStore` prefixes its keys with `'setu:ratelimit:'` by default; set
+`keyPrefix` per application when several share Redis, or `''` for no store prefix (the middleware's
+`p:<length>:<policyName>|w:<windowMs>|` namespace is still applied).
+
+`RedisRateLimitStore` is constructed by the application, so no plugin wires its connection errors.
+Pass `connectionErrorReporter` (built with `createConnectionErrorReporter` from `@setu-ts/common`
+over your logger) and the `'error'` events of the client it builds are logged — first error at
+`warn`, repeats at `debug`, recovery at `info` — rather than printed by `ioredis` to `console.error`
+on every reconnect attempt. An injected `client` never gets a listener.
+
+To back the store with node-redis, pass
+`new RedisRateLimitStore({ client: fromNodeRedis(createClient({ url })) })` (`fromNodeRedis` from
+`@setu-ts/common`, `createClient` from `redis`). See
+[Using node-redis](https://github.com/setu-ts/setu-ts/blob/main/packages/common/README.md#using-node-redis-0110).
+
+The default key resolves in this order: the authenticated principal, the client IP published by
+`ipSecurityMiddleware` (see `http-security-plugin`), `IRequest.ip`, and only then one global
+`'anonymous'` bucket — shared by every caller for whom none of the three resolved.
+
+<!-- assert:js -->
+
+| Expression                                                                                                          | Value              |
+| ------------------------------------------------------------------------------------------------------------------- | ------------------ |
+| `(await import('@setu-ts/auth-plugin')).defaultRateLimitKey({ request: { user: { id: 'u1' } }, state: new Map() })` | `"user:u1"`        |
+| `(await import('@setu-ts/auth-plugin')).defaultRateLimitKey({ request: { ip: '203.0.113.7' }, state: new Map() })`  | `"ip:203.0.113.7"` |
+| `(await import('@setu-ts/auth-plugin')).defaultRateLimitKey({ request: {}, state: new Map() })`                     | `"anonymous"`      |
+
+Node, Deno and Bun populate `IRequest.ip` with the socket peer, so an unauthenticated caller uses
+`ip:<peer>` even without IP security middleware. Workers and plain fetch calls have no peer and
+still use the shared bucket unless a trusted header or custom key resolves a client.
+
+To make it per client behind a proxy, register `ipSecurityMiddleware` with `trustProxy` **and** the
+constraint that matches your deployment — or pass your own `keyGenerator`. `trustProxy` on its own
+takes the forwarded header's **leftmost** entry, which is safe only behind a proxy that OVERWRITES
+that header. The standard nginx idiom **appends**, and there the leftmost entry is supplied by the
+caller: a client rotating forged `X-Forwarded-For` values would get a fresh bucket per request,
+which is a weaker position than the shared `'anonymous'` one it replaced. Supply `trustedProxies`
+(your proxies' addresses or CIDR blocks) or `proxyHops` so the header is walked right to left and
+the first entry your infrastructure did not add is the client.
+
+```typescript
+import {
+  DEFAULT_RATE_LIMIT_EXCLUDED_PATHS,
+  rateLimitMiddleware,
+  RedisRateLimitStore,
+} from '@setu-ts/auth-plugin';
+
+// Keyed by the authenticated user. Absent a principal AND a client IP, every
+// caller shares ONE 'anonymous' bucket — see the key-resolution order above.
+app.middleware.add(
+  rateLimitMiddleware({
+    windowMs: 60_000,
+    max: 100,
+    exclude: [...DEFAULT_RATE_LIMIT_EXCLUDED_PATHS, /^\/internal\//],
+  }),
+);
+
+// Redis-backed, keyed by authenticated user
+rateLimitMiddleware({
+  windowMs: 60_000,
+  max: 5,
+  keyGenerator: (ctx) => ctx.request.user?.id ?? ctx.request.ip ?? 'anonymous',
+  store: new RedisRateLimitStore({
+    url: 'redis://localhost:6379',
+    runtime,
+    keyPrefix: 'orders-api:rl:',
+  }),
+});
+```
+
+| Option            | Type                     | Default                                               | Description                                                              |
+| ----------------- | ------------------------ | ----------------------------------------------------- | ------------------------------------------------------------------------ |
+| `windowMs`        | `number`                 | -                                                     | Window length in ms; a positive integer.                                 |
+| `max`             | `number`                 | -                                                     | Max requests per window per key; 0 to 999999999999999.                   |
+| `store`           | `RateLimitStore`         | `MemoryRateLimitStore`                                | Counter backend.                                                         |
+| `keyGenerator`    | `(ctx) => string`        | principal → client IP → `IRequest.ip` → `'anonymous'` | Caller identity for the counter.                                         |
+| `message`         | `string`                 | `'Rate limit exceeded'`                               | 429 body message.                                                        |
+| `standardHeaders` | `boolean`                | `true`                                                | Emit the draft-11 `RateLimit` and `RateLimit-Policy` fields.             |
+| `policyName`      | `string`                 | `'default'`                                           | Policy name in both fields and `violated-policies`; use distinct names.  |
+| `exclude`         | `readonly PathPattern[]` | six operational paths                                 | Paths skipped entirely; strings match exactly and regexps test the path. |
+
+`MemoryRateLimitStore` reclaims expired windows on `increment()` with a doubling-threshold sweep
+starting at 1,024 entries. Each key retains its own window duration; live windows are never evicted
+for a hard cap, so active rate limits survive cleanup.
+
+## Weighted quotas (M134)
+
+`createQuota({ name, store, limit, window, runtime })` is a standalone reserve-then-settle quota.
+Since 0.13.0, optional `message` sets the 429 Problem `detail`, defaulting to
+`The quota for this request is spent.` Empty or non-string values throw `TypeError` at creation and
+in `new QuotaExceededError(policyName, retryAfterSeconds, message?)`. The error keeps `detail` and
+uses it for its message, HTTP hint and `respondQuotaExceeded` alike. Choose non-negative safe
+integer units (tokens or micro-dollars). `reserve(key, amount)` atomically admits only within the
+limit and returns a frozen `QuotaReservation`; `settle(receipt, actual)` refunds or adds the
+difference to the original window, keeping usage between zero and `Number.MAX_SAFE_INTEGER`.
+`release(receipt)` settles zero. Settlement is idempotent, including concurrent calls; fabricated
+and foreign receipts throw `TypeError`. A store failure fails closed with
+`QuotaStoreUnavailableError`, which carries a value-free 503 status hint like
+`RateLimitStoreUnavailableError`.
+
+`name` matches `[a-z0-9-]+`; keys are non-empty, well-formed Unicode strings of at most 512 UTF-8
+bytes. `limit` is a number or an asynchronous per-key callback returning a number or undefined
+(unlimited but still recorded). Both stores refuse a reservation that would take the counter above
+`Number.MAX_SAFE_INTEGER`, even on an unlimited key, using the normal not-admitted path rather than
+a 503. Amounts and resolved limits reject NaN, infinities, negative, fractional and unsafe integers
+before storage. Windows are epoch-aligned positive integer milliseconds, `utc-day` or `utc-month`.
+Usage expires at the window's end plus one day; settlement after a boundary still charges its old
+window.
+
+`usage(key)` reads the current window without charging it. It returns
+`{ used, limit, remaining, windowEndsAt }`: `limit` and `remaining` are `undefined` for an unlimited
+key, `remaining` never goes below zero, and `windowEndsAt` is the window's end in epoch
+milliseconds. It checks the key and resolves the limit exactly as `reserve` does, so a budget meter
+built on it cannot disagree with what the quota admits. A custom `IQuotaStore` implements
+`read(key, windowId)`, answering `0` for a window it has no counter for.
+
+Use `new MemoryQuotaStore(runtime)` for one process, or `new RedisQuotaStore({ client, namespace })`
+for a shared budget. `IQuotaRedisClient` requires ioredis-style `eval(script, numkeys, ...args)` and
+`quit()`; node-redis can use common's `fromNodeRedis` adapter. The namespace must be non-empty and
+well-formed UTF-16. Redis passes caller data through KEYS/ARGV, uses atomic scripts and absolute
+expiry, and wraps failures with their original cause. `close()` quits the injected client, so
+dedicate that client to the store. The application owns the injected client's `'error'` listener;
+the store attaches none.
+
+The store never times out a call itself: the injected client must bound commands. Use ioredis
+`new Redis(url, { commandTimeout: 15_000 })` or node-redis through
+`fromNodeRedis(createClient({ url }))`, which bounds commands at 15 seconds by default. An unbounded
+client lets a stalled Redis hold every request.
+
+`QuotaExceededError` (`name` `'QuotaExceededError'`) carries the policy in `policyName`, whole
+`retryAfterSeconds` (at least one), and a 429 status hint. Its constructor throws `TypeError` unless
+the policy name is a non-empty string and the retry value is a safe integer of at least 1. Under
+`errorHandler({ format: 'rfc9457' })` its body has the IANA quota-exceeded type, title
+`Quota Exceeded`, detail `The quota for this request is spent.`, `violated-policies` and
+`retry-after` extensions. It carries no usage, tenant or limit. The hint contract has no headers;
+call `respondQuotaExceeded(ctx, error)` to include `Retry-After`. The request-rate limiter uses the
+same body initializer and preserves its existing bytes and headers.
+
+The [AI guide](https://github.com/setu-ts/setu-ts/blob/main/docs/ai.md) and
+[example](https://github.com/setu-ts/setu-ts/tree/main/apps/ai-chat) demonstrate trusted per-tenant
+keys, conservative provider-call reservations, settlement and transactional usage records.
+
+## Diagnostics
+
+`AuthPlugin({ authorizationDiagnostics })` opts into minimized authorization-decision explanations
+for the local diagnostics connector's `GET /v1/authorization` (`@setu-ts/diagnostics-plugin`). It is
+explicit: the option is absent by default, and when supplied `enabled` must be `true`.
+
+| Field            | Type                     | Meaning                                                        |
+| ---------------- | ------------------------ | -------------------------------------------------------------- |
+| `enabled`        | `boolean`                | Explicit opt-in; must be `true` (`false` throws).              |
+| `roles`          | `Record<string, string>` | Exact role name → approved display alias. At most 128 entries. |
+| `permissions`    | `Record<string, string>` | Exact permission name → approved display alias. At most 128.   |
+| `policyRevision` | `string`                 | Approved alias for the policy revision; only when configured.  |
+
+Only the exact role and permission names in the allowlists are observed, each under its approved
+alias; a decision whose requested rules are not all approved is dropped before buffering and counted
+as `droppedUnapproved`. A recorded decision names its rules only by their approved aliases; raw role
+and permission names, request bodies, headers and claim values are never captured.
+`setu devtool enable` writes this option for you; this section is for the reader who configures it
+by hand. Enable only on an approved development dataset.
+
+```typescript
+import { AuthPlugin } from '@setu-ts/auth-plugin';
+
+AuthPlugin({
+  authorizationDiagnostics: {
+    enabled: true,
+    roles: { admin: 'Administrator' },
+    permissions: { 'users:write': 'Modify users' },
+    policyRevision: 'rev-2026-01',
+  },
+});
+```
+
+## Guards and OpenAPI
+
+Every guard this package returns is branded with `RouteSecurityMetadata` from `@setu-ts/common`, so
+[`@setu-ts/openapi-plugin`](https://github.com/setu-ts/setu-ts/tree/main/packages/openapi-plugin)
+can document which operations require authentication without either package importing the other. Set
+`OpenApiPlugin({ deriveSecurity: { scheme: 'bearerAuth' } })` and a route carrying `requireAuth()`
+is documented as protected; one carrying `publicRoute()` is documented as public.
+
+The brand is symbol-keyed and non-enumerable — guard behaviour is unchanged — and it carries
+authentication presence, plus the OAuth scopes a `requireScopes` guard requires. An OpenAPI security
+requirement names a scheme, not a role, so `requireRole('admin')` documents that authentication is
+required and nothing about the role; scopes are merged, sorted and de-duplicated into the derived
+requirement's scope list.
+
+The brand also says which errors a guard answers, which `OpenApiPlugin` documents by default
+(`deriveErrorResponses`). Every authentication or authorization guard documents `401`;
+`publicRoute()` documents none. Those that can refuse a signed-in caller — `requireRole`,
+`requireAnyRole`, `requirePermission`, `requireAllPermissions`, `requireScopes`, `requireMfa`,
+`requirePolicy`, the scoped guards, and `requireAuth({ delegation: 'forbid' })` or `'require'` —
+carry `forbids: true` and document `403` too; `requireAuth()` alone documents no `403`.
+`rateLimitMiddleware` carries a rate-limit brand, so a route-level limiter documents its `429` with
+`Retry-After` (and `RateLimit`/`RateLimit-Policy` unless `standardHeaders: false`). An app-wide
+limiter is invisible to the generator, and so are quota refusals, which happen in handler code;
+declare their `429` on the routes:
+
+```typescript
+app.router.post('/chat', {
+  schema: {
+    response: {
+      200: { description: 'The reply' },
+      429: { description: 'Quota spent', headers: { 'Retry-After': { required: true } } },
+    },
+  },
+  handler,
+});
+```
+
+## Authentication events
+
+With `signIn` configured, the plugin registers an `IAuthEventSource` under
+`CAPABILITIES.AUTH_EVENTS` and delivers one `AuthenticationEvent` for every sign-in completion,
+refusal and sign-out — with three exceptions: a `signOut` with no usable session record or no
+nameable method reports nothing, `verifyCredentials` reports a refusal only when auth-plugin's own
+`local.verify` is configured, and a sign-in held for a second factor is reported when that factor
+completes. Delivery is detached from the response: it runs after the outcome is decided, in emission
+order (one delivery chained after the previous), tracked in the source, and handed to the runtime's
+`waitUntil` (on Workers, at most 30 s after the response) — a listener that never settles cannot
+hang a sign-in. A listener call over 5000 ms is abandoned with one `warn` and the next listener
+still runs; that listener is then skipped, with one `warn` per run, until the abandoned call
+settles, so its calls never overlap. The backlog has two classes of 1000 pending deliveries each,
+failed sign-ins and everything else: an event arriving while its class is full is dropped, with one
+fixed `warn` per class per run of drops (a run ends when that class has drained). Any
+unauthenticated client can produce failed sign-ins, so a flood of them can drop other failures but
+cannot push a sign-in or a sign-out out of the backlog; it is still delivered after the failures
+already queued, so a stop — or, on Workers, the 30 s `waitUntil` limit after the response — during a
+flood can abandon it with the remaining deliveries. The sign-in and sign-out class has no per-user
+share, so one account can fill it alone — by signing in repeatedly, or by replaying one cookie's
+logout, since an encrypted cookie keeps its record — and push other users' rows out until the flood
+stops (its own rows name it). A global `rateLimitMiddleware` keyed per client (a `keyGenerator`, or
+the resolved principal or client IP) and limited to the sign-in paths and `POST <basePath>/logout` —
+the plugin installs those routes, so the limiter is added with `app.middleware.add` and scoped by
+`exclude` or a path check — bounds each client's flood only while its limit stays below the
+listener's sustained delivery rate; per-client keys do not bound the total across clients, and one
+`'anonymous'` key shared by every caller bounds them together. Stop drains the source on
+`onStopping` and again on `onShutdown`, after the kernel's request drain, so an event a request
+emitted while stop was draining is still waited for; a drain that reaches its 5000 ms bound abandons
+the remaining deliveries with one `warn`. Listeners of one event run in subscription order. A
+listener that throws or rejects logs one fixed `warn` and never changes the outcome.
+
+A failure event NEVER carries the submitted identifier or secret. `userId` appears only when the
+server knew the identity independently of the submission; `tenantId` when multi-tenancy resolved
+one. `reason` is a closed set — the OAuth paths answer `provider-denied`, `state-invalid`,
+`exchange-failed`, `profile-unavailable` and `principal-refused`; the SAML ACS answers
+`assertion-invalid`, `state-invalid` and `principal-refused`; passkeys answer their own ceremony
+reasons plus `principal-refused` and `pending-missing`; the TOTP verifier answers `invalid-code`,
+`locked`, `not-enrolled` and `no-pending`; a refused password answers `invalid-credentials`.
+
+```typescript
+import { CAPABILITIES } from '@setu-ts/common';
+
+const events = app.services.get(CAPABILITIES.AUTH_EVENTS);
+const trail: Array<{ type: string; method: string }> = [];
+const unsubscribe = events.subscribe(async (event) => {
+  // event.method, event.userId?, event.tenantId?, event.reason? — never the
+  // submitted credential.
+  trail.push({ type: event.type, method: event.method });
+});
+```
+
+A federated sign-in stores its event method (`oauth` / `saml`) with the session record, so the later
+sign-out reports the federation that signed the user in.
+
+## Readiness and dependency outages (M113b)
+
+`RedisRateLimitStore.increment/reset` wrap recognised connection faults in
+`RateLimitStoreUnavailableError`, preserving `cause`. With `errorHandler`, clients receive 503 and
+`Rate limiting is temporarily unavailable.` Other errors propagate unchanged. The constructor's
+`commandTimeoutMs` defaults to 15000, accepts 0–2147483647, and throws `RangeError` for invalid
+values including NaN. Zero omits ioredis's bound; an injected client keeps its own settings.
+Configure a larger bound when necessary.

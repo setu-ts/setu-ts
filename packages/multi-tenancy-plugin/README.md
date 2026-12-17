@@ -105,7 +105,7 @@ Bind each credential to it:
   authentication runs (priority 300); the built-in resolvers run at 40. Do not combine `tenantClaim`
   with the principal-derived resolver at priority 310 above: it resolves after authentication, so
   every bound token would be refused. See auth-plugin's
-  [Binding tokens to the tenant](https://github.com/setu-ts/setu-ts/blob/main/packages/auth-plugin/README.md#binding-tokens-to-the-tenant).
+  [Binding tokens to the tenant](https://setu-ts.dev/docs/auth-tokens/#binding-tokens-to-the-tenant).
 - **Password sign-in.** `local.verify(identifier, secret, request)` and
   `verifyCredentials(credentials, request)` receive the request. Pass `ctx.request` and look the
   user up by `(request.tenant.id, identifier)`. A lookup by email alone lets a user of one tenant

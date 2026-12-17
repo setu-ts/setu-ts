@@ -2,7 +2,17 @@ import * as nodeFs from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 
 async function readmeSqlFences(): Promise<string[]> {
-  const readme = await nodeFs.readFile(new URL('../../../README.md', import.meta.url), 'utf8');
+  // The README together with its topic pages (`docs/database-*.md`).
+  const docs = new URL('../../../../../docs/', import.meta.url);
+  const pages = (await nodeFs.readdir(docs)).filter(
+    (name) => name.startsWith('database-') && name.endsWith('.md'),
+  );
+  const readme = (
+    await Promise.all([
+      nodeFs.readFile(new URL('../../../README.md', import.meta.url), 'utf8'),
+      ...pages.map((name) => nodeFs.readFile(new URL(name, docs), 'utf8')),
+    ])
+  ).join('\n\n');
   return [...readme.matchAll(/```sql\n([\s\S]*?)```/g)].map((m) => m[1]!.trimEnd());
 }
 

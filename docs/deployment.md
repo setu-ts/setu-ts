@@ -1019,9 +1019,9 @@ dependency installation to your runtime.
 
 Back up the database state your composition actually uses: application tables, the migration ledger,
 and configured outbox, inbox, tier-C idempotency and audit tables. These stores are described in
-[database migrations](../packages/database-plugin/README.md#migrations-and-readiness),
-[outbox](../packages/messaging-plugin/README.md#transactional-outbox),
-[inbox](../packages/messaging-plugin/README.md#consumer-inbox),
+[database migrations](./database-errors-health.md#migrations-and-readiness),
+[outbox](./messaging-reliability.md#transactional-outbox),
+[inbox](./messaging-reliability.md#consumer-inbox),
 [tier C](../packages/idempotency-plugin/README.md#tier-c-the-work-and-its-record-commit-together),
 and [audit row shape](../packages/audit-plugin/README.md#database-row-shape).
 
@@ -1033,12 +1033,12 @@ backend's own persistence and backup procedures; Setu-TS ships no backup tool. S
 
 After a restore, `/ready` detects missing applied migrations only when the application configures
 `DatabasePlugin({ readiness: { migrations } })`; connection readiness alone does not verify the
-schema ([migration readiness](../packages/database-plugin/README.md#migrations-and-readiness)).
-Restored pending outbox rows can publish again: delivery is at least once, and only consumers using
-the inbox whose markers survived the same restore can de-duplicate them
-([outbox promise](../packages/messaging-plugin/README.md#the-promise),
-[inbox promise](../packages/messaging-plugin/README.md#the-promise-1)). Tier-C idempotency records
-written after the backup are lost, so a client or provider re-send can run that work again
+schema ([migration readiness](./database-errors-health.md#migrations-and-readiness)). Restored
+pending outbox rows can publish again: delivery is at least once, and only consumers using the inbox
+whose markers survived the same restore can de-duplicate them
+([outbox promise](./messaging-reliability.md#the-promise),
+[inbox promise](./messaging-reliability.md#the-promise-1)). Tier-C idempotency records written after
+the backup are lost, so a client or provider re-send can run that work again
 ([tier-C guarantee](../packages/idempotency-plugin/README.md#tier-c-the-work-and-its-record-commit-together)).
 Restore related business rows and their delivery/idempotency records consistently, then check
 readiness and reconcile external side effects before reopening traffic.

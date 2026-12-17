@@ -18,8 +18,22 @@ const fixture = (name: string): Promise<string> =>
     'utf8',
   );
 
-const readme = (pkg: string): Promise<string> =>
-  nodeFs.readFile(new URL(`../../../../${pkg}/README.md`, import.meta.url), 'utf8');
+/**
+ * A package's README together with its topic pages on the website
+ * (`docs/<database|messaging>-*.md`), where the longer sections live.
+ */
+async function readme(pkg: string): Promise<string> {
+  const docs = new URL('../../../../../docs/', import.meta.url);
+  const prefix = `${pkg.replace(/-plugin$/, '')}-`;
+  const pages = (await nodeFs.readdir(docs)).filter(
+    (name) => name.startsWith(prefix) && name.endsWith('.md'),
+  );
+  const texts = await Promise.all([
+    nodeFs.readFile(new URL(`../../../../${pkg}/README.md`, import.meta.url), 'utf8'),
+    ...pages.map((name) => nodeFs.readFile(new URL(name, docs), 'utf8')),
+  ]);
+  return texts.join('\n\n');
+}
 
 /** The fenced SQL blocks of a Markdown document, trailing newline normalized. */
 function sqlFences(markdown: string): string[] {

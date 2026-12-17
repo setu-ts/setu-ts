@@ -60,7 +60,7 @@ now, use a store.
 button — needs neither strategy's revocation. `@setu-ts/auth-plugin`'s `signIn.sessionStamp` records
 a digest of a stamp kept on your user record and compares it on every request, so bumping the stamp
 ends all of that user's sessions on the cookie strategy too. See the auth plugin's
-[Ending every session of a user](https://github.com/setu-ts/setu-ts/blob/main/packages/auth-plugin/README.md#ending-every-session-of-a-user).
+[Ending every session of a user](https://setu-ts.dev/docs/auth-sign-in/#ending-every-session-of-a-user).
 
 ### Revocation under concurrency
 

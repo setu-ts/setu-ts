@@ -3540,7 +3540,7 @@ precisely because there is no driver output in its body to mask.
 **Driver conditions (since 0.14.0).** `DatabaseService` classifies repository calls, `query()`,
 transaction acquisition and database-specific errors thrown by transaction work. Commit maps only
 server refusal verdicts. The
-[database README](packages/database-plugin/README.md#what-a-driver-condition-returns-to-the-client)
+[database README](./docs/database-errors-health.md#what-a-driver-condition-returns-to-the-client)
 lists the complete signal table. SQLSTATE `40001`/`40P01` are conflicts; other class-40 codes do not
 establish a retry-safe refusal. Numeric codes are backend-specific.
 
@@ -8052,8 +8052,8 @@ construction. No `consumerRetry: false` arm exists. Injected `IRedisStreamsClien
 `([id, fields] | null)[]`, and `xinfo(...args)` returning consumer field/value arrays, plus `xgroup`
 accepting `DELCONSUMER` and returning a number for that command. Redis 6.2 null claims of trimmed
 entries are acknowledged; Redis 7 removes them server-side. Empty race-loser claims are never
-acknowledged. See the [messaging README](packages/messaging-plugin/README.md#redis-streams-recovery)
-for defaults, retention, ordering, and command cost.
+acknowledged. See the [messaging README](./docs/messaging-brokers.md#redis-streams-recovery) for
+defaults, retention, ordering, and command cost.
 
 ### Plugin Options
 
@@ -9127,7 +9127,7 @@ Pub/Sub uses
 `Promise<boolean | undefined>`. Resolution means true; gRPC 14 means false, 4 means unknown, any
 other numeric code (including 7/16 authorization responses) means true; no numeric code means false.
 An omitted transport probe means unknown. Unknown still reports up. See the
-[per-broker probe table](packages/messaging-plugin/README.md#health-indicator).
+[per-broker probe table](./docs/messaging-brokers.md#health-indicator).
 
 The Kafka, Pub/Sub, RabbitMQ, Redis Streams and NATS plugin arms — and their `KafkaOptions`,
 `PubSubOptions`, `RabbitMqOptions`, `RedisStreamsOptions` and `NatsOptions` shapes — accept

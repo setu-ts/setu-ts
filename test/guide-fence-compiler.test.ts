@@ -275,6 +275,63 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
   // The budget recipe uses modules generated from the AI guide; replacing
   // its existing fence preserves these inventory counts.
   'docs/durable-runs.md': { total: 3, ts: 2, compile: 2, external: 0, pseudocode: 0, skipped: 1 },
+  'docs/database-transactions.md': {
+    total: 5,
+    ts: 5,
+    compile: 5,
+    external: 0,
+    pseudocode: 0,
+    skipped: 0,
+  },
+  'docs/database-backends.md': {
+    total: 6,
+    ts: 4,
+    compile: 4,
+    external: 0,
+    pseudocode: 0,
+    skipped: 2,
+  },
+  'docs/database-stores.md': {
+    total: 15,
+    ts: 7,
+    compile: 7,
+    external: 0,
+    pseudocode: 0,
+    skipped: 8,
+  },
+  'docs/messaging-brokers.md': {
+    total: 6,
+    ts: 6,
+    compile: 6,
+    external: 0,
+    pseudocode: 0,
+    skipped: 0,
+  },
+  'docs/messaging-reliability.md': {
+    total: 16,
+    ts: 11,
+    compile: 11,
+    external: 0,
+    pseudocode: 0,
+    skipped: 5,
+  },
+  'docs/auth-sign-in.md': {
+    total: 19,
+    ts: 17,
+    compile: 17,
+    external: 0,
+    pseudocode: 0,
+    skipped: 2,
+  },
+  'docs/auth-tokens.md': { total: 9, ts: 9, compile: 9, external: 0, pseudocode: 0, skipped: 0 },
+  'docs/auth-limits-events.md': {
+    total: 6,
+    ts: 4,
+    compile: 4,
+    external: 0,
+    pseudocode: 0,
+    skipped: 2,
+  },
   // M142: +1 compiling fence, the full-stack page's request-bound chat service.
   'docs/ai.md': { total: 11, ts: 10, compile: 10, external: 0, pseudocode: 0, skipped: 1 },
   'docs/mcp.md': { total: 19, ts: 16, compile: 16, external: 0, pseudocode: 0, skipped: 3 },
@@ -342,13 +399,14 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // adding the overview's quick-start fence and the `setu add` page's fence (+2 skipped); the CLI
   // README's adopt, workspace, devtool and plugin-command sections move in (+5 skipped, +2 compiling).
   // The five shell-only pages (overview, generate, add, check, agents) leave the corpus,
-  // which holds guides with TypeScript fences (-18 skipped).
-  total: 370,
-  ts: 278,
-  compile: 245,
+  // which holds guides with TypeScript fences (-18 skipped). The database, messaging and
+  // auth READMEs' topic pages join with the fences they carried (+82 total, +63 compiling).
+  total: 452,
+  ts: 341,
+  compile: 308,
   external: 33,
   pseudocode: 0,
-  skipped: 92,
+  skipped: 111,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {

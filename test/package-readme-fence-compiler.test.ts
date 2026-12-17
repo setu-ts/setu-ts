@@ -66,7 +66,8 @@ const READMES: Readonly<Record<string, number>> = {
   // M108: +2 for the inbox usage and the operator release loop.
   // M149: +3 for the delayed-publish recipe, the batch consumption example and
   // the process-manager recipe.
-  'packages/messaging-plugin/README.md': 20,
+  // M143n: topic sections move to docs/messaging-*.md, gated as guides.
+  'packages/messaging-plugin/README.md': 3,
   // M89c: the tenant-in-a-behaviour recipe (`getRepositoryFor`) is the one new
   // fence — gated so it cannot ship uncompilable.
   // M148: +2 for the schema-arm and database-arm examples of the tenant
@@ -104,7 +105,8 @@ const READMES: Readonly<Record<string, number>> = {
   // M140e: +1 for the sign-out route action.
   // M147: +5 for signed values, signed links, the accounts option, the reset routes and remember-me.
   // Authentication events: +1 for the CAPABILITIES.AUTH_EVENTS subscribe example.
-  'packages/auth-plugin/README.md': 39,
+  // M143n: topic sections move to docs/auth-*.md, gated as guides.
+  'packages/auth-plugin/README.md': 9,
   'packages/static-plugin/README.md': 3,
   // M94c: +1 for the escaping Hono-template `raw(csrfTokenField(ctx))` example.
   // M101c: +1 for the Tenant binding opt-out example.
@@ -207,7 +209,8 @@ const READMES: Readonly<Record<string, number>> = {
   // Write stamps: +1 for the DatabasePlugin({ stamps }) example.
   // M143n: +1 for the DynamoDB backend example (V13-250 moved the arm section
   // into the README; the fence keeps the PUBLIC_API wording).
-  'packages/database-plugin/README.md': 26,
+  // M143n: topic sections move to docs/database-*.md, gated as guides.
+  'packages/database-plugin/README.md': 10,
   // M149: +1 for the store-channel and inbox example.
   'packages/notification-plugin/README.md': 4,
   // M143l: +1 for the `documents` + `swagger` (urls/primaryName/persistAuthorization) example.
