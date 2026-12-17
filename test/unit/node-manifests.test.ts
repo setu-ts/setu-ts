@@ -860,3 +860,26 @@ describe('npm publish metadata', () => {
     );
   });
 });
+
+describe('per-member manifest extras', () => {
+  const cli = member('packages/cli', '@setu-ts/cli', {
+    'src/index.ts': "import type { X } from '@setu-ts/common';",
+  });
+  const pkg = JSON.parse(renderPackageJson(cli, classifyMember(cli, nameToDir).classified));
+
+  it('ships the repair-skill folder from the CLI member', () => {
+    expect(pkg.files).toEqual(['dist', 'src', 'README.md', 'LICENSE', 'AGENT_CARD.md', 'skills']);
+  });
+
+  it('carries the tanstack-intent keyword on the CLI member', () => {
+    expect(pkg.keywords).toEqual(['tanstack-intent']);
+  });
+
+  it('changes no other member', () => {
+    const common = JSON.parse(
+      renderPackageJson(COMMON, classifyMember(COMMON, nameToDir).classified),
+    );
+    expect(common.files).toEqual(['dist', 'src', 'README.md', 'LICENSE', 'AGENT_CARD.md']);
+    expect('keywords' in common).toBe(false);
+  });
+});

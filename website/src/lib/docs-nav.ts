@@ -76,3 +76,71 @@ export const DOCS_NAV: DocsNavGroup[] = [
 export const NAV_SLUGS: ReadonlySet<string> = new Set(
   DOCS_NAV.flatMap((group) => group.items.map((item) => item.slug)),
 );
+
+/**
+ * One plain sentence per rendered docs page, used as the entry description in
+ * `llms.txt` (`website/scripts/llms.mjs`). Keys are the rendered slugs; the hub
+ * (`docs/README.md`, rendered at `/docs/`) is keyed `readme`. The build fails when a
+ * rendered page has no entry and when an entry names a page that is not rendered.
+ *
+ * @since 0.14.0
+ */
+export const DOCS_DESCRIPTIONS: Readonly<Record<string, string>> = {
+  readme: 'The documentation hub: where to start, the core concepts, and a link to every guide.',
+  'getting-started':
+    'From an empty directory to a running, tested application, then the plugins most applications add.',
+  'plugin-architecture':
+    'How the kernel provides the router, middleware pipeline, service registry and lifecycle, and every capability above it is a plugin.',
+  'programmatic-api': 'Building an application entirely through code, without decorators.',
+  decorators:
+    'Optional decorators for a decorator-based experience; every capability stays reachable programmatically.',
+  mvc: 'Server-rendered HTML as a capability: views are components named by reference, with no view resolver or views directory.',
+  pages:
+    'Full-stack pages: loaders read and actions write through the same request-bound module service, served by the kernel.',
+  cli: 'The setu CLI: scaffolding projects, generating code that is already wired, and monorepo workspaces.',
+  'react-router-dev':
+    'Hot-reload development mode for full-stack projects built on the React Router plugin.',
+  plugins: 'Every published plugin and package, organized by tier and capability.',
+  'custom-plugins': 'How to build a custom plugin over the kernel contracts.',
+  'health-indicators':
+    'Every health indicator registration in the framework, classified by its status source, with the audit that keeps the table current.',
+  'problem-types':
+    'The Problem Details type URIs that distinguish refusals sharing one HTTP status.',
+  mcp: 'Expose explicitly reviewed HTTP routes as tools for AI agents; every tool call re-enters the normal request pipeline.',
+  ai: 'Model access with the AI SDK: providers, tool loops, structured output, UI streams, and tenant usage budgets.',
+  'durable-runs':
+    'Agent conversations that survive restarts, human approvals and reconnects, persisting one model call at a time.',
+  retrieval:
+    'Tenant-scoped vector retrieval where every call carries its tenant and an unsupported filter is refused, never ignored.',
+  'migration-nestjs': 'Migrating a NestJS project to Setu-TS.',
+  'migration-fastify': 'Migrating a Fastify project to Setu-TS.',
+  upgrading: 'What each release requires changing in your project, version by version.',
+  versioning:
+    'What the pre-1.0 version number promises: minors carry breaking changes, patches are always safe.',
+  'runtime-deployment':
+    'Running the same application on Node.js, Deno, Bun, and Cloudflare Workers.',
+  deployment:
+    'Packaging as container images for Docker Compose and Kubernetes, plus the Workers path that ships none.',
+  serverless:
+    'Recipes for AWS Lambda and Azure Functions built on the web-standard request handler.',
+  'telemetry-collector-fanout':
+    'Sending one OTLP stream to several observability backends through an OpenTelemetry Collector.',
+  'messaging-emulators':
+    'Running the guarded messaging suites against local Pub/Sub and Service Bus emulators.',
+  authorization:
+    'The two authorization layers: synchronous roles and permissions, and policies that decide about a specific target.',
+  'diagnostics-protocol':
+    'The wire protocol between the local diagnostics connector and its native client — the specification the protocol fixtures pin.',
+  'diagnostics-security-review':
+    'The design security review behind the diagnostics protocol: assets, attackers, budgets and audit obligations.',
+  examples:
+    'The runnable example applications, each teaching one concept and proven by its own smoke run.',
+  'how-it-fits-together':
+    'The first-week map: when plugin work happens, where a service lives, and which test helper replaces it.',
+  'local-ci':
+    'Running the full local CI on Linux with Docker, and the jobs the standard gates do not cover.',
+  localization:
+    'Where message strings live, how a request gets its locale, and how the same text reaches pages and the browser.',
+  webhooks:
+    'Verifying a delivery before writing, committing work with an idempotency record, and answering 2xx quickly.',
+};

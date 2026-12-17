@@ -278,6 +278,25 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **cli** (M144, !36) — `@setu-ts/cli` ships `skills/setu-check/SKILL.md`, a repair section per
+  `setu check` finding id, and the generated `findings.json` catalog beside it; a gate keeps the
+  catalog equal to the finding ids, the `docs/cli.md` table and the skill sections
+  (`pnpm run generate:finding-catalog`).
+- **cli** (M144, !36) — `setu check`, `setu build` and `setu sync` print, once per finding id in a
+  run, `Docs:` (the id's repair page on the site) and `Repair:` (the id's section of the installed
+  repair skill); scripts parsing the stderr text should read `--json` instead
+  ([upgrade step](docs/upgrading.md#setu-check-and-setu-sync-stderr-gain-two-pointer-lines)).
+- **cli** (M144, !36) — `setu check --json` writes one versioned document on stdout: per-project
+  counts and findings, each carrying `docsUrl` and `repair`, with the effective severity under
+  `--strict`; refusals stay text on stderr and the exit status is unchanged. `--json` takes no
+  value.
+- **cli** (M144, !36) — The agent brief gains `## Corrections` — wrong/right pairs for rate
+  limiting, upload checks, module-level caches and a page calling its own `/api`, each shown only
+  where the project's packages apply — and Rule 0 names https://setu-ts.dev/llms.txt for packages
+  that are not installed.
+- **website** (M144, !36) — The site builds `llms.txt`, an index of every docs page with a one-line
+  description, and `llms-full.txt`, the same pages concatenated; the build fails when a rendered
+  docs page has no entry.
 - **openapi-plugin** (M152, !35) — Swagger UI's Try-it-out fills an empty required header parameter
   marked `x-setu-idempotency-key: true` with a fresh UUID v4 per Execute and empties the box again;
   a typed key is sent unchanged, so the same key twice replays (`Idempotent-Replayed: true`). The

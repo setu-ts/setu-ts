@@ -38,7 +38,10 @@ import {
   POST_ALPHA_MINOR_LINES,
   postAlphaLineArm,
   publicApiAnchors,
+  readCodeSpan,
+  countCells,
   scanFences,
+  splitTableCells,
 } from '../scripts/check-docs.ts';
 import type { MalformedRowReason } from '../scripts/check-docs.ts';
 import { collectApiEntrypoints } from '../scripts/generate-api-docs.ts';
@@ -52,6 +55,54 @@ import {
   symbolsForFile,
 } from '../scripts/package-exports.ts';
 import { PACKAGE_METADATA } from '../scripts/jsr-metadata.ts';
+
+describe('documentation gate — code span and table cell readers', () => {
+  it('closes a span with a run of exactly its opening length', () => {
+    expect(readCodeSpan('a `b` c', 2)).toEqual({ inner: 'b', next: 5 });
+    // A double-backtick span holds a single backtick without closing.
+    expect(readCodeSpan('a ``b`c`` d', 2)).toEqual({ inner: 'b`c', next: 9 });
+    expect(readCodeSpan('a `open b', 2)).toBeNull();
+  });
+
+  it('counts cells the way a row is meant to read', () => {
+    expect(countCells('| a | b | c |')).toBe(3);
+    // A code span is opaque, and an escaped pipe is the cell's own pipe.
+    expect(countCells('| a `b | c` | d |')).toBe(2);
+    expect(countCells('| a \\| b | c |')).toBe(2);
+    // An unterminated span runs to the end of the row.
+    expect(countCells('| unterminated `span | x')).toBe(1);
+    expect(countCells('no pipes')).toBe(1);
+  });
+
+  it('splits cells on the same escapes it counts', () => {
+    // Escapes: `\``, `\\|`, `\|`, a span holding `\|`, an unterminated span.
+    const rows = [
+      '| a \\`b | c | d |',
+      '| a \\\\| b | c |',
+      '| escaped \\| pipe only | y | z |',
+      '| one `span \\| with pipe` two | three |',
+      '| unterminated `span | x |',
+    ];
+    // countCells is splitTableCells' length; pin the counts so a change to
+    // either reader shows here.
+    expect(rows.map((row) => countCells(row))).toEqual([3, 3, 3, 2, 1]);
+    // An escaped backtick is literal and opens no span; an escaped backslash
+    // escapes itself and the pipe after it splits; an escaped pipe is the
+    // cell's own pipe, unescaped in the cell.
+    expect(splitTableCells('| a \\`b | c | d |')).toEqual(['a \\`b', 'c', 'd']);
+    expect(splitTableCells('| a \\\\| b | c |')).toEqual(['a \\\\', 'b', 'c']);
+    expect(splitTableCells('| escaped \\| pipe only | y | z |')).toEqual([
+      'escaped | pipe only',
+      'y',
+      'z',
+    ]);
+    expect(splitTableCells('| one `span \\| with pipe` two | three |')).toEqual([
+      'one `span | with pipe` two',
+      'three',
+    ]);
+    expect(splitTableCells('| unterminated `span | x |')).toEqual(['unterminated `span | x']);
+  });
+});
 
 describe('documentation gate — fence scanning', () => {
   it('does not treat a longer fence as closed by a shorter one', () => {

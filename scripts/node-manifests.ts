@@ -447,6 +447,22 @@ export const BIN_ENTRIES: Readonly<Record<string, Readonly<Record<string, string
   'packages/create': { create: './dist/bin.js' },
 };
 
+/**
+ * Per-member manifest extras the renderer merges into `package.json`:
+ * extra `files` entries and npm `keywords`. A member absent here
+ * renders exactly as before; `--check` compares the rendered fields like every
+ * other one.
+ *
+ * @since 0.14.0
+ */
+export const MEMBER_MANIFEST_EXTRAS: Readonly<
+  Record<string, { readonly extraFiles?: readonly string[]; readonly keywords?: readonly string[] }>
+> = {
+  // The repair skill the finding pointer lines name: `skills/setu-check/` ships
+  // in the tarball, and the keyword feeds the TanStack Intent registry.
+  'packages/cli': { extraFiles: ['skills'], keywords: ['tanstack-intent'] },
+};
+
 /** A dependency map as an object with its keys in code-unit order, independent of insertion order. */
 function sortedRecord(map: ReadonlyMap<string, string>): Record<string, string> {
   return Object.fromEntries([...map].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
@@ -465,6 +481,7 @@ export function renderPackageJson(member: MemberInput, classified: ClassifiedMem
       default: distPath(entry.source, '.js'),
     };
   }
+  const extras = MEMBER_MANIFEST_EXTRAS[member.dir];
   const pkg: Record<string, unknown> = {
     name: member.name,
     version: member.version,
@@ -477,7 +494,8 @@ export function renderPackageJson(member: MemberInput, classified: ClassifiedMem
     type: 'module',
     license: 'MIT',
     engines: { node: NODE_ENGINES_RANGE },
-    files: ['dist', 'src', 'README.md', 'LICENSE', 'AGENT_CARD.md'],
+    files: ['dist', 'src', 'README.md', 'LICENSE', 'AGENT_CARD.md', ...(extras?.extraFiles ?? [])],
+    ...(extras?.keywords === undefined ? {} : { keywords: extras.keywords }),
     exports,
     ...(BIN_ENTRIES[member.dir] === undefined ? {} : { bin: BIN_ENTRIES[member.dir] }),
     scripts: { build: 'tsc -b' },
@@ -563,7 +581,7 @@ export function renderRootPackageJson(): string {
         'check:apps': 'node scripts/check-apps.ts',
         'check:browser': 'node apps/full-stack/browser/harness.ts',
         'check:docs':
-          'node scripts/check-docs.ts && node scripts/check-prose-assertions.ts && node scripts/check-example-behaviour.ts && node scripts/check-since-tags.ts && node scripts/check-changelog-coverage.ts && node scripts/generate-api-docs.ts --check',
+          'node scripts/check-docs.ts && node scripts/check-prose-assertions.ts && node scripts/check-example-behaviour.ts && node scripts/check-since-tags.ts && node scripts/check-changelog-coverage.ts && node scripts/generate-api-docs.ts --check && node scripts/generate-finding-catalog.ts --check',
         'check:since-tags': 'node scripts/check-since-tags.ts',
         'check:changelog-coverage': 'node scripts/check-changelog-coverage.ts',
         'check:third-party': 'node scripts/check-third-party-code.ts',
@@ -603,6 +621,7 @@ export function renderRootPackageJson(): string {
         'fmt:check':
           "pnpm exec prettier --check . '!**/.tmp' && deno fmt --no-config --line-width=100 --single-quote --check packages/sdk/test/fixtures/generated-client.ts packages/sdk/test/fixtures/inline-shapes-client.ts packages/sdk/test/fixtures/name-collision-client.ts packages/sdk/test/fixtures/params-client.ts packages/sdk/test/fixtures/redirect-client.ts",
         'docs:exports': 'node scripts/generate-package-exports.ts',
+        'generate:finding-catalog': 'node scripts/generate-finding-catalog.ts',
         'examples:manifest': 'node scripts/generate-example-manifest.ts',
         'test:deno-lane': 'node scripts/test-deno-lane.ts',
         'test:tooling': 'SETU_TEST_MEMBER=tooling vitest run',

@@ -26,6 +26,11 @@ import { detectPlugins } from '../utils/plugin-detector.ts';
 import { diagnoseProject, type Finding } from '../diagnostics/diagnose.ts';
 import { readSilence } from '../diagnostics/silence.ts';
 import { renderCheckFindings } from '../diagnostics/render.ts';
+import {
+  checkJsonDocument,
+  checkJsonProject,
+  type ICheckJsonProject,
+} from '../diagnostics/check-json.ts';
 import { BRIEF_BEGIN, BRIEF_END } from '../agents/brief-file.ts';
 import { collectBriefStates, MalformedBriefMarkersError } from '../agents/staleness.ts';
 import { gatherFacts } from '../agents/facts.ts';
@@ -89,11 +94,16 @@ export async function memberEnvProblem(
     : `${escapeName(path)} is not a regular file; replace it with one.`;
 }
 
-/** Resolves one project or every member, preserving manifest order and output prefixes. */
+/**
+ * Resolves one project or every member, preserving manifest order and output
+ * prefixes. The run callback receives the member name only when the run
+ * reached the project from a workspace root; a directly addressed project
+ * receives `undefined`.
+ */
 export async function forEachProject(
   dir: string,
   deps: ICheckDependencies,
-  run: (dir: string, deps: ICheckDependencies) => Promise<number>,
+  run: (dir: string, deps: ICheckDependencies, member?: string) => Promise<number>,
   command: string,
 ): Promise<number> {
   const project = await detectProject(deps.fs, dir);
@@ -166,7 +176,7 @@ export async function forEachProject(
       code = Math.max(code, EXIT_ERROR);
       continue;
     }
-    code = Math.max(code, await run(memberDir, memberDeps));
+    code = Math.max(code, await run(memberDir, memberDeps, member.name));
   }
   return code;
 }
@@ -240,6 +250,8 @@ async function briefStaleFindings(
  * @param strict - Whether warnings count as errors
  * @param noSilence - Whether .setu-ts/check.json is ignored
  * @param deps - The command dependencies
+ * @param pointers - The invocation's shared seen-id set; the root brief is never a workspace member
+ * @param jsonProjects - When present (`--json`), the collector the root's own project entry is appended to instead of printing text
  * @returns The root brief's exit code, EXIT_OK when the root was not the target or its brief is not stale
  */
 async function workspaceRootBrief(
@@ -247,6 +259,8 @@ async function workspaceRootBrief(
   strict: boolean,
   noSilence: boolean,
   deps: ICheckDependencies,
+  pointers: { readonly seen: Set<string>; readonly member: boolean },
+  jsonProjects?: ICheckJsonProject[],
 ): Promise<number> {
   const project = await detectProject(deps.fs, target);
   if (project.kind !== 'workspace-root') return EXIT_OK;
@@ -257,12 +271,23 @@ async function workspaceRootBrief(
     renderWorkspaceRoot(manifest, VERSION),
   );
   // A root with nothing to report stays as quiet as it is today: no summary
-  // line, and its own .setu-ts/check.json stays unread.
+  // line, no JSON entry, and its own .setu-ts/check.json stays unread.
   if (findings.length === 0) return EXIT_OK;
   const result = noSilence
     ? { findings, silenced: 0 }
     : await readSilence(deps.fs, target, findings);
-  const counts = renderCheckFindings(result.findings, deps.error, strict);
+  if (jsonProjects !== undefined) {
+    const entry = checkJsonProject({
+      dir: target,
+      workspaceMember: false,
+      findings: result.findings,
+      silenced: result.silenced,
+      strict,
+    });
+    jsonProjects.push(entry);
+    return entry.errors > 0 ? EXIT_ERROR : EXIT_OK;
+  }
+  const counts = renderCheckFindings(result.findings, deps.error, strict, pointers);
   deps.log(
     `setu check: ${counts.errors} error(s), ${counts.warnings} warning(s), ${result.silenced} silenced in ${escapeName(target)}.`,
   );
@@ -272,10 +297,11 @@ async function workspaceRootBrief(
 /** Runs setu check without loading application code or writing any file. */
 export async function runCheckCommand(args: ParsedArgs, deps: ICheckDependencies): Promise<number> {
   if (args.flags.help === true || args.flags.h === true) {
-    deps.log('Usage: setu check [--dir <path>] [--strict] [--no-silence]');
+    deps.log('Usage: setu check [--dir <path>] [--strict] [--no-silence] [--json]');
     deps.log('  --dir <path>  Check this project or workspace instead of the CWD');
     deps.log('  --strict      Treat warnings as errors');
     deps.log('  --no-silence  Ignore .setu-ts/check.json');
+    deps.log('  --json        Print findings as one JSON document');
     return EXIT_OK;
   }
   // A value would otherwise read as "off" and keep the silences a CI run means to ignore.
@@ -283,11 +309,21 @@ export async function runCheckCommand(args: ParsedArgs, deps: ICheckDependencies
     deps.error('--no-silence takes no value: pass it bare, as setu check --no-silence.');
     return EXIT_USAGE;
   }
+  if (args.flags.json !== undefined && args.flags.json !== true) {
+    deps.error('--json takes no value: pass it bare, as setu check --json.');
+    return EXIT_USAGE;
+  }
+  const strict = args.flags.strict === true;
+  const json = args.flags.json === true;
+  // One set per invocation: the first finding of an id prints its pointer
+  // lines once, across every member and the root brief (D5).
+  const seen = new Set<string>();
+  const jsonProjects: ICheckJsonProject[] = [];
   const target = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
   const code = await forEachProject(
     target,
     deps,
-    async (dir, deps) => {
+    async (dir, deps, member) => {
       const installed = await detectPlugins(deps.fs, dir);
       const diagnosis = await diagnoseProject(deps.fs, dir, installed);
       const workspace = await findBriefWorkspace(deps.fs, dir, deps.warnAboutAncestorManifest);
@@ -302,9 +338,24 @@ export async function runCheckCommand(args: ParsedArgs, deps: ICheckDependencies
         args.flags['no-silence'] === true
           ? { findings, silenced: 0 }
           : await readSilence(deps.fs, dir, findings);
+      if (json) {
+        const entry = checkJsonProject({
+          dir,
+          ...(member === undefined ? {} : { member }),
+          workspaceMember: workspace !== undefined,
+          findings: result.findings,
+          silenced: result.silenced,
+          strict,
+        });
+        jsonProjects.push(entry);
+        return entry.errors > 0 ? EXIT_ERROR : EXIT_OK;
+      }
       if (!diagnosis.hasSeams && result.findings.length === 0)
         deps.log(`No CLI-owned seams in ${escapeName(dir)}; nothing to check.`);
-      const counts = renderCheckFindings(result.findings, deps.error, args.flags.strict === true);
+      const counts = renderCheckFindings(result.findings, deps.error, strict, {
+        seen,
+        member: workspace !== undefined,
+      });
       deps.log(
         `setu check: ${counts.errors} error(s), ${counts.warnings} warning(s), ${result.silenced} silenced in ${escapeName(dir)}.`,
       );
@@ -314,13 +365,14 @@ export async function runCheckCommand(args: ParsedArgs, deps: ICheckDependencies
   );
   // The workspace root's own brief is checked only when the run targets the
   // root; a member addressed directly checks its brief alone.
-  return Math.max(
-    code,
-    await workspaceRootBrief(
-      target,
-      args.flags.strict === true,
-      args.flags['no-silence'] === true,
-      deps,
-    ),
+  const rootCode = await workspaceRootBrief(
+    target,
+    strict,
+    args.flags['no-silence'] === true,
+    deps,
+    { seen, member: false },
+    json ? jsonProjects : undefined,
   );
+  if (json) deps.log(JSON.stringify(checkJsonDocument(jsonProjects), null, 2));
+  return Math.max(code, rootCode);
 }

@@ -353,7 +353,11 @@ it('V11-8 emits one located config warning and silences it by the config path', 
     };
     const h = harness(seed);
     expect(await h.run(['check'])).toBe(0);
-    expect(h.err.lines).toHaveLength(1);
+    expect(h.err.lines).toHaveLength(3);
+    expect(h.err.lines.slice(1)).toEqual([
+      '  Docs: https://setu-ts.dev/packages/cli/check-repairs/#setuw001',
+      '  Repair: node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setuw001',
+    ]);
     expect(h.err.text()).toContain(
       'warning setu.W001: could not classify setu.config.ts at line 2',
     );
@@ -555,16 +559,26 @@ it('walks members in manifest order, prefixes every line, takes the worst code, 
 
 it('refuses extra arguments and unsupported flags before any writes and documents both commands', async () => {
   for (const verb of ['check', 'sync']) {
-    for (const extra of [['extra'], ['--json']]) {
-      const h = harness();
-      expect(await h.run([verb, ...extra])).toBe(2);
-      expect(h.fs.writes).toEqual([]);
-    }
     const h = harness();
-    expect(await h.run([verb, '--help'])).toBe(0);
-    expect(await h.run([verb, '-h'])).toBe(0);
-    expect(h.log.text()).toContain(`Usage: setu ${verb}`);
+    expect(await h.run([verb, 'extra'])).toBe(2);
+    expect(h.fs.writes).toEqual([]);
+    if (verb === 'sync') {
+      const refused = harness();
+      expect(await refused.run(['sync', '--json'])).toBe(2);
+      expect(refused.fs.writes).toEqual([]);
+    }
+    const help = harness();
+    expect(await help.run([verb, '--help'])).toBe(0);
+    expect(await help.run([verb, '-h'])).toBe(0);
+    expect(help.log.text()).toContain(`Usage: setu ${verb}`);
   }
+  // --json is check's own flag now; sync still refuses it before any writes.
+  const sync = harness();
+  expect(await sync.run(['sync', '--json'])).toBe(2);
+  expect(sync.fs.writes).toEqual([]);
+  const check = harness();
+  expect(await check.run(['check', '--json'])).toBe(0);
+  expect(check.fs.writes).toEqual([]);
 });
 
 it('refuses a page value import as setu.E017 and lets .setu-ts/check.json silence it (M130 §3.7)', async () => {
@@ -612,6 +626,8 @@ it('warns on a stale agent brief, fails only under --strict, and silences by id'
   expect(h.err.lines.slice(start)).toEqual([
     'warning setu.W008: AGENTS.md holds a stale setu agents section; this CLI renders different content.',
     '  Run `setu agents` to rewrite it.',
+    '  Docs: https://setu-ts.dev/packages/cli/check-repairs/#setuw008',
+    '  Repair: node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setuw008',
   ]);
   expect(await h.run(['check', '--strict'])).toBe(1);
   await h.fs.mkdir('/app/.setu-ts', { recursive: true });
@@ -1016,4 +1032,434 @@ it('agrees with setu agents on workspace membership when the bounded reader refu
   );
   expect(await listedRun(['check', '--dir', 'apps/api', '--strict'])).toBe(0);
   expect(listedErr.text()).not.toContain('setu.W008');
+});
+
+it('prints the pointer lines once for two findings of one id', async () => {
+  const base = await diagnostics.diagnoseProject(createFakeFs(), '/app', new Set());
+  const spy = vi.spyOn(diagnostics, 'diagnoseProject');
+  try {
+    spy.mockResolvedValue({
+      ...base,
+      hasSeams: true,
+      findings: [
+        {
+          kind: 'artifact-skipped',
+          path: 'src/controllers/a.controller.ts',
+          missing: ['registerARoutes'],
+        },
+        {
+          kind: 'artifact-skipped',
+          path: 'src/controllers/b.controller.ts',
+          missing: ['registerBRoutes'],
+        },
+      ],
+    });
+    const h = harness();
+    expect(await h.run(['check'])).toBe(1);
+    expect(h.err.lines).toEqual([
+      'error setu.E001: Skipped src/controllers/a.controller.ts: it does not export registerARoutes, so it cannot be listed in the generated barrel and nothing registers it.',
+      '  Add that export to the file — or rename an existing one — or delete the file and run this schematic again.',
+      '  Docs: https://setu-ts.dev/packages/cli/check-repairs/#setue001',
+      '  Repair: node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setue001',
+      'error setu.E001: Skipped src/controllers/b.controller.ts: it does not export registerBRoutes, so it cannot be listed in the generated barrel and nothing registers it.',
+      '  Add that export to the file — or rename an existing one — or delete the file and run this schematic again.',
+    ]);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('prints one pointer pair per id when two ids are reported', async () => {
+  const base = await diagnostics.diagnoseProject(createFakeFs(), '/app', new Set());
+  const spy = vi.spyOn(diagnostics, 'diagnoseProject');
+  try {
+    spy.mockResolvedValue({
+      ...base,
+      hasSeams: true,
+      findings: [
+        {
+          kind: 'artifact-skipped',
+          path: 'src/controllers/a.controller.ts',
+          missing: ['registerARoutes'],
+        },
+        {
+          kind: 'manual-registration',
+          path: 'src/controllers/manual.controller.ts',
+          symbol: 'registerManualRoutes',
+          wiredIn: 'setu.config.ts',
+        },
+      ],
+    });
+    const h = harness();
+    expect(await h.run(['check'])).toBe(1);
+    expect(h.err.lines).toEqual([
+      'error setu.E001: Skipped src/controllers/a.controller.ts: it does not export registerARoutes, so it cannot be listed in the generated barrel and nothing registers it.',
+      '  Add that export to the file — or rename an existing one — or delete the file and run this schematic again.',
+      '  Docs: https://setu-ts.dev/packages/cli/check-repairs/#setue001',
+      '  Repair: node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setue001',
+      'error setu.E005: Skipped src/controllers/manual.controller.ts: registerManualRoutes is already registered by hand in setu.config.ts, so listing it in the generated barrel would register it twice.',
+      '  Remove the manual registration to let the barrel own it, or leave it as it is.',
+      '  Docs: https://setu-ts.dev/packages/cli/check-repairs/#setue005',
+      '  Repair: node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setue005',
+    ]);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('shares one pointer set across workspace members and prints the member repair path', async () => {
+  const base = await diagnostics.diagnoseProject(createFakeFs(), '/app', new Set());
+  const spy = vi.spyOn(diagnostics, 'diagnoseProject');
+  try {
+    spy.mockResolvedValue({
+      ...base,
+      hasSeams: true,
+      findings: [
+        {
+          kind: 'artifact-skipped',
+          path: 'src/controllers/bad.controller.ts',
+          missing: ['registerBadRoutes'],
+        },
+      ],
+    });
+    const seed = {
+      '/app/setu.workspace.json': JSON.stringify({
+        version: 1,
+        runtime: 'node',
+        basePort: 3000,
+        members: [
+          { name: 'a', port: 3000 },
+          { name: 'b', port: 3001 },
+        ],
+      }),
+      '/app/apps/a/package.json': '{}',
+      '/app/apps/b/package.json': '{}',
+    };
+    const h = harness(seed);
+    expect(await h.run(['check'])).toBe(1);
+    // Member a's first E001 carries the pointer pair in the member form;
+    // member b's E001 is the same id in the same invocation: no second pair.
+    expect(h.err.lines).toEqual([
+      'a: error setu.E001: Skipped src/controllers/bad.controller.ts: it does not export registerBadRoutes, so it cannot be listed in the generated barrel and nothing registers it.',
+      'a:   Add that export to the file — or rename an existing one — or delete the file and run this schematic again.',
+      'a:   Docs: https://setu-ts.dev/packages/cli/check-repairs/#setue001',
+      'a:   Repair: ../../node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setue001',
+      'b: error setu.E001: Skipped src/controllers/bad.controller.ts: it does not export registerBadRoutes, so it cannot be listed in the generated barrel and nothing registers it.',
+      'b:   Add that export to the file — or rename an existing one — or delete the file and run this schematic again.',
+    ]);
+    // A member addressed directly keeps the member repair form, without the prefix.
+    const direct = harness(seed);
+    expect(await direct.run(['check', '--dir', 'apps/a'])).toBe(1);
+    expect(direct.err.lines).toEqual([
+      'error setu.E001: Skipped src/controllers/bad.controller.ts: it does not export registerBadRoutes, so it cannot be listed in the generated barrel and nothing registers it.',
+      '  Add that export to the file — or rename an existing one — or delete the file and run this schematic again.',
+      '  Docs: https://setu-ts.dev/packages/cli/check-repairs/#setue001',
+      '  Repair: ../../node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setue001',
+    ]);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('a silenced first finding leaves the pointer to the next finding of that id', async () => {
+  const base = await diagnostics.diagnoseProject(createFakeFs(), '/app', new Set());
+  const spy = vi.spyOn(diagnostics, 'diagnoseProject');
+  try {
+    spy.mockResolvedValue({
+      ...base,
+      hasSeams: true,
+      findings: [
+        {
+          kind: 'artifact-skipped',
+          path: 'src/controllers/a.controller.ts',
+          missing: ['registerARoutes'],
+        },
+        {
+          kind: 'artifact-skipped',
+          path: 'src/controllers/b.controller.ts',
+          missing: ['registerBRoutes'],
+        },
+      ],
+    });
+    const h = harness({
+      '/app/package.json': '{}',
+      '/app/.setu-ts/check.json': JSON.stringify({
+        silence: [{ id: 'setu.E001', path: 'src/controllers/a.controller.ts' }],
+      }),
+    });
+    expect(await h.run(['check'])).toBe(1);
+    expect(h.err.lines).toEqual([
+      'error setu.E001: Skipped src/controllers/b.controller.ts: it does not export registerBRoutes, so it cannot be listed in the generated barrel and nothing registers it.',
+      '  Add that export to the file — or rename an existing one — or delete the file and run this schematic again.',
+      '  Docs: https://setu-ts.dev/packages/cli/check-repairs/#setue001',
+      '  Repair: node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setue001',
+    ]);
+    expect(h.log.lines.at(-1)).toBe('setu check: 1 error(s), 0 warning(s), 1 silenced in /app.');
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('renderCheckFindings without pointers prints exactly the historic lines', () => {
+  const finding = {
+    kind: 'module-inactive',
+    module: 'orders',
+    symbol: 'registerOrdersRoutes',
+    mode: 'functional',
+  } as const;
+  const historic = [
+    'error setu.E009: Module "orders" is not activated in src/modules/index.ts, so its routes are unreachable; add:',
+    "  import { registerOrdersRoutes } from './orders/index.ts';",
+    '  registerOrdersRoutes(router, services);',
+  ];
+  const without: string[] = [];
+  expect(renderCheckFindings([finding], (line) => without.push(line))).toEqual({
+    errors: 1,
+    warnings: 0,
+  });
+  expect(without).toEqual(historic);
+  const seen = new Set<string>();
+  const withPointers: string[] = [];
+  expect(
+    renderCheckFindings([finding], (line) => withPointers.push(line), false, {
+      seen,
+      member: false,
+    }),
+  ).toEqual({ errors: 1, warnings: 0 });
+  expect(withPointers).toEqual([
+    ...historic,
+    '  Docs: https://setu-ts.dev/packages/cli/check-repairs/#setue009',
+    '  Repair: node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setue009',
+  ]);
+  expect([...seen]).toEqual(['setu.E009']);
+});
+
+it('--json exits exactly as the text run and serializes the same findings', async () => {
+  const seed = {
+    '/app/package.json': '{}',
+    '/app/src/controllers/bad.controller.ts': 'export function registerBadRoutes() {}',
+    '/app/src/controllers/index.ts': '',
+    '/app/setu.config.ts': 'const x = globalThis;',
+  };
+  const text = harness(seed);
+  const textCode = await text.run(['check']);
+  expect(textCode).toBe(1);
+  const json = harness(seed);
+  expect(await json.run(['check', '--json'])).toBe(textCode);
+  expect(json.err.lines).toEqual([]);
+  expect(json.log.lines).toHaveLength(1);
+  expect(json.log.text()).not.toContain('setu check:');
+  expect(json.log.text()).not.toContain('No CLI-owned seams');
+  const doc = JSON.parse(json.log.lines[0]!) as {
+    version: number;
+    projects: {
+      dir: string;
+      member?: string;
+      errors: number;
+      warnings: number;
+      silenced: number;
+      findings: {
+        id: string;
+        severity: string;
+        path: string;
+        message: string;
+        lines: string[];
+        docsUrl: string;
+        repair: string;
+      }[];
+    }[];
+  };
+  expect(doc.version).toBe(1);
+  expect(doc.projects).toHaveLength(1);
+  const project = doc.projects[0]!;
+  expect(Object.keys(project)).toEqual(['dir', 'errors', 'warnings', 'silenced', 'findings']);
+  expect(project.dir).toBe('/app');
+  expect(project.errors).toBe(1);
+  expect(project.warnings).toBe(1);
+  expect(project.silenced).toBe(0);
+  expect(project.findings).toHaveLength(2);
+  expect(project.findings[0]!.id).toBe('setu.W001');
+  expect(project.findings[0]!.severity).toBe('warning');
+  expect(project.findings[0]!.path).toBe('setu.config.ts');
+  expect(project.findings[1]!.id).toBe('setu.E003');
+  expect(project.findings[1]!.severity).toBe('error');
+  expect(project.findings[1]!.path).toBe('src/controllers/index.ts');
+  expect(project.findings[1]!.docsUrl).toBe(
+    'https://setu-ts.dev/packages/cli/check-repairs/#setue003',
+  );
+  expect(project.findings[1]!.repair).toBe(
+    'node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setue003',
+  );
+  // Rebuilding the text transcript from the JSON fields reproduces the text
+  // run's finding lines exactly (the pointer lines are the only addition).
+  const rebuilt = project.findings.flatMap((f) => [
+    `${f.severity} ${f.id}: ${f.message}`,
+    ...f.lines,
+  ]);
+  expect(rebuilt).toEqual(text.err.lines.filter((line) => !/^ {2}(?:Docs|Repair): /.test(line)));
+  // A clean project exits 0 both ways, with an empty findings array.
+  const cleanText = harness();
+  expect(await cleanText.run(['check'])).toBe(0);
+  const cleanJson = harness();
+  expect(await cleanJson.run(['check', '--json'])).toBe(0);
+  expect(cleanJson.err.lines).toEqual([]);
+  expect(cleanJson.log.lines).toHaveLength(1);
+  const clean = JSON.parse(cleanJson.log.lines[0]!) as typeof doc;
+  expect(clean.projects).toEqual([
+    { dir: '/app', errors: 0, warnings: 0, silenced: 0, findings: [] },
+  ]);
+});
+
+it('--json --strict turns a warning into an error count and exit 1', async () => {
+  const seed = {
+    '/app/package.json': JSON.stringify({ dependencies: { '@setu-ts/mcp-plugin': '^0.12.0' } }),
+    '/app/setu.config.ts': 'export function createApp() {}',
+  };
+  const lax = harness(seed);
+  expect(await lax.run(['check', '--json'])).toBe(0);
+  const laxDoc = JSON.parse(lax.log.lines[0]!) as {
+    projects: { errors: number; warnings: number; findings: { severity: string }[] }[];
+  };
+  expect(laxDoc.projects[0]!.errors).toBe(0);
+  expect(laxDoc.projects[0]!.warnings).toBe(1);
+  expect(laxDoc.projects[0]!.findings[0]!.severity).toBe('warning');
+  const strict = harness(seed);
+  expect(await strict.run(['check', '--json', '--strict'])).toBe(1);
+  const strictDoc = JSON.parse(strict.log.lines[0]!) as typeof laxDoc;
+  expect(strictDoc.projects[0]!.errors).toBe(1);
+  expect(strictDoc.projects[0]!.warnings).toBe(0);
+  expect(strictDoc.projects[0]!.findings[0]!.severity).toBe('error');
+});
+
+it.each(['--json=x', '--json=1', '--json=false'])(
+  'refuses %s with exit 2 rather than guessing a format',
+  async (flag) => {
+    const h = harness();
+    expect(await h.run(['check', flag])).toBe(2);
+    expect(h.err.lines).toEqual(['--json takes no value: pass it bare, as setu check --json.']);
+    expect(h.log.lines).toEqual([]);
+    expect(h.fs.writes).toEqual([]);
+  },
+);
+
+it('workspace --json lists every member with its name and the root brief entry when stale', async () => {
+  const seed = {
+    '/app/setu.workspace.json': JSON.stringify({
+      version: 1,
+      runtime: 'node',
+      basePort: 3000,
+      members: [
+        { name: 'a', port: 3000 },
+        { name: 'b', port: 3001 },
+        { name: 'missing', port: 3002 },
+      ],
+    }),
+    '/app/apps/a/package.json': '{}',
+    '/app/apps/b/package.json': '{}',
+    '/app/apps/missing/package.json': '{}',
+  };
+  const h = harness(seed);
+  expect(await h.run(['agents', '--dir', '/app'])).toBe(0);
+  const rootBrief = h.fs.read('/app/AGENTS.md');
+  await h.fs.writeFile(
+    '/app/AGENTS.md',
+    new TextEncoder().encode(rootBrief.replace('## Commands', '## Commands (edited)')),
+  );
+  // The third member loses its manifest after the briefs are written: check
+  // refuses it before it is checked, and the refusal stays text on stderr.
+  await h.fs.rm('/app/apps/missing/package.json');
+  const base = await diagnostics.diagnoseProject(createFakeFs(), '/app', new Set());
+  const spy = vi.spyOn(diagnostics, 'diagnoseProject');
+  try {
+    spy.mockImplementation((_fs, dir) =>
+      Promise.resolve({
+        ...base,
+        hasSeams: true,
+        findings:
+          dir === '/app/apps/a'
+            ? [
+                {
+                  kind: 'artifact-skipped' as const,
+                  path: 'src/controllers/bad.controller.ts',
+                  missing: ['registerBadRoutes'],
+                },
+              ]
+            : [],
+      }),
+    );
+    const logStart = h.log.lines.length;
+    const errStart = h.err.lines.length;
+    expect(await h.run(['check', '--json'])).toBe(1);
+    // stdout holds exactly one parseable document; the refusal stays text on stderr.
+    expect(h.log.lines.slice(logStart)).toHaveLength(1);
+    expect(h.err.lines.slice(errStart)).toEqual([
+      'missing: /app/apps/missing is not a readable project (none).',
+    ]);
+    const doc = JSON.parse(h.log.lines.at(-1)!) as {
+      version: number;
+      projects: {
+        dir: string;
+        member?: string;
+        errors: number;
+        warnings: number;
+        silenced: number;
+        findings: { id: string; repair: string }[];
+      }[];
+    };
+    expect(doc.version).toBe(1);
+    expect(doc.projects.map((project) => project.dir)).toEqual([
+      '/app/apps/a',
+      '/app/apps/b',
+      '/app',
+    ]);
+    expect(doc.projects[0]!.member).toBe('a');
+    expect(doc.projects[0]!.errors).toBe(1);
+    expect(doc.projects[0]!.findings[0]!.id).toBe('setu.E001');
+    expect(doc.projects[0]!.findings[0]!.repair).toBe(
+      '../../node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setue001',
+    );
+    expect(doc.projects[1]!.member).toBe('b');
+    expect(doc.projects[1]!.findings).toEqual([]);
+    expect(Object.keys(doc.projects[2]!)).toEqual([
+      'dir',
+      'errors',
+      'warnings',
+      'silenced',
+      'findings',
+    ]);
+    expect(doc.projects[2]!.findings[0]!.id).toBe('setu.W008');
+    expect(doc.projects[2]!.findings[0]!.repair).toBe(
+      'node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setuw008',
+    );
+    // A member addressed directly: no member name, but the member repair form.
+    const directStart = h.log.lines.length;
+    expect(await h.run(['check', '--json', '--dir', 'apps/a'])).toBe(1);
+    expect(h.log.lines.slice(directStart)).toHaveLength(1);
+    const direct = JSON.parse(h.log.lines.at(-1)!) as typeof doc;
+    expect(direct.projects).toHaveLength(1);
+    expect(Object.keys(direct.projects[0]!)).toEqual([
+      'dir',
+      'errors',
+      'warnings',
+      'silenced',
+      'findings',
+    ]);
+    expect(direct.projects[0]!.findings[0]!.repair).toBe(
+      '../../node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setue001',
+    );
+    // Under --strict the root brief's warning counts as an error: the root
+    // entry carries the effective severity and the run exits 1.
+    const strictStart = h.log.lines.length;
+    expect(await h.run(['check', '--json', '--strict'])).toBe(1);
+    expect(h.log.lines.slice(strictStart)).toHaveLength(1);
+    const strict = JSON.parse(h.log.lines.at(-1)!) as typeof doc;
+    const root = strict.projects.at(-1)!;
+    expect(root.dir).toBe('/app');
+    expect(root.errors).toBe(1);
+    expect(root.warnings).toBe(0);
+    expect(root.findings[0]!.id).toBe('setu.W008');
+    expect(strict.projects[0]!.findings[0]!.id).toBe('setu.E001');
+  } finally {
+    spy.mockRestore();
+  }
 });

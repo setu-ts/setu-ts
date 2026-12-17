@@ -127,12 +127,14 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     // Two more since M131d: the `setu workspace build` and `deploy` shell fences.
     // One more since M138: the `setu workspace broker` / `rpc` shell fence.
     // One more since the credentials file: the `setu credentials init` shell fence.
-    total: 28,
+    // Two more since M144: the pointer-lines text fence and the `setu check --json`
+    // JSON example output in the wiring-check section.
+    total: 30,
     ts: 1,
     compile: 1,
     external: 0,
     pseudocode: 0,
-    skipped: 27,
+    skipped: 29,
   },
   'docs/plugin-architecture.md': {
     total: 17,
@@ -331,12 +333,14 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // M143l: docs/pages.md gains the PagePolicy intent example and the invite form
   // (+2 compiling).
   // Credentials file: +1 skipped shell fence in docs/cli.md (`setu credentials init`).
-  total: 376,
+  // M144: +2 skipped fences in docs/cli.md (the pointer-lines text fence and the
+  // `setu check --json` JSON example output).
+  total: 378,
   ts: 275,
   compile: 242,
   external: 33,
   pseudocode: 0,
-  skipped: 101,
+  skipped: 103,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {

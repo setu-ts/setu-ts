@@ -337,7 +337,7 @@ export interface MalformedRow {
  * @returns The span's inner text and the index just past its closing run, or
  * `null` when the run never closes
  */
-function readCodeSpan(
+export function readCodeSpan(
   row: string,
   start: number,
 ): { readonly inner: string; readonly next: number } | null {
@@ -385,6 +385,73 @@ function hasUnescapedPipe(text: string): boolean {
 }
 
 /**
+ * Splits a trimmed table row into its cells the way its author meant them,
+ * with the escape and code-span rules in one place:
+ *
+ * - a cell ends at every unescaped `|`;
+ * - a backslash escapes the next character — a pipe, a backtick, another
+ *   backslash — so the pair is one literal unit and no boundary or span run
+ *   can open inside it;
+ * - a code span of any backtick-run length is opaque, and an escaped pipe
+ *   inside one is unescaped in the cell, which is how a table renderer shows
+ *   it;
+ * - an unterminated span runs to the end of the row, so nothing after it can
+ *   open a cell.
+ *
+ * The caller trims whitespace; the leading and trailing pipes are dropped
+ * here, exactly as {@linkcode countCells} always read them.
+ *
+ * @param text - The trimmed row, with or without its outer pipes
+ * @returns The trimmed cells, at least one
+ * @since 0.14.0
+ */
+export function splitTableCells(text: string): readonly string[] {
+  let body = text;
+  if (body.startsWith('|')) {
+    body = body.slice(1);
+  }
+  // A trailing pipe is dropped whether or not it is escaped: an escaped one is
+  // the last cell's own content, and either reading leaves the count the same.
+  if (body.endsWith('|')) {
+    body = body.slice(0, -1);
+  }
+
+  const cells: string[] = [];
+  let current = '';
+  let index = 0;
+  while (index < body.length) {
+    const ch = body[index] as string;
+    if (ch === '\\') {
+      const next = body[index + 1];
+      current += next === '|' ? '|' : body.slice(index, index + 2);
+      index += 2;
+      continue;
+    }
+    if (ch === '`') {
+      const span = readCodeSpan(body, index);
+      if (span === null) {
+        current += body.slice(index);
+        break;
+      }
+      current += body.slice(index, span.next).replaceAll('\\|', '|');
+      index = span.next;
+      continue;
+    }
+    if (ch === '|') {
+      cells.push(current.trim());
+      current = '';
+      index += 1;
+      continue;
+    }
+    current += ch;
+    index += 1;
+  }
+
+  cells.push(current.trim());
+  return cells;
+}
+
+/**
  * Counts a row's cells the way its author intended them, treating each code
  * span as opaque.
  *
@@ -397,45 +464,13 @@ function hasUnescapedPipe(text: string): boolean {
  * question {@linkcode findMalformedTableRows} needs to decide whether a block
  * was meant to be a table at all.
  *
- * An unterminated span runs to the end of the line, so nothing after it can
- * open a cell.
+ * The rules live in {@linkcode splitTableCells}; this is its length.
  *
  * @param text - The trimmed row
  * @returns The cell count, at least 1
  */
-function countCells(text: string): number {
-  let body = text;
-  if (body.startsWith('|')) {
-    body = body.slice(1);
-  }
-  // A trailing pipe is dropped whether or not it is escaped: an escaped one is
-  // the last cell's own content, and either reading leaves the count the same.
-  if (body.endsWith('|')) {
-    body = body.slice(0, -1);
-  }
-
-  let cells = 1;
-  let index = 0;
-  while (index < body.length) {
-    if (body[index] === '\\') {
-      index += 2;
-      continue;
-    }
-    if (body[index] === '`') {
-      const span = readCodeSpan(body, index);
-      if (span === null) {
-        return cells;
-      }
-      index = span.next;
-      continue;
-    }
-    if (body[index] === '|') {
-      cells++;
-    }
-    index++;
-  }
-
-  return cells;
+export function countCells(text: string): number {
+  return splitTableCells(text).length;
 }
 
 /**

@@ -1020,6 +1020,10 @@ here.
   with an empty required box marked `x-setu-idempotency-key` sends a fresh UUID v4 from
   `crypto.getRandomValues` and empties the box again, a typed key is sent unchanged, and a declared
   key header stays unmarked as on develop) — complete (MR !35).
+- **Milestone 144** (`packages/cli` + `website/` + docs — agent guidance: a repair section per
+  `setu check` id in `skills/setu-check/SKILL.md` with a generated catalog, `Docs:`/`Repair:`
+  pointer lines in check, build and sync, `setu check --json`, wrong/right corrections in the brief,
+  and `llms.txt`/`llms-full.txt` on the website) — complete (MR !36).
 - **Next milestone** — Milestone 143, the `v0.13.0` smoke closeout: 248 rows in eighteen letters
   (M143a–M143r) cut into eight lanes that can be built in parallel sessions, all shipping in
   `0.14.0`; the first wave (M143a, b, c, i, o, p, q and r) is complete. The 2026-12-04 plugin gap

@@ -130,13 +130,21 @@ records the `0` exit this reverses. Explicit `--help` still prints the same list
 `setu agents` brief (`@setu-ts/cli`).
 
 `setu check` now reports `setu.W008` when an `AGENTS.md` brief's `setu agents` section differs from
-what this CLI renders — a difference only in the heading's version stamp passes. Under `--strict`
-the warning fails the run. The full-stack brief's rules text changed, so every existing full-stack
-brief now differs and `setu agents --check` exits `1` until it is refreshed. Run `setu agents` to
-rewrite the section; that is the only remedy for `setu agents --check`, which has no silences. Under
-`setu check` you can instead silence W008 in `.setu-ts/check.json`; the
-[CI recipe](./cli.md#wiring-check-setu-check-and-setu-sync) runs with `--strict --no-silence`, so
-silences do not help there.
+what this CLI renders (the heading's version stamp aside); `--strict` fails on it. Project and
+member briefs gain a `## Corrections` section and an `llms.txt` pointer, and the full-stack rules
+changed, so those briefs differ and `setu agents --check` exits `1` until `setu agents` rewrites
+them; that command has no silences. Under `setu check` you can instead silence W008 in
+`.setu-ts/check.json`; the [CI recipe](./cli.md#wiring-check-setu-check-and-setu-sync) runs with
+`--strict --no-silence`, so silences do not help there.
+
+### `setu check` and `setu sync` stderr gain two pointer lines
+
+**Who:** scripts that parse the findings `setu check`, `setu build` or `setu sync` print to stderr.
+
+The first finding of each id in a run now prints two more lines, `Docs:` and `Repair:`, indented two
+spaces after any `<member>: ` prefix. Skip a line that, once that prefix and the leading spaces are
+trimmed, starts with `Docs:` or `Repair:`, or read `setu check --json`, which prints the findings as
+data.
 
 ### `--dir` naming a file is refused
 

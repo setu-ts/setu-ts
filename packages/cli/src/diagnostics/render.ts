@@ -2,6 +2,7 @@
 import type { BarrelHoldReason } from './barrel-hold.ts';
 import type { Finding, ProjectDiagnosis } from './diagnose.ts';
 import { findingId, findingPath } from './ids.ts';
+import { findingDocsUrl, findingRepairPath } from './pointers.ts';
 import { STARTER_SEAMS, starterSeamLiteral } from '../templates/seam.ts';
 import { STARTER_ARMS } from '../utils/starter-arms.ts';
 import { deriveNames, escapeName } from '../utils/names.ts';
@@ -411,14 +412,52 @@ export function renderGenerateFindings(
   }
 }
 
-/** Prints sorted check findings and returns the effective error/warning counts. */
-export function renderCheckFindings(
+/**
+ * One check finding prepared for output: its identity, its id's own severity
+ * and its rendered lines split into the message and the fix hints. The text
+ * and `--json` paths share this preparation, so they sort, count and word
+ * every finding identically.
+ *
+ * @since 0.14.0
+ */
+export interface ICheckFindingView {
+  /** The finding this view renders. */
+  readonly finding: Finding;
+  /** The stable identity, for example `setu.E001`. */
+  readonly id: string;
+  /** The id's own severity; `--strict` promotes warnings only in the counts. */
+  readonly severity: 'error' | 'warning';
+  /**
+   * The first rendered line, with the ` (<barrel>)` suffix an unwired finding
+   * without `stop` carries.
+   */
+  readonly message: string;
+  /** The remaining rendered lines: the fix hints. */
+  readonly lines: readonly string[];
+}
+
+/**
+ * Sorts check findings and computes each one's identity, severity and rendered
+ * lines plus the effective error/warning counts — the one sort and
+ * severity/count computation behind `renderCheckFindings` and `setu check
+ * --json`.
+ *
+ * @param findings - The findings to prepare, in any order
+ * @param strict - Whether warnings count as errors
+ * @returns The sorted views and the effective error/warning counts
+ * @since 0.14.0
+ */
+export function prepareCheckFindings(
   findings: readonly Finding[],
-  error: (line: string) => void,
-  strict = false,
-): { readonly errors: number; readonly warnings: number } {
+  strict: boolean,
+): {
+  readonly views: readonly ICheckFindingView[];
+  readonly errors: number;
+  readonly warnings: number;
+} {
   let errors = 0;
   let warnings = 0;
+  const views: ICheckFindingView[] = [];
   for (const finding of [...findings].sort(
     (a, b) => findingPath(a).localeCompare(findingPath(b)) || a.kind.localeCompare(b.kind),
   )) {
@@ -427,10 +466,45 @@ export function renderCheckFindings(
     if (severity === 'error' || strict) errors++;
     else warnings++;
     const rendered = lines(finding);
-    error(
-      `${severity} ${id}: ${rendered[0]}${finding.kind === 'unwired' && finding.stop === undefined ? ` (${finding.barrel})` : ''}`,
-    );
-    for (const line of rendered.slice(1)) error(line);
+    views.push({
+      finding,
+      id,
+      severity,
+      message: `${rendered[0]}${finding.kind === 'unwired' && finding.stop === undefined ? ` (${finding.barrel})` : ''}`,
+      lines: rendered.slice(1),
+    });
+  }
+  return { views, errors, warnings };
+}
+
+/**
+ * Prints sorted check findings and returns the effective error/warning counts.
+ * With `pointers`, the first finding of an id not yet in `pointers.seen` is
+ * followed by its `Docs:` and `Repair:` lines and its id is added to the set,
+ * so one invocation prints each id's pointers once across every project it
+ * checks. Omitted, the output is exactly the historic transcript.
+ *
+ * @param findings - The findings to print, in any order
+ * @param error - The command's error channel
+ * @param strict - Whether warnings count as errors
+ * @param pointers - The invocation's shared seen-id set, and whether the repair path takes the workspace-member form
+ * @returns The effective error/warning counts
+ */
+export function renderCheckFindings(
+  findings: readonly Finding[],
+  error: (line: string) => void,
+  strict = false,
+  pointers?: { readonly seen: Set<string>; readonly member: boolean },
+): { readonly errors: number; readonly warnings: number } {
+  const { views, errors, warnings } = prepareCheckFindings(findings, strict);
+  for (const view of views) {
+    error(`${view.severity} ${view.id}: ${view.message}`);
+    for (const line of view.lines) error(line);
+    if (pointers !== undefined && !pointers.seen.has(view.id)) {
+      pointers.seen.add(view.id);
+      error(`  Docs: ${findingDocsUrl(view.id)}`);
+      error(`  Repair: ${findingRepairPath(view.id, pointers.member)}`);
+    }
   }
   return { errors, warnings };
 }

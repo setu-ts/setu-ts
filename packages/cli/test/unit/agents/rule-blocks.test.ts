@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { RULE_BLOCKS } from '../../../src/agents/rules.ts';
+import { CORRECTIONS } from '../../../src/agents/corrections.ts';
 import { ADDABLE } from '../../../src/commands/add.ts';
 import { agentFacts } from '../../fixtures/agent-facts.ts';
 import {
@@ -116,6 +117,23 @@ describe('composition-specific rule blocks', () => {
         allowed.add('createTestApplication');
       expect(identifierProblems(rule.text, allowed), rule.id).toEqual([]);
       expect(await checkFences(rule.id, rule.text, '.tmp/agent-rule-fences')).toBe(0);
+    }
+  });
+  it('checks correction identifiers against common and each pair’s required packages', async () => {
+    // The same export check the rules get; the right side's calls are compiled
+    // against the real packages by test/brief-fence-compiler.test.ts (tooling).
+    const packages = [...new Set(['common', ...CORRECTIONS.flatMap((c) => c.packages)])].map(
+      (p) => `packages/${p}`,
+    );
+    const inventory = await exportedIdentifiers(packages);
+    for (const entry of CORRECTIONS) {
+      const allowed = new Set(
+        ['common', ...entry.packages].flatMap((pkg) => [...inventory.get(`packages/${pkg}`)!]),
+      );
+      expect(
+        identifierProblems(`- Wrong: ${entry.wrong}. Right: \`${entry.right}\``, allowed),
+        entry.id,
+      ).toEqual([]);
     }
   });
   it('tells a functional project to read the validated value from the same validator instance', () => {

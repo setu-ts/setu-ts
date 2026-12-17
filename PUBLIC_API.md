@@ -13307,6 +13307,7 @@ setu add cache --dry-run                       # report the manifest edits, writ
 setu check                                     # exit 1 on an error finding; standalone or workspace
 setu check --strict                            # warnings fail too
 setu check --no-silence                        # ignore .setu-ts/check.json
+setu check --json                              # findings as one JSON document on stdout
 setu sync                                      # rewrite CLI-managed barrels and workspace files
 setu sync --dry-run                            # print the project or workspace files it would write
 

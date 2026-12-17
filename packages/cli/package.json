@@ -27,7 +27,11 @@
     "src",
     "README.md",
     "LICENSE",
-    "AGENT_CARD.md"
+    "AGENT_CARD.md",
+    "skills"
+  ],
+  "keywords": [
+    "tanstack-intent"
   ],
   "exports": {
     ".": {
