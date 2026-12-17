@@ -118,7 +118,7 @@ export function reportManifestProblem(
   return EXIT_ERROR;
 }
 
-/** What the member pass learned about the target, for the root brief pass. */
+/** What the member pass learned about the target, for the root pass that follows it (setu check's root brief, setu sync's root files). */
 export interface ICheckPassOutcome {
   /** The target classified as a workspace root. */
   workspaceRoot: boolean;
@@ -130,8 +130,8 @@ export interface ICheckPassOutcome {
  * Resolves one project or every member, preserving manifest order and output
  * prefixes. The run callback receives the member name only when the run
  * reached the project from a workspace root; a directly addressed project
- * receives `undefined`. When `outcome` is passed, its `workspaceRoot` is set
- * once `dir` classified as a workspace root, and its `manifestRefused` once the
+ * receives `undefined`. `outcome.workspaceRoot` is set once `dir` classified
+ * as a workspace root, and `outcome.manifestRefused` once the
  * workspace manifest itself was refused, so a later pass over the same manifest
  * neither re-detects the root nor reports the refusal a second time.
  */
@@ -140,7 +140,7 @@ export async function forEachProject(
   deps: ICheckDependencies,
   run: (dir: string, deps: ICheckDependencies, member?: string) => Promise<number>,
   command: string,
-  outcome?: ICheckPassOutcome,
+  outcome: ICheckPassOutcome,
 ): Promise<number> {
   const project = await detectProject(deps.fs, dir);
   if (project.kind === 'none') {
@@ -154,10 +154,10 @@ export async function forEachProject(
     return EXIT_ERROR;
   }
   if (project.kind === 'project') return run(dir, deps);
-  if (outcome !== undefined) outcome.workspaceRoot = true;
+  outcome.workspaceRoot = true;
   const read = await readWorkspaceManifest(deps.fs, dir);
   if (!read.ok) {
-    if (outcome !== undefined) outcome.manifestRefused = true;
+    outcome.manifestRefused = true;
     return reportManifestProblem(deps, dir, read.problem);
   }
   let code: number = EXIT_OK;

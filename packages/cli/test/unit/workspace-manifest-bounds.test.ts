@@ -539,6 +539,23 @@ describe('workspace brief and member walks surface filesystem failures', () => {
     },
   );
 
+  it.each([[['sync']], [['sync', '--dry-run']]])(
+    'reports a manifest %j refuses in the member pass once, as check does',
+    async (argv) => {
+      // Malformed JSON passes the link check and is refused by the member pass;
+      // the root pass must not read and report it a second time.
+      const malformed = new TextEncoder().encode('{ not json');
+      const checked = harness(() => undefined);
+      await checked.fs.writeFile(manifest, malformed);
+      await expect(checked.run(['check'])).resolves.toBe(1);
+      expect(checked.error.lines.length).toBeGreaterThan(0);
+      const h = harness(() => undefined);
+      await h.fs.writeFile(manifest, malformed);
+      await expect(h.run(argv)).resolves.toBe(1);
+      expect(h.error.lines).toEqual(checked.error.lines);
+    },
+  );
+
   it('reports a workspace root EACCES once when the first check pass cannot read it', async () => {
     const h = harness(() => denied);
     await expect(h.run(['check'])).resolves.toBe(1);
