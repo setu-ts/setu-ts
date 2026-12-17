@@ -163,6 +163,14 @@ docker compose -f docker/compose.yaml up --build
 NAMESPACE=acme WORKSPACE=acme envsubst < k8s/members.yaml | kubectl apply -f -
 ```
 
+The `kubectl apply` line alone fits a cluster already prepared. On a fresh cluster use
+`setu workspace deploy`, which creates the namespace, applies each `<member>-env` Secret and fills
+in the images. To apply by hand, first create the namespace (`kubectl create namespace acme`) and
+each member's Secret
+(`kubectl -n acme create secret generic <member>-env --from-env-file=k8s/secrets/<member>/.env`),
+and make the `<workspace>-<member>:dev` images available to the nodes. The Secret reference is
+optional, so a member without one starts with no secrets and its own secret checks stop it.
+
 They carry the findings on this page rather than repeating the mistakes: the build context is the
 workspace root, the base image tag is pinned, the user is numeric, the grace period is real because
 the generated entry handles `SIGTERM`, and the start writes no lockfile — so the generated
@@ -267,12 +275,15 @@ defaults.
 For production, keep the values in a secret manager —
 [Sealed Secrets](https://github.com/bitnami-labs/sealed-secrets) or
 [External Secrets](https://external-secrets.io/) — and have it create the same `<member>-env`
-Secret; the Deployments read it unchanged. The generated Compose stack reads each member's own
-`.env` through an optional `env_file`, so local values apply there too; the optional form
-(`required: false`) needs Docker Compose 2.24.0 or later. Compose follows a symbolic link there, so
-`setu check` refuses a linked member `.env`; it does not check `docker/compose.yaml` itself, which a
-branch can edit to name any host file — review a branch's `docker/` changes before running
-`docker compose up` on it.
+Secret; the Deployments read it unchanged. `setu workspace deploy` always owns `<member>-env`: it
+needs `k8s/secrets/<member>/.env` with every declared name and applies the Secret with
+`--force-conflicts`, overwriting the keys a secret manager wrote. With a secret manager, do not run
+`setu workspace deploy` against that namespace; build and push the images and apply
+`k8s/members.yaml` yourself. The generated Compose stack reads each member's own `.env` through an
+optional `env_file`, so local values apply there too; the optional form (`required: false`) needs
+Docker Compose 2.24.0 or later. Compose follows a symbolic link there, so `setu check` refuses a
+linked member `.env`; it does not check `docker/compose.yaml` itself, which a branch can edit to
+name any host file — review a branch's `docker/` changes before running `docker compose up` on it.
 
 A registry other than npm pins its tarball URLs in the lockfile: pass
 `--build-arg NPM_CONFIG_REGISTRY=<url>` (and `--network host` for one on `localhost`), with its
@@ -376,11 +387,12 @@ is copied as written, but fails the build if, with its references removed, it st
 starts an `.npmrc` comment and is dropped first; with a reference present the value cannot be
 parsed, so the characters are the rule), and any other value that is not a URL, fails the build, and
 so does any value holding a double quote or a backslash. Keep a registry token in an `_authToken`
-line: one placed in the URL's path is kept, because Deno files a package under its registry URL's
-host and path, so a step without the secret must resolve the same registries to find the cache. The
-runtime dependencies are fetched the same way, in a `fetch` stage the image never ships; the image's
-one install step bind-mounts that stage's cache, lockfile and registry settings, copies the cache
-in, installs `node_modules` from it, verifies the lockfile and fixes ownership in one layer
+line, never in the registry URL's path: a path is kept, because Deno files a package under its
+registry URL's host and path, so a step without the secret must resolve the same registries to find
+the cache, and a token there is written into the build cache and the shipped image's `/deno-dir`.
+The runtime dependencies are fetched the same way, in a `fetch` stage the image never ships; the
+image's one install step bind-mounts that stage's cache, lockfile and registry settings, copies the
+cache in, installs `node_modules` from it, verifies the lockfile and fixes ownership in one layer
 (`node_modules` hard-links into the cache, and a hard link cannot reach a lower layer). The frontend
 stage runs on `denoland/deno:debian-2.9.5` (Vite's native bundler binding has no musl build, so it
 cannot run on the Alpine image), copies only `build/` into the Alpine image before caching main.ts,
@@ -398,15 +410,16 @@ already mounts the optional secret `npmrc` at `/root/.npmrc`, as npm's own Docke
 `docker build --secret id=npmrc,src=.npmrc …`, or through the generated Compose file,
 `NPMRC="$(cat .npmrc)" docker compose -f docker/compose.yaml up --build`. In CI, set `NPMRC` from
 the CI's secret store rather than expanding it on a traced command line (`set -x` would print it).
-The secret exists only for that step, so it never reaches a layer, the history or the cache; without
-one the install runs as before. The mount needs BuildKit, Docker's default builder; the deprecated
-legacy builder (`DOCKER_BUILDKIT=0`) refuses it, and Podman/Buildah document the same `--secret`
-form. A Bun `bunfig.toml` is copied into the image, so it must name tokens through environment
-variables. Images run as numeric UID 1000. The generated-deploy gate exercises the Deno workspace
-(with a library under a root `nodeModulesDir: "auto"`), the Node workspace/library and standalone
-images, and a Bun workspace member importing a library, read-only with no external network.
-Full-stack images and the standalone Deno image have rendered shapes unit-tested; the gate does not
-build them.
+The secret exists only for that step, so an `_authToken` or other `.npmrc` credential never reaches
+a layer, the history or the cache; on Deno a token in a registry URL's path does (see above).
+Without the secret the install runs as before. The mount needs BuildKit, Docker's default builder;
+the deprecated legacy builder (`DOCKER_BUILDKIT=0`) refuses it, and Podman/Buildah document the same
+`--secret` form. A Bun `bunfig.toml` is copied into the image, so it must name tokens through
+environment variables. Images run as numeric UID 1000. The generated-deploy gate exercises the Deno
+workspace (with a library under a root `nodeModulesDir: "auto"`), the Node workspace/library and
+standalone images, and a Bun workspace member importing a library, read-only with no external
+network. Full-stack images and the standalone Deno image have rendered shapes unit-tested; the gate
+does not build them.
 
 The generated workspace Dockerfile uses node:24-alpine, selects a member with ARG MEMBER and starts
 with node --enable-source-maps dist/main.js from /srv/apps/${MEMBER}. Build with the workspace root

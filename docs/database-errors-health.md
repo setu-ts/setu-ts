@@ -80,9 +80,11 @@ also `409`; InnoDB rolls the victim's whole transaction back, so a retry is safe
 `0.11.0` outage runs are classified by one rule: if the server said the statement did not run, or
 the driver refused before sending it, the answer is `DatabaseUnavailableError` (`503`); if the
 connection dropped under a statement in flight, with no answer, it is `DatabaseTimeoutError`
-(`504`), because a write's outcome is then unknown.
+(`504`), because a write's outcome is then unknown. One exception: a bare `ECONNRESET`, `EPIPE` or
+`MongoNetworkError` also answers `503`, even for a write already sent (see below), so retry a write
+after a `503` only when it is idempotent.
 
-| Driver        | `503` (not applied)                                                                                                          | `504` (outcome unknown)                                                                       |
+| Driver        | `503` (not applied, for the signals listed)                                                                                  | `504` (outcome unknown)                                                                       |
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | node-postgres | SQLSTATE `57P01`; `Client has encountered a connection error and is not queryable`; `Client was closed and is not queryable` | `Connection terminated unexpectedly`                                                          |
 | Prisma 7      | `P1001`, `P2028`; under `P2039`/`P2010`, the adapter's `originalCode` `57P01` (pg) or `45028`, `45013`, `1053` (mariadb)     | `P1017`/`ConnectionClosed`, `P1008`/`SocketTimeout`; adapter `originalCode` `45009` (mariadb) |

@@ -432,11 +432,16 @@ ${wrapProse(
     'A broker variable set there (`REDIS_URL`, for one) overrides the `<member>-transport` default, ' +
     'because the Secret is listed after the ConfigMap. ' +
     'For production, keep the values in a secret manager (Sealed Secrets, External Secrets) and ' +
-    'create the same Secret from it.',
+    'create the same Secret from it, then apply the manifests by hand: `setu workspace deploy` ' +
+    'always applies `<member>-env` from the local file with `--force-conflicts`, overwriting the ' +
+    "manager's keys.",
 )}
 
 ${wrapProse(
-  '**By hand.** `${NAMESPACE}` and `${WORKSPACE}` are placeholders, not shell variables: fill ' +
+  '**By hand.** First create the namespace and each `<member>-env` Secret ' +
+    '(`kubectl -n <namespace> create secret generic <member>-env ' +
+    `--from-env-file=${K8S_DIR}/secrets/<member>/.env\`); deploy does both for you. ` +
+    '`${NAMESPACE}` and `${WORKSPACE}` are placeholders, not shell variables: fill ' +
     'them in, or pipe the file through `envsubst`:',
 )}
 

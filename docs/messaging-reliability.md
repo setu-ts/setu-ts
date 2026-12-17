@@ -381,6 +381,7 @@ const app = createApplication({
   plugins: [
     RuntimePlugin(),
     SchedulerPlugin(), // runs the relay every `relay.intervalMs`
+    // In-process only: a crash loses the outbox rows. Use a durable backend for the guarantee above.
     DatabasePlugin({ type: 'memory' }),
     MessagingPlugin({ outbox: { store: createDatabaseOutboxStore() } }),
   ],
@@ -1064,13 +1065,17 @@ const inbox = app.services.get<IInbox>(CAPABILITIES.INBOX);
 const broker = app.services.get<IMessageBroker>(CAPABILITIES.MESSAGING);
 
 for (const parked of await inbox.parked()) {
-  // `retry` deletes the parked marker and hands back the stored envelope.
+  // `retry` deletes the parked marker and hands back the stored envelope, the only copy left.
   const { topic, envelope } = await inbox.release(parked.rowId, 'retry');
   // Re-publish WITHOUT a deduplicationId: NATS and Service Bus would drop it
   // inside their de-duplication window.
   if (envelope !== undefined) await broker.publish(topic, envelope);
 }
 ```
+
+Release deletes the marker first, so if `broker.publish` fails or the process stops before it, the
+inbox keeps no copy: persist or log the returned envelope before publishing, and retry the publish
+from that copy.
 
 `release(rowId, 'discard')` keeps the marker as `discarded` with its envelope cleared, so
 redeliveries stay skipped. The inbox never re-runs a handler itself — that would bypass the
