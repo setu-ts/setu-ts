@@ -1161,7 +1161,8 @@ All notable changes to this project are documented here. The format follows
   unusable after the members were read, instead of skipping the root brief and passing.
 - **cli** (!MR) — `setu check` also fails with `Cannot read <path>: absent` when
   `setu.workspace.json` is deleted after the members were read in a workspace root whose
-  `package.json` or `deno.json` declares no workspaces, instead of passing without the root brief.
+  `package.json`, `deno.json` or `deno.jsonc` declares no workspaces, instead of passing without the
+  root brief.
 - **cli** (!34) — `setu sync` no longer re-points a module declaration's import into a folder whose
   name holds the import's quote, a backslash or a line break, which wrote that name into the file as
   source text; it names the folder in one line, and `setu check` reports the import as `setu.E015`.
