@@ -1030,12 +1030,14 @@ here.
   negotiation with 406, gateway handlers split by event name with acknowledgements, gRPC client
   interceptors, jittered retry defaults, OpenMetrics and OTLP metric export with exemplars,
   parent-based sampling, W3C baggage and database spans; security-audited) — complete (MR !37).
-- **Next milestone** — Milestone 143, the `v0.13.0` smoke closeout: 248 rows in eighteen letters
-  (M143a–M143r) cut into eight lanes that can be built in parallel sessions, all shipping in
-  `0.14.0`; the first wave (M143a, b, c, i, o, p, q and r) is complete. The 2026-12-04 plugin gap
-  hunt added 43 rows in four more letters, M143s–M143v, each in a lane of its own, and V13-324 and
-  V13-325 joined M143s on 2026-12-05 (293 rows in twenty-two letters and twelve parallel lanes in
-  all), and opened M147–M150 for the confirmed feature gaps.
+- **Milestone 143n** (docs + READMEs + agent cards + `PUBLIC_API.md` + the website + `cli` text —
+  documentation: the 30 V13/V12 rows, the CLI guide split into `docs/cli-*.md` pages with a trimmed
+  CLI README, the database, messaging and auth READMEs split into guide pages, README sections
+  ordered under a `check:docs` rule, a reworked `deployment.md` and a docs contents column on wide
+  screens) — complete (PR pending).
+- **Milestone 143** (the `v0.13.0` smoke closeout, 294 rows in twenty-two letters, M143a–M143v) —
+  complete with M143n.
+- **Next milestone** — the `v0.14.0` release: every M143 letter and M144–M152 are merged.
 
 ## Verification (run before declaring any work done)
 
