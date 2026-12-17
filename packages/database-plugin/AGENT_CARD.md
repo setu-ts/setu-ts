@@ -54,7 +54,7 @@ await db.transaction((uow) =>
 - Other types: prisma, drizzle, mongodb, dynamodb, cosmos, bigtable, custom.
 - `name` names a token; `readiness`: migrations.
 - `createDatabaseTenantRegistry()` feeds multi-tenancy `tenants`.
-- `findAll` filters, orders; `findPage` cursor-pages; no `orderBy`: key order (memory: UUIDs;
+- `findAll` filters/orders; `findPage` cursor-pages, by key without `orderBy` (memory: UUIDs;
   DynamoDB scan: none).
 - `encryption` encrypts fields; only `blindIndex` equality finds them; change events show
   `'[encrypted]'`.

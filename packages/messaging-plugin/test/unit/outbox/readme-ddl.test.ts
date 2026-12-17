@@ -4,9 +4,10 @@ import * as nodeFs from 'node:fs/promises';
  *
  * ONE copy of each schema exists, as a fixture in `database-plugin`: the
  * PostgreSQL file is applied by the real PostgreSQL suites and the SQLite/D1
- * file by the D1 test. This asserts each README embeds those files VERBATIM,
- * so a column renamed in the record cannot leave a README template that no
- * longer matches what the relay reads.
+ * file by the D1 test. This asserts the README or one of its
+ * `docs/<package>-*.md` guide pages embeds those files VERBATIM, so a column
+ * renamed in the record cannot leave a documented template that no longer
+ * matches what the relay reads.
  *
  * @module
  */

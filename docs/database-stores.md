@@ -255,7 +255,7 @@ await app.start();
 ```
 
 The write, the relay, its promise and the per-backend provisioning are documented in the
-[messaging-plugin README](./messaging-reliability.md#transactional-outbox).
+[messaging outbox guide](./messaging-reliability.md#transactional-outbox).
 
 The factory resolves `CAPABILITIES.DATABASE` in `onInit`, so the two plugins may be registered in
 either order. Options: `entity` (default `'Outbox'`) and `database`, which selects a named
@@ -378,7 +378,7 @@ as a marker in the SAME transaction as the handler's writes, and hands the handl
 transaction's unit of work.
 
 The delivery path, its promise, the failure and parking policy and the per-backend notes are
-documented in the [messaging-plugin README](./messaging-reliability.md#consumer-inbox).
+documented in the [messaging inbox guide](./messaging-reliability.md#consumer-inbox).
 
 The factory resolves `CAPABILITIES.DATABASE` (or `database.<name>` with `database`) in `onInit`.
 Options: `entity` (default `'Inbox'`) and `database`. The handlers must write to that database: the

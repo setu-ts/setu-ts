@@ -2293,11 +2293,12 @@ describe('the generated report job', () => {
         });
       }
 
-      /** Resolves with the next inbound frame. */
+      /** Resolves with the next inbound frame, past the plugin's `'ping'` heartbeat. */
       function nextMessage(socket: WebSocket): Promise<string> {
         return new Promise((resolve, reject) => {
           const timer = setTimeout(() => reject(new Error('timed out waiting for message')), 5000);
           socket.onmessage = (event: MessageEvent) => {
+            if (String(event.data) === 'ping') return;
             clearTimeout(timer);
             resolve(String(event.data));
           };

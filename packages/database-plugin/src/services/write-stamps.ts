@@ -44,7 +44,8 @@ import type { WriteStampOptions } from '../interfaces/index.ts';
 /**
  * The form a stamp's timestamp is written in: a `Date` (the default), an
  * ISO-8601 string, or epoch milliseconds. D1's `bind()` takes primitives, so
- * a D1 deployment needs one of the last two (the README says so).
+ * a D1 deployment needs one of the last two (`docs/database-transactions.md`
+ * says so).
  *
  * @internal
  * @since 0.14.0

@@ -162,15 +162,15 @@ Precondition field names must be non-empty and may not start with `$`, contain a
 
 `FindOptions` fields:
 
-| Field     | Type                             | Meaning                                                                               |
-| --------- | -------------------------------- | ------------------------------------------------------------------------------------- |
-| `where`   | `Record<string, unknown>`        | Equality conditions                                                                   |
-| `filter`  | `FilterExpression`               | Portable expression conjoined with `where`                                            |
-| `orderBy` | `Record<string, OrderDirection>` | Field directions (`'asc'` / `'desc'`); without it, the entity's key columns ascending |
-| `limit`   | `number`                         | Maximum results                                                                       |
-| `offset`  | `number`                         | Results to skip                                                                       |
-| `select`  | `readonly string[]`              | Projected fields                                                                      |
-| `cursor`  | `string`                         | Continuation position for `findPage`                                                  |
+| Field     | Type                             | Meaning                                                                                                                              |
+| --------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `where`   | `Record<string, unknown>`        | Equality conditions                                                                                                                  |
+| `filter`  | `FilterExpression`               | Portable expression conjoined with `where`                                                                                           |
+| `orderBy` | `Record<string, OrderDirection>` | Field directions (`'asc'` / `'desc'`); without it, `findAll` has no guaranteed order (`findPage` sorts by the key columns ascending) |
+| `limit`   | `number`                         | Maximum results                                                                                                                      |
+| `offset`  | `number`                         | Results to skip                                                                                                                      |
+| `select`  | `readonly string[]`              | Projected fields                                                                                                                     |
+| `cursor`  | `string`                         | Continuation position for `findPage`                                                                                                 |
 
 `PageOptions` is an alias of `FindOptions`. `findPage` refuses a cursor with a non-zero offset with
 `PageNormalizationError`; `findAll` is the offset/limit path and does not consume a cursor. See the
