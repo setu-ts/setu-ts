@@ -23,10 +23,11 @@ import {
   mergedPullRequests,
   parseMergeCommit,
   parseMergeSubject,
-  parseSquashSubject,
+  parseSquashCommit,
   requiredToken,
   runGit,
   splitSections,
+  titleMilestone,
 } from '../../scripts/changelog-prs.ts';
 import { run } from '../../scripts/lib/run.ts';
 
@@ -326,15 +327,31 @@ describe('GitLab merge requests', () => {
 });
 
 describe('GitHub squash merges', () => {
-  it('reads the PR number and title from a squash subject, and nothing else', () => {
-    expect(parseSquashSubject('feat: HTTP, protocols and observability (M150) (#640)')).toEqual({
-      number: 640,
-      branch: '',
-      title: 'feat: HTTP, protocols and observability (M150)',
-    });
-    expect(parseSquashSubject('fix(sdk): retry once')).toBeNull();
-    expect(parseSquashSubject('fix(sdk): see #640 for the cause')).toBeNull();
-    expect(parseSquashSubject('fix(sdk): retry once (#640) again')).toBeNull();
+  it('reads the PR number and title from a commit GitHub squashed, and nothing else', () => {
+    const github = 'noreply@github.com';
+    expect(
+      parseSquashCommit('feat: HTTP, protocols and observability (M150) (#640)', github),
+    ).toEqual({ number: 640, branch: '', title: 'feat: HTTP, protocols and observability (M150)' });
+    expect(parseSquashCommit('fix(sdk): retry once', github)).toBeNull();
+    expect(parseSquashCommit('fix(sdk): see #640 for the cause', github)).toBeNull();
+    expect(parseSquashCommit('fix(sdk): retry once (#640) again', github)).toBeNull();
+    // A branch commit naming an issue (PR #598's branch carried `(#575)` commits) is not a PR.
+    expect(
+      parseSquashCommit(
+        'fix(deps): refresh the lockfile (#575)',
+        'dkpaul91@users.noreply.github.com',
+      ),
+    ).toBeNull();
+  });
+
+  it('reads a milestone only from a `feat` title, as a scope or a parenthesised tag', () => {
+    expect(titleMilestone('feat(m139g): capability lookups typed by their token')).toBe('139g');
+    expect(titleMilestone('feat(cli,m143k,sdk): prompts and briefs')).toBe('143k');
+    expect(titleMilestone('feat: HTTP, protocols and observability (M150)')).toBe('150');
+    expect(titleMilestone('feat(cli,sdk)!: break it (M111e1)')).toBe('111e1');
+    expect(titleMilestone('fix(m150): a follow-up')).toBeUndefined();
+    expect(titleMilestone('fix: a follow-up (M150)')).toBeUndefined();
+    expect(titleMilestone('feat(cli): no milestone')).toBeUndefined();
   });
 
   it('reads a milestone from the title, and asks any other squash for its `#N`', () => {
@@ -345,12 +362,14 @@ describe('GitHub squash merges', () => {
       changedPaths: paths,
     });
     expect(requiredToken(squash('feat: protocols (M150)', []))).toBe('M150');
+    expect(requiredToken(squash('feat(m139g): typed lookups', []))).toBe('M139g');
     expect(requiredToken(squash('feat: split part (M111e1)', []))).toBe('M111e1');
+    expect(requiredToken(squash('fix(m150): a follow-up', ['packages/sdk/src/a.ts']))).toBe('#640');
     expect(requiredToken(squash('fix: retry once', ['packages/sdk/src/client.ts']))).toBe('#640');
     expect(requiredToken(squash('fix: retry once', ['docs/cli.md']))).toBeNull();
-    // Only a bare `(M<id>)` names the milestone; a prose mention does not.
+    // A prose mention of a milestone names none.
     expect(
-      requiredToken(squash('fix: an M143h follow-up (M143h review)', ['packages/sdk/src/a.ts'])),
+      requiredToken(squash('feat: an M143h follow-up (M143h review)', ['packages/sdk/src/a.ts'])),
     ).toBe('#640');
   });
 
@@ -366,7 +385,7 @@ describe('GitHub squash merges', () => {
     expect(describeFindings(result)[0]).toContain('PR #640 (fix: retry once)');
   });
 
-  it("lists squash commits after merges, one PR per number with every commit's paths", async () => {
+  it('lists the commits GitHub squashed after the merges, each PR once', async () => {
     const calls: string[][] = [];
     const git = (args: readonly string[]): Promise<string> => {
       calls.push([...args]);
@@ -376,10 +395,11 @@ describe('GitHub squash merges', () => {
       if (args[0] === 'log') {
         return Promise.resolve(
           [
-            'aaa\x1ffeat: protocols (M150) (#640)',
-            'bbb\x1ffix(sdk): retry once (#641)',
-            'ccc\x1fchore: a branch commit with no number',
-            'ddd\x1ffix(sdk): the same fix, a second commit (#641)',
+            'aaa\x1fnoreply@github.com\x1ffeat: protocols (M150) (#640)',
+            'bbb\x1fnoreply@github.com\x1ffix(sdk): retry once (#641)',
+            'ccc\x1fnoreply@github.com\x1fchore: a commit with no number',
+            'ddd\x1fme@example.invalid\x1ffix(sdk): a branch commit naming issue (#641)',
+            'eee\x1fnoreply@github.com\x1ffix(sdk): retry once (#641)',
             '',
           ].join('\n'),
         );
@@ -399,10 +419,15 @@ describe('GitHub squash merges', () => {
         number: 641,
         branch: '',
         title: 'fix(sdk): retry once',
-        changedPaths: ['packages/bbb/src/a.ts', 'packages/ddd/src/a.ts'],
+        changedPaths: ['packages/bbb/src/a.ts', 'packages/eee/src/a.ts'],
       },
     ]);
-    expect(calls).toContainEqual(['log', '--no-merges', '--format=%H%x1f%s', 'v0.13.0..HEAD']);
+    expect(calls).toContainEqual([
+      'log',
+      '--no-merges',
+      '--format=%H%x1f%ce%x1f%s',
+      'v0.13.0..HEAD',
+    ]);
   });
 });
 
@@ -568,7 +593,7 @@ describe('runGit (real subprocess)', () => {
 });
 
 describe('a GitHub squash merge into develop (real git)', () => {
-  it('counts the PR by its `(#N)` subject, with the paths of that one commit', async () => {
+  it('counts the commit GitHub squashed by its `(#N)`, and not a merged branch commit naming one', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'changelog-github-squash-'));
     const env: NodeJS.ProcessEnv = Object.fromEntries(
       Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')),
@@ -604,11 +629,25 @@ describe('a GitHub squash merge into develop (real git)', () => {
       await git(['add', '.']);
       await git(['commit', '-q', '-m', 'chore: start']);
       await git(['tag', 'v0.13.0']);
-      // GitHub's squash: one commit on develop titled `<PR title> (#N)`, and no merge commit.
+      // GitHub's squash: one commit on develop, committed by GitHub and titled `<PR title> (#N)`.
       await mkdir(join(dir, 'packages/sdk/src'), { recursive: true });
       await writeFile(join(dir, 'packages/sdk/src/client.ts'), 'export {};\n');
       await git(['add', '.']);
-      await git(['commit', '-q', '-m', 'fix(sdk): retry once (#641)']);
+      await git([
+        '-c',
+        'user.email=noreply@github.com',
+        'commit',
+        '-q',
+        '-m',
+        'fix(sdk): retry once (#641)',
+      ]);
+      // A hotfix-style branch merged with a merge commit, whose own commit names issue #575.
+      await git(['checkout', '-q', '-b', 'hotfix']);
+      await writeFile(join(dir, 'packages/sdk/src/other.ts'), 'export {};\n');
+      await git(['add', '.']);
+      await git(['commit', '-q', '-m', 'fix(sdk): guard the other path (#575)']);
+      await git(['checkout', '-q', 'develop']);
+      await git(['merge', '-q', '--no-ff', 'hotfix', '-m', 'chore: merge the hotfix locally']);
 
       const { merged } = await mergedPullRequests(git);
       expect(merged).toEqual([

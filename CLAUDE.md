@@ -1094,11 +1094,11 @@ grant.
 
 **A milestone that adds or changes a package ALSO runs the publish gates — the four above cannot see
 a publish-blocking defect.** `release:publish --dry-run` runs for every change to a package;
-`release:verify` runs only when a package is added or removed or a package manifest (`package.json`)
-changes, and always on a release branch against its new version (maintainer decision 2026-12-06: on
-a feature branch the packages still carry the last release's version, so its version,
-CHANGELOG-section and merged-request checks only re-confirm that release, and it never tests what
-the code does).
+`release:verify` runs locally only when a package is added or removed or a package manifest
+(`package.json`) changes (CI's publish dry-run job runs it on every PR anyway), and always on a
+release branch against its new version (maintainer decision 2026-12-06: on a feature branch the
+packages still carry the last release's version, so its version, CHANGELOG-section and
+merged-request checks only re-confirm that release, and it never tests what the code does).
 
 ```bash
 pnpm run release:publish --dry-run  # pack, packed-manifest rules, npm lookup and publish dry run
@@ -1374,15 +1374,21 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   SQUASH-merged, so it lands as one commit whose subject GitHub writes as `<PR title> (#N)`; the
   branch keeps its full history on the PR. The squash commit message is the PR title in
   conventional-commit form, at most 100 words, with no attribution lines (maintainer decisions
-  2026-12-03 and 2026-12-17): `gh pr merge <N> --squash --subject "<title> (#<N>)" --body ""`. A
-  release PR into `main`, a hotfix, and every back-merge `main` → `develop` merge with a MERGE
-  COMMIT and are NEVER squashed (the `main` ruleset refuses squash and rebase), because squashing
-  them rewrites the history `develop` and `main` must share. The release flow is
-  `docs/releasing.md`'s: cut `release/vX.Y.Z` from `develop`, PR it into `main` with a merge commit,
-  tag that merge commit, then open a back-merge PR `main` → `develop`, also as a merge commit, so
-  the release's version-bump commits reach `develop`. A defect in a PUBLISHED release that cannot
-  wait for the next one goes on `hotfix/[issue]-[description]` cut from `main`, PRs into `main`,
-  ships as a patch release, and back-merges the same way.
+  2026-12-03 and 2026-12-17):
+  `gh pr merge <N> --squash --match-head-commit <full sha> --subject "<title> (#<N>)" --body ""`,
+  where `--match-head-commit` refuses the merge if the head moved after the evidence. Merge with
+  that command, not the web UI button: the button's default squash title and body (the commit
+  subject for a one-commit PR, and every commit message as the body) follow other rules. A milestone
+  PR's title ends with its milestone in parentheses, `feat: … (M151)`, because a squash commit names
+  no branch and `release:verify` reads the milestone from the title. A release PR into `main`, a
+  hotfix, and every back-merge `main` → `develop` merge with a MERGE COMMIT and are NEVER squashed
+  (the `main` ruleset refuses squash and rebase), because squashing them rewrites the history
+  `develop` and `main` must share. The release flow is `docs/releasing.md`'s: cut `release/vX.Y.Z`
+  from `develop`, PR it into `main` with a merge commit, tag that merge commit, then open a
+  back-merge PR `main` → `develop`, also as a merge commit, so the release's version-bump commits
+  reach `develop`. A defect in a PUBLISHED release that cannot wait for the next one goes on
+  `hotfix/[issue]-[description]` cut from `main`, PRs into `main`, ships as a patch release, and
+  back-merges the same way.
 - **Every new task starts in a new worktree** —
   `git worktree add -b <branch> .claude/worktrees/<name> origin/develop` (`origin/main` for a
   hotfix), then work only inside it. The main checkout stays on `develop` and is never edited; a
@@ -1458,9 +1464,11 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   - **every GitHub CI job is green** — not only the checks the rulesets require: `ci.yml` (the Node
     shards and merged CLI coverage, the Deno lane, boundary compatibility, the Node build, browser,
     Docker/Kubernetes, the publish dry run with `release:verify` and `check:versions`, the
-    dependency audit, and the `main` branch tree), plus `website.yml` and `compat.yml` where their
-    paths changed. Run `pnpm run ci:local` (or the shards the change touches) before the push, so
-    the push is not the first run;
+    dependency audit, and the `main` branch tree; `deno-view-plugin-resolution` installs the
+    published view plugin from npm, so it checks a release rather than the branch, and a failure
+    there is reported, not fixed in the PR), plus `website.yml` and `compat.yml` where their paths
+    changed. Run `pnpm run ci:local` (or the shards the change touches) before the push, so the push
+    is not the first run;
   - and its description carries what CI cannot run: the clean CodeRabbit CLI run with its findings
     table (`cr_cli.ts summary`, or the same table written by hand without the wrapper) — on the
     head, or on the earlier commit whose run returned no findings, which ends CodeRabbit on the

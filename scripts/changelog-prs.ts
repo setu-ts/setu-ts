@@ -28,8 +28,8 @@
  * represented by its PR number, `#<n>`, or on GitLab by its merge request
  * number, `!<n>`, which the entry must name. A PR squash-merged into `develop`
  * has no merge commit: GitHub writes it as one commit titled `<title> (#<n>)`,
- * which names no branch, so its milestone is read from the `(M<id>)` its title
- * carries instead. A PR that
+ * which names no branch, so its milestone is read from its `feat` title instead
+ * (`feat(m139g): …` or `feat: … (M150)`). A PR that
  * touched no `src/` is exempt: a documentation, CI or plan change carries no
  * release note. The release's own PR (`release/v<version>`) is exempt too: its
  * `src/` changes are the version bump, the section it would have to name itself
@@ -114,8 +114,15 @@ const GITLAB_MERGE_REQUEST = /^See merge request \S+!(\d+)$/gm;
 /** Matches a GitHub squash-commit subject: `<PR title> (#<n>)`. */
 const SQUASH_SUBJECT = /^(.+) \(#(\d+)\)$/;
 
-/** The milestone a squash commit's PR title names: `feat: … (M150)`, `(M143n)`, `(M111e1)`. */
-const TITLE_MILESTONE = /\(M(\d+(?:[a-z]\d?)?)\)/i;
+/** A `feat` PR title and its scope list: `feat: …`, `feat(m139g): …`, `feat(cli,sdk)!: …`. */
+const FEAT_TITLE = /^feat(?:\(([^)]*)\))?!?:/;
+
+/** A milestone id, as a scope (`m139g`) or as the title's parenthesised tag (`(M150)`). */
+const MILESTONE_ID = /^m(\d+(?:[a-z]\d?)?)$/i;
+const TITLE_MILESTONE_TAG = /\(M(\d+(?:[a-z]\d?)?)\)/i;
+
+/** The committer GitHub writes on a commit it made itself, as a squash merge is. */
+const GITHUB_COMMITTER = 'noreply@github.com';
 
 /**
  * A milestone feature branch: `feat/m103-…`, `feat/m101d-…`, `feat/M70h-…`, and a lettered milestone
@@ -172,13 +179,20 @@ export function parseMergeCommit(subject: string, body: string): MergedPullReque
 }
 
 /**
- * Parses one non-merge commit subject into the PR GitHub squash-merged it from, or `null` for a
- * commit whose subject does not end in `(#<n>)`.
+ * Parses one non-merge commit into the PR GitHub squash-merged it from, or `null` for any other
+ * commit. Only a commit GitHub itself committed counts: a branch commit whose subject happens to end
+ * in `(#<n>)` (an issue number, as on PR #598's branch) is not a pull request, and a hotfix or
+ * release PR merged with a merge commit keeps such commits in the range.
  *
  * @param subject - The commit subject line
+ * @param committerEmail - The commit's committer email
  * @returns The number and the PR title (with an empty branch), or `null`
  */
-export function parseSquashSubject(subject: string): MergedPullRequestRef | null {
+export function parseSquashCommit(
+  subject: string,
+  committerEmail: string,
+): MergedPullRequestRef | null {
+  if (committerEmail !== GITHUB_COMMITTER) return null;
   const match = SQUASH_SUBJECT.exec(subject);
   if (match === null) return null;
   return { number: Number(match[2]), branch: '', title: match[1] };
@@ -273,9 +287,27 @@ export function shippingSection(
 export function requiredToken(pr: MergedPullRequest, version?: string): string | null {
   if (version !== undefined && pr.branch === `release/v${version}`) return null;
   if (pr.branch === 'main' || BACK_MERGE_BRANCH.test(pr.branch)) return null;
-  const milestone = MILESTONE_BRANCH.exec(pr.branch) ?? TITLE_MILESTONE.exec(pr.title ?? '');
-  if (milestone !== null) return `M${milestone[1]}`;
+  const milestone = MILESTONE_BRANCH.exec(pr.branch)?.[1] ?? titleMilestone(pr.title ?? '');
+  if (milestone !== undefined) return `M${milestone}`;
   return pr.changedPaths.some((path) => PUBLISHED_SOURCE.test(path)) ? mergeReference(pr) : null;
+}
+
+/**
+ * The milestone a squash-merged PR's title names, read only from a `feat` title (as only a
+ * `feat/m…` branch names one): a scope that is a milestone id (`feat(m139g): …`), else a
+ * parenthesised tag (`feat: … (M150)`).
+ *
+ * @param title - The PR title
+ * @returns The milestone id without its `M`, or `undefined`
+ */
+export function titleMilestone(title: string): string | undefined {
+  const feat = FEAT_TITLE.exec(title);
+  if (feat === null) return undefined;
+  const scoped = (feat[1] ?? '')
+    .split(',')
+    .map((scope) => MILESTONE_ID.exec(scope.trim())?.[1])
+    .find((id) => id !== undefined);
+  return scoped ?? TITLE_MILESTONE_TAG.exec(title)?.[1];
 }
 
 /** Whether `token` appears in `text` as a whole identifier. */
@@ -393,13 +425,17 @@ export async function mergedPullRequests(
     if (parsed === null) continue;
     merged.push({ ...parsed, changedPaths: await changedPaths(git, hash ?? '') });
   }
-  // A squash-merged PR is one ordinary commit. Its number is read once: a branch commit whose
-  // subject happens to end in the same `(#<n>)` adds its paths to that PR instead of a second one.
-  const squashLog = await git(['log', '--no-merges', '--format=%H%x1f%s', `${previousTag}..HEAD`]);
+  // A squash-merged PR is one commit GitHub committed. Each number is read once.
+  const squashLog = await git([
+    'log',
+    '--no-merges',
+    '--format=%H%x1f%ce%x1f%s',
+    `${previousTag}..HEAD`,
+  ]);
   const squashed = new Map<number, MergedPullRequest>();
   for (const line of squashLog.split('\n')) {
-    const [hash, subject] = line.split('\x1f');
-    const parsed = parseSquashSubject(subject ?? '');
+    const [hash, committer, subject] = line.split('\x1f');
+    const parsed = parseSquashCommit(subject ?? '', committer ?? '');
     if (parsed === null) continue;
     const paths = await changedPaths(git, hash ?? '');
     const earlier = squashed.get(parsed.number);
