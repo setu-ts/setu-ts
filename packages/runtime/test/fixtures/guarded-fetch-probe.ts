@@ -208,6 +208,58 @@ const withHangBound = services.createGuardedFetch!({
   });
 }
 
+// A request body whose pull enqueues synchronously cannot starve the bound:
+// the drain yields to the timer queue, so the timeout still fires.
+const withSyncPullBound = services.createGuardedFetch!({
+  trustedOrigins: [`http://127.0.0.1:${loop4.port}`],
+  timeoutMs: 1000,
+  maxRequestBytes: 1_073_741_824,
+});
+{
+  const before = loop4.requests();
+  const syncPullBody = new ReadableStream<Uint8Array>({
+    pull(controller2) {
+      controller2.enqueue(new Uint8Array(65_536));
+    },
+  });
+  let rejection: unknown;
+  try {
+    // `duplex` is required by undici for a stream body; the DOM types omit it.
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      body: syncPullBody,
+      duplex: 'half',
+    };
+    await withSyncPullBound(`http://127.0.0.1:${loop4.port}/sync-pull`, init);
+  } catch (error) {
+    rejection = error;
+  }
+  emit({
+    case: 'sync-pull-body',
+    timedOut: (rejection as { name?: string } | undefined)?.name === 'TimeoutError',
+    saw: loop4.requests() - before,
+  });
+}
+
+// A URL the parser refuses is rejected with fixed text carrying nothing of
+// the input.
+{
+  const before = loop4.requests();
+  let rejection: unknown;
+  try {
+    await guarded('http://u:pw@host:99999/p?q=s');
+  } catch (error) {
+    rejection = error;
+  }
+  const message = (rejection as { message?: string } | undefined)?.message ?? '';
+  emit({
+    case: 'invalid-url',
+    typeError: (rejection as { name?: string } | undefined)?.name === 'TypeError',
+    clean: message === 'Invalid URL' && !JSON.stringify(rejection).includes('q=s'),
+    saw: loop4.requests() - before,
+  });
+}
+
 // A 302 from the listener is refused, status carried.
 loop4.setMode('redirect');
 await expectRefused('redirect-302', withTrustedOrigin, `http://127.0.0.1:${loop4.port}/redirect`);

@@ -268,10 +268,11 @@ unicast inside `2000::/3`, IPv4-mapped addresses judged as IPv4. A name whose DN
 public and refused addresses is refused whole.
 
 `GuardedFetchOptions` has `trustedOrigins` (exact origins that skip the address check only),
-`timeoutMs` (default 30_000, the whole-request bound), `maxResponseBytes` (default 1_048_576) and
-`resolver` (an `IDnsResolver` answering the lookup, e.g. one from `createDnsResolver`). Invalid
-values throw `RangeError` at creation. Refusals reject with `OutboundRequestRefusedError` (`reason`:
-`'protocol'`, `'address'`, `'redirect'`, `'response-too-large'`); a timeout rejects with the
+`timeoutMs` (default 30_000, the whole-request bound), `maxResponseBytes` (default 1_048_576),
+`maxRequestBytes` (default 1_048_576) and `resolver` (an `IDnsResolver` answering the lookup, e.g.
+one from `createDnsResolver`). Invalid values throw `RangeError` at creation. Refusals reject with
+`OutboundRequestRefusedError` (`reason`: `'protocol'`, `'address'`, `'redirect'`,
+`'response-too-large'`, `'request-too-large'`, `'credentials'`); a timeout rejects with the
 `DOMException('…', 'TimeoutError')` plain `fetch` produces, and a caller abort with its own reason.
 See
 [the outbound-requests guide](https://github.com/setu-ts/setu-ts/blob/main/docs/outbound-requests.md)

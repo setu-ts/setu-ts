@@ -144,17 +144,27 @@ maintainer approved each as recommended on 2026-12-17.
 - **Why:** Standard Webhooks recommends a 15–30 s request timeout; Svix uses 30 s. No surveyed guard
   sets a body cap by default, but an unbounded body from a URL a user chose is a memory
   denial-of-service, and webhook responses are not read for content.
-- **Test home:** `guarded-fetch.test.ts` "defaults", "timeout", "response too large".
+- **Decision (maintainer, 2026-12-18, re-audit R1, option A):** `maxRequestBytes` default
+  `1_048_576`, validated like `maxResponseBytes`; a larger request body rejects with
+  `'request-too-large'` before anything is sent. Every buffered request chunk checks the deadline
+  and yields, so a synchronous body source cannot starve the time bound or the abort.
+- **Why:** the guard bounds requests a user can steer; a response cap without a request cap left a
+  relayed upload unbounded in memory (1.7 GiB inside a 1 s bound in the re-audit).
+- **Test home:** `guarded-fetch.test.ts` "defaults", "timeout", "response too large", "request too
+  large".
 
 ### 3.6 Refusals: one named error in `common`
 
 - **Decision:** `OutboundRequestRefusedError` in `packages/common/src/errors/outbound-request.ts`,
   `name = 'OutboundRequestRefusedError'`, `reason: OutboundRefusalReason` =
-  `'protocol' | 'address' | 'redirect' | 'response-too-large'`, `origin: string` (never the path or
-  query, which may carry tokens), `address?: string` for `'address'`, `status?: number` for
-  `'redirect'`. The message names the rule. A timeout rejects with
-  `DOMException('…', 'TimeoutError')` and a caller abort with `signal.reason` — the same shapes
-  `fetch` and `AbortSignal.timeout` produce, so caller code handles both fetches alike.
+  `'protocol' | 'address' | 'redirect' | 'response-too-large' | 'request-too-large' | 'credentials'`,
+  `origin: string` (never the path or query, which may carry tokens), `address?: string` for
+  `'address'`, `status?: number` for `'redirect'` and a declared-length `'response-too-large'`. A
+  URL with credentials is a `'credentials'` refusal (maintainer, 2026-12-18, re-audit R2, option A);
+  an unparseable URL is a `TypeError` with a fixed message that carries none of the input. The
+  message names the rule. A timeout rejects with `DOMException('…', 'TimeoutError')` and a caller
+  abort with `signal.reason` — the same shapes `fetch` and `AbortSignal.timeout` produce, so caller
+  code handles both fetches alike.
 - **Why:** callers (the example's delivery job) branch on `reason`: an `'address'` refusal is
   permanent, a timeout is retryable. It lives in `common` because application code and other
   packages catch it, and `common` already holds the named errors.
@@ -249,6 +259,7 @@ maintainer approved each as recommended on 2026-12-17.
 | `trustedOrigins?: readonly string[]` | `guarded-fetch.ts` origin check | Exact origins skip address classification only; a non-origin string throws `RangeError`. Same on Node, Deno, Bun. |
 | `timeoutMs?: number`                 | `guarded-fetch.ts` timer        | Default 30 000 (§3.5); positive integer ≤ 2 147 483 647 else `RangeError`; rejects with `TimeoutError`.           |
 | `maxResponseBytes?: number`          | `guarded-fetch.ts` body counter | Default 1 MiB (§3.5); positive integer else `RangeError`.                                                         |
+| `maxRequestBytes?: number`           | `guarded-fetch.ts` body buffer  | Default 1 MiB (§3.5); positive integer else `RangeError`; a larger body is refused before sending.                |
 | `resolver?: IDnsResolver`            | `guarded-fetch.ts` lookup       | When given, `resolveHost` answers the lookup (e.g. `runtime.createDnsResolver({...})`); else `node:dns` `lookup`. |
 
 Per-call `init.signal` aborts the request; per-call `init.redirect` is ignored (§3.7).

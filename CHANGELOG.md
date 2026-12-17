@@ -317,8 +317,9 @@ All notable changes to this project are documented here. The format follows
 
 - **common, runtime** (M151) — `IRuntimeServices.createGuardedFetch?(options)`: a `fetch`-compatible
   function for URLs a user supplied, on Node, Deno and Bun (absent on Workers) — it refuses internal
-  addresses at connect time and redirects, and bounds time and response size. New `common` exports:
-  `GuardedFetch`, `GuardedFetchOptions`, `OutboundRequestRefusedError`, `OutboundRefusalReason`.
+  addresses at connect time and redirects, and bounds time, request size and response size. New
+  `common` exports: `GuardedFetch`, `GuardedFetchOptions`, `OutboundRequestRefusedError`,
+  `OutboundRefusalReason`.
 - **common** (M150, !37) — `parseAcceptHeader`, `AcceptMediaRange`, `negotiateMediaType`,
   `acceptsMediaType`, `AcceptsMediaTypeOptions`, `respondByAccept`, `RespondByAcceptOptions` and
   `appendVary` share media negotiation across HTTP features.

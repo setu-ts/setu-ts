@@ -147,5 +147,13 @@ describe.runIf(runtimes.length > 0).each(runtimes)('guarded fetch probe on $name
     // A request body that never ends is stopped at the bound, sending nothing.
     expect(byCase.get('endless-body')!['timedOut']).toBe(true);
     expect(byCase.get('endless-body')!['saw']).toBe(0);
+
+    // A synchronously-pulling body cannot starve the bound, and an
+    // unparseable URL is rejected with fixed text carrying nothing of the input.
+    expect(byCase.get('sync-pull-body')!['timedOut']).toBe(true);
+    expect(byCase.get('sync-pull-body')!['saw']).toBe(0);
+    expect(byCase.get('invalid-url')!['typeError']).toBe(true);
+    expect(byCase.get('invalid-url')!['clean']).toBe(true);
+    expect(byCase.get('invalid-url')!['saw']).toBe(0);
   }, 90_000);
 });

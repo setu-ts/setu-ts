@@ -1045,11 +1045,9 @@ describe('guarded fetch | timeout and abort', () => {
     } catch (error) {
       refused = error;
     }
-    expect(refused).toBeInstanceOf(TypeError);
-    expect((refused as Error).message).toContain('credentials');
-    // The message and every enumerable field carry only the origin: no
-    // canary username, password, path or query anywhere.
-    const refusal = refused as Error;
+    expect(refused).toBeInstanceOf(OutboundRequestRefusedError);
+    expect((refused as OutboundRequestRefusedError).reason).toBe('credentials');
+    const refusal = refused as OutboundRequestRefusedError;
     const rendered = `${refusal.message} ${JSON.stringify(refusal)} ${Object.entries(refusal)
       .map(([key, value]) => `${key}=${String(value)}`)
       .join(' ')}`;
@@ -1068,11 +1066,178 @@ describe('guarded fetch | timeout and abort', () => {
     const guard = createGuardedFetchWith(depsWith({ request: fake.request }), {
       trustedOrigins: ['http://8.8.8.8'],
     });
-    await expect(guard('http://canary-user:canary-pass@8.8.8.8/secret')).rejects.toBeInstanceOf(
-      TypeError,
-    );
+    await expect(guard('http://canary-user:canary-pass@8.8.8.8/secret')).rejects.toMatchObject({
+      name: 'OutboundRequestRefusedError',
+      reason: 'credentials',
+    });
     expect(fake.seen).toHaveLength(0);
   });
+
+  it('rejects an unparseable URL with fixed text and nothing of the input', async () => {
+    const fake = recordedRequests();
+    const guard = createGuardedFetchWith(depsWith({ request: fake.request }));
+    let refused: unknown;
+    try {
+      // The port is out of range, so the WHATWG parser refuses the URL.
+      await guard('http://u:pw@host:99999/p?q=s');
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused).toBeInstanceOf(TypeError);
+    const failure = refused as TypeError;
+    expect(failure.message).toBe('Invalid URL');
+    // The parser's error carries the input (undici also attaches it as
+    // `input`): this rejection carries none of it — message, stack's first
+    // line, or any enumerable field.
+    const rendered = `${failure.message} ${failure.stack?.split('\n')[0] ?? ''} ${JSON.stringify(failure)}`;
+    expect(rendered).not.toContain('u:pw');
+    expect(rendered).not.toContain('99999');
+    expect(rendered).not.toContain('/p?q=s');
+    expect(Object.hasOwn(failure, 'input')).toBe(false);
+    expect(fake.seen).toHaveLength(0);
+  });
+
+  it.each([
+    ['a string body', 'x'.repeat(16), 16],
+    ['an ArrayBuffer body', new TextEncoder().encode('x'.repeat(16)).buffer, 16],
+    ['a URLSearchParams body', new URLSearchParams({ token: 'x'.repeat(10) }), 16],
+  ])(
+    'refuses %s above maxRequestBytes before anything is constructed',
+    async (_name, body, length) => {
+      expect(length).toBeGreaterThan(8);
+      const fake = recordedRequests();
+      const guard = createGuardedFetchWith(depsWith({ request: fake.request }), {
+        maxRequestBytes: 8,
+      });
+      let refused: unknown;
+      try {
+        await guard('http://8.8.8.8/large', { method: 'POST', body: body as BodyInit });
+      } catch (error) {
+        refused = error;
+      }
+      expect(refused).toBeInstanceOf(OutboundRequestRefusedError);
+      expect((refused as OutboundRequestRefusedError).reason).toBe('request-too-large');
+      expect((refused as OutboundRequestRefusedError).message).toContain(
+        'the request body exceeded the maximum request size',
+      );
+      expect(fake.seen).toHaveLength(0);
+    },
+  );
+
+  it('refuses a stream body the moment its buffered count passes maxRequestBytes', async () => {
+    let cancelled = false;
+    // Five chunks of six bytes: without the counting refusal the whole 30-byte
+    // body would be buffered and sent.
+    let produced = 0;
+    const twoChunks = new ReadableStream<Uint8Array>({
+      pull(controller2) {
+        if (produced < 5) {
+          controller2.enqueue(new Uint8Array(6));
+          produced += 1;
+          return;
+        }
+        controller2.close();
+      },
+      cancel: () => {
+        cancelled = true;
+      },
+    });
+    const fake = recordedRequests();
+    const guard = createGuardedFetchWith(depsWith({ request: fake.request }), {
+      maxRequestBytes: 8,
+    });
+    // `duplex` is required by undici for a stream body; the DOM types omit it.
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      body: twoChunks,
+      duplex: 'half',
+    };
+    let refused: unknown;
+    try {
+      await guard('http://8.8.8.8/counted', init);
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused).toBeInstanceOf(OutboundRequestRefusedError);
+    expect((refused as OutboundRequestRefusedError).reason).toBe('request-too-large');
+    expect(fake.seen).toHaveLength(0);
+    expect(cancelled).toBe(true);
+  });
+
+  it('sends a stream body exactly at maxRequestBytes whole', async () => {
+    const chunks = [new Uint8Array(4), new Uint8Array(4)];
+    const fake = requestAnswering(() => textResponse(200, 'served'));
+    const guard = createGuardedFetchWith(depsWith({ request: fake.request }), {
+      maxRequestBytes: 8,
+    });
+    // `duplex` is required by undici for a stream body; the DOM types omit it.
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      body: chunkedBody(chunks),
+      duplex: 'half',
+    };
+    const response = await guard('http://8.8.8.8/exact', init);
+    expect(response.status).toBe(200);
+    expect(fake.seen[0]!.body!.byteLength).toBe(8);
+  });
+
+  it('settles a synchronously-pulling body at the bound before it starves the timer', async () => {
+    const fake = recordedRequests();
+    const guard = createGuardedFetchWith(depsWith({ request: fake.request }), {
+      timeoutMs: 1000,
+      maxRequestBytes: 1_073_741_824,
+    });
+    // Every pull enqueues synchronously and never ends: the drain must keep
+    // yielding to the timer queue, so the bound fires instead of the loop
+    // running forever.
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller2) {
+        controller2.enqueue(new Uint8Array(65_536));
+      },
+    });
+    // `duplex` is required by undici for a stream body; the DOM types omit it.
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      body: endless,
+      duplex: 'half',
+    };
+    await expect(guard('http://8.8.8.8/sync-pull', init)).rejects.toMatchObject({
+      name: 'TimeoutError',
+    });
+    expect(fake.seen).toHaveLength(0);
+  }, 1_500);
+
+  it('stops a synchronously-pulling body mid-buffer at the bound', async () => {
+    const fake = recordedRequests();
+    // The bound (700 ms) is set below the wall time 150 000 synchronous
+    // 8 KiB chunks take to buffer, so without the drain's yield to the timer
+    // queue the bound cannot fire and the whole body is buffered and sent.
+    const guard = createGuardedFetchWith(depsWith({ request: fake.request }), {
+      timeoutMs: 700,
+      maxRequestBytes: 1_073_741_824,
+    });
+    let produced = 0;
+    const finiteSyncPull = new ReadableStream<Uint8Array>({
+      pull(controller2) {
+        if (produced < 150_000) {
+          controller2.enqueue(new Uint8Array(8_192));
+          produced += 1;
+          return;
+        }
+        controller2.close();
+      },
+    });
+    // `duplex` is required by undici for a stream body; the DOM types omit it.
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      body: finiteSyncPull,
+      duplex: 'half',
+    };
+    await expect(guard('http://8.8.8.8/sync-pull-finite', init)).rejects.toMatchObject({
+      name: 'TimeoutError',
+    });
+    expect(fake.seen).toHaveLength(0);
+  }, 20_000);
 
   it('times out during body buffering with the TimeoutError', async () => {
     const fake = recordedRequests();
@@ -1148,6 +1313,13 @@ describe('guarded fetch | options', () => {
     },
   );
 
+  it.each([0, -5, 2.5, Number.NaN, Number.POSITIVE_INFINITY])(
+    'refuses maxRequestBytes %s at creation',
+    (maxRequestBytes) => {
+      expect(() => createGuardedFetchWith(depsWith({}), { maxRequestBytes })).toThrow(RangeError);
+    },
+  );
+
   it('refuses a timeoutMs past the runtime timer range', () => {
     expect(() => createGuardedFetchWith(depsWith({}), { timeoutMs: 2_147_483_648 })).toThrow(
       RangeError,
@@ -1156,10 +1328,11 @@ describe('guarded fetch | options', () => {
 });
 
 describe('resolveGuardedFetchOptions', () => {
-  it('defaults the bounds to 30 000 ms and 1 MiB', () => {
+  it('defaults the bounds to 30 000 ms and 1 MiB in each direction', () => {
     const resolved = resolveGuardedFetchOptions();
     expect(resolved.timeoutMs).toBe(30_000);
     expect(resolved.maxResponseBytes).toBe(1_048_576);
+    expect(resolved.maxRequestBytes).toBe(1_048_576);
     expect(resolved.trustedOrigins).toEqual([]);
     expect(resolved.resolver).toBeUndefined();
   });
@@ -1172,11 +1345,13 @@ describe('resolveGuardedFetchOptions', () => {
     const resolved = resolveGuardedFetchOptions({
       timeoutMs: 15_000,
       maxResponseBytes: 2048,
+      maxRequestBytes: 4096,
       trustedOrigins: ['https://hooks.example.com'],
       resolver,
     });
     expect(resolved.timeoutMs).toBe(15_000);
     expect(resolved.maxResponseBytes).toBe(2048);
+    expect(resolved.maxRequestBytes).toBe(4096);
     expect(resolved.trustedOrigins).toEqual(['https://hooks.example.com']);
     expect(resolved.resolver).toBe(resolver);
   });

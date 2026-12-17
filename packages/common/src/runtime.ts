@@ -353,10 +353,11 @@ export type GuardedFetch = (input: string | URL | Request, init?: RequestInit) =
 /**
  * Options for a new guarded fetch.
  *
- * A guarded call is never unbounded: `timeoutMs` and `maxResponseBytes` have
- * defaults, and `0` is refused, so a URL a user chose can neither hang a job
- * forever nor buffer a memory-sized body. Invalid values throw `RangeError` at
- * creation, like {@linkcode createDnsResolver}.
+ * A guarded call is never unbounded: `timeoutMs`, `maxResponseBytes` and
+ * `maxRequestBytes` have defaults, and `0` is refused, so a URL a user chose
+ * can neither hang a job forever nor buffer a memory-sized body — in either
+ * direction. Invalid values throw `RangeError` at creation, like
+ * {@linkcode createDnsResolver}.
  *
  * @since 0.14.0
  */
@@ -386,6 +387,15 @@ export interface GuardedFetchOptions {
    * @default 1_048_576
    */
   readonly maxResponseBytes?: number;
+  /**
+   * Largest request body in bytes. A body whose length is known up front (a
+   * string, ArrayBuffer, Blob or URLSearchParams) refuses before anything is
+   * sent; a stream body is counted while it is buffered and refused the
+   * moment it passes the cap — a body exactly at the cap is sent whole.
+   *
+   * @default 1_048_576
+   */
+  readonly maxRequestBytes?: number;
   /**
    * Answers the hostname lookup the address check classifies — for example
    * `runtime.createDnsResolver({ servers, timeoutMs })` to pin the name

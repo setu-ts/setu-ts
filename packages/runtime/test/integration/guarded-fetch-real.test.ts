@@ -394,7 +394,7 @@ describe('guarded fetch on real sockets', () => {
     expect(loop4.requests().length).toBe(before);
   }, 1_500);
 
-  it('refuses credentials in a request URL with a TypeError naming only the origin', async () => {
+  it('refuses credentials in a request URL, naming only the origin', async () => {
     const guarded = createGuardedFetch({ trustedOrigins: [`http://127.0.0.1:${loop4.port}`] });
     const before = loop4.requests().length;
     let refused: unknown;
@@ -403,7 +403,8 @@ describe('guarded fetch on real sockets', () => {
     } catch (error) {
       refused = error;
     }
-    expect(refused).toBeInstanceOf(TypeError);
+    expect(refused).toBeInstanceOf(OutboundRequestRefusedError);
+    expect((refused as OutboundRequestRefusedError).reason).toBe('credentials');
     const rendered = `${(refused as Error).message} ${JSON.stringify(refused)}`;
     expect(rendered).not.toContain('canary-user');
     expect(rendered).not.toContain('canary-pass');

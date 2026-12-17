@@ -88,6 +88,24 @@ describe('OutboundRequestRefusedError', () => {
     expect(error.status).toBeUndefined();
   });
 
+  it('refuses an oversized request, naming the rule', () => {
+    const error = new OutboundRequestRefusedError('request-too-large', 'https://example.com');
+
+    expect(error.reason).toBe('request-too-large');
+    expect(error.message).toContain('the request body exceeded the maximum request size');
+    expect(error.address).toBeUndefined();
+    expect(error.status).toBeUndefined();
+  });
+
+  it('refuses credentials, naming the rule', () => {
+    const error = new OutboundRequestRefusedError('credentials', 'https://hooks.example.com');
+
+    expect(error.reason).toBe('credentials');
+    expect(error.message).toContain('credentials');
+    expect(error.address).toBeUndefined();
+    expect(error.status).toBeUndefined();
+  });
+
   it('carries the origin but never the path or query, which may hold tokens', () => {
     // The WHATWG parser canonicalises the alias host first; the guard builds
     // every error from the canonical origin, without path or query.

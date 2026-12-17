@@ -31,10 +31,16 @@
  *   follows redirects.
  * - `response-too-large` — the declared `Content-Length`, or the streamed body,
  *   passed `maxResponseBytes`.
+ * - `request-too-large` — the request body passed `maxRequestBytes`, known up
+ *   front for a string, ArrayBuffer, Blob or URLSearchParams body, and counted
+ *   while a stream body is buffered.
+ * - `credentials` — the URL carried credentials (`user:password@host`), which
+ *   Node's own fetch refuses and Bun and Deno would send as Basic auth.
  *
  * @since 0.14.0
  */
-export type OutboundRefusalReason = 'protocol' | 'address' | 'redirect' | 'response-too-large';
+export type OutboundRefusalReason =
+  'protocol' | 'address' | 'redirect' | 'response-too-large' | 'request-too-large' | 'credentials';
 
 /**
  * Thrown when an outbound request to a user-supplied URL breaks a guard rule.
@@ -141,5 +147,9 @@ function messageFor(
       }, and redirects are not followed`;
     case 'response-too-large':
       return `${target} refused: the response exceeded the maximum response size`;
+    case 'request-too-large':
+      return `${target} refused: the request body exceeded the maximum request size`;
+    case 'credentials':
+      return `${target} refused: URLs that carry credentials (user:password before the host) are not allowed`;
   }
 }

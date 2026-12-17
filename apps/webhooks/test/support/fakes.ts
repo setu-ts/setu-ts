@@ -305,3 +305,7 @@ export function signFor(
 export function refusedAddress(url: string): OutboundRequestRefusedError {
   return new OutboundRequestRefusedError('address', url, { address: '127.0.0.1' });
 }
+
+export function refusedCredentials(origin: string): OutboundRequestRefusedError {
+  return new OutboundRequestRefusedError('credentials', origin);
+}

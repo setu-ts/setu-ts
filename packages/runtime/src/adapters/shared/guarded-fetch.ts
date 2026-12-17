@@ -48,6 +48,9 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 /** The default response body cap: one mebibyte. */
 const DEFAULT_MAX_RESPONSE_BYTES = 1_048_576;
 
+/** The default request body cap (plan R1). */
+const DEFAULT_MAX_REQUEST_BYTES = 1_048_576;
+
 /** The redirect statuses a guarded fetch refuses instead of following. */
 const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
 
@@ -185,6 +188,8 @@ export interface IResolvedGuardedFetchOptions {
   readonly timeoutMs: number;
   /** The response body cap in bytes. */
   readonly maxResponseBytes: number;
+  /** The request body cap in bytes. */
+  readonly maxRequestBytes: number;
   /** The resolver answering the lookup, when one was given. */
   readonly resolver?: IDnsResolver;
 }
@@ -216,6 +221,10 @@ export function resolveGuardedFetchOptions(
   if (!Number.isInteger(maxResponseBytes) || maxResponseBytes <= 0) {
     throw new RangeError('maxResponseBytes must be a positive integer — 0 refuses every response');
   }
+  const maxRequestBytes = options?.maxRequestBytes ?? DEFAULT_MAX_REQUEST_BYTES;
+  if (!Number.isInteger(maxRequestBytes) || maxRequestBytes <= 0) {
+    throw new RangeError('maxRequestBytes must be a positive integer — 0 refuses every request');
+  }
   for (const entry of options?.trustedOrigins ?? []) {
     let parsed: URL;
     try {
@@ -235,6 +244,7 @@ export function resolveGuardedFetchOptions(
     trustedOrigins: [...(options?.trustedOrigins ?? [])],
     timeoutMs,
     maxResponseBytes,
+    maxRequestBytes,
     ...(resolver === undefined ? {} : { resolver }),
   };
 }
@@ -280,17 +290,22 @@ export function createGuardedFetchWith(
     const targetUrl = parseTargetUrl(input);
     const origin = targetUrl.origin;
     if (targetUrl.username !== '' || targetUrl.password !== '') {
-      // Refused up front, before any lookup or socket: Node's own fetch
-      // refuses credentials in a request URL, while Bun and Deno would send
-      // them as a Basic authorization header. The message carries only the
-      // origin — never the credentials, path or query.
-      throw new TypeError(
-        `Outbound request to '${origin}' refused: URLs that carry credentials ` +
-          '(user:password before the host) are not allowed',
-      );
+      // Refused up front, before any lookup or socket, trusted origins
+      // included: Node's own fetch refuses credentials in a request URL,
+      // while Bun and Deno would send them as a Basic authorization header.
+      // The message carries only the origin — never the credentials, path or
+      // query.
+      throw new OutboundRequestRefusedError('credentials', origin);
     }
     if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') {
       throw new OutboundRequestRefusedError('protocol', origin);
+    }
+    // A caller body whose length is known without reading it (a string,
+    // ArrayBuffer, Blob, URLSearchParams) is refused here, before anything is
+    // constructed or sent; stream bodies are counted while buffering.
+    const declaredRequestBody = knownRequestBodyBytes(init?.body);
+    if (declaredRequestBody !== null && declaredRequestBody > settings.maxRequestBytes) {
+      throw new OutboundRequestRefusedError('request-too-large', origin);
     }
     const request = new Request(input, init);
 
@@ -379,6 +394,24 @@ export function createGuardedFetchWith(
                 }
                 chunks.push(next.value);
                 total += next.value.byteLength;
+                // The request cap is enforced while buffering: the refusal
+                // lands the moment the count passes, not when the body ends.
+                if (total > settings.maxRequestBytes) {
+                  reject(new OutboundRequestRefusedError('request-too-large', origin));
+                  return;
+                }
+                // An abort that fired mid-buffering stops the read here,
+                // before the race has to notice.
+                if (controller.signal.aborted) {
+                  reject(controller.signal.reason);
+                  return;
+                }
+                // Yield to the timer queue between chunks: a source whose
+                // pull enqueues synchronously would otherwise chain
+                // microtasks forever and starve the time bound and the abort
+                // listener. The timer fires within a millisecond and cleans
+                // itself up; the drain never waits on it again.
+                await new Promise<void>((resolveTask) => setTimeout(resolveTask, 0));
               }
             } catch (error) {
               reject(asError(error));
@@ -735,7 +768,14 @@ function invalidResponse(origin: string, status: number, cause: unknown): TypeEr
 
 /** Parses the call target, whatever shape the caller passed. */
 function parseTargetUrl(input: string | URL | Request): URL {
-  return new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+  try {
+    return new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+  } catch {
+    // The parser's own error names the input (its message carries the whole
+    // URL and undici attaches it as `input`): the caller's input must never
+    // appear in this rejection's message, cause or fields.
+    throw new TypeError('Invalid URL');
+  }
 }
 
 /**
@@ -762,6 +802,34 @@ function requestHeadersOf(headers: Headers): Headers {
     }
   });
   return requestHeaders;
+}
+
+/**
+ * The byte length of a caller body whose length is known without reading it,
+ * or `null` when it is not (a stream or a form body). Strings and
+ * URLSearchParams are UTF-8 encoded, ArrayBuffer views carry `byteLength`,
+ * a Blob carries `size`, and a missing body is zero bytes.
+ *
+ * @param body - The caller's `init.body`, when one was given
+ * @returns The body's byte length, or `null` when it cannot be known up front
+ */
+function knownRequestBodyBytes(body: RequestInit['body']): number | null {
+  if (body === null || body === undefined) {
+    return 0;
+  }
+  if (typeof body === 'string') {
+    return new TextEncoder().encode(body).byteLength;
+  }
+  if (body instanceof URLSearchParams) {
+    return new TextEncoder().encode(body.toString()).byteLength;
+  }
+  if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
+    return body.byteLength;
+  }
+  if (body instanceof Blob) {
+    return body.size;
+  }
+  return null;
 }
 
 /** The declared `Content-Length`, or `null` when absent or not a byte count. */

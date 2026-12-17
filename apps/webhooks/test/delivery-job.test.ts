@@ -15,6 +15,7 @@ import {
   endpointRow,
   harness,
   refusedAddress,
+  refusedCredentials,
   runOne,
   requeueOne,
   secretOf,
@@ -125,6 +126,26 @@ describe('the webhook delivery job', () => {
     const endpoint = await box.endpoints.findById('ep-1');
     assert.equal(endpoint?.status, 'enabled');
     assert.equal(endpoint?.failureCount, 0);
+    assert.equal(box.queue.adds.length, 0);
+  });
+
+  it('an endpoint URL with credentials settles refused with lastError credentials, without re-adding', async () => {
+    const box = harness((input) => Promise.reject(refusedCredentials(String(input))));
+    await box.seedEndpoint({
+      url: 'http://canary-user:canary-pass@hooks.example.com/hook?token=hunter2',
+    });
+    await box.seedDelivery();
+    await runOne(box, 'dlv-1');
+    const delivery = await box.deliveries.findById('dlv-1');
+    assert.equal(delivery?.status, 'refused');
+    assert.equal(delivery?.lastError, 'credentials');
+    // The canary credentials never reach the row: the refusal carries the
+    // origin only.
+    const row = JSON.stringify(delivery);
+    assert.ok(!row.includes('canary-user'));
+    assert.ok(!row.includes('canary-pass'));
+    assert.ok(!row.includes('hunter2'));
+    // A refusal is permanent: no retry job back on the queue.
     assert.equal(box.queue.adds.length, 0);
   });
 
