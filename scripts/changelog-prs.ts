@@ -435,18 +435,26 @@ export async function mergedPullRequests(
     `${previousTag}..HEAD`,
   ]);
   const squashed = new Map<number, MergedPullRequest>();
+  let firstParent: Set<string> | undefined;
   for (const line of squashLog.split('\n')) {
     const [hash, committer, subject] = line.split('\x1f');
     const parsed = parseSquashCommit(subject ?? '', committer ?? '');
     if (parsed === null) {
-      // GitHub committed it, so it came from a PR this check would otherwise skip in silence.
+      // GitHub committed it on develop's own line, where only a squash merge puts a commit: its
+      // subject names no PR, so skipping it would pass with that PR unchecked. A web-editor
+      // commit GitHub made on a branch merged with a merge commit sits off that line.
       if (committer === GITHUB_COMMITTER) {
-        throw new Error(
-          `commit ${(hash ?? '').slice(0, 9)} ("${subject ?? ''}") was committed by GitHub but its ` +
-            'subject does not end in (#N): a squash merged with a hand-typed subject, or a rebase ' +
-            'merge, so this check cannot tell which PR it came from or whether the CHANGELOG ' +
-            'covers it. Merge PRs with the documented `gh pr merge --squash` command.',
+        firstParent ??= new Set(
+          (await git(['rev-list', '--first-parent', `${previousTag}..HEAD`])).split('\n'),
         );
+        if (firstParent.has(hash ?? '')) {
+          throw new Error(
+            `commit ${(hash ?? '').slice(0, 9)} ("${subject ?? ''}") was committed by GitHub on ` +
+              "the branch's own line, but its subject does not end in (#N): a squash merged with " +
+              'a hand-typed subject, so this check cannot tell which PR it came from or whether ' +
+              'the CHANGELOG covers it. Merge PRs with the documented `gh pr merge --squash` command.',
+          );
+        }
       }
       continue;
     }

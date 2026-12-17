@@ -395,14 +395,35 @@ describe('GitHub squash merges', () => {
       if (args[0] === 'log' && args[1] === '--merges') return Promise.resolve('');
       if (args[0] === 'log') {
         return Promise.resolve(
-          'c368819f4aa\x1fnoreply@github.com\x1ffeat(session-plugin): add CSRF token field helper\n',
+          [
+            'c368819f4aa\x1fnoreply@github.com\x1ffeat(session-plugin): add CSRF token field helper',
+            'b930ce90caa\x1fnoreply@github.com\x1fApply suggestions from code review',
+            '',
+          ].join('\n'),
         );
       }
+      if (args[0] === 'rev-list') return Promise.resolve('c368819f4aa\n');
       throw new Error(`unexpected git ${args.join(' ')}`);
     };
     await expect(mergedPullRequests(git)).rejects.toThrow(
       /c368819f4 \("feat\(session-plugin\): add CSRF token field helper"\) was committed by GitHub/,
     );
+  });
+
+  it('skips a web-editor commit GitHub made on a branch merged with a merge commit', async () => {
+    const git = (args: readonly string[]): Promise<string> => {
+      if (args[0] === 'tag') return Promise.resolve('');
+      if (args[0] === 'describe') return Promise.resolve('v0.13.0\n');
+      if (args[0] === 'log' && args[1] === '--merges') return Promise.resolve('');
+      if (args[0] === 'log') {
+        return Promise.resolve(
+          'b930ce90caa\x1fnoreply@github.com\x1fApply suggestions from code review\n',
+        );
+      }
+      if (args[0] === 'rev-list') return Promise.resolve('aaa\nbbb\n');
+      throw new Error(`unexpected git ${args.join(' ')}`);
+    };
+    await expect(mergedPullRequests(git)).resolves.toEqual({ previousTag: 'v0.13.0', merged: [] });
   });
 
   it('lists the commits GitHub squashed after the merges, each PR once', async () => {
