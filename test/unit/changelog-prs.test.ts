@@ -410,6 +410,18 @@ describe('GitHub squash merges', () => {
     );
   });
 
+  it('refuses a GitHub commit on the line even when its subject is empty', async () => {
+    const git = (args: readonly string[]): Promise<string> => {
+      if (args[0] === 'tag') return Promise.resolve('');
+      if (args[0] === 'describe') return Promise.resolve('v0.13.0\n');
+      if (args[0] === 'log' && args[1] === '--merges') return Promise.resolve('');
+      if (args[0] === 'log') return Promise.resolve('d00d00d00aa\x1fnoreply@github.com\n');
+      if (args[0] === 'rev-list') return Promise.resolve('d00d00d00aa\n');
+      throw new Error(`unexpected git ${args.join(' ')}`);
+    };
+    await expect(mergedPullRequests(git)).rejects.toThrow(/commit d00d00d00 \(""\)/);
+  });
+
   it('skips a web-editor commit GitHub made on a branch merged with a merge commit', async () => {
     const git = (args: readonly string[]): Promise<string> => {
       if (args[0] === 'tag') return Promise.resolve('');
