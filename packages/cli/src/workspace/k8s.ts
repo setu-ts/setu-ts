@@ -433,14 +433,15 @@ ${wrapProse(
     'because the Secret is listed after the ConfigMap. ' +
     'For production, keep the values in a secret manager (Sealed Secrets, External Secrets) and ' +
     'create the same Secret from it, then apply the manifests by hand: `setu workspace deploy` ' +
-    'always applies `<member>-env` from the local file with `--force-conflicts`, overwriting the ' +
-    "manager's keys.",
+    "applies a member's `<member>-env` from the local file with `--force-conflicts`, taking over " +
+    'every key that file also sets.',
 )}
 
 ${wrapProse(
   '**By hand.** First create the namespace and each `<member>-env` Secret ' +
     '(`kubectl -n <namespace> create secret generic <member>-env ' +
-    `--from-env-file=${K8S_DIR}/secrets/<member>/.env\`); deploy does both for you. ` +
+    `--from-env-file=${K8S_DIR}/secrets/<member>/.env\`, from plain \`KEY=value\` lines: kubectl ` +
+    'keeps quotes and inline comments in a value and refuses `export`); deploy does both for you. ' +
     '`${NAMESPACE}` and `${WORKSPACE}` are placeholders, not shell variables: fill ' +
     'them in, or pipe the file through `envsubst`:',
 )}

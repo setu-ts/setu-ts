@@ -26,10 +26,15 @@ Deployment reads its Secret, `<member>-env`, through `envFrom`, and its Secret v
 into the pod template, so a changed Secret rolls it out. A broker variable set there (`REDIS_URL`,
 for one) overrides the `<member>-transport` default, because the Secret is listed after the
 ConfigMap. For production, keep the values in a secret manager (Sealed Secrets, External Secrets)
-and create the same Secret from it.
+and create the same Secret from it, then apply the manifests by hand: `setu workspace deploy`
+applies a member's `<member>-env` from the local file with `--force-conflicts`, taking over every
+key that file also sets.
 
-**By hand.** `${NAMESPACE}` and `${WORKSPACE}` are placeholders, not shell variables: fill them in,
-or pipe the file through `envsubst`:
+**By hand.** First create the namespace and each `<member>-env` Secret
+(`kubectl -n <namespace> create secret generic <member>-env --from-env-file=k8s/secrets/<member>/.env`,
+from plain `KEY=value` lines: kubectl keeps quotes and inline comments in a value and refuses
+`export`); deploy does both for you. `${NAMESPACE}` and `${WORKSPACE}` are placeholders, not shell
+variables: fill them in, or pipe the file through `envsubst`:
 
 ```bash
 NAMESPACE=acme WORKSPACE=acme envsubst < k8s/members.yaml | kubectl apply -f -

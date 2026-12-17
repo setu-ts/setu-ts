@@ -164,17 +164,20 @@ NAMESPACE=acme WORKSPACE=acme envsubst < k8s/members.yaml | kubectl apply -f -
 ```
 
 The `kubectl apply` line alone fits a cluster already prepared. On a fresh cluster use
-`setu workspace deploy`, which creates the namespace, applies each `<member>-env` Secret and fills
-in the images. To apply by hand, first create the namespace (`kubectl create namespace acme`) and
-each member's Secret
+`setu workspace deploy`, which creates the namespace, applies the `<member>-env` Secret of every
+member that declares secret names or has a values file, and fills in the images. To apply by hand,
+first create the namespace (`kubectl create namespace acme`) and each member's Secret
 (`kubectl -n acme create secret generic <member>-env --from-env-file=k8s/secrets/<member>/.env`),
-and make the `<workspace>-<member>:dev` images available to the nodes. The Secret reference is
-optional, so a member without one starts with no secrets and its own secret checks stop it.
+and make the `<workspace>-<member>:dev` images available to the nodes. A file used this way must
+hold plain `KEY=value` lines: `kubectl` keeps quotes and inline comments as part of a value and
+refuses an `export` prefix, all of which deploy's parser accepts. The Secret reference is optional,
+so a member without one starts with no secret values; one that reads a secret with
+`config.getOrThrow` then refuses to start.
 
-They carry the findings on this page rather than repeating the mistakes: the build context is the
-workspace root, the base image tag is pinned, the user is numeric, the grace period is real because
-the generated entry handles `SIGTERM`, and the start writes no lockfile — so the generated
-manifest's own read-only root filesystem cannot crash it.
+The generated files carry the findings on this page rather than repeating the mistakes: the build
+context is the workspace root, the base image tag is pinned, the user is numeric, the grace period
+is real because the generated entry handles `SIGTERM`, and the start writes no lockfile — so the
+generated manifest's own read-only root filesystem cannot crash it.
 
 Probes follow the member's declared health support. A member whose record has `healthProbes` gets
 `httpGet` on `/ready` (readiness) and `/live` (liveness); one without it keeps `tcpSocket`, because
@@ -275,15 +278,16 @@ defaults.
 For production, keep the values in a secret manager —
 [Sealed Secrets](https://github.com/bitnami-labs/sealed-secrets) or
 [External Secrets](https://external-secrets.io/) — and have it create the same `<member>-env`
-Secret; the Deployments read it unchanged. `setu workspace deploy` always owns `<member>-env`: it
-needs `k8s/secrets/<member>/.env` with every declared name and applies the Secret with
-`--force-conflicts`, overwriting the keys a secret manager wrote. With a secret manager, do not run
-`setu workspace deploy` against that namespace; build and push the images and apply
-`k8s/members.yaml` yourself. The generated Compose stack reads each member's own `.env` through an
-optional `env_file`, so local values apply there too; the optional form (`required: false`) needs
-Docker Compose 2.24.0 or later. Compose follows a symbolic link there, so `setu check` refuses a
-linked member `.env`; it does not check `docker/compose.yaml` itself, which a branch can edit to
-name any host file — review a branch's `docker/` changes before running `docker compose up` on it.
+Secret; the Deployments read it unchanged. `setu workspace deploy` applies `<member>-env` for each
+member with secrets: it needs `k8s/secrets/<member>/.env` with every declared name and applies the
+Secret with `--force-conflicts`, taking over every key the local file also sets from the secret
+manager. With a secret manager, do not run `setu workspace deploy` against that namespace; build and
+push the images and apply `k8s/members.yaml` yourself. The generated Compose stack reads each
+member's own `.env` through an optional `env_file`, so local values apply there too; the optional
+form (`required: false`) needs Docker Compose 2.24.0 or later. Compose follows a symbolic link
+there, so `setu check` refuses a linked member `.env`; it does not check `docker/compose.yaml`
+itself, which a branch can edit to name any host file — review a branch's `docker/` changes before
+running `docker compose up` on it.
 
 A registry other than npm pins its tarball URLs in the lockfile: pass
 `--build-arg NPM_CONFIG_REGISTRY=<url>` (and `--network host` for one on `localhost`), with its

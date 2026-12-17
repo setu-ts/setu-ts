@@ -1422,6 +1422,9 @@ All notable changes to this project are documented here. The format follows
 - **cli** (M143n, !pending) — Class-based `g ws-route` emits a gateway that takes
   `IWebSocketService` through `@Inject(CAPABILITIES.WEBSOCKET)`, joins the room in `@OnOpen` and
   broadcasts except the sender, matching the functional template and the README's claim.
+- **cli** (M143n, !pending) — The generated `k8s/README.md` says `workspace deploy` takes over the
+  keys a secret manager also sets, and that a hand-made `<member>-env` needs the namespace first and
+  plain `KEY=value` lines.
 
 ### Security
 
