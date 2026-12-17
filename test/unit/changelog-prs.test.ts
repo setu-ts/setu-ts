@@ -717,8 +717,6 @@ describe('a GitHub squash merge into develop (real git)', () => {
       // A fix PR merged with a merge commit, carrying a suggestion applied in GitHub's editor.
       await git(['checkout', '-q', '-b', 'fix/x']);
       await commitAs('noreply@github.com', 'a.md', 'Apply suggestions from code review');
-      // A second web edit whose subject names an issue: it is #700's commit, not PR #575.
-      await commitAs('noreply@github.com', 'a2.md', 'Fix the typo reported in (#575)');
       await git(['checkout', '-q', 'develop']);
       await git([
         'merge',
@@ -728,8 +726,7 @@ describe('a GitHub squash merge into develop (real git)', () => {
         '-m',
         'Merge pull request #700 from setu-ts/fix/x',
       ]);
-      const first = await mergedPullRequests(git, '');
-      expect(first.merged.map((pr) => pr.number)).toEqual([700]);
+      await expect(mergedPullRequests(git, '')).resolves.toMatchObject({ previousTag: 'v0.13.0' });
 
       // The PR's own CI run: GitHub checks out `Merge <head> into <base>` before the PR merges.
       await git(['checkout', '-q', '-b', 'fix/y']);

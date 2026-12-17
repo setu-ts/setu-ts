@@ -1384,12 +1384,13 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   only from a `feat` title (a milestone built on a `fix/` branch, like M113h, needs an entry naming
   its PR `#N` when it changes a published `src/`). A release PR into `main`, a hotfix, and every
   back-merge `main` → `develop` merge with a MERGE COMMIT and are NEVER squashed (the `main` ruleset
-  refuses squash and rebase), because squashing them rewrites the history `develop` and `main` must
-  share. The release flow is `docs/releasing.md`'s: cut `release/vX.Y.Z` from `develop`, PR it into
-  `main` with a merge commit, tag that merge commit, then open a back-merge PR `main` → `develop`,
-  also as a merge commit, so the release's version-bump commits reach `develop`. A defect in a
-  PUBLISHED release that cannot wait for the next one goes on `hotfix/[issue]-[description]` cut
-  from `main`, PRs into `main`, ships as a patch release, and back-merges the same way.
+  refuses squash and rebase; rebase merges are off for the repository and refused by the `develop`
+  ruleset too, since 2026-12-18), because squashing them rewrites the history `develop` and `main`
+  must share. The release flow is `docs/releasing.md`'s: cut `release/vX.Y.Z` from `develop`, PR it
+  into `main` with a merge commit, tag that merge commit, then open a back-merge PR `main` →
+  `develop`, also as a merge commit, so the release's version-bump commits reach `develop`. A defect
+  in a PUBLISHED release that cannot wait for the next one goes on `hotfix/[issue]-[description]`
+  cut from `main`, PRs into `main`, ships as a patch release, and back-merges the same way.
 - **Every new task starts in a new worktree** —
   `git worktree add -b <branch> .claude/worktrees/<name> origin/develop` (`origin/main` for a
   hotfix), then work only inside it. The main checkout stays on `develop` and is never edited; a
