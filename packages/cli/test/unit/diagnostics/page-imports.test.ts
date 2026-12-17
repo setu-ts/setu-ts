@@ -1238,7 +1238,10 @@ describe('src/shared/ data modules a page imports by value', () => {
   });
 
   it('drains a queue fed by many shared files in linear time', async () => {
-    // Was one array copy per entry: 70 s for 32 files of 20,000 imports.
+    // Was one queue entry per import, drained with shift(): 70 s for 32 files of
+    // 20,000 imports. Importer/target pairs are now queued once, so this input
+    // keeps the queue short: the test guards that merge and the per-file scan
+    // (dropping the merge makes the ratio below about 16).
     // Timed at two sizes in one run, so a slow or loaded machine slows both:
     // quadrupling the imports takes about 4x as long when linear, 16x when quadratic.
     const timed = async (imports: number): Promise<number> => {

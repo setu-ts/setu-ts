@@ -153,7 +153,7 @@ const ROOT = fileURLToPath(new URL('../../../../../', import.meta.url));
  * node_modules the way the project does. Returns the flattened diagnostics.
  *
  * @param virtual - Absolute virtual path → generated source
- * @returns The pre-emit diagnostic messages, each after its file's path (empty when the files compile)
+ * @returns The pre-emit diagnostic messages, each prefixed with its file's path when it has one (empty when the files compile)
  */
 export function typeCheckVirtual(virtual: ReadonlyMap<string, string>): readonly string[] {
   const configured = ts.readConfigFile(resolve(ROOT, 'tsconfig.check.json'), ts.sys.readFile);
