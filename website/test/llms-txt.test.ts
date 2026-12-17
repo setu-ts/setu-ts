@@ -258,7 +258,7 @@ describe('rewriteMarkdownLinks', () => {
       ],
     ];
     for (const [source, expected] of cases) {
-      expect(rewriteMarkdownLinks(source, 'docs', {}, '/docs/x/')).toBe(expected);
+      expect(rewriteMarkdownLinks(source, 'docs', {}, '/docs/x/').markdown).toBe(expected);
     }
   });
 
@@ -274,36 +274,45 @@ describe('rewriteMarkdownLinks', () => {
         'holds a character reference or an escape; write it plainly',
       );
     }
-    expect(rewriteMarkdownLinks('[q](https://e.x/?a=1&b=2)', 'docs', {}, '/docs/x/')).toBe(
+    expect(rewriteMarkdownLinks('[q](https://e.x/?a=1&b=2)', 'docs', {}, '/docs/x/').markdown).toBe(
       '[q](https://e.x/?a=1&b=2)',
     );
     const plain = '[s](https://github.com/setu-ts/setu-ts/blob/main/src/a&#46;ts)';
-    expect(rewriteMarkdownLinks(plain, 'docs', {}, '/docs/x/')).toBe(plain);
-    expect(rewriteMarkdownLinks('[q](./cli.md?a=1&b=2)', 'docs', {}, '/docs/x/')).not.toContain(
-      './cli.md',
-    );
+    expect(rewriteMarkdownLinks(plain, 'docs', {}, '/docs/x/').markdown).toBe(plain);
+    expect(
+      rewriteMarkdownLinks('[q](./cli.md?a=1&b=2)', 'docs', {}, '/docs/x/').markdown,
+    ).not.toContain('./cli.md');
+  });
+
+  it('counts the link and definition targets of the source, images and autolinks aside', () => {
+    const source = '[a](./cli.md) ![i](./i.png) <https://a.b>\n\n[r]: ./guide.md\n';
+    expect(rewriteMarkdownLinks(source, 'docs', {}, '/docs/x/').count).toBe(2);
+    expect(rewriteMarkdownLinks('`[x](./cli.md)`', 'docs', {}, '/docs/x/').count).toBe(0);
   });
 
   it('refuses a rewrite that left a link relative or lost one', () => {
+    // The count `buildLlmsFull` hands over: the source's, from the rewrite.
+    const linkCount = (source: string) =>
+      rewriteMarkdownLinks(source, 'docs', {}, '/docs/x/').count;
     expect(() =>
-      assertAbsoluteLinks('See [a](./guide.md).', 'See [a](./guide.md).', 'docs/x.md'),
+      assertAbsoluteLinks(linkCount('See [a](./guide.md).'), 'See [a](./guide.md).', 'docs/x.md'),
     ).toThrow('llms: docs/x.md:1: the link target ./guide.md was not rewritten to an absolute URL');
-    expect(() => assertAbsoluteLinks('[d]: ./x.md', '[d]: ./x.md', 'docs/y.md')).toThrow(
+    expect(() => assertAbsoluteLinks(linkCount('[d]: ./x.md'), '[d]: ./x.md', 'docs/y.md')).toThrow(
       'docs/y.md:1',
     );
     expect(() =>
       assertAbsoluteLinks(
-        'a\n\n<a href="./x.md">x</a>',
+        linkCount('a\n\n<a href="./x.md">x</a>'),
         'a\n\n<a href="./x.md">x</a>',
         'docs/h.md',
       ),
     ).toThrow('llms: docs/h.md:3: the link target ./x.md');
-    expect(() => assertAbsoluteLinks('[a](./x.md)', '[a] (./x.md)', 'docs/c.md')).toThrow(
-      'llms: docs/c.md: the rewrite changed the link count from 1 to 0',
-    );
+    expect(() =>
+      assertAbsoluteLinks(linkCount('[a](./x.md)'), '[a] (./x.md)', 'docs/c.md'),
+    ).toThrow('llms: docs/c.md: the rewrite changed the link count from 1 to 0');
     expect(() =>
       assertAbsoluteLinks(
-        'See [a](./cli.md).',
+        linkCount('See [a](./cli.md).'),
         'See [a] https://setu-ts.dev/docs/cli/ (./cli.md).',
         'docs/m.md',
       ),
@@ -314,7 +323,9 @@ describe('rewriteMarkdownLinks', () => {
       '<A HREF="x.md">x</A>',
       '<svg><a xlink:href="x.md">x</a></svg>',
     ]) {
-      expect(() => assertAbsoluteLinks(html, html, 'docs/h.md')).toThrow('the link target x.md');
+      expect(() => assertAbsoluteLinks(linkCount(html), html, 'docs/h.md')).toThrow(
+        'the link target x.md',
+      );
     }
     // href text that is not an attribute is not a link; a character reference is decoded.
     for (const html of [
@@ -322,18 +333,24 @@ describe('rewriteMarkdownLinks', () => {
       '<span title="use href=x.md">t</span>',
       '<!-- href="./x.md" -->',
     ]) {
-      expect(() => assertAbsoluteLinks(html, html, 'docs/h.md')).not.toThrow();
+      expect(() => assertAbsoluteLinks(linkCount(html), html, 'docs/h.md')).not.toThrow();
     }
     expect(() =>
-      assertAbsoluteLinks('<a href="&#46;/z.md">z</a>', '<a href="&#46;/z.md">z</a>', 'f'),
+      assertAbsoluteLinks(
+        linkCount('<a href="&#46;/z.md">z</a>'),
+        '<a href="&#46;/z.md">z</a>',
+        'f',
+      ),
     ).toThrow('the link target ./z.md');
     const encoded = '[m](mailto&#58;a@b.c)';
-    expect(() => assertAbsoluteLinks(encoded, encoded, 'f')).not.toThrow();
+    expect(() => assertAbsoluteLinks(linkCount(encoded), encoded, 'f')).not.toThrow();
     // A raw-HTML href is judged as the HTML parser decoded it, never decoded twice.
     const twice = '<a href="x&amp;#58;y">x</a>';
-    expect(() => assertAbsoluteLinks(twice, twice, 'f')).toThrow('the link target x&#58;y');
+    expect(() => assertAbsoluteLinks(linkCount(twice), twice, 'f')).toThrow(
+      'the link target x&#58;y',
+    );
     const fine = '![i](./img.png), [e]() and [ok](https://e.x)\n\n[d]: mailto:a@b.c';
-    expect(() => assertAbsoluteLinks(fine, fine, 'f')).not.toThrow();
+    expect(() => assertAbsoluteLinks(linkCount(fine), fine, 'f')).not.toThrow();
   });
 
   it('rewrites inline and reference links and leaves fences untouched', () => {
@@ -352,7 +369,7 @@ describe('rewriteMarkdownLinks', () => {
       '',
       '![image kept](./picture.png) [external kept](https://example.com) [fragment kept](#local)',
     ].join('\n');
-    expect(rewriteMarkdownLinks(markdown, 'docs', {}, '/docs/mvc/')).toBe(
+    expect(rewriteMarkdownLinks(markdown, 'docs', {}, '/docs/mvc/').markdown).toBe(
       [
         'See [the CLI guide](https://setu-ts.dev/docs/cli/) and [sec](https://setu-ts.dev/docs/cli/#wiring).',
         '',
@@ -383,7 +400,7 @@ describe('rewriteMarkdownLinks', () => {
       '[in code](#untouched)',
       '```',
     ].join('\n');
-    expect(rewriteMarkdownLinks(markdown, 'docs', {}, '/docs/cli/')).toBe(
+    expect(rewriteMarkdownLinks(markdown, 'docs', {}, '/docs/cli/').markdown).toBe(
       [
         'See [the wiring](https://setu-ts.dev/docs/cli/#wiring) and [another section](https://setu-ts.dev/docs/cli/#shapes).',
         '[angled](<https://setu-ts.dev/docs/cli/#angled-inline>), [titled](<https://setu-ts.dev/docs/cli/#titled> "Title") and [page](<https://setu-ts.dev/docs/guide/>).',
@@ -417,6 +434,12 @@ describe('rewriteMarkdownLinks', () => {
     expect(absoluteSiteUrl('https://example.com', 'docs', {})).toBe('https://example.com');
   });
 });
+
+/**
+ * The two tests that build from every docs page parse about 1.2 MB of Markdown (about 3 s
+ * here, 2026-12-17), which grows with the docs; Vitest's 5 s default leaves too little room.
+ */
+const LLMS_BUILD_TIMEOUT_MS = 30_000;
 
 describe('buildLlmsFull', () => {
   it('precedes each page with its source comment, separates pages with ---, and rewrites links', () => {
@@ -453,41 +476,49 @@ describe('buildLlmsFull', () => {
     );
   });
 
-  it('holds every rendered page of this repository in index order with only absolute links', () => {
-    const docPages = renderedDocPages(TRACKED_FILES);
-    const pages = docPages.map((entry) => ({ ...entry, markdown: readSource(entry.file) }));
-    const { grouped, more } = orderDocsPages(pages, DOCS_NAV);
-    const ordered = [...grouped.flatMap((group) => group.items), ...more];
-    const full = buildLlmsFull(ordered, EXAMPLE_FILES);
-    const comments = [...full.matchAll(/<!-- (docs\/[^>]+) -->/g)].map((match) => match[1]);
-    expect(comments).toEqual(ordered.map((entry) => entry.file));
-    expect(new Set(comments)).toEqual(new Set(docPages.map((entry) => entry.file)));
-    // Every link outside a fence carries a scheme, a fragment, or a site-absolute path;
-    // anything filesystem-relative would be a rewriting gap.
-    const relative = markdownLinkTargets(full).filter(
-      (href) => !/^(?:[a-z][a-z0-9+.-]*:|#|\/)/i.test(href),
-    );
-    expect(relative).toEqual([]);
-    // No bare in-page link survives either: each fragment names its own page, so the link
-    // check can verify the fragment on it.
-    expect(markdownLinkTargets(full).filter((href) => href.startsWith('#'))).toEqual([]);
-    // A nav page is concatenated before the pages outside the navigation.
-    expect(full.indexOf('<!-- docs/getting-started.md -->')).toBeLessThan(
-      full.indexOf('<!-- docs/authorization.md -->'),
-    );
-  });
+  it(
+    'holds every rendered page of this repository in index order with only absolute links',
+    () => {
+      const docPages = renderedDocPages(TRACKED_FILES);
+      const pages = docPages.map((entry) => ({ ...entry, markdown: readSource(entry.file) }));
+      const { grouped, more } = orderDocsPages(pages, DOCS_NAV);
+      const ordered = [...grouped.flatMap((group) => group.items), ...more];
+      const full = buildLlmsFull(ordered, EXAMPLE_FILES);
+      const comments = [...full.matchAll(/<!-- (docs\/[^>]+) -->/g)].map((match) => match[1]);
+      expect(comments).toEqual(ordered.map((entry) => entry.file));
+      expect(new Set(comments)).toEqual(new Set(docPages.map((entry) => entry.file)));
+      // Every link outside a fence carries a scheme, a fragment, or a site-absolute path;
+      // anything filesystem-relative would be a rewriting gap.
+      // One parse of the whole file serves both checks.
+      const targets = markdownLinkTargets(full);
+      const relative = targets.filter((href) => !/^(?:[a-z][a-z0-9+.-]*:|#|\/)/i.test(href));
+      expect(relative).toEqual([]);
+      // No bare in-page link survives either: each fragment names its own page, so the link
+      // check can verify the fragment on it.
+      expect(targets.filter((href) => href.startsWith('#'))).toEqual([]);
+      // A nav page is concatenated before the pages outside the navigation.
+      expect(full.indexOf('<!-- docs/getting-started.md -->')).toBeLessThan(
+        full.indexOf('<!-- docs/authorization.md -->'),
+      );
+    },
+    LLMS_BUILD_TIMEOUT_MS,
+  );
 });
 
 describe('writeLlmsFiles', () => {
-  it('writes both files into dist and names them', async () => {
-    const dist = `${scratch}/write`;
-    const files = await writeLlmsFiles({ dist });
-    expect(files).toEqual([resolve(dist, 'llms.txt'), resolve(dist, 'llms-full.txt')]);
-    const index = await readFile(`${dist}/llms.txt`, 'utf8');
-    const full = await readFile(`${dist}/llms-full.txt`, 'utf8');
-    expect(index).toMatch(/^# Setu-TS\n/);
-    expect(full).toMatch(/^<!-- docs\//);
-    expect(index).toContain('- [CLI — setu](https://setu-ts.dev/docs/cli/)');
-    expect(full).toContain('<!-- docs/README.md -->');
-  });
+  it(
+    'writes both files into dist and names them',
+    async () => {
+      const dist = `${scratch}/write`;
+      const files = await writeLlmsFiles({ dist });
+      expect(files).toEqual([resolve(dist, 'llms.txt'), resolve(dist, 'llms-full.txt')]);
+      const index = await readFile(`${dist}/llms.txt`, 'utf8');
+      const full = await readFile(`${dist}/llms-full.txt`, 'utf8');
+      expect(index).toMatch(/^# Setu-TS\n/);
+      expect(full).toMatch(/^<!-- docs\//);
+      expect(index).toContain('- [CLI — setu](https://setu-ts.dev/docs/cli/)');
+      expect(full).toContain('<!-- docs/README.md -->');
+    },
+    LLMS_BUILD_TIMEOUT_MS,
+  );
 });
