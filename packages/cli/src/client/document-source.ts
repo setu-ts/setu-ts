@@ -79,6 +79,7 @@ async function readDocumentFile(fs: ICliFileSystem, path: string): Promise<Uint8
  * @param dir - The target project root
  * @param config - Optional application module override
  * @param input - A saved JSON path (relative to CWD) or HTTP(S) URL
+ * @param documentName - A named document to read instead of the whole spec
  * @returns The document supplied to the project's generator
  */
 export async function readClientDocument(
@@ -86,6 +87,7 @@ export async function readClientDocument(
   dir: string,
   config: string | undefined,
   input: string | undefined,
+  documentName?: string,
 ): Promise<Readonly<Record<string, unknown>>> {
   if (input === undefined)
     return withStartedApp(deps, dir, config, 'client', (app) => {
@@ -93,7 +95,23 @@ export async function readClientDocument(
         throw new Error(
           'openapi-plugin is not registered in this application. Add it with `setu add openapi`, or pass `--input`.',
         );
-      return app.services.get<IOpenApiService>(CAPABILITIES.OPENAPI).getSpec();
+      const service = app.services.get<IOpenApiService>(CAPABILITIES.OPENAPI);
+      if (documentName === undefined) return service.getSpec();
+      try {
+        return service.getDocument(documentName);
+      } catch (cause) {
+        // Only the plugin's unknown-document refusal (its `reason`, not its
+        // wording) gains the flag hint: its message already names the
+        // registered documents. A build refusal for a document that exists
+        // keeps its own message.
+        if (
+          !(cause instanceof Error) ||
+          (cause as Error & { readonly reason?: unknown }).reason !== 'unknown-document'
+        ) {
+          throw cause;
+        }
+        throw new Error(`${cause.message} Pass one of them to --document.`, { cause });
+      }
     });
   if (/^https?:\/\//.test(input)) {
     const response = await (deps.fetch ?? globalThis.fetch)(input, {

@@ -171,6 +171,15 @@ import {
 import { workspaceProfile } from '../workspace/runtime-profile.ts';
 import { CLIENT_RANGES, TELEMETRY_PEERS } from '../templates/client-dependencies.ts';
 import {
+  telemetryArmOfDependencies,
+  TELEMETRY_HOOK_MODULES,
+  TELEMETRY_PRELOAD_CONTENTS,
+  TELEMETRY_PRELOAD_PATH,
+  telemetryHookModules,
+  telemetryPreloadContents,
+  type TelemetryDriverArm,
+} from '../templates/telemetry-preload.ts';
+import {
   planWorkspacePeers,
   readDependencyManifest,
   withPeerDependencies,
@@ -1664,22 +1673,121 @@ const REDIS_INSTRUMENTATION: Readonly<
   'node-redis': { pkg: '@opentelemetry/instrumentation-redis', option: 'redis' },
 };
 
+/** The OpenTelemetry instrumentation for each SQL/database arm. */
+const DRIVER_INSTRUMENTATION: Readonly<
+  Record<TelemetryDriverArm, { readonly pkg: string; readonly option: string }>
+> = {
+  pg: { pkg: '@opentelemetry/instrumentation-pg', option: 'pg' },
+  mysql2: { pkg: '@opentelemetry/instrumentation-mysql2', option: 'mysql2' },
+  mongodb: { pkg: '@opentelemetry/instrumentation-mongodb', option: 'mongodb' },
+};
+
+/**
+ * The dependency that names a Prisma-on-MySQL project: Prisma v7 runs MySQL
+ * through the mariadb adapter, which OpenTelemetry publishes no
+ * instrumentation for, so the CLI installs nothing for it and says
+ * so.
+ */
+const PRISMA_MARIADB_ADAPTER = '@prisma/adapter-mariadb';
+
+/**
+ * Reads the project's database driver: the first of `pg`, `mysql2` or
+ * `mongodb` its `package.json` dependencies (or Deno import map) declare, or —
+ * for the drizzle-on-PostgreSQL arm, whose driver is app-owned and never in a
+ * manifest — the dialect a kept `drizzle.config.ts` names. The same bounded
+ * read {@linkcode declaresIoredis} makes, plus the config's own dialect read.
+ *
+ * @param fs - The file system
+ * @param dir - The project directory
+ * @returns The database arm, or `undefined` when no driver is declared
+ */
+async function declaredDatabaseDriver(
+  fs: IFileSystem,
+  dir: string,
+): Promise<TelemetryDriverArm | undefined> {
+  for (const [file, keys] of [
+    ['package.json', ['dependencies', 'devDependencies']],
+    ['deno.json', ['imports']],
+  ] as const) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(new TextDecoder().decode(await fs.readFile(joinPath(dir, file))));
+    } catch {
+      continue;
+    }
+    if (parsed === null || typeof parsed !== 'object') continue;
+    for (const key of keys) {
+      const section = (parsed as Record<string, unknown>)[key];
+      if (section !== null && typeof section === 'object') {
+        const names = Object.keys(section as Record<string, unknown>);
+        // Prisma-on-PostgreSQL runs the pg driver under its adapter; the
+        // mariadb adapter (Prisma on MySQL) names no instrumented driver.
+        if (names.includes('@prisma/adapter-pg')) return 'pg';
+        const driver = telemetryArmOfDependencies(names);
+        if (driver !== undefined) return driver;
+      }
+    }
+  }
+  // The drizzle-on-PostgreSQL arm: the driver is app-owned, so the dialect is
+  // the fact. A config naming another dialect (sqlite) hooks nothing.
+  return (await existingDrizzleDialect(fs, dir)) === 'postgresql' ? 'pg' : undefined;
+}
+
+/**
+ * Whether the project's manifests name the Prisma mariadb adapter: the
+ * uninstrumented arm the telemetry guidance names.
+ *
+ * @param fs - The file system
+ * @param dir - The project directory
+ * @returns Whether the adapter is declared
+ */
+async function declaresPrismaMariadb(fs: IFileSystem, dir: string): Promise<boolean> {
+  for (const [file, keys] of [
+    ['package.json', ['dependencies', 'devDependencies']],
+    ['deno.json', ['imports']],
+  ] as const) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(new TextDecoder().decode(await fs.readFile(joinPath(dir, file))));
+    } catch {
+      continue;
+    }
+    if (parsed === null || typeof parsed !== 'object') continue;
+    for (const key of keys) {
+      const section = (parsed as Record<string, unknown>)[key];
+      if (
+        section !== null &&
+        typeof section === 'object' &&
+        Object.hasOwn(section as Record<string, unknown>, PRISMA_MARIADB_ADAPTER)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * What `setu add telemetry` installs beyond the plugin's own peers (M131a
  * X88-10): the OTLP exporter on every socket runtime, and on Node the loader
- * hook the generated `instrumentation.mjs` registers plus the instrumentation
- * for the Redis client the project already uses. Deno and Bun get no hook or
- * instrumentation: OpenTelemetry's auto-instrumentation does not run there.
+ * hook the generated `instrumentation.mjs` registers, the instrumentation for
+ * the Redis client the project already uses, and the instrumentation for the
+ * project's database driver (pg, mysql2 or mongodb; a Prisma-on-MySQL
+ * project names none, because the mariadb adapter has no instrumentation).
+ * Deno and Bun get no hook or instrumentation: OpenTelemetry's
+ * auto-instrumentation does not run there.
  *
  * @param bare - Bare package name being added
  * @param runtime - The detected target runtime
  * @param client - The project's Redis client, when it has one
+ * @param driver - The project's database driver arm, when one is declared
  * @returns Each package and the range to record for it
  */
 function telemetryPackagesFor(
   bare: string,
   runtime: TargetRuntime,
   client: RedisClient | undefined,
+  driver: TelemetryDriverArm | undefined,
 ): readonly { readonly name: string; readonly range: string }[] {
   if (bare !== 'telemetry-plugin' || runtime === 'cloudflare-workers') return [];
   const names = [
@@ -1688,6 +1796,7 @@ function telemetryPackagesFor(
       ? [
           '@opentelemetry/instrumentation',
           ...(client === undefined ? [] : [REDIS_INSTRUMENTATION[client].pkg]),
+          ...(driver === undefined ? [] : [DRIVER_INSTRUMENTATION[driver].pkg]),
         ]
       : []),
   ];
@@ -4359,6 +4468,13 @@ async function addOne(
   }
   const client: RedisClient =
     inferredClient ?? (explicitClient === 'node-redis' ? 'node-redis' : 'ioredis');
+  // The project's database driver, from the same manifests. The Prisma
+  // mariadb adapter names no driver — its guidance says why.
+  const telemetryDriver =
+    bare === 'telemetry-plugin' && runtime === 'node'
+      ? await declaredDatabaseDriver(deps.fs, dir)
+      : undefined;
+  const prismaMariadb = bare === 'telemetry-plugin' && (await declaresPrismaMariadb(deps.fs, dir));
   const flagPlugins: Readonly<Record<string, readonly string[]>> = {
     broker: ['messaging'],
     queue: ['queue'],
@@ -4487,7 +4603,7 @@ async function addOne(
   const peerPackages = [
     ...peerPackagesFor(bare, runtime),
     ...(backend?.arms[backendArm] ?? []).map((name) => ({ name, range: CLIENT_RANGES[name]! })),
-    ...telemetryPackagesFor(bare, runtime, inferredClient),
+    ...telemetryPackagesFor(bare, runtime, inferredClient, telemetryDriver),
     ...(bigtableTelemetry
       ? Object.entries(TELEMETRY_PEERS).map(([name, range]) => ({ name, range }))
       : []),
@@ -5861,6 +5977,50 @@ async function addOne(
           ? writtenArgs
           : undefined;
 
+  // `setu add telemetry` hooks the project's database driver in the
+  // preload. The file is CLI-owned, and recognised the honest way: a file the
+  // CLI wrote is byte-identical to the arm-less contents, so it is rewritten
+  // with the driver's modules; anything else is the developer's, and the
+  // modules to add are printed instead of overwriting it.
+  let telemetryPreloadReplaced = false;
+  if (telemetryDriver !== undefined) {
+    // The preload belongs to the PROJECT that loads it. Peer
+    // recording can move `writeRoot` up to the workspace root, but the preload
+    // is a member file: it goes where the member's other files go (`dir`, the
+    // same base the member's manifest and config are edited against), so a
+    // workspace member never gets a stray root `instrumentation.mjs`.
+    const preloadPath = joinPath(dir, TELEMETRY_PRELOAD_PATH);
+    let current: string | undefined;
+    try {
+      current = new TextDecoder().decode(await deps.fs.readFile(preloadPath));
+    } catch {
+      current = undefined;
+    }
+    // A file this command owns is recognized by BOTH shapes it
+    // writes — the arm-less contents and the driver contents — and a re-run
+    // over an already-current driver preload is a no-op (no edit, no report).
+    if (
+      current === undefined ||
+      current === TELEMETRY_PRELOAD_CONTENTS ||
+      current === telemetryPreloadContents(telemetryDriver)
+    ) {
+      if (current !== telemetryPreloadContents(telemetryDriver)) {
+        edits.push({ path: preloadPath, contents: telemetryPreloadContents(telemetryDriver) });
+        if (current !== undefined) telemetryPreloadReplaced = true;
+      }
+    } else {
+      const modulesToAdd = telemetryHookModules(telemetryDriver)
+        .filter((name) => !TELEMETRY_HOOK_MODULES.includes(name))
+        .map((name) => `        '${name}',`)
+        .join('\n');
+      deps.log(
+        `  ${escapeName(TELEMETRY_PRELOAD_PATH)} changed since the CLI wrote it, so it was left as it is.`,
+      );
+      deps.log("  Inside the hook's include list, add:");
+      deps.log(modulesToAdd);
+    }
+  }
+
   if (edits.length === 0 && alreadyPresent) {
     deps.log(`${specifier} is already installed in ${escapeName(dir)}.`);
     for (const line of seamGapLines(configSource, bare, seam)) deps.log(line);
@@ -6209,6 +6369,22 @@ async function addOne(
       );
       deps.log(
         '  The start scripts run ./instrumentation.mjs first, which is what lets those spans record.',
+      );
+    }
+    if (bare === 'telemetry-plugin' && runtime === 'node' && telemetryDriver !== undefined) {
+      deps.log(
+        `  To trace ${telemetryDriver}, pass instrumentations: { ${DRIVER_INSTRUMENTATION[telemetryDriver].option}: true }` +
+          " with exporter: 'otlp' and the collector's endpoint. mysql2 masks the statement by default; pg passes values as parameters.",
+      );
+      deps.log(
+        telemetryPreloadReplaced
+          ? `  The hook list in ./${TELEMETRY_PRELOAD_PATH} now includes the ${telemetryDriver} driver.`
+          : `  The start scripts run ./${TELEMETRY_PRELOAD_PATH} first, which is what lets those spans record.`,
+      );
+    }
+    if (bare === 'telemetry-plugin' && prismaMariadb) {
+      deps.log(
+        '  Prisma on MySQL runs through the mariadb adapter, which has no OpenTelemetry instrumentation, so it stays uninstrumented.',
       );
     }
     if (bare === 'cloudflare-plugin') {

@@ -22,8 +22,10 @@ import type {
   IWebSocketConnection,
   IWebSocketService,
   IWebSocketTransport,
+  RealtimeEvent,
   RealtimeFrame,
   WebSocketConnectionContext,
+  WebSocketEventHandler,
   WebSocketEventSink,
   WebSocketHandlers,
   WebSocketRoom,
@@ -32,6 +34,7 @@ import type {
   WebSocketUpgradeGuard,
 } from '@setu-ts/common';
 import {
+  NO_ACKNOWLEDGEMENT,
   composeBehaviorChain,
   decodeFrameData,
   describeError,
@@ -44,6 +47,8 @@ import {
   attachRealtimeObserver,
   realtimeObserverOf,
 } from '../diagnostics/realtime-observations.ts';
+import { acknowledgementErrorFor, routeEventFrame } from '../events/event-dispatch.ts';
+import { MASKED_ACK_ERROR, sendAck, sendAckError } from '../events/reply-frames.ts';
 import { RoomRegistry } from '../rooms/room-registry.ts';
 import { RequestBoundRooms } from '../rooms/request-bound-rooms.ts';
 import type { WsRoute } from '../routing/ws-route-table.ts';
@@ -100,6 +105,12 @@ const MAX_MESSAGE_BYTES_LIMIT = 2 ** 31 - 1;
  * signed 32-bit delay and fires almost at once.
  */
 const MAX_TIMER_MS = 2_147_483_647;
+
+/**
+ * How much of an untrusted event name a dropped-frame log keeps: the name is
+ * attacker-chosen, and the log must not grow with it.
+ */
+const MAX_LOGGED_EVENT_LENGTH = 64;
 
 /**
  * Applies defaults and rejects a configuration that cannot work.
@@ -945,6 +956,89 @@ export class WebSocketService implements IWebSocketService {
       }
     };
 
+    /**
+     * Runs one named event handler through the plugin-level ingress chain and
+     * answers the acknowledgement the frame earned.
+     *
+     * The handler's resolved value is the reply only when the chain REACHED it.
+     * A behaviour that answers without calling `next()` means the handler never
+     * ran, and its own reply is the only one the client gets — so `ran` gates
+     * the acknowledgement, exactly as the queue arm keeps a short-circuiting
+     * behaviour's return value from becoming the processor's result.
+     *
+     * A frame with no `id` is fire-and-forget: its value is discarded and its
+     * throw reaches `onError` through `report`, as a fallback handler's does.
+     * A frame with an `id` is answered either way — with the masked error
+     * reply, never with the thrown value's own text.
+     */
+    const dispatchEvent = (
+      target: WebSocketConnection,
+      request: RealtimeEvent,
+      handler: WebSocketEventHandler,
+    ): void => {
+      let ran = false;
+      let result: unknown;
+      const work: IngressContext<unknown> = {
+        kind: 'websocket',
+        // The event's own name, so a behaviour can tell two events on one
+        // route apart; the payload is what the handler receives.
+        name: `${route.path}#${request.event}`,
+        payload: request.data,
+      };
+      const terminal = async (): Promise<unknown> => {
+        let pending: unknown;
+        // Entered again here: a behaviour that awaited before `next()` has
+        // left the outer dispatch, and a broadcast the handler makes must
+        // still go over this connection's link.
+        dispatch(target, () => {
+          ran = true;
+          pending = handler(target, request.data);
+        });
+        result = await pending;
+        return result;
+      };
+      void composeBehaviorChain<IngressContext<unknown>, unknown>(
+        work,
+        this.#behaviors,
+        terminal,
+      ).then(
+        () => {
+          if (!ran || result === NO_ACKNOWLEDGEMENT || request.id === undefined) return;
+          try {
+            sendAck(target, request.id, result);
+          } catch (error: unknown) {
+            // A value JSON cannot carry — a BigInt, a cycle, a throwing
+            // `toJSON` — throws out of the serialization, not the socket.
+            // Reporting alone would leave the caller waiting out its whole
+            // deadline for a reply that can never come, so the id is answered
+            // with the masked failure. A socket that refused the first write
+            // has nothing left to write to, and the report is the whole answer.
+            report(target, error);
+            if (target.isOpen) {
+              try {
+                sendAckError(target, request.id, MASKED_ACK_ERROR.status, MASKED_ACK_ERROR.title);
+              } catch (replyError: unknown) {
+                report(target, replyError);
+              }
+            }
+          }
+        },
+        (error: unknown) => {
+          if (request.id !== undefined) {
+            const body = acknowledgementErrorFor(error);
+            try {
+              sendAckError(target, request.id, body.status, body.title);
+            } catch (sendError: unknown) {
+              // The handler's failure is reported below either way; a reply
+              // the socket refused is a second, separate fault.
+              report(target, sendError);
+            }
+          }
+          report(target, error);
+        },
+      );
+    };
+
     return {
       maxMessageBytes: this.#options.maxMessageBytes,
       onOpen: (transport: IWebSocketTransport): void => {
@@ -1013,6 +1107,105 @@ export class WebSocketService implements IWebSocketService {
         // both modes, so the reply is dropped identically everywhere.
         if (isHeartbeatEcho(data, this.#options, route.heartbeat)) {
           return;
+        }
+
+        // Per-event routing. Only a route that declares at least one event
+        // takes this path, so a route without an `events` table dispatches
+        // exactly as it always has. A binary frame is never an envelope (its
+        // bytes are the application's own protocol), so it skips the parse
+        // entirely — and on a routable route with no fallback it is a dropped
+        // frame like any other unclaimed one.
+        if (route.events.size > 0 && typeof data !== 'string' && handlers.onMessage === undefined) {
+          this.#logger?.debug('websocket: dropped a binary frame no handler claims', {
+            path: route.path,
+          });
+          return;
+        }
+        if (route.events.size > 0 && typeof data === 'string') {
+          const routed = routeEventFrame(data, route.events);
+          if (routed.kind === 'invalid') {
+            // Malformed by its own claim (an `id` outside the grammar):
+            // dropped rather than routed or answered. One line, and never the
+            // frame itself — it is untrusted text.
+            this.#logger?.debug('websocket: dropped a malformed event frame', {
+              path: route.path,
+            });
+            return;
+          }
+          if (routed.kind === 'event') {
+            dispatch(target, () => {
+              dispatchEvent(target, routed.request, routed.handler);
+            });
+            return;
+          }
+          if (handlers.onMessage === undefined) {
+            const request = routed.request;
+            if (request !== undefined && request.id !== undefined) {
+              // A request nothing on this route handles is a caller fault the
+              // caller asked to hear about — and a probe a throttle or auth
+              // behaviour must see exactly as it sees a known event. The same
+              // plugin-level chain runs, with the same work shape. As on the
+              // known-event path, the terminal step only RECORDS that it was
+              // reached; the 404 is written after the chain settles, and only
+              // when it settled without a throw — a behaviour that calls
+              // `next()` and then fails must not earn the id a second reply.
+              // A behaviour that answers without `next()` short-circuits the
+              // 404 into the same silence a known event's short-circuit gets.
+              const replyId = request.id;
+              const work: IngressContext<unknown> = {
+                kind: 'websocket',
+                name: `${route.path}#${request.event}`,
+                payload: request.data,
+              };
+              let reachedTerminal = false;
+              dispatch(target, () => {
+                void composeBehaviorChain<IngressContext<unknown>, unknown>(
+                  work,
+                  this.#behaviors,
+                  (): Promise<void> => {
+                    reachedTerminal = true;
+                    return Promise.resolve();
+                  },
+                ).then(
+                  () => {
+                    if (!reachedTerminal) return;
+                    try {
+                      sendAckError(target, replyId, 404, 'Not Found');
+                    } catch (error: unknown) {
+                      report(target, error);
+                    }
+                    this.#logger?.debug('websocket: no handler for an event request', {
+                      path: route.path,
+                      event: request.event.slice(0, MAX_LOGGED_EVENT_LENGTH),
+                    });
+                  },
+                  (error: unknown) => {
+                    // A throwing behaviour is answered as a known event's
+                    // throw would be — masked, unless it carries a hint — and
+                    // reported, so a probe never reads as a silent fault. The
+                    // terminal wrote nothing, so this is the id's only reply.
+                    const body = acknowledgementErrorFor(error);
+                    try {
+                      sendAckError(target, replyId, body.status, body.title);
+                    } catch (sendError: unknown) {
+                      report(target, sendError);
+                    }
+                    report(target, error);
+                  },
+                );
+              });
+              return;
+            }
+            // Neither the event table nor a fallback claims this frame. The
+            // event name is diagnostic only: it is truncated, never inspected.
+            this.#logger?.debug('websocket: dropped a frame no handler claims', {
+              path: route.path,
+              ...(request === undefined
+                ? {}
+                : { event: request.event.slice(0, MAX_LOGGED_EVENT_LENGTH) }),
+            });
+            return;
+          }
         }
 
         if (this.#behaviors.length === 0) {

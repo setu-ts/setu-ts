@@ -47,7 +47,14 @@ export {
 export { createTraceContextInterceptor } from './trace/trace-context-interceptor.ts';
 
 // Errors
-export { ClientCircuitOpenError, HttpClientError, OpenApiCodegenError } from './errors.ts';
+export {
+  ClientCircuitOpenError,
+  HttpClientError,
+  OpenApiCodegenError,
+  RealtimeAckError,
+  RealtimeAckTimeoutError,
+  RealtimeDisconnectedError,
+} from './errors.ts';
 
 // Codegen
 export { generateOpenApiClient } from './codegen/openapi-codegen.ts';
@@ -81,5 +88,6 @@ export type {
   RealtimeClientState,
   RealtimeMessage,
   RealtimeReconnectOptions,
+  RealtimeRequestOptions,
   WebSocketFactory,
 } from './realtime/websocket-contracts.ts';

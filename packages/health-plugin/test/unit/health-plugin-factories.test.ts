@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 
 import { HealthPlugin } from '../../src/plugin/health-plugin.ts';
 import { CAPABILITIES } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 import type {
   IHealthIndicator,
   IHealthService,
@@ -81,6 +82,9 @@ function makeContext(): {
       head: () => {},
       options: () => {},
       group: () => {},
+      urlFor: () => '',
+      methodFor: () => 'GET' as HttpMethod,
+      prefixesVersionsInPaths: () => true,
       listRoutes: () => [],
     },
     lifecycle: {

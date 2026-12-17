@@ -1,7 +1,7 @@
 /* eslint-disable require-await -- Test doubles preserve asynchronous provider and service contracts. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as api from '@opentelemetry/api';
-import * as sdk from '@opentelemetry/sdk-trace-base';
+import * as sdk from '@opentelemetry/sdk-trace';
 import * as resources from '@opentelemetry/resources';
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks';
 import { createApplication } from '@setu-ts/kernel';
@@ -131,7 +131,7 @@ describe('TelemetryPlugin registerGlobal', () => {
   });
 
   it('warns once for refused registration and retains the private provider', async () => {
-    api.trace.setGlobalTracerProvider(new sdk.BasicTracerProvider());
+    api.trace.setGlobalTracerProvider(new sdk.TracerProvider());
     const { app, host, exporter, warn } = setup(true);
     await app.start();
     try {

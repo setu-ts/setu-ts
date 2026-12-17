@@ -45,7 +45,7 @@ jobs:
           version: 12.11.2
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.0
+          bun-version: 1.4.5
       - uses: denoland/setup-deno@v2
         with:
           deno-version: 2.9.6
@@ -318,7 +318,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.0
+          bun-version: 1.4.5
 
       # M100b §6: the real-provider Keycloak suite (auth-plugin) guards on
       # KEYCLOAK_URL. A step rather than a `services:` container because the
@@ -749,7 +749,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.0
+          bun-version: 1.4.5
 
       # The manifest check imports `yaml` (the workspace list reader), so the
       # repository dependencies are installed first.
@@ -790,7 +790,7 @@ jobs:
       # host before building its image.
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.0
+          bun-version: 1.4.5
 
       # Docker is preinstalled on ubuntu-latest; kind, kubectl and helm are not.
       - uses: helm/kind-action@v1

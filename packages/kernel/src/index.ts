@@ -19,3 +19,4 @@ export type {
 
 export { createApplication } from './application/application.ts';
 export { StartCancelledError } from './application/start-cancelled-error.ts';
+export type { VersioningStrategy } from './router/versioning.ts';

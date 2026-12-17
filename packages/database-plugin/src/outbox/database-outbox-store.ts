@@ -88,6 +88,7 @@ const OPTIONAL_FIELDS = [
   'orderingKey',
   'tenantId',
   'traceparent',
+  'baggage',
   'lastError',
   'settledAt',
   'sentBy',

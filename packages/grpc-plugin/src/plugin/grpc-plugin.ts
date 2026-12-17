@@ -21,7 +21,12 @@ import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
 import { GrpcService } from '../services/grpc-service.ts';
 import type { GrpcPluginOptions } from '../interfaces/index.ts';
 import { loadConnectModule } from '../transports/connect-loader.ts';
-import { GrpcClients, targetBase, validateClientOptions } from '../client/grpc-client.ts';
+import {
+  GrpcClients,
+  targetBase,
+  validateClientOptions,
+  validateInterceptors,
+} from '../client/grpc-client.ts';
 import { loadConnectNode } from '../client/connect-node-loader.ts';
 import { EmbeddedDescriptors } from '../descriptors/embedded-descriptors.ts';
 import { VERSION } from '../version.ts';
@@ -63,6 +68,11 @@ export function GrpcPlugin(options: GrpcPluginOptions = {}): IPlugin {
     const base = targetBase(target);
     const label = base === undefined ? target : new URL(base).origin;
     validateClientOptions(clientOptions, `GrpcPlugin: clients[${JSON.stringify(label)}]`);
+  }
+  // Checked here so a misconfiguration fails at startup rather than on the
+  // first call; every element is named by its index.
+  if (options.clientInterceptors !== undefined) {
+    validateInterceptors(options.clientInterceptors, 'GrpcPlugin: clientInterceptors');
   }
   return {
     name: PLUGIN_NAME,
@@ -118,6 +128,9 @@ export function GrpcPlugin(options: GrpcPluginOptions = {}): IPlugin {
         clock: () =>
           optional<IRuntimeServices>(CAPABILITIES.RUNTIME)?.hrtime() ?? performance.now(),
         targets: options.clients ?? {},
+        ...(options.clientInterceptors === undefined
+          ? {}
+          : { clientInterceptors: options.clientInterceptors }),
         ...(readMaxBytes === undefined ? {} : { readMaxBytes }),
       });
 

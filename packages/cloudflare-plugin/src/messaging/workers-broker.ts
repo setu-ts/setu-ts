@@ -35,12 +35,14 @@ import type {
   TimerHandle,
 } from '@setu-ts/common';
 import {
-  contextToTraceparent,
+  BAGGAGE_HEADER,
   describeError,
   parseBatchSubscribeOptions,
+  parseBaggage,
   parsePublishOptions,
   parseTraceparentToContext,
-  TELEMETRY_CONTEXT_OPAQUE,
+  TRACEPARENT_HEADER,
+  traceHeaders,
 } from '@setu-ts/common';
 
 import type { LoggerSource } from '../background/wait-until.ts';
@@ -58,6 +60,7 @@ import {
   encodePublishEnvelope,
   encodeReplyEnvelope,
   encodeRequestEnvelope,
+  envelopeBaggage,
   envelopeHeaders,
   envelopeTrace,
   isQueueEnvelope,
@@ -320,10 +323,11 @@ export class WorkersBroker implements IMessageBroker {
    */
   async publish<T>(topic: string, message: T, options?: PublishOptions): Promise<void> {
     const { delaySeconds, ...fields } = this.#optionFields(options);
-    await this.#produce(`publish ${topic}`, topic, async (trace) => {
+    await this.#produce(`publish ${topic}`, topic, async (propagation) => {
       const envelope = encodePublishEnvelope(topic, this.#runtime.uuid(), message, {
         ...fields,
-        ...(trace === undefined ? {} : { trace }),
+        ...(propagation?.trace === undefined ? {} : { trace: propagation.trace }),
+        ...(propagation?.baggage === undefined ? {} : { baggage: propagation.baggage }),
       });
       if (delaySeconds === undefined) {
         await this.#producer.send(envelope);
@@ -338,40 +342,60 @@ export class WorkersBroker implements IMessageBroker {
 
   /**
    * Runs `send` inside a `producer` span when telemetry is registered, handing
-   * it the span's `traceparent`; otherwise runs it untraced.
+   * it the span's propagation headers — `traceparent` beside the request's
+   * allowlisted `baggage`, from `common`'s `traceHeaders`;
+   * otherwise runs it untraced.
    */
   #produce<R>(
     name: string,
     topic: string,
-    send: (trace: string | undefined) => Promise<R>,
+    send: (propagation: { trace?: string; baggage?: string } | undefined) => Promise<R>,
   ): Promise<R> {
     const telemetry = this.#telemetry?.();
     if (telemetry === undefined) return send(undefined);
     return telemetry.withSpan(
       name,
-      (span) =>
-        send(
-          contextToTraceparent({ _opaque: TELEMETRY_CONTEXT_OPAQUE, ...span.spanContext() }) ??
-            undefined,
-        ),
+      (span) => {
+        const baggage = this.#activeBaggage();
+        const headers = traceHeaders(span.spanContext(), baggage);
+        return send({
+          ...(headers[TRACEPARENT_HEADER] === undefined
+            ? {}
+            : { trace: headers[TRACEPARENT_HEADER] }),
+          ...(headers[BAGGAGE_HEADER] === undefined ? {} : { baggage: headers[BAGGAGE_HEADER] }),
+        });
+      },
       { kind: 'producer', attributes: traceAttributes(topic, 'publish') },
     );
+  }
+
+  /** The active telemetry context's allowlisted baggage, when it reports one. */
+  #activeBaggage(): Readonly<Record<string, string>> | undefined {
+    const baggage = this.#telemetry?.()?.activeBaggage?.();
+    return baggage !== undefined && Object.keys(baggage).length > 0 ? baggage : undefined;
   }
 
   /**
    * Runs a subscriber or responder inside a `consumer` span parented from the
    * envelope's `trace` when telemetry is registered; otherwise runs it as is.
+   * The envelope's `baggage` is decoded and filtered through the
+   * telemetry plugin's allowlist — the one shared gate inbound HTTP uses — so
+   * the consumer span carries only the keys the app allowed. With the baggage
+   * option off, nothing is restored.
    */
   #consume<R>(envelope: QueueEnvelope, run: () => Promise<R>): Promise<R> {
     const telemetry = this.#telemetry?.();
     if (telemetry === undefined) return run();
+    const parent = parseTraceparentToContext(envelopeTrace(envelope));
+    const baggage =
+      telemetry.filterDeliveredBaggage?.(parseBaggage(envelopeBaggage(envelope))) ?? {};
     return telemetry.withSpan(`receive ${envelope.topic}`, run, {
       kind: 'consumer',
       attributes: {
         ...traceAttributes(envelope.topic, 'receive'),
         'messaging.message.id': envelope.id,
       },
-      parentContext: parseTraceparentToContext(envelopeTrace(envelope)),
+      parentContext: Object.keys(baggage).length > 0 ? { ...parent, baggage } : parent,
     });
   }
 
@@ -502,7 +526,7 @@ export class WorkersBroker implements IMessageBroker {
     const reply = this.#correlation.register<TRes>(correlationId, topic, timeoutMs);
 
     try {
-      await this.#produce(`publish rr.req.${topic}`, `rr.req.${topic}`, async (trace) => {
+      await this.#produce(`publish rr.req.${topic}`, `rr.req.${topic}`, async (propagation) => {
         await this.#producer.send(
           encodeRequestEnvelope(
             topic,
@@ -510,7 +534,8 @@ export class WorkersBroker implements IMessageBroker {
             correlationId,
             inbox.address,
             message,
-            trace,
+            propagation?.trace,
+            propagation?.baggage,
           ),
         );
       });

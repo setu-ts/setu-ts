@@ -5,11 +5,33 @@ Optional decorators as syntactic sugar over the kernel's programmatic API.
 Decorators capture metadata in a plain `MetadataStore` — **no `reflect-metadata`, no reflection
 polyfill**. `DecoratorPlugin` reads that store at registration time and registers routes, services,
 and middleware with the kernel. The metadata decorators are inert unless the plugin is registered;
-the three data decorators (`@Transactional`, `@Cacheable` and `@CacheEvict`) are not — on an
-instance the plugin never built or bound they reject with `DecoratedMethodUnboundError` before the
-method body runs.
+the four data decorators (`@Transactional`, `@Cacheable`, `@CacheEvict` and `@Retryable`) are not —
+on an instance the plugin never built or bound they reject with `DecoratedMethodUnboundError` before
+the method body runs.
 
 The store itself is registered under `CAPABILITIES.METADATA_STORE` (`'metadata-store'`).
+
+## Named routes, gateway events, gRPC and retries
+
+Use `@RouteName('users.show')` on a method with one HTTP binding. `@Version('v1')` declares a
+version and the kernel chooses whether it goes into the URI, a header or an Accept parameter.
+
+Use bare `@OnMessage` for a gateway's fallback and `@OnMessage('chat.send')` for a named text event.
+Startup requires one handler per name and at most one fallback. A named handler's return value is
+the acknowledgement when the sender gave an id. With named handlers configured, a malformed id drops
+the frame. Binary frames go to the fallback when present.
+
+Register a class decorated with `@GrpcService(definition)` in the plugin's `ingress` array. Mark
+methods with `@GrpcMethod()` or supply the descriptor's local method name. gRPC methods and their
+service class refuse HTTP auth decorators. If the class also serves HTTP, put those decorators on
+the HTTP methods.
+
+`@Retryable()` uses the resilience provider's default retry policy. `@Retryable({ limit: 3 })`
+overrides a field of that policy. Include `limit` and `delay` when there is no default and supply a
+registered resilience provider. The decorator supplies no caller cancellation signal. A pending
+retry sleep can outlive app shutdown, up to the scheduled delay. Subsequent attempts remain bounded
+by the policy limit. For cancellable work use `IResilienceService.wrap` with an abort-aware
+operation and a caller signal.
 
 ## Schema compatibility
 
@@ -332,10 +354,10 @@ generated document lists their `401` and `403`.
 `@Transactional(options?)`, `@Cacheable(options)` and `@CacheEvict(options)` declare that a method
 runs as one transaction's work, reads its result through the cache, or evicts after success. Each is
 a call into one existing service method — `transaction()`, `getOrSet()`, `delete()`, `clear()` — so
-every rule of those services applies unchanged, and none of the three is inert without the plugin:
-on an instance `DecoratorPlugin` never built or bound the call REJECTS with
-`DecoratedMethodUnboundError` before the method body runs, so a decorated method never silently runs
-without its transaction or its cache read-through.
+every rule of those services applies unchanged, and each requires a plugin-bound instance: on an
+instance `DecoratorPlugin` never built or bound the call REJECTS with `DecoratedMethodUnboundError`
+before the method body runs, so a decorated method never silently runs without its transaction or
+its cache read-through.
 
 ```typescript
 import { CAPABILITIES } from '@setu-ts/common';
@@ -377,10 +399,10 @@ class ReportService {
 app.register(DecoratorPlugin({ services: [ReportService] }));
 ```
 
-**Binding.** The three decorators work only on an instance the plugin built or bound: classes listed
-in `services`, `controllers`, `ingress` or `policies`, a `@Module` factory's product, or an instance
-the application itself registered under a listed class's token. For singleton overrides, binding
-uses the instance's runtime class, including a subclass that adds decorated methods.
+**Binding.** The four data decorators work only on an instance the plugin built or bound: classes
+listed in `services`, `controllers`, `ingress` or `policies`, a `@Module` factory's product, or an
+instance the application itself registered under a listed class's token. For singleton overrides,
+binding uses the instance's runtime class, including a subclass that adds decorated methods.
 
 For classes in `services` or `controllers` without intercepted methods, the plugin retries a
 pre-registered provider that failed to resolve during register. It retries during bootstrap, after
@@ -406,8 +428,8 @@ and a registry factory must resolve during register. An earlier plugin calling a
 its own `onInit` gets `DecoratedMethodUnboundError`. Call it from `onBootstrap` or register
 `DecoratorPlugin` before the calling plugin.
 
-**Start refusals.** After every plugin has registered, `DecoratorPlugin` checks the database and
-cache capabilities that decorated methods use. The start fails with an error named
+**Start refusals.** After every plugin has registered, `DecoratorPlugin` checks the database, cache
+and resilience capabilities that decorated methods use. The start fails with an error named
 `DecoratorCapabilityError` (the class is not exported) if a provider is missing, lacks a required
 method, or requires a request scope. Register a singleton or a service registry provider for the
 capability. The error identifies the class, method and token. If a DI provider cannot resolve in
@@ -659,6 +681,8 @@ checked through the permissions it bundles). They run after `@Roles`/`@Permissio
 | `Every`                       | function  |
 | `Gateway`                     | function  |
 | `getParameterResolver`        | function  |
+| `GrpcMethod`                  | function  |
+| `GrpcService`                 | function  |
 | `Header`                      | function  |
 | `HttpCode`                    | function  |
 | `Idempotent`                  | function  |
@@ -668,6 +692,7 @@ checked through the permissions it bundles). They run after `@Roles`/`@Permissio
 | `Module`                      | function  |
 | `OnEvent`                     | function  |
 | `OnJobEvent`                  | function  |
+| `OnMessage`                   | function  |
 | `Optional`                    | function  |
 | `Param`                       | function  |
 | `Params`                      | function  |
@@ -685,7 +710,9 @@ checked through the permissions it bundles). They run after `@Roles`/`@Permissio
 | `resolveParameter`            | function  |
 | `resolveParameters`           | function  |
 | `ResponseHeader`              | function  |
+| `Retryable`                   | function  |
 | `Roles`                       | function  |
+| `RouteName`                   | function  |
 | `ScopedPermissions`           | function  |
 | `ScopedRoles`                 | function  |
 | `Service`                     | function  |
@@ -707,7 +734,6 @@ checked through the permissions it bundles). They run after `@Roles`/`@Permissio
 | `Head`                        | const     |
 | `metadataStore`               | const     |
 | `OnClose`                     | const     |
-| `OnMessage`                   | const     |
 | `OnOpen`                      | const     |
 | `Options`                     | const     |
 | `Patch`                       | const     |

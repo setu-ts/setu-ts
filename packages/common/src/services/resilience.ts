@@ -181,6 +181,34 @@ export interface RetryPolicy {
   readonly delay: number;
   /** Backoff strategy applied to `delay`. */
   readonly backoff: BackoffStrategy;
+  /**
+   * Jitter applied to the computed backoff: `'full'` draws a whole number of
+   * milliseconds uniformly from 0 through `Math.floor` of the capped backoff,
+   * `'none'` waits the computed delay exactly. Defaults to `'full'` for `'exponential'` and `'none'` for
+   * `'fixed'`.
+   *
+   * @since 0.14.0
+   */
+  readonly jitter?: 'none' | 'full';
+  /**
+   * Cap on the computed base backoff before jitter, in milliseconds; a
+   * full-jitter delay is a whole number of milliseconds at or below it. Unset means the longest delay a runtime timer
+   * honours (`2147483647` ms). Finite, `0` to `2147483647`; a larger or
+   * non-finite value is refused with a `RangeError`.
+   *
+   * @since 0.14.0
+   */
+  readonly maxDelay?: number;
+  /**
+   * Decides whether a failed attempt is retried at all; a `false` answer
+   * ends the sequence and propagates the error. Defaults to retrying
+   * everything except an aborted call and an error carrying a 4xx status
+   * other than 408, 425 and 429 — read from a numeric `statusCode`, then a
+   * numeric `status`, then the `common` status hint.
+   *
+   * @since 0.14.0
+   */
+  readonly retryOn?: (error: unknown) => boolean;
 }
 
 /**
@@ -209,17 +237,19 @@ export interface BulkheadPolicy {
  * Options selecting which resilience patterns wrap a protected call.
  *
  * For `circuitBreaker`, `retry`, and `bulkhead`, `true` uses the plugin's
- * matching `default*` policy, a policy object overrides per-wrap, and an
- * absent/`false` value disables that layer. `timeout` is a millisecond deadline
- * bounding each attempt.
+ * matching `default*` policy and an absent/`false` value disables that layer.
+ * A `circuitBreaker` or `bulkhead` object overrides per-wrap; a `retry`
+ * object is a PARTIAL policy MERGED over the plugin's `defaultRetry` — with
+ * no default configured it must carry `limit` and `delay` itself. `timeout`
+ * is a millisecond deadline bounding each attempt.
  *
  * @since 0.1.0
  */
 export interface WrapOptions {
   /** Circuit breaker layer: `true` uses the default, a policy overrides. */
   readonly circuitBreaker?: boolean | CircuitBreakerPolicy;
-  /** Retry layer: `true` uses the default, a policy overrides. */
-  readonly retry?: boolean | RetryPolicy;
+  /** Retry layer: `true` uses the default, a partial policy merges over it. */
+  readonly retry?: boolean | Partial<RetryPolicy>;
   /**
    * Per-attempt timeout in milliseconds; absent disables the timeout layer.
    * Finite, greater than `0` and at most `2147483647`; `wrap()` refuses any

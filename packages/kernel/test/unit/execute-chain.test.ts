@@ -32,6 +32,13 @@ const MODES: readonly (readonly [string, ChainObserver | undefined])[] = [
   ['with an observer', { clock: () => 0, onStage: () => {} }],
 ];
 
+it('returns the original middleware promise when there is no shaping', async () => {
+  const pending = Promise.resolve();
+  const chain = executeChain([() => pending], ctxWithResponse(), recordingTerminal([], 'unused'));
+  expect(chain).toBe(pending);
+  await chain;
+});
+
 describe.each(MODES)('executeChain %s', (_mode, observer) => {
   const run = (
     chain: readonly MiddlewareFunction[],
@@ -213,5 +220,53 @@ describe.each(MODES)('executeChain %s', (_mode, observer) => {
     await expect(run(chain, ctxWithResponse(), () => Promise.resolve())).rejects.toThrow(
       'next() called multiple times in middleware twice',
     );
+  });
+});
+
+describe.each(MODES)('executeChain shape checks %s', (_mode, observer) => {
+  /** A context whose response counts shape checks. */
+  function countingCtx(): { ctx: IRequestContext; checks: () => number } {
+    let checks = 0;
+    const ctx = {
+      response: {
+        ended: false,
+        assertResponseShape: () => {
+          checks += 1;
+        },
+      },
+    } as unknown as IRequestContext;
+    return { ctx, checks: () => checks };
+  }
+  const stages: MiddlewareFunction[] = [
+    (_c, next) => next(),
+    async (_c, next) => {
+      await next();
+    },
+  ];
+
+  it('checks the response after each stage when shaping applies', async () => {
+    const { ctx, checks } = countingCtx();
+    await executeChain(stages, ctx, () => Promise.resolve(), undefined, observer, true);
+    expect(checks()).toBe(2);
+  });
+
+  it('never checks the response when no route has a response schema', async () => {
+    const { ctx, checks } = countingCtx();
+    await executeChain(stages, ctx, () => Promise.resolve(), undefined, observer, false);
+    expect(checks()).toBe(0);
+  });
+
+  it('rejects when a stage leaves a body that fails its shape check', async () => {
+    const ctx = {
+      response: {
+        ended: false,
+        assertResponseShape: () => {
+          throw new Error('shape refused');
+        },
+      },
+    } as unknown as IRequestContext;
+    await expect(
+      executeChain(stages, ctx, () => Promise.resolve(), undefined, observer, true),
+    ).rejects.toThrow('shape refused');
   });
 });

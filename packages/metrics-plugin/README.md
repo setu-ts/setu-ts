@@ -3,7 +3,8 @@
 Prometheus metrics. Registers an `IMetricsService` under `CAPABILITIES.METRICS` (`'metrics'`) and
 serves the scrape endpoint at `/metrics`.
 
-Zero dependencies — the Prometheus text-format 0.0.4 renderer is implemented in this package.
+The Prometheus 0.0.4 and OpenMetrics text renderers are implemented in this package. OTLP push
+export loads optional peers when configured.
 
 Label values are escaped per text format 0.0.4 (backslash, double quote, line feed). Any other
 control character (carriage return, NUL, the rest of C0 and DEL) has no escape in that format and is
@@ -11,6 +12,27 @@ encoded in label values and HELP text as U+FFFD followed by its two hex digits (
 surrogate as U+FFFD, `u` and four hex digits; a literal U+FFFD as two of them), so an
 application-supplied value cannot split an exposition line and two distinct values never render as
 the same sample line.
+
+## OTLP export and OpenMetrics scrapes
+
+Configure `export: { otlp: { endpoint, headers, intervalMs, serviceName } }` to push the registry
+over OTLP/HTTP. Only `endpoint` is required. The default interval is 60 seconds and `serviceName`
+defaults to `'hono-app'`. A supplied `intervalMs` outside the integer range 1–2147483647 ms raises
+`RangeError` at construction. Install `@opentelemetry/sdk-metrics@^3.1.2`,
+`@opentelemetry/resources@^3.1.2` and `@opentelemetry/exporter-metrics-otlp-http@^0.302.0`. The
+plugin flushes a final export during shutdown.
+
+OTLP omits non-finite points. A non-finite observation that leaves a counter total or histogram
+aggregate non-finite keeps that series out of later OTLP exports. A gauge can reappear after a
+finite update.
+
+Metric registration reserves the OpenMetrics family and the counter's `_total` sample name in every
+exposition format. Rename a metric if either name collides.
+
+Request `application/openmetrics-text;version=1.0.0` to use OpenMetrics. Prometheus 0.0.4 text wins
+a quality tie. With `exemplars: true` and active sampled telemetry, counter samples and histogram
+buckets can include the latest observed trace and span id as an exemplar. Exemplars are exposed only
+in OpenMetrics scrapes.
 
 ## Installation
 

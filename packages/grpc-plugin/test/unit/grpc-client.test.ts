@@ -599,6 +599,7 @@ describe('GrpcClients', () => {
       protocol: 'connect',
       httpVersion: '2',
       timeoutMs: 5000,
+      interceptors: [],
     });
   });
 
@@ -771,6 +772,36 @@ describe('GrpcClients', () => {
       null,
       null,
     ]);
+  });
+
+  it('writes the allowlisted baggage beside the traceparent, never over a caller header', async () => {
+    let baggage: Readonly<Record<string, string>> | undefined = { 'tenant.id': 't-1' };
+    const telemetry = {
+      withSpan: () => Promise.resolve(undefined),
+      activeSpanContext: () => ({
+        traceId: 'a'.repeat(32),
+        spanId: 'b'.repeat(16),
+        traceFlags: '01',
+      }),
+      activeBaggage: () => baggage,
+    } as unknown as ITelemetryService;
+    const { clients: c, node } = clients({ telemetry: () => telemetry });
+    const client = c.client(BILLING, 'http://h:1');
+    await call(client);
+    await call(client, { baggage: 'tenant.id=caller' });
+    // Nothing reported: no baggage header is written.
+    baggage = undefined;
+    await call(client);
+    // An empty record is nothing reported too.
+    baggage = {};
+    await call(client);
+    const headers = node.built[0]!.calls.map((x) => x.header);
+    expect(headers[0]!.get('baggage')).toBe('tenant.id=t-1');
+    expect(headers[0]!.get('traceparent')).toBe(`00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`);
+    // A caller-supplied header of the same name wins.
+    expect(headers[1]!.get('baggage')).toBe('tenant.id=caller');
+    expect(headers[2]!.get('baggage')).toBeNull();
+    expect(headers[3]!.get('baggage')).toBeNull();
   });
 
   /** A gate a test opens by hand. */

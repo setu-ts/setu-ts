@@ -1,7 +1,7 @@
 /** Standard capability contracts, open to plugin augmentation. @module */
 import type { CapabilityKey } from './tokens.ts';
 import type { IContainer } from './container.ts';
-import type { IMetadataStore } from './plugin.ts';
+import type { IMetadataStore, IRouteUrls } from './plugin.ts';
 import type {
   IRuntimeServices,
   IHttpAdapter,
@@ -60,6 +60,7 @@ import type { IStorage } from './services/storage.ts';
 import type { ITelemetryService } from './services/telemetry.ts';
 import type { IMultiTenancyService } from './services/tenancy.ts';
 import type { IValidationService } from './services/validation.ts';
+import type { IResponseSchemaService } from './services/response-schema.ts';
 import type { IVectorStore } from './services/vector-store.ts';
 import type { IViewEngine } from './services/view.ts';
 import type { IWebSocketService } from './services/websocket.ts';
@@ -92,6 +93,10 @@ export interface CapabilityServices {
   config: IConfig;
   /** Contract for `validation`. @since 0.13.0 */
   validation: IValidationService;
+  /** Contract for `route-urls`. @since 0.14.0 */
+  'route-urls': IRouteUrls;
+  /** Contract for `response-schema`. @since 0.14.0 */
+  'response-schema': IResponseSchemaService;
   /** Contract for `cache`. @since 0.13.0 */
   cache: ICacheStore;
   /** Contract for `events`. @since 0.13.0 */

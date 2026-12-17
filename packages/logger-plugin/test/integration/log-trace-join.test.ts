@@ -44,11 +44,11 @@ interface RealOtel {
  */
 async function realOtel(): Promise<RealOtel | null> {
   let api: typeof import('@opentelemetry/api');
-  let sdk: typeof import('@opentelemetry/sdk-trace-base');
+  let sdk: typeof import('@opentelemetry/sdk-trace');
   let resources: typeof import('@opentelemetry/resources');
   try {
     api = await import('@opentelemetry/api');
-    sdk = await import('@opentelemetry/sdk-trace-base');
+    sdk = await import('@opentelemetry/sdk-trace');
     resources = await import('@opentelemetry/resources');
     const manager = await loadAsyncLocalStorageContextManager();
     api.context.setGlobalContextManager(manager as never);

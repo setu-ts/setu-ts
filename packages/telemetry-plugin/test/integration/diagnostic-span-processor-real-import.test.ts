@@ -1,6 +1,6 @@
 /**
  * Real-SDK integration for the diagnostic span processor (M98g): the
- * LOCKED `@opentelemetry/sdk-trace-base` constructs the provider, drives
+ * LOCKED `@opentelemetry/sdk-trace` constructs the provider, drives
  * EVERY required `SpanProcessor` lifecycle method for real, and the
  * exporter STILL receives the span — the diagnostic processor observes
  * completions without displacing the exporter path.
@@ -30,7 +30,7 @@ import {
 describe('DiagnosticSpanProcessor — real locked OTel SDK', () => {
   it('drives every lifecycle method; the exporter still receives the span', async () => {
     // Real locked modules, loaded the way loadOtelTracerProvider loads them.
-    const sdkMod = (await import('@opentelemetry/sdk-trace-base')) as unknown as OtelSdkModule;
+    const sdkMod = (await import('@opentelemetry/sdk-trace')) as unknown as OtelSdkModule;
     const resourcesMod =
       (await import('@opentelemetry/resources')) as unknown as OtelResourcesModule;
 
@@ -93,7 +93,7 @@ describe('DiagnosticSpanProcessor — real locked OTel SDK', () => {
     // setStatus a bare string, which real OTel records as status `{}`. The
     // diagnostic processor then dropped every span that set a status — every
     // HTTP server span. Only the real SDK can show either.
-    const sdkMod = (await import('@opentelemetry/sdk-trace-base')) as unknown as OtelSdkModule;
+    const sdkMod = (await import('@opentelemetry/sdk-trace')) as unknown as OtelSdkModule;
     const resourcesMod =
       (await import('@opentelemetry/resources')) as unknown as OtelResourcesModule;
     const exported: Array<{ name: string; kind: number; status: { code?: number } }> = [];

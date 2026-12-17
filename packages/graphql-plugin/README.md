@@ -3,6 +3,12 @@
 GraphQL plugin for the Setu-TS framework. Provides schema-first and code-first GraphQL support over
 the kernel router.
 
+## Response media type
+
+The shared `Accept` parser ignores malformed quality values. The endpoint can send
+`application/graphql-response+json` when the header explicitly names it with positive quality.
+Otherwise it uses `application/json`.
+
 ## Features
 
 - Schema-first construction (SDL + resolver map)

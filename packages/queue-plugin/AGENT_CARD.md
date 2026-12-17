@@ -43,16 +43,16 @@ export function createReceiptJobProcessor(
 
 ## Behaviour
 
-- `add` returns the ID; processing runs on a later poll (`pollIntervalMs`: 1000 ms). Memory is
-  process-local; `delayMs` is ms.
+- Traced queue consumers reapply their telemetry baggage allowlist.
+- `add` returns the ID; a later poll runs it (`pollIntervalMs`: 1000). Memory is process-local.
+  `delayMs` is ms.
 - Factories resolve at `onInit`. Default concurrency is 1 per name.
 - `job.attempts` starts at 1. Throws retry; `onFailed` runs only after the last attempt.
-- `retryDelayMs`: function of the failed attempt or finite non-negative ms; omitted keeps backoff.
-  Other values throw RangeError at construction. Results clamp to 0-2147483647; throwing/nonfinite
-  results warn once and retry immediately.
-- `stop` drains in the queue's `onStopping` hook up to `drainTimeoutMs` (default 10000 ms, `0` no
-  wait); idle SQS polls abort. Adapters disconnect at `onClose`. Jobs past the bound redeliver,
-  except on memory.
+- `retryDelayMs`: function of failed attempt or finite non-negative ms; omit for backoff. Invalid
+  options fail construction. Results clamp to 0–2147483647; throws or nonfinite results warn once
+  and retry now.
+- `onStopping` drains for up to `drainTimeoutMs` (10000 ms, 0 skips wait) and aborts idle SQS polls.
+  `onClose` disconnects. Jobs past the bound redeliver except on memory.
 - `health.probeCacheMs`: 5000; `probeTimeoutMs`: 2000. Reserve outages warn once.
 
 ## Options

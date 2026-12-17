@@ -7,6 +7,7 @@ CREATE TABLE setu_outbox (
   orderingKey TEXT,
   tenantId    TEXT,
   traceparent TEXT,
+  baggage     TEXT,
   position    TEXT    NOT NULL,
   createdAt   INTEGER NOT NULL,
   status      TEXT    NOT NULL,

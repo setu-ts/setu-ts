@@ -153,6 +153,26 @@ export interface IRouterApi {
    */
   group(prefix: string, configure: (router: IRouterApi) => void): void;
   /**
+   * Builds the path for a named route, percent-encoding every parameter value.
+   *
+   * The route must have been registered with a `name`; a missing name or an
+   * absent required parameter, extra parameter, empty value or dot segment throws a `TypeError`.
+   * The path must select the named route under its method and effective version.
+   * Header and media-type strategies use the configured default for a neutral route.
+   *
+   * @param name - The route's registered name
+   * @param params - Parameter values, including `'*'` for a wildcard route
+   * @param query - Optional query-string entries, encoded and appended
+   * @returns The origin-relative path
+   * @throws {TypeError} When the name is unknown or a required parameter is missing, an extra parameter is present, a value is empty or a dot segment, or the generated path does not select the named route
+   * @since 0.14.0
+   */
+  urlFor(
+    name: string,
+    params?: Readonly<Record<string, string>>,
+    query?: Readonly<Record<string, string>>,
+  ): string;
+  /**
    * Returns all registered routes for introspection.
    *
    * Used by the OpenAPI plugin to generate documentation from route definitions.
@@ -161,6 +181,64 @@ export interface IRouterApi {
    * @since 0.1.0
    */
   listRoutes(): readonly RouteInfo[];
+  /**
+   * Returns the HTTP method the named route is registered with.
+   *
+   * @param name - The route's registered name
+   * @returns The route's HTTP method
+   * @throws {TypeError} When no route is registered with the name
+   * @since 0.14.0
+   */
+  methodFor(name: string): HttpMethod;
+  /**
+   * Reports whether the router puts a route's `version` in its registered
+   * path — `true` for the kernel's `'uri'` strategy, `false` for `'header'`
+   * and `'media-type'`. A register-time label naming a route (decorator
+   * refusals) reads it so the label names the served path under every
+   * strategy.
+   *
+   * @returns `true` when a declared version becomes part of the path
+   * @since 0.14.0
+   */
+  prefixesVersionsInPaths(): boolean;
+}
+
+/**
+ * URL generation over the application's registered named routes.
+ *
+ * Registered under {@linkcode CAPABILITIES.ROUTE_URLS} once the application
+ * starts, so a plugin can build a link to another plugin's route without
+ * importing it.
+ *
+ * @since 0.14.0
+ */
+export interface IRouteUrls {
+  /**
+   * Builds the path for a named route, percent-encoding every parameter value.
+   *
+   * @param name - The route's registered name
+   * @param params - Parameter values, including `'*'` for a wildcard route
+   * @param query - Optional query-string entries, encoded and appended
+   * @returns The origin-relative path
+   * @throws {TypeError} When the name is unknown or a required parameter is missing, an extra parameter is present, a value is empty or a dot segment, or the generated path does not select the named route
+   */
+  urlFor(
+    name: string,
+    params?: Readonly<Record<string, string>>,
+    query?: Readonly<Record<string, string>>,
+  ): string;
+  /**
+   * Returns the HTTP method the named route is registered with.
+   *
+   * `signRoute` reads it to bind a signed link to the route's own method
+   * rather than defaulting a POST route's link to `GET`.
+   *
+   * @param name - The route's registered name
+   * @returns The route's HTTP method
+   * @throws {TypeError} When no route is registered with the name
+   * @since 0.14.0
+   */
+  methodFor(name: string): HttpMethod;
 }
 
 /**

@@ -15,12 +15,15 @@ import type {
   ITelemetryService,
   MiddlewareFunction,
   NextFunction,
+  SpanAttributeValue,
   TelemetryContext,
 } from '@setu-ts/common';
+import { BAGGAGE_HEADER, parseBaggage } from '@setu-ts/common';
 import type { TracerHost } from '../interfaces/index.ts';
-import { TELEMETRY_SPAN_KEY } from '../interfaces/index.ts';
+import { TELEMETRY_BAGGAGE_STATE_KEY, TELEMETRY_SPAN_KEY } from '../interfaces/index.ts';
 import { contextToTraceparent } from '@setu-ts/common';
 import { sanitizeUrl } from '../attributes/sanitize-url.ts';
+import { filterBaggage } from '../services/filter-baggage.ts';
 
 /**
  * The most characters of an unknown method kept in `http.request.method_original`.
@@ -55,10 +58,40 @@ const KNOWN_HTTP_METHODS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * The parent context the request span is created under: the extracted trace
+ * fields, plus the allowlisted baggage entries when there are any. Baggage a
+ * tracer host extracted on its own is dropped.
+ *
+ * @param extracted - The context the tracer host extracted from the headers
+ * @param baggage - The allowlisted request baggage, or `undefined` for none
+ * @returns The parent context, never carrying the host's own baggage
+ */
+function parentContextOf(
+  extracted: TelemetryContext,
+  baggage: Readonly<Record<string, string>> | undefined,
+): TelemetryContext {
+  return {
+    _opaque: extracted._opaque,
+    ...(extracted.traceId !== undefined ? { traceId: extracted.traceId } : {}),
+    ...(extracted.spanId !== undefined ? { spanId: extracted.spanId } : {}),
+    ...(extracted.traceFlags !== undefined ? { traceFlags: extracted.traceFlags } : {}),
+    ...(extracted.tracestate !== undefined ? { tracestate: extracted.tracestate } : {}),
+    ...(baggage !== undefined ? { baggage } : {}),
+  };
+}
+
+/**
  * Creates the request-span middleware.
  *
  * @param service - The `ITelemetryService` to use for span creation
  * @param tracerHost - The `TracerHost` seam for context extraction/injection
+ * @param queryParameters - Query-string handling for `http.url`
+ * @param redaction - The service used to redact query parameters and baggage attributes
+ * @param baggageAllowlist - The compiled W3C baggage allowlist, or
+ *   `undefined` when the option is absent — the header is then never read.
+ * @param baggageCopyToSpans - Whether to add accepted baggage as request-span
+ *   attributes; it takes effect only when `redaction` is given, and adds
+ *   nothing (with no warning) without it
  * @returns A middleware function
  *
  * @example
@@ -72,6 +105,8 @@ export function telemetryMiddleware(
   tracerHost: TracerHost,
   queryParameters: 'omit' | 'redact' = 'omit',
   redaction?: IRedactionService,
+  baggageAllowlist?: (key: string) => boolean,
+  baggageCopyToSpans = false,
 ): MiddlewareFunction {
   return async (ctx: IRequestContext, next: NextFunction): Promise<void> => {
     const request = ctx.request;
@@ -81,12 +116,35 @@ export function telemetryMiddleware(
     // `{method} {http.route}` and fall back to `{method}`; instrumentation must
     // not default to the URI path. The `{method}` part is the request method
     // only when it is one of the KNOWN methods, compared case-sensitively;
-    // anything else names the span `HTTP` (see KNOWN_HTTP_METHODS).
+    // anything else names its span `HTTP` (see KNOWN_HTTP_METHODS).
     const knownMethod = KNOWN_HTTP_METHODS.has(request.method);
     const nameMethod = knownMethod ? request.method : 'HTTP';
 
+    // Baggage is opt-in. With the option configured, the header is parsed
+    // with `common`'s codec (malformed members dropped by the codec, never
+    // here) and filtered through the allowlist BEFORE anything is kept or
+    // recorded — a key the application did not allow is never stored on the
+    // request, never carried on the telemetry context, and never copied to a
+    // span. The surviving entries are kept on the request under
+    // `TELEMETRY_BAGGAGE_STATE_KEY` and on the extracted context, which the
+    // service carries into span activation.
+    let allowedBaggage: Readonly<Record<string, string>> | undefined;
+    if (baggageAllowlist !== undefined) {
+      const accepted = filterBaggage(
+        baggageAllowlist,
+        parseBaggage(request.headers.get(BAGGAGE_HEADER)),
+      );
+      ctx.state.set(TELEMETRY_BAGGAGE_STATE_KEY, accepted);
+      if (Object.keys(accepted).length > 0) {
+        allowedBaggage = accepted;
+      }
+    }
+
     // Extract incoming parent context via TracerHost.
-    const parentContext: TelemetryContext = tracerHost.extractContext(request.headers);
+    const extractedContext: TelemetryContext = tracerHost.extractContext(request.headers);
+    // Baggage on the parent context comes only from the allowlisted header
+    // entries: whatever a tracer host extracted itself is never carried.
+    const parentContext = parentContextOf(extractedContext, allowedBaggage);
 
     // N4 fix: pass parentContext directly (no bridge).
     // Capture the span's context synchronously by returning it from withSpan.
@@ -95,6 +153,22 @@ export function telemetryMiddleware(
       async (span) => {
         // Store the span on ctx.state for downstream consumers.
         ctx.state.set(TELEMETRY_SPAN_KEY, span);
+
+        // Apply the configured redaction service before recording accepted baggage.
+        if (baggageCopyToSpans && redaction !== undefined && allowedBaggage !== undefined) {
+          const redacted = redaction.redactRecord(allowedBaggage);
+          const attributes: Record<string, SpanAttributeValue> = {};
+          for (const [key, value] of Object.entries(redacted)) {
+            if (
+              typeof value === 'string' ||
+              typeof value === 'number' ||
+              typeof value === 'boolean'
+            ) {
+              attributes[key] = value;
+            }
+          }
+          span.setAttributes(attributes);
+        }
 
         // Set HTTP attributes.
         // An unknown method is recorded as `_OTHER`, with the raw value in

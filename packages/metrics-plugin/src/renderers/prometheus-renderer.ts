@@ -8,10 +8,14 @@ import type { MetricSnapshot, MetricValue } from '../interfaces/index.ts';
 /**
  * Escapes a label value for Prometheus format.
  *
+ * Shared with the OpenMetrics renderer; internal to the plugin, not part of
+ * its public API.
+ *
  * @param value - The value to escape
  * @returns The escaped value
+ * @internal
  */
-function escapeLabelValue(value: string): string {
+export function escapeLabelValue(value: string): string {
   return replaceUnescapableControls(
     value.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/"/g, '\\"'),
   );
@@ -40,7 +44,7 @@ function escapeLabelValue(value: string): string {
  * @param text - Already-escaped text
  * @returns The text with every remaining control character encoded
  */
-function replaceUnescapableControls(text: string): string {
+export function replaceUnescapableControls(text: string): string {
   return text.replace(
     // eslint-disable-next-line no-control-regex
     /[\u0000-\u001f\u007f\ufffd]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g,
@@ -71,10 +75,14 @@ function escapeHelp(help: string): string {
  * Formats a metric value for Prometheus text format.
  * Handles special values (Infinity, -Infinity, NaN) per Prometheus 0.0.4 spec.
  *
+ * Shared with the OpenMetrics renderer; internal to the plugin, not part of
+ * its public API.
+ *
  * @param value - The value to format
  * @returns The formatted value string
+ * @internal
  */
-function formatValue(value: number): string {
+export function formatValue(value: number): string {
   if (Number.isNaN(value)) {
     return 'NaN';
   }
@@ -88,14 +96,16 @@ function formatValue(value: number): string {
 }
 
 /**
- * Formats a label set as Prometheus labels string.
+ * Formats a label set as Prometheus labels string. Shared with the
+ * OpenMetrics renderer; internal to the plugin, not part of its public API.
  *
  * @param labels - The label names
  * @param values - The label values map
  * @param key - Optional key to extract labels from (for per-label-set rendering)
  * @returns The formatted labels string (including braces)
+ * @internal
  */
-function formatLabels(
+export function formatLabels(
   labels: readonly string[],
   values: ReadonlyMap<string, MetricValue>,
   key?: string,
@@ -129,13 +139,15 @@ function formatLabels(
 
 /**
  * Appends an additional label to an existing label string.
- * Handles the case where base labels are empty.
+ * Handles the case where base labels are empty. Shared with the OpenMetrics
+ * renderer; internal to the plugin, not part of its public API.
  *
  * @param baseLabels - The existing labels string (empty or {a="1",b="2"})
  * @param newLabel - The new label to append (e.g., le="0.1")
  * @returns The combined labels string
+ * @internal
  */
-function appendLabel(baseLabels: string, newLabel: string): string {
+export function appendLabel(baseLabels: string, newLabel: string): string {
   if (baseLabels === '') {
     return `{${newLabel}}`;
   }

@@ -35,6 +35,14 @@
     "./breaker-window": {
       "types": "./dist/services/breaker-window.d.ts",
       "default": "./dist/services/breaker-window.js"
+    },
+    "./retry-delay": {
+      "types": "./dist/services/retry-delay.d.ts",
+      "default": "./dist/services/retry-delay.js"
+    },
+    "./trace-headers": {
+      "types": "./dist/trace-headers.d.ts",
+      "default": "./dist/trace-headers.js"
     }
   },
   "scripts": {

@@ -17,6 +17,7 @@ import type {
   TimerHandle,
 } from '@setu-ts/common';
 import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 import manifest from '../../deno.json' with { type: 'json' };
 import { createFakeContext } from '../fixtures/fake-context.ts';
 
@@ -93,6 +94,9 @@ describe('SsePlugin registration', () => {
         head: () => {},
         options: () => {},
         group: () => {},
+        urlFor: () => '',
+        methodFor: () => 'GET' as HttpMethod,
+        prefixesVersionsInPaths: () => true,
         listRoutes: () => [],
       },
       config: {
@@ -263,6 +267,9 @@ describe('SsePlugin duplicate registration', () => {
         head: () => {},
         options: () => {},
         group: () => {},
+        urlFor: () => '',
+        methodFor: () => 'GET' as HttpMethod,
+        prefixesVersionsInPaths: () => true,
         listRoutes: () => [],
       },
       config: { get: () => {}, getOrThrow: () => ({}) as never, has: () => false },
@@ -321,6 +328,9 @@ describe('SsePlugin duplicate registration', () => {
         head: () => {},
         options: () => {},
         group: () => {},
+        urlFor: () => '',
+        methodFor: () => 'GET' as HttpMethod,
+        prefixesVersionsInPaths: () => true,
         listRoutes: () => [],
       },
       config: { get: () => {}, getOrThrow: () => ({}) as never, has: () => false },

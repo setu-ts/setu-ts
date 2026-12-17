@@ -15,7 +15,7 @@ pnpm run ci:local
 
 This runs CI's static, cli-1, cli-2, cli-3, cli-4, messaging, packages and tooling shards with
 bounded concurrency, then merges CLI coverage. The runner image contains CI's Node 24, pnpm 12.11.2,
-Deno 2.9.6 and Bun 1.4.0 toolchain, plus Helm 3.16.3 for the tooling render smoke, and builds
+Deno 2.9.6 and Bun 1.4.5 toolchain, plus Helm 3.16.3 for the tooling render smoke, and builds
 automatically when absent. Rebuild it with `docker build -t setu-ci-runner:local docker/ci-runner`
 after changing the Dockerfile. Commands and endpoint environments come directly from
 `.github/workflows/ci.yml`.

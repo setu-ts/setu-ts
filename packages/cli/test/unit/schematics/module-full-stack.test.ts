@@ -953,6 +953,10 @@ describe('full-stack module --fields rendering arms', () => {
     for (const local of PARSE_LOCAL_NAMES) {
       expect('message' in parseFields(`${local}:number`), local).toBe(true);
     }
+    // One program type-checks every entry, each in a directory named after it:
+    // a program per entry re-checked the whole framework source twenty times.
+    const virtual = new Map<string, string>();
+    const services: [entry: string, service: string][] = [];
     for (const local of PARSE_LOCAL_NAMES) {
       const name = local.replace(/^_/, '');
       for (const entry of [
@@ -963,22 +967,22 @@ describe('full-stack module --fields rendering arms', () => {
       ]) {
         const files = render(entry, { page: true, api: true });
         const service = byPath(files, 'src/modules/items/items.service.ts');
-        const virtual = new Map<string, string>([
-          [
-            '/app/src/modules/items/items.types.ts',
-            byPath(files, 'src/modules/items/items.types.ts'),
-          ],
-          ['/app/src/modules/items/items.service.ts', service],
-        ]);
-        expect(typeCheckVirtual(virtual), entry).toEqual([]);
-        const js = ts.transpileModule(service, {
-          compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-        }).outputText;
-        const mod: { itemsService: (ctx: unknown) => unknown } = await import(
-          `data:text/javascript,${encodeURIComponent(js)}`
-        );
-        expect(typeof mod.itemsService, entry).toBe('function');
+        const dir = `/app/${encodeURIComponent(entry)}/src/modules/items`;
+        virtual.set(`${dir}/items.types.ts`, byPath(files, 'src/modules/items/items.types.ts'));
+        virtual.set(`${dir}/items.service.ts`, service);
+        services.push([entry, service]);
       }
+    }
+    expect(services).toHaveLength(PARSE_LOCAL_NAMES.length * 4);
+    expect(typeCheckVirtual(virtual)).toEqual([]);
+    for (const [entry, service] of services) {
+      const js = ts.transpileModule(service, {
+        compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+      }).outputText;
+      const mod: { itemsService: (ctx: unknown) => unknown } = await import(
+        `data:text/javascript,${encodeURIComponent(js)}`
+      );
+      expect(typeof mod.itemsService, entry).toBe('function');
     }
   }, 120_000);
 

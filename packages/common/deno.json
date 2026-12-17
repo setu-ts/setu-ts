@@ -4,7 +4,9 @@
   "license": "MIT",
   "exports": {
     ".": "./src/index.ts",
-    "./breaker-window": "./src/services/breaker-window.ts"
+    "./breaker-window": "./src/services/breaker-window.ts",
+    "./retry-delay": "./src/services/retry-delay.ts",
+    "./trace-headers": "./src/trace-headers.ts"
   },
   "imports": {
     "ioredis": "npm:ioredis@5.x",

@@ -199,7 +199,9 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
     runtime: IRuntimeServices,
     secrets: readonly string[],
   ): void {
-    const signer = new SignedValuesService(runtime, secrets);
+    const signer = new SignedValuesService(runtime, secrets, () =>
+      ctx.services.get(CAPABILITIES.ROUTE_URLS),
+    );
     ctx.services.register(CAPABILITIES.SIGNED_VALUES, signer);
     if (accountFlows === undefined || options.accounts === undefined) return;
     const flows = new AccountFlowsService({
@@ -826,8 +828,14 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
     ...(sendsMail ? { dependencies: [CAPABILITIES.MAIL] } : {}),
     // The session strategy reads the session service, but only when
     // `options.session` is configured — the edge orders SessionPlugin before
-    // AuthPlugin within the shared NORMAL priority band.
-    optionalDependencies: [CAPABILITIES.SESSION, CAPABILITIES.SECRETS, CAPABILITIES.CONFIG],
+    // AuthPlugin within the shared NORMAL priority band. `route-urls` is read
+    // lazily by `signRoute`, after the kernel has started.
+    optionalDependencies: [
+      CAPABILITIES.SESSION,
+      CAPABILITIES.SECRETS,
+      CAPABILITIES.CONFIG,
+      CAPABILITIES.ROUTE_URLS,
+    ],
     priority: PLUGIN_PRIORITY.NORMAL,
 
     register(ctx: IPluginContext): void | Promise<void> {

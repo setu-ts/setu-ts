@@ -20,6 +20,9 @@ import { Summary } from '../metrics/summary.ts';
 import { MetricsRegistry } from '../registry/metrics-registry.ts';
 import type { MetricSnapshot, MetricValue } from '../interfaces/index.ts';
 import { renderPrometheus } from '../renderers/prometheus-renderer.ts';
+import { renderOpenMetrics } from '../renderers/openmetrics-renderer.ts';
+import { ExemplarStore, type ExemplarLookup } from '../services/exemplar-store.ts';
+import type { ITelemetryService } from '@setu-ts/common';
 
 /**
  * Default histogram buckets.
@@ -49,10 +52,43 @@ export class MetricsService implements IMetricsService {
   readonly #registry = new MetricsRegistry();
   readonly #defaultBuckets: readonly number[];
   readonly #defaultQuantiles: readonly number[];
+  /** The exemplar store, built when {@linkcode enableExemplars} runs. */
+  #exemplarStore: ExemplarLookup | undefined;
 
   constructor(options?: MetricsServiceOptions) {
     this.#defaultBuckets = options?.defaultBuckets ?? DEFAULT_BUCKETS;
     this.#defaultQuantiles = options?.defaultQuantiles ?? DEFAULT_QUANTILES;
+  }
+
+  /**
+   * Turns exemplar recording on, resolving the telemetry
+   * capability through the given read — on every observation until it is
+   * found, then never again, per {@linkcode ExemplarStore}.
+   * Instruments created AFTER this call record exemplars; instruments created
+   * before it do not, which is why the plugin enables before any metric
+   * registers.
+   *
+   * @param resolveService - Finds the telemetry capability, or answers
+   *   `undefined` when it is absent
+   * @since 0.14.0
+   */
+  enableExemplars(resolveService: () => ITelemetryService | undefined): void {
+    this.#exemplarStore = new ExemplarStore(resolveService);
+  }
+
+  /** The exemplar lookup the instruments and the OpenMetrics renderer share. */
+  get exemplars(): ExemplarLookup | undefined {
+    return this.#exemplarStore;
+  }
+
+  /** Attaches the store to a freshly created instrument, when exemplars are on. */
+  #attach<T extends IMetric>(metric: T): T {
+    if (this.#exemplarStore !== undefined) {
+      (metric as { attachExemplars?: (store: ExemplarLookup) => void }).attachExemplars?.(
+        this.#exemplarStore,
+      );
+    }
+    return metric;
   }
 
   /**
@@ -80,7 +116,7 @@ export class MetricsService implements IMetricsService {
       labels: options?.labels,
     } as MetricConfig;
 
-    const counter = new Counter(name, config);
+    const counter = this.#attach(new Counter(name, config));
     this.#registry.insert(name, config, counter);
     return counter;
   }
@@ -110,7 +146,7 @@ export class MetricsService implements IMetricsService {
       labels: options?.labels,
     } as MetricConfig;
 
-    const gauge = new Gauge(name, config);
+    const gauge = this.#attach(new Gauge(name, config));
     this.#registry.insert(name, config, gauge);
     return gauge;
   }
@@ -142,7 +178,7 @@ export class MetricsService implements IMetricsService {
       buckets,
     } as MetricConfig;
 
-    const histogram = new Histogram(name, config, buckets);
+    const histogram = this.#attach(new Histogram(name, config, buckets));
     this.#registry.insert(name, config, histogram);
     return histogram;
   }
@@ -174,7 +210,7 @@ export class MetricsService implements IMetricsService {
       labels: options?.labels,
     } as MetricConfig;
 
-    const summary = new Summary(name, config, quantiles, maxSamples);
+    const summary = this.#attach(new Summary(name, config, quantiles, maxSamples));
     this.#registry.insert(name, config, summary);
     return summary;
   }
@@ -212,21 +248,21 @@ export class MetricsService implements IMetricsService {
     let metric: IMetric;
     switch (config.type) {
       case 'counter':
-        metric = new Counter(name, config);
+        metric = this.#attach(new Counter(name, config));
         break;
       case 'gauge':
-        metric = new Gauge(name, config);
+        metric = this.#attach(new Gauge(name, config));
         break;
       case 'histogram':
         // Honor the service-configured defaultBuckets when the declarative
         // config omits buckets — same rule as the histogram() factory, so
         // both entry points respect the plugin's defaultBuckets (plan §4.1).
-        metric = new Histogram(name, config, config.buckets ?? this.#defaultBuckets);
+        metric = this.#attach(new Histogram(name, config, config.buckets ?? this.#defaultBuckets));
         break;
       case 'summary':
         // MetricConfig cannot carry quantiles, so a declarative summary always
         // takes the service-configured defaultQuantiles (matching summary()).
-        metric = new Summary(name, config, this.#defaultQuantiles, undefined);
+        metric = this.#attach(new Summary(name, config, this.#defaultQuantiles, undefined));
         break;
       default:
         throw new Error(`Unknown metric type: ${config.type}`);
@@ -350,11 +386,23 @@ export class MetricsService implements IMetricsService {
   }
 
   /**
-   * Renders all metrics in Prometheus text format.
+   * Renders all metrics in Prometheus text format (0.0.4).
    *
    * @returns The Prometheus exposition format string
    */
   render(): string {
     return renderPrometheus(this.snapshot());
+  }
+
+  /**
+   * Renders all metrics in OpenMetrics text format 1.0.0, with
+   * exemplars when the `exemplars` option is on. The body ends with `# EOF`;
+   * the content type is the plugin's to set.
+   *
+   * @returns The OpenMetrics exposition format string
+   * @since 0.14.0
+   */
+  renderOpenMetrics(): string {
+    return renderOpenMetrics(this.snapshot(), this.#exemplarStore);
   }
 }

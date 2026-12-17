@@ -71,6 +71,82 @@ export function parsePattern(pattern: string): readonly Segment[] {
 }
 
 /**
+ * Adds the leading slash Hono and the kernel's keys use.
+ *
+ * @param path - The pattern as the caller wrote it
+ * @returns The pattern with exactly one leading slash
+ * @since 0.14.0
+ */
+export function withLeadingSlash(path: string): string {
+  return path.charCodeAt(0) === 47 ? path : `/${path}`;
+}
+
+/**
+ * One segment of a registered pattern, as URL generation needs it.
+ *
+ * @since 0.14.0
+ */
+export type UrlSegment =
+  | { readonly type: 'static'; readonly value: string }
+  | { readonly type: 'param'; readonly name: string; readonly optional: boolean }
+  | { readonly type: 'wildcard'; readonly prefix: string };
+
+/**
+ * A registered pattern parsed for URL generation.
+ *
+ * @since 0.14.0
+ */
+export interface ParsedUrlPattern {
+  /** Segments in path order. */
+  readonly segments: readonly UrlSegment[];
+  /** Whether the registered pattern ended with `/`. */
+  readonly trailingSlash: boolean;
+}
+
+/**
+ * Parses a registered route pattern into the segments URL generation fills.
+ *
+ * Unlike {@linkcode parsePattern}, which only counts specificity, this keeps a
+ * final optional parameter's `?` and a final `prefix*` wildcard's literal
+ * prefix. It reads the same grammar the router already validates, so it runs
+ * only on patterns registration accepted.
+ *
+ * @param pattern - The registered pattern (a leading slash is added when absent)
+ * @returns The parsed segments and trailing-slash flag
+ * @since 0.14.0
+ * @internal URL generation inside the router only.
+ */
+export function parseUrlPattern(pattern: string): ParsedUrlPattern {
+  const withSlash = pattern.length === 0 ? '/' : pattern.startsWith('/') ? pattern : `/${pattern}`;
+  const trailingSlash = withSlash.length > 1 && withSlash.endsWith('/');
+  const body = trailingSlash ? withSlash.slice(0, -1) : withSlash;
+  if (body === '/') {
+    return { segments: [], trailingSlash };
+  }
+  return {
+    segments: body
+      .slice(1)
+      .split('/')
+      .map((part): UrlSegment => {
+        if (part.startsWith(':')) {
+          const optional = part.endsWith('?');
+          return { type: 'param', name: part.slice(1, optional ? -1 : undefined), optional };
+        }
+        if (part === '*') {
+          return { type: 'wildcard', prefix: '' };
+        }
+        // `unsupportedPatternReason` only admits a `*` as a whole segment or at
+        // the end of the final segment, so any other `*` here is a literal.
+        if (part.endsWith('*')) {
+          return { type: 'wildcard', prefix: part.slice(0, -1) };
+        }
+        return { type: 'static', value: part };
+      }),
+    trailingSlash,
+  };
+}
+
+/**
  * Counts the literal path components in a pattern.
  *
  * Neither a `:param` nor a `*` wildcard counts: both match text the pattern does

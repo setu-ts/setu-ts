@@ -3,6 +3,13 @@
 **Add it:** scaffolds already use `createApplication()` in `setu.config.ts`; there is no `setu add`
 entry or capability provided by the kernel itself.
 
+## Named routes, API versioning and JSON responses
+
+Declare route names once and give the router the version separately from the route path. Register
+`ValidationPlugin` from `@setu-ts/validation-plugin` for parseable response schemas. The kernel
+applies the parsed value to JSON written at the declared status and excludes framework error
+writers.
+
 ## Register a module's routes
 
 ```ts

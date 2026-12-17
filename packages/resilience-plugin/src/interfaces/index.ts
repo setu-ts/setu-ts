@@ -46,7 +46,7 @@ export interface ResiliencePluginOptions {
    * breakerPolicyRangeError check. Fields of both arms are refused.
    */
   readonly defaultCircuitBreaker?: CircuitBreakerPolicy;
-  /** Default retry policy used when a `wrap` sets `retry: true`. */
+  /** Default policy for `retry: true` and the base for partial retry overrides. */
   readonly defaultRetry?: RetryPolicy;
   /** Default bulkhead policy used when a `wrap` sets `bulkhead: true`. */
   readonly defaultBulkhead?: BulkheadPolicy;

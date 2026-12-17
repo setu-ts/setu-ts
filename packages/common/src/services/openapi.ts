@@ -19,6 +19,21 @@ export interface IOpenApiService {
    */
   getSpec(): Readonly<Record<string, unknown>>;
   /**
+   * Returns one named document: the slice of the whole document registered
+   * under that name in the plugin's `documents` option.
+   *
+   * Builds the document lazily on first call and caches it, like
+   * {@linkcode IOpenApiService.getSpec}. An app that publishes one document
+   * per API version serves its clients from here instead of `getSpec()`.
+   *
+   * @param name - The document's registered name
+   * @returns The named OpenAPI document as a readonly record
+   * @throws {Error} When no document is registered under the name (the plugin's
+   *   `unknown-document` refusal)
+   * @since 0.14.0
+   */
+  getDocument(name: string): Readonly<Record<string, unknown>>;
+  /**
    * Registers a named schema for deduplication.
    *
    * @param name - Schema name

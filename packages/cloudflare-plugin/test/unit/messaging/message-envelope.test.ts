@@ -18,6 +18,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   encodePublishEnvelope,
+  envelopeBaggage,
   encodeReplyEnvelope,
   encodeRequestEnvelope,
   isPublishEnvelope,
@@ -25,6 +26,16 @@ import {
   isReplyEnvelope,
   isRequestEnvelope,
 } from '../../../src/messaging/message-envelope.ts';
+
+describe('envelopeBaggage', () => {
+  it('drops raw non-ASCII baggage members and keeps percent-encoded bytes', () => {
+    const body = encodePublishEnvelope('topic', 'id', null, {
+      baggage: `tenant=ok,náme=x,oversized=${'é'.repeat(4070)},label=%C3%A9`,
+    });
+    expect(envelopeBaggage(body)).toBe('tenant=ok,label=%C3%A9');
+    expect(envelopeBaggage({ ...body, baggage: 'label=é' })).toBeNull();
+  });
+});
 
 describe('encodePublishEnvelope', () => {
   it('carries the topic, id, and payload under the current version', () => {

@@ -925,7 +925,7 @@ export function registerScaffoldCases(part: 1 | 2 | 3 | 4): void {
               const manifest = JSON.parse(
                 await nodeFs.readFile(`${installRoot}/package.json`, 'utf8'),
               );
-              expect(manifest.dependencies?.['@opentelemetry/resources']).toBe('^2.9.0');
+              expect(manifest.dependencies?.['@opentelemetry/resources']).toBe('^3.1.2');
               await checkWorkspaceFormat(project, installRoot);
             }
             const overlay = await startOverlay();

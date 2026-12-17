@@ -71,6 +71,17 @@ export interface SignUrlOptions {
 }
 
 /**
+ * Options for {@linkcode ISignedValues.signRoute}: the URL binding plus an
+ * optional query string for the named route.
+ *
+ * @since 0.14.0
+ */
+export interface SignRouteOptions extends SignUrlOptions {
+  /** Query-string entries appended to the built path, encoded by `urlFor`. */
+  readonly query?: Readonly<Record<string, string>>;
+}
+
+/**
  * Options for {@linkcode ISignedValues.verifyUrl}.
  *
  * @since 0.14.0
@@ -157,6 +168,38 @@ export interface ISignedValues {
    *   `malformed` for such a URL)
    */
   signUrl(target: string, options: SignUrlOptions): Promise<string>;
+  /**
+   * Signs a named route's URL: builds the path with the application's
+   * `IRouteUrls.urlFor`, then signs it with {@linkcode ISignedValues.signUrl} —
+   * one signer for both forms.
+   *
+   * `options.method` defaults to the named route's own HTTP method, so a POST
+   * route's link is bound to POST. Name and sign the GET route for a link that
+   * also verifies on HEAD. Signing a named HEAD route or overriding the method
+   * with a different one throws a `TypeError`.
+   * An unknown route name throws the `urlFor` error, and a
+   * parameter that is missing, empty or a dot segment is refused there too.
+   * Before the application has started, the `ROUTE_URLS` lookup fails with the
+   * service registry's not-found error.
+   *
+   * The signature binds the path and query, the method, the tenant and the
+   * origin. Under a `'header'` or `'media-type'` versioning strategy the
+   * version is not part of the path, so it is not bound: a link built for the
+   * `v1` route verifies on `v2` of the same method and path.
+   *
+   * @param name - The route's registered name
+   * @param params - Route parameter values, including `'*'` for a wildcard
+   * @param options - Lifetime, origin/tenant binding, optional method, and query entries
+   * @returns The signed target, absolute when `origin` is given
+   * @throws {TypeError} When the name is unknown, a parameter is invalid, the route is HEAD, or `method` differs from the registered method
+   * @throws {RangeError} For an invalid lifetime, origin or tenant
+   * @since 0.14.0
+   */
+  signRoute(
+    name: string,
+    params: Readonly<Record<string, string>>,
+    options: SignRouteOptions,
+  ): Promise<string>;
   /**
    * Verifies a URL produced by {@linkcode ISignedValues.signUrl}. A change to the
    * normalized path (`/a/../b` and `/b` are one path), or to any query parameter

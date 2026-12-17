@@ -16,7 +16,7 @@
  * whole key from the method's own argument tuple, so a tenant-scoped method
  * puts the tenant in its key (the cache service's keys carry no tenant
  * segment). `@CacheEvict` evicts only after the method resolves — a throwing
- * method evicts nothing, Spring's `beforeInvocation=false` default.
+ * method evicts nothing because eviction follows a successful call.
  *
  * `@Cacheable` refuses `undefined` results at compile time: the cache stores
  * have no JSON form for `undefined`, so only `null`-tolerant result types are

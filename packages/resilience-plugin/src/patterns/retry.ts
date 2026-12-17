@@ -2,9 +2,15 @@
  * Retry pattern — pure backoff math plus a retry loop whose delays are driven
  * by the runtime's timers (never a busy wait, never `Date.now()`).
  *
+ * The delay schedule itself lives in `@setu-ts/common/retry-delay`
+ * ({@linkcode retryDelayFor}), shared with the SDK client, so one policy
+ * vocabulary means one wait sequence everywhere.
+ *
  * @module
  */
-import type { ResilientCall, RetryPolicy } from '@setu-ts/common';
+import type { BackoffStrategy, ResilientCall, RetryPolicy } from '@setu-ts/common';
+import { fallbackErrorHint } from '@setu-ts/common';
+import { retryDelayFor } from '@setu-ts/common/retry-delay';
 import type { ITimers } from '../interfaces/index.ts';
 import { abortReasonOf, throwIfAborted } from './abort.ts';
 
@@ -16,15 +22,31 @@ import { abortReasonOf, throwIfAborted } from './abort.ts';
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 /**
+ * A retry policy as `wrap()` resolves it: the plugin's `defaultRetry` merged
+ * with the caller's partial, or the caller's partial alone when no default is
+ * configured. `backoff` is absent only in the latter case and only when the
+ * partial omits it; an absent backoff behaves like `'fixed'` everywhere a
+ * policy is read ({@linkcode retryDelayFor}).
+ *
+ * @internal
+ */
+export type ResolvedRetryPolicy = Omit<RetryPolicy, 'backoff'> & {
+  readonly backoff?: BackoffStrategy;
+};
+
+/**
  * Refuses retry policies that cannot execute a finite, positive attempt count.
  * @param policy - Policy selected at registration or wrap time
  * @param label - Configuration location for the diagnostic
  * @returns Nothing
- * @throws {RangeError} For an unsafe/nonpositive integer limit, or a delay that is negative,
- * not finite, or longer than a runtime timer can wait (2^31 - 1 ms)
+ * @throws {RangeError} For an unsafe/nonpositive integer limit, a delay that
+ * is negative, not finite, or longer than a runtime timer can wait (2^31 - 1
+ * ms), a `maxDelay` outside that same range, a `backoff` other than
+ * `'fixed'` or `'exponential'`, a `jitter` that is neither
+ * `'none'` nor `'full'`, or a present `retryOn` that is not a function
  * @internal
  */
-export function validateRetryPolicy(policy: RetryPolicy, label: string): void {
+export function validateRetryPolicy(policy: ResolvedRetryPolicy, label: string): void {
   if (!Number.isSafeInteger(policy.limit) || policy.limit < 1) {
     throw new RangeError(`${label}: limit must be a safe integer greater than or equal to 1`);
   }
@@ -33,23 +55,94 @@ export function validateRetryPolicy(policy: RetryPolicy, label: string): void {
       `${label}: delay must be finite, non-negative and at most ${MAX_TIMER_DELAY_MS} ms`,
     );
   }
+  if (
+    policy.maxDelay !== undefined &&
+    (!Number.isFinite(policy.maxDelay) ||
+      policy.maxDelay < 0 ||
+      policy.maxDelay > MAX_TIMER_DELAY_MS)
+  ) {
+    throw new RangeError(
+      `${label}: maxDelay must be finite, non-negative and at most ${MAX_TIMER_DELAY_MS} ms`,
+    );
+  }
+  if (
+    policy.backoff !== undefined &&
+    policy.backoff !== 'fixed' &&
+    policy.backoff !== 'exponential'
+  ) {
+    throw new RangeError(`${label}: backoff must be 'fixed' or 'exponential'`);
+  }
+  // Widened to `string` on purpose: the check guards a JavaScript caller's
+  // value, which no union type can promise.
+  const jitter: string | undefined = policy.jitter;
+  if (jitter !== undefined && jitter !== 'none' && jitter !== 'full') {
+    throw new RangeError(`${label}: jitter must be 'none' or 'full'`);
+  }
+  // Same widening, same reason: a present `retryOn` must be callable, and the
+  // loop calls it on every failure.
+  const retryOn: unknown = policy.retryOn;
+  if (retryOn !== undefined && typeof retryOn !== 'function') {
+    throw new RangeError(`${label}: retryOn must be a function`);
+  }
 }
 
 /**
- * Computes the backoff delay before a given attempt.
- *
- * @param attempt - 1-based attempt number the delay precedes (the delay before
- * the 2nd attempt is `computeBackoffMs(1, policy)`)
- * @param policy - The retry policy
- * @returns Delay in milliseconds: `'fixed'` ⇒ `delay`; `'exponential'` ⇒
- * `delay · 2^(attempt-1)`; either capped at the longest delay a runtime timer
- * honours, so a long exponential schedule waits rather than retrying at once
+ * Client-error statuses a retry may still repeat: a request timeout, an
+ * unsatisfied early-data expectation, and a rate limit. Every other 4xx is a
+ * caller fault the call will not survive, so repeating it only amplifies it.
  */
-export function computeBackoffMs(attempt: number, policy: RetryPolicy): number {
-  // A zero delay stays zero: `0 * 2 ** 1024` is `0 * Infinity`, which is NaN.
-  if (policy.delay === 0) return 0;
-  const delay = policy.backoff === 'exponential' ? policy.delay * 2 ** (attempt - 1) : policy.delay;
-  return Math.min(delay, MAX_TIMER_DELAY_MS);
+const RETRYABLE_CLIENT_STATUSES: ReadonlySet<number> = new Set([408, 425, 429]);
+
+/**
+ * The numeric status an error carries, read in the fixed order the default
+ * retry predicate uses: a numeric `statusCode`, then a numeric `status` (the
+ * shape the SDK's `HttpClientError` carries). `NaN` and `Infinity` are not
+ * statuses.
+ *
+ * @param error - The thrown value
+ * @returns The first numeric status found, or `undefined`
+ */
+function numericStatusOf(error: unknown): number | undefined {
+  if (typeof error !== 'object' || error === null) return undefined;
+  // Every read happens inside this `try`, the way `httpStatusHintOf` guards
+  // the brand it reads: the key is global and the value may come from another
+  // package, so a stateful or throwing getter must not be able to make the
+  // retry decision itself the fault. A throwing getter counts as "no status".
+  try {
+    const candidate = error as { statusCode?: unknown; status?: unknown };
+    const statusCode = candidate.statusCode;
+    if (typeof statusCode === 'number' && Number.isFinite(statusCode)) return statusCode;
+    const status = candidate.status;
+    if (typeof status === 'number' && Number.isFinite(status)) return status;
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The default retry predicate: retry everything except a 4xx the call will
+ * not survive. A 4xx status — read from a numeric `statusCode`, then a
+ * numeric `status`, then the `common` status hint — is retried only for 408,
+ * 425 and 429; anything else (5xx, transport rejections, unhinted errors) is
+ * retried.
+ *
+ * The abort rule: only the cancellation signal `wrap` owns counts as an
+ * aborted call — the loop's abort check ends the sequence before this
+ * predicate ever runs. An `AbortError` the operation throws on its own is NOT
+ * an aborted call: it carries no 4xx status, so the default retries it.
+ *
+ * @param error - The failed attempt's error
+ * @returns Whether the sequence may make another attempt
+ */
+export function defaultRetryOn(error: unknown): boolean {
+  const status = numericStatusOf(error);
+  if (status !== undefined) {
+    if (status >= 400 && status < 500) return RETRYABLE_CLIENT_STATUSES.has(status);
+    return true;
+  }
+  const hint = fallbackErrorHint(error);
+  return hint === undefined || RETRYABLE_CLIENT_STATUSES.has(hint.status);
 }
 
 /**
@@ -66,6 +159,11 @@ export function computeBackoffMs(attempt: number, policy: RetryPolicy): number {
  */
 function delayFor(ms: number, timers: ITimers, signal: AbortSignal | undefined): Promise<void> {
   return new Promise<void>((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+
     let settled = false;
     const finish = (): void => {
       if (settled) {
@@ -82,8 +180,14 @@ function delayFor(ms: number, timers: ITimers, signal: AbortSignal | undefined):
 }
 
 /**
- * Runs `fn`, retrying on rejection up to `policy.limit` total attempts with the
- * configured backoff between attempts.
+ * Runs `fn`, retrying on rejection up to `policy.limit` total attempts with
+ * the configured backoff between attempts.
+ *
+ * Before every retry the failure is offered to `policy.retryOn`, defaulting
+ * to {@linkcode defaultRetryOn}: a `false` answer ends the sequence and
+ * propagates the error without arming another backoff. The wait itself comes
+ * from the shared {@linkcode retryDelayFor} schedule — cap, growth and jitter
+ * included.
  *
  * Cancellation ends the sequence rather than merely failing one attempt: the
  * signal is checked before every attempt, the backoff sleep wakes early on
@@ -101,13 +205,15 @@ function delayFor(ms: number, timers: ITimers, signal: AbortSignal | undefined):
  */
 export async function runWithRetry<T>(
   fn: ResilientCall<T>,
-  policy: RetryPolicy,
+  policy: ResolvedRetryPolicy,
   timers: ITimers,
   signal?: AbortSignal,
 ): Promise<T> {
   // Hoisted: an uncancellable stand-in built once per sequence rather than per
-  // attempt, for the case where no caller signal was supplied.
+  // attempt, for the case where no caller signal was supplied. The predicate
+  // is fixed for the whole sequence too — the policy does not change mid-run.
   const effective = signal ?? new AbortController().signal;
+  const shouldRetry = policy.retryOn ?? defaultRetryOn;
   let lastError: unknown;
   for (let attempt = 1; attempt <= policy.limit; attempt++) {
     throwIfAborted(signal);
@@ -119,7 +225,14 @@ export async function runWithRetry<T>(
         throw abortReasonOf(signal);
       }
       if (attempt < policy.limit) {
-        await delayFor(computeBackoffMs(attempt, policy), timers, signal);
+        // A refused error ends the sequence where it stands: no backoff is
+        // armed and the call is not repeated.
+        const retry = shouldRetry(error);
+        throwIfAborted(signal);
+        if (!retry) {
+          throw error;
+        }
+        await delayFor(retryDelayFor(policy, attempt), timers, signal);
       }
     }
   }

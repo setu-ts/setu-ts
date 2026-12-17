@@ -199,7 +199,8 @@ export function createErrorResponder(
         body = { ...body, instance: target.request.path };
       }
       const bytes = new TextEncoder().encode(stringifyMasked(body));
-      target.response.status(status).header('content-type', contentType).send(bytes);
+      target.response.header('content-type', contentType).send(bytes);
+      target.response.status(status);
     },
   };
 }

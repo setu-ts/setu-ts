@@ -1,7 +1,9 @@
 /** WebSocket client implementing the server heartbeat and room-rejoin contract. */
 
+import { RealtimeDisconnectedError } from '../errors.ts';
 import { createDefaultClientTiming } from '../http/timing.ts';
 import type { IClientTiming } from '../http/contracts.ts';
+import { RealtimeRequests } from './realtime-requests.ts';
 import { STABLE_CONNECTION_MS } from './websocket-contracts.ts';
 import type {
   IRealtimeClient,
@@ -9,6 +11,7 @@ import type {
   RealtimeClientOptions,
   RealtimeClientState,
   RealtimeReconnectOptions,
+  RealtimeRequestOptions,
   WebSocketFactory,
 } from './websocket-contracts.ts';
 
@@ -30,6 +33,8 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
   readonly #timing: IClientTiming;
   readonly #factory: WebSocketFactory;
   readonly #controller = new AbortController();
+  /** Correlation ids, deadlines and server pushes — see `realtime-requests.ts`. */
+  readonly #requests: RealtimeRequests;
   #socket: IWebSocketTransport | undefined;
   #state: RealtimeClientState = 'connecting';
   #closed = false;
@@ -40,6 +45,11 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
     this.#options = options;
     this.#timing = timing;
     this.#factory = options.webSocket ?? defaultWebSocket;
+    this.#requests = new RealtimeRequests(
+      timing,
+      (text) => this.#sendText(text),
+      (error) => this.#reportFrameError(error),
+    );
     if (options.signal?.aborted) {
       this.#closed = true;
       this.#controller.abort();
@@ -59,15 +69,43 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
     this.#socket.send(typeof message === 'string' ? message : JSON.stringify(message));
   }
 
+  emit(event: string, data?: unknown): void {
+    this.#requests.emit(event, data);
+  }
+
+  request(event: string, data?: unknown, options?: RealtimeRequestOptions): Promise<unknown> {
+    return this.#requests.request(event, data, options);
+  }
+
+  on(event: string, handler: (data: unknown) => void): () => void {
+    return this.#requests.on(event, handler);
+  }
+
   close(code?: number, reason?: string): void {
     if (this.#closed) return;
     this.#closed = true;
+    // Every request in flight is answered now rather than at its deadline: no
+    // reply can arrive once this client stops listening.
+    this.#requests.disconnect();
     // Aborting disarms a reconnect delay already sleeping. Without this the
     // timer stays pending for up to `maxDelayMs`, holding the process open
     // long after the caller closed the client.
     this.#controller.abort();
     this.#setState('closed');
     this.#socket?.close(code, reason);
+  }
+
+  /**
+   * Writes one text frame for the request protocol.
+   *
+   * @param text - The serialized frame
+   * @throws {RealtimeDisconnectedError} If the socket is not open
+   */
+  #sendText(text: string): void {
+    if (this.#closed || this.#socket?.readyState !== OPEN) {
+      throw new RealtimeDisconnectedError('Realtime client is not connected.');
+    }
+    this.#socket.send(text);
   }
 
   #connect(): void {
@@ -100,6 +138,9 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
       if (openedAt !== undefined && this.#timing.now() - openedAt >= STABLE_CONNECTION_MS) {
         this.#attempts = 0;
       }
+      // Answers every request in flight before the reconnect delay: no reply to
+      // them can arrive on the next connection.
+      this.#requests.disconnect();
       void this.#scheduleReconnect();
     };
   }
@@ -212,11 +253,31 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
       }
       return;
     }
+    // Protocol frames first — but only while the protocol has something to
+    // read for: a request in flight, a listener subscribed, or once any id
+    // was minted at all, so a late reply for a minted id is still recognised
+    // (and dropped) with nothing in flight. Otherwise no frame can be one of
+    // ours, and the application's own `parse` sees the raw text with no
+    // protocol read of it behind its back.
+    let protocolParsed: unknown;
+    let sawProtocolParse = false;
+    if (this.#requests.hasInterest()) {
+      const accepted = this.#requests.accept(text);
+      if (accepted.handled) return;
+      sawProtocolParse = 'parsed' in accepted;
+      if (sawProtocolParse) protocolParsed = accepted.parsed;
+    }
     try {
-      const data =
-        this.#options.parse === undefined
-          ? (JSON.parse(text) as TIncoming)
-          : this.#options.parse(text);
+      // A caller-supplied parser still sees the raw text, exactly as before the
+      // protocol existed; without one, the value the protocol already read is
+      // reused rather than parsed twice.
+      let data: TIncoming;
+      if (this.#options.parse !== undefined) {
+        data = this.#options.parse(text);
+      } else {
+        const parsed: unknown = sawProtocolParse ? protocolParsed : JSON.parse(text);
+        data = parsed as TIncoming;
+      }
       this.#options.onMessage({ data });
     } catch (error: unknown) {
       this.#reportFrameError(error);

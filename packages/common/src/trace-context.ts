@@ -1,24 +1,23 @@
 /**
  * W3C Trace Context codec shared by transport integrations.
  *
+ * The wire codec itself lives in `trace-headers.ts` — a dependency-free leaf
+ * module the SDK imports directly — and is re-exported here unchanged; this
+ * file adds the `TelemetryContext`-shaped wrappers on top of it.
+ *
  * @module
  * @since 0.2.0
  */
 
 import { TELEMETRY_CONTEXT_OPAQUE, type TelemetryContext } from './services/telemetry.ts';
+import {
+  contextToTraceparent,
+  parseTraceparentValue,
+  TRACEPARENT_HEADER,
+  TRACESTATE_HEADER,
+} from './trace-headers.ts';
 
-/** The W3C header carrying a trace parent. @since 0.2.0 */
-export const TRACEPARENT_HEADER = 'traceparent';
-
-/** The W3C header carrying vendor trace state. @since 0.2.0 */
-export const TRACESTATE_HEADER = 'tracestate';
-
-const TRACEPARENT_RE = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/;
-const ZERO_TRACE_ID = '00000000000000000000000000000000';
-const ZERO_SPAN_ID = '0000000000000000';
-const TRACE_ID_RE = /^[0-9a-f]{32}$/;
-const SPAN_ID_RE = /^[0-9a-f]{16}$/;
-const TRACE_FLAGS_RE = /^[0-9a-f]{2}$/;
+export { contextToTraceparent, TRACEPARENT_HEADER, TRACESTATE_HEADER };
 
 /**
  * The span identity fields accepted by {@linkcode contextToTraceparent}.
@@ -44,45 +43,16 @@ export interface TraceparentSource {
  * @since 0.2.0
  */
 export function parseTraceparentToContext(header: string | null): TelemetryContext {
-  if (!header) return { _opaque: TELEMETRY_CONTEXT_OPAQUE };
-  const match = TRACEPARENT_RE.exec(header);
-  if (!match || match[1] !== '00' || match[2] === ZERO_TRACE_ID || match[3] === ZERO_SPAN_ID) {
+  const parsed = parseTraceparentValue(header);
+  if (parsed === null) {
     return { _opaque: TELEMETRY_CONTEXT_OPAQUE };
   }
   return {
     _opaque: TELEMETRY_CONTEXT_OPAQUE,
-    traceId: match[2],
-    spanId: match[3],
-    traceFlags: match[4],
+    traceId: parsed.traceId,
+    spanId: parsed.spanId,
+    traceFlags: parsed.traceFlags,
   };
-}
-
-/**
- * Formats a context as a W3C `traceparent` value.
- *
- * @param context - The trace context to format
- * @returns A header value, or `null` when the context has no span identity
- * @since 0.2.0
- */
-export function contextToTraceparent(context: TraceparentSource): string | null;
-/** @internal Compatibility overload for existing opaque-context object literals. */
-export function contextToTraceparent(context: TelemetryContext): string | null;
-export function contextToTraceparent(context: TraceparentSource | TelemetryContext): string | null {
-  const traceId = context.traceId;
-  const spanId = context.spanId;
-  const traceFlags = context.traceFlags ?? '01';
-  if (
-    !traceId ||
-    !spanId ||
-    !TRACE_ID_RE.test(traceId) ||
-    !SPAN_ID_RE.test(spanId) ||
-    !TRACE_FLAGS_RE.test(traceFlags) ||
-    traceId === ZERO_TRACE_ID ||
-    spanId === ZERO_SPAN_ID
-  ) {
-    return null;
-  }
-  return `00-${traceId}-${spanId}-${traceFlags}`;
 }
 
 /**
