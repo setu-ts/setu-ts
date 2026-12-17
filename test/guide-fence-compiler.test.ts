@@ -351,10 +351,11 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // `setu check --json` JSON example output).
   // M151: docs/webhooks.md rewritten for both directions in Standard Webhooks
   // format (+3 compiling fences), and the webhooks example section adds one
-  // skipped shell fence in docs/examples.md.
-  total: 382,
-  ts: 278,
-  compile: 245,
+  // skipped shell fence in docs/examples.md; docs/outbound-requests.md joins
+  // (+2 compiling).
+  total: 384,
+  ts: 280,
+  compile: 247,
   external: 33,
   pseudocode: 0,
   skipped: 104,
