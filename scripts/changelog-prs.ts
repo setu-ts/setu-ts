@@ -467,10 +467,10 @@ export async function mergedPullRequests(
   for (const line of squashLog.split('\n')) {
     const [hash, committer, subject] = line.split('\x1f');
     // Known limit: a suggestion applied in GitHub's editor whose subject ends in `(#N)`, inside a
-    // PR merged with a merge commit, reads as PR N. For an issue's number that asks for an entry
-    // naming it when the commit changed published source; for a merged PR's number it can take
-    // the place of that PR's own title. Reword such a commit before its branch merges. Skipping
-    // every commit inside a merged branch instead would hide develop's squashes a hotfix pulled in.
+    // PR merged with a merge commit, reads as PR N and is judged by its own subject and paths, so
+    // it can ask for an entry PR N would not, or stand in for PR N's own title. Reword such a
+    // commit before its branch merges. Skipping every commit inside a merged branch instead would
+    // hide develop's squashes a hotfix pulled in.
     const parsed = parseSquashCommit(subject ?? '', committer ?? '');
     if (parsed === null) {
       // GitHub committed it outside any branch a PR merged with a merge commit, which is where a
