@@ -38,6 +38,7 @@ const Outbox = mysqlTable('setu_outbox', {
   orderingKey: varchar('ordering_key', { length: 191 }),
   tenantId: varchar('tenant_id', { length: 191 }),
   traceparent: varchar('traceparent', { length: 191 }),
+  baggage: text('baggage'),
   position: varchar('position', { length: 191 }).notNull(),
   createdAt: bigint('created_at', { mode: 'number' }).notNull(),
   status: varchar('status', { length: 191 }).notNull(),

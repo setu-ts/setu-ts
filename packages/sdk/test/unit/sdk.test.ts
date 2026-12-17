@@ -32,7 +32,10 @@ describe('createClient', () => {
     const client = createClient({
       baseUrl: 'https://api.example.com',
       timing,
-      retry: { limit: 3, delay: 25, backoff: 'exponential' },
+      // Jitter pinned to `'none'` so the recorded sleeps assert the seam
+      // wiring exactly; the default full-jitter schedule has its own tests in
+      // `retry-strategy.test.ts`.
+      retry: { limit: 3, delay: 25, backoff: 'exponential', jitter: 'none' },
       fetch: () => Promise.resolve(new Response('', { status: 503 })),
     });
 

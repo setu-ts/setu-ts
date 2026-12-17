@@ -84,6 +84,10 @@ describe('requireAuth({ signInPage })', () => {
     ['GET', { accept: 'text/*' }, false],
     ['GET', { accept: 'text/htmlx' }, false],
     ['GET', { accept: 'application/json' }, false],
+    // RFC 9110 §12.4.2: q=0 means "not acceptable", and an invalid q makes the
+    // range unusable, so neither is a navigation any more.
+    ['GET', { accept: 'text/html;q=0' }, false],
+    ['GET', { accept: 'text/html;q=invalid' }, false],
     ['GET', {}, false],
     ['GET', { accept: 'text/html', 'x-requested-with': 'XMLHttpRequest' }, false],
     ['GET', { 'sec-fetch-mode': 'navigate', 'x-requested-with': 'xmlhttprequest' }, false],

@@ -168,6 +168,25 @@ export interface GrpcClientOptions {
    * `timeoutMs`. An integer from 1 to 2147483647. Default `5000`.
    */
   readonly timeoutMs?: number;
+  /**
+   * Connect-es interceptors for this client, run on every call AFTER the
+   * plugin's `clientInterceptors` option. Typed as `readonly unknown[]` here
+   * AND at the grpc-plugin's own surface (neither package names a Connect
+   * type); the value reaches connect-node's transports, which type it
+   * as connect-es `Interceptor[]`. A client whose interceptors differ from
+   * another's never shares a transport with it, so a call never runs another
+   * client's interceptor.
+   *
+   * Identity is the FUNCTIONS by reference, so define the list once and pass
+   * the same array every time: an inline list per call is a new array of the
+   * same functions and still matches, but a NEW function in it builds a new
+   * client and transport. A per-call `interceptors` list REPLACES a
+   * per-target entry (`GrpcPluginOptions.clients[target].interceptors`)
+   * rather than adding to it.
+   *
+   * @since 0.14.0
+   */
+  readonly interceptors?: readonly unknown[];
 }
 
 /**

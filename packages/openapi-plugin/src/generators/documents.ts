@@ -1,5 +1,5 @@
 /**
- * M143l §3.6 (D6): several documents in one Swagger UI.
+ * Named OpenAPI documents and document membership.
  *
  * A named document is a slice of the whole document: the routes whose
  * registered pattern is a member of it (by `prefixes`), minus the routes
@@ -29,9 +29,8 @@ export interface OpenApiDocumentDefinition {
    * boundary. A string prefix matches a registered pattern that equals it or
    * has it as a leading segment (`'/api/v1'` matches `/api/v1` and
    * `/api/v1/x`, not `/api/v10`); a `RegExp` prefix matches with `test()`.
-   * A string prefix must not end with `/` or contain `*` — the springdoc
-   * `'/api/v1/**'` habit is refused at construction rather than matching
-   * nothing.
+   * A string prefix must not end with `/` or contain `*`. Use a regular
+   * expression for pattern matching.
    */
   readonly prefixes: readonly (string | RegExp)[];
   /** The spec route for this document. Defaults to `/openapi/<name>.json`. */
@@ -40,6 +39,15 @@ export interface OpenApiDocumentDefinition {
   readonly title?: string;
   /** Document version. Inherits the plugin's when unset. */
   readonly version?: string;
+  /**
+   * Keeps only routes of this API version, matching how the kernel selects a
+   * route: a route of this version shadows a version-neutral sibling for the
+   * same method and path (the neutral one stays only where no route of this
+   * version exists), so the document documents the operation once. A filter
+   * that keeps no route warns at build.
+   * @since 0.14.0
+   */
+  readonly apiVersion?: string;
   /** Document description. Inherits the plugin's when unset. */
   readonly description?: string;
   /** Server URLs. Inherits the plugin's when unset. */
@@ -175,7 +183,7 @@ export function validateOperationSecurity(
  * A name must match `^[a-z][a-z0-9-]*$` and not be `default` (the reserved
  * name of the whole document). A string prefix must not end with `/` or
  * contain `*`: in the segment-boundary scheme a trailing `/` or a glob
- * matches nothing, so the springdoc `'/api/v1/**'` habit fails loudly here
+ * matches nothing, so wildcard strings are refused here
  * instead of silently publishing an empty document. `RegExp` prefixes are
  * allowed as-is.
  *
@@ -201,7 +209,7 @@ export function validateDocuments(
           'document-prefix',
           `OpenAPI document ${JSON.stringify(name)} prefix ${JSON.stringify(prefix)} is ` +
             `invalid: a string prefix must not end with '/' or contain '*' — the ` +
-            `springdoc '/api/v1/**' habit matches nothing in the segment-boundary ` +
+            `'/api/v1/**' glob habit matches nothing in the segment-boundary ` +
             `scheme, so it is refused rather than silently publishing an empty document.`,
         );
       }
@@ -271,4 +279,99 @@ export function memberRoutes(
     if (documentContains(prefixes, route.path)) members.push(route);
   }
   return members;
+}
+
+/**
+ * Applies a document's `apiVersion` filter, matching the kernel's route
+ * selection: with one set, routes of that version stay, and a version-neutral
+ * route stays only where no route of that version exists for its operation
+ * (the kernel serves the requested version over a neutral sibling). Without a
+ * filter, every route stays.
+ *
+ * @param routes - The document's member routes
+ * @param apiVersion - The document's version filter, or `undefined`
+ * @returns The routes the document holds
+ * @since 0.14.0
+ */
+export function versionedRoutes(
+  routes: readonly RouteInfo[],
+  apiVersion: string | undefined,
+): readonly RouteInfo[] {
+  if (apiVersion === undefined) return routes;
+  // The operations that carry a route OF THIS VERSION: their neutral siblings
+  // are shadowed, exactly as dispatch prefers the requested version.
+  const versioned = new Set(
+    routes
+      .filter((route) => route.definition.version === apiVersion)
+      .map((route) => `${route.method} ${route.path}`),
+  );
+  return routes.filter(
+    (route) =>
+      route.definition.version === apiVersion ||
+      (route.definition.version === undefined && !versioned.has(`${route.method} ${route.path}`)),
+  );
+}
+
+/**
+ * Refuses a document that would hold two routes for one operation.
+ *
+ * The generator keys operations by `paths[path][method]`
+ * (`openapi-generator.ts:1036-1050`), so the second route would silently
+ * replace the first. Two entries collide when they differ in version
+ * (a neutral entry counts as its own version). Within one `apiVersion`
+ * document the filter has already shadowed neutral siblings, so it never
+ * refuses; two routes of the same version are refused by the kernel at
+ * registration, not here. The whole document and a named document without
+ * `apiVersion` hold every version, so a neutral + versioned pair or two
+ * versions collide there.
+ *
+ * The advice names what works for the document being refused: for the whole
+ * document, `specEndpoint: false` with one named document per version; for a
+ * named document, set `apiVersion` or narrow its `prefixes` (`specEndpoint:
+ * false` is already in effect there, and `exclude` applies to every
+ * document).
+ *
+ * @param routes - The document's routes, after exclusions and any filter
+ * @param documentName - The named document, or `undefined` for the whole document
+ * @throws {OpenApiDocumentOptionsError} reason `document-version`, naming the
+ *   operation and both entries
+ * @since 0.14.0
+ */
+export function assertOneVersionPerOperation(
+  routes: readonly RouteInfo[],
+  documentName: string | undefined,
+): void {
+  const seen = new Map<string, string | undefined>();
+  for (const route of routes) {
+    const version = route.definition.version;
+    const operation = `${route.method} ${route.path}`;
+    if (seen.has(operation) && seen.get(operation) !== version) {
+      const document =
+        documentName === undefined
+          ? '"default" (the whole document)'
+          : JSON.stringify(documentName);
+      const advice =
+        documentName === undefined
+          ? `Set specEndpoint: false and declare one named document per version ` +
+            `(documents: { <name>: { prefixes, apiVersion } })`
+          : `Set apiVersion on this document, or narrow its prefixes`;
+      throw new OpenApiDocumentOptionsError(
+        'document-version',
+        `OpenAPI document ${document} would hold two routes for ${operation}: ` +
+          `${versionLabel(seen.get(operation))} and ${versionLabel(version)}. ${advice} ` +
+          `so ${operation} is documented once.`,
+      );
+    }
+    seen.set(operation, version);
+  }
+}
+
+/**
+ * Names one side of a version collision.
+ *
+ * @param version - The route's declared version, or `undefined`
+ * @returns Human-readable text for the refusal
+ */
+function versionLabel(version: string | undefined): string {
+  return version === undefined ? 'a version-neutral route' : `version '${version}'`;
 }

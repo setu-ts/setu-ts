@@ -65,6 +65,17 @@ export interface GrpcPluginOptions {
   interceptors?: readonly unknown[];
 
   /**
+   * Application-supplied Connect interceptors for every CLIENT this plugin
+   * builds (`grpcClient()` and `IGrpcService.client()`), threaded into the
+   * connect-node transports' `interceptors` option. Plugin-wide interceptors
+   * run first, then a client's own `GrpcClientOptions.interceptors`. Absent:
+   * no plugin-wide client interceptors are installed.
+   *
+   * @since 0.14.0
+   */
+  clientInterceptors?: readonly unknown[];
+
+  /**
    * The largest request message a procedure accepts, in bytes. Defaults to
    * 4 MiB, the default receive limit of
    * grpc-go and grpc-js. Forwarded to Connect's `readMaxBytes`, which applies

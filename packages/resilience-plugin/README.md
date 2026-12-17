@@ -8,6 +8,19 @@ Zero dependencies. `wrap()` composes the four patterns around any
 timeout → fn** — and builds them once per `wrap` into a state-preserving closure, so the breaker and
 bulkhead accumulate state across calls.
 
+## Retry defaults and partial overrides
+
+Retry policies count total attempts. Exponential backoff defaults to full jitter and fixed backoff
+uses exact delays. Set `jitter: 'none'` for deterministic waits. `maxDelay` caps the delay before
+jitter and must be within the timer limit (2,147,483,647 ms). A full-jitter wait is a whole number
+of milliseconds and never exceeds the cap.
+
+The default predicate skips 4xx failures except 408, 425 and 429. Set `retryOn: () => true` to
+restore retrying those failures. A throwing predicate ends the sequence with its own error. A caller
+abort ends retries. Invalid backoff, jitter, cap or predicate values raise `RangeError`. A retry
+object in `wrap` merges over `defaultRetry`. Without a default, supply `limit` and `delay`; omitted
+backoff then means fixed.
+
 ## Installation
 
 ```typescript
@@ -44,7 +57,7 @@ await callApi();
 | Option                  | Type                   | Description                                                                                                                                                                        |
 | ----------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `defaultCircuitBreaker` | `CircuitBreakerPolicy` | Count or rate policy, consumed when a `wrap` sets `circuitBreaker: true`. Invalid defaults throw `RangeError` at plugin registration; invalid explicit policies throw at `wrap()`. |
-| `defaultRetry`          | `RetryPolicy`          | Consumed when a `wrap` sets `retry: true`.                                                                                                                                         |
+| `defaultRetry`          | `RetryPolicy`          | Used by `retry: true` and as defaults for partial retry policies.                                                                                                                  |
 | `defaultBulkhead`       | `BulkheadPolicy`       | Consumed when a `wrap` sets `bulkhead: true`.                                                                                                                                      |
 
 Setting a pattern to `true` with **no matching plugin default throws** — an unconfigured policy is a

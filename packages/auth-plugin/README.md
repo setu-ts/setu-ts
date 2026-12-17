@@ -52,6 +52,15 @@ explicitly to enable self-issued tokens; RBAC alone supplies no passive authenti
 Sign-in and MFA promotion regenerate the session and clear its form-CSRF token. Fetch a fresh token
 after either transition before posting another form.
 
+## Signing a named route
+
+After startup, call `ISignedValues.signRoute(name, params, options)` through
+`CAPABILITIES.SIGNED_VALUES`. This builds the path and query from the registered route and binds the
+signature to its HTTP method. A supplied method must match the registered method. A named HEAD route
+throws `TypeError`. Name and sign the GET route for a link that also verifies on HEAD. The URL is
+absolute when you provide `origin`. With header or media-type versioning, another version of the
+same method and path can verify with the same bindings.
+
 ## Installation
 
 ```bash
@@ -429,9 +438,9 @@ app.router.get('/account', { middleware: [signedIn], handler });
 
 A request is a navigation when it is a `GET` or `HEAD`, is not `X-Requested-With: XMLHttpRequest`,
 and carries `Sec-Fetch-Mode: navigate` — or, from a client that sends no `Sec-Fetch-Mode`, an
-`Accept` that names `text/html` or `application/xhtml+xml`. A bare `*/*` is not enough: `curl` and
-most HTTP clients send it. A `POST` is never redirected, because the redirect would turn it into a
-`GET` and drop its body.
+`Accept` naming `text/html` or `application/xhtml+xml` with positive quality. A bare `*/*` is not
+enough: `curl` and most HTTP clients send it. A `POST` is never redirected, because the redirect
+would turn it into a `GET` and drop its body.
 
 - **`signInPage`** must be a same-origin absolute path (`safeReturnTo` keeps it unchanged); anything
   else throws `AuthPluginConfigurationError` when the guard is built. Its own query and fragment are

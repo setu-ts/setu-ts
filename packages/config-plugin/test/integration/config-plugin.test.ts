@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 import type { IApplication, IConfig, IPluginContext, IRuntimeServices } from '@setu-ts/common';
 
 import { ConfigPlugin } from '../../src/plugin/config-plugin.ts';
@@ -63,6 +64,9 @@ function createFakeContext(runtime: IRuntimeServices): {
       head: () => {},
       options: () => {},
       group: () => {},
+      urlFor: () => '',
+      methodFor: () => 'GET' as HttpMethod,
+      prefixesVersionsInPaths: () => true,
       listRoutes: () => [],
     },
     lifecycle: {

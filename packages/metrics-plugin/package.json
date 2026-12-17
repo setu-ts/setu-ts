@@ -39,7 +39,26 @@
   "dependencies": {
     "@setu-ts/common": "workspace:^"
   },
+  "peerDependencies": {
+    "@opentelemetry/exporter-metrics-otlp-http": "^0.302.0",
+    "@opentelemetry/resources": "^3.1.2",
+    "@opentelemetry/sdk-metrics": "^3.1.2"
+  },
+  "peerDependenciesMeta": {
+    "@opentelemetry/exporter-metrics-otlp-http": {
+      "optional": true
+    },
+    "@opentelemetry/resources": {
+      "optional": true
+    },
+    "@opentelemetry/sdk-metrics": {
+      "optional": true
+    }
+  },
   "devDependencies": {
+    "@opentelemetry/exporter-metrics-otlp-http": "^0.302.0",
+    "@opentelemetry/resources": "^3.1.2",
+    "@opentelemetry/sdk-metrics": "^3.1.2",
     "@setu-ts/exceptions": "workspace:^",
     "@setu-ts/health-plugin": "workspace:^",
     "@setu-ts/kernel": "workspace:^",

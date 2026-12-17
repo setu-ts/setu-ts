@@ -55,6 +55,7 @@
     "@setu-ts/multi-tenancy-plugin": "workspace:^",
     "@setu-ts/openapi-plugin": "workspace:^",
     "@setu-ts/queue-plugin": "workspace:^",
+    "@setu-ts/resilience-plugin": "workspace:^",
     "@setu-ts/runtime": "workspace:^",
     "@setu-ts/scheduler-plugin": "workspace:^",
     "@setu-ts/testing": "workspace:^",

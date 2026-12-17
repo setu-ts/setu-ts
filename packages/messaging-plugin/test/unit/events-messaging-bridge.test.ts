@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { EventsMessagingBridge } from '../../src/bridge/events-messaging-bridge.ts';
 import { CAPABILITIES } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 import type {
   IPluginContext,
   IRuntimeServices,
@@ -173,6 +174,9 @@ function createFakeContext(): {
       head: () => {},
       options: () => {},
       group: () => {},
+      urlFor: () => '',
+      methodFor: () => 'GET' as HttpMethod,
+      prefixesVersionsInPaths: () => true,
       listRoutes: () => [],
     },
     environment: {

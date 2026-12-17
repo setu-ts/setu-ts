@@ -56,11 +56,14 @@ export interface OpenApiPluginOptions extends OpenApiGeneratorOptions {
   readonly endpoint?: string;
 
   /**
-   * Path for the JSON spec endpoint.
+   * Path for the JSON spec endpoint, or `false` to turn the whole document
+   * off: no route for it is registered, it is not built at start, and the
+   * Swagger UI lists only the named `documents`. `false` needs at least one
+   * named document.
    *
    * @defaultValue '/openapi.json'
    */
-  readonly specEndpoint?: string;
+  readonly specEndpoint?: string | false;
 
   /**
    * Named documents, each a slice of the whole document served at its own
@@ -79,7 +82,8 @@ export interface OpenApiPluginOptions extends OpenApiGeneratorOptions {
  * The plugin:
  * - Registers an `IOpenApiService` under `CAPABILITIES.OPENAPI`
  * - Drains `CAPABILITIES.OPENAPI_SCHEMA` contributions at registration
- * - Serves the spec at `specEndpoint` (default `/openapi.json`)
+ * - Serves the spec at `specEndpoint` (default `/openapi.json`), or not at all
+ *   when it is `false`
  * - Serves Swagger UI at `endpoint` (default `/docs`) when `swagger !== false`
  * - Omits its own two endpoints from the document, plus anything named in
  *   {@linkcode OpenApiGeneratorOptions.exclude}
@@ -156,20 +160,46 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
     ...(security !== undefined ? { security } : {}),
     ...(deriveSecurity !== undefined ? { deriveSecurity } : {}),
   });
+  // Turning the whole document off leaves only the named ones; with none,
+  // the plugin would serve no spec at all.
+  if (specEndpoint === false && (documents === undefined || Object.keys(documents).length === 0)) {
+    throw new OpenApiDocumentOptionsError(
+      'spec-endpoint',
+      `OpenApiPlugin specEndpoint: false turns off the whole document, but documents declares no ` +
+        `named document to serve instead. Add documents: { <name>: { prefixes } } or drop ` +
+        `specEndpoint: false.`,
+    );
+  }
   // An unknown `swagger.primary` is refused at construction too: it would name
   // a spec the selector cannot load, and there is no later point that can
   // detect it — the page still answers 200. The lookup is an OWN-property
   // check, so a name like `constructor` (a prototype property) is refused
-  // rather than passing through the prototype chain.
+  // rather than passing through the prototype chain. With `specEndpoint:
+  // false` the whole document is not served, so `'default'` names nothing.
   if (swaggerOpts?.primary !== undefined) {
+    if (swaggerOpts.primary === 'default' && specEndpoint === false) {
+      throw new OpenApiDocumentOptionsError(
+        'unknown-document',
+        `OpenApiPlugin swagger.primary 'default' names the whole document, but specEndpoint is ` +
+          `false: name a registered document instead, or drop specEndpoint: false.`,
+      );
+    }
     const known =
-      swaggerOpts.primary === 'default' ||
+      (specEndpoint !== false && swaggerOpts.primary === 'default') ||
       (documents !== undefined && Object.hasOwn(documents, swaggerOpts.primary));
     if (!known) {
+      // With the whole document off, "name 'default'" cannot work, so only the
+      // registered documents are named.
+      const registered = documents === undefined ? [] : Object.keys(documents);
       throw new OpenApiDocumentOptionsError(
         'unknown-document',
         `OpenApiPlugin swagger.primary ${JSON.stringify(swaggerOpts.primary)} is not a registered ` +
-          `document name. Register it in documents, or name 'default' for the whole document.`,
+          `document name. Registered: ${registered.length > 0 ? registered.join(', ') : '(none)'}` +
+          `${
+            specEndpoint === false
+              ? '.'
+              : `. Register it in documents, or name 'default' for the ` + `whole document.`
+          }`,
       );
     }
   }
@@ -189,7 +219,7 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
   // as operations describes its own delivery mechanism, and those entries flow
   // into every generated client. Caller exclusions are added on top.
   const excludedPaths = [
-    specEndpoint,
+    ...(specEndpoint === false ? [] : [specEndpoint]),
     ...documentEndpoints.values(),
     ...(swagger ? [endpoint, csrfTokenRoute] : []),
     // Asset routes exist only when self-hosting; in the external modes an
@@ -285,15 +315,17 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
         }
       });
 
-      // Register the spec endpoint
-      ctx.router.get(specEndpoint, (ctx) => {
-        startsNoSession(ctx);
-        const spec = openApiService.getSpec();
-        return ctx.response.status(200).header('Content-Type', 'application/json').json(spec);
-      });
+      // Register the spec endpoint, unless the whole document is turned off.
+      if (specEndpoint !== false) {
+        ctx.router.get(specEndpoint, (ctx) => {
+          startsNoSession(ctx);
+          const spec = openApiService.getSpec();
+          return ctx.response.status(200).header('Content-Type', 'application/json').json(spec);
+        });
+      }
 
       // Register each named document's spec endpoint. The document is served
-      // from the service's per-document cache (built at bootstrap, D17); a
+      // from the service's per-document cache (built at bootstrap); a
       // later addSchema invalidates it, as with the whole document.
       for (const [name, docEndpoint] of documentEndpoints) {
         ctx.router.get(docEndpoint, (ctx) => {
@@ -348,10 +380,13 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
         } = {};
         if (documentEndpoints.size > 0) {
           specOptions.urls = [
-            { name: 'default', url: specEndpoint },
+            ...(specEndpoint === false ? [] : [{ name: 'default', url: specEndpoint }]),
             ...[...documentEndpoints].map(([name, url]) => ({ name, url })),
           ];
-          specOptions.primaryName = swaggerOpts?.primary ?? 'default';
+          // With the whole document off there is no 'default' entry to select;
+          // Swagger UI then opens the first named document unless one is named.
+          const primary = swaggerOpts?.primary ?? (specEndpoint === false ? undefined : 'default');
+          if (primary !== undefined) specOptions.primaryName = primary;
         } else if (swaggerOpts?.primary !== undefined) {
           specOptions.primaryName = swaggerOpts.primary;
         }
@@ -360,7 +395,11 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
         }
         // Built once; a request only joins its CSP nonce in.
         const uiParts = swaggerUiPageParts({
-          specUrl: specEndpoint,
+          // The single-document `url:` line is the only reader of this value,
+          // and it is never emitted when `specEndpoint` is false (`urls` is
+          // always set there, since at least one named document exists).
+          specUrl:
+            specEndpoint === false ? ([...documentEndpoints.values()][0] ?? '') : specEndpoint,
           title: `${title ?? 'API'} - Documentation`,
           assets,
           endpoint,
@@ -397,13 +436,15 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
         claimDeclaredOperationIds(ctx.router.listRoutes(), (route) =>
           isRouteExcluded(route, excludedPathSet, excludedOwnerSet),
         );
-        // D17: build the whole document and every named document once, at
-        // start-up, after the operation-id claim. A `schema`+`content`
-        // refusal (B2) therefore fails the start rather than the first
-        // request, and the empty-document warning fires at start-up. The
-        // built documents are the cached ones the spec routes serve; a later
-        // addSchema invalidates them as today.
-        openApiService.getSpec();
+        // Build the whole document (unless it is turned off) and every
+        // named document once, at start-up, after the operation-id claim. A
+        // `schema`+`content` refusal therefore fails the start rather than
+        // the first request, and the empty-document warning fires at start-up.
+        // The built documents are the cached ones the spec routes serve; a
+        // later addSchema invalidates them as today.
+        if (specEndpoint !== false) {
+          openApiService.getSpec();
+        }
         for (const name of documentEndpoints.keys()) {
           openApiService.getDocument(name);
         }

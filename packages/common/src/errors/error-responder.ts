@@ -258,16 +258,41 @@ export function respondWithError(target: ErrorResponderTarget, init: ErrorRespon
   // content-type header are byte-identical to today. (The responder, by
   // contrast, must use `.send(bytes)` so its `application/problem+json`
   // content type is not overwritten by `.json()`'s own default.)
-  //
-  // The two calls are separate statements rather than chained: `status()`
-  // returns `IResponse` on the real builder but `void` on many test fakes, so
-  // chaining would crash a minimal context that only needs to record the status.
   const body: Record<string, unknown> = { error: safeInit.title };
   if (safeInit.detail !== undefined) {
     body.detail = safeInit.detail;
   }
-  target.response.status(safeInit.status);
-  target.response.json(body);
+  writeUnshapedJson(target.response, safeInit.status, body);
+}
+
+/**
+ * Writes a JSON body at `status` WITHOUT the matched route's response shaper.
+ *
+ * A route that declares a response schema can shape its own JSON at the
+ * current status. Framework error writers use this unshaped path. `respondWithError`'s no-responder fallback
+ * and any middleware that formats its own error body (the validation `400`)
+ * both write through this ONE helper: the kernel's builder answers the
+ * internal `writeUnshapedJson` member, and any other `IResponse`
+ * implementation takes the plain `.json()` path.
+ *
+ * The two writes are separate statements rather than chained: `status()`
+ * returns `IResponse` on the real builder but `void` on many test fakes, so
+ * chaining would crash a minimal context that only needs to record the status.
+ *
+ * @param response - The response to write into
+ * @param status - The HTTP status for the error
+ * @param body - The already caller-safe error body
+ * @since 0.14.0
+ */
+export function writeUnshapedJson(response: IResponse, status: number, body: unknown): void {
+  const unshaped = (response as { writeUnshapedJson?: (body: unknown, status: number) => unknown })
+    .writeUnshapedJson;
+  if (typeof unshaped === 'function') {
+    unshaped.call(response, body, status);
+  } else {
+    response.status(status);
+    response.json(body);
+  }
 }
 
 /** Narrows an unknown `ctx.state` value to a conforming {@linkcode IErrorResponder}. */

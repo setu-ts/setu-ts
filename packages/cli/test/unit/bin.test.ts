@@ -37,7 +37,7 @@ it('refuses below the floor without loading the command boundary', async () => {
   expect(boundary.runMain).not.toHaveBeenCalled();
   expect(boundary.process.exitCode).toBe(1);
   expect(boundary.process.stderr.write).toHaveBeenCalledExactlyOnceWith(
-    'setu needs Node 22.9.0 or newer; this is Node 18.20.8. Supported: ^22.23.4 || ^24.22.1 || >=26.12.1.\n',
+    'setu needs Node 22.15.0 or newer; this is Node 18.20.8. Supported: ^22.23.4 || ^24.22.1 || >=26.12.1.\n',
   );
 });
 

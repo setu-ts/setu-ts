@@ -1024,6 +1024,12 @@ here.
   `setu check` id in `skills/setu-check/SKILL.md` with a generated catalog, `Docs:`/`Repair:`
   pointer lines in check, build and sync, `setu check --json`, wrong/right corrections in the brief,
   and `llms.txt`/`llms-full.txt` on the website) — complete (MR !36).
+- **Milestone 150** (`kernel` + `decorator-plugin` + `openapi-plugin` + `websocket-plugin` +
+  `grpc-plugin` + `resilience-plugin` + `metrics-plugin` + `telemetry-plugin` + `sdk` + additive
+  `common` — HTTP, protocols and observability: response schemas enforced on JSON replies, `Accept`
+  negotiation with 406, gateway handlers split by event name with acknowledgements, gRPC client
+  interceptors, jittered retry defaults, OpenMetrics and OTLP metric export with exemplars,
+  parent-based sampling, W3C baggage and database spans; security-audited) — complete (MR !37).
 - **Next milestone** — Milestone 143, the `v0.13.0` smoke closeout: 248 rows in eighteen letters
   (M143a–M143r) cut into eight lanes that can be built in parallel sessions, all shipping in
   `0.14.0`; the first wave (M143a, b, c, i, o, p, q and r) is complete. The 2026-12-04 plugin gap

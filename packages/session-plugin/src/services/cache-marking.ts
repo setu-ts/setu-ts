@@ -20,6 +20,8 @@
  */
 import type { ILogger, IRequestContext, IResponse, ISession } from '@setu-ts/common';
 import {
+  acceptsMediaType,
+  appendVary,
   cacheControlDirectives,
   CAPABILITIES,
   COOKIE_DEPENDENT_RESPONSE_STATE_KEY,
@@ -44,14 +46,7 @@ export const WARNED_ROUTE_LENGTH = 200;
 
 /** Appends `Vary: Cookie` unless the response already varies on it (or on everything). */
 export function appendVaryCookie(response: IResponse): void {
-  const vary = response.snapshot().headers.get('vary');
-  if (vary !== null) {
-    const fields = vary.split(',').map((field) => field.trim().toLowerCase());
-    if (fields.includes('cookie') || fields.includes('*')) {
-      return;
-    }
-  }
-  response.appendHeader('vary', 'Cookie');
+  appendVary(response, 'Cookie');
 }
 
 /** Marks a response per-visitor: `Cache-Control: private, no-store` and `Vary: Cookie`. */
@@ -95,14 +90,15 @@ export function isSharedStorable(cacheControl: string | null): boolean {
 
 /**
  * Whether a request is a document navigation: `Sec-Fetch-Dest: document`, or, when the browser sends
- * no `Sec-Fetch-Dest` (Safari before 16.4), an `Accept` that includes `text/html`.
+ * no `Sec-Fetch-Dest` (Safari before 16.4), an `Accept` that names `text/html` with `q > 0` (a
+ * `q=0` range means "not acceptable", RFC 9110 §12.4.2).
  */
 export function isNavigation(headers: Headers): boolean {
   const dest = headers.get('sec-fetch-dest');
   if (dest !== null) {
     return dest.toLowerCase() === 'document';
   }
-  return (headers.get('accept') ?? '').toLowerCase().includes('text/html');
+  return acceptsMediaType(headers.get('accept'), 'text/html', { explicit: true });
 }
 
 /**

@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 
 import { CqrsPlugin } from '../../src/plugin/cqrs-plugin.ts';
 import { CAPABILITIES, type ICommandBus, type IPluginContext } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 import type { IPipelineBehavior } from '@setu-ts/common';
 
 function makeContext(): {
@@ -43,6 +44,9 @@ function makeContext(): {
       head: () => {},
       options: () => {},
       group: () => {},
+      urlFor: () => '',
+      methodFor: () => 'GET' as HttpMethod,
+      prefixesVersionsInPaths: () => true,
       listRoutes: () => [],
     },
     lifecycle: {

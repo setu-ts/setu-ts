@@ -18,6 +18,12 @@ Four adapters ship: `MemoryAdapter` (zero-dependency default), `PrismaAdapter`, 
 and `MongoAdapter` (the native `mongodb` driver). The application owns the optional ORM and driver
 clients and injects them into the plugin.
 
+## Outbox entity schema
+
+For SQL-backed outboxes, include a nullable text `baggage` field on the registered entity and the
+corresponding database column. Apply both changes before upgrading a running outbox. See
+[the outbox migration](https://github.com/setu-ts/setu-ts/blob/main/docs/upgrading.md#add-baggage-to-the-transactional-outbox-baggage).
+
 ## ORM compatibility
 
 Drizzle's current tested baseline is `0.45.2`; a broader application-instance range is pending
@@ -662,6 +668,7 @@ CREATE TABLE setu_outbox (
   ordering_key  text,
   tenant_id     text,
   traceparent   text,
+  baggage       text,
   position      text    NOT NULL,
   created_at    bigint  NOT NULL,
   status        text    NOT NULL,
@@ -690,6 +697,7 @@ CREATE TABLE `setu_outbox` (
   `ordering_key` VARCHAR(191),
   `tenant_id` VARCHAR(191),
   `traceparent` VARCHAR(191),
+  `baggage` TEXT,
   `position` VARCHAR(191) NOT NULL,
   `created_at` BIGINT NOT NULL,
   `status` VARCHAR(191) NOT NULL,
@@ -1610,9 +1618,9 @@ outside the plugin, decides from `apiEndpoint` and `clientOptions` alone. Withou
 Google's default stays.
 
 **With `@setu-ts/telemetry-plugin`.** `@google-cloud/bigtable` 6 depends on
-`@opentelemetry/resources` 1, while the telemetry plugin needs `@opentelemetry/resources@^2.9.0`. No
+`@opentelemetry/resources` 1, while the telemetry plugin needs `@opentelemetry/resources@^3.1.2`. No
 range in this package can reconcile the two, so an application that uses both lists
-`@opentelemetry/resources@^2.9.0` and the telemetry plugin's other OpenTelemetry peers in its own
+`@opentelemetry/resources@^3.1.2` and the telemetry plugin's other OpenTelemetry peers in its own
 `package.json`; `setu new --template microservice` and `setu add` write them.
 
 **The row key is composed from logical fields.** `rowKey: { fields, separator?, prefix? }` maps the

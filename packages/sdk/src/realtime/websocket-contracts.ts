@@ -57,6 +57,23 @@ export interface RealtimeMessage<TData = unknown> {
   readonly data: TData;
 }
 
+/**
+ * Per-request options for {@linkcode IRealtimeClient.request}.
+ *
+ * @since 0.14.0
+ */
+export interface RealtimeRequestOptions {
+  /**
+   * Deadline for the server's acknowledgement, in milliseconds. Defaults to
+   * `10_000`.
+   *
+   * Must be a positive integer no greater than 2147483647 (the largest timer
+   * delay): a larger value is refused rather than silently clamped, because a
+   * clamped deadline would fire earlier than the caller asked for.
+   */
+  readonly timeoutMs?: number;
+}
+
 /** Configuration for {@linkcode createRealtimeClient}. */
 export interface RealtimeClientOptions<TIncoming = unknown> {
   /** Absolute WebSocket endpoint URL. */
@@ -102,6 +119,63 @@ export interface IRealtimeClient<TOutgoing = unknown> {
   readonly state: RealtimeClientState;
   /** Serializes non-string values as JSON and sends a text frame. */
   send(message: TOutgoing): void;
+  /**
+   * Sends a fire-and-forget event: `{ event, data }` with no correlation id, so
+   * the server replies nothing.
+   *
+   * @param event - The event name a gateway's `@OnMessage(event)` handles
+   * @param data - The payload; omitted from the frame when `undefined`
+   * @throws {TypeError} Synchronously, if `event` is empty — no gateway can
+   *   hold it
+   * @throws {TypeError} If `data` cannot be serialized — a cycle, or a BigInt
+   * @throws {RealtimeDisconnectedError} If the client is not connected
+   * @since 0.14.0
+   */
+  emit(event: string, data?: unknown): void;
+  /**
+   * Sends an event that asks for a reply, and resolves with the reply's `data`.
+   *
+   * The correlation id is generated per client — prefixed (`r1`, `r2`, …) and
+   * never reset, not even on a reconnect — and a reply is matched to its
+   * request by that id and the reply shape (`{ id, data? }` or
+   * `{ id, error }`, no `event`) together, so an application message that
+   * happens to number its own ids still reaches `onMessage`. The deadline
+   * rejects the promise and drops the entry, and a reply that arrives after
+   * that is dropped too, never delivered to `onMessage`.
+   *
+   * @param event - The event name a gateway's `@OnMessage(event)` handles
+   * @param data - The payload; omitted from the frame when `undefined`
+   * @param options - The request's deadline
+   * @returns The acknowledgement's `data`
+   * @throws {Error} Synchronously, if `timeoutMs` is not a positive integer
+   *   within the timer limit
+   * @throws {TypeError} Through the promise, if `event` is empty — no gateway
+   *   can hold it — or `data` cannot be serialized (a cycle, or a BigInt)
+   * @throws {RealtimeAckTimeoutError} Through the promise, if no reply arrives
+   *   within `timeoutMs`
+   * @throws {RealtimeAckError} Through the promise, if the server answered with
+   *   an error reply; it carries the disclosed `status` and `title` — `404`
+   *   when no handler on the route takes the event
+   * @throws {RealtimeDisconnectedError} Through the promise, if the client is
+   *   not connected, or the connection closes first
+   * @since 0.14.0
+   */
+  request(event: string, data?: unknown, options?: RealtimeRequestOptions): Promise<unknown>;
+  /**
+   * Subscribes to a server push — a `{ event, data }` frame sent with
+   * `sendEvent` on the server.
+   *
+   * A frame naming an event no listener covers is not consumed: it reaches the
+   * existing `onMessage` path, so an application's own `{ event, data }` message
+   * shape keeps working.
+   *
+   * @param event - The event name the server pushes
+   * @param handler - Receives the push's `data`; its own throw is reported
+   *   through `onError`
+   * @returns An unsubscribe function, safe to call more than once
+   * @since 0.14.0
+   */
+  on(event: string, handler: (data: unknown) => void): () => void;
   /** Stops future reconnect attempts and closes the active socket. */
   close(code?: number, reason?: string): void;
 }

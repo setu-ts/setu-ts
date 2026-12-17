@@ -985,6 +985,7 @@ describe('Application review fixes', () => {
           register(ctx) {
             ctx.services.register(CAPABILITIES.OPENAPI, {
               getSpec: () => ({ spec: 'openapi' }),
+              getDocument: () => ({ spec: 'openapi' }),
               addSchema() {},
             });
           },
@@ -1017,6 +1018,7 @@ describe('Application review fixes', () => {
           register(ctx) {
             ctx.services.register(CAPABILITIES.OPENAPI, {
               getSpec: () => ({ spec: 'openapi' }),
+              getDocument: () => ({ spec: 'openapi' }),
               addSchema() {},
             });
           },

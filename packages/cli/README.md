@@ -32,7 +32,7 @@ framework.
 
 ## Installation
 
-`setu` is a Node program requiring Node 22.9.0 or newer; its supported range is
+`setu` is a Node program requiring Node 22.15.0 or newer; its supported range is
 `^22.23.4 || ^24.22.1 || >=26.12.1`. It is published to npm with a `bin`. Run it without an install,
 install it globally, or start through `npm create`:
 
@@ -387,6 +387,10 @@ no credentials, time out after 30 seconds, and are capped at 16 MiB, as files ar
 accepted. Environment-dependent routes may differ from deployment; use the served document for that
 exact API.
 
+`--document <name>` generates from a named document of a local application. Configure the document
+in `OpenApiPlugin` and use its `apiVersion` filter when several versions share a method and path. To
+generate from saved or served JSON, use `--input` on its own.
+
 `--factory <name>` defaults to `createApi`; `--type-name <name>` defaults to `Api` and resolves a
 component-name clash. `--dir <path>` selects one project or workspace member; workspace roots
 refuse. `--config <path>` overrides the boot module and cannot accompany `--input`. `--output` must
@@ -592,8 +596,8 @@ refusal pointing to `--dotenv <path>`.
 It refuses a file anywhere in the target path and reports the entry count for a non-empty target.
 Dry runs print `WOULD REFUSE` for these cases and write nothing.
 
-Below Node 22.9.0, the CLI refuses to start with exit `1` and names the supported range
-`^22.23.4 || ^24.22.1 || >=26.12.1`. On a Node host at or above Node 22.9.0 but outside that range,
+Below Node 22.15.0, the CLI refuses to start with exit `1` and names the supported range
+`^22.23.4 || ^24.22.1 || >=26.12.1`. On a Node host at or above Node 22.15.0 but outside that range,
 it prints one warning to stderr and continues. Bun and Deno hosts skip both checks.
 
 `add`, `generate` and `sync` hold `.setu-ts/write.lock/` while changing a project, using the

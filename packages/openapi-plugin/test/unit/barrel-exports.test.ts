@@ -70,7 +70,11 @@ describe('Barrel exports', () => {
   });
 
   it('should export IOpenApiService type', () => {
-    const service: IOpenApiService = { getSpec: () => ({ paths: {} }), addSchema: () => {} };
+    const service: IOpenApiService = {
+      getSpec: () => ({ paths: {} }),
+      getDocument: () => ({ paths: {} }),
+      addSchema: () => {},
+    };
     const shared: CommonOpenApiService = service;
     expect(shared.getSpec()).toEqual({ paths: {} });
   });

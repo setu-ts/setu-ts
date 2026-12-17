@@ -62,8 +62,8 @@
   "devDependencies": {
     "@aws-sdk/client-sns": "^3",
     "@aws-sdk/client-sqs": "^3",
-    "@opentelemetry/api": "^1.9.0",
-    "@opentelemetry/sdk-trace-base": "^2.9.0",
+    "@opentelemetry/api": "~1.10.0",
+    "@opentelemetry/sdk-trace": "^3.1.2",
     "@setu-ts/exceptions": "workspace:^",
     "@setu-ts/health-plugin": "workspace:^",
     "@setu-ts/kernel": "workspace:^",

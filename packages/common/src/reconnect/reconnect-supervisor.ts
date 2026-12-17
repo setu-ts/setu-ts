@@ -33,6 +33,7 @@
  * @since 0.10.0
  */
 import type { IRuntimeServices, TimerHandle } from '../runtime.ts';
+import { retryDelayFor } from '../services/retry-delay.ts';
 
 /**
  * Supervisor mode.
@@ -87,18 +88,28 @@ export interface ReconnectSupervisorOptions {
  * Full-jitter exponential backoff delay.
  *
  * Returns a uniformly random value in `[0, min(maxMs, initialMs * 2^attempt)]`
- * (AWS's "full jitter"). Exported for unit testing the bounds; the supervisor
- * is the only in-repo caller.
+ * (AWS's "full jitter"), through `retryDelayFor` from
+ * `@setu-ts/common/retry-delay` with an exponential, fully jittered policy.
+ * Exported for unit testing the bounds; the supervisor is the in-repo caller.
  *
  * @param attempt - Zero-based attempt index
  * @param initialMs - First backoff window
  * @param maxMs - Backoff ceiling
+ * @param random - Uniform draw in `[0, 1)`; defaults to `Math.random`
  * @returns The delay to wait before the next attempt, in milliseconds
  * @since 0.10.0
  */
-export function fullJitterDelay(attempt: number, initialMs: number, maxMs: number): number {
-  const ceiling = Math.min(maxMs, initialMs * 2 ** attempt);
-  return Math.floor(Math.random() * (ceiling + 1));
+export function fullJitterDelay(
+  attempt: number,
+  initialMs: number,
+  maxMs: number,
+  random: () => number = Math.random,
+): number {
+  return retryDelayFor(
+    { delay: initialMs, backoff: 'exponential', jitter: 'full', maxDelay: maxMs },
+    attempt + 1,
+    random,
+  );
 }
 
 /**

@@ -583,7 +583,17 @@ export interface RouteSchema {
   readonly params?: unknown;
   /** Header schema. */
   readonly headers?: unknown;
-  /** Response schemas keyed by status code. */
+  /**
+   * Response declarations keyed by status code. Parseable schemas require a
+   * response schema provider. `json()` shapes at the current status, and changing
+   * `status()` afterward to a status with an enforced schema re-checks the
+   * original JSON body against it; any other status leaves the body, and any
+   * failed re-check, as they were.
+   * A failed re-check surfaces when the handler, middleware, or `onResponse`
+   * hook returns with the rejected body still in place. A new body replaces it.
+   * Branded JSON Schema and metadata-only declarations document the response.
+   * Framework error writers, raw responses, and streams bypass shaping.
+   */
   readonly response?: Readonly<Record<number, unknown>>;
   /** OpenAPI tags. */
   readonly tags?: readonly string[];
@@ -1190,6 +1200,33 @@ export interface RouteDefinition {
   readonly middlewareGroups?: RouteMiddlewareGroups;
   /** Validation and OpenAPI schemas. */
   readonly schema?: RouteSchema;
+  /**
+   * Stable name for URL generation through {@linkcode IRouterApi.urlFor}. Two
+   * routes under one kernel may not share a name; a duplicate is refused at
+   * registration, naming both owners.
+   *
+   * @since 0.14.0
+   */
+  readonly name?: string;
+  /**
+   * The route's API version.
+   *
+   * Under the default `'uri'` strategy the kernel registers the route at
+   * `/<version><path>` (the same join `@Version` used: `'v1'` → `/v1/...`,
+   * `'api/v1'` → `/api/v1/...`) and `urlFor` builds that prefixed path; the
+   * value is not token-checked there. Inside a route group the version goes
+   * after the group prefix: `/api` group + `/users` + `v1` → `/api/v1/users`
+   * (nested groups likewise). Under `'header'` and `'media-type'` it is a
+   * route dimension instead: the path stays as written and one method and
+   * path may answer several versions.
+   *
+   * Under `'header'` and `'media-type'`, letters, digits, `.`, `_` and `-`
+   * only; anything else is refused at registration with
+   * `RouteRegistrationError` reason `'invalid-version'`.
+   *
+   * @since 0.14.0
+   */
+  readonly version?: string;
 }
 
 /**
@@ -1454,7 +1491,7 @@ export interface RouteMediaTypeDocumentation {
 }
 
 /**
- * A documented response, the value a route may put under a status in
+ * Response metadata that a route can declare for one status in
  * {@linkcode RouteSchema.response} instead of a bare schema.
  * @example
  * ```typescript

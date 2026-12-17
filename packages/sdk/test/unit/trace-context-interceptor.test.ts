@@ -48,4 +48,63 @@ describe('createTraceContextInterceptor', () => {
       expect(ctx.headers.has('traceparent')).toBe(false);
     }
   });
+
+  it('writes the baggage the source reports beside the traceparent', async () => {
+    const interceptor = createTraceContextInterceptor({
+      activeSpanContext: () => ({ traceId: TRACE_ID, spanId: SPAN_ID, traceFlags: '01' }),
+      activeBaggage: () => ({ 'tenant.id': 't-1' }),
+    });
+    const ctx = { url: new URL('https://example.test'), headers: new Headers() };
+    await interceptor(ctx);
+    expect(ctx.headers.get('traceparent')).toBe(`00-${TRACE_ID}-${SPAN_ID}-01`);
+    expect(ctx.headers.get('baggage')).toBe('tenant.id=t-1');
+  });
+
+  it('writes no baggage header when the source reports none, and keeps a caller one', async () => {
+    const without = createTraceContextInterceptor({
+      activeSpanContext: () => ({ traceId: TRACE_ID, spanId: SPAN_ID, traceFlags: '01' }),
+    });
+    const plain = { url: new URL('https://example.test'), headers: new Headers() };
+    await without(plain);
+    expect(plain.headers.has('baggage')).toBe(false);
+
+    const withEmpty = createTraceContextInterceptor({
+      activeSpanContext: () => ({ traceId: TRACE_ID, spanId: SPAN_ID, traceFlags: '01' }),
+      activeBaggage: () => ({}),
+    });
+    const empty = { url: new URL('https://example.test'), headers: new Headers() };
+    await withEmpty(empty);
+    expect(empty.headers.has('baggage')).toBe(false);
+
+    const callerWins = createTraceContextInterceptor({
+      activeSpanContext: () => ({ traceId: TRACE_ID, spanId: SPAN_ID, traceFlags: '01' }),
+      activeBaggage: () => ({ 'tenant.id': 't-1' }),
+    });
+    const kept = {
+      url: new URL('https://example.test'),
+      headers: new Headers({ baggage: 'tenant.id=caller' }),
+    };
+    await callerWins(kept);
+    expect(kept.headers.get('baggage')).toBe('tenant.id=caller');
+  });
+});
+
+describe('caller-owned traceparent suppresses baggage', () => {
+  it('writes no baggage beside a caller-supplied traceparent', async () => {
+    const interceptor = createTraceContextInterceptor({
+      activeSpanContext: () => ({ traceId: TRACE_ID, spanId: SPAN_ID, traceFlags: '01' }),
+      activeBaggage: () => ({ 'tenant.id': 't-1' }),
+    });
+    const ctx = {
+      url: new URL('https://example.test'),
+      headers: new Headers({
+        traceparent: '00-c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1-c2c2c2c2c2c2c2c2-00',
+      }),
+    };
+    await interceptor(ctx);
+    expect(ctx.headers.get('traceparent')).toBe(
+      '00-c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1-c2c2c2c2c2c2c2c2-00',
+    );
+    expect(ctx.headers.has('baggage')).toBe(false);
+  });
 });

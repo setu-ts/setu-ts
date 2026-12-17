@@ -18,7 +18,16 @@ import type {
   RouteInfo,
 } from '@setu-ts/common';
 
-import { parsePattern, staticSegmentCount, wildcardSegmentCount } from './route-matcher.ts';
+import {
+  parsePattern,
+  staticSegmentCount,
+  wildcardSegmentCount,
+  withLeadingSlash,
+} from './route-matcher.ts';
+import { buildRouteUrl } from './route-urls.ts';
+import { isVersionId, joinVersionPath } from './versioning.ts';
+import type { ResolvedVersioning } from './versioning.ts';
+import type { ResponseShaper } from '../context/response.ts';
 
 export interface RouteEntry {
   pattern: string;
@@ -54,7 +63,49 @@ export interface RouteEntry {
   paramNames: readonly string[];
   /** Plugin that registered this route, if it was registered by a plugin. */
   owner?: string;
+  /**
+   * Precomputed response shaper, installed by the application at start when
+   * the route declares a response schema. Absent when it declares none.
+   *
+   * @since 0.14.0
+   * @internal Written by the startup compiler, read by dispatch only.
+   */
+  shapeResponse?: ResponseShaper;
 }
+
+/**
+ * The result of {@linkcode Router.match}.
+ *
+ * The version-mismatch arm exists only under a header or media-type strategy:
+ * the path matched one or more versioned routes and none fits the request's
+ * version, which the application answers as a `400`.
+ *
+ * @since 0.14.0
+ */
+export type RouteMatchResult =
+  | {
+      readonly definition: RouteDefinition;
+      readonly params: Record<string, string>;
+      /** The selected entry — dispatch names the actual route node from its index. */
+      readonly entry: RouteEntry;
+      /**
+       * Whether the matched path had at least one versioned candidate — true
+       * even when a neutral route won, so the caller varies on the version
+       * header whichever sibling answers.
+       */
+      readonly versioned: boolean;
+      readonly versionMismatch?: undefined;
+      readonly versions?: undefined;
+    }
+  | {
+      readonly versionMismatch: true;
+      /** The path's supported versions, sorted, for the `400` body. */
+      readonly versions: readonly string[];
+      readonly definition?: undefined;
+      readonly params?: undefined;
+      readonly entry?: undefined;
+      readonly versioned?: undefined;
+    };
 
 /**
  * A route registration reported to the diagnostics collector at its owning
@@ -225,6 +276,7 @@ const PARAMETER_NAME = /^\w+$/;
  */
 function unsupportedPatternReason(path: string): string | undefined {
   if (path === '/') return undefined;
+  if (path.includes('#')) return "a '#' fragment delimiter";
   const segments = path.slice(1).split('/');
   const last = segments.length - 1;
   for (let index = 0; index <= last; index++) {
@@ -267,18 +319,6 @@ function joinGroupPath(prefix: string, path: string): string {
   if (path === '/' || path === '') return prefix;
   const head = prefix.endsWith('/') ? prefix.slice(0, -1) : prefix;
   return path.charCodeAt(0) === 47 ? head + path : `${head}/${path}`;
-}
-
-/**
- * The pattern as Hono registers it: Hono prefixes a pattern written without a
- * leading slash (`admin` → `/admin`), so the kernel's duplicate check keys on
- * that spelling too — `admin` and `/admin` are one route (security re-audit N2).
- *
- * @param path - The pattern as the caller wrote it
- * @returns The pattern with a leading slash
- */
-function withLeadingSlash(path: string): string {
-  return path.charCodeAt(0) === 47 ? path : `/${path}`;
 }
 
 /**
@@ -335,11 +375,42 @@ export class Router implements IRouterApi {
   readonly #hono = new Hono({ strict: false, router: new TrieRouter() });
   /** Maps `${method} ${path}` → the kernel's RouteEntry. */
   readonly #entryMap = new Map<string, RouteEntry>();
+  /** Maps a route's declared name → its entry, for `urlFor`. */
+  readonly #routesByName = new Map<string, RouteEntry>();
   readonly #owner: () => string | undefined;
+  readonly #versioning: ResolvedVersioning;
   #diagnosticsSink: ((event: RouteRegistrationEvent) => void) | undefined;
+  /**
+   * The startup compile step for routes registered AFTER start. `undefined`
+   * until the application has compiled everything registered so far.
+   */
+  #responseSchemaInstaller: ((entry: RouteEntry) => void) | undefined;
 
-  constructor(owner: () => string | undefined = () => undefined) {
+  constructor(
+    owner: () => string | undefined = () => undefined,
+    versioning: ResolvedVersioning = { strategy: 'uri', defaultVersion: undefined },
+  ) {
     this.#owner = owner;
+    this.#versioning = versioning;
+  }
+
+  /**
+   * The duplicate-registration key for a route.
+   *
+   * `'uri'` keeps the historical `${method} ${path}` spelling byte-for-byte.
+   * A header or media-type strategy appends the version, so versions of one
+   * method and path coexist while two registrations of the same version still
+   * refuse.
+   *
+   * @param method - The route's HTTP method
+   * @param path - The pattern with a leading slash
+   * @param version - The route's declared version
+   * @returns The key used by `#entryMap`
+   */
+  #entryKey(method: HttpMethod, path: string, version: string | undefined): string {
+    return this.#versioning.strategy === 'uri'
+      ? `${method} ${path}`
+      : `${method} ${path} ${version ?? ''}`;
   }
 
   /**
@@ -353,9 +424,51 @@ export class Router implements IRouterApi {
     this.#diagnosticsSink = sink;
   }
 
-  #registerMethod(method: HttpMethod, path: string, route: RouteHandler | RouteDefinition): void {
-    const key = `${method} ${withLeadingSlash(path)}`;
-    if (REGEX_PARAMETER.test(path)) {
+  /**
+   * Installs the compile step applied to routes registered AFTER start.
+   *
+   * Registration after `start()` has always been allowed; the application sets
+   * this once startup compilation has run, so a late route is compiled at its
+   * registration — and refused there when it declares an enforceable schema
+   * and no provider exists. Pass `undefined` to detach.
+   *
+   * @param installer - The per-entry compile step, or `undefined`
+   * @since 0.14.0
+   * @internal Set by the application only.
+   */
+  setResponseSchemaInstaller(installer: ((entry: RouteEntry) => void) | undefined): void {
+    this.#responseSchemaInstaller = installer;
+  }
+
+  #registerMethod(
+    method: HttpMethod,
+    path: string,
+    route: RouteHandler | RouteDefinition,
+    groupPrefix = '',
+  ): void {
+    const definition: RouteDefinition = typeof route === 'function' ? { handler: route } : route;
+    const version = definition.version;
+    // `'uri'` turns the version into a path prefix here, so the route keeps
+    // today's `/v1/...` spelling and the historical key; the id is not
+    // token-checked. A header or media-type strategy keeps the path and
+    // keys the version as a dimension instead.
+    const prefixesVersion = this.#versioning.strategy === 'uri' && version !== undefined;
+    const groupPath = groupPrefix === '' ? '' : withLeadingSlash(groupPrefix);
+    const normalizedPath = withLeadingSlash(path);
+    // The version goes between the accumulated group prefix and the route's
+    // own path (`/api` group + `/users` + `v1` → `/api/v1/users`), so a group
+    // name stays the first segment however the app versions.
+    const versionedPath = prefixesVersion
+      ? joinVersionPath(version, normalizedPath)
+      : normalizedPath;
+    const registeredPath =
+      groupPath === '' ? versionedPath : joinGroupPath(groupPath, versionedPath);
+    // The pattern reported to diagnostics, `listRoutes`, `ctx.route` and
+    // OpenAPI: the served one once a group or a version has shaped it, else the
+    // caller's spelling unchanged.
+    const reportedPath = groupPath === '' && !prefixesVersion ? path : registeredPath;
+    const key = this.#entryKey(method, registeredPath, version);
+    if (REGEX_PARAMETER.test(registeredPath)) {
       throw new RouteRegistrationError(
         'regex-parameter',
         method,
@@ -365,7 +478,7 @@ export class Router implements IRouterApi {
           `@setu-ts/validation-plugin.`,
       );
     }
-    const unsupported = unsupportedPatternReason(withLeadingSlash(path));
+    const unsupported = unsupportedPatternReason(registeredPath);
     if (unsupported !== undefined) {
       throw new RouteRegistrationError(
         'unsupported-pattern',
@@ -374,6 +487,15 @@ export class Router implements IRouterApi {
         `Route '${key}' uses ${unsupported}, which the router does not support. Route patterns ` +
           `are static segments, ':name' parameters, a final optional ':name?', '*' segments and ` +
           `a final 'prefix*'.`,
+      );
+    }
+    if (this.#versioning.strategy !== 'uri' && version !== undefined && !isVersionId(version)) {
+      throw new RouteRegistrationError(
+        'invalid-version',
+        method,
+        path,
+        `Route '${key}' declares version '${version}', which is not a valid version id. ` +
+          `Use letters, digits, '.', '_' and '-'.`,
       );
     }
     const existing = this.#entryMap.get(key);
@@ -390,16 +512,28 @@ export class Router implements IRouterApi {
         `Route '${key}' is already registered by ${describeRouteOwner(existing)}.`,
       );
     }
-    const definition: RouteDefinition = typeof route === 'function' ? { handler: route } : route;
     const owner = this.#owner();
+    if (definition.name !== undefined) {
+      const named = this.#routesByName.get(definition.name);
+      if (named !== undefined) {
+        throw new RouteRegistrationError(
+          'duplicate-name',
+          method,
+          path,
+          `Route name '${definition.name}' is already registered by ${describeRouteOwner(named)} ` +
+            `for '${named.method} ${withLeadingSlash(named.pattern)}'; ` +
+            `${describeOwner(owner)} cannot reuse it for '${key}'.`,
+        );
+      }
+    }
     // Ranked on the slash-normalized spelling, as Hono registers it: parsed raw,
     // `:id` lost its colon and counted as a static segment (PR #518 review).
-    const segments = parsePattern(withLeadingSlash(path));
-    const internal = internalParameters(withLeadingSlash(path));
+    const segments = parsePattern(registeredPath);
+    const internal = internalParameters(registeredPath);
     // Hoist per-request work to registration time (AI_GUIDELINES §14): parse
     // the pattern once here and keep only the static count the tie-break reads.
     const entry: RouteEntry = {
-      pattern: path,
+      pattern: reportedPath,
       method,
       definition,
       index: this.#index++,
@@ -408,15 +542,22 @@ export class Router implements IRouterApi {
       paramNames: internal.names,
       ...(owner === undefined ? {} : { owner }),
     };
+    // A route registered after start compiles (and may be refused) here, at
+    // its registration; the installer is absent until startup has compiled
+    // everything registered so far, so no route is compiled twice.
+    this.#responseSchemaInstaller?.(entry);
     this.#routes.push(entry);
     this.#entryMap.set(key, entry);
+    if (definition.name !== undefined) {
+      this.#routesByName.set(definition.name, entry);
+    }
     // Reported at the owning mutation boundary, after the entry exists — a
     // duplicate-key refusal above never reaches this line.
     this.#diagnosticsSink?.({
       kind: 'register',
       entryIndex: entry.index,
       method,
-      pattern: path,
+      pattern: reportedPath,
       owner,
       middlewareCount: definition.middleware?.length ?? 0,
     });
@@ -490,6 +631,41 @@ export class Router implements IRouterApi {
   }
 
   /**
+   * Reports whether the `'uri'` strategy is configured, so a register-time
+   * label can name the served path (`/v1/users` under `'uri'`, `/users`
+   * otherwise).
+   *
+   * @returns `true` when the router was built with the `'uri'` strategy
+   * @since 0.14.0
+   */
+  prefixesVersionsInPaths(): boolean {
+    return this.#versioning.strategy === 'uri';
+  }
+
+  /**
+   * Registers a route with a group prefix already accumulated.
+   *
+   * The prefix stays separate from the route path so the `'uri'` strategy can
+   * insert the version after it (`/api/v1/users`). Called by
+   * {@linkcode GroupRouter} only.
+   *
+   * @param prefix - The accumulated group prefix
+   * @param method - HTTP method
+   * @param path - Route path inside the group
+   * @param route - Handler or full route definition
+   * @since 0.14.0
+   * @internal
+   */
+  registerGrouped(
+    prefix: string,
+    method: HttpMethod,
+    path: string,
+    route: RouteHandler | RouteDefinition,
+  ): void {
+    this.#registerMethod(method, path, route, prefix);
+  }
+
+  /**
    * Finds the best matching route for the given method and path.
    *
    * Delegates to Hono's router for matching, then applies the kernel's own
@@ -516,18 +692,13 @@ export class Router implements IRouterApi {
    *
    * @param method - HTTP method
    * @param path - Request path
-   * @returns The matched route entry and extracted params, or `null`
+   * @param version - The request's resolved API version, under a header or media-type strategy
+   * @returns The matched route entry and extracted params (with `versioned` naming whether the
+   *   matched path had any versioned candidate, so the caller can set `Vary`), a version-mismatch
+   *   result, or `null`
    * @since 0.1.0
    */
-  match(
-    method: HttpMethod,
-    path: string,
-  ): {
-    definition: RouteDefinition;
-    params: Record<string, string>;
-    /** The selected entry — dispatch names the actual route node from its index. */
-    entry: RouteEntry;
-  } | null {
+  match(method: HttpMethod, path: string, version?: string): RouteMatchResult | null {
     // Delegate to Hono's router for matching.
     // honoMatch shape: [[[handler, routeInfo], params], ...]
     // honoMatch[0] is the flat array of candidates.
@@ -550,6 +721,9 @@ export class Router implements IRouterApi {
       return null;
     }
 
+    // `'uri'` keeps today's matching byte-for-byte and allocates nothing extra.
+    const filtersByVersion = this.#versioning.strategy !== 'uri';
+
     // Fast path: exactly one candidate, which is every request in an
     // application without overlapping patterns (M87). The candidates array,
     // the per-candidate object literal and the sort below cannot change the
@@ -561,7 +735,17 @@ export class Router implements IRouterApi {
       const params = decodeParams(rawParams, entry.paramNames);
       // A malformed escape means this route does not match, mirroring the
       // multi-candidate path's `continue` when every candidate is dropped.
-      return params === null ? null : { definition: entry.definition, params, entry };
+      if (params === null) return null;
+      const routeVersion = entry.definition.version;
+      if (filtersByVersion && routeVersion !== undefined && routeVersion !== version) {
+        return { versionMismatch: true, versions: [routeVersion] };
+      }
+      return {
+        definition: entry.definition,
+        params,
+        entry,
+        versioned: filtersByVersion && routeVersion !== undefined,
+      };
     }
 
     // Build candidates array: map each Hono candidate to the kernel RouteEntry.
@@ -571,6 +755,14 @@ export class Router implements IRouterApi {
     }> = [];
 
     const seen = new Set<RouteEntry>();
+    // Allocated on the FIRST versioned candidate, not on every match: an
+    // application without versioning never pays for it.
+    let pathVersions: Set<string> | undefined;
+    // Set when a candidate that PASSED the version filter failed to decode its
+    // params: the request path itself is malformed, so the answer is 404, not
+    // a version mismatch listing the other candidates.
+    let sawDecodeFailure = false;
+    let sawVersioned = false;
     for (const [handlerRouteTuple, rawParams] of candidatesRaw) {
       // The entry rides on the stub, as on the single-candidate path: one
       // source for both, and no reconstructed `${method} ${path}` key that
@@ -590,32 +782,62 @@ export class Router implements IRouterApi {
         continue;
       }
       seen.add(entry);
+      // Decode BEFORE the version filter, as the single-candidate fast path
+      // does: a malformed escape means the PATH is malformed, so it answers
+      // 404 whatever version was requested, never a version mismatch.
       const params = decodeParams(rawParams as Record<string, string>, entry.paramNames);
       if (params === null) {
+        sawDecodeFailure = true;
         continue;
+      }
+      const routeVersion = entry.definition.version;
+      if (filtersByVersion && routeVersion !== undefined) {
+        sawVersioned = true;
+        (pathVersions ??= new Set<string>()).add(routeVersion);
+        if (routeVersion !== version) continue;
       }
       candidates.push({ params, entry });
     }
 
-    // Every candidate may have been dropped for a malformed param escape.
+    // Every candidate may have been dropped. A decode failure means the PATH
+    // was malformed, so the answer is 404 — the mismatch set would blame the
+    // version for what the path did (item 7), and the single-candidate fast
+    // path already answers 404 for the same input.
     if (candidates.length === 0) {
+      if (sawDecodeFailure) {
+        return null;
+      }
+      if (filtersByVersion && pathVersions !== undefined && pathVersions.size > 0) {
+        return { versionMismatch: true, versions: [...pathVersions].sort() };
+      }
       return null;
     }
 
     // If only one candidate, return it directly.
     if (candidates.length === 1) {
       const { entry, params } = candidates[0];
-      return { definition: entry.definition, params, entry };
+      return {
+        definition: entry.definition,
+        params,
+        entry,
+        versioned: filtersByVersion && sawVersioned,
+      };
     }
 
-    // Tie-break: more static segments, then fewer wildcards, then earliest
-    // registration order (§3.6 of the M22 plan, extended by M70g).
+    // Tie-break: more static segments, then fewer wildcards, then the requested
+    // version over a neutral route, then method, then earliest registration
+    // order.
     candidates.sort((a, b) => {
       if (a.entry.statics !== b.entry.statics) {
         return b.entry.statics - a.entry.statics;
       }
       if (a.entry.wildcards !== b.entry.wildcards) {
         return a.entry.wildcards - b.entry.wildcards;
+      }
+      if (filtersByVersion) {
+        const aVersioned = a.entry.definition.version !== undefined;
+        const bVersioned = b.entry.definition.version !== undefined;
+        if (aVersioned !== bVersioned) return aVersioned ? -1 : 1;
       }
       // Only a `HEAD` request mixes methods (its `GET` fallback): an explicit
       // `HEAD` route wins over the `GET` it shadows.
@@ -626,7 +848,12 @@ export class Router implements IRouterApi {
     });
 
     const best = candidates[0];
-    return { definition: best.entry.definition, params: best.params, entry: best.entry };
+    return {
+      definition: best.entry.definition,
+      params: best.params,
+      entry: best.entry,
+      versioned: filtersByVersion && sawVersioned,
+    };
   }
 
   /**
@@ -666,6 +893,54 @@ export class Router implements IRouterApi {
     return this.#routes;
   }
 
+  /**
+   * Builds a path that matches the named route for its method and effective version.
+   *
+   * @param name - The route's registered name
+   * @param params - Parameter values, including `'*'` for a wildcard route
+   * @param query - Optional query-string entries
+   * @returns The origin-relative encoded path
+   * @throws {TypeError} When the name or parameters are invalid, or the generated path does not select the named route
+   * @since 0.14.0
+   */
+  urlFor(
+    name: string,
+    params?: Readonly<Record<string, string>>,
+    query?: Readonly<Record<string, string>>,
+  ): string {
+    const entry = this.#routesByName.get(name);
+    if (entry === undefined) {
+      throw new TypeError(`urlFor: no route is registered with the name '${name}'.`);
+    }
+    const url = buildRouteUrl(entry.pattern, params ?? {}, query);
+    const queryStart = url.indexOf('?');
+    const path = queryStart === -1 ? url : url.slice(0, queryStart);
+    const version =
+      entry.definition.version ??
+      (this.#versioning.strategy === 'uri' ? undefined : this.#versioning.defaultVersion);
+    const match = this.match(entry.method, path, version);
+    if (match?.entry !== entry) {
+      throw new TypeError(`urlFor: generated path '${path}' does not match named route '${name}'.`);
+    }
+    return url;
+  }
+
+  /**
+   * Returns the HTTP method a named route is registered with.
+   *
+   * @param name - The route's registered name
+   * @returns The route's HTTP method
+   * @throws {TypeError} When no route is registered with the name
+   * @since 0.14.0
+   */
+  methodFor(name: string): HttpMethod {
+    const entry = this.#routesByName.get(name);
+    if (entry === undefined) {
+      throw new TypeError(`methodFor: no route is registered with the name '${name}'.`);
+    }
+    return entry.method;
+  }
+
   listRoutes(): readonly RouteInfo[] {
     return this.#routes.map((entry) => ({
       method: entry.method,
@@ -687,7 +962,17 @@ export class Router implements IRouterApi {
  * @returns `plugin 'name'` for a plugin-registered route, `the application` otherwise
  */
 function describeRouteOwner(entry: RouteEntry): string {
-  return entry.owner === undefined ? 'the application' : `plugin '${entry.owner}'`;
+  return describeOwner(entry.owner);
+}
+
+/**
+ * Names a registering party, never rendering `undefined`.
+ *
+ * @param owner - The plugin name, or `undefined` for the application
+ * @returns `plugin 'name'` or `the application`
+ */
+function describeOwner(owner: string | undefined): string {
+  return owner === undefined ? 'the application' : `plugin '${owner}'`;
 }
 
 /**
@@ -705,36 +990,32 @@ class GroupRouter implements IRouterApi {
     this.#prefix = prefix;
   }
 
-  #resolvePath(path: string): string {
-    return joinGroupPath(this.#prefix, path);
-  }
-
   get(path: string, route: RouteHandler | RouteDefinition): void {
-    this.#parent.get(this.#resolvePath(path), route);
+    this.#parent.registerGrouped(this.#prefix, 'GET', path, route);
   }
 
   post(path: string, route: RouteHandler | RouteDefinition): void {
-    this.#parent.post(this.#resolvePath(path), route);
+    this.#parent.registerGrouped(this.#prefix, 'POST', path, route);
   }
 
   put(path: string, route: RouteHandler | RouteDefinition): void {
-    this.#parent.put(this.#resolvePath(path), route);
+    this.#parent.registerGrouped(this.#prefix, 'PUT', path, route);
   }
 
   patch(path: string, route: RouteHandler | RouteDefinition): void {
-    this.#parent.patch(this.#resolvePath(path), route);
+    this.#parent.registerGrouped(this.#prefix, 'PATCH', path, route);
   }
 
   delete(path: string, route: RouteHandler | RouteDefinition): void {
-    this.#parent.delete(this.#resolvePath(path), route);
+    this.#parent.registerGrouped(this.#prefix, 'DELETE', path, route);
   }
 
   head(path: string, route: RouteHandler | RouteDefinition): void {
-    this.#parent.head(this.#resolvePath(path), route);
+    this.#parent.registerGrouped(this.#prefix, 'HEAD', path, route);
   }
 
   options(path: string, route: RouteHandler | RouteDefinition): void {
-    this.#parent.options(this.#resolvePath(path), route);
+    this.#parent.registerGrouped(this.#prefix, 'OPTIONS', path, route);
   }
 
   /** Creates a nested route group with a combined prefix. */
@@ -747,7 +1028,23 @@ class GroupRouter implements IRouterApi {
     this.#parent.group(joinGroupPath(this.#prefix, prefix), configure);
   }
 
+  prefixesVersionsInPaths(): boolean {
+    return this.#parent.prefixesVersionsInPaths();
+  }
+
+  methodFor(name: string): HttpMethod {
+    return this.#parent.methodFor(name);
+  }
+
   listRoutes(): readonly RouteInfo[] {
     return this.#parent.listRoutes();
+  }
+
+  urlFor(
+    name: string,
+    params?: Readonly<Record<string, string>>,
+    query?: Readonly<Record<string, string>>,
+  ): string {
+    return this.#parent.urlFor(name, params, query);
   }
 }

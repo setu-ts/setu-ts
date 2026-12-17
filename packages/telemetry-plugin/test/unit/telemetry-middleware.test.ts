@@ -257,6 +257,23 @@ describe('telemetryMiddleware', () => {
     );
   });
 
+  it('omits baggage attributes when copying is enabled without a redactor', async () => {
+    const { service, recordedSpans } = createFakeService();
+    const middleware = telemetryMiddleware(
+      service,
+      createFakeTracerHost(),
+      'omit',
+      undefined,
+      (key) => key === 'tenant',
+      true,
+    );
+    const ctx = createMockContext('GET', '/items', { baggage: 'tenant=internal' });
+
+    await middleware(ctx as never, async () => {});
+
+    expect(recordedSpans[0]!.attributes).not.toHaveProperty('tenant');
+  });
+
   it('should set http.route and rename the span from the route matched during next()', async () => {
     const { service, recordedSpans } = createFakeService();
     const tracerHost = createFakeTracerHost();
@@ -597,6 +614,41 @@ describe('telemetryMiddleware', () => {
     expect(pc?.traceId).toBe('0af7651916cd43dd8448eb211c80319c');
     expect(pc?.spanId).toBe('b7ad6b7169203331');
     expect(capturedOptions[0]!.kind).toBe('server');
+  });
+
+  it.each([
+    ['rejects all header keys', () => false, {}],
+    [
+      'accepts tenant from the header',
+      (key: string) => key === 'tenant',
+      { baggage: { tenant: 't' } },
+    ],
+    ['has no configured allowlist', undefined, {}],
+  ] as const)('handles host baggage when it %s', async (_label, allowlist, expected) => {
+    const { service, capturedOptions } = createFakeService();
+    const middleware = telemetryMiddleware(
+      service,
+      {
+        ...createFakeTracerHost(),
+        extractContext: () => ({
+          _opaque: TELEMETRY_CONTEXT_OPAQUE,
+          traceId: '1'.repeat(32),
+          baggage: { secret: 's' },
+        }),
+      },
+      'omit',
+      undefined,
+      allowlist,
+    );
+
+    const ctx = createMockContext('GET', '/propagate', { baggage: 'tenant=t,secret=header' });
+    await middleware(ctx as never, async () => {});
+
+    expect(capturedOptions[0]!.parentContext).toStrictEqual({
+      _opaque: TELEMETRY_CONTEXT_OPAQUE,
+      traceId: '1'.repeat(32),
+      ...expected,
+    });
   });
 
   it('should set traceparent response header with valid W3C format', async () => {

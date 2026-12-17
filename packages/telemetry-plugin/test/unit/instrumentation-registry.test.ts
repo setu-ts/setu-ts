@@ -78,6 +78,9 @@ describe('buildInstrumentationRegistry', () => {
       redis: overrides.redis ?? unused('redis'),
       amqplib: overrides.amqplib ?? unused('amqplib'),
       kafkajs: overrides.kafkajs ?? unused('kafkajs'),
+      pg: overrides.pg ?? unused('pg'),
+      mysql2: overrides.mysql2 ?? unused('mysql2'),
+      mongodb: overrides.mongodb ?? unused('mongodb'),
     };
   }
 
@@ -754,6 +757,9 @@ describe('buildInstrumentationRegistry — non-Error thrown values (never throws
           redis: throwingLoader(value),
           amqplib: throwingLoader(value),
           kafkajs: throwingLoader(value),
+          pg: throwingLoader(value),
+          mysql2: throwingLoader(value),
+          mongodb: throwingLoader(value),
         },
       );
 
@@ -830,6 +836,9 @@ describe('buildInstrumentationRegistry — non-Error thrown values (never throws
           redis: throwingLoader(42),
           amqplib: throwingLoader(null),
           kafkajs: throwingLoader(null),
+          pg: throwingLoader(null),
+          mysql2: throwingLoader(null),
+          mongodb: throwingLoader(null),
         },
       );
 

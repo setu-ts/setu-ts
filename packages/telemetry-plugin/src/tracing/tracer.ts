@@ -5,7 +5,7 @@
  * @since 0.2.0
  */
 
-import { OptionalDependencyUnavailableError, TELEMETRY_CONTEXT_OPAQUE } from '@setu-ts/common';
+import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 import type { SpanContext } from '@setu-ts/common';
 import type { TelemetryPluginOptions, TracerHost } from '../interfaces/index.ts';
 import { normalizeTraceFlags } from './trace-flags.ts';
@@ -16,6 +16,7 @@ import {
 } from '@setu-ts/common';
 import { loadOtlpExporter } from '../exporters/otlp-exporter.ts';
 import { loadConsoleExporter } from '../exporters/console-exporter.ts';
+import { mysql2SpanProcessor } from '../instrumentation/mysql2-span-processor.ts';
 import { createSpanProcessor } from '../services/span-processor-factory.ts';
 import { loadAsyncLocalStorageContextManager, registerContextManager } from './context-manager.ts';
 import type { ContextManagerOutcome } from './context-manager.ts';
@@ -59,6 +60,14 @@ interface OtelApi {
     with<T>(context: unknown, fn: () => Promise<T>): Promise<T>;
     setGlobalContextManager(manager: unknown): boolean;
   };
+  /**
+   * Mints the context key the request's allowlisted baggage rides.
+   * Contexts are immutable key→value maps, so activation scopes the entries
+   * without any shared mutable state, and nested spans inherit them exactly as
+   * they inherit the active span. Formatting stays `common`'s own codec — this
+   * only carries entries between the middleware and the outbound readers.
+   */
+  createContextKey(description: string): symbol;
 }
 
 /**
@@ -89,12 +98,12 @@ function getOtelApi(): OtelApi | null {
 export type ContextActivationReporter = (outcome: ContextManagerOutcome) => void;
 
 /**
- * Module handle returned by lazy-loading `@opentelemetry/sdk-trace-base`.
+ * Module handle returned by lazy-loading `@opentelemetry/sdk-trace`.
  *
  * @internal
  */
 export interface OtelSdkModule {
-  BasicTracerProvider: new (config: {
+  TracerProvider: new (config: {
     resource: unknown;
     spanProcessors: unknown[];
     sampler: unknown;
@@ -108,10 +117,12 @@ export interface OtelSdkModule {
     forceFlush(): Promise<void>;
     shutdown(): Promise<void>;
   };
-  SimpleSpanProcessor: new (exporter: unknown) => unknown;
-  BatchSpanProcessor: new (exporter: unknown, config?: Record<string, unknown>) => unknown;
+  SimpleSpanProcessor: new (options: { exporter: unknown }) => unknown;
+  BatchSpanProcessor: new (options: { exporter: unknown }) => unknown;
   TraceIdRatioBasedSampler: new (ratio: number) => unknown;
   AlwaysOnSampler: new () => unknown;
+  /** The spec-default parent-projecting sampler, `new ParentBasedSampler({ root })`. */
+  ParentBasedSampler: new (config: { root: unknown }) => unknown;
 }
 
 /**
@@ -164,7 +175,7 @@ export interface BuildTracerHostOptions {
   /**
    * The compiled M98g trace-observation policy and its collector. When set,
    * a `DiagnosticSpanProcessor` is appended AFTER the configured exporter
-   * processor in the SAME `BasicTracerProvider` constructor — the exporter
+   * processor in the SAME `TracerProvider` constructor — the exporter
    * path is untouched and the diagnostic processor never wraps it.
    *
    * @internal
@@ -173,6 +184,48 @@ export interface BuildTracerHostOptions {
     readonly policy: CompiledTraceDiagnosticsPolicy;
     readonly collector: SpanObservationCollector;
   };
+}
+
+/**
+ * The immutable-context surface `activate` and `activeBaggage` use. A value
+ * from `context.active()` (or any child context built from it) carries the
+ * key→value map; `setSpan` builds children that inherit every entry.
+ *
+ * @internal
+ */
+interface OtelContextValue {
+  getValue(key: symbol): unknown;
+  setValue(key: symbol, value: unknown): OtelContextValue;
+  deleteValue(key: symbol): OtelContextValue;
+}
+
+/**
+ * The context key the request's allowlisted W3C baggage entries are stored
+ * under. Minted once from the loaded API module when the tracer host is built.
+ *
+ * @internal
+ */
+let BAGGAGE_CONTEXT_KEY: symbol | undefined;
+
+/**
+ * Reads the allowlisted baggage entries carried by the given context, or
+ * `undefined` when it carries none (the key was never set, or the value is not
+ * a record of strings — a foreign writer could have put anything there, and a
+ * type guard is cheaper than trusting it).
+ *
+ * @internal
+ */
+function baggageOfContext(
+  context: OtelContextValue | undefined,
+): Record<string, string> | undefined {
+  if (context === undefined || BAGGAGE_CONTEXT_KEY === undefined) return undefined;
+  const value = context.getValue(BAGGAGE_CONTEXT_KEY);
+  if (typeof value !== 'object' || value === null) return undefined;
+  const entries: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof entry === 'string') entries[key] = entry;
+  }
+  return entries;
 }
 
 /**
@@ -192,11 +245,12 @@ export function buildTracerHost(opts: BuildTracerHostOptions): TracerHost {
   const { sdkMod, resourcesMod, pluginOptions } = opts;
 
   const {
-    BasicTracerProvider,
+    TracerProvider,
     SimpleSpanProcessor,
     BatchSpanProcessor,
     TraceIdRatioBasedSampler,
     AlwaysOnSampler,
+    ParentBasedSampler,
   } = sdkMod;
   const { resourceFromAttributes } = resourcesMod;
 
@@ -251,13 +305,22 @@ export function buildTracerHost(opts: BuildTracerHostOptions): TracerHost {
     exporter = null;
   }
 
-  // Build sampler
-  let sampler: unknown;
+  // Build the ROOT sampler: a ratio of the trace ids when configured, always-on
+  // otherwise. The provider always receives a PARENT-BASED wrapper around
+  // that root (the OpenTelemetry spec default) so a span keeps the sampled
+  // decision its remote parent made, instead of re-drawing the ratio per span
+  // and splitting one trace across services. `sampling.parentBased: false`
+  // restores the bare root sampler.
+  let rootSampler: unknown;
   if (pluginOptions.sampling?.type === 'traceidratio') {
-    sampler = new TraceIdRatioBasedSampler(pluginOptions.sampling.ratio ?? 1.0);
+    rootSampler = new TraceIdRatioBasedSampler(pluginOptions.sampling.ratio ?? 1.0);
   } else {
-    sampler = new AlwaysOnSampler();
+    rootSampler = new AlwaysOnSampler();
   }
+  const sampler =
+    pluginOptions.sampling?.parentBased === false
+      ? rootSampler
+      : new ParentBasedSampler({ root: rootSampler });
 
   // Build span processor via factory
   const processor = createSpanProcessor(pluginOptions.spanProcessor ?? 'simple', exporter, {
@@ -265,19 +328,23 @@ export function buildTracerHost(opts: BuildTracerHostOptions): TracerHost {
     BatchSpanProcessor,
   } as never);
 
-  // The exporter processor stays FIRST and untouched; the M98g diagnostic
-  // processor is appended after it, in the same constructor config, so it
-  // observes every completed sampled span the exporter sees without ever
-  // wrapping it.
-  const spanProcessors: unknown[] = [processor as never];
+  const spanProcessors: unknown[] = [];
+  const mysql2 = pluginOptions.instrumentations?.mysql2;
+  if (mysql2 !== undefined) {
+    const options = mysql2 === true ? undefined : mysql2;
+    const injected = options?.instrumentation as
+      { getConfig?(): Readonly<Record<string, unknown>> } | undefined;
+    spanProcessors.push(mysql2SpanProcessor(injected?.getConfig?.() ?? options?.config));
+  }
+  spanProcessors.push(processor);
   if (opts.diagnostics !== undefined) {
     spanProcessors.push(
       new DiagnosticSpanProcessor(opts.diagnostics.policy, opts.diagnostics.collector),
     );
   }
 
-  // Build provider via constructor config (2.x API)
-  const provider = new BasicTracerProvider({
+  // Build provider via constructor config
+  const provider = new TracerProvider({
     resource,
     spanProcessors,
     sampler: sampler as never,
@@ -364,9 +431,27 @@ export function buildTracerHost(opts: BuildTracerHostOptions): TracerHost {
     },
     ...(opts.contextActivation
       ? {
-          activate<T>(span: unknown, fn: () => Promise<T>): Promise<T> {
+          activate<T>(
+            span: unknown,
+            fn: () => Promise<T>,
+            baggage?: Readonly<Record<string, string>>,
+          ): Promise<T> {
             const api = getOtelApi();
-            return api ? api.context.with(api.trace.setSpan(api.context.active(), span), fn) : fn();
+            if (!api) return fn();
+            let context = api.trace.setSpan(api.context.active(), span) as OtelContextValue;
+            // Each activation installs the baggage selected for this span.
+            if (baggage !== undefined && Object.keys(baggage).length > 0) {
+              BAGGAGE_CONTEXT_KEY ??= api.createContextKey('setu baggage');
+              context = context.setValue(BAGGAGE_CONTEXT_KEY, baggage);
+            } else if (BAGGAGE_CONTEXT_KEY !== undefined) {
+              context = context.deleteValue(BAGGAGE_CONTEXT_KEY);
+            }
+            return api.context.with(context, fn);
+          },
+          activeBaggage(): Readonly<Record<string, string>> {
+            const api = getOtelApi();
+            const context = api?.context.active() as OtelContextValue | undefined;
+            return baggageOfContext(context) ?? {};
           },
           /**
            * Reports the active span's identifiers, or `undefined` when nothing
@@ -403,12 +488,7 @@ export function buildTracerHost(opts: BuildTracerHostOptions): TracerHost {
             // let an all-zero context through here while the queue refused to
             // propagate it, and a log record would then name a trace nothing else
             // could ever carry.
-            return contextToTraceparent({
-              _opaque: TELEMETRY_CONTEXT_OPAQUE,
-              ...candidate,
-            }) === null
-              ? undefined
-              : candidate;
+            return contextToTraceparent(candidate) === null ? undefined : candidate;
           },
         }
       : {}),
@@ -433,8 +513,9 @@ export function buildTracerHost(opts: BuildTracerHostOptions): TracerHost {
 /**
  * Lazy-loads the OpenTelemetry SDK and builds a `TracerHost`.
  *
- * Uses the **2.x constructor-config** shape — `addSpanProcessor()` does not
- * exist on `BasicTracerProvider` in the 2.x line.
+ * Uses the constructor-config shape: `TracerProvider` takes the resource,
+ * span processors and sampler in its config, and `addSpanProcessor()` does
+ * not exist.
  *
  * @param options - Plugin options controlling exporter, sampling, etc.
  * @returns A `TracerHost` wrapping the OTel provider
@@ -453,14 +534,14 @@ export async function loadOtelTracerProvider(
     throw new Error(`TelemetryPlugin: exporter must be 'otlp' or 'console' when using real mode`);
   }
 
-  // Lazy-load sdk-trace-base. Each import is guarded in the SAME function
+  // Lazy-load sdk-trace. Each import is guarded in the SAME function
   // (AI_GUIDELINES §12.2) so a Worker bundling this file does not fail at
   // build time when a package is absent.
-  let sdkMod: typeof import('@opentelemetry/sdk-trace-base');
+  let sdkMod: typeof import('@opentelemetry/sdk-trace');
   try {
-    sdkMod = await import('@opentelemetry/sdk-trace-base');
+    sdkMod = await import('@opentelemetry/sdk-trace');
   } catch (error) {
-    throw new OptionalDependencyUnavailableError('@opentelemetry/sdk-trace-base', {
+    throw new OptionalDependencyUnavailableError('@opentelemetry/sdk-trace', {
       requiredBy: '@setu-ts/telemetry-plugin',
       cause: error,
     });
@@ -475,7 +556,7 @@ export async function loadOtelTracerProvider(
       cause: error,
     });
   }
-  // Lazy-load the OTel API (transitive dep of sdk-trace-base) for span parenting.
+  // Lazy-load the OTel API (transitive dep of sdk-trace) for span parenting.
   // F2 fix: typed import — properly cast to OtelApi interface.
   let apiMod: typeof import('@opentelemetry/api');
   try {
@@ -515,6 +596,11 @@ export async function loadOtelTracerProvider(
 
   // Build and return the TracerHost using the loaded modules.
   const buildOpts: BuildTracerHostOptions = {
+    // The real module's constructors are narrowed to the structural subset this
+    // plugin calls: the provider config and sampler handles are deliberately
+    // opaque at this optional-peer boundary, so the real constructor types
+    // cannot be assigned without the cast. The real-import tests exercise the
+    // actual constructors (span-processor-real-import.test.ts, otlp-real-import.test.ts).
     sdkMod: sdkMod as OtelSdkModule,
     resourcesMod: resourcesMod as OtelResourcesModule,
     pluginOptions: options,

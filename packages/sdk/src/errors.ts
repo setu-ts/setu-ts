@@ -1,9 +1,11 @@
 /**
  * SDK error classes.
  *
- * Three exported error classes for catching specific failure modes:
+ * Exported error classes for catching specific failure modes:
  * `HttpClientError` (non-2xx HTTP), `ClientCircuitOpenError` (breaker open),
- * and `OpenApiCodegenError` (codegen diagnostics).
+ * `OpenApiCodegenError` (codegen diagnostics), and — for the realtime client's
+ * request/acknowledgement protocol — `RealtimeAckTimeoutError`,
+ * `RealtimeDisconnectedError` and `RealtimeAckError`.
  *
  * @module
  */
@@ -65,5 +67,63 @@ export class OpenApiCodegenError extends Error {
     this.name = 'OpenApiCodegenError';
     this.path = path;
     this.method = method;
+  }
+}
+
+/**
+ * Rejected by `IRealtimeClient.request()` when the server's acknowledgement did
+ * not arrive within the request's deadline.
+ *
+ * The request stays settled: the client keeps no entry for the id, so a late
+ * acknowledgement is not mistaken for another request's.
+ *
+ * @since 0.14.0
+ */
+export class RealtimeAckTimeoutError extends Error {
+  /** The event whose acknowledgement did not arrive. */
+  public readonly event: string;
+  /** The deadline that elapsed, in milliseconds. */
+  public readonly timeoutMs: number;
+
+  constructor(event: string, timeoutMs: number) {
+    super(`No acknowledgement for '${event}' arrived within ${timeoutMs} ms.`);
+    this.name = 'RealtimeAckTimeoutError';
+    this.event = event;
+    this.timeoutMs = timeoutMs;
+  }
+}
+
+/**
+ * Thrown by `IRealtimeClient.emit()` and rejected by every pending
+ * `IRealtimeClient.request()` when the connection closed — a drop the client
+ * will reconnect from, or an explicit `close()`. `emit()` throws it while the
+ * client is not connected; `request()` rejects with it through its promise.
+ *
+ * @since 0.14.0
+ */
+export class RealtimeDisconnectedError extends Error {
+  constructor(message = 'The realtime connection closed before the acknowledgement arrived.') {
+    super(message);
+    this.name = 'RealtimeDisconnectedError';
+  }
+}
+
+/**
+ * Rejected by `IRealtimeClient.request()` when the server answered with an
+ * error reply: the status and title the server disclosed, and nothing else.
+ *
+ * @since 0.14.0
+ */
+export class RealtimeAckError extends Error {
+  /** The HTTP status the server answered with. */
+  public readonly status: number;
+  /** The reason phrase the server disclosed for that status. */
+  public readonly title: string;
+
+  constructor(status: number, title: string) {
+    super(`${status} ${title}`);
+    this.name = 'RealtimeAckError';
+    this.status = status;
+    this.title = title;
   }
 }

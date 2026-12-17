@@ -2,21 +2,22 @@ import { registerRoutedPublish, routedPublishAvailable } from '../brokers/publis
 /** Internal telemetry decorator for message brokers. */
 
 import {
-  contextToTraceparent,
+  BAGGAGE_HEADER,
   type BatchMessage,
   type BatchMessageHandler,
   type BatchSubscribeOptions,
   type ISubscription,
   type ITelemetryService,
   type MessageHandler,
+  parseBaggage,
   parseTraceparentToContext,
   type PublishOptions,
   type RequestHandler,
   type RequestOptions,
   type SubscribeOptions,
-  TELEMETRY_CONTEXT_OPAQUE,
   type TelemetryContext,
   TRACEPARENT_HEADER,
+  traceHeaders,
 } from '@setu-ts/common';
 import type { MessageBrokerAdapter } from '../brokers/message-broker.ts';
 
@@ -62,17 +63,10 @@ export class TracedBroker implements MessageBrokerAdapter {
     return this.#telemetry.withSpan(
       `publish ${topic}`,
       (span) => {
-        const context = span.spanContext();
-        const traceparent = contextToTraceparent({
-          _opaque: TELEMETRY_CONTEXT_OPAQUE,
-          ...context,
-        });
         // `traceparent` is a FRAMEWORK header: it rides the framework channel and
         // is never merged into the caller's options, so the reserved-name rule
         // has nothing to refuse and the caller cannot overwrite the trace.
-        const propagated = traceparent
-          ? { ...headers, [TRACEPARENT_HEADER]: traceparent }
-          : headers;
+        const propagated = this.#propagated(headers, span);
         return this.#broker.publishWithHeaders(topic, message, propagated, options);
       },
       { kind: 'producer', attributes: this.#attributes(topic, 'publish') },
@@ -104,8 +98,9 @@ export class TracedBroker implements MessageBrokerAdapter {
               ...this.#attributes(topic, 'receive'),
               ...(metadata.messageId ? { 'messaging.message.id': metadata.messageId } : {}),
             },
-            parentContext: parseTraceparentToContext(
-              metadata.headers?.[TRACEPARENT_HEADER] ?? null,
+            parentContext: consumerParentContext(
+              parseTraceparentToContext(metadata.headers?.[TRACEPARENT_HEADER] ?? null),
+              this.#filterDelivered(parseBaggage(metadata.headers?.[BAGGAGE_HEADER] ?? null)),
             ),
           },
         ),
@@ -172,15 +167,10 @@ export class TracedBroker implements MessageBrokerAdapter {
     return this.#telemetry.withSpan(
       `publish rr.req.${topic}`,
       (span) => {
-        const context = span.spanContext();
-        const traceparent = contextToTraceparent({
-          _opaque: TELEMETRY_CONTEXT_OPAQUE,
-          ...context,
-        });
         return this.#broker.requestWithHeaders(
           topic,
           message,
-          traceparent ? { ...headers, [TRACEPARENT_HEADER]: traceparent } : headers,
+          this.#propagated(headers, span),
           options,
         );
       },
@@ -205,8 +195,14 @@ export class TracedBroker implements MessageBrokerAdapter {
               ...this.#attributes(metadata.topic, 'receive'),
               ...(metadata.messageId ? { 'messaging.message.id': metadata.messageId } : {}),
             },
-            parentContext: parseTraceparentToContext(
-              metadata.headers?.[TRACEPARENT_HEADER] ?? null,
+            // The request's delivered baggage rides the SAME filter and the
+            // SAME parent-context attachment as `subscribeWithHeaders` below:
+            // a request-reply responder is a consumer hop like any other, and
+            // the caller's outbound calls must propagate exactly the keys the
+            // allowlist accepted — and nothing when baggage is off.
+            parentContext: consumerParentContext(
+              parseTraceparentToContext(metadata.headers?.[TRACEPARENT_HEADER] ?? null),
+              this.#filterDelivered(parseBaggage(metadata.headers?.[BAGGAGE_HEADER] ?? null)),
             ),
           },
         ),
@@ -220,6 +216,43 @@ export class TracedBroker implements MessageBrokerAdapter {
       'messaging.destination.name': topic,
       'messaging.operation': operation,
     };
+  }
+
+  /**
+   * The caller's headers with the span's propagation headers merged ON TOP:
+   * `traceparent` (and `tracestate`) beside the request's allowlisted
+   * `baggage`, written by `common`'s `traceHeaders` — never
+   * hand-built here. The framework headers WIN over a caller-supplied header
+   * of the same name: the producer span is by construction the message's
+   * parent, so a caller value would detach the message from the span that
+   * actually created it (the traced-queue asymmetry, mirrored here).
+   */
+  #propagated(
+    headers: Readonly<Record<string, string>>,
+    span: { spanContext(): { traceId: string; spanId: string; traceFlags: string } },
+  ): Readonly<Record<string, string>> {
+    const baggage = this.#activeBaggage();
+    const propagation = traceHeaders(span.spanContext(), baggage);
+    if (Object.keys(propagation).length === 0) return headers;
+    return { ...headers, ...propagation };
+  }
+
+  /** The active telemetry context's allowlisted baggage, when it reports one. */
+  #activeBaggage(): Readonly<Record<string, string>> | undefined {
+    const baggage = this.#telemetry.activeBaggage?.();
+    return baggage !== undefined && Object.keys(baggage).length > 0 ? baggage : undefined;
+  }
+
+  /**
+   * Filters delivered entries through the telemetry plugin's allowlist — the
+   * one shared gate inbound HTTP uses. With the baggage option
+   * off, the answer is `{}`: delivered baggage is not restored.
+   *
+   * @param delivered - The delivered baggage entries
+   * @returns The accepted entries, or `{}` when baggage is off
+   */
+  #filterDelivered(delivered: Readonly<Record<string, string>>): Readonly<Record<string, string>> {
+    return this.#telemetry.filterDeliveredBaggage?.(delivered) ?? {};
   }
 }
 
@@ -242,4 +275,21 @@ function messageContexts(messages: readonly BatchMessage<unknown>[]): TelemetryC
     if (context.traceId !== undefined && context.spanId !== undefined) contexts.push(context);
   }
   return contexts;
+}
+
+/**
+ * The consumer span's parent context: the delivered `traceparent`, with
+ * `baggage` already filtered through the telemetry plugin's allowlist
+ * attached — so a subscriber's outbound calls propagate only the
+ * keys the app allowed. An empty filter answer restores nothing.
+ *
+ * @param parent - The parsed parent context
+ * @param baggage - The allowlist-filtered delivered entries
+ * @returns The parent context
+ */
+function consumerParentContext(
+  parent: TelemetryContext,
+  baggage: Readonly<Record<string, string>>,
+): TelemetryContext {
+  return Object.keys(baggage).length > 0 ? { ...parent, baggage } : parent;
 }

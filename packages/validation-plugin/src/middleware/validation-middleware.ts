@@ -11,7 +11,6 @@
  * @module
  */
 import type {
-  HandlerResult,
   IRequestContext,
   IValidationService,
   MiddlewareFunction,
@@ -26,6 +25,7 @@ import {
   respondWithError,
   validatedStateKey,
   withValidationMetadata,
+  writeUnshapedJson,
 } from '@setu-ts/common';
 
 import type {
@@ -232,7 +232,8 @@ export function buildValidationMiddleware<S>(
         } catch (e) {
           if (e instanceof BodyParseError) {
             const issues: readonly ValidationIssue[] = [{ path: '', message: e.message }];
-            return respond(ctx, formatter(issues, ctx), isProblemJson);
+            respond(ctx, formatter(issues, ctx), isProblemJson);
+            return;
           }
           throw e;
         }
@@ -257,7 +258,8 @@ export function buildValidationMiddleware<S>(
           return;
         }
 
-        return respond(ctx, formatter(result.error, ctx), isProblemJson);
+        respond(ctx, formatter(result.error, ctx), isProblemJson);
+        return;
       },
       { target, schema, ...(forms ? { forms: true as const } : {}) },
     ),
@@ -272,23 +274,24 @@ export function buildValidationMiddleware<S>(
  *
  * Problem Details bodies go out as `application/problem+json` via
  * `send(bytes)`, because `response.json()` would overwrite the header with
- * `application/json`.
+ * `application/json`. Every format writes through common's shared
+ * `writeUnshapedJson`/unshaped path: a declared `400` response schema never
+ * strips — or turns into a 500 — the validation body itself.
+ *
+ * Returns nothing: the response is terminal, and the executor stops downstream
+ * stages once the response has ended.
  *
  * @param ctx - The request context
  * @param body - The formatted error body
  * @param isProblemJson - Whether the body is RFC 9457 Problem Details
- * @returns The handler result (short-circuits the pipeline)
  */
-function respond(
-  ctx: IRequestContext,
-  body: FormatValidationErrors,
-  isProblemJson: boolean,
-): HandlerResult {
+function respond(ctx: IRequestContext, body: FormatValidationErrors, isProblemJson: boolean): void {
   if (!isProblemJson) {
-    return ctx.response.status(400).json(body);
+    writeUnshapedJson(ctx.response, 400, body);
+    return;
   }
   const bytes = new TextEncoder().encode(JSON.stringify(body));
-  return ctx.response.status(400).header('content-type', PROBLEM_JSON).send(bytes);
+  ctx.response.status(400).header('content-type', PROBLEM_JSON).send(bytes);
 }
 
 // ---------------------------------------------------------------------------

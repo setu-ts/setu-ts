@@ -220,6 +220,28 @@ describe('gateway handshake guards', () => {
     }
   });
 
+  it('refuses @Public at class position on a gateway that is also a controller', async () => {
+    // TypeScript rejects `@Public()` on a class; a JavaScript caller can still
+    // apply it there, and the record it leaves at class position must be
+    // examined beside the controller record.
+    const atClassLevel = (decorator: unknown): ((target: unknown, context: unknown) => void) =>
+      decorator as (target: unknown, context: unknown) => void;
+    @atClassLevel(Public())
+    @Controller('/dual-ws')
+    @Gateway('/ws-dual-public')
+    class DualPublic {
+      @OnOpen open(): void {}
+    }
+    const app = createApplication({
+      plugins: [RuntimePlugin(), WebSocketPlugin(), DecoratorPlugin({ ingress: [DualPublic] })],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow('on a gateway');
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('still refuses authorization on the WebSocket handler of a mixed class', async () => {
     @Controller('/mixed-ws')
     @Gateway('/ws-mixed-refused')

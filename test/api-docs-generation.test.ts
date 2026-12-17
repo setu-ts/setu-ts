@@ -628,7 +628,7 @@ error[private-type-ref]: public type references private type
       expect(result.targets).toHaveLength(new Set(result.targets).size);
     });
 
-    it('has the expected authoritative count of 59 targets', async () => {
+    it('has the expected authoritative count of entrypoint targets', async () => {
       const fs = {
         readTextFile: async (path: string) => await readFile(path, 'utf8'),
         readDir: async (path: string) => await readdir(path, { withFileTypes: true }),
@@ -639,10 +639,11 @@ error[private-type-ref]: public type references private type
       // create, M135 vector-store-plugin), runtime has 2 exports (./src/index.ts
       // + ./worker), cli has 3 exports (./src/index.ts + ./main + ./node-version),
       // localization-plugin has 2 (./src/index.ts + ./format, M103),
-      // validation-plugin has 2 (./src/index.ts + ./zod, M137c), common has 2
-      // (./src/index.ts + ./breaker-window), rest have 1 each: 55 published
-      // packages + runtime + 2 cli + localization + validation + common = 61
-      expect(result.targets).toHaveLength(61);
+      // validation-plugin has 2 (./src/index.ts + ./zod, M137c), common has 4
+      // (./src/index.ts + ./breaker-window + ./retry-delay + ./trace-headers), rest
+      // have 1 each: 55 published packages + runtime + 2 cli + localization +
+      // validation + 3 common = 63
+      expect(result.targets).toHaveLength(63);
     });
 
     it('maps each target to its correct package name', async () => {

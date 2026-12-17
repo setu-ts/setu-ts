@@ -10,9 +10,9 @@
  * @module
  */
 import {
-  contextToTraceparent,
   UNPROCESSED_HEADER,
   UNPROCESSED_SHUTDOWN,
+  traceHeaders,
   withDeadline,
 } from '@setu-ts/common';
 import type {
@@ -31,8 +31,67 @@ import { callOutcome, isExcessiveLoadReset, isRefusedStream } from './call-outco
 import { GrpcExcessiveLoadError } from '../errors/grpc-errors.ts';
 import { findPeerHeaderListLimitError, guardHeaderList } from './header-list-guard.ts';
 
+/** Structural subset of the transport's context-values contract. */
+interface CallContextKey<T> {
+  readonly id: symbol;
+  readonly defaultValue: T;
+}
+
+interface CallContextValues {
+  get<T>(key: CallContextKey<T>): T;
+  set<T>(key: CallContextKey<T>, value: T): CallContextValues;
+  delete(key: CallContextKey<unknown>): CallContextValues;
+}
+
+const REACHED_TRANSPORT: CallContextKey<(() => void) | undefined> = {
+  id: Symbol('reached gRPC transport'),
+  defaultValue: undefined,
+};
+
+/** Carries the attempt marker while preserving caller-supplied context values. */
+function attemptContext(values: unknown, reached: () => void): CallContextValues {
+  const caller = values as CallContextValues | undefined;
+  const local = new Map<symbol, unknown>();
+  const context: CallContextValues = {
+    get<T>(key: CallContextKey<T>): T {
+      if (key.id === REACHED_TRANSPORT.id) return reached as T;
+      if (caller !== undefined) return caller.get(key);
+      return local.has(key.id) ? (local.get(key.id) as T) : key.defaultValue;
+    },
+    set<T>(key: CallContextKey<T>, value: T): CallContextValues {
+      if (caller === undefined) local.set(key.id, value);
+      else caller.set(key, value);
+      return context;
+    },
+    delete(key: CallContextKey<unknown>): CallContextValues {
+      if (caller === undefined) local.delete(key.id);
+      else caller.delete(key);
+      return context;
+    },
+  };
+  return context;
+}
+
+/** Marks only requests that entered the innermost transport interceptor. */
+function markTransport<Request extends { readonly contextValues: CallContextValues }, Result>(
+  next: (request: Request) => Promise<Result>,
+): (request: Request) => Promise<Result> {
+  return (request) => {
+    request.contextValues.get(REACHED_TRANSPORT)?.();
+    return next(request);
+  };
+}
+
 /** Every option, resolved. */
 type ResolvedClientOptions = Required<GrpcClientOptions>;
+
+/**
+ * The resolved options of ONE client, carrying the interceptor list its
+ * plugin-wide and per-client options merged into, and the cache-key fragment
+ * that list hashes to — both computed once, when the client is created, and
+ * passed down so no attempt recomputes them.
+ */
+type ResolvedClient = ResolvedClientOptions & { readonly interceptorFragment: string };
 
 /** The defaults §3.12 settles on. */
 export const CLIENT_DEFAULTS: ResolvedClientOptions = {
@@ -40,6 +99,7 @@ export const CLIENT_DEFAULTS: ResolvedClientOptions = {
   protocol: 'connect',
   httpVersion: '2',
   timeoutMs: 5000,
+  interceptors: [],
 };
 
 /**
@@ -84,6 +144,29 @@ const SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
 const SERVICE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$/;
 
 /**
+ * Checks an interceptor list, so a misconfiguration fails where it is written.
+ * Shared by the per-client option and the plugin's plugin-wide one.
+ *
+ * @param interceptors - The list to check
+ * @param path - The option path to name in a refusal (`clientInterceptors`,
+ *   `interceptors`, `interceptors[2]`)
+ * @throws {TypeError} When the list is not an array or an element is not a
+ *   function, naming the option path
+ */
+export function validateInterceptors(interceptors: readonly unknown[], path: string): void {
+  if (!Array.isArray(interceptors)) {
+    throw new TypeError(
+      `${path} must be an array of interceptor functions, received ${JSON.stringify(interceptors)}`,
+    );
+  }
+  for (const [index, interceptor] of interceptors.entries()) {
+    if (typeof interceptor !== 'function') {
+      throw new TypeError(`${path}[${index}] must be a function, received ${typeof interceptor}`);
+    }
+  }
+}
+
+/**
  * Checks client options, so a misconfiguration fails where it is written.
  *
  * @param options - The options
@@ -91,7 +174,7 @@ const SERVICE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$/;
  * @throws {TypeError} Naming the first option out of range
  */
 export function validateClientOptions(options: GrpcClientOptions, where: string): void {
-  const { basePath, protocol, httpVersion, timeoutMs } = options;
+  const { basePath, protocol, httpVersion, timeoutMs, interceptors } = options;
   if (
     basePath !== undefined &&
     (typeof basePath !== 'string' ||
@@ -122,6 +205,7 @@ export function validateClientOptions(options: GrpcClientOptions, where: string)
   if (protocol === 'grpc' && httpVersion === '1.1') {
     throw new TypeError(`${where}: protocol 'grpc' needs httpVersion '2'`);
   }
+  if (interceptors !== undefined) validateInterceptors(interceptors, `${where}: interceptors`);
 }
 
 /**
@@ -212,6 +296,24 @@ class RefusedStream {
   }
 }
 
+/**
+ * Internal observation seam for tests, passed in through
+ * {@linkcode GrpcClientDeps.observe}. Nothing in the plugin reads it; it is
+ * not exported from the package barrel.
+ */
+export interface GrpcClientObservation {
+  /**
+   * Counts one non-empty interceptor list hashed into a client cache-key
+   * fragment — once per client, never per attempt.
+   */
+  readonly onFragmentComputed?: () => void;
+  /**
+   * Receives the per-interceptor-set transport cache size right after an
+   * origin eviction's cleanup.
+   */
+  readonly onOriginEvicted?: (interceptedCacheSize: number) => void;
+}
+
 /** What a client needs from the plugin. */
 export interface GrpcClientDeps {
   /** The Connect runtime: `createClient` and its errors. */
@@ -229,6 +331,13 @@ export interface GrpcClientDeps {
   readonly readMaxBytes?: number;
   /** Per-target defaults from `GrpcPluginOptions.clients`. */
   readonly targets: Readonly<Record<string, GrpcClientOptions>>;
+  /**
+   * Plugin-wide client interceptors (`GrpcPluginOptions.clientInterceptors`),
+   * applied before every client's own. Absent or empty: none.
+   */
+  readonly clientInterceptors?: readonly unknown[];
+  /** Internal observation seam; absent: nothing observed. */
+  readonly observe?: GrpcClientObservation;
   /** The runtime platform, when a runtime capability reports one. */
   readonly platform?: () => RuntimePlatform | undefined;
   /**
@@ -281,6 +390,25 @@ export class GrpcClients {
   readonly #clients = new WeakMap<object, Map<string, unknown>>();
   readonly #origins = new Map<string, OriginEntry>();
   /**
+   * Transports built for one origin AND one interceptor list, keyed
+   * `<origin key>\u0000<interceptor fragment>`. Interceptors cannot ride on
+   * the shared per-origin transport — every client of the origin would run
+   * them — so a client with interceptors gets its own transport over the
+   * origin's one session (see {@linkcode GrpcClients.#transportFrom}). The
+   * entries hold no session of their own, so eviction drops the transport
+   * alone and `close()` has nothing extra to close.
+   */
+  readonly #intercepted = new Map<string, ClientTransportLike>();
+  /**
+   * Interceptor identity, for the client cache key: the first time a
+   * function is seen in an interceptor list it takes the next serial number,
+   * and the fragment is the sequence of those numbers. Two lists with the
+   * same functions in the same order produce one fragment; two clients that
+   * differ in interceptors never collide.
+   */
+  readonly #interceptorIds = new WeakMap<object, number>();
+  #interceptorSerial = 0;
+  /**
    * Evicted sessions, by when they were evicted (or last found still
    * connected). The client never closes one itself — a call may still be on
    * it — connect-node does, once it has been idle for
@@ -294,6 +422,12 @@ export class GrpcClients {
   #closed = false;
 
   constructor(deps: GrpcClientDeps) {
+    // Checked here, once per clients set, so a directly-built GrpcClients (a
+    // test, an embedder) refuses a bad plugin-wide list where the plugin
+    // factory would have; `client()` then merges two validated arrays.
+    if (deps.clientInterceptors !== undefined) {
+      validateInterceptors(deps.clientInterceptors, 'grpc client: clientInterceptors');
+    }
     this.#deps = deps;
   }
 
@@ -316,7 +450,6 @@ export class GrpcClients {
     options: GrpcClientOptions = {},
   ): unknown {
     if (this.#deps.platform?.() === 'cloudflare-workers') throw new TypeError(WORKERS_REFUSAL);
-    validateClientOptions(options, 'grpc client');
     const base = targetBase(target);
     if (base === undefined && this.#deps.discovery() === undefined) {
       throw new TypeError(
@@ -328,8 +461,15 @@ export class GrpcClients {
       ...definedOptions(this.#deps.targets[target]),
       ...definedOptions(options),
     };
+    // Validated once, before the merge: the raw per-client shape (a non-array
+    // `interceptors`, an element that is not a function) must be refused as
+    // itself, not after a spread turned it into something else.
     validateClientOptions(resolved, 'grpc client');
-    const key = `${target}\u0000${resolved.basePath}\u0000${resolved.protocol}\u0000${resolved.httpVersion}\u0000${resolved.timeoutMs}`;
+    // The plugin-wide interceptors run first, then this client's own; the
+    // merged list is the client's, and its fragment is the cache key's.
+    const interceptors = [...(this.#deps.clientInterceptors ?? []), ...resolved.interceptors];
+    const interceptorFragment = this.#interceptorFragment(interceptors);
+    const key = `${target}\u0000${resolved.basePath}\u0000${resolved.protocol}\u0000${resolved.httpVersion}\u0000${resolved.timeoutMs}${interceptorFragment}`;
     let byKey = this.#clients.get(definition);
     if (byKey === undefined) {
       byKey = new Map();
@@ -342,9 +482,10 @@ export class GrpcClients {
       byKey.set(key, cached);
       return cached;
     }
+    const resolvedClient: ResolvedClient = { ...resolved, interceptors, interceptorFragment };
     const created = this.#deps.runtime.createClient(
       definition,
-      this.#delegate(target, base, resolved),
+      this.#delegate(target, base, resolvedClient),
     );
     byKey.set(key, created);
     if (byKey.size > MAX_CLIENTS_PER_DEFINITION) {
@@ -359,13 +500,14 @@ export class GrpcClients {
     for (const entry of this.#origins.values()) entry.session?.abort();
     for (const session of this.#evicted.keys()) session.abort();
     this.#origins.clear();
+    this.#intercepted.clear();
     this.#evicted.clear();
   }
 
   #delegate(
     target: string,
     base: string | undefined,
-    options: ResolvedClientOptions,
+    options: ResolvedClient,
   ): ClientTransportLike {
     return {
       // A unary call can be sent again: its input is one message. A streaming
@@ -387,8 +529,15 @@ export class GrpcClients {
           base,
           options,
           true,
-          (transport, timeout) =>
-            transport.unary(method, signal, timeout, traced, input, contextValues),
+          (transport, timeout, reached) =>
+            transport.unary(
+              method,
+              signal,
+              timeout,
+              traced,
+              input,
+              reached === undefined ? contextValues : attemptContext(contextValues, reached),
+            ),
           timeoutMs,
           signal,
         );
@@ -407,8 +556,15 @@ export class GrpcClients {
           base,
           options,
           false,
-          (transport, timeout) =>
-            transport.stream(method, signal, timeout, traced, input, contextValues),
+          (transport, timeout, reached) =>
+            transport.stream(
+              method,
+              signal,
+              timeout,
+              traced,
+              input,
+              reached === undefined ? contextValues : attemptContext(contextValues, reached),
+            ),
           timeoutMs,
           signal,
         );
@@ -423,9 +579,13 @@ export class GrpcClients {
   async #call(
     target: string,
     base: string | undefined,
-    options: ResolvedClientOptions,
+    options: ResolvedClient,
     unary: boolean,
-    run: (transport: ClientTransportLike, timeoutMs: number | undefined) => Promise<unknown>,
+    run: (
+      transport: ClientTransportLike,
+      timeoutMs: number | undefined,
+      reached?: () => void,
+    ) => Promise<unknown>,
     timeoutMs: number | undefined,
     signal: AbortSignal | undefined,
   ): Promise<unknown> {
@@ -436,7 +596,7 @@ export class GrpcClients {
         target,
         base,
         options,
-        (transport) => run(transport, timeoutMs),
+        (transport, reached) => run(transport, timeoutMs, reached),
         signal,
       );
     } catch (error) {
@@ -484,12 +644,12 @@ export class GrpcClients {
         target,
         base,
         options,
-        (transport) => {
+        (transport, reached) => {
           const left = deadline === undefined ? undefined : deadline - Math.ceil(now() - started);
           // Return the refusal as an unsent sentinel: #attempt must record no outcome.
           if (signal?.aborted || (left !== undefined && left <= 0)) return Promise.resolve(error);
           sent = true;
-          return run(transport, left ?? timeoutMs);
+          return run(transport, left ?? timeoutMs, reached);
         },
         signal,
         setup,
@@ -510,8 +670,8 @@ export class GrpcClients {
   async #attempt(
     target: string,
     base: string | undefined,
-    options: ResolvedClientOptions,
-    run: (transport: ClientTransportLike) => Promise<unknown>,
+    options: ResolvedClient,
+    run: (transport: ClientTransportLike, reached?: () => void) => Promise<unknown>,
     signal: AbortSignal | undefined,
     setup?: <T>(pending: Promise<T>) => Promise<T>,
   ): Promise<unknown> {
@@ -543,11 +703,19 @@ export class GrpcClients {
         : pending instanceof Promise
           ? await pending
           : pending;
+    let reached = options.interceptors.length === 0;
+    const mark = reached
+      ? undefined
+      : (): void => {
+          reached = true;
+        };
     try {
-      const result = await run(transport);
-      if (!(result instanceof RefusedStream)) this.#report(discovery, instance, 'success');
+      const result = await run(transport, mark);
+      if (reached && !(result instanceof RefusedStream))
+        this.#report(discovery, instance, 'success');
       return result;
     } catch (error) {
+      if (!reached) throw error;
       const outcome = callOutcome(error, signal, runtime.isWireError);
       if (outcome !== undefined) this.#report(discovery, instance, outcome);
       if (!signal?.aborted && !runtime.isWireError(error) && isExcessiveLoadReset(error)) {
@@ -596,7 +764,7 @@ export class GrpcClients {
   /** The transport for an origin: synchronous once connect-node has loaded. */
   #transport(
     url: string,
-    options: ResolvedClientOptions,
+    options: ResolvedClient,
   ): ClientTransportLike | Promise<ClientTransportLike> {
     if (this.#node !== undefined) return this.#transportFrom(this.#node, url, options);
     return (this.#loading ??= this.#deps.loadNode()).then((node) => {
@@ -608,7 +776,7 @@ export class GrpcClients {
   #transportFrom(
     node: ConnectNodeModuleLike,
     url: string,
-    options: ResolvedClientOptions,
+    options: ResolvedClient,
   ): ClientTransportLike {
     // Closed while discovery picked: open no session the close cannot reach.
     if (this.#closed) throw this.#deps.runtime.unavailable('the gRPC client is closed');
@@ -618,17 +786,72 @@ export class GrpcClients {
       // Least recently used last out: move a hit to the end.
       this.#origins.delete(key);
       this.#origins.set(key, hit);
-      return hit.transport;
     }
     const session =
-      options.httpVersion === '2'
+      hit?.session ??
+      (options.httpVersion === '2'
         ? new node.Http2SessionManager(
             url,
             { idleConnectionTimeoutMs: CLIENT_IDLE_TIMEOUT_MS },
             { maxSessionMemory: CLIENT_MAX_SESSION_MEMORY_MB },
           )
-        : undefined;
-    if (session !== undefined) guardHeaderList(session);
+        : undefined);
+    // The shared transport: what a client with no interceptors rides, so the
+    // origin keeps one transport and one session however many clients it has.
+    let shared = hit?.transport;
+    if (shared === undefined) {
+      if (session !== undefined) guardHeaderList(session);
+      shared = this.#transportOf(node, url, options, undefined, session);
+      this.#origins.set(key, { transport: shared, session });
+      if (this.#origins.size > MAX_CLIENT_ORIGINS) {
+        const [oldestKey, oldest] = this.#origins.entries().next().value as [string, OriginEntry];
+        this.#origins.delete(oldestKey);
+        if (oldest.session !== undefined) this.#evict(oldest.session);
+        // The EVICTED origin's per-client transports ride its evicted
+        // session; drop them so no new client lands on it. The origin being
+        // inserted keeps its own entries.
+        for (const intercepted of this.#intercepted.keys()) {
+          if (intercepted.startsWith(`${oldestKey}\u0000`)) this.#intercepted.delete(intercepted);
+        }
+        this.#deps.observe?.onOriginEvicted?.(this.#intercepted.size);
+      }
+    }
+    const { interceptors, interceptorFragment } = options;
+    if (interceptors.length === 0) return shared;
+    // This client's own transport, over the origin's one session: connect-node
+    // takes the session back as `sessionManager`, so the origin keeps one
+    // HTTP/2 session while no client ever runs another's interceptors. The
+    // fragment arrived from `client()`: no per-attempt recomputation.
+    const perClientKey = `${key}\u0000${interceptorFragment}`;
+    const cached = this.#intercepted.get(perClientKey);
+    if (cached !== undefined) {
+      // Least recently used last out: move a hit to the end.
+      this.#intercepted.delete(perClientKey);
+      this.#intercepted.set(perClientKey, cached);
+      return cached;
+    }
+    const transport = this.#transportOf(node, url, options, interceptors, session);
+    this.#intercepted.set(perClientKey, transport);
+    if (this.#intercepted.size > MAX_CLIENT_ORIGINS) {
+      const [oldest] = this.#intercepted.keys();
+      this.#intercepted.delete(oldest);
+    }
+    return transport;
+  }
+
+  /**
+   * Builds one connect-node transport for `url`: with `interceptors` for a
+   * client that has them, without for the origin's shared one. Both pass the
+   * origin's session as `sessionManager`, so one HTTP/2 session serves every
+   * transport of the origin.
+   */
+  #transportOf(
+    node: ConnectNodeModuleLike,
+    url: string,
+    options: ResolvedClientOptions,
+    interceptors: readonly unknown[] | undefined,
+    session: Http2SessionLike | undefined,
+  ): ClientTransportLike {
     const transportOptions: Record<string, unknown> = {
       baseUrl: url,
       httpVersion: options.httpVersion,
@@ -637,20 +860,38 @@ export class GrpcClients {
       // connect-node's own default is 4 GiB; bound replies as requests are.
       readMaxBytes: this.#deps.readMaxBytes ?? DEFAULT_READ_MAX_BYTES,
       ...(session === undefined ? {} : { sessionManager: session }),
+      ...(interceptors === undefined || interceptors.length === 0
+        ? {}
+        : { interceptors: [...interceptors, markTransport] }),
     };
-    const transport =
-      options.protocol === 'grpc'
-        ? node.createGrpcTransport(transportOptions)
-        : options.protocol === 'grpc-web'
-          ? node.createGrpcWebTransport(transportOptions)
-          : node.createConnectTransport(transportOptions);
-    this.#origins.set(key, { transport, session });
-    if (this.#origins.size > MAX_CLIENT_ORIGINS) {
-      const [oldestKey, oldest] = this.#origins.entries().next().value as [string, OriginEntry];
-      this.#origins.delete(oldestKey);
-      if (oldest.session !== undefined) this.#evict(oldest.session);
-    }
-    return transport;
+    return options.protocol === 'grpc'
+      ? node.createGrpcTransport(transportOptions)
+      : options.protocol === 'grpc-web'
+        ? node.createGrpcWebTransport(transportOptions)
+        : node.createConnectTransport(transportOptions);
+  }
+
+  /**
+   * The cache-key fragment for an interceptor list: one serial number per
+   * function, in list order. Identity is the FUNCTIONS by reference — two
+   * arrays holding the same functions in the same order share the fragment,
+   * and a different function anywhere changes it.
+   */
+  #interceptorFragment(interceptors: readonly unknown[]): string {
+    if (interceptors.length === 0) return '';
+    this.#deps.observe?.onFragmentComputed?.();
+    const parts = interceptors.map((interceptor) => {
+      // `validateInterceptors` ran on this list, so every element is a
+      // function — a valid WeakMap key.
+      const fn = interceptor as object;
+      let id = this.#interceptorIds.get(fn);
+      if (id === undefined) {
+        id = ++this.#interceptorSerial;
+        this.#interceptorIds.set(fn, id);
+      }
+      return String(id);
+    });
+    return `\u0000${parts.join('\u0002')}`;
   }
 
   /**
@@ -679,30 +920,43 @@ export class GrpcClients {
   }
 
   /**
-   * The call's headers with the active span's `traceparent` added, unless it
-   * already carries one. Headers given in any form other than a `Headers` instance are
-   * built here, so an invalid name or value throws before the call picks an
-   * instance (Connect would otherwise throw it inside the call, where it would
-   * be reported against the instance). A `Headers` instance with no span to
-   * add is passed through unchanged.
+   * The call's headers with the active span's `traceparent` — and the active
+   * telemetry context's allowlisted `baggage` — added, unless they
+   * already carry one. Headers given in any form other than a `Headers`
+   * instance are built here, so an invalid name or value throws before the
+   * call picks an instance (Connect would otherwise throw it inside the call,
+   * where it would be reported against the instance). A `Headers` instance
+   * with nothing to add is passed through unchanged.
    *
    * @throws {TypeError} When a header name or value is invalid
    */
   #withTraceparent(header: HeadersInit | undefined): HeadersInit | undefined {
-    const value = this.#traceparent();
-    if (value === null) {
+    const propagation = this.#traceHeaders();
+    if (propagation === null) {
       return header === undefined || header instanceof Headers ? header : new Headers(header);
     }
     const headers = new Headers(header);
-    if (!headers.has('traceparent')) headers.set('traceparent', value);
+    for (const [name, value] of Object.entries(propagation)) {
+      if (!headers.has(name)) headers.set(name, value);
+    }
     return headers;
   }
 
-  /** The active span as a `traceparent`, or `null` when there is none. */
-  #traceparent(): string | null {
+  /**
+   * The propagation headers for the active span — `traceparent` (and
+   * `tracestate`) beside the allowlisted `baggage`, through `common`'s
+   * `traceHeaders` — or `null` when there is nothing to propagate.
+   */
+  #traceHeaders(): Record<string, string> | null {
     try {
-      const context = this.#deps.telemetry()?.activeSpanContext?.();
-      return context === undefined ? null : contextToTraceparent(context);
+      const telemetry = this.#deps.telemetry();
+      const active = telemetry?.activeSpanContext?.();
+      if (active === undefined) return null;
+      const baggage = telemetry?.activeBaggage?.();
+      return traceHeaders(
+        active,
+        baggage !== undefined && Object.keys(baggage).length > 0 ? baggage : undefined,
+      );
     } catch {
       // Telemetry must not fail a call it only annotates.
       return null;

@@ -55,6 +55,7 @@ const EXPECTED_VALUES = [
   'Patch',
   'Post',
   'Put',
+  'RouteName',
   'CommandHandler',
   'Cron',
   'Every',
@@ -69,6 +70,9 @@ const EXPECTED_VALUES = [
   'Subscribe',
   'UseIngressBehaviors',
   'UsePipelineBehaviors',
+  // gRPC decorators
+  'GrpcMethod',
+  'GrpcService',
   'Body',
   'Cookie',
   'CurrentUser',
@@ -103,6 +107,7 @@ const EXPECTED_VALUES = [
   'Cacheable',
   'CacheEvict',
   'Transactional',
+  'Retryable',
   'DecoratedMethodUnboundError',
   'createDecorator',
   'clearParameterResolvers',
@@ -218,10 +223,11 @@ describe('@setu-ts/decorator-plugin barrel — authorization policies (M110a)', 
 });
 
 describe('@setu-ts/decorator-plugin barrel — declarative data decorators', () => {
-  it('exports @Transactional, @Cacheable and @CacheEvict with their option types', () => {
+  it('exports @Transactional, @Cacheable, @CacheEvict and @Retryable with their option types', () => {
     expect(typeof barrel.Transactional).toBe('function');
     expect(typeof barrel.Cacheable).toBe('function');
     expect(typeof barrel.CacheEvict).toBe('function');
+    expect(typeof barrel.Retryable).toBe('function');
     // Compile-time: each option type resolves from the BARREL, so a dropped
     // re-export fails the check, not just a test (the M56 defect class).
     const transactional: barrel.TransactionalOptions = { database: 'reports' };
@@ -241,13 +247,15 @@ describe('@setu-ts/decorator-plugin barrel — declarative data decorators', () 
     // surface — each factory's result must be assignable to the barrel type
     // that documents it, and each barrel type must resolve.
     const transactional: barrel.InterceptingMethodDecorator = barrel.Transactional();
+    const retryable: barrel.InterceptingMethodDecorator = barrel.Retryable({ limit: 2 });
     const cacheable: barrel.CacheableMethodDecorator<[string]> = barrel.Cacheable({
       key: (id: string) => `k:${id}`,
     });
     const evict: barrel.CacheEvictMethodDecorator<[string]> = barrel.CacheEvict({
       key: (id: string) => `k:${id}`,
     });
-    expect([typeof transactional, typeof cacheable, typeof evict]).toEqual([
+    expect([typeof transactional, typeof retryable, typeof cacheable, typeof evict]).toEqual([
+      'function',
       'function',
       'function',
       'function',

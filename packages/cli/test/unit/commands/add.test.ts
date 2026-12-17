@@ -2332,7 +2332,7 @@ describe('safe-default additions (M119c)', () => {
         '@opentelemetry/exporter-trace-otlp-http',
         ...(runtime === 'node' ? ['@opentelemetry/instrumentation'] : []),
         '@opentelemetry/resources',
-        '@opentelemetry/sdk-trace-base',
+        '@opentelemetry/sdk-trace',
       ]);
       for (const name of peers) {
         expect(deps[name]).toBe(
@@ -2424,7 +2424,7 @@ describe('setu add — optional peers in a Setu workspace (M119f)', () => {
     '@opentelemetry/api',
     '@opentelemetry/context-async-hooks',
     '@opentelemetry/resources',
-    '@opentelemetry/sdk-trace-base',
+    '@opentelemetry/sdk-trace',
   ];
   async function workspace(runtime = 'node') {
     const h = harness();
@@ -2493,7 +2493,7 @@ describe('setu add — optional peers in a Setu workspace (M119f)', () => {
           '@opentelemetry/api': '1.9.1',
           '@opentelemetry/resources': { '.': '2.9.0' },
           // Overrides only a CHILD of the peer, not the peer: the CLI range applies.
-          '@opentelemetry/sdk-trace-base': { '@opentelemetry/core': '2.0.0' },
+          '@opentelemetry/sdk-trace': { '@opentelemetry/core': '2.0.0' },
           // A reference to a root dependency that does not exist: not a usable spec.
           '@opentelemetry/context-async-hooks': '$@opentelemetry/context-async-hooks',
         },
@@ -2503,12 +2503,10 @@ describe('setu add — optional peers in a Setu workspace (M119f)', () => {
     const root = dependencies(h, '/app/ws/package.json');
     expect(root['@opentelemetry/api']).toBe('1.9.1');
     expect(root['@opentelemetry/resources']).toBe('2.9.0');
-    expect(root['@opentelemetry/sdk-trace-base']).toBe(
-      CLIENT_RANGES['@opentelemetry/sdk-trace-base'],
-    );
+    expect(root['@opentelemetry/sdk-trace']).toBe(CLIENT_RANGES['@opentelemetry/sdk-trace']);
     expect(root['@opentelemetry/context-async-hooks']).toBeUndefined();
     // The member keeps the CLI ranges even where they differ from the root
-    // override (`~1.9.0` against `1.9.1`): the root entry is what places one copy.
+    // override (`~1.10.0` against `1.9.1`): the root entry is what places one copy.
     for (const peer of peers) {
       expect(dependencies(h, '/app/ws/apps/api/package.json')[peer]).toBe(CLIENT_RANGES[peer]);
     }
@@ -2520,7 +2518,7 @@ describe('setu add — optional peers in a Setu workspace (M119f)', () => {
   it('leaves a peer pinned by a version-selector override to the user, writing nothing for it', async () => {
     const h = await workspace();
     // Measured with npm 11: whether `name@<range>` applies depends on the version
-    // chosen — `~1.9.0` beside `@opentelemetry/api@1` is refused (EOVERRIDE), and
+    // chosen — `~1.10.0` beside `@opentelemetry/api@1` is refused (EOVERRIDE), and
     // `1.9.1` beside `@opentelemetry/api@2` is refused too — so neither spec is safe.
     await put(
       h,
@@ -2590,8 +2588,8 @@ describe('setu add — optional peers in a Setu workspace (M119f)', () => {
     // Unrelated development pins stay where they are.
     expect(root.devDependencies['prettier']).toBe('^3');
     expect(root.dependencies['@opentelemetry/resources']).toBeUndefined();
-    expect(root.dependencies['@opentelemetry/sdk-trace-base']).toBe(
-      CLIENT_RANGES['@opentelemetry/sdk-trace-base'],
+    expect(root.dependencies['@opentelemetry/sdk-trace']).toBe(
+      CLIENT_RANGES['@opentelemetry/sdk-trace'],
     );
   });
 
@@ -2629,7 +2627,7 @@ describe('setu add — optional peers in a Setu workspace (M119f)', () => {
         devDependencies: { '@opentelemetry/resources': '2.9.0' },
         // Equal to the CLI range: no conflict, so the root entry is still written.
         dependencies: {
-          '@opentelemetry/sdk-trace-base': CLIENT_RANGES['@opentelemetry/sdk-trace-base'],
+          '@opentelemetry/sdk-trace': CLIENT_RANGES['@opentelemetry/sdk-trace'],
         },
       }),
     );
@@ -2646,7 +2644,7 @@ describe('setu add — optional peers in a Setu workspace (M119f)', () => {
       '/app/ws/apps/worker/package.json pins @opentelemetry/resources at 2.9.0',
     );
     // A sibling pinned at exactly the CLI range is no conflict and draws no note.
-    expect(out).not.toContain('pins @opentelemetry/sdk-trace-base');
+    expect(out).not.toContain('pins @opentelemetry/sdk-trace');
   });
 
   it('treats a peerDependencies pin as present, root and member', async () => {

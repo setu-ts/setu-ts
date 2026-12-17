@@ -16,10 +16,9 @@ describe('realtime-clients example', () => {
   let baseUrl: string;
 
   before(async () => {
-    // The SDK's one runtime import of `common`, `@setu-ts/common/breaker-window`,
-    // resolves through common's package exports to `dist/`, as it does for an
-    // installed SDK. Plain Node, Bun and Wrangler below map no workspace source,
-    // so build common first.
+    // The SDK's breaker-window, retry-delay and trace-headers imports resolve
+    // through common's published-style exports to dist/. Build common first
+    // because Node, Bun and the Workers bundle do not map workspace source here.
     await runOrFail('pnpm', ['--filter', '@setu-ts/common', 'run', 'build']);
     const port = await freePort();
     baseUrl = `http://127.0.0.1:${port}`;

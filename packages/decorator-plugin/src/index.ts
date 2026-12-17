@@ -10,10 +10,11 @@
  * middleware with the kernel. No reflection (`reflect-metadata`) is required.
  *
  * The metadata decorators are inert unless the `DecoratorPlugin` is
- * registered. The three data decorators — `@Transactional`, `@Cacheable` and
- * `@CacheEvict` — are NOT: on an instance `DecoratorPlugin` never built they
- * reject with {@linkcode DecoratedMethodUnboundError}, and at start the
- * plugin refuses a decorated method whose capability has no provider.
+ * registered. The four data decorators — `@Transactional`, `@Cacheable`,
+ * `@CacheEvict` and `@Retryable` — are NOT: on an instance `DecoratorPlugin`
+ * never built they reject with {@linkcode DecoratedMethodUnboundError}, and
+ * at start the plugin refuses a decorated method whose capability has no
+ * provider.
  *
  * Every export here is public API and documented in PUBLIC_API.md
  * (AI_GUIDELINES §10).
@@ -27,7 +28,7 @@ export type { ParameterMetadata, ParameterType } from './metadata/metadata-store
 export { Controller, Version } from './decorators/controller.ts';
 
 // --- HTTP method decorators ---
-export { Delete, Get, Head, Options, Patch, Post, Put } from './decorators/http.ts';
+export { Delete, Get, Head, Options, Patch, Post, Put, RouteName } from './decorators/http.ts';
 export type { HttpMethodDecorator } from './decorators/http.ts';
 
 // --- Non-HTTP ingress decorators ---
@@ -49,6 +50,9 @@ export {
   UseIngressBehaviors,
   UsePipelineBehaviors,
 } from './decorators/ingress.ts';
+
+// --- gRPC decorators ---
+export { GrpcMethod, GrpcService } from './decorators/grpc.ts';
 
 // --- Positional parameter binding ---
 export {
@@ -105,6 +109,7 @@ export type {
 } from './decorators/caching.ts';
 export { Transactional } from './decorators/transactional.ts';
 export type { TransactionalOptions } from './decorators/transactional.ts';
+export { Retryable } from './decorators/retryable.ts';
 export { DecoratedMethodUnboundError } from './metadata/method-binding.ts';
 export type {
   CacheableMethodDecorator,

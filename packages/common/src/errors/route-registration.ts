@@ -10,7 +10,8 @@ import type { HttpMethod } from '../types.ts';
  */
 export class RouteRegistrationError extends Error {
   /** The router contract violated by this registration. */
-  readonly reason: 'regex-parameter' | 'unsupported-pattern' | 'duplicate';
+  readonly reason:
+    'regex-parameter' | 'unsupported-pattern' | 'duplicate' | 'duplicate-name' | 'invalid-version';
   /** HTTP method being registered. */
   readonly method: HttpMethod;
   /** Path supplied to the router. */
@@ -24,7 +25,12 @@ export class RouteRegistrationError extends Error {
    * @param options - Original refusal when enriching a diagnostic
    */
   constructor(
-    reason: 'regex-parameter' | 'unsupported-pattern' | 'duplicate',
+    reason:
+      | 'regex-parameter'
+      | 'unsupported-pattern'
+      | 'duplicate'
+      | 'duplicate-name'
+      | 'invalid-version',
     method: HttpMethod,
     path: string,
     message: string,

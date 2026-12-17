@@ -10,11 +10,9 @@
 
 import {
   OptionalDependencyUnavailableError,
-  contextToTraceparent,
-  TELEMETRY_CONTEXT_OPAQUE,
-  TRACEPARENT_HEADER,
   BackendOutcomeUnknownError,
   resolveProbeTiming,
+  traceHeaders,
   withDeadline,
 } from '@setu-ts/common';
 import type { IRuntimeServices, ITelemetryService } from '@setu-ts/common';
@@ -142,6 +140,12 @@ export class SnsPublisher {
   #ready = false;
   #runtime: IRuntimeServices | undefined;
   #telemetry: ITelemetryService | undefined;
+
+  /** The active telemetry context's allowlisted baggage, when it reports one. */
+  #activeBaggage(): Readonly<Record<string, string>> | undefined {
+    const baggage = this.#telemetry?.activeBaggage?.();
+    return baggage !== undefined && Object.keys(baggage).length > 0 ? baggage : undefined;
+  }
   readonly #requestTimeoutMs: number;
 
   constructor(options: SnsPublisherOptions) {
@@ -243,15 +247,21 @@ export class SnsPublisher {
     return await this.#telemetry.withSpan(
       `enqueue ${name}`,
       (span) => {
-        const traceparent = contextToTraceparent({
-          _opaque: TELEMETRY_CONTEXT_OPAQUE,
-          ...span.spanContext(),
-        });
-        return publish(
-          traceparent === null
-            ? options?.headers
-            : { ...options?.headers, [TRACEPARENT_HEADER]: traceparent },
-        );
+        // The propagation headers — `traceparent` beside the
+        // request's allowlisted `baggage` — are written by `common`'s
+        // `traceHeaders`, never hand-built here. The framework headers WIN
+        // over a caller-supplied header of the same name (the enqueue span is
+        // the job's parent), mirroring the traced queue.
+        const baggage = this.#activeBaggage();
+        const propagation = traceHeaders(span.spanContext(), baggage);
+        // The framework's propagation headers WIN over a caller-supplied
+        // header of the same name — the enqueue span is by construction the
+        // job's immediate parent (the traced-queue asymmetry).
+        const traced =
+          Object.keys(propagation).length > 0
+            ? { ...options?.headers, ...propagation }
+            : options?.headers;
+        return publish(traced);
       },
       {
         kind: 'producer',

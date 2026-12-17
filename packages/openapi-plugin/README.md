@@ -3,6 +3,18 @@
 OpenAPI 3.1 generation from registered routes, plus Swagger UI. Registers an `IOpenApiService` under
 `CAPABILITIES.OPENAPI` (`'openapi'`).
 
+## Per-version documents
+
+Set `apiVersion` on a named document to filter its included operations after prefixes and
+exclusions. A matching versioned route shadows a version-neutral route of the same method and path.
+Neutral routes otherwise stay in the document. If two API versions would share an operation, filter
+each named document and set `specEndpoint: false` to serve just those documents. Plugin exclusions
+apply to every document.
+
+Read with `IOpenApiService.getDocument(name)` or serve the configured document endpoint. Without an
+explicit endpoint it is `/openapi/<name>.json`. From the local app, run
+`setu client --document <name>` to generate against the named document.
+
 ## Zod version support
 
 The supported Zod range is **`>=4.6.6 <5`**. The plugin does not import Zod: each schema is

@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 import { EventsPlugin } from '../../src/plugin/events-plugin.ts';
 import type { IEventHandler } from '../../src/handlers/event-handler.ts';
 import { CAPABILITIES, type IEventBus, type IPluginContext } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 
 function makeContext(): {
   ctx: IPluginContext;
@@ -45,6 +46,9 @@ function makeContext(): {
       head: () => {},
       options: () => {},
       group: () => {},
+      urlFor: () => '',
+      methodFor: () => 'GET' as HttpMethod,
+      prefixesVersionsInPaths: () => true,
       listRoutes: () => [],
     },
     lifecycle: {

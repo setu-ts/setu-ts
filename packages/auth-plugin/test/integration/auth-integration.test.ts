@@ -16,6 +16,7 @@ import {
   requireRole,
 } from '../../src/guards/index.ts';
 import { CAPABILITIES } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import type {
@@ -66,6 +67,9 @@ function createFakeContext(runtime: ReturnType<typeof createFakeRuntime>): {
       head: () => {},
       options: () => {},
       group: () => {},
+      urlFor: () => '',
+      methodFor: () => 'GET' as HttpMethod,
+      prefixesVersionsInPaths: () => true,
       listRoutes: () => [],
     },
     environment: {

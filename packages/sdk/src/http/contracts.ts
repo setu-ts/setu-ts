@@ -18,9 +18,14 @@ export type { ClientIdempotencyOptions };
 /**
  * Retry policy for the HTTP client.
  *
+ * The backoff fields of common's `RetryPolicy` — `limit`, `delay`, `backoff`,
+ * `jitter` and `maxDelay` — plus the client's own `Retry-After` bound. The
+ * client classifies retries by method and status, so the policy's predicate
+ * field (`retryOn`) is not part of it.
+ *
  * @since 0.9.0
  */
-export type ClientRetryPolicy = RetryPolicy & {
+export type ClientRetryPolicy = Omit<RetryPolicy, 'retryOn'> & {
   /**
    * Largest `Retry-After` delta the client will honor, up to the portable
    * JavaScript timer maximum of 2,147,483,647 ms. A larger server hint surfaces

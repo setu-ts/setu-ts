@@ -57,12 +57,12 @@ interface RealOtel {
 
 /** The optional OTel modules, loaded once; `null` when not resolvable. */
 async function loadOtel(): Promise<{
-  readonly sdk: typeof import('@opentelemetry/sdk-trace-base');
+  readonly sdk: typeof import('@opentelemetry/sdk-trace');
   readonly resources: typeof import('@opentelemetry/resources');
 } | null> {
   try {
     const api = await import('@opentelemetry/api');
-    const sdk = await import('@opentelemetry/sdk-trace-base');
+    const sdk = await import('@opentelemetry/sdk-trace');
     const resources = await import('@opentelemetry/resources');
     const manager = await loadAsyncLocalStorageContextManager();
     api.context.setGlobalContextManager(manager as never);

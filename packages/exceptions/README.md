@@ -5,6 +5,12 @@ Exception hierarchy, factory functions, error formatters, and the global error-h
 This is a **plain package, not a plugin** — it depends on `@setu-ts/common` only and registers no
 capability. You wire the middleware into the application pipeline yourself.
 
+## HTTP negotiation and response shaping errors
+
+Status 406 has the standard title `Not Acceptable`. With the `rfc9457` or `rfc7807` formatter, a
+negotiation refusal can include Problem Details extensions. Error responses written by
+`errorHandler` bypass a route's success response shaper.
+
 ## Installation
 
 ```typescript

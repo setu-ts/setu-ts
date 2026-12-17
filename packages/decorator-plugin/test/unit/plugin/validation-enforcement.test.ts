@@ -240,6 +240,7 @@ describe('DecoratorPlugin validation enforcement (E1)', () => {
       CAPABILITIES.WEBSOCKET,
       CAPABILITIES.COMMAND_BUS,
       CAPABILITIES.QUERY_BUS,
+      CAPABILITIES.GRPC,
     ]);
   });
 });

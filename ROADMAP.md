@@ -18594,7 +18594,11 @@ builds on M143s's matched route template); additive `packages/common`. Release n
 9. A retry policy with jitter, a delay cap and a retry predicate.
 10. OTLP metrics export.
 11. Exemplars linking metrics to traces.
-12. SQL driver instrumentation, a parent-based sampler and baggage.
+12. SQL driver instrumentation, a parent-based sampler and baggage. **Changed (maintainer,
+    2026-12-07):** the instrumentation wires OpenTelemetry's existing packages for `pg`, `mysql2`
+    and others, the way M24b wired `http` and `ioredis`; no instrumentation of our own is built. The
+    telemetry packages also move to OpenTelemetry JS 3.x (maintainer, 2026-12-14), which raises the
+    Node floor for the CLI and generated projects to 22.15.0.
 
 **Not in scope.** Route-level response compression and a GraphQL code-first builder.
 
@@ -18603,10 +18607,10 @@ acknowledgement over a real socket; every changed file at the 90% per-file bar; 
 
 **Deliverables:**
 
-- [ ] Rows 1–4 in `kernel`, `decorator-plugin` and `openapi-plugin`
-- [ ] Rows 5–8 in `websocket-plugin`, the SDK client and `grpc-plugin`
-- [ ] Row 9 in `resilience-plugin`; rows 10–12 in `metrics-plugin` and `telemetry-plugin`
-- [ ] READMEs, agent cards, `PUBLIC_API.md` and `CHANGELOG.md`
+- [x] Rows 1–4 in `kernel`, `decorator-plugin` and `openapi-plugin`
+- [x] Rows 5–8 in `websocket-plugin`, the SDK client and `grpc-plugin`
+- [x] Row 9 in `resilience-plugin`; rows 10–12 in `metrics-plugin` and `telemetry-plugin`
+- [x] READMEs, agent cards, `PUBLIC_API.md` and `CHANGELOG.md`
 - [x] **ROADMAP.md** — this section and the Progress Tracking row `150`
 
 ---
@@ -18927,4 +18931,4 @@ acknowledgement over a real socket; every changed file at the 90% per-file bar; 
 | 147       | ✅     | auth + session + http-security + secrets — account flows and signed tokens                                                                                                                                                                                                                |
 | 148       | ✅     | database + audit + cache + multi-tenancy — transactions, audit, caching and tenancy                                                                                                                                                                                                       |
 | 149       | ✅     | queue + messaging + worker-pool + notification + storage + mail — background work and app services                                                                                                                                                                                        |
-| 150       | ⬜     | kernel + decorator + openapi + websocket + grpc + resilience + metrics + telemetry — HTTP, protocols and observability                                                                                                                                                                    |
+| 150       | ✅     | kernel + decorator + openapi + websocket + grpc + resilience + metrics + telemetry — HTTP, protocols and observability                                                                                                                                                                    |

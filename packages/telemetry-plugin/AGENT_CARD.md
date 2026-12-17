@@ -1,13 +1,10 @@
 # @setu-ts/telemetry-plugin — trace requests and application work
 
-**Add it:** `setu add telemetry` adds it with the OTLP exporter (not on Workers) and, on Node, the
-loader hook and Redis instrumentation, and writes `TelemetryPlugin()` into a recognized
-`setu.config.ts`, otherwise printing a console-exporter call. `TelemetryPlugin` provides
-`CAPABILITIES.TELEMETRY` (`ITelemetryService`); without an exporter it registers a no-op service.
+**Add it:** `setu add telemetry` wires the plugin or prints registration. It adds OpenTelemetry JS
+3.x peers, skips the OTLP exporter on Workers and adds Node hooks. Provides `CAPABILITIES.TELEMETRY`
+(`ITelemetryService`).
 
 ## Export sampled request traces
-
-Put this plugin in the config's plugins array:
 
 ```ts
 import { TelemetryPlugin } from '@setu-ts/telemetry-plugin';
@@ -43,8 +40,11 @@ export function registerOrderRoutes(router: IRouterApi): void {
 
 ## Behaviour the types do not show
 
+- Sampling ratio applies to roots; children inherit. Public services strip or regenerate inbound
+  `traceparent`. Enable baggage with `baggage.keys`; `copyToSpans` requires redaction. Without it,
+  the plugin warns and only propagates baggage.
 - No exporter means no SDK load; callbacks still run.
-- `withSpan` ends the span in a finally path; a thrown error is rethrown after marking failure.
+- `withSpan` always ends its span and marks thrown errors before rethrowing.
 - `serviceName` is required with an exporter; OTLP also needs `endpoint`.
 - `serviceVersion` defaults to `'1.0.0'`; `spanProcessor` defaults to `'simple'`.
 - Request middleware runs at priority 30, propagates W3C traceparent and names server spans
@@ -54,9 +54,8 @@ export function registerOrderRoutes(router: IRouterApi): void {
 ## Other options
 
 - `exporter: 'console'` writes spans locally; `middleware: false` disables request spans.
-- `instrumentations` enables `http`, `fetch`, `ioredis`, `redis` (node-redis), `amqplib` or
-  `kafkajs` on Node only. An ES-module app records those spans only when `instrumentation.mjs` runs
-  first; generated Node projects already do.
+- `instrumentations` runs on Node only. Load `instrumentation.mjs` first for ES modules; generated
+  Node apps do this. Options include HTTP, fetch, Redis, brokers and database drivers.
 - `parentContext` or `root: true` controls span ancestry; `contextPropagation: false` disables
   activation.
 - `diagnostics` retains minimized observations only for explicitly approved operations.

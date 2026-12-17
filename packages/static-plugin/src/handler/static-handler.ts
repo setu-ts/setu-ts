@@ -5,7 +5,13 @@
  */
 
 import type { IFileSystem, RouteHandler, StatResult } from '@setu-ts/common';
-import { assertRealPathContained, isLexicallyContained, sendStaticFile } from '@setu-ts/common';
+import {
+  acceptsMediaType,
+  appendVary,
+  assertRealPathContained,
+  isLexicallyContained,
+  sendStaticFile,
+} from '@setu-ts/common';
 
 /**
  * Options for creating a static handler.
@@ -157,8 +163,9 @@ export function createStaticHandler(options: StaticHandlerOptions): RouteHandler
     } catch {
       // File doesn't exist - check fallback
       if (fallback && (ctx.request.method === 'GET' || ctx.request.method === 'HEAD')) {
-        const accept = ctx.request.headers.get('Accept') ?? '';
-        if (accept.includes('text/html')) {
+        appendVary(ctx.response, 'Accept');
+        const accept = ctx.request.headers.get('Accept');
+        if (acceptsMediaType(accept, 'text/html', { explicit: true })) {
           const fallbackPath = `${root}/${fallback}`;
           try {
             const fallbackStat = await fs.stat(fallbackPath);

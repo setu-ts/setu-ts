@@ -5,6 +5,7 @@ import { InMemoryEventBus } from '../../src/bus/in-memory-event-bus.ts';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { EventsPlugin } from '../../src/plugin/events-plugin.ts';
 import { CAPABILITIES } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 import type { ILogger, IPluginContext, TimerHandle } from '@setu-ts/common';
 import manifest from '../../deno.json' with { type: 'json' };
 
@@ -48,6 +49,9 @@ describe('EventsPlugin', () => {
         head: () => {},
         options: () => {},
         group: () => {},
+        urlFor: () => '',
+        methodFor: () => 'GET' as HttpMethod,
+        prefixesVersionsInPaths: () => true,
         listRoutes: () => [],
       },
       config: {

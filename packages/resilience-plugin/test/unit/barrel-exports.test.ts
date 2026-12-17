@@ -17,7 +17,6 @@ describe('resilience-plugin barrel', () => {
       'Bulkhead',
       'runWithRetry',
       'runWithTimeout',
-      'computeBackoffMs',
     ]) {
       expect(keys.includes(internal)).toBe(false);
     }
