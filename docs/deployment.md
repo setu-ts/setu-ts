@@ -171,8 +171,8 @@ first create the namespace (`kubectl create namespace acme`) and each member's S
 and make the `<workspace>-<member>:dev` images available to the nodes. A file used this way must
 hold plain `KEY=value` lines: `kubectl` keeps quotes and inline comments as part of a value and
 refuses an `export` prefix, all of which deploy's parser accepts. The Secret reference is optional,
-so a member without one starts with no secret values; one that reads a secret with
-`config.getOrThrow` then refuses to start.
+so a member without one starts with no secret values: a `config.getOrThrow` read during startup (the
+generated `SESSION_SECRET`, for one) then stops it, and a read inside a handler fails that request.
 
 The generated files carry the findings on this page rather than repeating the mistakes: the build
 context is the workspace root, the base image tag is pinned, the user is numeric, the grace period
@@ -208,10 +208,10 @@ setu workspace deploy                       # build, ship, apply k8s/, wait for 
 
 `deploy` loads the images into a `kind-<cluster>` context's cluster, or pushes them to `--registry`
 for any other context. It applies the namespace (`--namespace`, default the workspace directory
-name), one Secret per member, and `k8s/members.yaml` with the namespace and each member's image
-filled in, then waits for `kubectl rollout status` (`--timeout`, default `120s`). Before building,
-deploy refuses a `k8s/members.yaml` that differs from the manifest's render; root `setu sync`
-regenerates it.
+name), one Secret per member with secrets, and `k8s/members.yaml` with the namespace and each
+member's image filled in, then waits for `kubectl rollout status` (`--timeout`, default `120s`).
+Before building, deploy refuses a `k8s/members.yaml` that differs from the manifest's render; root
+`setu sync` regenerates it.
 
 Ctrl-C during `setu workspace build` or `setu workspace deploy` exits 130 with one line naming what
 had happened: `Interrupted while building; nothing was applied.` when no image finished,

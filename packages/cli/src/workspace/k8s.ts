@@ -418,7 +418,7 @@ ${cliInvocation(manifest.runtime)} workspace deploy             # build, ship, a
 ${wrapProse(
   "It builds every member's image, tags it with the current commit, loads it into a `kind-*` " +
     "context's cluster or pushes it to `--registry` for any other context, applies one Secret per " +
-    'member, applies this file with the namespace and images filled in, and waits for every ' +
+    'member with secrets, applies this file with the namespace and images filled in, and waits for every ' +
     'rollout. Flags: `--context`, `--namespace` (default: the workspace directory name), ' +
     '`--registry`, `--tag`, `--timeout` (default `120s`), `--build-arg`, `--network`, and `--pull-secret <name>` (repeatable; an existing registry Secret in the namespace).',
 )}
@@ -441,7 +441,8 @@ ${wrapProse(
   '**By hand.** First create the namespace and each `<member>-env` Secret ' +
     '(`kubectl -n <namespace> create secret generic <member>-env ' +
     `--from-env-file=${K8S_DIR}/secrets/<member>/.env\`, from plain \`KEY=value\` lines: kubectl ` +
-    'keeps quotes and inline comments in a value and refuses `export`); deploy does both for you. ' +
+    'keeps quotes and inline comments in a value and refuses `export`); deploy does both, for each ' +
+    'member with secrets. ' +
     '`${NAMESPACE}` and `${WORKSPACE}` are placeholders, not shell variables: fill ' +
     'them in, or pipe the file through `envsubst`:',
 )}
