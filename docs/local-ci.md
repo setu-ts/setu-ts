@@ -1,10 +1,10 @@
 # Local CI runner
 
-This runner needs Linux and Docker. Since the move to GitLab (2026-12-02), and until GitLab CI
-exists, a full `pnpm run ci:local` on a merge request's head is part of the merge gate that
-`CLAUDE.md` ("The merge gate, until GitLab CI exists") lists; it does not cover every job the old
-GitHub workflow ran, so the gate names the others. The standard gates remain: `pnpm run fmt:check`,
-`pnpm run lint`, `pnpm run check`, `pnpm test:coverage` and `pnpm run test:tooling:coverage`.
+This runner needs Linux and Docker. It runs CI's static, CLI, messaging, packages and tooling shards
+in containers, so a branch can be checked before its push; GitHub CI on the PR is the merge gate
+(`CLAUDE.md`, "The merge gate"), and it also runs the jobs this runner leaves out. The standard
+gates remain: `pnpm run fmt:check`, `pnpm run lint`, `pnpm run check`, `pnpm test:coverage` and
+`pnpm run test:tooling:coverage`.
 
 On Linux with Docker, Node 24 and pnpm 12.11.2, install the frozen host dependencies, then run:
 

@@ -1,0 +1,58 @@
+# Keeps the GitLab mirror (gitlab.com/dkpaul911/setu-ts) in step with GitHub. Only `develop`, `main`
+# and release tags are mirrored, one ref per run: the ref this push moved. Feature branches stay on
+# GitHub. The push is never forced, so a ref GitLab holds that GitHub does not reach fails the job
+# rather than being overwritten.
+#
+# Setup (maintainer): a GitLab deploy key with write access, its private half stored here as the
+# `GITLAB_MIRROR_SSH_KEY` secret, and the key selected under "Allowed to push and merge" for
+# `develop` and `main` in GitLab's protected-branch settings.
+name: Mirror to GitLab
+
+on:
+  push:
+    branches: [main, develop]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  # One run per ref at a time, in push order: a later push waits rather than racing an earlier one.
+  group: mirror-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: Push to GitLab
+    if: github.repository == 'setu-ts/setu-ts' && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Push the ref
+        env:
+          GITLAB_MIRROR_SSH_KEY: ${{ secrets.GITLAB_MIRROR_SSH_KEY }}
+          # GitLab.com's published ED25519 host key (docs.gitlab.com/user/gitlab_com, SSH known_hosts
+          # entries); fingerprint SHA256:eUXGGm1YGsMAS7vkcx6JOJdOGHPem5gQp4taiCfCLB8.
+          GITLAB_KNOWN_HOST: gitlab.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAfuCHKVTjquxvt6CM6tdG4SLp1Btn/nOeHHE5UOzRdf
+        run: |
+          set -euo pipefail
+          if [ -z "$GITLAB_MIRROR_SSH_KEY" ]; then
+            echo "::error::The GITLAB_MIRROR_SSH_KEY secret is not set; nothing was mirrored."
+            exit 1
+          fi
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$GITLAB_MIRROR_SSH_KEY" > ~/.ssh/gitlab_mirror
+          chmod 600 ~/.ssh/gitlab_mirror
+          printf '%s\n' "$GITLAB_KNOWN_HOST" > ~/.ssh/known_hosts
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/gitlab_mirror -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+          # A tag is pushed as itself, so an annotated release tag keeps its annotation; a branch as
+          # the commit this push moved it to.
+          case "$GITHUB_REF" in
+            refs/tags/*) source="$GITHUB_REF" ;;
+            *) source="$GITHUB_SHA" ;;
+          esac
+          git push git@gitlab.com:dkpaul911/setu-ts.git "${source}:${GITHUB_REF}"

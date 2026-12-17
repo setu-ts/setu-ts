@@ -990,27 +990,24 @@ Closes #123
 
 ### 15.3 No Direct Commits to Main or Develop
 
-- All changes go through merge requests on GitLab (`origin` = `gitlab.com/dkpaul911/setu-ts` since
-  2026-12-02; the GitHub repository is read-only history, and "PR" in this document means a merge
-  request). Merge requests target `develop`, the integration branch, except release and hotfix merge
-  requests, which target `main`. Open one with the push itself:
-  `git push -o merge_request.create -o merge_request.target=develop origin <branch>`
-  (`merge_request.target=main` for a release or hotfix), and set its description with
-  `glab mr update <N> -R dkpaul911/setu-ts --description …`. Reference a merge request as `!N`.
-- A merge request into `develop` is squash-merged (CLAUDE.md, "Two long-lived branches", has the
-  exact `glab mr merge` command, whose `--message` must keep GitLab's `See merge request` line): it
-  lands as one squash commit, titled with the merge request title in conventional-commit form, plus
-  the merge commit. A release or hotfix merge request into `main`, and every back-merge from `main`
-  into `develop`, merges with a merge commit and is never squashed, because those carry the history
-  `develop` and `main` share (maintainer decision 2026-12-03).
+- All changes go through pull requests on GitHub (`origin` = `github.com/setu-ts/setu-ts`). PRs
+  target `develop`, the integration branch, except release and hotfix PRs, which target `main`:
+  `gh pr create --base develop` (`--base main` for a release or hotfix). Reference a PR as `#N`. The
+  merge requests of 2026-12-02 to 2026-12-17, when the repository lived on GitLab, are referenced as
+  `!N`; GitLab is now a mirror of `develop`, `main` and the release tags, pushed by
+  `.github/workflows/mirror.yml`.
+- A PR into `develop` is squash-merged (CLAUDE.md, "Two long-lived branches", has the exact
+  `gh pr merge` command): it lands as one commit, titled with the PR title in conventional-commit
+  form and GitHub's `(#N)` suffix. A release or hotfix PR into `main`, and every back-merge from
+  `main` into `develop`, merges with a merge commit and is never squashed, because those carry the
+  history `develop` and `main` share (maintainer decisions 2026-12-03 and 2026-12-17).
 - `main` holds only the last release: it changes only through a release or hotfix PR, merged with a
   merge commit, and every merge into it is followed by a back-merge PR from `main` into `develop`.
 - `plans/` and `ROADMAP.md` never reach `main`. A release branch removes them in its last commit,
-  the merge gate refuses a merge request into `main` whose tree holds either, and the back-merge
-  restores them on `develop` (`docs/releasing.md`, "Keep plans and the roadmap off `main`").
+  the merge gate refuses a PR into `main` whose tree holds either, and the back-merge restores them
+  on `develop` (`docs/releasing.md`, "Keep plans and the roadmap off `main`").
 - No direct commits to `develop`, `main` or `master`.
-- All merge requests require review and the merge gate (CLAUDE.md, "The merge gate, until GitLab CI
-  exists") to pass.
+- All PRs require review and the merge gate (CLAUDE.md, "The merge gate") to pass.
 
 ### 15.4 Every New Task Starts in a New Worktree
 
@@ -1073,12 +1070,11 @@ to Prettier and ESLint. Never put one in `/tmp` or beside the repository. Remove
 ### 16.5 Responding to Automated Review Comments
 
 **Applies to every AI agent working this repository — Claude Code, ChatGPT/Codex, Roo Code, and any
-future one.** On GitLab, CodeRabbit's findings arrive from its CLI before the push, not as merge
-request comments, and each is answered in the branch's ledger (§16.7): fixed with its commit,
-refuted or declined with the evidence, deferred with the owning milestone. Rules 2–4 and 6 below
-apply to those answers unchanged. Rule 1 applies to any review comment a person or bot leaves on a
-merge request line: answer it in its own thread in the GitLab web view. The GitHub history (up to PR
-#622) used inline review comments for both.
+future one.** CodeRabbit's findings arrive from its CLI before the push, not as PR comments, and
+each is answered in the branch's ledger (§16.7): fixed with its commit, refuted or declined with the
+evidence, deferred with the owning milestone. Rules 2–4 and 6 below apply to those answers
+unchanged. Rule 1 applies to any review comment a person or bot (the code-quality bot included)
+leaves on a PR line.
 
 1. **Reply to each comment individually, in its own thread**, not in one summary comment on the PR.
    A finding is anchored to a line; its resolution belongs on that line, where the next reader —
@@ -1086,7 +1082,6 @@ merge request line: answer it in its own thread in the GitLab web view. The GitH
    back onto N threads by hand, and it leaves each thread visibly unanswered.
 
    ```bash
-   # GitHub history only (up to PR #622); on GitLab, reply in the thread in the web view:
    gh api repos/<owner>/<repo>/pulls/<pr>/comments/<comment-id>/replies -f body='…'
    ```
 
@@ -1136,9 +1131,9 @@ Reviewers must verify:
 ### 16.7 CodeRabbit Reviews Before the Push, Through Its CLI
 
 **Applies to every AI agent working this repository — Claude Code, ChatGPT/Codex, Roo Code, and any
-future one.** On GitLab, CodeRabbit never reviews a merge request: `.coderabbit.yaml` keeps
-`auto_review.enabled: false`, and no review is requested on the merge request. CodeRabbit reviews
-the branch locally, before each push, through its CLI, run from the workspace root:
+future one.** CodeRabbit never reviews a PR: `.coderabbit.yaml` keeps `auto_review.enabled: false`,
+and no `@coderabbitai review` is requested. CodeRabbit reviews the branch locally, before each push,
+through its CLI, run from the workspace root:
 
 ```bash
 coderabbit review --agent --committed --base-commit "$(git merge-base HEAD origin/develop)"
@@ -1174,17 +1169,16 @@ bun ~/Projects/setu-review/skills/code-review/scripts/cr_cli.ts summary   # into
    all be covered within the limit, split the change into smaller branches. A clean area run ends
    CodeRabbit on the whole branch (item 2), so the areas after it get no CLI review: a change too
    large for one run is better split into smaller branches than into areas.
-5. **The record.** The merge request description carries the findings table (`cr_cli.ts summary`, or
-   the same table written by hand without the wrapper: each finding, its severity, where, and its
-   outcome), so every finding and its outcome is visible on GitLab; on the maintainer's machine the
-   review system also scores the branch from the ledger after it merges.
+5. **The record.** The PR description carries the findings table (`cr_cli.ts summary`, or the same
+   table written by hand without the wrapper: each finding, its severity, where, and its outcome),
+   so every finding and its outcome is visible on the PR; on the maintainer's machine the review
+   system also scores the branch from the ledger after it merges.
 
 **Why the CLI.** GitHub flagged the `setu-ts` organisation on 2026-11-29 after 48 workflow runs in
 one day, caused by pushing each small fix after a review. Reviewing before the push means one push
-per review round, and CodeRabbit's review of a private GitLab project would need a paid plan.
-Feedback on a merge request, from a person or a later review, starts a new round: fix it as local
-commits, review the new head (our passes, then the CLI until clean, unless a run already returned no
-findings), and push once.
+per review round, and so one CI run per round. Feedback on a PR, from a person or a later review,
+starts a new round: fix it as local commits, review the new head (our passes, then the CLI until
+clean, unless a run already returned no findings), and push once.
 
 ## 17. Violation Handling
 

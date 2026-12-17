@@ -75,8 +75,8 @@ failed targeted run is authoritative. Select members with `pnpm test:coverage cl
 `pnpm run test:coverage:pkg cli runtime`; use the member basename or its workspace path. Running
 without selections measures every member.
 
-The [local CI runner](docs/local-ci.md) requires Linux + Docker. Until the project has hosted CI on
-GitLab, a full `ci:local` run is part of every merge request's merge gate (`CLAUDE.md`).
+The [local CI runner](docs/local-ci.md) requires Linux + Docker. Run it before you push, so the PR's
+GitHub CI run, which is the merge gate (`CLAUDE.md`), is not the first time the suites run.
 
 Changes to a published package also require its documented coverage and publish checks. See
 [AI_GUIDELINES.md](AI_GUIDELINES.md) for the complete engineering requirements that apply once a

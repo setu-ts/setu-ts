@@ -23,6 +23,7 @@ import {
   mergedPullRequests,
   parseMergeCommit,
   parseMergeSubject,
+  parseSquashSubject,
   requiredToken,
   runGit,
   splitSections,
@@ -324,6 +325,87 @@ describe('GitLab merge requests', () => {
   });
 });
 
+describe('GitHub squash merges', () => {
+  it('reads the PR number and title from a squash subject, and nothing else', () => {
+    expect(parseSquashSubject('feat: HTTP, protocols and observability (M150) (#640)')).toEqual({
+      number: 640,
+      branch: '',
+      title: 'feat: HTTP, protocols and observability (M150)',
+    });
+    expect(parseSquashSubject('fix(sdk): retry once')).toBeNull();
+    expect(parseSquashSubject('fix(sdk): see #640 for the cause')).toBeNull();
+    expect(parseSquashSubject('fix(sdk): retry once (#640) again')).toBeNull();
+  });
+
+  it('reads a milestone from the title, and asks any other squash for its `#N`', () => {
+    const squash = (title: string, paths: readonly string[]): MergedPullRequest => ({
+      number: 640,
+      branch: '',
+      title,
+      changedPaths: paths,
+    });
+    expect(requiredToken(squash('feat: protocols (M150)', []))).toBe('M150');
+    expect(requiredToken(squash('feat: split part (M111e1)', []))).toBe('M111e1');
+    expect(requiredToken(squash('fix: retry once', ['packages/sdk/src/client.ts']))).toBe('#640');
+    expect(requiredToken(squash('fix: retry once', ['docs/cli.md']))).toBeNull();
+    // Only a bare `(M<id>)` names the milestone; a prose mention does not.
+    expect(
+      requiredToken(squash('fix: an M143h follow-up (M143h review)', ['packages/sdk/src/a.ts'])),
+    ).toBe('#640');
+  });
+
+  it('names a squash PR by its title in a finding, having no branch', () => {
+    const result = checkChangelogPrs(CHANGELOG, '0.14.0', [
+      {
+        number: 640,
+        branch: '',
+        title: 'fix: retry once',
+        changedPaths: ['packages/sdk/src/a.ts'],
+      },
+    ]);
+    expect(describeFindings(result)[0]).toContain('PR #640 (fix: retry once)');
+  });
+
+  it("lists squash commits after merges, one PR per number with every commit's paths", async () => {
+    const calls: string[][] = [];
+    const git = (args: readonly string[]): Promise<string> => {
+      calls.push([...args]);
+      if (args[0] === 'tag') return Promise.resolve('');
+      if (args[0] === 'describe') return Promise.resolve('v0.13.0\n');
+      if (args[0] === 'log' && args[1] === '--merges') return Promise.resolve('');
+      if (args[0] === 'log') {
+        return Promise.resolve(
+          [
+            'aaa\x1ffeat: protocols (M150) (#640)',
+            'bbb\x1ffix(sdk): retry once (#641)',
+            'ccc\x1fchore: a branch commit with no number',
+            'ddd\x1ffix(sdk): the same fix, a second commit (#641)',
+            '',
+          ].join('\n'),
+        );
+      }
+      if (args[0] === 'diff') return Promise.resolve(`packages/${args[3]}/src/a.ts\n`);
+      throw new Error(`unexpected git ${args.join(' ')}`);
+    };
+    const { merged } = await mergedPullRequests(git);
+    expect(merged).toEqual([
+      {
+        number: 640,
+        branch: '',
+        title: 'feat: protocols (M150)',
+        changedPaths: ['packages/aaa/src/a.ts'],
+      },
+      {
+        number: 641,
+        branch: '',
+        title: 'fix(sdk): retry once',
+        changedPaths: ['packages/bbb/src/a.ts', 'packages/ddd/src/a.ts'],
+      },
+    ]);
+    expect(calls).toContainEqual(['log', '--no-merges', '--format=%H%x1f%s', 'v0.13.0..HEAD']);
+  });
+});
+
 describe('mergedPullRequests (git seam)', () => {
   it('lists PRs merged since the previous tag with their changed paths', async () => {
     const calls: string[][] = [];
@@ -482,5 +564,67 @@ describe('runGit (real subprocess)', () => {
     await expect(
       runGit(['rev-parse', '--verify', 'refs/heads/no-such-branch-ever']),
     ).rejects.toThrow('git rev-parse --verify refs/heads/no-such-branch-ever failed');
+  });
+});
+
+describe('a GitHub squash merge into develop (real git)', () => {
+  it('counts the PR by its `(#N)` subject, with the paths of that one commit', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'changelog-github-squash-'));
+    const env: NodeJS.ProcessEnv = Object.fromEntries(
+      Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')),
+    );
+    env['GIT_CONFIG_NOSYSTEM'] = '1';
+    env['GIT_CONFIG_GLOBAL'] = '/dev/null';
+    const git = async (args: readonly string[]): Promise<string> => {
+      const output = await run(
+        'git',
+        [
+          '-C',
+          dir,
+          '-c',
+          'user.name=Fixture',
+          '-c',
+          'user.email=fixture@example.invalid',
+          '-c',
+          'commit.gpgsign=false',
+          '-c',
+          'tag.gpgsign=false',
+          '-c',
+          'core.hooksPath=/dev/null',
+          ...args,
+        ],
+        { env },
+      );
+      if (output.code !== 0) throw new Error(`git ${args.join(' ')}: ${output.stderr}`);
+      return output.stdout;
+    };
+    try {
+      await git(['init', '-q', '-b', 'develop']);
+      await writeFile(join(dir, 'README.md'), 'x\n');
+      await git(['add', '.']);
+      await git(['commit', '-q', '-m', 'chore: start']);
+      await git(['tag', 'v0.13.0']);
+      // GitHub's squash: one commit on develop titled `<PR title> (#N)`, and no merge commit.
+      await mkdir(join(dir, 'packages/sdk/src'), { recursive: true });
+      await writeFile(join(dir, 'packages/sdk/src/client.ts'), 'export {};\n');
+      await git(['add', '.']);
+      await git(['commit', '-q', '-m', 'fix(sdk): retry once (#641)']);
+
+      const { merged } = await mergedPullRequests(git);
+      expect(merged).toEqual([
+        {
+          number: 641,
+          branch: '',
+          title: 'fix(sdk): retry once',
+          changedPaths: ['packages/sdk/src/client.ts'],
+        },
+      ]);
+      const named = checkChangelogPrs(CHANGELOG.replace('(#412)', '(#641)'), '0.14.0', merged);
+      expect(named.findings).toEqual([]);
+      const unnamed = checkChangelogPrs(CHANGELOG, '0.14.0', merged);
+      expect(unnamed.findings.map((f) => f.expectedToken)).toEqual(['#641']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
