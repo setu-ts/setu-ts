@@ -103,7 +103,7 @@ export async function memberEnvProblem(
  * @param problem - Why the manifest could not be used
  * @returns EXIT_ERROR
  */
-function reportManifestProblem(
+export function reportManifestProblem(
   deps: ICheckDependencies,
   dir: string,
   problem: WorkspaceManifestProblem,
