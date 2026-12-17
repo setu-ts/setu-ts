@@ -286,6 +286,31 @@ and the gate that checks it. D1 and D2 were decided by the maintainer on 2026-12
   grep) reads the page that now holds the text; `website` `DOCS_NAV` lists the pages and the website
   build passes.
 
+### 3.11 Package READMEs and long guides (maintainer request, 2026-12-17)
+
+- **Decision:** (maintainer, 2026-12-17: option B, everything on this branch, Claude inline, after
+  pieces A and B are reviewed)
+  - **Order.** The 28 package READMEs whose first `##` section is a feature added at the top (most
+    by M150, 8ab458817) are reordered so each opens with what the package is, then install and a
+    first example; each moved section goes to its topic. A `check:docs` rule refuses a README whose
+    `##` sections place anything but an overview, "why", "when to use it" or a trust warning before
+    the install section, with a test that fails on a misplaced section and passes on the fixed tree.
+  - **Contents list.** `website/src/layouts/DocsLayout.astro` opens "On this page" by default.
+  - **The three largest READMEs** (database 21k words, messaging 18k, auth 16.5k): each README keeps
+    the overview, install, a first example, the options table and a section index; the topic
+    material moves, text kept, to website guide pages `docs/<package>-<topic>.md` listed in
+    `DOCS_NAV`, and the README links to them. Paragraphs over 120 words in the moved text are split
+    where a sentence boundary allows, without changing what they say.
+  - **`docs/deployment.md`** gets the same treatment as the CLI guide: a short path through "deploy
+    a scaffolded project" first, and reference detail moved to closing "Details" sections.
+- **Why:** the survey (side notes `m143n-docs-survey.md`): 28 READMEs open on an advanced feature,
+  and three package pages are each as long as the CLI guide.
+- **Test home:** the new `check:docs` rule and its test in `test/docs-gate.test.ts`;
+  `package-readme-fence-compiler.test.ts` counts move with their fences, and the new guide pages
+  join `GUIDES` with theirs; every script or test reading a moved section by path or heading follows
+  it (grep each moved heading across `scripts/`, `test/` and `packages/*/test` first); `check:docs`
+  links and anchors; the website build.
+
 ## 4. Exported surface — every symbol names its consumer
 
 **Breaking for implementors:** none.
