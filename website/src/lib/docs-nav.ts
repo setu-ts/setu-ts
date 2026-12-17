@@ -35,6 +35,13 @@ export const DOCS_NAV: DocsNavGroup[] = [
     label: 'Tooling',
     items: [
       { slug: 'cli', label: 'CLI — setu' },
+      { slug: 'cli-scaffolding', label: 'CLI: scaffolding' },
+      { slug: 'cli-generate', label: 'CLI: generating code' },
+      { slug: 'cli-add', label: 'CLI: adding packages' },
+      { slug: 'cli-workspaces', label: 'CLI: workspaces' },
+      { slug: 'cli-check', label: 'CLI: wiring check' },
+      { slug: 'cli-build', label: 'CLI: builds and clients' },
+      { slug: 'cli-agents', label: 'CLI: agent briefs' },
       { slug: 'react-router-dev', label: 'React Router dev mode' },
     ],
   },

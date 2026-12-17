@@ -5,18 +5,17 @@
  *
  * @module
  */
-import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import { MEMBER_NAME_RULE } from '../../src/workspace/manifest.ts';
+import { CLI_GUIDE, readRepoDocument } from '../fixtures/cli-guide.ts';
 
-const ROOT = new URL('../../../../', import.meta.url);
 const cache = new Map<string, Promise<string>>();
 
 /** Reads one repository document with whitespace normalized for prose assertions. */
 async function document(path: string): Promise<string> {
   let pending = cache.get(path);
   if (pending === undefined) {
-    pending = readFile(new URL(path, ROOT), 'utf8').then((text) => text.replace(/\s+/g, ' '));
+    pending = readRepoDocument(path).then((text) => text.replace(/\s+/g, ' '));
     cache.set(path, pending);
   }
   return await pending;
@@ -52,7 +51,7 @@ describe('M143d workspace documentation claims', () => {
   });
 
   it('documents root sync, the member deploy contract, manifest name, pod Services and discoveryOptions', async () => {
-    for (const path of ['docs/cli.md', 'packages/cli/README.md', 'PUBLIC_API.md']) {
+    for (const path of [CLI_GUIDE, 'PUBLIC_API.md']) {
       expect(await document(path), path).toContain('At a workspace root, `setu sync`');
     }
     const api = await document('PUBLIC_API.md');
@@ -80,7 +79,7 @@ describe('M143d workspace documentation claims', () => {
   });
 
   it('scopes unknown deploy warnings to every command that rewrites or deploys workspace files', async () => {
-    for (const path of ['docs/cli.md', 'docs/deployment.md', 'PUBLIC_API.md']) {
+    for (const path of [CLI_GUIDE, 'docs/deployment.md', 'PUBLIC_API.md']) {
       const text = await document(path);
       expect(text, path).toContain(
         'one warning per unknown key, per run, from the commands that rewrite or deploy workspace files',
@@ -102,13 +101,13 @@ describe('M143d workspace documentation claims', () => {
   });
 
   it('documents that a memory request may not exceed its effective memory limit', async () => {
-    for (const path of ['docs/cli.md', 'docs/deployment.md', 'PUBLIC_API.md']) {
+    for (const path of [CLI_GUIDE, 'docs/deployment.md', 'PUBLIC_API.md']) {
       expect(await document(path), path).toContain('at most the effective `resources.memoryLimit`');
     }
   });
 
   it('documents a Deployment and two Services per member', async () => {
-    for (const path of ['docs/cli.md', 'docs/deployment.md', 'PUBLIC_API.md']) {
+    for (const path of [CLI_GUIDE, 'docs/deployment.md', 'PUBLIC_API.md']) {
       const text = await document(path);
       expect(text.toLowerCase(), path).toContain('a deployment and two services per member');
       expect(text, path).toContain('`<member>-pods`');
@@ -151,7 +150,7 @@ describe('M143d workspace documentation claims', () => {
   });
 
   it('does not describe hand-edited members.yaml as deploy input', async () => {
-    for (const path of ['docs/deployment.md', 'packages/cli/README.md']) {
+    for (const path of ['docs/deployment.md', CLI_GUIDE]) {
       expect(await document(path), path).not.toContain('a hand-edited one');
     }
   });
@@ -185,7 +184,7 @@ describe('M143d workspace documentation claims', () => {
   });
 
   it('documents the combined Compose and Docker slug grammar', async () => {
-    for (const path of ['docs/cli.md', 'docs/deployment.md', 'PUBLIC_API.md']) {
+    for (const path of [CLI_GUIDE, 'docs/deployment.md', 'PUBLIC_API.md']) {
       const text = await document(path);
       expect(text, path).toContain('single `_`');
       expect(text, path).toContain('double `__`');
@@ -210,7 +209,7 @@ describe('M143d workspace documentation claims', () => {
     ]) {
       expect(api, claim).toContain(claim);
     }
-    for (const path of ['docs/cli.md', 'docs/deployment.md', 'docs/upgrading.md', 'CHANGELOG.md']) {
+    for (const path of [CLI_GUIDE, 'docs/deployment.md', 'docs/upgrading.md', 'CHANGELOG.md']) {
       const text = await document(path);
       expect(text, path).not.toContain('signed decimal');
       expect(text, path).toContain('2147483647');
@@ -230,7 +229,7 @@ describe('M143d workspace documentation claims', () => {
       '| `readiness.periodSeconds` / `liveness.periodSeconds` | An integer from 1 through 2147483647.',
     );
     expect(deployment).toContain('| `healthcheck.retries` | An integer from 1 through 2147483647.');
-    expect(await document('docs/cli.md')).toContain(
+    expect(await document(CLI_GUIDE)).toContain(
       'and only string literals in them; a topic held in a constant or built at run time is not',
     );
   });
@@ -243,13 +242,13 @@ describe('M143d workspace documentation claims', () => {
   });
 
   it('describes deploy drift as the refusal reached before image and placeholder checks', async () => {
-    const readme = await document('packages/cli/README.md');
+    const readme = await document(CLI_GUIDE);
     expect(readme).toContain("does not match the manifest's render; run `setu sync`");
     expect(readme).not.toContain('is refused, with the lines to add');
   });
 
   it('describes workspace-root regeneration in every sync synopsis', async () => {
-    for (const path of ['PUBLIC_API.md', 'docs/cli.md', 'packages/cli/README.md']) {
+    for (const path of ['PUBLIC_API.md', CLI_GUIDE]) {
       expect(await document(path), path).toContain('workspace files');
     }
     const api = await document('PUBLIC_API.md');
@@ -263,7 +262,7 @@ describe('M143d workspace documentation claims', () => {
   });
 
   it("documents adopt's move/write overlap refusal", async () => {
-    for (const path of ['packages/cli/README.md']) {
+    for (const path of [CLI_GUIDE]) {
       const text = await document(path);
       expect(text, path).toContain('move/write overlap');
       expect(text, path).toContain('exit 1');
@@ -282,7 +281,7 @@ describe('M143d workspace documentation claims', () => {
   });
 
   it('checks logical and physical member paths without refusing an ancestor link', async () => {
-    const cli = await document('docs/cli.md');
+    const cli = await document(CLI_GUIDE);
     expect(cli).toContain('logical working directory');
     expect(cli).toContain('physical `--dir` target');
     expect(cli).toContain('ancestor above the workspace');

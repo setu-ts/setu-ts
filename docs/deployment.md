@@ -833,7 +833,7 @@ setu workspace deploy --registry registry.example.com/acme --namespace acme \
 - On a non-kind context without `--pull-secret`, deploy prints a hint; a public registry needs none.
 
 For the full set of flags see
-[`setu workspace build` and `setu workspace deploy`](./cli.md#workspace-images-setu-workspace-build-and-setu-workspace-deploy).
+[`setu workspace build` and `setu workspace deploy`](./cli-workspaces.md#workspace-images-setu-workspace-build-and-setu-workspace-deploy).
 
 ### The default Node workspace image
 

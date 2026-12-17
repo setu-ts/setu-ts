@@ -123,7 +123,22 @@ export const TOOLCHAIN_PROSE_RULES: ToolchainProseRules = {
       reason: 'Commands emitted for or exercised against supported Deno projects.',
     },
     {
-      path: 'docs/cli.md',
+      path: 'docs/cli-scaffolding.md',
+      category: 'deno-target',
+      reason: 'Commands emitted for or exercised against supported Deno projects.',
+    },
+    {
+      path: 'docs/cli-add.md',
+      category: 'deno-target',
+      reason: 'Commands emitted for or exercised against supported Deno projects.',
+    },
+    {
+      path: 'docs/cli-workspaces.md',
+      category: 'deno-target',
+      reason: 'Commands emitted for or exercised against supported Deno projects.',
+    },
+    {
+      path: 'docs/cli-check.md',
       category: 'deno-target',
       reason: 'Commands emitted for or exercised against supported Deno projects.',
     },
@@ -162,11 +177,6 @@ export const TOOLCHAIN_PROSE_RULES: ToolchainProseRules = {
         'Names swagger-ui-dist, a third-party npm package whose deno.json import keeps the ' +
         'required npm: prefix.',
       allowNpmRef: true,
-    },
-    {
-      path: 'packages/cli/README.md',
-      category: 'deno-target',
-      reason: 'Commands emitted for or exercised against supported Deno projects.',
     },
     {
       path: 'packages/cli/src/app-loader.ts',

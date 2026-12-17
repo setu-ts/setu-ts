@@ -13352,13 +13352,13 @@ Deno uses file-level format/lint ignores. `--check` compares the same generated 
 writes: 0 current, 1 missing/stale/load failure, with the first differing line for drift. Workspace
 roots refuse with member guidance. `setu add sdk` adds `client` and `client:check` scripts/tasks
 without replacing existing entries or changing `check`. See
-[typed client generation](docs/cli.md#typed-client-setu-client).
+[typed client generation](docs/cli-build.md#typed-client-setu-client).
 
 `setu credentials init [--file <path>] [--key-name <name>] [--dir <path>] [--dry-run]` creates the
 encrypted credentials file `SecretsPlugin({ provider: 'credentials-file' })` reads and writes its
 key into the project's dotenv file (printing it once, only when the project loads none), with the
 `SecretsPlugin` registration line; an existing file is refused and never overwritten. See
-[encrypted credentials](docs/cli.md#encrypted-credentials-setu-credentials-init).
+[encrypted credentials](docs/cli-build.md#encrypted-credentials-setu-credentials-init).
 
 `setu build [--dir <path>] [--dry-run]` checks CLI wiring and bundles one Node project or workspace
 member into dist/main.js and a source map (none with `SETU_SOURCE_MAPS=off`), plus
@@ -13367,7 +13367,7 @@ packages remain external; runtime devDependency imports fail with the importing 
 checks and reports without bundling or writing. Workspace roots and non-Node targets refuse with
 exit 2; build failures exit 1. Generated Node build scripts type-check before invoking this command;
 production start runs the bundle. Use start:dev and start:debug for development. See
-[CLI build](docs/cli.md#production-build-setu-build).
+[CLI build](docs/cli-build.md#production-build-setu-build).
 
 Every socket-target scaffold includes `test/app.test.ts`: it starts the application's own
 composition through `createTestApplication()` from `test/support/app.ts`, checks its smoke-test

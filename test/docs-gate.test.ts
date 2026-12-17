@@ -2611,7 +2611,7 @@ describe('documentation gate — which runtimes host a workspace', () => {
   // changed and the prose has to be checked by hand.
   const DOCUMENTS_STATING_THE_SET: readonly string[] = [
     'PUBLIC_API.md — "Monorepo workspaces" opener, the refusals table, "Node and Bun workspaces"',
-    'docs/cli.md — "Monorepos" opener and "Refusals"',
+    'docs/cli-workspaces.md — "Monorepos" opener and "Refusals"',
     'ARCHITECTURE.md — the CLI "Rules" row',
   ];
 

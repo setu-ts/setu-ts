@@ -274,8 +274,16 @@ and the gate that checks it. D1 and D2 were decided by the maintainer on 2026-12
   topic pages beside it (`docs/cli-*.md`: scaffolding, generating code, workspaces, checks and
   builds, agent briefs, and a reference holding flags, the finding table and exit codes). Each page
   leads with the common commands; refusal rules and edge cases move to a closing "Details" section
-  of the same page. The website's "On this page" list opens by default. `packages/cli/README.md`
-  keeps install, a quick start and the command table, and links to the website pages for the rest.
+  of the same page. The website's "On this page" list opens by default. **As built:** eight pages —
+  the overview (install, quick start, command table, options, exit codes, not yet supported, and
+  interrupts and rollback under Details), `cli-scaffolding`, `cli-generate`, `cli-add` (the
+  `setu add` text, which sat inside the agent-briefs section), `cli-workspaces`, `cli-check` (the
+  finding table stays beside the check it documents, under `### Findings`), `cli-build` and
+  `cli-agents`. The README's own sections move in verbatim where the guide lacked them, and two
+  stale README lines are corrected on the way (`setu add` prompts too; the CLI generates no root
+  module, but an application may pass one). The contents list opens on wide screens only: on a phone
+  it is an overlay. `packages/cli/README.md` keeps install, a quick start and the command table, and
+  links to the website pages for the rest.
 - **Why:** one 23,100-word page with 37 paragraphs over 120 words, opening on `setu client`, is the
   barrier; NestJS and Angular split their CLI documentation by task.
 - **Test home:** `check:docs` (anchors and links into the new pages, rewritten in the same commit);

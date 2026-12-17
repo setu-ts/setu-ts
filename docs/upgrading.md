@@ -248,8 +248,8 @@ what this CLI renders (the heading's version stamp aside); `--strict` fails on i
 member briefs gain a `## Corrections` section and an `llms.txt` pointer, and the full-stack rules
 changed, so those briefs differ and `setu agents --check` exits `1` until `setu agents` rewrites
 them; that command has no silences. Under `setu check` you can instead silence W008 in
-`.setu-ts/check.json`; the [CI recipe](./cli.md#wiring-check-setu-check-and-setu-sync) runs with
-`--strict --no-silence`, so silences do not help there.
+`.setu-ts/check.json`; the [CI recipe](./cli-check.md#wiring-check-setu-check-and-setu-sync) runs
+with `--strict --no-silence`, so silences do not help there.
 
 ### `setu check` and `setu sync` stderr gain two pointer lines
 
@@ -2546,7 +2546,8 @@ RateLimit: "default";r=99;t=60
 **Who:** projects that register routes (`@setu-ts/cli`).
 
 A project that followed the guide without this change fails `setu check` (E014, E006, E003); the
-layout is in [the CLI guide](cli.md#controllers-and-domain-modules). A flat project switches once:
+layout is in [the CLI guide](cli-generate.md#controllers-and-domain-modules). A flat project
+switches once:
 
 ```bash
 setu g module orders --adopt-controllers

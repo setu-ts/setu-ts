@@ -196,7 +196,9 @@ const READMES: Readonly<Record<string, number>> = {
   // M119i: the last eight ungated READMEs move into the gated set with their
   // pinned counts; the UNGATED exemption is deleted, so this record is now
   // every package README on disk.
-  'packages/cli/README.md': 4,
+  // M143n: the CLI README is trimmed to install, commands and `runCli`; its other
+  // examples move to the CLI guide pages.
+  'packages/cli/README.md': 1,
   'packages/cloudflare-plugin/README.md': 11,
   'packages/cqrs-plugin/README.md': 2,
   // M148: +1 for the data-change-hooks subscription example.

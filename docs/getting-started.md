@@ -57,7 +57,7 @@ without the in-process Vite loop or hot module replacement.
 Production uses built output: Node runs `npm run build` then `npm start`; Bun runs `bun run build`
 then `bun run start`; Deno runs `deno task build` then `deno task start`. Workers ships with
 `npm run deploy`. See [React Router development](./react-router-dev.md#in-a-scaffolded-project) for
-the loop and [production builds](./cli.md#production-build-setu-build) for the service build.
+the loop and [production builds](./cli-build.md#production-build-setu-build) for the service build.
 
 ## Installation
 
@@ -262,9 +262,8 @@ ones.
 
 In a scaffolded project, `npx @setu-ts/cli add <name>` records the package in the manifest, adds its
 registration call to `setu.config.ts` (or, for a plugin the starter composes, prints the option to
-set), and prints the install command to run; see
-[Scaffolding and `setu add`](./cli.md#scaffolding-and-setu-add). The examples below show the
-registrations with their common options, as you write them by hand.
+set), and prints the install command to run; see [Adding packages](./cli-add.md). The examples below
+show the registrations with their common options, as you write them by hand.
 
 ### Logger Plugin
 

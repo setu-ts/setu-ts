@@ -110,31 +110,32 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     pseudocode: 0,
     skipped: 4,
   },
-  'docs/cli.md': {
-    // One more shell/tree fence than before M65: the domain-module section now
-    // shows the functional file set beside the class-based one. One more than
-    // that since M72: the broker-selection section carries one shell fence.
-    // One more since M114: the `--module` placement section shows a shell fence.
-    // Two more since M116: the `setu agents` section shows a shell fence and the
-    // reminder line `setu add` prints. One more since M119h: the symlinked-member
-    // refusal text fence. Three more since M118: the wiring-check section shows a
-    // shell fence, a text fence of its output and a JSON silence-file fence, and its
-    // re-audit added the pinned CI invocation as a fourth shell fence. One more
-    // since M117: the Redis-client section shows a shell fence. One fewer since the
-    // controllers redesign: one module tree serves both styles. site/--example adds one.
-    // One more since M131a: the Redis-arm `setu add` shell fence.
-    // One more since M129: the `setu client` shell fence.
-    // Two more since M131d: the `setu workspace build` and `deploy` shell fences.
-    // One more since M138: the `setu workspace broker` / `rpc` shell fence.
-    // One more since the credentials file: the `setu credentials init` shell fence.
-    // Two more since M144: the pointer-lines text fence and the `setu check --json`
-    // JSON example output in the wiring-check section.
-    total: 30,
+  'docs/cli-scaffolding.md': {
+    // Shell fences for examples, templates, runtimes, brokers and devtool, and the compiling devtool factory.
+    total: 7,
     ts: 1,
     compile: 1,
     external: 0,
     pseudocode: 0,
-    skipped: 29,
+    skipped: 6,
+  },
+  'docs/cli-workspaces.md': {
+    // Shell fences, a member tree, and one compiling transport module.
+    total: 8,
+    ts: 1,
+    compile: 1,
+    external: 0,
+    pseudocode: 0,
+    skipped: 7,
+  },
+  'docs/cli-build.md': {
+    // Shell fences for build, client, credentials and plugin commands, and the compiling plugin-command example.
+    total: 6,
+    ts: 1,
+    compile: 1,
+    external: 0,
+    pseudocode: 0,
+    skipped: 5,
   },
   'docs/plugin-architecture.md': {
     total: 17,
@@ -337,13 +338,17 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // M144: +2 skipped fences in docs/cli.md (the pointer-lines text fence and the
   // `setu check --json` JSON example output).
   // M143n: +1 compiling fence in docs/how-it-fits-together.md (the outbound
-  // propagation interceptor, V13-226).
-  total: 379,
-  ts: 276,
-  compile: 243,
+  // propagation interceptor, V13-226). M143n: docs/cli.md splits into eight pages,
+  // adding the overview's quick-start fence and the `setu add` page's fence (+2 skipped); the CLI
+  // README's adopt, workspace, devtool and plugin-command sections move in (+5 skipped, +2 compiling).
+  // The five shell-only pages (overview, generate, add, check, agents) leave the corpus,
+  // which holds guides with TypeScript fences (-18 skipped).
+  total: 370,
+  ts: 278,
+  compile: 245,
   external: 33,
   pseudocode: 0,
-  skipped: 103,
+  skipped: 92,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {

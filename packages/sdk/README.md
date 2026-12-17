@@ -443,7 +443,8 @@ scaffolds already register OpenApiPlugin. Output is marked as managed, formatted
 replaced only when its first line carries the CLI marker. `--check` never writes and exits 1 when
 the file is missing or stale. `--factory` and `--type-name` select the factory and interface names
 (`createApi` and `Api` by default). See the
-[CLI guide](https://setu-ts.dev/docs/cli/#typed-client-setu-client) for all options and bounds.
+[CLI guide](https://setu-ts.dev/docs/cli-build/#typed-client-setu-client) for all options and
+bounds.
 
 ```typescript
 import { createClient } from '@setu-ts/sdk';
