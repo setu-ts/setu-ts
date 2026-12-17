@@ -824,7 +824,7 @@ it('fails loudly when rendering the brief section throws unexpectedly', async ()
   await expect(h.run(['check'])).rejects.toThrow('unexpected devtool probe failure');
 });
 
-it('surfaces a filesystem failure reading the brief instead of silencing it', async () => {
+it('refuses an AGENTS.md it cannot read with a named error and exit 1, never a stack', async () => {
   const seed = {
     '/app/package.json': '{}',
     '/app/AGENTS.md': '<!-- setu-agents:begin -->\nx\n<!-- setu-agents:end -->\n',
@@ -833,7 +833,8 @@ it('surfaces a filesystem failure reading the brief instead of silencing it', as
     Object.assign(new Error("EACCES: permission denied, open '/app/AGENTS.md'"), {
       code: 'EACCES',
     });
-  // The first read is refused with an errno code: it surfaces.
+  const refusal = "Cannot read /app/AGENTS.md: EACCES: permission denied, open '/app/AGENTS.md'";
+  // The first read is refused with an errno code: a named refusal, not silence and not a throw.
   const deniedBase = createFakeFs(seed);
   const deniedReal = deniedBase.readFile.bind(deniedBase);
   const deniedFs = {
@@ -841,16 +842,21 @@ it('surfaces a filesystem failure reading the brief instead of silencing it', as
     readFile: (path: string) =>
       path === '/app/AGENTS.md' ? Promise.reject(deniedError()) : deniedReal(path),
   };
-  await expect(
-    runCli(['check'], {
-      fs: deniedFs,
-      cwd: '/app',
-      now: () => 0,
-      log: createRecorder().sink,
-      error: createRecorder().sink,
-    }),
-  ).rejects.toThrow('EACCES');
-  // The comparison's own re-read is refused the same way: it also surfaces.
+  const deniedErr = createRecorder();
+  const deniedLog = createRecorder();
+  const deniedCode = await runCli(['check'], {
+    fs: deniedFs,
+    cwd: '/app',
+    now: () => 0,
+    log: deniedLog.sink,
+    error: deniedErr.sink,
+  });
+  expect(deniedCode).toBe(1);
+  expect(deniedErr.lines).toEqual([refusal]);
+  // The rest of the project is still checked and summarized.
+  // A failing run never says there is nothing to check.
+  expect(deniedLog.lines).toEqual(['setu check: 0 error(s), 0 warning(s), 0 silenced in /app.']);
+  // The comparison's own re-read is refused the same way.
   const flakyBase = createFakeFs(seed);
   const flakyReal = flakyBase.readFile.bind(flakyBase);
   let reads = 0;
@@ -862,15 +868,165 @@ it('surfaces a filesystem failure reading the brief instead of silencing it', as
       return reads === 1 ? flakyReal(path) : Promise.reject(deniedError());
     },
   };
+  const flakyErr = createRecorder();
+  const flakyCode = await runCli(['check'], {
+    fs: flakyFs,
+    cwd: '/app',
+    now: () => 0,
+    log: createRecorder().sink,
+    error: flakyErr.sink,
+  });
+  expect(flakyCode).toBe(1);
+  expect(flakyErr.lines).toEqual([refusal]);
+  // Under --json the refusal stays on stderr, the document is still written,
+  // and the project keeps its entry.
+  const jsonErr = createRecorder();
+  const jsonLog = createRecorder();
+  const jsonCode = await runCli(['check', '--json'], {
+    fs: deniedFs,
+    cwd: '/app',
+    now: () => 0,
+    log: jsonLog.sink,
+    error: jsonErr.sink,
+  });
+  expect(jsonCode).toBe(1);
+  expect(jsonErr.lines).toEqual([refusal]);
+  expect(jsonLog.lines).toHaveLength(1);
+  const doc = JSON.parse(jsonLog.lines[0]!) as {
+    version: number;
+    projects: { dir: string; errors: number; findings: unknown[] }[];
+  };
+  expect(doc.version).toBe(1);
+  expect(doc.projects).toEqual([expect.objectContaining({ dir: '/app', errors: 0, findings: [] })]);
+});
+
+it('refuses a setu.workspace.json the filesystem will not read by name, and --json still writes its document', async () => {
+  const manifest = '/ws/setu.workspace.json';
+  const base = createFakeFs({
+    [manifest]: JSON.stringify({
+      version: 1,
+      runtime: 'node',
+      basePort: 3000,
+      transport: 'http',
+      members: [{ name: 'api', port: 3000 }],
+    }),
+    '/ws/apps/api/package.json': '{}',
+  });
+  const real = base.readFile.bind(base);
+  const fs = {
+    ...base,
+    readFile: (path: string) =>
+      path === manifest
+        ? Promise.reject(
+            Object.assign(new Error(`EACCES: permission denied, open '${manifest}'`), {
+              code: 'EACCES',
+            }),
+          )
+        : real(path),
+  };
+  const refusal = 'Cannot read /ws/setu.workspace.json (EACCES).';
+  for (const command of ['check', 'sync']) {
+    const err = createRecorder();
+    const code = await runCli([command], {
+      fs,
+      cwd: '/ws',
+      now: () => 0,
+      log: createRecorder().sink,
+      error: err.sink,
+    });
+    expect(code).toBe(1);
+    expect(err.lines).toEqual([refusal]);
+  }
+  const err = createRecorder();
+  const log = createRecorder();
+  const code = await runCli(['check', '--json'], {
+    fs,
+    cwd: '/ws',
+    now: () => 0,
+    log: log.sink,
+    error: err.sink,
+  });
+  expect(code).toBe(1);
+  expect(err.lines).toEqual([refusal]);
+  expect(log.lines).toHaveLength(1);
+  expect(JSON.parse(log.lines[0]!)).toEqual({ version: 1, projects: [] });
+});
+
+it('still throws a non-filesystem failure from the brief comparison', async () => {
+  const base = createFakeFs({
+    '/app/package.json': '{}',
+    '/app/AGENTS.md': '<!-- setu-agents:begin -->\nx\n<!-- setu-agents:end -->\n',
+  });
+  const real = base.readFile.bind(base);
+  let reads = 0;
+  const fs = {
+    ...base,
+    readFile: (path: string) => {
+      if (path !== '/app/AGENTS.md') return real(path);
+      reads += 1;
+      // No errno code: a programming error, which must not become a refusal.
+      return reads === 1 ? real(path) : Promise.reject(new Error('unexpected comparison failure'));
+    },
+  };
   await expect(
     runCli(['check'], {
-      fs: flakyFs,
+      fs,
       cwd: '/app',
       now: () => 0,
       log: createRecorder().sink,
       error: createRecorder().sink,
     }),
-  ).rejects.toThrow('EACCES');
+  ).rejects.toThrow('unexpected comparison failure');
+});
+
+it('refuses an unreadable workspace-root or member AGENTS.md with a named error and exit 1', async () => {
+  const brief = '<!-- setu-agents:begin -->\nx\n<!-- setu-agents:end -->\n';
+  const seed = {
+    '/ws/setu.workspace.json': JSON.stringify({
+      version: 1,
+      runtime: 'node',
+      basePort: 3000,
+      transport: 'http',
+      members: [{ name: 'api', port: 3000 }],
+    }),
+    '/ws/AGENTS.md': brief,
+    '/ws/apps/api/package.json': '{}',
+    '/ws/apps/api/AGENTS.md': brief,
+  };
+  const denied = new Set(['/ws/AGENTS.md', '/ws/apps/api/AGENTS.md']);
+  const base = createFakeFs(seed);
+  const real = base.readFile.bind(base);
+  const fs = {
+    ...base,
+    readFile: (path: string) =>
+      denied.has(path)
+        ? Promise.reject(
+            Object.assign(new Error(`EACCES: permission denied, open '${path}'`), {
+              code: 'EACCES',
+            }),
+          )
+        : real(path),
+  };
+  const memberRefusal =
+    "api: Cannot read /ws/apps/api/AGENTS.md: EACCES: permission denied, open '/ws/apps/api/AGENTS.md'";
+  const rootRefusal = "Cannot read /ws/AGENTS.md: EACCES: permission denied, open '/ws/AGENTS.md'";
+  for (const args of [['check'], ['check', '--json']]) {
+    const err = createRecorder();
+    const log = createRecorder();
+    const code = await runCli(args, {
+      fs,
+      cwd: '/ws',
+      now: () => 0,
+      log: log.sink,
+      error: err.sink,
+    });
+    expect(code).toBe(1);
+    expect(err.lines).toEqual([memberRefusal, rootRefusal]);
+    if (args.includes('--json')) {
+      const doc = JSON.parse(log.lines.at(-1)!) as { projects: { member?: string }[] };
+      expect(doc.projects.map((project) => project.member)).toEqual(['api']);
+    }
+  }
 });
 
 it('stays quiet when the brief resolves outside the project through a link', async () => {
