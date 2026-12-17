@@ -404,7 +404,7 @@ describe('GitHub squash merges', () => {
       }
       throw new Error(`unexpected git ${args.join(' ')}`);
     };
-    await expect(mergedPullRequests(git)).rejects.toThrow(
+    await expect(mergedPullRequests(git, '')).rejects.toThrow(
       /c368819f4 \("feat\(session-plugin\): add CSRF token field helper"\) was committed by GitHub/,
     );
   });
@@ -430,7 +430,7 @@ describe('GitHub squash merges', () => {
       if (args[0] === 'rev-list') revLists.push(args[1] ?? '');
       return Promise.resolve('aaa111222\n');
     };
-    await expect(mergedPullRequests(git)).rejects.toThrow(/commit aaa111222/);
+    await expect(mergedPullRequests(git, '')).rejects.toThrow(/commit aaa111222/);
     expect(revLists).toEqual([]);
   });
 
@@ -442,7 +442,7 @@ describe('GitHub squash merges', () => {
       if (args[0] === 'log') return Promise.resolve('d00d00d00aa\x1fnoreply@github.com\n');
       throw new Error(`unexpected git ${args.join(' ')}`);
     };
-    await expect(mergedPullRequests(git)).rejects.toThrow(/commit d00d00d00 \(""\)/);
+    await expect(mergedPullRequests(git, '')).rejects.toThrow(/commit d00d00d00 \(""\)/);
   });
 
   it('skips a web-editor commit GitHub made on a branch merged with a merge commit', async () => {
@@ -462,7 +462,7 @@ describe('GitHub squash merges', () => {
         return Promise.resolve('b930ce90caa\n');
       throw new Error(`unexpected git ${args.join(' ')}`);
     };
-    const { merged } = await mergedPullRequests(git);
+    const { merged } = await mergedPullRequests(git, '');
     expect(merged.map((pr) => pr.number)).toEqual([700]);
   });
 
@@ -488,7 +488,7 @@ describe('GitHub squash merges', () => {
       if (args[0] === 'diff') return Promise.resolve(`packages/${args[3]}/src/a.ts\n`);
       throw new Error(`unexpected git ${args.join(' ')}`);
     };
-    const { merged } = await mergedPullRequests(git);
+    const { merged } = await mergedPullRequests(git, '');
     expect(merged).toEqual([
       {
         number: 640,
@@ -542,7 +542,7 @@ describe('mergedPullRequests (git seam)', () => {
       }
       throw new Error(`unexpected git ${args.join(' ')}`);
     };
-    const { previousTag, merged } = await mergedPullRequests(git);
+    const { previousTag, merged } = await mergedPullRequests(git, '');
     expect(previousTag).toBe('v0.8.0');
     expect(merged).toEqual([
       pr(405, 'feat/m103-localization-plugin', ['packages/common/src/tokens.ts', 'CHANGELOG.md']),
@@ -557,8 +557,7 @@ describe('mergedPullRequests (git seam)', () => {
     expect(calls[0]).toEqual(['tag', '--points-at', 'HEAD', '--list', 'v*']);
     expect(calls[1]).toEqual(['describe', '--tags', '--abbrev=0', '--match', 'v*', 'HEAD']);
     expect(calls[2]).toEqual(['log', '--merges', '--format=%H%x1f%s%x1f%b%x1e', 'v0.8.0..HEAD']);
-    expect(calls[3]).toEqual(['log', '-1', '--format=%s', 'HEAD']);
-    expect(calls[4]).toEqual(['diff', '--name-only', 'aaa^1', 'aaa']);
+    expect(calls[3]).toEqual(['diff', '--name-only', 'aaa^1', 'aaa']);
   });
 
   it('describes from the parent when the release tag sits on HEAD (a tag-triggered run)', async () => {
@@ -574,7 +573,7 @@ describe('mergedPullRequests (git seam)', () => {
       if (args[0] === 'log') return Promise.resolve('');
       throw new Error(`unexpected git ${args.join(' ')}`);
     };
-    const { previousTag } = await mergedPullRequests(git);
+    const { previousTag } = await mergedPullRequests(git, '');
     expect(previousTag).toBe('v0.8.0');
     expect(calls[1]).toEqual(['describe', '--tags', '--abbrev=0', '--match', 'v*', 'HEAD^']);
     expect(calls[2]).toEqual(['log', '--merges', '--format=%H%x1f%s%x1f%b%x1e', 'v0.8.0..HEAD']);
@@ -582,7 +581,7 @@ describe('mergedPullRequests (git seam)', () => {
 
   it('fails loudly when no tag is reachable, naming the shallow-checkout remedy', async () => {
     const git = (): Promise<string> => Promise.reject(new Error('fatal: No names found'));
-    await expect(mergedPullRequests(git)).rejects.toThrow('fetch-depth: 0');
+    await expect(mergedPullRequests(git, '')).rejects.toThrow('fetch-depth: 0');
   });
 });
 
@@ -644,7 +643,7 @@ describe('a squash merge into develop (real git)', () => {
         'fix(sdk): retry once\n\nSee merge request dkpaul911/setu-ts!3',
       ]);
 
-      const { previousTag, merged } = await mergedPullRequests(git);
+      const { previousTag, merged } = await mergedPullRequests(git, '');
       expect(previousTag).toBe('v0.13.0');
       expect(merged).toEqual([
         {
@@ -727,7 +726,7 @@ describe('a GitHub squash merge into develop (real git)', () => {
         '-m',
         'Merge pull request #700 from setu-ts/fix/x',
       ]);
-      await expect(mergedPullRequests(git)).resolves.toMatchObject({ previousTag: 'v0.13.0' });
+      await expect(mergedPullRequests(git, '')).resolves.toMatchObject({ previousTag: 'v0.13.0' });
 
       // The PR's own CI run: GitHub checks out `Merge <head> into <base>` before the PR merges.
       await git(['checkout', '-q', '-b', 'fix/y']);
@@ -736,7 +735,13 @@ describe('a GitHub squash merge into develop (real git)', () => {
       const base = (await git(['rev-parse', 'develop'])).trim();
       await git(['checkout', '-q', '--detach', 'develop']);
       await git(['merge', '-q', '--no-ff', head, '-m', `Merge ${head} into ${base}`]);
-      await expect(mergedPullRequests(git)).resolves.toMatchObject({ previousTag: 'v0.13.0' });
+      await expect(mergedPullRequests(git, 'fix/y')).resolves.toMatchObject({
+        previousTag: 'v0.13.0',
+      });
+      // Outside a PR run (no GITHUB_HEAD_REF) the same commit is refused.
+      await expect(mergedPullRequests(git, '')).rejects.toThrow(
+        /Apply suggestions from code review/,
+      );
       await git(['checkout', '-q', 'develop']);
 
       // A squash whose subject lost its (#N), then the release merged into main.
@@ -751,7 +756,16 @@ describe('a GitHub squash merge into develop (real git)', () => {
         '-m',
         'Merge pull request #701 from setu-ts/release/v0.14.0',
       ]);
-      await expect(mergedPullRequests(git)).rejects.toThrow(/\("feat: a hand typed subject"\)/);
+      await expect(mergedPullRequests(git, '')).rejects.toThrow(/\("feat: a hand typed subject"\)/);
+
+      // The release PR's own CI run: its test merge exempts nothing, so develop's squash is still read.
+      const release = (await git(['rev-parse', 'release/v0.14.0'])).trim();
+      const mainBefore = (await git(['rev-parse', 'HEAD^1'])).trim();
+      await git(['checkout', '-q', '--detach', mainBefore]);
+      await git(['merge', '-q', '--no-ff', release, '-m', `Merge ${release} into ${mainBefore}`]);
+      await expect(mergedPullRequests(git, 'release/v0.14.0')).rejects.toThrow(
+        /\("feat: a hand typed subject"\)/,
+      );
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -813,7 +827,7 @@ describe('a GitHub squash merge into develop (real git)', () => {
       await git(['checkout', '-q', 'develop']);
       await git(['merge', '-q', '--no-ff', 'hotfix', '-m', 'chore: merge the hotfix locally']);
 
-      const { merged } = await mergedPullRequests(git);
+      const { merged } = await mergedPullRequests(git, '');
       expect(merged).toEqual([
         {
           number: 641,

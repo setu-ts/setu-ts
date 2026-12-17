@@ -394,16 +394,19 @@ export async function runGit(args: readonly string[]): Promise<string> {
  * Lists every pull request merged after the most recent reachable `v*` tag.
  *
  * @param git - The git runner; defaults to a real subprocess
+ * @param pullRequestBranch - The source branch of the PR a CI run checks out; defaults to
+ *   `GITHUB_HEAD_REF`, which GitHub Actions sets only for a pull request run
  * @returns The previous tag and the PRs merged since it
  * @throws {Error} When no tag is reachable — a shallow clone — because a check
  *   that then found nothing to compare would pass while checking nothing; and when
  *   GitHub committed a non-merge commit whose subject names no PR outside every
  *   `feat/`, `fix/`, `hotfix/`, `docs/` or `chore/` branch (not a back-merge) a PR
- *   merged with a merge commit, and outside the PR a CI run checks out, because skipping
+ *   merged with a merge commit, and outside such a PR a CI run checks out, because skipping
  *   it would pass with that PR unchecked
  */
 export async function mergedPullRequests(
   git: GitRunner = runGit,
+  pullRequestBranch: string | undefined = process.env['GITHUB_HEAD_REF'],
 ): Promise<{ previousTag: string; merged: readonly MergedPullRequest[] }> {
   let previousTag: string;
   try {
@@ -429,10 +432,17 @@ export async function mergedPullRequests(
   const log = await git(['log', '--merges', '--format=%H%x1f%s%x1f%b%x1e', `${previousTag}..HEAD`]);
   const merged: MergedPullRequest[] = [];
   // A feat, fix, hotfix, docs or chore PR merged with a merge commit: its branch commits are its
-  // own, so a commit GitHub made there (a web-editor edit) is not a squash merge. So is the PR
-  // a CI run checks out, whose commits are not merged yet.
+  // own, so a commit GitHub made there (a web-editor edit) is not a squash merge. So is such a
+  // PR a CI run checks out (`Merge <head> into <base>`), whose commits are not merged yet; a release
+  // or back-merge PR's test merge exempts nothing, as it carries develop's or main's squashes.
   const branchMerges: string[] = [];
-  if (PR_TEST_MERGE.test((await git(['log', '-1', '--format=%s', 'HEAD'])).trim())) {
+  const workBranch = (branch: string): boolean =>
+    WORK_BRANCH.test(branch) && !BACK_MERGE_BRANCH.test(branch);
+  if (
+    pullRequestBranch !== undefined &&
+    workBranch(pullRequestBranch) &&
+    PR_TEST_MERGE.test((await git(['log', '-1', '--format=%s', 'HEAD'])).trim())
+  ) {
     branchMerges.push('HEAD');
   }
   for (const record of log.split('\x1e')) {
@@ -440,7 +450,7 @@ export async function mergedPullRequests(
     const [hash, subject, body] = record.replace(/^\n+/, '').split('\x1f');
     const parsed = parseMergeCommit(subject ?? '', body ?? '');
     if (parsed === null) continue;
-    if (WORK_BRANCH.test(parsed.branch) && !BACK_MERGE_BRANCH.test(parsed.branch)) {
+    if (workBranch(parsed.branch)) {
       branchMerges.push(hash ?? '');
     }
     merged.push({ ...parsed, changedPaths: await changedPaths(git, hash ?? '') });
