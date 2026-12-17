@@ -1151,6 +1151,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **cli** (!38) — `setu check` no longer crashes with a stack trace on an `AGENTS.md` the filesystem
+  refuses to read: it prints `Cannot read <path>: <reason>` on stderr, still checks the rest of the
+  project and exits `1`, so `setu build`, which runs it first, stops with the same line.
+- **cli** (!38) — `setu check --json` writes its document (with an empty `projects` list) when
+  `setu.workspace.json` cannot be read for a filesystem reason such as `EACCES`, instead of leaving
+  stdout empty; the refusal on stderr and exit status `1` are unchanged.
+- **cli** (!38) — `setu check` fails with the manifest's refusal when `setu.workspace.json` becomes
+  unusable after the members were read, instead of skipping the root brief and passing.
 - **cli** (!34) — `setu sync` no longer re-points a module declaration's import into a folder whose
   name holds the import's quote, a backslash or a line break, which wrote that name into the file as
   source text; it names the folder in one line, and `setu check` reports the import as `setu.E015`.
