@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { Webhook } from 'standardwebhooks';
+import { OutboundRequestRefusedError } from '@setu-ts/common';
 import { MAX_ATTEMPTS, RETRY_AFTER_CAP_MS, RETRY_SCHEDULE_MS } from '../src/modules/config.ts';
 import { parseRetryAfterMs } from '../src/modules/deliveries/deliveries.service.ts';
 import {
@@ -127,6 +128,52 @@ describe('the webhook delivery job', () => {
     assert.equal(box.queue.adds.length, 0);
   });
 
+  it('a 3xx that still answers (304) is a failed attempt, not a refusal', async () => {
+    const box = harness(() => Promise.resolve(new Response(null, { status: 304 })));
+    await box.seedEndpoint();
+    await box.seedDelivery();
+    await runOne(box, 'dlv-1');
+    // The guard's redirect refusal keeps 301/302/303/307/308 from ever
+    // arriving; a 304 that answers is an attempt like any non-2xx.
+    const delivery = await box.deliveries.findById('dlv-1');
+    assert.equal(delivery?.status, 'pending');
+    assert.equal(delivery?.attempts, 1);
+    assert.equal(delivery?.lastStatus, 304);
+    assert.equal(box.queue.adds.length, 1);
+  });
+
+  it('an oversized body refused after a 2xx answer is recorded delivered', async () => {
+    const box = harness((input) =>
+      Promise.reject(
+        new OutboundRequestRefusedError('response-too-large', String(input), { status: 204 }),
+      ),
+    );
+    await box.seedEndpoint({ failureCount: 9 });
+    await box.seedDelivery();
+    await runOne(box, 'dlv-1');
+    const delivery = await box.deliveries.findById('dlv-1');
+    assert.equal(delivery?.status, 'delivered');
+    assert.equal(delivery?.lastStatus, 204);
+    assert.equal(delivery?.nextAttemptAt, 0);
+    // The subscriber accepted the message: the failure count resets.
+    const endpoint = await box.endpoints.findById('ep-1');
+    assert.equal(endpoint?.failureCount, 0);
+    assert.equal(box.queue.adds.length, 0);
+  });
+
+  it('an oversized body without an answered status stays refused', async () => {
+    const box = harness((input) =>
+      Promise.reject(new OutboundRequestRefusedError('response-too-large', String(input))),
+    );
+    await box.seedEndpoint();
+    await box.seedDelivery();
+    await runOne(box, 'dlv-1');
+    const delivery = await box.deliveries.findById('dlv-1');
+    assert.equal(delivery?.status, 'refused');
+    assert.equal(delivery?.lastError, 'response-too-large');
+    assert.equal(box.queue.adds.length, 0);
+  });
+
   it('a timeout is a failed attempt that re-adds with the schedule delay', async () => {
     const box = harness(() =>
       Promise.reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError')),
@@ -228,7 +275,7 @@ describe('the webhook delivery job', () => {
     const box = harness(() => Promise.resolve(new Response(null, { status: 204 })));
     await box.seedEndpoint();
     await box.seedDelivery({
-      status: 'delivered',
+      status: 'failed',
       attempts: 3,
       lastStatus: 500,
       lastError: 'x',
@@ -246,6 +293,29 @@ describe('the webhook delivery job', () => {
         options: { maxAttempts: 1 },
       },
     ]);
+  });
+
+  it('redeliver of a refused delivery is accepted like a failed one', async () => {
+    const box = harness(() => Promise.resolve(new Response(null, { status: 204 })));
+    await box.seedEndpoint();
+    await box.seedDelivery({ status: 'refused', lastError: 'address' });
+    const reset = await requeueOne(box, 'dlv-1');
+    assert.equal(reset?.status, 'pending');
+    assert.equal(reset?.attempts, 0);
+    assert.equal(box.queue.adds.length, 1);
+  });
+
+  it('redeliver refuses a pending or delivered delivery with 409, adding no job', async () => {
+    for (const status of ['pending', 'delivered'] as const) {
+      const box = harness(() => Promise.resolve(new Response(null, { status: 204 })));
+      await box.seedEndpoint();
+      await box.seedDelivery({ status });
+      await assert.rejects(requeueOne(box, 'dlv-1'), (error: unknown) => {
+        const http = error as { name?: string; statusCode?: number };
+        return http.name === 'HttpError' && http.statusCode === 409;
+      });
+      assert.equal(box.queue.adds.length, 0, `status ${status}`);
+    }
   });
 
   it('redeliver answers null for an unknown delivery, without adding a job', async () => {

@@ -1,6 +1,6 @@
 /**
  * The guarded fetch: a `fetch`-compatible outbound request function for URLs a
- * user or tenant supplied (plan M151 D1).
+ * user or tenant supplied.
  *
  * The guard refuses internal addresses at the moment the socket picks its
  * address (inside `lookup`, so a name that rebinds to an internal address
@@ -11,7 +11,7 @@
  * per call, so every connection passes `lookup` — and the SAME file serves
  * Node, Deno and Bun, all of which implement those modules. A
  * dispatcher-based guard fails open on Bun; this one cannot: Bun implements
- * `lookup` too (probe 1, plan §1).
+ * `lookup` too, and calls it once per connection.
  *
  * Everything the rules need arrives through `createGuardedFetchWith`'s
  * dependency seam — the request transport, the name lookup and the address
@@ -42,13 +42,13 @@ import { addressRangeOf, isPublicAddress } from './address-policy.ts';
 /** The largest delay a runtime timer accepts. */
 const MAX_TIMER_MS = 2_147_483_647;
 
-/** The default whole-request bound (plan §3.5). */
+/** The default whole-request bound: request, response headers and body. */
 const DEFAULT_TIMEOUT_MS = 30_000;
 
-/** The default response body cap: one mebibyte (plan §3.5). */
+/** The default response body cap: one mebibyte. */
 const DEFAULT_MAX_RESPONSE_BYTES = 1_048_576;
 
-/** The statuses a guarded fetch refuses instead of following (plan §3.7). */
+/** The redirect statuses a guarded fetch refuses instead of following. */
 const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
 
 /** The statuses whose responses carry no body, like plain `fetch`. */
@@ -174,7 +174,7 @@ export interface IGuardedFetchDependencies {
 }
 
 /**
- * The validated options a guarded fetch was created with (plan §4.1).
+ * The validated options a guarded fetch was created with.
  *
  * @since 0.14.0
  */
@@ -194,7 +194,7 @@ export interface IResolvedGuardedFetchOptions {
 // ---------------------------------------------------------------------------
 
 /**
- * Validates guarded-fetch options, filling the defaults (plan §3.5). A
+ * Validates guarded-fetch options, filling the defaults. A
  * guarded call is never unbounded: `0`, a negative, a non-integer, `NaN` or
  * (for the timeout) a value past the runtime timer range is refused.
  *
@@ -244,7 +244,7 @@ export function resolveGuardedFetchOptions(
 // ---------------------------------------------------------------------------
 
 /**
- * Builds the guarded fetch on explicit dependencies (plan §3.2). The public
+ * Builds the guarded fetch on explicit dependencies. The public
  * {@linkcode createGuardedFetch} is this over the real `node:` transports;
  * tests pass a recording fake request function and lookup, and may widen the
  * classifier — which is how a test proves a refusal came from the address
@@ -283,15 +283,6 @@ export function createGuardedFetchWith(
       throw new OutboundRequestRefusedError('protocol', origin);
     }
     const request = new Request(input, init);
-    const headers = headersWithoutHost(request.headers);
-    const body = request.body === null ? undefined : new Uint8Array(await request.arrayBuffer());
-    // The body is fully buffered, so its length is known: state it from the
-    // bytes, whatever the caller declared (fetch does the same, and a stale
-    // declared length would hang or truncate the real request).
-    headers.delete('content-length');
-    if (body !== undefined) {
-      headers.set('content-length', String(body.byteLength));
-    }
 
     const trusted = trustedOrigins.has(origin);
     if (!trusted) {
@@ -306,7 +297,9 @@ export function createGuardedFetchWith(
       }
     }
 
-    const lookup = trusted ? deps.lookup : createValidatingLookup(deps, settings, origin);
+    // The bound and the caller-abort listener are armed BEFORE the body is
+    // buffered: an abort or a timeout that lands while the body is still being
+    // read must reject the call — never send a request the caller cancelled.
     const controller = new AbortController();
     let armedTimer: ReturnType<typeof setTimeout> | undefined;
     let rejectOverrun: ((reason: unknown) => void) | undefined;
@@ -321,6 +314,9 @@ export function createGuardedFetchWith(
         reject(error);
       }, settings.timeoutMs);
     });
+    // The race below owns the overrun once it starts, but an abort during the
+    // buffering await fires it while nobody is attached yet.
+    void overrun.catch(() => {});
     const onCallerAbort = (): void => {
       // The caller's own reason wins: it rejects the operation while the
       // response head is outstanding and errors the body afterwards, and the
@@ -339,11 +335,23 @@ export function createGuardedFetchWith(
       callerSignal?.removeEventListener('abort', onCallerAbort);
     };
 
+    const lookup = trusted ? deps.lookup : createValidatingLookup(deps, settings, origin);
+
     try {
-      // The race below owns the outcome; normalising here keeps any rejection
-      // (an Error on every real runtime, anything on the seam) an Error, and
-      // keeps the losing branch from surfacing as an unhandled rejection when
-      // the bound fires first.
+      const headers = requestHeadersOf(request.headers);
+      const body = request.body === null ? undefined : new Uint8Array(await request.arrayBuffer());
+      // An abort during the buffering await cannot interrupt the read, and
+      // nothing has been sent yet: reject here with the abort's own reason.
+      if (controller.signal.aborted) {
+        throw controller.signal.reason;
+      }
+      // The body is fully buffered, so its length is known: state it from the
+      // bytes, whatever the caller declared (fetch does the same, and a stale
+      // declared length would hang or truncate the real request).
+      headers.delete('content-length');
+      if (body !== undefined) {
+        headers.set('content-length', String(body.byteLength));
+      }
       const transport = deps
         .request({
           url: targetUrl,
@@ -369,21 +377,33 @@ export function createGuardedFetchWith(
         discard(response.body);
         throw new OutboundRequestRefusedError('redirect', origin, { status: response.status });
       }
+      const statusText = response.statusText;
+      const responseHeaders = response.headers;
+      // A HEAD response and the null-body statuses state the length of a body
+      // they never sent (RFC 9110 §8.6): the declared-length rule does not
+      // apply to them, and neither has a body to bound.
+      if (
+        response.body === null ||
+        request.method === 'HEAD' ||
+        NULL_BODY_STATUSES.has(response.status)
+      ) {
+        dispose();
+        discard(response.body);
+        try {
+          return new Response(null, {
+            status: response.status,
+            statusText,
+            headers: responseHeaders,
+          });
+        } catch (error) {
+          throw invalidResponse(origin, response.status, error);
+        }
+      }
       const declaredLength = declaredContentLength(response.headers);
       if (declaredLength !== null && declaredLength > settings.maxResponseBytes) {
         discard(response.body);
-        throw new OutboundRequestRefusedError('response-too-large', origin);
-      }
-      const statusText = response.statusText;
-      const responseHeaders = response.headers;
-      if (response.body === null || NULL_BODY_STATUSES.has(response.status)) {
-        // Nothing left to bound: the time rule covered the whole call.
-        dispose();
-        discard(response.body);
-        return new Response(null, {
+        throw new OutboundRequestRefusedError('response-too-large', origin, {
           status: response.status,
-          statusText,
-          headers: responseHeaders,
         });
       }
       const guardedBody = guardBody(
@@ -393,12 +413,21 @@ export function createGuardedFetchWith(
         controller.signal,
         dispose,
       );
-      return new Response(guardedBody, {
-        status: response.status,
-        statusText,
-        headers: responseHeaders,
-      });
+      try {
+        return new Response(guardedBody, {
+          status: response.status,
+          statusText,
+          headers: responseHeaders,
+        });
+      } catch (error) {
+        void guardedBody.cancel().catch(() => {});
+        throw invalidResponse(origin, response.status, error);
+      }
     } catch (error) {
+      // Destroy the transport BEFORE releasing the bound: a response the
+      // guard could not turn into a web Response must not leave its socket
+      // open past the time rule.
+      controller.abort(error);
       dispose();
       throw error;
     }
@@ -520,7 +549,7 @@ export const nodeDnsLookup: IGuardedLookup = (hostname, options, callback) => {
 // ---------------------------------------------------------------------------
 
 /**
- * Builds the validating lookup for one call (plan §3.2, §3.4): every address
+ * Builds the validating lookup for one call: every address
  * the answer carries is classified, and ONE refused address refuses the whole
  * request — a refused address inside a public answer is a misconfiguration or
  * an attack, and the lookup pins what the socket may connect to. The callback
@@ -626,6 +655,24 @@ function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
 }
 
+/**
+ * The rejection for a response head the guard cannot turn into a web
+ * `Response` — a status outside 200–599, or a reason phrase with a control
+ * byte. The same `TypeError` shape `fetch` produces for such a response, and
+ * NOT a refusal: the endpoint answered, it just answered invalidly.
+ *
+ * @param origin - The request origin, for the message
+ * @param status - The invalid status the endpoint answered
+ * @param cause - The `Response` constructor's own RangeError/TypeError
+ * @returns The `TypeError` to reject the guarded call with
+ */
+function invalidResponse(origin: string, status: number, cause: unknown): TypeError {
+  return new TypeError(
+    `the response from '${origin}' is not a valid HTTP response (status ${status})`,
+    { cause },
+  );
+}
+
 /** Parses the call target, whatever shape the caller passed. */
 function parseTargetUrl(input: string | URL | Request): URL {
   return new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
@@ -641,15 +688,20 @@ function literalHostOf(hostname: string): string | null {
   return isIP(unbracketed) === 0 ? null : unbracketed;
 }
 
-/** Copies request headers, dropping `host`, which `fetch` forbids a caller to set. */
-function headersWithoutHost(headers: Headers): Headers {
-  const withoutHost = new Headers();
+/**
+ * Copies request headers, dropping `host`, which `fetch` forbids a caller to
+ * set, and `accept-encoding`: the guard reads identity encoding, so a caller
+ * asking for gzip would get opaque compressed bytes whose size the cap could
+ * not meaningfully bound.
+ */
+function requestHeadersOf(headers: Headers): Headers {
+  const requestHeaders = new Headers();
   headers.forEach((value, name) => {
-    if (name !== 'host') {
-      withoutHost.append(name, value);
+    if (name !== 'host' && name !== 'accept-encoding') {
+      requestHeaders.append(name, value);
     }
   });
-  return withoutHost;
+  return requestHeaders;
 }
 
 /** The declared `Content-Length`, or `null` when absent or not a byte count. */
@@ -687,12 +739,14 @@ function headersOf(incoming: nodeHttp.IncomingMessage): Headers {
 }
 
 /**
- * The bounded body: one wrapper stream over the transport's body that (plan
- * §3.5, §3.7) errors with `'response-too-large'` the moment the count passes
- * the cap — a body exactly at the cap is delivered whole — and errors with
+ * The bounded body: one wrapper stream over the transport's body that errors
+ * with `'response-too-large'` the moment the count passes the cap — a body exactly at the cap is delivered whole — and errors with
  * the abort reason when the time bound fires mid-read. Every exit (end,
  * error, overflow, cancel, abort) runs `onDone`, which releases the time
  * bound, and cancels the transport's stream, destroying its socket.
+ *
+ * Exported as an internal seam (never from the package barrel) so a test can
+ * drive the already-aborted entry directly.
  *
  * @param source - The transport's body stream
  * @param cap - The maximum number of bytes the caller may read
@@ -701,7 +755,7 @@ function headersOf(incoming: nodeHttp.IncomingMessage): Headers {
  * @param onDone - Runs once when the body settles by any route
  * @returns The capped, abort-aware body stream
  */
-function guardBody(
+export function guardBody(
   source: ReadableStream<Uint8Array>,
   cap: number,
   origin: string,
@@ -738,7 +792,7 @@ function guardBody(
   };
   signal.addEventListener('abort', onAbort, { once: true });
 
-  return new ReadableStream<Uint8Array>({
+  const wrapper = new ReadableStream<Uint8Array>({
     start(underlying) {
       controller = underlying;
     },
@@ -783,4 +837,11 @@ function guardBody(
       return Promise.resolve();
     },
   });
+  // A listener added to an already-aborted signal never fires: if the abort
+  // landed between the transport resolving and this wrapper being built, run
+  // the abort path at once, so the body errors with the abort's own reason.
+  if (signal.aborted) {
+    onAbort();
+  }
+  return wrapper;
 }

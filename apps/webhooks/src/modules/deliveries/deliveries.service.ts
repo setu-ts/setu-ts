@@ -2,7 +2,7 @@
  * The delivery job: signs one queued message with every secret the endpoint
  * currently honours, POSTs it through the guarded fetch, and records what
  * happened — delivering, refusing, disabling, or scheduling the next attempt.
- * The job always returns normally (plan §2 C2): the queue has no per-job
+ * The job always returns normally: the queue has no per-job
  * retry delay, so the job re-adds ITSELF with the next `delayMs` instead of
  * throwing and letting the queue retry on its plugin-wide schedule.
  *
@@ -11,6 +11,7 @@
 import { OutboundRequestRefusedError } from '@setu-ts/common';
 import type { AddJobOptions, FilterExpression, GuardedFetch, ILogger } from '@setu-ts/common';
 import type { ITenantRepository, ITenantUnitOfWork } from '@setu-ts/common';
+import { conflict } from '@setu-ts/exceptions';
 import { Webhook } from 'standardwebhooks';
 import { FAILURE_LIMIT, MAX_ATTEMPTS, RETRY_AFTER_CAP_MS, RETRY_SCHEDULE_MS } from '../config.ts';
 import type { WebhookDelivery, WebhookEndpoint } from '../entities.ts';
@@ -155,6 +156,7 @@ export async function runDeliveryJob(deps: DeliveryDeps, job: DeliveryJobRequest
   let response: Response | null = null;
   let fault: string | null = null;
   let refusal: string | null = null;
+  let refusalAcceptedStatus: number | undefined;
   try {
     response = await deps.fetchJson(endpoint.url, {
       method: 'POST',
@@ -162,8 +164,14 @@ export async function runDeliveryJob(deps: DeliveryDeps, job: DeliveryJobRequest
       body: delivery.payload,
     });
   } catch (error) {
-    if (error instanceof OutboundRequestRefusedError) refusal = error.reason;
-    else fault = error instanceof Error ? error.name : 'error';
+    if (error instanceof OutboundRequestRefusedError) {
+      refusal = error.reason;
+      // Set by the guard when it knows the status line the subscriber sent —
+      // a body it refused AFTER that answer.
+      refusalAcceptedStatus = error.status;
+    } else {
+      fault = error instanceof Error ? error.name : 'error';
+    }
   }
   if (response !== null) {
     // The status is known and the body is never read: cancel it on EVERY
@@ -174,7 +182,26 @@ export async function runDeliveryJob(deps: DeliveryDeps, job: DeliveryJobRequest
   }
 
   if (refusal !== null) {
-    // The guard refused the address, protocol or redirect: permanent, no retry.
+    // A subscriber that answered 2xx and only then broke the size bound has
+    // ACCEPTED the delivery — the guard refuses its oversized body after the
+    // status line, and the job never reads bodies, so the acceptance stands.
+    // Every other refusal (address, protocol, redirect, an oversized body
+    // after a non-2xx) is permanent: no retry.
+    if (
+      refusal === 'response-too-large' &&
+      refusalAcceptedStatus !== undefined &&
+      refusalAcceptedStatus >= 200 &&
+      refusalAcceptedStatus < 300
+    ) {
+      await deliveries.update(deliveryId, {
+        status: 'delivered',
+        lastStatus: refusalAcceptedStatus,
+        lastError: '',
+        nextAttemptAt: 0,
+      });
+      await endpoints.update(endpoint.id, { failureCount: 0 });
+      return;
+    }
     await deliveries.update(deliveryId, {
       status: 'refused',
       lastError: refusal,
@@ -208,8 +235,10 @@ export async function runDeliveryJob(deps: DeliveryDeps, job: DeliveryJobRequest
     return;
   }
 
-  // A failed attempt (3xx, other 4xx, 5xx, timeout, connection error): count
-  // it on both rows, and re-add the job while attempts remain.
+  // A failed attempt — any answered status that is neither 2xx nor 410 (304
+  // arrives here; the guard's redirect refusal means 301/302/303/307/308 never
+  // do, and that refusal is the permanent one), plus timeouts and connection
+  // errors: count it on both rows, and re-add the job while attempts remain.
   const attempts = delivery.attempts + 1;
   const failureCount = endpoint.failureCount + 1;
   const disable = failureCount >= FAILURE_LIMIT;
@@ -248,27 +277,31 @@ export interface FanOutEvent {
 }
 
 /**
- * Creates one delivery per enabled endpoint of the tenant, each with its own
- * queue job. Called from the inbox handler, so the delivery rows are created
- * through the inbox's unit of work and commit with its marker. The queue job
- * is added before that commit; a row the commit lost leaves a job that finds
- * no delivery and returns.
+ * Creates one delivery per enabled endpoint of the tenant. Called from the
+ * inbox handler, so the delivery rows are created through the inbox's unit of
+ * work and commit with its marker. It does NOT add the queue jobs: it returns
+ * their data, and the caller adds them only after the transaction has
+ * committed (the wiring's subscription wrapper) — a job that ran inside the
+ * transaction could reach a worker before the rows exist, find nothing, and
+ * strand the row `pending` with no job left to pick it up.
  *
  * @param deps - The resolved delivery dependencies
  * @param tenantId - The tenant the event belongs to
  * @param event - The event as the envelope carried it
  * @param unitOfWork - The inbox's transaction, when it offers one
+ * @returns The queue-job data for the rows it created, in creation order
  */
 export async function fanOutDeliveries(
   deps: DeliveryDeps,
   tenantId: string,
   event: FanOutEvent,
   unitOfWork?: ITenantUnitOfWork,
-): Promise<void> {
+): Promise<DeliveryJobData[]> {
   const enabled = await deps.endpoint(tenantId).find({ status: 'enabled' });
-  if (enabled.length === 0) return;
+  if (enabled.length === 0) return [];
   const deliveries = deps.delivery(tenantId, unitOfWork);
   const now = deps.now();
+  const jobs: DeliveryJobData[] = [];
   for (const endpoint of enabled) {
     const created = await deliveries.create({
       id: deps.uuid(),
@@ -289,19 +322,32 @@ export async function fanOutDeliveries(
       nextAttemptAt: 0,
       createdAt: now,
     });
-    await deps.enqueue({ tenantId, deliveryId: created.id }, { maxAttempts: 1 });
+    jobs.push({ tenantId, deliveryId: created.id });
   }
+  return jobs;
+}
+
+/** Adds one `maxAttempts: 1` job per delivery, in the order given. */
+export async function enqueueAll(
+  deps: DeliveryDeps,
+  jobs: readonly DeliveryJobData[],
+): Promise<void> {
+  for (const job of jobs) await deps.enqueue(job, { maxAttempts: 1 });
 }
 
 /**
  * Re-queues one delivery of the tenant: back to pending, its failed-attempt
  * count reset, the SAME webhook id — a retry is the same message, and a
- * receiver de-duplicates on it.
+ * receiver de-duplicates on it. Only a SETTLED delivery can be re-queued: a
+ * `pending` row already has a job (perhaps an attempt in flight), and a
+ * second one would start a second retry chain over the same message.
  *
  * @param deps - The resolved delivery dependencies
  * @param tenantId - The tenant resolved for the request
  * @param deliveryId - The delivery to re-queue
  * @returns The reset delivery, or `null` when the id is not this tenant's
+ * @throws {HttpError} 409 while the delivery is `pending` or `delivered` —
+ *   wait for it to settle, then redeliver
  */
 export async function redeliver(
   deps: DeliveryDeps,
@@ -311,6 +357,11 @@ export async function redeliver(
   const deliveries = deps.delivery(tenantId);
   const delivery = await deliveries.findById(deliveryId);
   if (delivery === null) return null;
+  if (delivery.status !== 'failed' && delivery.status !== 'refused') {
+    throw conflict(
+      `Delivery is ${delivery.status}; only failed or refused deliveries can be redelivered.`,
+    );
+  }
   const reset = await deliveries.update(deliveryId, {
     status: 'pending',
     attempts: 0,
@@ -323,31 +374,62 @@ export async function redeliver(
 }
 
 /**
- * The all-tenant read the retention sweep needs. The database service's
+ * The all-tenant read and write the sweep needs. The database service's
  * repository satisfies it; the tests satisfy it with their in-memory table.
  */
 export interface UnscopedDeliveries {
-  /** Reads deliveries, optionally filtered (the sweep filters on `createdAt`). */
+  /** Reads deliveries, with the equality and expression filters the sweep names. */
   readonly findAll: (options?: {
+    readonly where?: Record<string, unknown>;
     readonly filter?: FilterExpression;
   }) => Promise<readonly WebhookDelivery[]>;
+  /** Writes one delivery; `null` when the id was already gone. */
+  readonly update: (
+    id: string,
+    data: Readonly<Record<string, unknown>>,
+  ) => Promise<WebhookDelivery | null>;
   /** Deletes one delivery by id; `false` when it was already gone. */
   readonly delete: (id: string) => Promise<boolean>;
 }
 
+/** How far past its `nextAttemptAt` a pending delivery counts as lost. */
+export const STALE_PENDING_MS = 10 * 60_000;
+
+/** What one sweep did. */
+export interface DeliverySweepReport {
+  /** Delivery rows past the retention cutoff, deleted. */
+  readonly deleted: number;
+  /** Lost pending deliveries whose job was re-added. */
+  readonly requeued: number;
+}
+
 /**
- * Deletes delivery rows older than the retention cutoff, across tenants:
- * deletion needs no tenant scoping, because it reads no row's contents.
+ * The hourly delivery sweep, across tenants (deletion and re-queueing read no
+ * row's contents, so neither needs tenant scoping):
+ *
+ * - deletes delivery rows older than the retention cutoff;
+ * - re-adds the job for every `pending` delivery whose next retry slot is
+ *   more than {@linkcode STALE_PENDING_MS} past due AND that was created more
+ *   than {@linkcode STALE_PENDING_MS} ago — the crash gap between a row
+ *   committing and its job being added (or a lost delayed job) would
+ *   otherwise sit `pending` forever. The age floor keeps a young row's
+ *   in-flight first job from being doubled, a future slot means the retry
+ *   job exists, and only rows inside the retention window are considered.
+ *   Each row is claimed first, by pushing `nextAttemptAt` forward, so an
+ *   overlapping sweep cannot add a second job.
+ *
  * The scheduler's hourly job calls this.
  *
  * @param deps - The resolved delivery dependencies, plus the unscoped read
  * @param cutoff - Epoch ms; rows created before it are deleted
- * @returns How many rows were deleted
+ * @param now - Epoch ms, the sweep's clock reading
+ * @returns What the sweep did
  */
-export async function deleteExpiredDeliveries(
+export async function sweepDeliveries(
   deps: DeliveryDeps & { readonly unscoped: UnscopedDeliveries },
   cutoff: number,
-): Promise<number> {
+  now: number,
+): Promise<DeliverySweepReport> {
   const expired = await deps.unscoped.findAll({
     filter: { type: 'comparison', field: 'createdAt', operator: 'lt', value: cutoff },
   });
@@ -355,5 +437,24 @@ export async function deleteExpiredDeliveries(
   for (const row of expired) {
     if (await deps.unscoped.delete(row.id)) deleted += 1;
   }
-  return deleted;
+  const staleBefore = now - STALE_PENDING_MS;
+  const stale = await deps.unscoped.findAll({
+    where: { status: 'pending' },
+    filter: {
+      type: 'and',
+      filters: [
+        { type: 'comparison', field: 'nextAttemptAt', operator: 'lt', value: staleBefore },
+        { type: 'comparison', field: 'createdAt', operator: 'lt', value: staleBefore },
+        { type: 'comparison', field: 'createdAt', operator: 'gte', value: cutoff },
+      ],
+    },
+  });
+  let requeued = 0;
+  for (const row of stale) {
+    const claimed = await deps.unscoped.update(row.id, { nextAttemptAt: now + STALE_PENDING_MS });
+    if (claimed === null) continue;
+    await deps.enqueue({ tenantId: row.tenantId, deliveryId: row.id }, { maxAttempts: 1 });
+    requeued += 1;
+  }
+  return { deleted, requeued };
 }

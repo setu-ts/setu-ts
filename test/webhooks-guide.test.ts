@@ -144,12 +144,7 @@ describe('webhook guide through the real kernel and tier-C store', () => {
       const repo = db.getRepository<{ id: string; type: string }>('WebhookReceipt');
       const sign = (body: string, webhookId: string, stampSeconds: number, key = secret): string =>
         new signing.Webhook(key).sign(webhookId, new Date(stampSeconds * 1000), body);
-      const send = async (
-        body: string,
-        webhookId: string,
-        stampSeconds: number,
-        signature?: string,
-      ) =>
+      const send = (body: string, webhookId: string, stampSeconds: number, signature?: string) =>
         app.inject({
           method: 'POST',
           url: '/webhooks/provider',

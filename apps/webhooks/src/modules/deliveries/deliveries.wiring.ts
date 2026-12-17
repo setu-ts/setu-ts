@@ -9,7 +9,7 @@
  */
 import { CAPABILITIES } from '@setu-ts/common';
 import type { GuardedFetch, ILogger } from '@setu-ts/common';
-import type { RegistryFactory } from '@setu-ts/common';
+import type { MessageMetadata, RegistryFactory } from '@setu-ts/common';
 import type { IServiceRegistry } from '@setu-ts/common';
 import type { IUnitOfWork } from '@setu-ts/database-plugin';
 import { onIntegrationEvent } from '@setu-ts/messaging-plugin';
@@ -23,7 +23,12 @@ import { RETENTION_SWEEP_INTERVAL_MS, WEBHOOKS_CONFIG } from '../config.ts';
 import { orderChanged } from '../orders/orders.service.ts';
 import { WEBHOOKS_FETCH } from '../../plugins/guarded-fetch.plugin.ts';
 import type { DeliveryJobData, DeliveryDeps } from './deliveries.service.ts';
-import { deleteExpiredDeliveries, fanOutDeliveries, runDeliveryJob } from './deliveries.service.ts';
+import {
+  enqueueAll,
+  fanOutDeliveries,
+  runDeliveryJob,
+  sweepDeliveries,
+} from './deliveries.service.ts';
 
 /** The queue job name every webhook delivery travels under. */
 export const WEBHOOK_DELIVERY_JOB = 'webhook-delivery';
@@ -31,8 +36,8 @@ export const WEBHOOK_DELIVERY_JOB = 'webhook-delivery';
 /** The inbox consumer the fan-out subscribes as. */
 export const FANOUT_CONSUMER = 'webhook-fanout';
 
-/** The scheduler job that deletes expired deliveries. */
-export const RETENTION_JOB = 'delete-expired-deliveries';
+/** The scheduler job that sweeps the delivery log (deletion and re-queueing). */
+export const RETENTION_JOB = 'sweep-deliveries';
 
 /**
  * Resolves the delivery dependencies once, from the registry — every
@@ -66,15 +71,26 @@ export function deliveryDeps(services: IServiceRegistry): DeliveryDeps {
  * transaction, so the delivery rows commit with its marker — at least once,
  * and the receiver-side webhook id plus the inbox consumer de-duplicate.
  *
+ * The queue jobs are added AFTER that transaction commits, not inside it: the
+ * fan-out hands its job data out through an async context, and this
+ * subscription's handler wrapper — which runs after the inbox store's
+ * `run()` has committed the marker and the rows — adds them. A job added
+ * inside the transaction could reach a worker first, find no row, and strand
+ * the row `pending` forever. On a runtime without an async context the
+ * fallback is the old order (add inside the transaction); the hourly sweep's
+ * stale re-queue is the safety net there.
+ *
  * @returns The subscription to pass to `MessagingPlugin({ subscriptions })`
  */
 export function webhookSubscription(): RegistryFactory<SubscriptionDefinition> {
   return (services) => {
     const deps = deliveryDeps(services);
+    const runtime = services.get(CAPABILITIES.RUNTIME);
+    const collecting = runtime.createAsyncContext?.<DeliveryJobData[]>();
     const subscribe = onIntegrationEvent(
       orderChanged,
       async (payload, envelope, _metadata, unitOfWork: IUnitOfWork) => {
-        await fanOutDeliveries(
+        const jobs = await fanOutDeliveries(
           deps,
           payload.tenantId,
           {
@@ -85,10 +101,26 @@ export function webhookSubscription(): RegistryFactory<SubscriptionDefinition> {
           },
           unitOfWork,
         );
+        const collector = collecting?.get();
+        if (collector !== undefined) collector.push(...jobs);
+        else await enqueueAll(deps, jobs);
       },
       { inbox: { consumer: FANOUT_CONSUMER } },
     );
-    return subscribe(services);
+    const definition = subscribe(services);
+    return {
+      ...definition,
+      handler: async (raw: unknown, metadata: MessageMetadata) => {
+        if (collecting === undefined) {
+          await definition.handler(raw, metadata);
+          return;
+        }
+        const collected: DeliveryJobData[] = [];
+        await collecting.run(collected, () => definition.handler(raw, metadata));
+        // `store.run()` has committed here: the rows exist for every worker.
+        await enqueueAll(deps, collected);
+      },
+    };
   };
 }
 
@@ -110,8 +142,10 @@ export function deliveryProcessor(): RegistryFactory<QueueProcessorDefinition> {
 }
 
 /**
- * The hourly retention job: deletes deliveries older than
- * `WEBHOOKS_DELIVERY_RETENTION_DAYS`.
+ * The hourly delivery sweep: deletes deliveries older than
+ * `WEBHOOKS_DELIVERY_RETENTION_DAYS`, and re-adds the job for every pending
+ * delivery whose retry is long past due (the crash gap between a row
+ * committing and its job being added).
  *
  * @returns The job to pass to `SchedulerPlugin({ jobs })`
  */
@@ -125,10 +159,14 @@ export function retentionJob(): RegistryFactory<SchedulerJobDefinition> {
       name: RETENTION_JOB,
       intervalMs: RETENTION_SWEEP_INTERVAL_MS,
       handler: async () => {
-        await deleteExpiredDeliveries(
-          { ...deps, unscoped: database.getRepository(DELIVERIES_ENTITY) },
-          deps.now() -
-            getConfigSection(config, WEBHOOKS_CONFIG).DELIVERY_RETENTION_DAYS * 86_400_000,
+        const { DELIVERY_RETENTION_DAYS } = getConfigSection(config, WEBHOOKS_CONFIG);
+        await sweepDeliveries(
+          {
+            ...deps,
+            unscoped: database.getRepository<WebhookDelivery, string>(DELIVERIES_ENTITY),
+          },
+          deps.now() - DELIVERY_RETENTION_DAYS * 86_400_000,
+          deps.now(),
         );
       },
     };

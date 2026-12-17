@@ -1,6 +1,6 @@
 /**
  * Registers the ONE guarded fetch every webhook delivery POSTs through,
- * built from `runtime.createGuardedFetch` at startup (plan §3.9).
+ * built from `runtime.createGuardedFetch` at startup.
  *
  * The delivery job and the receiver are the only senders, and both resolve
  * the same instance, so the bounds (`timeoutMs`) and the trusted origins are

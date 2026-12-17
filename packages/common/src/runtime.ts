@@ -342,7 +342,9 @@ export interface DnsResolverOptions {
  * {@linkcode OutboundRequestRefusedError} naming the rule in its `reason`,
  * except timeouts and caller aborts, which reject with the same
  * `TimeoutError` / abort reason a plain `fetch` produces, so caller code
- * handles both fetches alike.
+ * handles both fetches alike. The guard reads identity encoding: a caller's
+ * `accept-encoding` header is removed before sending, so bodies arrive
+ * undecoded and the response-size cap counts the bytes on the wire.
  *
  * @since 0.14.0
  */

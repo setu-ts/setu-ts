@@ -3,7 +3,7 @@ import {
   type IKernelApplication,
   type KernelDiagnosticsOptions,
 } from '@setu-ts/kernel';
-import type { IPlugin } from '@setu-ts/common';
+import type { GuardedFetch, IPlugin } from '@setu-ts/common';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { ConfigPlugin } from '@setu-ts/config-plugin';
 import { LoggerPlugin } from '@setu-ts/logger-plugin';
@@ -41,18 +41,26 @@ export const RECEIVER_PATH = '/receiver';
 const TENANT_COLUMN = 'tenantId';
 
 /**
- * The application's plugins. `createApp` composes them unchanged; the secret
- * store's tests hand in their own memory adapter so the raw rows are
- * readable, and everything else is exactly what production runs.
+ * The application's plugins. `createApp` composes them unchanged; the tests
+ * hand in their own memory adapter (so the raw rows are readable), guarded
+ * fetch (so the network is not the subject), or queue (so a test can run the
+ * delivery job synchronously on add) — everything else is exactly what
+ * production runs.
  *
- * @param options - An adapter to run on instead of a fresh memory database
+ * @param options - An adapter, a guarded fetch, or a queue to compose instead
  * @returns The plugin list for `createApplication({ plugins })`
  */
 export function createPlugins(
-  options: { readonly adapter?: MemoryAdapter } = {},
+  options: {
+    readonly adapter?: MemoryAdapter;
+    readonly fetch?: GuardedFetch;
+    readonly queue?: IPlugin;
+  } = {},
 ): readonly IPlugin[] {
   return [
-    RuntimePlugin(),
+    // 1 MiB per request body: webhook payloads are small, and the public
+    // /receiver must not buffer an unbounded body before verifying anything.
+    RuntimePlugin({ maxBodyBytes: 1_048_576 }),
     // WEBHOOKS_TRUSTED_ORIGINS, WEBHOOKS_DELIVERY_RETENTION_DAYS and
     // WEBHOOKS_RECEIVER_SECRET are validated here, at startup.
     ConfigPlugin({ envFilePath: '.env', envFileOptional: true, sections: [WEBHOOKS_CONFIG] }),
@@ -77,7 +85,7 @@ export function createPlugins(
     }),
     // Builds the ONE guarded fetch every delivery POSTs through, from
     // WEBHOOKS_TRUSTED_ORIGINS; refuses to start without the factory.
-    WebhooksFetchPlugin(),
+    WebhooksFetchPlugin({ ...(options.fetch === undefined ? {} : { fetch: options.fetch }) }),
     // In-memory backends, so the example runs anywhere; the module code
     // does not change on a real database. Endpoint secrets are stored as
     // AES-256-GCM ciphertext, keyed through the SecretsPlugin keyring.
@@ -99,7 +107,9 @@ export function createPlugins(
       subscriptions: [webhookSubscription()],
     }),
     SchedulerPlugin({ jobs: [retentionJob()] }),
-    QueuePlugin({ processors: [deliveryProcessor()] }),
+    ...(options.queue === undefined
+      ? [QueuePlugin({ processors: [deliveryProcessor()] })]
+      : [options.queue]),
   ];
 }
 

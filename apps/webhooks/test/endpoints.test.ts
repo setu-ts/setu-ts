@@ -62,13 +62,20 @@ describe('the endpoint routes', () => {
   });
 
   it('refuses a pre-shared secret the signing library rejects', async () => {
+    // 43 UNPADDED base64 characters: 32 bytes decoded, so it passes the
+    // grammar and the length floor, and the refusal comes from the signing
+    // library itself (it requires canonical padding).
     const response = await inject(app, {
       method: 'POST',
       url: '/endpoints',
       headers: { [TENANT_HEADER]: TENANT },
-      body: { url: 'https://hooks.example.com/x', secret: 'whsec_nota###base64!!' },
+      body: {
+        url: 'https://hooks.example.com/x',
+        secret: 'whsec_Y2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M',
+      },
     });
     assert.equal(response.statusCode, 400);
+    assert.match(response.body ?? '', /standardwebhooks library accepts/);
   });
 
   it('refuses a pre-shared secret whose key is shorter than 32 bytes', async () => {
@@ -83,7 +90,7 @@ describe('the endpoint routes', () => {
       },
     });
     assert.equal(response.statusCode, 400);
-    assert.match(response.body ?? '', /32 bytes/);
+    assert.match(response.body ?? '', /decoding to at least 32 bytes/);
   });
 
   it('accepts a pre-shared secret whose key is exactly 32 bytes', async () => {
@@ -240,5 +247,68 @@ describe('the generated endpoint secrets', () => {
     assert.equal(decodedSecretBytes(secret), SECRET_MIN_BYTES);
     // And the generator's own grammar passes the one shared check.
     assert.equal(isUsableWebhookSecret(secret), true);
+  });
+});
+
+describe('endpoint rotation conflicts', () => {
+  let app: IKernelApplication;
+
+  before(async () => {
+    app = await createTestApp({ app: createApp() });
+  });
+
+  after(async () => {
+    await app.stop();
+  });
+
+  async function register(url: string): Promise<string> {
+    const created = await inject(app, {
+      method: 'POST',
+      url: '/endpoints',
+      headers: { [TENANT_HEADER]: TENANT },
+      body: { url },
+    });
+    assert.equal(created.statusCode, 201);
+    return created.json<{ id: string }>().id;
+  }
+
+  it('refuses a second rotation inside the 24 h window with 409', async () => {
+    const id = await register('https://hooks.example.com/rotate-once');
+    assert.equal(
+      (
+        await inject(app, {
+          method: 'POST',
+          url: `/endpoints/${id}/rotate`,
+          headers: { [TENANT_HEADER]: TENANT },
+        })
+      ).statusCode,
+      200,
+    );
+    const second = await inject(app, {
+      method: 'POST',
+      url: `/endpoints/${id}/rotate`,
+      headers: { [TENANT_HEADER]: TENANT },
+    });
+    assert.equal(second.statusCode, 409);
+    assert.match(second.body ?? '', /rotation window/);
+  });
+
+  it('lets exactly one of two concurrent rotations through', async () => {
+    const id = await register('https://hooks.example.com/rotate-race');
+    const [first, second] = await Promise.all([
+      inject(app, {
+        method: 'POST',
+        url: `/endpoints/${id}/rotate`,
+        headers: { [TENANT_HEADER]: TENANT },
+      }),
+      inject(app, {
+        method: 'POST',
+        url: `/endpoints/${id}/rotate`,
+        headers: { [TENANT_HEADER]: TENANT },
+      }),
+    ]);
+    const statuses = [first.statusCode, second.statusCode].sort((a, b) => a - b);
+    // Both read the same row; the window check lets exactly one write win.
+    assert.deepEqual(statuses, [200, 409]);
   });
 });

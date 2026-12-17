@@ -39,7 +39,7 @@ export type OutboundRefusalReason = 'protocol' | 'address' | 'redirect' | 'respo
 /**
  * Thrown when an outbound request to a user-supplied URL breaks a guard rule.
  *
- * `origin` carries the scheme and host only — never the path or query, which
+ * `origin` carries the scheme, host and port only — never the path or query, which
  * routinely carry tokens — so logging the error never leaks a secret. A
  * timeout is NOT this class: it rejects with the same
  * `DOMException('…', 'TimeoutError')` a plain `fetch` produces, so caller code
@@ -68,7 +68,7 @@ export class OutboundRequestRefusedError extends Error {
   readonly reason: OutboundRefusalReason;
 
   /**
-   * The request target's origin — scheme and host, without the path or query.
+   * The request target's origin — scheme, host and port, without the path or query.
    */
   readonly origin: string;
 
@@ -78,7 +78,11 @@ export class OutboundRequestRefusedError extends Error {
    */
   readonly address?: string;
 
-  /** The redirect status, for the `'redirect'` reason. */
+  /**
+   * The response status: the redirect's, for the `'redirect'` reason, and the
+   * status the server answered with, for a `'response-too-large'` refused on
+   * its declared `Content-Length` before the body was read.
+   */
   readonly status?: number;
 
   /**
@@ -89,10 +93,10 @@ export class OutboundRequestRefusedError extends Error {
    * path or query.
    *
    * @param reason - The rule the request broke
-   * @param origin - The request target's origin (scheme and host, no path or query)
+   * @param origin - The request target's origin (scheme, host and port; no path or query)
    * @param details - The refused `address` for the `'address'` reason (with an
-   *   optional range name for the message only), the redirect `status` for the
-   *   `'redirect'` reason; omitted names use the rule's own wording
+   *   optional range name for the message only), the response `status` for the
+   *   `'redirect'` reason and a declared-length `'response-too-large'`; omitted names use the rule's own wording
    */
   constructor(
     reason: OutboundRefusalReason,

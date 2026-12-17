@@ -12,6 +12,7 @@ import type { IDnsResolver } from '@setu-ts/common';
 import {
   createGuardedFetchWith,
   defaultGuardedFetchDependencies,
+  guardBody,
   nodeDnsLookup,
   resolveGuardedFetchOptions,
 } from '../../src/adapters/shared/guarded-fetch.ts';
@@ -589,7 +590,10 @@ describe('guarded fetch | trusted origins', () => {
     const guard = createGuardedFetchWith(depsWith({ request: fake.request }), {
       trustedOrigins: ['http://8.8.8.8'],
     });
-    await expectRefused(guard('http://8.8.8.8/large'), 'response-too-large');
+    await expectRefused(guard('http://8.8.8.8/large'), 'response-too-large', (error) => {
+      // A refusal on the declared length carries the status the server sent.
+      expect(error.status).toBe(200);
+    });
   });
 
   it.each([['http://x/path'], ['nope']])(
@@ -803,28 +807,53 @@ describe('guarded fetch | timeout and abort', () => {
     await expect(response.text()).rejects.toBe(reason);
   });
 
-  it('destroys an unread body when the bound fires', async () => {
+  it('errors an unread body with the TimeoutError and cancels the source when the bound fires', async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start() {
+        // Nothing enqueued, nothing closed: nobody reads this body.
+      },
+      cancel: () => {
+        cancelled = true;
+      },
+    });
     const fake = requestAnswering(() => ({
       status: 200,
       statusText: 'ok',
       headers: new Headers(),
-      body: stalledBody(),
+      body,
     }));
     const guard = createGuardedFetchWith(depsWith({ request: fake.request }), { timeoutMs: 20 });
     const response = await guard('http://8.8.8.8/never-read');
-    // No read started; the bound still stops the body and the timer.
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    expect(response.body).toBeInstanceOf(ReadableStream);
+    // The bound stops a body nobody read: the wrapper errors with the
+    // timeout and the source stream is cancelled, destroying the socket.
+    await expect(response.text()).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(cancelled).toBe(true);
   });
 
   it('ignores a caller abort that arrives after the response completed', async () => {
     const controller = new AbortController();
     const fake = requestAnswering(() => textResponse(200, 'done'));
     const guard = createGuardedFetchWith(depsWith({ request: fake.request }));
-    const response = await guard('http://8.8.8.8/completed', { signal: controller.signal });
-    expect(await response.text()).toBe('done');
-    // The operation settled and the body ended; a late abort is a no-op.
-    controller.abort(new Error('too late'));
+    const original = globalThis.clearTimeout;
+    const cleared: unknown[] = [];
+    globalThis.clearTimeout = ((handle: Parameters<typeof clearTimeout>[0]) => {
+      cleared.push(handle);
+      return original(handle);
+    }) as typeof clearTimeout;
+    try {
+      const response = await guard('http://8.8.8.8/completed', { signal: controller.signal });
+      expect(await response.text()).toBe('done');
+      // The bound was released when the body ended (before the abort), so the
+      // late abort finds nothing: it neither throws nor leaves a timer to
+      // fire, and no unhandled rejection follows.
+      expect(cleared.length).toBeGreaterThan(0);
+      expect(() => controller.abort(new Error('too late'))).not.toThrow();
+    } finally {
+      globalThis.clearTimeout = original;
+    }
+    // A beat for any unhandled rejection the late abort could have caused.
+    await new Promise((resolve) => setTimeout(resolve, 20));
   });
 
   it('cancels a body while a read is in flight, forwarding to the source', async () => {
@@ -895,6 +924,74 @@ describe('guarded fetch | timeout and abort', () => {
     // The init signal is live, so the request proceeds despite the aborted input.
     expect(response.status).toBe(200);
     expect(fake.seen).toHaveLength(1);
+  });
+
+  it('rejects with the caller reason when the abort lands during body buffering', async () => {
+    const controller = new AbortController();
+    const fake = recordedRequests();
+    const guard = createGuardedFetchWith(depsWith({ request: fake.request }));
+    // The body closes 200 ms in; the abort fires at 50 ms, mid-buffering.
+    const slowBody = new ReadableStream<Uint8Array>({
+      start(controller2) {
+        setTimeout(() => {
+          controller2.enqueue(new TextEncoder().encode('late'));
+          controller2.close();
+        }, 200);
+      },
+    });
+    const reason = new Error('aborted while the body was still being read');
+    // `duplex` is required by undici for a stream body; the DOM types omit it.
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      body: slowBody,
+      duplex: 'half',
+    };
+    const input = new Request('http://8.8.8.8/slow-body', init);
+    const pending = guard(input, { signal: controller.signal });
+    setTimeout(() => controller.abort(reason), 50);
+    await expect(pending).rejects.toBe(reason);
+    // Nothing was sent: the request never reached the transport.
+    expect(fake.seen).toHaveLength(0);
+  });
+
+  it('times out during body buffering with the TimeoutError', async () => {
+    const fake = recordedRequests();
+    const guard = createGuardedFetchWith(depsWith({ request: fake.request }), { timeoutMs: 50 });
+    const slowBody = new ReadableStream<Uint8Array>({
+      start(controller2) {
+        setTimeout(() => {
+          controller2.enqueue(new TextEncoder().encode('late'));
+          controller2.close();
+        }, 400);
+      },
+    });
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      body: slowBody,
+      duplex: 'half',
+    };
+    const input = new Request('http://8.8.8.8/slow-body-timeout', init);
+    await expect(guard(input)).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(fake.seen).toHaveLength(0);
+  });
+
+  it('errors the body wrapper at once when its signal is already aborted', async () => {
+    const controller = new AbortController();
+    const reason = new Error('gone before the body existed');
+    controller.abort(reason);
+    let done = false;
+    const wrapper = guardBody(
+      chunkedBody([new TextEncoder().encode('never read')]),
+      1_048_576,
+      'http://8.8.8.8/',
+      controller.signal,
+      () => {
+        done = true;
+      },
+    );
+    const reader = wrapper.getReader();
+    await expect(reader.read()).rejects.toBe(reason);
+    expect(done).toBe(true);
   });
 
   it('prefers the abort over a response that arrives after the bound fired', async () => {
@@ -1000,17 +1097,18 @@ describe('guarded fetch | request normalisation', () => {
     expect(fake.seen.every((request) => request.body === undefined)).toBe(true);
   });
 
-  it('takes method and headers from the normalised request, without host', async () => {
+  it('takes method and headers from the normalised request, without host or accept-encoding', async () => {
     const fake = recordedRequests();
     const guard = createGuardedFetchWith(depsWith({ request: fake.request }));
     await guard('http://8.8.8.8/post', {
       method: 'POST',
-      headers: { host: 'evil.example', 'x-signature': 'mac' },
+      headers: { host: 'evil.example', 'accept-encoding': 'gzip', 'x-signature': 'mac' },
       body: 'payload',
     });
     const recorded = fake.seen[0]!;
     expect(recorded.method).toBe('POST');
     expect(recorded.headers.get('host')).toBeNull();
+    expect(recorded.headers.get('accept-encoding')).toBeNull();
     expect(recorded.headers.get('x-signature')).toBe('mac');
     expect(recorded.headers.get('content-length')).toBe('7');
     expect(new TextDecoder().decode(recorded.body!)).toBe('payload');

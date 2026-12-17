@@ -3,7 +3,7 @@
  * request reach this IP literal? — answered by `ipaddr.js`, never by a
  * Setu-written parser.
  *
- * The rule (plan D3): an IPv4-mapped IPv6 address is unmapped and judged as
+ * The rule: an IPv4-mapped IPv6 address is unmapped and judged as
  * IPv4; IPv4 passes only when `ipaddr.js` puts it in the `unicast` range;
  * IPv6 passes only when `unicast` AND inside `2000::/3`, the global unicast
  * prefix. Everything else — loopback, private, carrier-grade NAT, reserved

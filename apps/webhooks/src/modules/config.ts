@@ -2,13 +2,13 @@
  * The example's settings, read from `WEBHOOKS_*` and validated at startup: a
  * bad value stops the application rather than mis-configuring the sender or
  * the receiver. Delivery constants live here too, because the tests adjust
- * their expectations when the schedule changes and the plan's numbers are
- * normative (§3.9).
+ * their expectations when the schedule changes.
  *
  * @module
  */
 import { defineConfigSection } from '@setu-ts/config-plugin';
 import { z } from 'zod';
+import { Webhook } from 'standardwebhooks';
 import { ENDPOINTS_ENTITY } from './entities.ts';
 
 /** The `whsec_` prefix every Standard Webhooks shared secret carries. */
@@ -25,10 +25,17 @@ export const WEBHOOK_SECRET_PATTERN = /^whsec_[A-Za-z0-9+/=]{16,}$/;
 /** The smallest signing key accepted, in decoded bytes: what the app generates. */
 export const SECRET_MIN_BYTES = 32;
 
+/** The ONE refusal message for a secret that fails {@linkcode isUsableWebhookSecret}. */
+export const WEBHOOK_SECRET_MESSAGE =
+  `a whsec_-prefixed base64 secret the standardwebhooks library accepts, ` +
+  `decoding to at least ${SECRET_MIN_BYTES} bytes`;
+
 /**
- * Decodes the base64 after the `whsec_` prefix and counts the bytes. Padding
- * is tolerated (Standard Webhooks secrets may be unpadded); anything the
- * decoder refuses counts as 0.
+ * Decodes the base64 after the `whsec_` prefix and counts the bytes. `0` for
+ * a non-`whsec_` or undecodable value. (The decoder re-pads unpadded input so
+ * `atob` can read it; that is decode mechanics only — acceptance additionally
+ * requires the signing library to accept the secret, so an unpadded value is
+ * refused overall by {@linkcode isUsableWebhookSecret}.)
  *
  * @param secret - The candidate secret
  * @returns The decoded key length in bytes, `0` for a non-`whsec_` or undecodable value
@@ -46,15 +53,28 @@ export function decodedSecretBytes(secret: string): number {
 }
 
 /**
- * The ONE validity check for a shared secret: the grammar above, and a
- * decoded key of at least {@linkcode SECRET_MIN_BYTES} bytes. Both the
- * endpoint schema and the receiver secret's config schema refine through it.
+ * The ONE validity check for a shared secret: the grammar above, a decoded
+ * key of at least {@linkcode SECRET_MIN_BYTES} bytes, and — decisively — a
+ * `Webhook` the signing library can construct. The library rejects padding
+ * shapes this grammar still matches (the unpadded 43-character form of a
+ * 32-byte key among them), and a secret it cannot decode would turn every
+ * verification into a 500, so config validation must refuse it at startup.
+ * Both the endpoint schema and the receiver secret's config schema refine
+ * through this.
  *
  * @param secret - The candidate secret
  * @returns `true` when the example accepts it
  */
 export function isUsableWebhookSecret(secret: string): boolean {
-  return WEBHOOK_SECRET_PATTERN.test(secret) && decodedSecretBytes(secret) >= SECRET_MIN_BYTES;
+  if (!WEBHOOK_SECRET_PATTERN.test(secret)) return false;
+  if (decodedSecretBytes(secret) < SECRET_MIN_BYTES) return false;
+  try {
+    // Constructed only to prove the library decodes it; the instance is dropped.
+    new Webhook(secret);
+  } catch {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -75,11 +95,10 @@ export const WEBHOOKS_CONFIG = defineConfigSection({
     DELIVERY_RETENTION_DAYS: z.coerce.number().int().min(1).max(365).default(7),
     /**
      * A `whsec_`-prefixed base64 secret whose decoded key is at least 32
-     * bytes — the size the sender's generated secrets have.
+     * bytes and that the signing library accepts — the app refuses to start
+     * on anything else, rather than 500 every verification.
      */
-    RECEIVER_SECRET: z.string().refine(isUsableWebhookSecret, {
-      message: `a whsec_-prefixed base64 secret decoding to at least ${SECRET_MIN_BYTES} bytes`,
-    }),
+    RECEIVER_SECRET: z.string().refine(isUsableWebhookSecret, { message: WEBHOOK_SECRET_MESSAGE }),
   }),
 });
 
@@ -94,7 +113,7 @@ export function parseTrustedOrigins(raw: string): readonly string[] {
 /** The guarded fetch bound: 15 s per delivery, Standard Webhooks' recommendation. */
 export const DELIVERY_TIMEOUT_MS = 15_000;
 
-/** Retries per message after the first try; the 6th failed attempt is final. */
+/** Attempts per message, the first try included: the 6th failed attempt is final. */
 export const MAX_ATTEMPTS = 6;
 
 /** The retry backoff for attempt n (1-based), when `Retry-After` says nothing. */

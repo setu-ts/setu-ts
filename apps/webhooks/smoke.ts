@@ -12,6 +12,7 @@ import { CAPABILITIES } from '@setu-ts/common';
 import type { IRuntimeServices } from '@setu-ts/common';
 import type { IDatabaseService } from '@setu-ts/database-plugin';
 import type { IKernelApplication } from '@setu-ts/kernel';
+import { Webhook } from 'standardwebhooks';
 import { createApp, TENANT_HEADER } from './setu.config.ts';
 import { RECEIPTS_ENTITY } from './src/modules/entities.ts';
 import type { WebhookDelivery, WebhookReceipt } from './src/modules/entities.ts';
@@ -76,6 +77,20 @@ function expectObject(body: unknown): Record<string, unknown> {
 
 /** The port the app listens on, bound in `before` and read by `call`. */
 let port = 0;
+
+/** The payload of the replayed message the de-duplication check posts. */
+const SMOKE_REPLAY_PAYLOAD = JSON.stringify({ id: 'msg_smoke_replay_1', ok: true });
+
+/** Signature headers signed with the receiver's configured secret. */
+function signedWebhookHeaders(webhookId: string, payload: string): Record<string, string> {
+  const at = new Date();
+  return {
+    'content-type': 'application/json',
+    'webhook-id': webhookId,
+    'webhook-timestamp': String(Math.floor(at.getTime() / 1_000)),
+    'webhook-signature': new Webhook(RECEIVER_SECRET).sign(webhookId, at, payload),
+  };
+}
 
 describe('webhooks example, end to end over HTTP', () => {
   let app: IKernelApplication;
@@ -215,30 +230,52 @@ describe('webhooks example, end to end over HTTP', () => {
     assert.equal(await receiptsFor(newest?.webhookId ?? '').then((rows) => rows.length), 1);
   });
 
-  it('de-duplicates a redelivered message at the receiver', async () => {
+  it('de-duplicates a replayed message and redelivers only settled deliveries', async () => {
     const rows = await deliveries();
     const delivered = rows.find((row) => row.status === 'delivered');
+    const refused = rows.find((row) => row.status === 'refused');
     assert.notEqual(delivered, undefined);
-    const webhookId = delivered?.webhookId ?? '';
-    assert.equal((await receiptsFor(webhookId)).length, 1);
+    assert.notEqual(refused, undefined);
 
+    // A delivered (or pending) delivery is not redeliverable: it answers 409,
+    // and no second job is added — the message already has its chain.
     const redelivered = await call('POST', `/deliveries/${delivered?.id}/redeliver`, {
       tenant: TENANT,
     });
-    assert.equal(redelivered.status, 200);
-    const reset = expectObject(redelivered.body);
-    // Same message: same webhook id, back to pending, attempt count reset.
-    assert.equal(reset['webhookId'], webhookId);
+    assert.equal(redelivered.status, 409);
+
+    // The receiver de-duplicates on webhook-id: the SAME signed message is
+    // posted twice over real HTTP, both posts answer 204, and exactly one
+    // receipt stands.
+    const replayId = 'msg_smoke_replay_1';
+    const replayHeaders = signedWebhookHeaders(replayId, SMOKE_REPLAY_PAYLOAD);
+    for (const _ of [1, 2]) {
+      const replay = await fetch(`http://127.0.0.1:${port}/receiver`, {
+        method: 'POST',
+        headers: replayHeaders,
+        body: SMOKE_REPLAY_PAYLOAD,
+      });
+      assert.equal(replay.status, 204);
+    }
+    assert.equal((await receiptsFor(replayId)).length, 1);
+
+    // Redelivery belongs to a SETTLED delivery: the refused one re-queues,
+    // runs, and the guard refuses it again — permanently.
+    const redeliverRefused = await call('POST', `/deliveries/${refused?.id}/redeliver`, {
+      tenant: TENANT,
+    });
+    assert.equal(redeliverRefused.status, 200);
+    const reset = expectObject(redeliverRefused.body);
+    assert.equal(reset['webhookId'], refused?.webhookId);
     assert.equal(reset['status'], 'pending');
     assert.equal(reset['attempts'], 0);
-
-    await settle('the redelivered message to settle', async () => {
+    await settle('the redelivered refusal to settle', async () => {
       const after = await deliveries();
-      const again = after.find((row) => row.id === delivered?.id);
-      return again !== undefined && again.status === 'delivered';
+      const again = after.find((row) => row.id === refused?.id);
+      return again !== undefined && again.status === 'refused';
     });
-    // Still one receipt per webhook id: the receiver acknowledged the repeat
-    // without recording it again.
-    assert.equal((await receiptsFor(webhookId)).length, 1);
+    const reRefused = (await deliveries()).find((row) => row.id === refused?.id);
+    assert.equal(reRefused?.status, 'refused');
+    assert.equal(reRefused?.lastError, 'address');
   });
 });

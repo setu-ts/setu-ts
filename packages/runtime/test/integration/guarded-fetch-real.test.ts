@@ -11,6 +11,7 @@
 import { createServer } from 'node:http';
 import { createServer as createTlsServer } from 'node:https';
 import type { Server } from 'node:http';
+import * as net from 'node:net';
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { OutboundRequestRefusedError } from '@setu-ts/common';
@@ -29,7 +30,7 @@ function tlsFixture(name: string): string {
 }
 
 /** What the listener answers while a mode is set. */
-type ListenerMode = 'ok' | 'redirect' | 'large';
+type ListenerMode = 'ok' | 'redirect' | 'large' | 'head-large' | 'not-modified-large';
 
 /** The bytes the 'large' mode streams, with no declared length: chunked. */
 const LARGE_BODY_BYTES = 2 * 1024 * 1024;
@@ -38,13 +39,16 @@ const LARGE_BODY_BYTES = 2 * 1024 * 1024;
 async function startListener(host: '127.0.0.1' | '::1'): Promise<{
   readonly port: number;
   readonly requests: () => readonly string[];
+  readonly encodings: () => readonly (string | undefined)[];
   readonly setMode: (mode: ListenerMode) => void;
   readonly close: () => Promise<void>;
 }> {
   const seen: string[] = [];
+  const encodings: (string | undefined)[] = [];
   let mode: ListenerMode = 'ok';
   const server: Server = createServer((request, response) => {
     seen.push(request.url ?? '');
+    encodings.push(request.headers['accept-encoding']);
     if (mode === 'redirect') {
       response.writeHead(302, { location: 'http://example.com/' });
       response.end();
@@ -55,6 +59,18 @@ async function startListener(host: '127.0.0.1' | '::1'): Promise<{
       // reading mid-stream and destroy the socket.
       response.writeHead(200);
       response.write(Buffer.alloc(LARGE_BODY_BYTES, 0x61));
+      response.end();
+      return;
+    }
+    if (mode === 'head-large' && request.method === 'HEAD') {
+      // RFC 9110 §8.6: a HEAD response may state the length of the
+      // representation it did not send.
+      response.writeHead(200, { 'content-length': '5242880' });
+      response.end();
+      return;
+    }
+    if (mode === 'not-modified-large') {
+      response.writeHead(304, { 'content-length': '5000000' });
       response.end();
       return;
     }
@@ -69,6 +85,7 @@ async function startListener(host: '127.0.0.1' | '::1'): Promise<{
   return {
     port: address === null || typeof address === 'string' ? 0 : address.port,
     requests: () => [...seen],
+    encodings: () => [...encodings],
     setMode: (next: ListenerMode) => {
       mode = next;
     },
@@ -84,6 +101,33 @@ function lookupAnswering(address: string, family: number): IGuardedLookup {
       return;
     }
     callback(null, address, family);
+  };
+}
+
+/** Starts a raw TCP server that writes one canned response per connection. */
+async function startRawServer(rawResponse: string): Promise<{
+  readonly port: number;
+  readonly sawClose: () => boolean;
+  readonly close: () => Promise<void>;
+}> {
+  let closed = false;
+  const server = net.createServer((socket) => {
+    socket.write(rawResponse);
+    // Flowing mode, so the socket's `close` fires when the guard destroys it.
+    socket.resume();
+    socket.on('close', () => {
+      closed = true;
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen({ host: '127.0.0.1', port: 0 }, resolve);
+  });
+  const address = server.address();
+  return {
+    port: address === null || typeof address === 'string' ? 0 : address.port,
+    sawClose: () => closed,
+    close: () => new Promise((resolve) => server.close(() => resolve())),
   };
 }
 
@@ -252,5 +296,77 @@ describe('guarded fetch on real sockets', () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  it.each([
+    ['a status outside 200–599', 'HTTP/1.1 600 Weird\r\nContent-Length: 0\r\n\r\n'],
+    [
+      'a control byte in the reason phrase',
+      'HTTP/1.1 200 Bad\x01Reason\r\nContent-Length: 0\r\n\r\n',
+    ],
+  ])('rejects %s with a TypeError and destroys the socket', async (_name, raw) => {
+    const rawServer = await startRawServer(raw);
+    try {
+      const guarded = createGuardedFetch({
+        trustedOrigins: [`http://127.0.0.1:${rawServer.port}`],
+      });
+      let refused: unknown;
+      try {
+        await guarded(`http://127.0.0.1:${rawServer.port}/raw`);
+      } catch (error) {
+        refused = error;
+      }
+      // The endpoint answered invalidly — not a refusal, and the same
+      // TypeError shape fetch produces for such a response.
+      expect(refused).toBeInstanceOf(TypeError);
+      expect((refused as Error).message).toContain('not a valid HTTP response');
+      // The guard did not merely clear its timer: the socket is destroyed.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(rawServer.sawClose()).toBe(true);
+    } finally {
+      await rawServer.close();
+    }
+  });
+
+  it('resolves a HEAD whose declared length exceeds the cap — it has no body', async () => {
+    const guarded = createGuardedFetch({ trustedOrigins: [`http://127.0.0.1:${loop4.port}`] });
+    loop4.setMode('head-large');
+    try {
+      const response = await guarded(`http://127.0.0.1:${loop4.port}/large-head`, {
+        method: 'HEAD',
+      });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-length')).toBe('5242880');
+      expect(await response.text()).toBe('');
+    } finally {
+      loop4.setMode('ok');
+    }
+  });
+
+  it('resolves a 304 that carries a five-megabyte Content-Length', async () => {
+    const guarded = createGuardedFetch({ trustedOrigins: [`http://127.0.0.1:${loop4.port}`] });
+    loop4.setMode('not-modified-large');
+    try {
+      const response = await guarded(`http://127.0.0.1:${loop4.port}/not-modified`);
+      expect(response.status).toBe(304);
+      expect(response.headers.get('content-length')).toBe('5000000');
+      expect(response.body).toBeNull();
+    } finally {
+      loop4.setMode('ok');
+    }
+  });
+
+  it('does not forward a caller accept-encoding — the guard reads identity', async () => {
+    const guarded = createGuardedFetch({ trustedOrigins: [`http://127.0.0.1:${loop4.port}`] });
+    const response = await guarded(`http://127.0.0.1:${loop4.port}/encoded`, {
+      headers: { 'accept-encoding': 'gzip' },
+    });
+    expect(response.status).toBe(200);
+    await response.text();
+    // This test's request carries no accept-encoding to the server — and no
+    // request in this suite ever did (the header is never forwarded).
+    const encodings = loop4.encodings();
+    expect(encodings.at(-1)).toBeUndefined();
+    expect(encodings).not.toContain('gzip');
   });
 });

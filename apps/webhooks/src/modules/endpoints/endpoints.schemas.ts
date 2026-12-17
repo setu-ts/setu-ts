@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { SECRET_MIN_BYTES, isUsableWebhookSecret } from '../config.ts';
+import { WEBHOOK_SECRET_MESSAGE, isUsableWebhookSecret } from '../config.ts';
 
 /**
  * Input for registering an endpoint: the URL to POST to. `secret` is the
@@ -9,12 +9,7 @@ import { SECRET_MIN_BYTES, isUsableWebhookSecret } from '../config.ts';
  */
 export const CreateEndpointBody = z.object({
   url: z.string().min(1).max(2_048),
-  secret: z
-    .string()
-    .refine(isUsableWebhookSecret, {
-      message: `a whsec_-prefixed base64 secret decoding to at least ${SECRET_MIN_BYTES} bytes`,
-    })
-    .optional(),
+  secret: z.string().refine(isUsableWebhookSecret, { message: WEBHOOK_SECRET_MESSAGE }).optional(),
 });
 export type CreateEndpointBody = z.infer<typeof CreateEndpointBody>;
 

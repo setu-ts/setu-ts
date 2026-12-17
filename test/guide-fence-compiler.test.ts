@@ -275,6 +275,15 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     pseudocode: 0,
     skipped: 0,
   },
+  // M151: the guarded-fetch guide; both TypeScript fences compile.
+  'docs/outbound-requests.md': {
+    total: 2,
+    ts: 2,
+    compile: 2,
+    external: 0,
+    pseudocode: 0,
+    skipped: 0,
+  },
   // The budget recipe uses modules generated from the AI guide; replacing
   // its existing fence preserves these inventory counts.
   'docs/durable-runs.md': { total: 3, ts: 2, compile: 2, external: 0, pseudocode: 0, skipped: 1 },

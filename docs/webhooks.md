@@ -34,7 +34,8 @@ log the secret or a signature.
 
 The semantics a sender must honour:
 
-- Only `2xx` is success — a `3xx` is a failure.
+- Only `2xx` is success. The guarded fetch refuses a redirect (`301`/`302`/`303`/`307`/`308`) for
+  good; any other non-`2xx` is a failed attempt and is retried.
 - `410` means the endpoint is gone: disable it, do not retry.
 - `Retry-After` (integer seconds or an HTTP date) names when to try again.
 - Bound every request — the spec recommends 15–30 seconds — and retry with exponential backoff.
@@ -439,7 +440,8 @@ export async function runDelivery(): Promise<void> {
     // A timeout or connection fault: a failed attempt like any other.
     fault = error instanceof Error ? error.name : 'error';
   }
-  // Only 2xx is success; a 3xx is a failure like any other.
+  // Only 2xx is success; any other status is a failed attempt (redirects never get here: the
+  // guard refuses them above).
   if (response !== null && response.status >= 200 && response.status < 300) {
     await settle('delivered', '');
     return;

@@ -55,8 +55,14 @@ export class FakeTable<
     this.#tenantId = tenantId;
   }
 
-  findAll(options?: { readonly filter?: FilterExpression }): Promise<readonly Row[]> {
-    const rows = [...this.#rows.values()];
+  findAll(options?: {
+    readonly where?: Record<string, unknown>;
+    readonly filter?: FilterExpression;
+  }): Promise<readonly Row[]> {
+    const entries = Object.entries(options?.where ?? {});
+    const rows = [...this.#rows.values()].filter((row) =>
+      entries.every(([key, value]) => (row as Record<string, unknown>)[key] === value),
+    );
     const filter = options?.filter;
     if (filter === undefined) return Promise.resolve(rows);
     return Promise.resolve(rows.filter((row) => FakeTable.matchesFilter(row, filter)));
@@ -77,10 +83,11 @@ export class FakeTable<
         }
         const actual = (row as Record<string, unknown>)[field];
         if (operator === 'lt') return Number(actual) < Number(value);
+        if (operator === 'gte') return Number(actual) >= Number(value);
         throw new Error(`FakeTable does not honour the '${operator}' operator`);
       }
       default:
-        throw new Error('FakeTable honours only and/comparison(lt) filters');
+        throw new Error('FakeTable honours only and/comparison(lt,gte) filters');
     }
   }
 

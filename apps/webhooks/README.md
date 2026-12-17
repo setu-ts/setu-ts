@@ -3,11 +3,15 @@
 A webhook sender and receiver in Standard Webhooks format, composed from existing plugins only —
 there is no webhooks plugin, and none is needed. An order change commits with its integration event
 through the transactional outbox; an inbox subscription fans it out to one delivery per enabled
-endpoint of the tenant; a queue job signs each delivery with the endpoint's secrets — every secret
-the endpoint still honours during a rotation window — and POSTs it through the guarded fetch. A
-`2xx` delivers, a `410` disables the endpoint, a guard refusal is permanent, and a failed attempt
+endpoint of the tenant (adding each queue job only after the inbox transaction commits, and the
+hourly sweep re-queues a pending delivery whose job was lost); a queue job signs each delivery with
+the endpoint's secrets — every secret the endpoint still honours during a rotation window, which one
+rotation at a time honours — and POSTs it through the guarded fetch. A `2xx` delivers, a `410`
+disables the endpoint, a guard refusal is permanent unless the subscriber accepted the message first
+(a `2xx` answered before an oversized body was refused records `delivered`), and a failed attempt
 re-adds the job with the endpoint's `Retry-After` or the backoff schedule: the job schedules its own
-next attempt and returns normally, because the queue has no per-job retry delay. The same app also
+next attempt and returns normally, because the queue has no per-job retry delay. Redelivery is for
+settled deliveries only — `409` while a delivery is `pending` or `delivered`. The same app also
 receives: `POST /receiver` verifies the signature over the exact bytes it read, de-duplicates on
 `webhook-id`, and answers `204`.
 
@@ -31,12 +35,12 @@ their own values in-process, so they need no `.env`.
 The settings are a typed configuration section (`WEBHOOKS_` prefix) validated when the application
 starts — a bad value stops startup rather than mis-configuring the sender or the receiver.
 
-| Variable                           | Default      | Meaning                                                                                                                                              |
-| ---------------------------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `WEBHOOKS_FIELD_KEY`               | —            | The field-encryption key for the endpoint secrets: at least 32 bytes. `.env.example` carries a development value; a real deployment injects its own. |
-| `WEBHOOKS_RECEIVER_SECRET`         | — (required) | The `whsec_`-prefixed base64 secret `POST /receiver` verifies signatures against. The application refuses to start without it.                       |
-| `WEBHOOKS_TRUSTED_ORIGINS`         | empty        | Comma-separated exact origins the guarded fetch may reach without the address check — in this example, the app's own receiver.                       |
-| `WEBHOOKS_DELIVERY_RETENTION_DAYS` | `7` (1–365)  | Days a delivery row is kept; the hourly cleanup job deletes older ones.                                                                              |
+| Variable                           | Default      | Meaning                                                                                                                                                                |
+| ---------------------------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WEBHOOKS_FIELD_KEY`               | —            | The field-encryption key for the endpoint secrets: at least 32 bytes. `.env.example` carries a development value; a real deployment injects its own.                   |
+| `WEBHOOKS_RECEIVER_SECRET`         | — (required) | The `whsec_`-prefixed base64 secret `POST /receiver` verifies signatures against. The application refuses to start without it.                                         |
+| `WEBHOOKS_TRUSTED_ORIGINS`         | empty        | Comma-separated exact origins the guarded fetch may reach without the address check — in this example, the app's own receiver.                                         |
+| `WEBHOOKS_DELIVERY_RETENTION_DAYS` | `7` (1–365)  | Days a delivery row is kept; the hourly sweep deletes older ones and re-queues pending deliveries whose job was lost (their retry slot more than 10 minutes past due). |
 
 The delivery constants live beside the section in `src/modules/config.ts`: a 15 s bound per attempt,
 inside the spec's recommended 15–30 seconds, six attempts per message, the backoff schedule, the 24
@@ -82,11 +86,13 @@ The smoke starts the application on a free port and drives it over real HTTP:
    time, before any socket — the delivery settles `refused` with `lastError` `address`, permanently,
    with no retry.
 3. **Rotation.** Rotating endpoint A's secret issues a new one and keeps the old signing for the 24
-   h window. The next delivery carries one `v1,` signature per active secret, space-joined, and the
-   receiver — which holds the previous secret — still verifies it and receipts it once.
-4. **De-duplication.** Redelivering the delivered message re-adds the job with the SAME
-   `webhook-id`, back to pending. The receiver acknowledges the repeat without recording it again:
-   still exactly one receipt for that message.
+   h window — and a second rotation inside the window answers `409`. The next delivery carries one
+   `v1,` signature per active secret, space-joined, and the receiver — which holds the previous
+   secret — still verifies it and receipts it once.
+4. **De-duplication and redelivery.** The same signed message posted to the receiver twice gets two
+   `204`s and exactly one receipt. Redelivering the delivered message answers `409`; redelivering
+   the `refused` one re-queues it, the guard refuses it again — permanently — under the same
+   `webhook-id`.
 
 Along the way the smoke checks tenant isolation: a second tenant sees none of these deliveries.
 
@@ -94,6 +100,9 @@ Along the way the smoke checks tenant isolation: a second tenant sees none of th
 
 - **The routes are public.** The example leaves them unauthenticated so it runs as written; put
   authentication in front of `/orders`, `/endpoints` and `/deliveries` before they hold real data.
+- **Bodies are bounded.** `RuntimePlugin({ maxBodyBytes: 1_048_576 })` caps every request body at 1
+  MiB — the unauthenticated `/receiver` reads its body before verifying, and the bound is what keeps
+  a large POST from being buffered first (a body over the cap answers `413`).
 - **The secrets are development values.** `.env.example`'s key and receiver secret are committed on
   purpose; real deployments inject their own and never commit them.
 - **One delivery job at a time.** The delivery job assumes one job per delivery is in flight — true

@@ -71,15 +71,15 @@ A guarded call is never unbounded: `0` is refused for both bounds, and an invali
 
 Every refusal rejects with `OutboundRequestRefusedError`, whose `reason` names the rule:
 
-| `reason`               | Refusal                                                                                                                                                   |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `'protocol'`           | The URL's scheme is not `http:` or `https:`.                                                                                                              |
-| `'address'`            | The target is, or resolves to, an address the guard does not reach. The message names the address and its range; the `address` field carries the literal. |
-| `'redirect'`           | The response was a 301, 302, 303, 307 or 308. The guard never follows redirects, whatever `init.redirect` says; the `status` field carries the status.    |
-| `'response-too-large'` | The declared `Content-Length`, or the streamed body, passed `maxResponseBytes`.                                                                           |
+| `reason`               | Refusal                                                                                                                                                       |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `'protocol'`           | The URL's scheme is not `http:` or `https:`.                                                                                                                  |
+| `'address'`            | The target is, or resolves to, an address the guard does not reach. The message names the address and its range; the `address` field carries the literal.     |
+| `'redirect'`           | The response was a 301, 302, 303, 307 or 308. The guard never follows redirects, whatever `init.redirect` says; the `status` field carries the status.        |
+| `'response-too-large'` | The declared `Content-Length`, or the streamed body, passed `maxResponseBytes`. On the declared length, `status` carries the status the server answered with. |
 
-The error's `origin` carries the scheme and host only — never the path or query, which routinely
-carry tokens — so logging the error never leaks a secret.
+The error's `origin` carries the scheme, host and port only — never the path or query, which
+routinely carry tokens — so logging the error never leaks a secret.
 
 A timeout is NOT this class: the call rejects with the same `DOMException('…', 'TimeoutError')` a
 plain `fetch` produces, and a caller abort with `init.signal.reason`, so caller code handles both
