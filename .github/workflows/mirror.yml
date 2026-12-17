@@ -17,9 +17,13 @@ permissions:
   contents: read
 
 concurrency:
-  # One run per ref at a time, in push order: a later push waits rather than racing an earlier one.
+  # One run per ref at a time: a later push waits rather than racing an earlier one, and `queue: max`
+  # keeps every waiting run (the default keeps only the newest, so retrying an old run could cancel a
+  # newer one). GitHub does not guarantee their order; a run with an older commit fails its
+  # non-forced push instead of moving GitLab backwards.
   group: mirror-${{ github.ref }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   mirror:

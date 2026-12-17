@@ -466,30 +466,27 @@ export async function mergedPullRequests(
   let insideBranchMerge: Set<string> | undefined;
   for (const line of squashLog.split('\n')) {
     const [hash, committer, subject] = line.split('\x1f');
-    const parsed = parseSquashCommit(subject ?? '', committer ?? '');
+    if (committer !== GITHUB_COMMITTER) continue;
+    // A commit GitHub made inside a branch a PR merged with a merge commit (a web-editor edit)
+    // belongs to that PR, even when its subject ends in an issue's `(#N)`. A release PR's merge
+    // does not count, as develop's squashes sit inside it.
+    insideBranchMerge ??= new Set(
+      (
+        await Promise.all(branchMerges.map((merge) => git(['rev-list', `${merge}^1..${merge}^2`])))
+      ).flatMap((list) => list.split('\n')),
+    );
+    if (insideBranchMerge.has(hash ?? '')) continue;
+    const parsed = parseSquashCommit(subject ?? '', committer);
     if (parsed === null) {
-      // GitHub committed it outside any branch a PR merged with a merge commit, which is where a
-      // squash merge lands: its subject names no PR, so skipping it would pass with that PR
-      // unchecked. A release PR's merge does not count, as develop's squashes sit inside it.
-      if (committer === GITHUB_COMMITTER) {
-        insideBranchMerge ??= new Set(
-          (
-            await Promise.all(
-              branchMerges.map((merge) => git(['rev-list', `${merge}^1..${merge}^2`])),
-            )
-          ).flatMap((list) => list.split('\n')),
-        );
-        if (!insideBranchMerge.has(hash ?? '')) {
-          throw new Error(
-            `commit ${(hash ?? '').slice(0, 9)} ("${subject ?? ''}") was committed by GitHub, but ` +
-              'its subject lacks the (#N) suffix, so this check cannot tell which PR it came from ' +
-              'or whether the CHANGELOG covers it: a squash merged without the suffix, or an edit ' +
-              'made in GitHub on the branch being checked. Merge PRs with the documented ' +
-              '`gh pr merge --squash` command, and reword such an edit before its branch merges.',
-          );
-        }
-      }
-      continue;
+      // Anywhere else GitHub commits only a squash merge: a subject naming no PR would pass with
+      // that PR unchecked.
+      throw new Error(
+        `commit ${(hash ?? '').slice(0, 9)} ("${subject ?? ''}") was committed by GitHub, but ` +
+          'its subject lacks the (#N) suffix, so this check cannot tell which PR it came from ' +
+          'or whether the CHANGELOG covers it: a squash merged without the suffix, or an edit ' +
+          'made in GitHub on the branch being checked. Merge PRs with the documented ' +
+          '`gh pr merge --squash` command, and reword such an edit before its branch merges.',
+      );
     }
     const paths = await changedPaths(git, hash ?? '');
     const earlier = squashed.get(parsed.number);
