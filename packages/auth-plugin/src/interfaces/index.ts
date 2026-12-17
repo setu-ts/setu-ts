@@ -735,7 +735,8 @@ export interface OidcProvider extends SignInProviderBase {
     /**
      * Store the ID token at sign-in and send it as `id_token_hint`. Off by
      * default: an ID token routinely runs to kilobytes and would consume the
-     * session cookie's budget. The README recommends the store strategy for it.
+     * session cookie's budget. The auth sign-in guide (`docs/auth-sign-in.md`)
+     * recommends the store strategy for it.
      */
     readonly idTokenHint?: true;
   };

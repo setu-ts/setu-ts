@@ -63,7 +63,7 @@ describe('full-stack app files', () => {
     // credential, which needs no exclusion, and `csrf.exclude`, which is only
     // for a route no browser session ever reaches, never a form route.
     expect(section).toContain(
-      'header credential (`Authorization: Bearer` or `X-API-Key` through an auth strategy), which\nskips form CSRF with no exclusion',
+      'header credential (`Authorization: Bearer` or `X-API-Key` through an auth strategy) and sends\nno session cookie, so it skips form CSRF with no exclusion; a request that also restores a session\nfrom its cookie still needs the token',
     );
     expect(section).toContain(
       'route no browser session ever reaches (an unauthenticated machine endpoint such as a webhook\nreceiver, or a separately mounted protocol surface) goes in `csrf.exclude`; never list a form\nroute there',

@@ -4,11 +4,12 @@
  * V13-31: the section holds the PostgreSQL DDL a reader provisions, copied
  * from the example the framework actually exercises
  * (`apps/durable-agent/schema.sql`). Without this check the copy is prose that
- * nothing pins: a column added to the store entities (the way `leaseVersion`
- * and the tool-timeout columns were) silently leaves the documented DDL, and a
- * reader provisions a table the store then refuses to serve. The four
- * `CREATE TABLE` statements are compared table by table, column names included,
- * so removing a column from either side fails too.
+ * nothing pins: a column added to the example's schema (the way `leaseVersion`
+ * and the tool-timeout columns were) silently leaves the documented DDL. The
+ * four `CREATE TABLE` statements are compared whole, table by table, with
+ * whitespace normalized, so a changed type, constraint, default or key fails
+ * as a removed column does. It pins the README to the example's schema, not
+ * to the store entities.
  *
  * @module
  */
@@ -35,49 +36,37 @@ function readSqlFence(markdown: string): string {
 }
 
 /**
- * The column names of one `CREATE TABLE`, in declared order. Each column
- * definition sits on its own line, so the leading word of a line is the name;
- * a line that no longer starts with an identifier fails loudly instead of
- * comparing two empty lists.
+ * One `CREATE TABLE` statement's body with whitespace collapsed, so the README's
+ * formatting may differ from the schema file's while every word must match.
  */
-function createTableColumns(sql: string, table: string): readonly string[] {
+function createTableBody(sql: string, table: string): string {
   const statement = new RegExp(`CREATE TABLE IF NOT EXISTS ${table} \\(([^;]*?)\\);`).exec(sql);
   expect(statement, `no CREATE TABLE for ${table}`).not.toBeNull();
-  const lines = (statement?.[1] ?? '').split('\n');
-  const columns: string[] = [];
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (trimmed === '') continue;
-    expect(/^\w+(\s|$)/.test(trimmed), `unparsed column line in ${table}: ${trimmed}`).toBe(true);
-    columns.push(trimmed.split(/\s+/)[0] as string);
-  }
-  return columns;
+  return (statement?.[1] ?? '').replace(/\s+/g, ' ').trim();
 }
 
 describe('agent-runs README Tables DDL matches apps/durable-agent/schema.sql (V13-31)', () => {
-  it('carries one sql fence with all four tables and the same columns, table by table', async () => {
+  it('carries one sql fence with all four tables, each statement identical to the schema', async () => {
     const fence = readSqlFence(await readFile(README, 'utf8'));
     const schema = await readFile(SCHEMA, 'utf8');
 
     for (const table of TABLES) {
-      const documented = createTableColumns(fence, table);
-      expect(
-        documented.length,
-        `${table} has no parsed columns in the README fence`,
-      ).toBeGreaterThan(0);
-      expect(createTableColumns(schema, table)).toEqual(documented);
+      const documented = createTableBody(fence, table);
+      expect(documented, `${table} has an empty body in the README fence`).not.toBe('');
+      expect(createTableBody(schema, table)).toBe(documented);
     }
   });
 
-  it('fails when a column is removed from either side', async () => {
+  it.each([
+    ['a removed column', (sql: string) => sql.replace(/^\s*error\s+text,\n/m, '')],
+    ['a changed type', (sql: string) => sql.replace(/^(\s*error\s+)text,/m, '$1varchar(64),')],
+  ])('fails on %s', async (_label, mutate) => {
     const fence = readSqlFence(await readFile(README, 'utf8'));
     const schema = await readFile(SCHEMA, 'utf8');
-    // Mutation control: dropping one documented column must break the equality,
-    // so the check above cannot pass vacuously over an identical parse.
-    const shorter = fence.replace(/^\s*error\s+text,\n/m, '');
-    expect(shorter).not.toBe(fence);
-    expect(createTableColumns(schema, 'agent_runs')).not.toEqual(
-      createTableColumns(shorter, 'agent_runs'),
-    );
+    // Mutation control: a mutated fence must break the equality, so the check
+    // above cannot pass vacuously.
+    const mutated = mutate(fence);
+    expect(mutated).not.toBe(fence);
+    expect(createTableBody(schema, 'agent_runs')).not.toBe(createTableBody(mutated, 'agent_runs'));
   });
 });

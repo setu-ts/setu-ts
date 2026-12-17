@@ -3017,7 +3017,8 @@ under a different `orderBy` is refused rather than served a silently wrong page.
 always ends in the entity's key columns: over rows sharing a sort value, a walk without that
 tiebreaker silently **loses rows** — measured at four of six against live PostgreSQL and MongoDB.
 Without `orderBy` at all, the resolved sort is the entity's key columns ascending — on the memory
-adapter, random-UUID keys, which are not creation order.
+adapter, random-UUID keys, which are not creation order. Bigtable instead reads row-key order, and
+DynamoDB a `Query`'s sort-key order (a `Scan` has no order).
 
 `ORDER BY` on a `Date` column requires the `Date` arm of the ordered comparison, which is why that
 widening ships alongside. Cloudflare D1 refuses a `Date` by name: SQLite has no date type, so the
@@ -17232,7 +17233,7 @@ slash-prefixed spelling.
 
 | Export                          | Kind | Purpose                                                                                                                                                                                                                                                                                                                                                      |
 | ------------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `ApplicationOptions`            | type | Options for `createApplication` (`{ plugins?: IPlugin[]; diagnostics?: KernelDiagnosticsOptions }`)                                                                                                                                                                                                                                                          |
+| `ApplicationOptions`            | type | Options for `createApplication` (`{ plugins?: IPlugin[]; diagnostics?: KernelDiagnosticsOptions; versioning?: VersioningStrategy }`)                                                                                                                                                                                                                         |
 | `IKernelApplication`            | type | `IApplication` extended with `inject()` for serverless request injection, and `unregister(name)`                                                                                                                                                                                                                                                             |
 | `InjectRequest`                 | type | Synthetic request shape for `inject()` (`{ method, url, headers?, body?, ip?, signal? }` — bytes verbatim with no content-type default, a `Blob` defaulted from its own non-empty `type`, `URLSearchParams` urlencoded-defaulted, plain object and string JSON-defaulted, anything else refused); `signal` becomes `ctx.signal` and the raw request's signal |
 | `InjectResponse`                | type | Response shape returned by `inject()` (`{ statusCode, headers, body, json<T>() }`)                                                                                                                                                                                                                                                                           |

@@ -41,17 +41,17 @@ function sqlFences(markdown: string): string[] {
 }
 
 describe('README outbox DDL', () => {
-  it('the messaging-plugin README embeds the PostgreSQL fixture verbatim, as one fence', async () => {
+  it('the messaging-plugin README or its guide pages embed the PostgreSQL fixture verbatim, as one fence', async () => {
     const ddl = (await fixture('outbox-postgres.sql')).trimEnd();
     expect(sqlFences(await readme('messaging-plugin'))).toContain(ddl);
   });
 
-  it('the messaging-plugin README embeds the SQLite/D1 fixture verbatim, as one fence', async () => {
+  it('the messaging-plugin README or its guide pages embed the SQLite/D1 fixture verbatim, as one fence', async () => {
     const ddl = (await fixture('outbox-sqlite.sql')).trimEnd();
     expect(sqlFences(await readme('messaging-plugin'))).toContain(ddl);
   });
 
-  it('the database-plugin README embeds the PostgreSQL fixture verbatim, as one fence', async () => {
+  it('the database-plugin README or its guide pages embed the PostgreSQL fixture verbatim, as one fence', async () => {
     const ddl = (await fixture('outbox-postgres.sql')).trimEnd();
     expect(sqlFences(await readme('database-plugin'))).toContain(ddl);
   });

@@ -5,19 +5,7 @@
  *
  * @module
  */
-import { readFile } from 'node:fs/promises';
-
-/** Every page of the CLI guide, overview first, relative to the repository root. */
-export const CLI_GUIDE_PAGES: readonly string[] = [
-  'docs/cli.md',
-  'docs/cli-scaffolding.md',
-  'docs/cli-generate.md',
-  'docs/cli-add.md',
-  'docs/cli-workspaces.md',
-  'docs/cli-check.md',
-  'docs/cli-build.md',
-  'docs/cli-agents.md',
-];
+import { readdir, readFile } from 'node:fs/promises';
 
 /** The name tests use for the whole guide in place of one page. */
 export const CLI_GUIDE = 'docs/cli*.md';
@@ -25,13 +13,26 @@ export const CLI_GUIDE = 'docs/cli*.md';
 const ROOT = new URL('../../../../', import.meta.url);
 
 /**
+ * Every page of the CLI guide, read from `docs/` rather than listed, so a page
+ * added later is read too: `cli.md` first, then each `cli-<topic>.md` by name.
+ *
+ * @returns Repository-relative paths, overview first
+ */
+async function cliGuidePages(): Promise<readonly string[]> {
+  const topics = (await readdir(new URL('docs/', ROOT)))
+    .filter((name) => /^cli-[a-z0-9-]+\.md$/.test(name))
+    .sort();
+  return ['docs/cli.md', ...topics.map((name) => `docs/${name}`)];
+}
+
+/**
  * Reads every page of the CLI guide, joined by blank lines.
  *
  * @returns The guide's text, overview first
  */
-export async function readCliGuide(): Promise<string> {
+async function readCliGuide(): Promise<string> {
   const pages = await Promise.all(
-    CLI_GUIDE_PAGES.map((page) => readFile(new URL(page, ROOT), 'utf8')),
+    (await cliGuidePages()).map((page) => readFile(new URL(page, ROOT), 'utf8')),
   );
   return pages.join('\n\n');
 }

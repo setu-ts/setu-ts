@@ -137,6 +137,12 @@ No target emits an `.npmrc` or a JSR registry mapping: every target takes the fr
 
 Every target also gets a `README.md` and a `.gitignore`.
 
+The full-stack request context includes the request id; SSR fault logs carry that id and a
+URL-masked stack. Node and Bun entries print `Listening on http://localhost:<port>/` after startup;
+Deno prints its runtime banner. A taken Vite port exits 1 with `VITE_PORT` guidance (workspace
+members name `setu.workspace.json`). A non-memory full-stack queue scaffold includes its queue
+package and processor barrel, so `setu g job` works immediately.
+
 ### Style is its own axis: decorators and DI are one choice, and functional is the default
 
 Decorators are optional and dependency injection is optional — and they are one axis with two

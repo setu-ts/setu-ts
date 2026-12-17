@@ -21,7 +21,7 @@
  */
 
 import { run as runProcess } from './../scripts/lib/run.ts';
-import { mkdir, writeFile, readFile } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, readdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -509,6 +509,35 @@ describe('actual-fence compiler — every curated guide (shared engine)', () => 
     );
     expect(aggregate).toEqual(EXPECTED_AGGREGATE);
     expect(Object.keys(EXPECTED_INVENTORY)).toEqual([...GUIDES]);
+  });
+
+  it('compiles every docs page that carries a TypeScript fence, or names it as not yet gated', async () => {
+    // A page split out of a README or a guide keeps its examples compiled only
+    // if it is in GUIDES. These pages carried TypeScript fences before M143n
+    // with no gate and no recorded reason; listing them keeps the set from
+    // growing until each is gated (a follow-up).
+    const NOT_YET_GATED = new Set([
+      'docs/deployment.md',
+      'docs/react-router-dev.md',
+      'docs/releasing.md',
+      'docs/serverless.md',
+      'docs/telemetry-collector-fanout.md',
+      'docs/upgrading.md',
+    ]);
+    const gated = new Set<string>(GUIDES);
+    const ungated: string[] = [];
+    for (const name of (await readdir('docs')).filter((entry) => entry.endsWith('.md')).sort()) {
+      const path = `docs/${name}`;
+      const source = await readFile(path, 'utf8');
+      if (!/^\s*```(?:ts|typescript|tsx)\b/m.test(source)) continue;
+      if (!gated.has(path) && !NOT_YET_GATED.has(path)) ungated.push(path);
+    }
+    expect(ungated).toEqual([]);
+    // A listed page that gained a gate, or lost its fences, leaves the list.
+    for (const path of NOT_YET_GATED) {
+      expect(gated.has(path), path).toBe(false);
+      expect(/^\s*```(?:ts|typescript|tsx)\b/m.test(await readFile(path, 'utf8')), path).toBe(true);
+    }
   });
 
   it('rejects request/plugin context mixing and synthetic context widening', async () => {

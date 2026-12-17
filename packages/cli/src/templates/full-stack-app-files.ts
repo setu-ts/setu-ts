@@ -1016,8 +1016,9 @@ action writes through the service, and no \`/api\` routes); add \`--api\` to \`-
 Every unsafe request (POST, PUT, PATCH, DELETE) passes the session's CSRF check, \`/api\` included.
 A page's form posts the token as its \`_csrf\` field. Other browser code sends it in an
 \`x-csrf-token\` header with the session cookie. A client outside the browser authenticates with a
-header credential (\`Authorization: Bearer\` or \`X-API-Key\` through an auth strategy), which
-skips form CSRF with no exclusion. Without an auth arm, a plain POST answers 403 by design. A
+header credential (\`Authorization: Bearer\` or \`X-API-Key\` through an auth strategy) and sends
+no session cookie, so it skips form CSRF with no exclusion; a request that also restores a session
+from its cookie still needs the token. Without an auth arm, a plain POST answers 403 by design. A
 route no browser session ever reaches (an unauthenticated machine endpoint such as a webhook
 receiver, or a separately mounted protocol surface) goes in \`csrf.exclude\`; never list a form
 route there.

@@ -2343,18 +2343,17 @@ describe('the generated report job', () => {
               try {
                 await Promise.all([opened(alice), opened(bob)]);
                 const heardByBob = nextMessage(bob);
-                let aliceHeardOwnEcho = false;
-                alice.onmessage = () => {
-                  aliceHeardOwnEcho = true;
-                };
+                const heardByAlice = nextMessage(alice);
                 alice.send('hi room');
                 // The other member of the room receives the frame...
                 expect(await heardByBob).toBe('hi room');
-                // ...and after the event loop turns over, the sender has heard
-                // nothing — the broadcast excludes it. Without `except` the echo
-                // would already be in Alice's socket buffer.
-                await new Promise((resolve) => setTimeout(resolve, 250));
-                expect(aliceHeardOwnEcho).toBe(false);
+                // ...and answers. An echo of Alice's own frame would be written to
+                // her connection in the same broadcast, before the server reads
+                // Bob's reply, and frames on one connection arrive in order: so
+                // her first frame being Bob's reply proves the broadcast excluded
+                // her, with no timer.
+                bob.send('ack');
+                expect(await heardByAlice).toBe('ack');
               } finally {
                 alice.close();
                 bob.close();

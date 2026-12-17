@@ -39,14 +39,14 @@ function sqlFences(markdown: string): string[] {
 
 describe('README inbox DDL', () => {
   for (const file of ['inbox-postgres.sql', 'inbox-sqlite.sql']) {
-    it(`the messaging-plugin README embeds ${file} verbatim, as one fence`, async () => {
+    it(`the messaging-plugin README or its guide pages embed ${file} verbatim, as one fence`, async () => {
       expect(sqlFences(await readme('messaging-plugin'))).toContain(
         (await fixture(file)).trimEnd(),
       );
     });
   }
 
-  it('the database-plugin README embeds the PostgreSQL fixture verbatim', async () => {
+  it('the database-plugin README or its guide pages embed the PostgreSQL fixture verbatim', async () => {
     expect(sqlFences(await readme('database-plugin'))).toContain(
       (await fixture('inbox-postgres.sql')).trimEnd(),
     );

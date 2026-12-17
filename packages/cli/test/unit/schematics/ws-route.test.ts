@@ -3,6 +3,18 @@ import { generateWsRoute } from '../../../src/schematics/ws-route.ts';
 import { deriveNames } from '../../../src/utils/names.ts';
 import { options, typeCheckVirtual } from './_shared.ts';
 
+/**
+ * The text of the method a decorator marks, from the decorator to the method's
+ * closing brace at two-space indent; throws when the decorator is absent, so a
+ * missing decorator fails rather than comparing against `-1`.
+ */
+function methodBody(source: string, decorator: string): string {
+  const start = source.indexOf(`  ${decorator}\n`);
+  if (start === -1) throw new Error(`${decorator} is not in the generated gateway`);
+  const end = source.indexOf('\n  }\n', start);
+  return source.slice(start, end === -1 ? undefined : end);
+}
+
 describe('ws-route schematic', () => {
   it('shows guards in the class decorator and functional third argument', () => {
     const names = deriveNames('board');
@@ -91,18 +103,19 @@ describe('class-based ws-route gateway', () => {
     expect(decorated.contents).toContain("const room = context.query['room'] ?? 'chat';");
     expect(decorated.contents).toContain("connection.data.set('room', room);");
     expect(decorated.contents).toContain('this.websocket.room(room).add(connection);');
-    const join = decorated.contents.indexOf('this.websocket.room(room).add(connection);');
-    expect(decorated.contents.indexOf('@OnOpen')).toBeLessThan(join);
+    const open = methodBody(decorated.contents, '@OnOpen');
+    expect(open).toContain('this.websocket.room(room).add(connection);');
+    expect(methodBody(decorated.contents, '@OnMessage')).not.toContain('.add(connection)');
   });
 
   it('broadcasts to the room except the sender in @OnMessage', () => {
     expect(decorated.contents).toContain(
       'this.websocket.room(room).broadcast(data, { except: connection });',
     );
-    const broadcast = decorated.contents.indexOf(
+    expect(methodBody(decorated.contents, '@OnMessage')).toContain(
       'this.websocket.room(room).broadcast(data, { except: connection });',
     );
-    expect(decorated.contents.indexOf('@OnMessage')).toBeLessThan(broadcast);
+    expect(methodBody(decorated.contents, '@OnOpen')).not.toContain('.broadcast(');
   });
 
   it('type-checks the generated gateway under strict + exactOptionalPropertyTypes', () => {

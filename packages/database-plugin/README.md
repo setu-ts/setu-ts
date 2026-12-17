@@ -123,8 +123,9 @@ the optional logger's `warn`. Without a logger it still attaches the listener. E
 listeners are preserved. The listener remains for the pool's lifetime; the app closes its pool.
 
 `IDatabaseService.getRepository<Entity, Id>(name)` returns `IRepository<Entity, Id>`. This table
-describes the port and `BaseRepository`; see the backend restrictions below rather than assuming
-every backend supports every query.
+describes the port and `BaseRepository`; see the backend restrictions in
+[Database: backends](https://setu-ts.dev/docs/database-backends/) rather than assuming every backend
+supports every query.
 
 | Method                                                                  | Promise result / missing record / refusal                                                                            |
 | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
@@ -245,7 +246,7 @@ either an `endpoint`/`key` pair or a `client`; `type: 'bigtable'` requires `inst
 union**, so omitting one is a compile error rather than a startup throw. Three arms carry their own
 option bag rather than the shared `DatabaseAdapterOptions`: the `'mongodb'` arm its
 `MongoAdapterOptions` — see
-[the MongoDB backend](https://setu-ts.dev/docs/database-backends/#the-mongodb-backend) below — the
+[the MongoDB backend](https://setu-ts.dev/docs/database-backends/#the-mongodb-backend) — the
 `'cosmos'` arm its `CosmosAdapterOptions`, see
 [the Azure Cosmos DB backend](https://setu-ts.dev/docs/database-backends/#the-azure-cosmos-db-backend),
 the `'dynamodb'` arm its `DynamoAdapterOptions`, see [the DynamoDB backend](#the-dynamodb-backend),

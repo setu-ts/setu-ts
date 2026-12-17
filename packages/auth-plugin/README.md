@@ -41,7 +41,9 @@ Without `rbac`, the four authorization guards answer **`501 Not Implemented`** r
 > **Refresh tokens and rate limiting ship in this package.** `IJwtService` itself exposes only
 > `sign` / `verify` / `decode`, but do not hand-roll a refresh token as `sign({ expiresIn: '7d' })`
 > — that has no rotation and no replay rejection. Use `RefreshTokenService` and
-> `rateLimitMiddleware`, both covered below.
+> `rateLimitMiddleware`, covered in
+> [Refresh Tokens](https://setu-ts.dev/docs/auth-tokens/#refresh-tokens) and
+> [Rate Limiting](https://setu-ts.dev/docs/auth-limits-events/#rate-limiting).
 
 With `jwt: {}`, registration resolves JWT_SECRET from the explicit secret option, then the secrets
 manager, then configuration, then the runtime environment. HS256 requires at least 32 UTF-8 bytes

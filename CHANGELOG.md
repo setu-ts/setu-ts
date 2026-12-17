@@ -1408,8 +1408,9 @@ All notable changes to this project are documented here. The format follows
 - **cli** (M143n, !pending) — `setu --help` describes `--yes` as taking every `new` and `add`
   default; `add` prompts for backends too, so the old `new`-only wording understated it.
 - **cli** (M143n, !pending) — The full-stack README's "Calling the API" names both machine-client
-  routes: a header credential (Bearer, `X-API-Key`) skips form CSRF with no exclusion, and
-  `csrf.exclude` is only for a route no browser session ever reaches, never a form route.
+  routes: a header credential (Bearer, `X-API-Key`) with no session cookie skips form CSRF with no
+  exclusion, and `csrf.exclude` is only for a route no browser session ever reaches, never a form
+  route.
 - **cli** (M143n, !pending) — Class-based `g ws-route` emits a gateway that takes
   `IWebSocketService` through `@Inject(CAPABILITIES.WEBSOCKET)`, joins the room in `@OnOpen` and
   broadcasts except the sender, matching the functional template and the README's claim.

@@ -2125,31 +2125,31 @@ every brief written by an older CLI as stale, so a CI job running it fails on th
 
 **Who:** projects created by an older CLI (`@setu-ts/cli`).
 
-Copy the generated `main.ts` boot catch, so a startup failure names the cause without dumping error
-properties that may carry secrets:
+<!-- version:history -->
+
+Copy the boot catch the 0.12.0 `main.ts` generates, so a startup failure names the cause without
+dumping error properties that may carry secrets. `boot()` creates and starts the application, and
+`app` stays bound for the shutdown block that follows it:
 
 ```typescript
-const startup = boot().catch((error: unknown) => {
-  if (error instanceof StartCancelledError) {
-    console.info('Startup cancelled by a stop signal.');
-    return;
-  }
+const app = await boot().catch((error: unknown) => {
   console.error(`Startup failed: ${describeError(error)}`);
   return runtime.exit(1);
 });
-await startup;
 ```
 
-`StartCancelledError` comes from `@setu-ts/kernel`, `describeError` from `@setu-ts/common`.
+`describeError` comes from `@setu-ts/common`. The `StartCancelledError` branch a project created now
+also carries is its own Unreleased step,
+[`start()` rejects with `StartCancelledError`](#start-rejects-with-startcancellederror).
 
 ### Start scripts carry the runtime's `--env-file` flag
 
 **Who:** projects created by an older CLI, on any runtime (`@setu-ts/cli`).
 
 The generated `start`, `start:dev` and `test` scripts load dotenv themselves; a project created
-earlier adds the flag by hand: Node takes `--env-file-if-exists=.env`, Bun takes `--env-file` only
-for a file not named `.env`, Deno takes `--env-file=<path>` when the config declares one, and a
-Workers project takes none.
+earlier adds the flag by hand: Node takes `--env-file-if-exists=<path>`, the project's dotenv path
+(`.env` by default), Bun takes `--env-file` only for a file not named `.env`, Deno takes
+`--env-file=<path>` when the config declares one, and a Workers project takes none.
 
 ### The full-stack error handler logs through `describeError`
 
