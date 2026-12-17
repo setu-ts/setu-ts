@@ -402,12 +402,35 @@ describe('GitHub squash merges', () => {
           ].join('\n'),
         );
       }
-      if (args[0] === 'rev-list') return Promise.resolve('c368819f4aa\n');
       throw new Error(`unexpected git ${args.join(' ')}`);
     };
     await expect(mergedPullRequests(git)).rejects.toThrow(
       /c368819f4 \("feat\(session-plugin\): add CSRF token field helper"\) was committed by GitHub/,
     );
+  });
+
+  it('lets no release, main or back-merge merge exempt a GitHub commit', async () => {
+    const revLists: string[] = [];
+    const git = (args: readonly string[]): Promise<string> => {
+      if (args[0] === 'tag') return Promise.resolve('');
+      if (args[0] === 'describe') return Promise.resolve('v0.13.0\n');
+      if (args[0] === 'log' && args[1] === '--merges') {
+        return Promise.resolve(
+          [
+            'r1\x1fMerge pull request #701 from setu-ts/release/v0.14.0\x1f\x1e',
+            'm1\x1fMerge pull request #702 from setu-ts/main\x1f\x1e',
+            'b1\x1fMerge pull request #703 from setu-ts/chore/back-merge-v0.14.0\x1f\x1e',
+          ].join(''),
+        );
+      }
+      if (args[0] === 'diff') return Promise.resolve('');
+      if (args[0] === 'log')
+        return Promise.resolve('aaa111222\x1fnoreply@github.com\x1ffeat: no number\n');
+      if (args[0] === 'rev-list') revLists.push(args[1] ?? '');
+      return Promise.resolve('aaa111222\n');
+    };
+    await expect(mergedPullRequests(git)).rejects.toThrow(/commit aaa111222/);
+    expect(revLists).toEqual([]);
   });
 
   it('refuses a GitHub commit on the line even when its subject is empty', async () => {
@@ -416,7 +439,6 @@ describe('GitHub squash merges', () => {
       if (args[0] === 'describe') return Promise.resolve('v0.13.0\n');
       if (args[0] === 'log' && args[1] === '--merges') return Promise.resolve('');
       if (args[0] === 'log') return Promise.resolve('d00d00d00aa\x1fnoreply@github.com\n');
-      if (args[0] === 'rev-list') return Promise.resolve('d00d00d00aa\n');
       throw new Error(`unexpected git ${args.join(' ')}`);
     };
     await expect(mergedPullRequests(git)).rejects.toThrow(/commit d00d00d00 \(""\)/);
@@ -426,16 +448,21 @@ describe('GitHub squash merges', () => {
     const git = (args: readonly string[]): Promise<string> => {
       if (args[0] === 'tag') return Promise.resolve('');
       if (args[0] === 'describe') return Promise.resolve('v0.13.0\n');
-      if (args[0] === 'log' && args[1] === '--merges') return Promise.resolve('');
+      if (args[0] === 'log' && args[1] === '--merges') {
+        return Promise.resolve('m70\x1fMerge pull request #700 from setu-ts/fix/x\x1f\x1e');
+      }
+      if (args[0] === 'diff') return Promise.resolve('packages/sdk/src/a.ts\n');
       if (args[0] === 'log') {
         return Promise.resolve(
           'b930ce90caa\x1fnoreply@github.com\x1fApply suggestions from code review\n',
         );
       }
-      if (args[0] === 'rev-list') return Promise.resolve('aaa\nbbb\n');
+      if (args[0] === 'rev-list' && args[1] === 'm70^1..m70^2')
+        return Promise.resolve('b930ce90caa\n');
       throw new Error(`unexpected git ${args.join(' ')}`);
     };
-    await expect(mergedPullRequests(git)).resolves.toEqual({ previousTag: 'v0.13.0', merged: [] });
+    const { merged } = await mergedPullRequests(git);
+    expect(merged.map((pr) => pr.number)).toEqual([700]);
   });
 
   it('lists the commits GitHub squashed after the merges, each PR once', async () => {
@@ -646,6 +673,78 @@ describe('runGit (real subprocess)', () => {
 });
 
 describe('a GitHub squash merge into develop (real git)', () => {
+  it('refuses a GitHub commit with no (#N) from main, through a release merge, but not a web edit inside a fix PR', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'changelog-github-release-'));
+    const env: NodeJS.ProcessEnv = Object.fromEntries(
+      Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')),
+    );
+    env['GIT_CONFIG_NOSYSTEM'] = '1';
+    env['GIT_CONFIG_GLOBAL'] = '/dev/null';
+    const git = async (args: readonly string[]): Promise<string> => {
+      const output = await run(
+        'git',
+        [
+          '-C',
+          dir,
+          '-c',
+          'user.name=Fixture',
+          '-c',
+          'user.email=fixture@example.invalid',
+          '-c',
+          'commit.gpgsign=false',
+          '-c',
+          'tag.gpgsign=false',
+          '-c',
+          'core.hooksPath=/dev/null',
+          ...args,
+        ],
+        { env },
+      );
+      if (output.code !== 0) throw new Error(`git ${args.join(' ')}: ${output.stderr}`);
+      return output.stdout;
+    };
+    const commitAs = async (email: string, file: string, message: string): Promise<void> => {
+      await writeFile(join(dir, file), `${message}\n`);
+      await git(['add', '.']);
+      await git(['-c', `user.email=${email}`, 'commit', '-q', '-m', message]);
+    };
+    try {
+      await git(['init', '-q', '-b', 'main']);
+      await commitAs('fixture@example.invalid', 'README.md', 'chore: start');
+      await git(['tag', 'v0.13.0']);
+      await git(['checkout', '-q', '-b', 'develop']);
+      // A fix PR merged with a merge commit, carrying a suggestion applied in GitHub's editor.
+      await git(['checkout', '-q', '-b', 'fix/x']);
+      await commitAs('noreply@github.com', 'a.md', 'Apply suggestions from code review');
+      await git(['checkout', '-q', 'develop']);
+      await git([
+        'merge',
+        '-q',
+        '--no-ff',
+        'fix/x',
+        '-m',
+        'Merge pull request #700 from setu-ts/fix/x',
+      ]);
+      await expect(mergedPullRequests(git)).resolves.toMatchObject({ previousTag: 'v0.13.0' });
+
+      // A squash whose subject lost its (#N), then the release merged into main.
+      await commitAs('noreply@github.com', 'b.md', 'feat: a hand typed subject');
+      await git(['checkout', '-q', '-b', 'release/v0.14.0']);
+      await git(['checkout', '-q', 'main']);
+      await git([
+        'merge',
+        '-q',
+        '--no-ff',
+        'release/v0.14.0',
+        '-m',
+        'Merge pull request #701 from setu-ts/release/v0.14.0',
+      ]);
+      await expect(mergedPullRequests(git)).rejects.toThrow(/\("feat: a hand typed subject"\)/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('counts the commit GitHub squashed by its `(#N)`, and not a merged branch commit naming one', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'changelog-github-squash-'));
     const env: NodeJS.ProcessEnv = Object.fromEntries(

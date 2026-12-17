@@ -50,7 +50,7 @@ jobs:
           printf '%s\n' "$GITLAB_KNOWN_HOST" > ~/.ssh/known_hosts
           export GIT_SSH_COMMAND="ssh -i ~/.ssh/gitlab_mirror -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
           # A tag is pushed by its ref name, a branch as the commit this push moved it to. Release tags
-          # are lightweight (docs/releasing.md); checkout@v4 would re-fetch an annotated one as
+          # are lightweight (`git tag vX.Y.Z`); checkout@v4 would re-fetch an annotated one as
           # lightweight, so its annotation would not reach GitLab.
           case "$GITHUB_REF" in
             refs/tags/*) source="$GITHUB_REF" ;;

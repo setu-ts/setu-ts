@@ -391,7 +391,8 @@ export async function runGit(args: readonly string[]): Promise<string> {
  * @returns The previous tag and the PRs merged since it
  * @throws {Error} When no tag is reachable — a shallow clone — because a check
  *   that then found nothing to compare would pass while checking nothing; and when
- *   GitHub committed a non-merge commit whose subject names no PR, because skipping
+ *   GitHub committed a non-merge commit whose subject names no PR outside every
+ *   branch a feature, fix or hotfix PR merged with a merge commit, because skipping
  *   it would pass with that PR unchecked
  */
 export async function mergedPullRequests(
@@ -420,11 +421,17 @@ export async function mergedPullRequests(
   // One record per merge, ended by \x1e: GitLab names its merge request in the body.
   const log = await git(['log', '--merges', '--format=%H%x1f%s%x1f%b%x1e', `${previousTag}..HEAD`]);
   const merged: MergedPullRequest[] = [];
+  // A PR merged with a merge commit, other than a release or back-merge: its branch commits are
+  // its own, so a commit GitHub made there (a web-editor edit) is not a squash merge.
+  const branchMerges: string[] = [];
   for (const record of log.split('\x1e')) {
     if (record.trim() === '') continue;
     const [hash, subject, body] = record.replace(/^\n+/, '').split('\x1f');
     const parsed = parseMergeCommit(subject ?? '', body ?? '');
     if (parsed === null) continue;
+    if (!/^release\//.test(parsed.branch) && parsed.branch !== 'main') {
+      if (!BACK_MERGE_BRANCH.test(parsed.branch)) branchMerges.push(hash ?? '');
+    }
     merged.push({ ...parsed, changedPaths: await changedPaths(git, hash ?? '') });
   }
   // A squash-merged PR is one commit GitHub committed. Each number is read once.
@@ -435,24 +442,29 @@ export async function mergedPullRequests(
     `${previousTag}..HEAD`,
   ]);
   const squashed = new Map<number, MergedPullRequest>();
-  let firstParent: Set<string> | undefined;
+  let insideBranchMerge: Set<string> | undefined;
   for (const line of squashLog.split('\n')) {
     const [hash, committer, subject] = line.split('\x1f');
     const parsed = parseSquashCommit(subject ?? '', committer ?? '');
     if (parsed === null) {
-      // GitHub committed it on develop's own line, where only a squash merge puts a commit: its
-      // subject names no PR, so skipping it would pass with that PR unchecked. A web-editor
-      // commit GitHub made on a branch merged with a merge commit sits off that line.
+      // GitHub committed it outside any branch a PR merged with a merge commit, which is where a
+      // squash merge lands: its subject names no PR, so skipping it would pass with that PR
+      // unchecked. A release PR's merge does not count, as develop's squashes sit inside it.
       if (committer === GITHUB_COMMITTER) {
-        firstParent ??= new Set(
-          (await git(['rev-list', '--first-parent', `${previousTag}..HEAD`])).split('\n'),
+        insideBranchMerge ??= new Set(
+          (
+            await Promise.all(
+              branchMerges.map((merge) => git(['rev-list', `${merge}^1..${merge}^2`])),
+            )
+          ).flatMap((list) => list.split('\n')),
         );
-        if (firstParent.has(hash ?? '')) {
+        if (!insideBranchMerge.has(hash ?? '')) {
           throw new Error(
-            `commit ${(hash ?? '').slice(0, 9)} ("${subject ?? ''}") was committed by GitHub on ` +
-              "the branch's own line, but its subject does not end in (#N): a squash merged with " +
-              'a hand-typed subject, so this check cannot tell which PR it came from or whether ' +
-              'the CHANGELOG covers it. Merge PRs with the documented `gh pr merge --squash` command.',
+            `commit ${(hash ?? '').slice(0, 9)} ("${subject ?? ''}") was committed by GitHub, but ` +
+              'its subject lacks the (#N) suffix, so this check cannot tell which PR it came from ' +
+              'or whether the CHANGELOG covers it: a squash merged without the suffix, or an edit ' +
+              'made in GitHub on the branch being checked. Merge PRs with the documented ' +
+              '`gh pr merge --squash` command, and reword such an edit before its branch merges.',
           );
         }
       }
