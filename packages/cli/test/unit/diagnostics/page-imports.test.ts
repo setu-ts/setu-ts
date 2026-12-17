@@ -1239,20 +1239,29 @@ describe('src/shared/ data modules a page imports by value', () => {
 
   it('drains a queue fed by many shared files in linear time', async () => {
     // Was one array copy per entry: 70 s for 32 files of 20,000 imports.
-    const files: Record<string, string> = {
-      ...page("import { hub } from '~kernel/shared/hub.ts';\nvoid hub;"),
-      '/p/src/shared/z.ts': 'export const z = 1;\n',
+    // Timed at two sizes in one run, so a slow or loaded machine slows both:
+    // quadrupling the imports takes about 4x as long when linear, 16x when quadratic.
+    const timed = async (imports: number): Promise<number> => {
+      const files: Record<string, string> = {
+        ...page("import { hub } from '~kernel/shared/hub.ts';\nvoid hub;"),
+        '/p/src/shared/z.ts': 'export const z = 1;\n',
+      };
+      const names = Array.from({ length: 32 }, (_, index) => `f${index}`);
+      files['/p/src/shared/hub.ts'] =
+        `${names.map((name) => `import './${name}.ts';`).join('\n')}\nexport const hub = 1;\n`;
+      for (const name of names)
+        files[`/p/src/shared/${name}.ts`] = "import './z.ts';\n".repeat(imports);
+      const started = performance.now();
+      const result = await scan(files);
+      const elapsed = performance.now() - started;
+      expect(result).toMatchObject({ violations: [], unreadable: [] });
+      return elapsed;
     };
-    const names = Array.from({ length: 32 }, (_, index) => `f${index}`);
-    files['/p/src/shared/hub.ts'] =
-      `${names.map((name) => `import './${name}.ts';`).join('\n')}\nexport const hub = 1;\n`;
-    for (const name of names)
-      files[`/p/src/shared/${name}.ts`] = "import './z.ts';\n".repeat(20_000);
-    const started = performance.now();
-    const result = await scan(files);
-    expect(result).toMatchObject({ violations: [], unreadable: [] });
-    expect(performance.now() - started).toBeLessThan(15_000);
-  });
+    await timed(500); // warm-up: esbuild's service and the JIT start outside the timings
+    const small = await timed(5_000);
+    const large = await timed(20_000);
+    expect(large / small).toBeLessThan(8);
+  }, 120_000);
 
   it('reports reached shared files as unreadable when src/shared/ itself cannot be resolved', async () => {
     const fs = createFakeFs({
