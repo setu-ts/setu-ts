@@ -12,7 +12,7 @@ has not been verified on Deno, Bun or Workers. The quota itself uses runtime ser
 ## Install
 
 ```bash
-npm install ai@7 @ai-sdk/openai-compatible@3 ai-fallback@3 @ai-sdk/otel@1 @setu-ts/auth-plugin @setu-ts/messaging-plugin @setu-ts/telemetry-plugin @setu-ts/database-plugin @opentelemetry/api zod
+npm install ai@7 @ai-sdk/openai-compatible@3 ai-fallback@3 @ai-sdk/otel@1 @setu-ts/common @setu-ts/kernel @setu-ts/runtime @setu-ts/validation-plugin @setu-ts/auth-plugin @setu-ts/messaging-plugin @setu-ts/telemetry-plugin @setu-ts/database-plugin @setu-ts/scheduler-plugin @opentelemetry/api zod
 ```
 
 Pin one exact `ai` release in your application and let it select its provider packages. The example

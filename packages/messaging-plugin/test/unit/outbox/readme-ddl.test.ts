@@ -1,6 +1,6 @@
 import * as nodeFs from 'node:fs/promises';
 /**
- * The README's outbox DDL is the DDL the real suites apply (M107 §3.14).
+ * The documented outbox DDL is the DDL the real suites apply (M107 §3.14).
  *
  * ONE copy of each schema exists, as a fixture in `database-plugin`: the
  * PostgreSQL file is applied by the real PostgreSQL suites and the SQLite/D1

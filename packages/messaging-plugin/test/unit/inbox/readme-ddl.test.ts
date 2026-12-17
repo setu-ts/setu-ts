@@ -1,6 +1,6 @@
 import * as nodeFs from 'node:fs/promises';
 /**
- * The README's inbox DDL is the DDL the real suites apply (M108 §3.14): ONE
+ * The documented inbox DDL is the DDL the real suites apply (M108 §3.14): ONE
  * copy of each schema exists, as a fixture in `database-plugin`, and the
  * README or one of its `docs/<package>-*.md` guide pages embeds it VERBATIM,
  * so a column renamed in the record cannot leave a template that no longer
