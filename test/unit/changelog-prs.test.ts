@@ -352,6 +352,9 @@ describe('GitHub squash merges', () => {
     expect(titleMilestone('fix(m150): a follow-up')).toBeUndefined();
     expect(titleMilestone('fix: a follow-up (M150)')).toBeUndefined();
     expect(titleMilestone('feat(cli): no milestone')).toBeUndefined();
+    // Only the tag that ends the title counts: a title mentioning one milestone names the last.
+    expect(titleMilestone('feat: port (M150) to (M151)')).toBe('151');
+    expect(titleMilestone('feat: port the (M150) rules')).toBeUndefined();
   });
 
   it('reads a milestone from the title, and asks any other squash for its `#N`', () => {
@@ -385,6 +388,23 @@ describe('GitHub squash merges', () => {
     expect(describeFindings(result)[0]).toContain('PR #640 (fix: retry once)');
   });
 
+  it('refuses a commit GitHub made whose subject names no PR, rather than skip it', async () => {
+    const git = (args: readonly string[]): Promise<string> => {
+      if (args[0] === 'tag') return Promise.resolve('');
+      if (args[0] === 'describe') return Promise.resolve('v0.13.0\n');
+      if (args[0] === 'log' && args[1] === '--merges') return Promise.resolve('');
+      if (args[0] === 'log') {
+        return Promise.resolve(
+          'c368819f4aa\x1fnoreply@github.com\x1ffeat(session-plugin): add CSRF token field helper\n',
+        );
+      }
+      throw new Error(`unexpected git ${args.join(' ')}`);
+    };
+    await expect(mergedPullRequests(git)).rejects.toThrow(
+      /c368819f4 \("feat\(session-plugin\): add CSRF token field helper"\) was committed by GitHub/,
+    );
+  });
+
   it('lists the commits GitHub squashed after the merges, each PR once', async () => {
     const calls: string[][] = [];
     const git = (args: readonly string[]): Promise<string> => {
@@ -397,7 +417,7 @@ describe('GitHub squash merges', () => {
           [
             'aaa\x1fnoreply@github.com\x1ffeat: protocols (M150) (#640)',
             'bbb\x1fnoreply@github.com\x1ffix(sdk): retry once (#641)',
-            'ccc\x1fnoreply@github.com\x1fchore: a commit with no number',
+            'ccc\x1fme@example.invalid\x1fchore: a branch commit with no number',
             'ddd\x1fme@example.invalid\x1ffix(sdk): a branch commit naming issue (#641)',
             'eee\x1fnoreply@github.com\x1ffix(sdk): retry once (#641)',
             '',

@@ -119,7 +119,7 @@ const FEAT_TITLE = /^feat(?:\(([^)]*)\))?!?:/;
 
 /** A milestone id, as a scope (`m139g`) or as the title's parenthesised tag (`(M150)`). */
 const MILESTONE_ID = /^m(\d+(?:[a-z]\d?)?)$/i;
-const TITLE_MILESTONE_TAG = /\(M(\d+(?:[a-z]\d?)?)\)/i;
+const TITLE_MILESTONE_TAG = /\(M(\d+(?:[a-z]\d?)?)\)\s*$/i;
 
 /** The committer GitHub writes on a commit it made itself, as a squash merge is. */
 const GITHUB_COMMITTER = 'noreply@github.com';
@@ -295,7 +295,7 @@ export function requiredToken(pr: MergedPullRequest, version?: string): string |
 /**
  * The milestone a squash-merged PR's title names, read only from a `feat` title (as only a
  * `feat/m…` branch names one): a scope that is a milestone id (`feat(m139g): …`), else a
- * parenthesised tag (`feat: … (M150)`).
+ * parenthesised tag that ends the title (`feat: … (M150)`).
  *
  * @param title - The PR title
  * @returns The milestone id without its `M`, or `undefined`
@@ -390,7 +390,9 @@ export async function runGit(args: readonly string[]): Promise<string> {
  * @param git - The git runner; defaults to a real subprocess
  * @returns The previous tag and the PRs merged since it
  * @throws {Error} When no tag is reachable — a shallow clone — because a check
- *   that then found nothing to compare would pass while checking nothing
+ *   that then found nothing to compare would pass while checking nothing; and when
+ *   GitHub committed a non-merge commit whose subject names no PR, because skipping
+ *   it would pass with that PR unchecked
  */
 export async function mergedPullRequests(
   git: GitRunner = runGit,
@@ -436,7 +438,18 @@ export async function mergedPullRequests(
   for (const line of squashLog.split('\n')) {
     const [hash, committer, subject] = line.split('\x1f');
     const parsed = parseSquashCommit(subject ?? '', committer ?? '');
-    if (parsed === null) continue;
+    if (parsed === null) {
+      // GitHub committed it, so it came from a PR this check would otherwise skip in silence.
+      if (committer === GITHUB_COMMITTER) {
+        throw new Error(
+          `commit ${(hash ?? '').slice(0, 9)} ("${subject ?? ''}") was committed by GitHub but its ` +
+            'subject does not end in (#N): a squash merged with a hand-typed subject, or a rebase ' +
+            'merge, so this check cannot tell which PR it came from or whether the CHANGELOG ' +
+            'covers it. Merge PRs with the documented `gh pr merge --squash` command.',
+        );
+      }
+      continue;
+    }
     const paths = await changedPaths(git, hash ?? '');
     const earlier = squashed.get(parsed.number);
     squashed.set(parsed.number, {

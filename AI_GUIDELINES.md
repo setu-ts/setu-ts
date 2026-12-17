@@ -998,10 +998,10 @@ Closes #123
   `.github/workflows/mirror.yml`.
 - A PR into `develop` is squash-merged (CLAUDE.md, "Two long-lived branches", has the exact
   `gh pr merge` command): it lands as one commit, titled with the PR title in conventional-commit
-  form and GitHub's `(#N)` suffix; a milestone PR's title ends with its `(M<id>)`. A release or
-  hotfix PR into `main`, and every back-merge from `main` into `develop`, merges with a merge commit
-  and is never squashed, because those carry the history `develop` and `main` share (maintainer
-  decisions 2026-12-03 and 2026-12-17).
+  form and GitHub's `(#N)` suffix; a milestone PR's title is a `feat` title ending with its
+  `(M<id>)`. A release or hotfix PR into `main`, and every back-merge from `main` into `develop`,
+  merges with a merge commit and is never squashed, because those carry the history `develop` and
+  `main` share (maintainer decisions 2026-12-03 and 2026-12-17).
 - `main` holds only the last release: it changes only through a release or hotfix PR, merged with a
   merge commit, and every merge into it is followed by a back-merge PR from `main` into `develop`.
 - `plans/` and `ROADMAP.md` never reach `main`. A release branch removes them in its last commit,

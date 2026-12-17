@@ -1377,18 +1377,19 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   2026-12-03 and 2026-12-17):
   `gh pr merge <N> --squash --match-head-commit <full sha> --subject "<title> (#<N>)" --body ""`,
   where `--match-head-commit` refuses the merge if the head moved after the evidence. Merge with
-  that command, not the web UI button: the button's default squash title and body (the commit
-  subject for a one-commit PR, and every commit message as the body) follow other rules. A milestone
-  PR's title ends with its milestone in parentheses, `feat: … (M151)`, because a squash commit names
-  no branch and `release:verify` reads the milestone from the title. A release PR into `main`, a
-  hotfix, and every back-merge `main` → `develop` merge with a MERGE COMMIT and are NEVER squashed
-  (the `main` ruleset refuses squash and rebase), because squashing them rewrites the history
-  `develop` and `main` must share. The release flow is `docs/releasing.md`'s: cut `release/vX.Y.Z`
-  from `develop`, PR it into `main` with a merge commit, tag that merge commit, then open a
-  back-merge PR `main` → `develop`, also as a merge commit, so the release's version-bump commits
-  reach `develop`. A defect in a PUBLISHED release that cannot wait for the next one goes on
-  `hotfix/[issue]-[description]` cut from `main`, PRs into `main`, ships as a patch release, and
-  back-merges the same way.
+  that command, which pins the head; the web UI button squashes with the same title and an empty
+  body (the repository's squash defaults are the PR title and a blank message, set 2026-12-17) but
+  pins nothing. A milestone PR's title is a `feat` title ending with its milestone in parentheses,
+  `feat: … (M151)`, because a squash commit names no branch and `release:verify` reads the milestone
+  only from a `feat` title (a milestone built on a `fix/` branch, like M113h, names its PR `#N` in
+  the CHANGELOG instead). A release PR into `main`, a hotfix, and every back-merge `main` →
+  `develop` merge with a MERGE COMMIT and are NEVER squashed (the `main` ruleset refuses squash and
+  rebase), because squashing them rewrites the history `develop` and `main` must share. The release
+  flow is `docs/releasing.md`'s: cut `release/vX.Y.Z` from `develop`, PR it into `main` with a merge
+  commit, tag that merge commit, then open a back-merge PR `main` → `develop`, also as a merge
+  commit, so the release's version-bump commits reach `develop`. A defect in a PUBLISHED release
+  that cannot wait for the next one goes on `hotfix/[issue]-[description]` cut from `main`, PRs into
+  `main`, ships as a patch release, and back-merges the same way.
 - **Every new task starts in a new worktree** —
   `git worktree add -b <branch> .claude/worktrees/<name> origin/develop` (`origin/main` for a
   hotfix), then work only inside it. The main checkout stays on `develop` and is never edited; a
@@ -1465,10 +1466,10 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
     shards and merged CLI coverage, the Deno lane, boundary compatibility, the Node build, browser,
     Docker/Kubernetes, the publish dry run with `release:verify` and `check:versions`, the
     dependency audit, and the `main` branch tree; `deno-view-plugin-resolution` installs the
-    published view plugin from npm, so it checks a release rather than the branch, and a failure
-    there is reported, not fixed in the PR), plus `website.yml` and `compat.yml` where their paths
-    changed. Run `pnpm run ci:local` (or the shards the change touches) before the push, so the push
-    is not the first run;
+    published view plugin from npm, so it checks a release rather than the branch: the one job a PR
+    may merge with red, once the failure is reported and shown not to come from the PR), plus
+    `website.yml` and `compat.yml` where their paths changed. Run `pnpm run ci:local` (or the shards
+    the change touches) before the push, so the push is not the first run;
   - and its description carries what CI cannot run: the clean CodeRabbit CLI run with its findings
     table (`cr_cli.ts summary`, or the same table written by hand without the wrapper) — on the
     head, or on the earlier commit whose run returned no findings, which ends CodeRabbit on the
