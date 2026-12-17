@@ -7,17 +7,6 @@ middleware pipeline, before route matching — so gRPC rides the same auth, metr
 drain as every other route. No adapter seam is involved: `GrpcService.available` is unconditionally
 `true`, and `Application.inject()` reaches gRPC handlers exactly as it reaches ordinary routes.
 
-## Decorated RPCs and outgoing interceptors
-
-Pass classes carrying `@GrpcService(definition)` and `@GrpcMethod()` in
-`DecoratorPlugin({ ingress: [...] })`. HTTP auth decorators on an RPC or its service class refuse
-startup. A class serving both protocols can apply those decorators to individual HTTP methods.
-
-Set `clientInterceptors` on the plugin for all targets. A target can configure its own
-`interceptors`; a per-call client option replaces that target's list. Global interceptors run before
-the selected local list. Define interceptor functions once and reuse their references so calls can
-reuse the client and transport.
-
 ## Features
 
 - Supports all four RPC kinds: unary, server-streaming, client-streaming, and bidi (bidi needs
@@ -410,6 +399,17 @@ base64 -w0 < reflection.binpb  # 2332 chars
   — the `grpc-plugin` Options / Exports / Notes section
 - [ARCHITECTURE.md](https://github.com/setu-ts/setu-ts/blob/main/ARCHITECTURE.md) — §7 the
   `IHttpAdapter` seam, §18 why the plugin does not hang off the kernel
+
+## Decorated RPCs and outgoing interceptors
+
+Pass classes carrying `@GrpcService(definition)` and `@GrpcMethod()` in
+`DecoratorPlugin({ ingress: [...] })`. HTTP auth decorators on an RPC or its service class refuse
+startup. A class serving both protocols can apply those decorators to individual HTTP methods.
+
+Set `clientInterceptors` on the plugin for all targets. A target can configure its own
+`interceptors`; a per-call client option replaces that target's list. Global interceptors run before
+the selected local list. Define interceptor functions once and reuse their references so calls can
+reuse the client and transport.
 
 ## Exports
 

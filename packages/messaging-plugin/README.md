@@ -8,13 +8,6 @@ Eight brokers ship: `InMemoryBroker` (zero-dependency default), `RedisStreamsBro
 (`@google-cloud/pubsub`), `ServiceBusBroker` (`@azure/service-bus`), and a custom-injected arm. Each
 cloud client is an **optional** dependency, lazily imported or injected.
 
-## Baggage on broker and outbox hops
-
-The traced broker propagates allowlisted baggage with trace headers and filters it again at
-delivery. Transactional outbox rows can carry the encoded header through relay. Update existing SQL
-tables and registered entities before using the new writer. See
-[the outbox migration](https://github.com/setu-ts/setu-ts/blob/main/docs/upgrading.md#add-baggage-to-the-transactional-outbox-baggage).
-
 ## Installation
 
 Install with `pnpm add @setu-ts/messaging-plugin`. Import `MessagingPlugin` as shown below.
@@ -2323,6 +2316,13 @@ Pub/Sub treats any other numeric gRPC code, including 7 (permission denied) and 
 (unauthenticated), as reachable: a publisher-only account need not have `pubsub.topics.list`, and an
 authorization response proves the server answered. A failure without a numeric code is `false`.
 Unknown reachability still reports `up`; changing readiness for unknown is outside this milestone.
+
+## Baggage on broker and outbox hops
+
+The traced broker propagates allowlisted baggage with trace headers and filters it again at
+delivery. Transactional outbox rows can carry the encoded header through relay. Update existing SQL
+tables and registered entities before using the new writer. See
+[the outbox migration](https://github.com/setu-ts/setu-ts/blob/main/docs/upgrading.md#add-baggage-to-the-transactional-outbox-baggage).
 
 ## Exports
 

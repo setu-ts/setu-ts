@@ -2,12 +2,6 @@
 
 Background job queue plugin for Setu-TS with Memory, Redis, RabbitMQ, and SQS adapters.
 
-## Baggage propagation
-
-With telemetry and baggage enabled, traced queue publishers and the SNS publisher send allowlisted
-W3C baggage alongside the trace headers. For traced queue jobs, delivery filters baggage against the
-consumer's allowlist before activating the job span.
-
 ## Installation
 
 ```bash
@@ -894,6 +888,12 @@ recurring job fires on a schedule, so the call that registered it is not the cau
 because the behaviour chain is applied by a service subclass that is necessarily outermost at
 dispatch. The processor's own work is correctly parented regardless, and with no behaviours
 configured the question does not arise.
+
+## Baggage propagation
+
+With telemetry and baggage enabled, traced queue publishers and the SNS publisher send allowlisted
+W3C baggage alongside the trace headers. For traced queue jobs, delivery filters baggage against the
+consumer's allowlist before activating the job span.
 
 ## License
 

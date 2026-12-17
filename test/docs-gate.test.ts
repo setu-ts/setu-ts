@@ -23,6 +23,7 @@ import {
   buildGeneratedApiPages,
   checkAppsReadmeCoverage,
   checkDocument,
+  findSectionsAboveInstallation,
   checkExamplesCoverage,
   checkInstallVersions,
   checkLocalLinks,
@@ -2898,5 +2899,68 @@ describe('documentation walker', () => {
     } finally {
       await rm(base, { recursive: true });
     }
+  });
+});
+
+describe('documentation gate — package README section order', () => {
+  const readme = (body: string): string => `# @setu-ts/x\n\nWhat it is.\n\n${body}`;
+
+  it('refuses a feature section above Installation, naming it and its line', () => {
+    const source = readme('## Baggage on hops\n\nText.\n\n## Installation\n\nnpm i\n');
+    const findings = checkDocument('packages/x/README.md', source).filter((finding) =>
+      finding.message.includes('above Installation'),
+    );
+    expect(findings).toEqual([
+      {
+        file: 'packages/x/README.md',
+        line: 5,
+        message: expect.stringContaining('Section "Baggage on hops" sits above Installation'),
+      },
+    ]);
+  });
+
+  it.each([
+    'Overview',
+    'Why',
+    'When to use it',
+    'Features',
+    'Runtime support',
+    'Trust model — read this first',
+    'ORM compatibility',
+    'Zod version support',
+  ])('accepts "%s" above Installation', (heading) => {
+    const source = readme(`## ${heading}\n\nText.\n\n## Installation\n\nnpm i\n`);
+    expect(
+      checkDocument('packages/x/README.md', source).filter((finding) =>
+        finding.message.includes('above Installation'),
+      ),
+    ).toEqual([]);
+  });
+
+  it('accepts any section below Installation, and a README without one', () => {
+    expect(
+      findSectionsAboveInstallation([
+        { level: 2, text: 'Installation', line: 3 },
+        { level: 2, text: 'Baggage on hops', line: 9 },
+      ]),
+    ).toEqual([]);
+    expect(findSectionsAboveInstallation([{ level: 2, text: 'Baggage on hops', line: 3 }])).toEqual(
+      [],
+    );
+  });
+
+  it('ignores a level-3 heading and a guide outside packages/', () => {
+    expect(
+      findSectionsAboveInstallation([
+        { level: 3, text: 'Baggage on hops', line: 3 },
+        { level: 2, text: 'Installation', line: 9 },
+      ]),
+    ).toEqual([]);
+    const source = readme('## Baggage on hops\n\nText.\n\n## Installation\n\nnpm i\n');
+    expect(
+      checkDocument('docs/guide.md', source).filter((finding) =>
+        finding.message.includes('above Installation'),
+      ),
+    ).toEqual([]);
   });
 });

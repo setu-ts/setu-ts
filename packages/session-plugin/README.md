@@ -7,12 +7,6 @@ Registers an `ISessionService` under `CAPABILITIES.SESSION`. The default is a se
 encrypted cookie — AES-256-GCM under a key derived by HKDF-SHA256, entirely through `runtime.subtle`
 — so there is **no npm dependency** and it runs on Node, Deno, Bun, and Cloudflare Workers alike.
 
-## HTML navigation and cache marking
-
-When classifying a request as HTML navigation from `Accept`, the session middleware requires an
-explicit `text/html` range with positive quality. Wildcards alone and malformed ranges do not opt
-into HTML cache marking.
-
 ## Installation
 
 ```bash
@@ -634,6 +628,12 @@ must run at a priority **above** 260, or `getSession` throws `SessionMiddlewareM
 The `session` indicator reports `{ strategy, mode, keys, store }` and goes `down` when a configured
 store reports unhealthy — the one session failure that is invisible from outside, since cookies keep
 arriving while every session reads as absent.
+
+## HTML navigation and cache marking
+
+When classifying a request as HTML navigation from `Accept`, the session middleware requires an
+explicit `text/html` range with positive quality. Wildcards alone and malformed ranges do not opt
+into HTML cache marking.
 
 ## Exports
 

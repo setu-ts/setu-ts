@@ -8,24 +8,6 @@ middleware pipeline and router, validates environment variables, and dispatches 
 pipeline to route handlers. It owns no runtime-specific behavior — every runtime operation goes
 through `IRuntimeServices` provided by the runtime plugin.
 
-## Named routes, API versioning and JSON responses
-
-Give a route a unique `name` and call `app.router.urlFor(name, params, query)` to build a link.
-Plugins can also resolve the registered method through `CAPABILITIES.ROUTE_URLS` after startup.
-
-The default URI strategy mounts a versioned route beneath its declared version. A route group's
-prefix goes before the version. Set `versioning` to the `header` or `media-type` strategy to keep
-the route path and select a version from the request.
-
-Register a response schema provider when any route declares a parseable JSON response schema. The
-kernel compiles it at startup or when a route is registered after startup, then shapes JSON in
-`json()` at the current status. A later `status()` change to a status with an enforced schema
-re-checks the original body; a change to any other status leaves the body, and any failed re-check,
-as they were. If the handler, middleware, or `onResponse` hook keeps a body that failed this
-re-check, that stage fails. A replacement `json()` call checks the new body. Raw responses, streams,
-and framework error writers bypass shaping. Branded JSON Schema and documentation metadata remain
-documentation.
-
 ## Installation
 
 ```bash
@@ -196,6 +178,24 @@ See the repository's
 for the full API contract and
 [`ARCHITECTURE.md`](https://github.com/setu-ts/setu-ts/blob/main/ARCHITECTURE.md) for how this
 package fits the plugin architecture.
+
+## Named routes, API versioning and JSON responses
+
+Give a route a unique `name` and call `app.router.urlFor(name, params, query)` to build a link.
+Plugins can also resolve the registered method through `CAPABILITIES.ROUTE_URLS` after startup.
+
+The default URI strategy mounts a versioned route beneath its declared version. A route group's
+prefix goes before the version. Set `versioning` to the `header` or `media-type` strategy to keep
+the route path and select a version from the request.
+
+Register a response schema provider when any route declares a parseable JSON response schema. The
+kernel compiles it at startup or when a route is registered after startup, then shapes JSON in
+`json()` at the current status. A later `status()` change to a status with an enforced schema
+re-checks the original body; a change to any other status leaves the body, and any failed re-check,
+as they were. If the handler, middleware, or `onResponse` hook keeps a body that failed this
+re-check, that stage fails. A replacement `json()` call checks the new body. Raw responses, streams,
+and framework error writers bypass shaping. Branded JSON Schema and documentation metadata remain
+documentation.
 
 ## Exports
 

@@ -19,12 +19,6 @@ Seven built-in adapter arms ship — `memory` (the zero-dependency default), `pr
 application-supplied `IDatabaseAdapter`; D1 ships in `@setu-ts/cloudflare-plugin`. The application
 owns the optional ORM and driver clients and injects them into the plugin.
 
-## Outbox entity schema
-
-For SQL-backed outboxes, include a nullable text `baggage` field on the registered entity and the
-corresponding database column. Apply both changes before upgrading a running outbox. See
-[the outbox migration](https://github.com/setu-ts/setu-ts/blob/main/docs/upgrading.md#add-baggage-to-the-transactional-outbox-baggage).
-
 ## ORM compatibility
 
 Drizzle's current tested baseline is `0.45.2`; a broader application-instance range is pending
@@ -2482,6 +2476,12 @@ object is never mutated: the layer stamps a copy. Stamped values reach the data-
 
 A database-per-tenant service is built only from the options `databases(tenantId)` returns, so the
 root `stamps` option does not reach it: return `stamps` in each tenant's options as well.
+
+## Outbox entity schema
+
+For SQL-backed outboxes, include a nullable text `baggage` field on the registered entity and the
+corresponding database column. Apply both changes before upgrading a running outbox. See
+[the outbox migration](https://github.com/setu-ts/setu-ts/blob/main/docs/upgrading.md#add-baggage-to-the-transactional-outbox-baggage).
 
 ## Exports
 
