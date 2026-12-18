@@ -20,7 +20,10 @@ export interface CreateAppOptions {
 
 /** Builds the decorated, DI-backed application, without starting it. */
 export function createApp(options?: CreateAppOptions): IKernelApplication {
-  const cacheStore = options?.cacheStore ?? new CountingStore(() => createRuntimeServices().now());
+  // One runtime-services facade for this application; the clock below reads
+  // it per call, so no per-read adapter is built.
+  const runtime = createRuntimeServices();
+  const cacheStore = options?.cacheStore ?? new CountingStore(() => runtime.now());
   const app = createApplication({
     plugins: [
       RuntimePlugin(),

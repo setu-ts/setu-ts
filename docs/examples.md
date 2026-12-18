@@ -61,9 +61,11 @@ once from the repository root with `pnpm exec tsc -b` in a fresh clone. The othe
 scripts run with `tsx`.
 
 Most apps listen on port `3000` unless you pass a port, but three do not: `graphql-demo` defaults to
-`4000`, `grpc` to `5000`, and `static-site` to `8000`. Three apps' `start` scripts do not serve:
-`cqrs` and `microservices` print a result and exit, and `cloudflare`'s prints how to run the Worker
-with Wrangler.
+`4000`, `grpc` to `5000`, and `static-site` to `8000` — and seven others read the `PORT` environment
+variable instead of the positional port: `accounts`, `ai-chat`, `data-retention`, `durable-agent`,
+`full-stack`, `mcp-tools` and `semantic-search`. Three apps' `start` scripts do not serve: `cqrs`
+and `microservices` print a result and exit, and `cloudflare`'s prints how to run the Worker with
+Wrangler.
 
 ## How every example is laid out
 
@@ -98,8 +100,9 @@ for those families. Using HealthPlugin or a plugin-provided indicator alone does
 artifact.
 
 `grpc-workspace` is the one exception to the empty-barrels rule: it is a replica of what
-`setu new --workspace` and `setu generate app --rpc grpc` write, empty barrels included, and
-`test/grpc-workspace-example.test.ts` regenerates that scaffold and fails when the two drift.
+`setu new --workspace` and `setu generate app --rpc grpc` write, generated barrels included — and
+orders generates one metric into the seam barrel the CLI owns. `test/grpc-workspace-example.test.ts`
+regenerates that scaffold and fails when the two drift.
 
 The smallest examples (`minimal`, `static-site`, `compiled-binary`) register their single route
 directly in the factory, as the scaffold does for its root route. GraphQL resolvers and gRPC
@@ -349,6 +352,7 @@ pnpm --dir apps/di-decorators run start 3400
 curl localhost:3400/greetings   # {"greeting":"Hello, decorators!"}
 curl localhost:3400/lifetimes   # {"singletonShared":true,"scopeRetainsInstance":true,"scopedId":"<uuid>"}
 curl localhost:3400/lifetimes   # same flags, a different scopedId
+curl -X POST localhost:3400/catalogue -H 'content-type: application/json' -d '{"id":"oolong","title":"Oolong"}'   # 201 {"id":"oolong","title":"Oolong"}
 curl localhost:3400/catalogue/oolong   # {"id":"oolong","title":"Oolong"}
 ```
 
@@ -656,11 +660,12 @@ a request naming a tenant outside the list is refused before any handler runs.
 
 Each tenant reads its own database:
 `MultiTenancyPlugin({ database: new DatabasePerTenant(), dataStore: createDatabaseTenantDataStore({ databases }) })`
-builds every tenant's connected database service from `databases(tenantId)` — here
+builds every tenant's connected database service from `databases()` per tenant — here
 `{ type: 'memory' }`, so the example needs no external service. The store's pool keeps at most
-`maxOpen` tenant databases open (the default of 16) and closes the least-recently-used idle one past
-it; a deployment points `databases` at real databases built from its own configuration or secret
-store.
+`maxOpen` tenant databases open while one is idle (the default of 16) and closes the
+least-recently-used idle one past it; when every open service is leased, one more is built rather
+than stall (the multi-tenant README states the overshoot). A deployment points `databases` at real
+databases built from its own configuration or secret store.
 
 ```bash
 pnpm --dir apps/multi-tenant run start 3400
@@ -795,15 +800,17 @@ An unknown SKU, or a quantity below one, answers `400`. With billing stopped, `P
 `503`: the plugin's client reports a refused connection, and a billing no instance of which is
 known, as `Unavailable`, and orders maps that and `DeadlineExceeded` to "billing is unavailable".
 
-Both members configure `TelemetryPlugin` with ratio-1 trace-id-ratio sampling and region-only
-baggage (`baggage: { keys: ['region'] }`), and orders turns on `MetricsPlugin({ exemplars: true })`
+Both members configure the real OpenTelemetry provider: `TelemetryPlugin` with the `console`
+exporter, ratio-1 trace-id-ratio sampling and region-only baggage (`baggage: { keys: ['region'] }`),
+so every finished span prints to stdout, and orders turns on `MetricsPlugin({ exemplars: true })`
 with one generated counter, `orders_created_total`, observed in the create handler. The member tests
-(`pnpm --dir apps/grpc-workspace run test`) prove, against a fake billing server, that a request
-carrying `baggage: region=eu,secret=x` reaches billing with `region` and without `secret`; that an
-inbound `traceparent` flagged `-00` records no span on orders even at ratio 1 while a `-01` parent's
-span keeps the remote trace id; and that `GET /metrics` with the OpenMetrics `Accept` ends in
-`# EOF` carrying the order's `trace_id` as an exemplar. Two further 0.14.0 items — a per-client
-interceptor and gRPC retry classification — wait on framework fixes; the README names them.
+(`pnpm --dir apps/grpc-workspace run test`) prove, against a fake billing server and through that
+built-in provider, that a request carrying `baggage: region=eu,secret=x` reaches billing with
+`region` and without `secret`; that billing receives a `traceparent` for a sampled request; and that
+an inbound `traceparent` flagged `-00` leaves no exemplar on `/metrics` for its trace even at ratio
+1 while a `-01` parent's order does — `GET /metrics` with the OpenMetrics `Accept` ends in `# EOF`
+carrying the order's `trace_id` as an exemplar. Two further 0.14.0 items — a per-client interceptor
+and gRPC retry classification — wait on framework fixes; the README names them.
 
 **Read, in order:**
 
@@ -814,7 +821,7 @@ interceptor and gRPC retry classification — wait on framework fixes; the READM
   — the `Quote` implementation and the generated plugin that adds it through
   `IGrpcService.addService`. It depends on the gRPC capability, which the CLI-owned
   `transportPlugins()` (from `src/transport/index.ts`) provides, and the plugins barrel registers
-  it, so billing's `setu.config.ts` is unchanged.
+  it, so the only edit billing's `setu.config.ts` carries is its telemetry configuration.
 - [`apps/orders/src/clients/billing.client.ts`](../apps/grpc-workspace/apps/orders/src/clients/billing.client.ts)
   and
   [`apps/orders/src/services/orders.service.ts`](../apps/grpc-workspace/apps/orders/src/services/orders.service.ts)
@@ -827,8 +834,9 @@ interceptor and gRPC retry classification — wait on framework fixes; the READM
   [`src/metrics/orders-created.metric.ts`](../apps/grpc-workspace/apps/orders/src/metrics/orders-created.metric.ts).
 - [`apps/orders/test/billing-call.test.ts`](../apps/grpc-workspace/apps/orders/test/billing-call.test.ts)
   and [`apps/orders/test/spans.test.ts`](../apps/grpc-workspace/apps/orders/test/spans.test.ts) —
-  the baggage crossing, the `-00` parent sampled away, and the OpenMetrics exemplar, over
-  [`test/support/tracer-host.ts`](../apps/grpc-workspace/apps/orders/test/support/tracer-host.ts).
+  the baggage crossing, the sampled `traceparent` billing receives, and the exemplar a sampled order
+  leaves on the scrape while an unsampled parent leaves none, all through the member's own
+  `createApp()` and its console-exporter provider.
 - [`smoke.ts`](../apps/grpc-workspace/smoke.ts) — starts billing and orders as separate processes
   and checks the totals, the `400` paths and the `503` after billing stops.
 
@@ -1149,10 +1157,10 @@ enqueues the `import` job. `GET /jobs/:id` reads `getJob`, so the job is observa
 its `timeoutMs`.
 
 A finished import publishes `imports.completed` and a reminder held back with `delayMs`. The digest
-plugin consumes completions with `subscribeBatch` (five per digest), and the same import sends one
-notification through the store channel, which `GET /inbox` lists for its owner and
-`POST /inbox/read` marks read. The owner is the plain `x-user` request header; a real application
-takes it from its authenticated principal instead.
+plugin consumes completions with `subscribeBatch` (up to five per digest, or what arrived within a
+minute), and the same import sends one notification through the store channel, which `GET /inbox`
+lists for its owner and `POST /inbox/read` marks read. The owner is the plain `x-user` request
+header; a real application takes it from its authenticated principal instead.
 
 ```bash
 pnpm --dir apps/background-jobs run start
@@ -1172,8 +1180,8 @@ pnpm --dir apps/background-jobs run smoke
   — the processor: progress on the runtime clock, `job.signal`, the timeout and limiter, and the
   completions it publishes.
 - [`src/modules/digest/digest.plugin.ts`](../apps/background-jobs/src/modules/digest/digest.plugin.ts)
-  — the `subscribeBatch` consumer (five completions per digest), the delayed reminder and forwarded
-  progress, recorded for `GET /digests`.
+  — the `subscribeBatch` consumer (up to five completions per digest, or what arrived within a
+  minute), the delayed reminder and forwarded progress, recorded for `GET /digests`.
 - [`src/modules/inbox/inbox.controller.ts`](../apps/background-jobs/src/modules/inbox/inbox.controller.ts)
   — `GET /inbox` and `POST /inbox/read` over the store channel, scoped to the caller.
 - [`smoke.ts`](../apps/background-jobs/smoke.ts) — reads the upload back byte-identical, watches a
@@ -1240,7 +1248,10 @@ skip fails the job unless the app is in the `ALLOW_SKIP` list; see
    in this guide: a `### <name>` deep dive whose "Read, in order" list names real files, a row in
    the [learning path](#a-learning-path), and, when the example runs standalone on Node with no
    repository script, the offered list at the top of this page and its twin in
-   [`docs/cli-scaffolding.md`](./cli-scaffolding.md#start-from-an-example).
+   [`docs/cli-scaffolding.md`](./cli-scaffolding.md#start-from-an-example). An example that keeps
+   the scaffold's `build` and a `start` running `dist/main.js` also joins the two lists that name
+   such examples: the build note in [`apps/README.md`](../apps/README.md) and the
+   [layout section](#how-every-example-is-laid-out) above.
 4. Offer it from the CLI: add the name to `EXAMPLES` in
    [`packages/cli/src/examples/catalog.ts`](../packages/cli/src/examples/catalog.ts), regenerate
    `EXAMPLE_MANIFEST` with `pnpm run examples:manifest`, and add a download test to
@@ -1252,7 +1263,7 @@ skip fails the job unless the app is in the `ALLOW_SKIP` list; see
    image build matrix entry in `BUILD_MATRIX` or an `EXCLUDED_EXAMPLES` entry with the reason — the
    deploy gate fails while an `apps/` directory is in neither.
 6. Update the counts the gates pin: `APPS` in `website/test/repository.test.ts` — one more than
-   before, the number of `apps/*` directories — and this page's fence counts in
+   before, the number of tracked `apps/*/README.md` files — and this page's fence counts in
    [`test/guide-fence-compiler.test.ts`](../test/guide-fence-compiler.test.ts). Run both tests and
    copy the numbers they report; never guess a count.
 7. Add the CHANGELOG line the change needs: a newly offered example is a **cli** line.

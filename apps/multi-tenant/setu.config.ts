@@ -34,9 +34,10 @@ export function createApp(): IKernelApplication {
         required: true,
         tenants: TENANTS,
         // Each tenant is named by `DatabasePerTenant` and served by its own
-        // connected service, built from `databases(tenantId)`; the pool keeps
-        // at most `maxOpen` of them open — the default of 16 — and closes the
-        // least-recently-used idle one past it.
+        // connected service, built from `databases()` per tenant; the pool
+        // keeps at most `maxOpen` of them open while one is idle — the
+        // default of 16 — closes the least-recently-used idle one past it,
+        // and builds one more only when every open service is leased.
         database: new DatabasePerTenant(),
         dataStore: createDatabaseTenantDataStore({ databases }),
       }),

@@ -3,7 +3,7 @@ import assert from 'node:assert';
 import { CAPABILITIES } from '@setu-ts/common';
 import type { IServiceDiscovery } from '@setu-ts/common';
 import { createTestApp, overrideCapability } from '@setu-ts/testing';
-import { recordingOrdersApp } from './support/recording-app.ts';
+import { createApp } from '../setu.config.ts';
 import { startFakeBilling } from './support/fake-billing.ts';
 
 const ITEMS = [
@@ -32,9 +32,8 @@ function fakeDiscovery(baseUrl: string): IServiceDiscovery {
 describe('orders call to billing', () => {
   it('propagates the allowed region baggage to billing and drops the rest', async () => {
     const fake = await startFakeBilling();
-    const { app: composed, telemetry } = await recordingOrdersApp();
     const app = await createTestApp({
-      app: composed,
+      app: await createApp(),
       overrides: [overrideCapability(CAPABILITIES.SERVICE_DISCOVERY, fakeDiscovery(fake.baseUrl))],
     });
     try {
@@ -52,7 +51,34 @@ describe('orders call to billing', () => {
     } finally {
       await app.stop();
       await fake.stop();
-      await telemetry.shutdown();
+    }
+  });
+
+  it('propagates a sampled traceparent to billing', async () => {
+    const fake = await startFakeBilling();
+    const app = await createTestApp({
+      app: await createApp(),
+      overrides: [overrideCapability(CAPABILITIES.SERVICE_DISCOVERY, fakeDiscovery(fake.baseUrl))],
+    });
+    try {
+      // No inbound traceparent: the request span is a ROOT span, sampled at
+      // the configured ratio 1, so the call to billing carries its context.
+      const created = await app.inject({
+        method: 'POST',
+        url: '/orders',
+        body: { items: [...ITEMS] },
+      });
+      assert.deepStrictEqual(created.statusCode, 201);
+
+      const traceparent = fake.lastQuoteHeaders()?.['traceparent'] ?? '';
+      assert.match(
+        traceparent,
+        /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/,
+        `billing saw traceparent "${traceparent}"`,
+      );
+    } finally {
+      await app.stop();
+      await fake.stop();
     }
   });
 });

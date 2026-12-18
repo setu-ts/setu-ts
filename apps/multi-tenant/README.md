@@ -3,7 +3,7 @@
 The `MultiTenancyPlugin` resolves a tenant from `x-tenant-id` and checks it against the `tenants`
 list (`acme`, `globex`). With `database: new DatabasePerTenant()` and
 `createDatabaseTenantDataStore({ databases })`, every tenant operation runs on the tenant's own
-connected database service, built from `databases(tenantId)` — here `{ type: 'memory' }`, so the
+connected database service, built from `databases()` per tenant — here `{ type: 'memory' }`, so the
 example needs no external service. A request naming any other tenant answers `404 Unknown Tenant`
 before a handler runs.
 

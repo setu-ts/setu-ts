@@ -315,8 +315,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- **cli** — `setu new --example` offers `accounts` and `background-jobs`, the two zero-dependency
-  example apps for the account flows and the queue-backed import pipeline (#N).
+- **cli** (#N) — `setu new --example` offers `accounts` and `background-jobs`, the two
+  zero-dependency example apps for the account flows and the queue-backed import pipeline.
 - **common** (M150, !37) — `parseAcceptHeader`, `AcceptMediaRange`, `negotiateMediaType`,
   `acceptsMediaType`, `AcceptsMediaTypeOptions`, `respondByAccept`, `RespondByAcceptOptions` and
   `appendVary` share media negotiation across HTTP features.

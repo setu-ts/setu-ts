@@ -10,7 +10,7 @@ const LOCKED_PREFIX = 'locked:';
  * Subscribes to the notes entity's writes in `onInit` and refuses any write
  * whose text marks the note locked. The listener runs inside the write's own
  * transaction, so its rejection rolls the write back: the caller's route
- * answers 500 and nothing is stored.
+ * answers 409 Conflict and nothing is stored.
  */
 export function LockedNoteGuardPlugin(): IPlugin {
   return {

@@ -20,7 +20,8 @@ export const ECHO_SERVICE: GrpcServiceDefinition = echoService as GrpcServiceDef
 
 /**
  * The server-side implementation of `example.EchoService`, declared with the
- * data decorators instead of the functional `services` entry. `DecoratorPlugin`
+ * ingress (RPC) decorators instead of the functional `services` entry.
+ * `DecoratorPlugin`
  * binds one instance in its `ingress` list and hands it to `GrpcPlugin` as the
  * same `addService(definition, implementation)` call the functional form makes.
  */

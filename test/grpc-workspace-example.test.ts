@@ -31,11 +31,11 @@ const MAY_DIFFER: Readonly<Record<string, string>> = {
   'package.json':
     'repository wiring: explicit start, smoke, a check and a test over every member, tsx for the apps gate; the npm-only test script is replaced',
   'apps/billing/package.json':
-    'framework ranges become workspace:^, the contracts library is linked, check is tsc only, lint names lint.config.js, the per-member buf toolchain is removed',
+    'framework ranges become workspace:^, the contracts library is linked, check is tsc only, lint names lint.config.js, the per-member buf toolchain is removed; the OpenTelemetry peers the console exporter needs, as `setu add telemetry` installs them',
   'apps/orders/package.json':
-    'as billing: framework ranges become workspace:^, the contracts library is linked, check is tsc only, lint names lint.config.js; the otel packages the telemetry tests build their in-memory tracer host from',
+    'as billing: framework ranges become workspace:^, the contracts library is linked, check is tsc only, lint names lint.config.js; the OpenTelemetry peers the console exporter needs, in dependencies as `setu add telemetry` installs them',
   'apps/billing/setu.config.ts':
-    'telemetry configured: ratio-1 trace-id-ratio sampling and region-only baggage, so a caller carries its sampling decision and its allowed keys across the call',
+    'telemetry configured: the console exporter, ratio-1 trace-id-ratio sampling and region-only baggage, so a caller carries its sampling decision and its allowed keys across the call',
   'apps/orders/setu.config.ts':
     "as billing's telemetry, plus exemplars on the metrics plugin, so a counter observed under a sampled request keeps its trace for the OpenMetrics scrape",
   'libs/contracts/package.json':
@@ -52,8 +52,6 @@ const MAY_DIFFER: Readonly<Record<string, string>> = {
     'the generated plugin stub becomes BillingService.Quote, added through IGrpcService.addService',
   'apps/orders/src/controllers/orders.controller.ts':
     'GET lists and reads orders; POST /orders validates line items, quotes them through billing, and observes the generated orders-created counter',
-  'apps/orders/src/metrics/index.ts':
-    "the barrel lists the generated orders-created metric; the scaffold's barrel is empty",
   'apps/orders/src/services/orders.service.ts':
     'creating an order calls billing and maps its errors to 400 and 503; describeOrders stays for the services barrel',
   'apps/orders/src/shared/schemas/orders.schemas.ts':
@@ -100,16 +98,10 @@ const ADDED: Readonly<Record<string, string>> = {
     'creates and reads an order against a fake billing server',
   'apps/orders/test/support/fake-billing.ts':
     'a fake billing server and client for the orders tests; its Quote records the request headers it received',
-  'apps/orders/src/metrics/orders-created.metric.ts':
-    'the generated orders-created counter, observed in the create handler',
   'apps/orders/test/billing-call.test.ts':
-    'allowed W3C baggage crosses the call to billing and refused keys do not',
+    'allowed W3C baggage crosses the call to billing, refused keys do not, and a sampled request carries its traceparent',
   'apps/orders/test/spans.test.ts':
-    'parent-based sampling at ratio 1 serves an unsampled remote parent, and a sampled order carries its trace_id exemplar onto the OpenMetrics scrape',
-  'apps/orders/test/support/tracer-host.ts':
-    "the telemetry plugin's documented test seam: an in-memory tracer host over the same sampler composition production builds",
-  'apps/orders/test/support/recording-app.ts':
-    "the member's routes under the recording tracer host: its telemetry and metrics options with spans kept in memory",
+    "an unsampled parent leaves no counter exemplar while a sampled one carries its trace_id, proved through the member's real console-exporter provider",
 };
 
 async function cli(args: readonly string[]): Promise<string> {
@@ -204,10 +196,13 @@ describe('apps/grpc-workspace is the scaffold plus the gRPC feature', () => {
       generated,
     ]);
     // Both members have one feature, so both stay flat: billing serves it from a
-    // generated plugin, orders from a controller, a service and a schema.
+    // generated plugin, orders from a controller, a service and a schema. The
+    // metric is generated on both sides too, so the committed counter and its
+    // seam barrel are compared with the generator's own output.
     await cli(['generate', 'plugin', 'billing', '--dir', join(generated, 'apps/billing')]);
-    for (const artifact of ['controller', 'service', 'schema']) {
-      await cli(['generate', artifact, 'orders', '--dir', join(generated, 'apps/orders')]);
+    for (const artifact of ['controller', 'service', 'schema', 'metric']) {
+      const name = artifact === 'metric' ? 'orders-created' : 'orders';
+      await cli(['generate', artifact, name, '--dir', join(generated, 'apps/orders')]);
     }
     // The example side is what git tracks, so a local gitignored file cannot fail the test.
     const tracked = await run('git', ['ls-files', '--', 'apps/grpc-workspace'], {

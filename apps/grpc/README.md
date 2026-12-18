@@ -3,10 +3,10 @@
 This application co-hosts a normal HTTP health route with `GrpcPlugin` and a descriptor-backed Echo
 service on one application. `src/modules/echo/echo.proto` is the readable source of the committed
 descriptor set in `echo.descriptor.ts`; no code-generation step is required. The service is declared
-with the decorator plugin's data decorators: `EchoService` carries `@GrpcService(ECHO_SERVICE)` and
-one `@GrpcMethod()` per procedure, and `DecoratorPlugin({ ingress: [EchoService] })` hands the bound
-instance to `GrpcPlugin` as the same `addService(definition, implementation)` call the functional
-`services` entry makes.
+with the decorator plugin's ingress (RPC) decorators: `EchoService` carries
+`@GrpcService(ECHO_SERVICE)` and one `@GrpcMethod()` per procedure, and
+`DecoratorPlugin({ ingress: [EchoService] })` hands the bound instance to `GrpcPlugin` as the same
+`addService(definition, implementation)` call the functional `services` entry makes.
 
 ```bash
 pnpm --dir apps/grpc run start

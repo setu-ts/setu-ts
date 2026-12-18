@@ -74,9 +74,12 @@ export function createApp(
       MessagingPlugin(messagingOptions()),
       QueuePlugin({ processors: [...QUEUE_PROCESSORS], ...queueOptions() }),
       ResiliencePlugin(),
-      // Baggage is opt-in: only `region` is accepted, kept and propagated.
+      // The console exporter runs the real OpenTelemetry provider: every
+      // finished span prints to stdout. Baggage is opt-in: only `region` is
+      // accepted, kept and propagated.
       TelemetryPlugin({
         serviceName: 'billing',
+        exporter: 'console',
         sampling: { type: 'traceidratio', ratio: 1 },
         baggage: { keys: ['region'] },
       }),

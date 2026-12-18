@@ -939,6 +939,18 @@ importers:
       '@grpc-workspace/contracts':
         specifier: workspace:*
         version: link:../../libs/contracts
+      '@opentelemetry/api':
+        specifier: ~1.10.0
+        version: 1.10.0
+      '@opentelemetry/context-async-hooks':
+        specifier: ^3.1.2
+        version: 3.1.2(@opentelemetry/api@1.10.0)
+      '@opentelemetry/resources':
+        specifier: ^3.1.2
+        version: 3.1.2(@opentelemetry/api@1.10.0)
+      '@opentelemetry/sdk-trace':
+        specifier: ^3.1.2
+        version: 3.1.2(@opentelemetry/api@1.10.0)
       '@setu-ts/common':
         specifier: workspace:^
         version: link:../../../../packages/common
@@ -1048,6 +1060,18 @@ importers:
       '@grpc-workspace/contracts':
         specifier: workspace:*
         version: link:../../libs/contracts
+      '@opentelemetry/api':
+        specifier: ~1.10.0
+        version: 1.10.0
+      '@opentelemetry/context-async-hooks':
+        specifier: ^3.1.2
+        version: 3.1.2(@opentelemetry/api@1.10.0)
+      '@opentelemetry/resources':
+        specifier: ^3.1.2
+        version: 3.1.2(@opentelemetry/api@1.10.0)
+      '@opentelemetry/sdk-trace':
+        specifier: ^3.1.2
+        version: 3.1.2(@opentelemetry/api@1.10.0)
       '@setu-ts/common':
         specifier: workspace:^
         version: link:../../../../packages/common
@@ -1118,18 +1142,6 @@ importers:
       '@eslint/js':
         specifier: ^10.0.1
         version: 10.0.1(eslint@10.12.0(jiti@2.7.0)(supports-color@10.2.2))
-      '@opentelemetry/api':
-        specifier: ~1.10.0
-        version: 1.10.0
-      '@opentelemetry/context-async-hooks':
-        specifier: ^3.1.2
-        version: 3.1.2(@opentelemetry/api@1.10.0)
-      '@opentelemetry/resources':
-        specifier: ^3.1.2
-        version: 3.1.2(@opentelemetry/api@1.10.0)
-      '@opentelemetry/sdk-trace':
-        specifier: ^3.1.2
-        version: 3.1.2(@opentelemetry/api@1.10.0)
       '@setu-ts/cli':
         specifier: workspace:^
         version: link:../../../../packages/cli
