@@ -1,0 +1,53 @@
+# Background jobs example
+
+An import pipeline over in-memory backends. An upload is streamed into storage, a queue job reads it
+back with progress, a timeout and a start-rate limit, and its completion publishes events and lands
+in the owner's notification inbox. Nothing here needs an external service: storage, the queue, the
+message broker and the notification store are all in-process.
+
+## Routes
+
+| Route              | What it does                                                                                         |
+| ------------------ | ---------------------------------------------------------------------------------------------------- |
+| `POST /imports`    | Streams the request body into memory storage with `putStream` and enqueues an `import` job.          |
+| `GET /jobs/:id`    | The job record from `getJob`: state, progress, result or failure.                                    |
+| `GET /digests`     | What the digest worker has seen: settled batches, delivered reminders and forwarded progress values. |
+| `GET /inbox`       | The caller's stored notifications and unread count.                                                  |
+| `POST /inbox/read` | Marks the given notification ids read for the caller, as `{ "ids": ["…"] }`.                         |
+
+`POST /imports` accepts three demo controls in the query string: `workMs` (how long the import
+takes), `priority` (0-9, larger runs first) and `timeoutMs` (the attempt's time limit).
+
+## What it shows
+
+- **Streamed uploads.** The handler hands the undisturbed request stream to `IStorage.putStream`;
+  nothing buffers the body before it reaches the storage provider (the memory provider is the one
+  that buffers, because memory is a byte store).
+- **Queue job controls.** `QueuePlugin({ adapter: 'memory' })` runs an `import` processor with
+  `priority` and a per-job `timeoutMs`, a `limiter`, `onProgress` and `onCompleted`. The processor
+  calls `job.updateProgress`, passes `job.signal` to its awaited work and returns `{ imported }`.
+- **Job records.** `GET /jobs/:id` reads `IQueue.getJob`, so a job is observable as `waiting`,
+  `active` with progress, then `completed` with its result - or `failed` with `JobTimeoutError`.
+- **Completion events.** A finished import publishes `imports.completed` and a reminder with
+  `delayMs` on the memory broker. The digest worker consumes completions with `subscribeBatch`
+  (`maxSize: 5`) and writes one digest per batch.
+- **Notification inbox.** A finished import sends a notification through a `store` channel, so
+  `GET /inbox` lists it for its owner and `POST /inbox/read` marks it read. The store is scoped by
+  recipient: marking another user's id changes nothing.
+
+The owner is the plain `x-user` request header. This example has no authentication, so the caller
+names itself; a real application takes the user from its authenticated principal and never from
+request input.
+
+## Run it
+
+```bash
+pnpm --dir apps/background-jobs run start
+pnpm --dir apps/background-jobs run smoke
+```
+
+The smoke starts a fresh application per case, so each behaviour is proved without state from the
+one before it.
+
+Read the [example deep dive](../../docs/examples.md#background-jobs) for the concept and source
+walkthrough.
