@@ -370,6 +370,36 @@ importers:
         specifier: ^8.71.1
         version: 8.71.2(eslint@10.12.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@6.0.3)
 
+  apps/background-jobs:
+    dependencies:
+      '@setu-ts/common':
+        specifier: workspace:^
+        version: link:../../packages/common
+      '@setu-ts/exceptions':
+        specifier: workspace:^
+        version: link:../../packages/exceptions
+      '@setu-ts/kernel':
+        specifier: workspace:^
+        version: link:../../packages/kernel
+      '@setu-ts/messaging-plugin':
+        specifier: workspace:^
+        version: link:../../packages/messaging-plugin
+      '@setu-ts/notification-plugin':
+        specifier: workspace:^
+        version: link:../../packages/notification-plugin
+      '@setu-ts/queue-plugin':
+        specifier: workspace:^
+        version: link:../../packages/queue-plugin
+      '@setu-ts/runtime':
+        specifier: workspace:^
+        version: link:../../packages/runtime
+      '@setu-ts/storage-plugin':
+        specifier: workspace:^
+        version: link:../../packages/storage-plugin
+      tsx:
+        specifier: ^4.20.6
+        version: 4.23.15
+
   apps/cloudflare:
     dependencies:
       '@setu-ts/cloudflare-plugin':
