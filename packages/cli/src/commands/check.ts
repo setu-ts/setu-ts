@@ -103,7 +103,7 @@ export async function memberEnvProblem(
  * @param problem - Why the manifest could not be used
  * @returns EXIT_ERROR
  */
-function reportManifestProblem(
+export function reportManifestProblem(
   deps: ICheckDependencies,
   dir: string,
   problem: WorkspaceManifestProblem,
@@ -118,20 +118,29 @@ function reportManifestProblem(
   return EXIT_ERROR;
 }
 
+/** What the member pass learned about the target, for the root pass that follows it (setu check's root brief, setu sync's root files). */
+export interface ICheckPassOutcome {
+  /** The target classified as a workspace root. */
+  workspaceRoot: boolean;
+  /** The workspace manifest was refused and already reported. */
+  manifestRefused: boolean;
+}
+
 /**
  * Resolves one project or every member, preserving manifest order and output
  * prefixes. The run callback receives the member name only when the run
  * reached the project from a workspace root; a directly addressed project
- * receives `undefined`. When `outcome` is passed, its `manifestRefused` is set
- * once the workspace manifest itself was refused, so a later pass over the same
- * manifest does not report it a second time.
+ * receives `undefined`. `outcome.workspaceRoot` is set once `dir` classified
+ * as a workspace root, and `outcome.manifestRefused` once the
+ * workspace manifest itself was refused, so a later pass over the same manifest
+ * neither re-detects the root nor reports the refusal a second time.
  */
 export async function forEachProject(
   dir: string,
   deps: ICheckDependencies,
   run: (dir: string, deps: ICheckDependencies, member?: string) => Promise<number>,
   command: string,
-  outcome?: { manifestRefused: boolean },
+  outcome: ICheckPassOutcome,
 ): Promise<number> {
   const project = await detectProject(deps.fs, dir);
   if (project.kind === 'none') {
@@ -145,9 +154,10 @@ export async function forEachProject(
     return EXIT_ERROR;
   }
   if (project.kind === 'project') return run(dir, deps);
+  outcome.workspaceRoot = true;
   const read = await readWorkspaceManifest(deps.fs, dir);
   if (!read.ok) {
-    if (outcome !== undefined) outcome.manifestRefused = true;
+    outcome.manifestRefused = true;
     return reportManifestProblem(deps, dir, read.problem);
   }
   let code: number = EXIT_OK;
@@ -279,8 +289,10 @@ async function briefStaleFindings(
 }
 
 /**
- * The workspace root's own brief, checked only when the run targets the root:
- * `setu check --dir <member>` checks that member's brief alone. The manifest is
+ * The workspace root's own brief, checked only when `forEachProject` classified
+ * the run's target as a workspace root: `setu check --dir <member>` checks that
+ * member's brief alone. The root is not re-detected here, so a manifest deleted
+ * after the member pass is refused rather than skipped. The manifest is
  * read through the bounded, link-refusing `readWorkspaceManifest` that
  * `forEachProject` uses, so a manifest that is a link can never make this pass
  * read through it.
@@ -291,7 +303,7 @@ async function briefStaleFindings(
  * @param deps - The command dependencies
  * @param pointers - The invocation's shared seen-id set; the root brief is never a workspace member
  * @param jsonProjects - When present (`--json`), the collector the root's own project entry is appended to instead of printing text
- * @returns The root brief's exit code, EXIT_OK when the root was not the target or its brief is not stale
+ * @returns The root brief's exit code, EXIT_OK when its brief is not stale
  */
 async function workspaceRootBrief(
   target: string,
@@ -301,8 +313,6 @@ async function workspaceRootBrief(
   pointers: { readonly seen: Set<string>; readonly member: boolean },
   jsonProjects?: ICheckJsonProject[],
 ): Promise<number> {
-  const project = await detectProject(deps.fs, target);
-  if (project.kind !== 'workspace-root') return EXIT_OK;
   const read = await readWorkspaceManifest(deps.fs, target);
   // The manifest read for the members but fails now (it changed mid-run):
   // reported exactly as forEachProject reports a refused manifest.
@@ -365,7 +375,7 @@ export async function runCheckCommand(args: ParsedArgs, deps: ICheckDependencies
   const seen = new Set<string>();
   const jsonProjects: ICheckJsonProject[] = [];
   const target = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
-  const outcome = { manifestRefused: false };
+  const outcome: ICheckPassOutcome = { workspaceRoot: false, manifestRefused: false };
   const code = await forEachProject(
     target,
     deps,
@@ -412,18 +422,21 @@ export async function runCheckCommand(args: ParsedArgs, deps: ICheckDependencies
     outcome,
   );
   // The workspace root's own brief is checked only when the run targets the
-  // root; a member addressed directly checks its brief alone. A manifest
-  // forEachProject already refused is not read or reported again.
-  const rootCode = outcome.manifestRefused
-    ? EXIT_OK
-    : await workspaceRootBrief(
-        target,
-        strict,
-        args.flags['no-silence'] === true,
-        deps,
-        { seen, member: false },
-        json ? jsonProjects : undefined,
-      );
+  // root; a member addressed directly checks its brief alone. The root is the
+  // one forEachProject classified, never re-detected: a manifest deleted
+  // between the passes must fail the run, not turn the root into a project. A
+  // manifest forEachProject already refused is not read or reported again.
+  const rootCode =
+    !outcome.workspaceRoot || outcome.manifestRefused
+      ? EXIT_OK
+      : await workspaceRootBrief(
+          target,
+          strict,
+          args.flags['no-silence'] === true,
+          deps,
+          { seen, member: false },
+          json ? jsonProjects : undefined,
+        );
   if (json) deps.log(JSON.stringify(checkJsonDocument(jsonProjects), null, 2));
   return Math.max(code, rootCode);
 }
