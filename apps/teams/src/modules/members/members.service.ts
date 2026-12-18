@@ -6,7 +6,7 @@
  * the developer owns and can change — the framework ships no team management.
  * Three of them live here:
  *
- * - Escalation (D4): changing or removing a member requires every permission
+ * - Escalation: changing or removing a member requires every permission
  *   of the member's CURRENT role as well as of the NEW one, through the one
  *   `assertCanGrant` check (`../access/escalation.ts`). An actor who could
  *   change a role they do not cover could otherwise swap themselves into it.
@@ -15,8 +15,8 @@
  * - Owner rules: only an owner grants `owner`, demotes or removes an owner
  *   (`assertOwner` — a role check, not a permission check); the last owner
  *   cannot be demoted or removed (`409`).
- * - D5: removing or re-rolling a member revokes the pending invitations they
- *   sent, in the same transaction.
+ * - Sent invitations: removing or re-rolling a member revokes the pending
+ *   invitations they sent, in the same transaction.
  *
  * The `can()` checks run before the fence (they need the request context);
  * every fact they were answered against — the actor's own grant
@@ -97,11 +97,11 @@ export async function listMembers(deps: MembersDeps, tenantId: string): Promise<
 
 /**
  * Changes a member's role. The escalation check runs on the NEW role's and
- * the CURRENT role's permissions (D4); only an owner grants `owner` or
+ * the CURRENT role's permissions; only an owner grants `owner` or
  * demotes an owner; the last owner cannot be demoted. A change to the role
  * the member already holds is a NO-OP: the member is returned unchanged,
- * with no write, no D5 revocation and no audit row. The change and the
- * revocation of the member's sent pending invitations (D5) commit together
+ * with no write, no sent-invitation revocation and no audit row. The change
+ * and the revocation of the member's sent pending invitations commit together
  * inside the owner fence, where the actor's grant, the target's grant and
  * role, and both role definitions are re-read.
  *
@@ -134,7 +134,7 @@ export async function changeMemberRole(
 
   const grant = await findGrant(deps.db, tenantId, targetUserId);
   if (grant === null) throw notFound('That user is not a member of this workspace.');
-  // A no-op change writes nothing: no fence, no D5 revocation, no audit row.
+  // A no-op change writes nothing: no fence, no revocation, no audit row.
   if (body.role === grant.role) {
     const user = await deps.db.getRepository<User>(USERS_ENTITY).findById(grant.subject);
     return toMemberResponse(grant, user);
@@ -146,7 +146,7 @@ export async function changeMemberRole(
   const newPermissions = await rolePermissions(deps.db, tenantId, body.role);
   if (newPermissions === undefined) throw badRequest(`Unknown role '${body.role}'.`);
 
-  // D4: the actor must cover the NEW role's permissions and the CURRENT
+  // The actor must cover the NEW role's permissions and the CURRENT
   // role's — without the latter they could remove a role they could not hold.
   await assertCanGrant(ctx, tenantId, newPermissions);
   await assertCanGrant(ctx, tenantId, currentPermissions);
@@ -180,7 +180,7 @@ export async function changeMemberRole(
       throw conflict('The last owner of a workspace cannot be demoted.');
     }
     const updated = await grants.update(grant.id, { role });
-    // D5: a member whose standing changed loses the invitations they sent.
+    // A member whose standing changed loses the invitations they sent.
     await revokePendingInvitationsSentBy(unitOfWork, tenantId, targetUserId);
     const user = await unitOfWork.getRepository<User>(USERS_ENTITY).findById(updated.subject);
     return toMemberResponse(updated, user);
@@ -188,13 +188,13 @@ export async function changeMemberRole(
 }
 
 /**
- * Removes a member. The escalation check runs on the member's CURRENT role
- * (D4); a grant naming a role that no longer EXISTS is removable without it —
+ * Removes a member. The escalation check runs on the member's CURRENT role;
+ * a grant naming a role that no longer EXISTS is removable without it —
  * there are no permissions left to cover, and the route guard already
  * required `members:manage`. Only an owner removes an owner (the `owner` role
  * is catalogue-fixed, so a grant naming a deleted role is never an owner's);
  * the last owner cannot be removed. The removal and the revocation of the
- * member's sent pending invitations (D5) commit together inside the owner
+ * member's sent pending invitations commit together inside the owner
  * fence, where the actor's grant, the target's grant and role, and the
  * current role's definition are re-read.
  *
@@ -253,7 +253,7 @@ export async function removeMember(
       throw conflict('The last owner of a workspace cannot be removed.');
     }
     await grants.delete(grant.id);
-    // D5: their sent pending invitations stop being redeemable with them.
+    // Their sent pending invitations stop being redeemable with them.
     await revokePendingInvitationsSentBy(unitOfWork, tenantId, targetUserId);
   });
 }
@@ -261,7 +261,7 @@ export async function removeMember(
 /**
  * Lets the signed-in member leave. Any member may leave; the last owner
  * cannot. The leave and the revocation of their sent pending invitations
- * (D5) commit together inside the owner fence, where the member's own grant
+ * commit together inside the owner fence, where the member's own grant
  * and role are re-read: a concurrent promotion (the transfer's promote half)
  * refuses the stale leave instead of leaving no owner behind.
  *

@@ -1,6 +1,6 @@
 /**
  * The members routes: the owner rules, the escalation rules on change and
- * remove (D4), the last-owner protection, and D5's revocation of a removed
+ * remove, the last-owner protection, and the revocation of a removed
  * member's pending invitations.
  */
 import assert from 'node:assert/strict';
@@ -99,7 +99,7 @@ describe('the owner rules', () => {
     assert.equal(grants[0]?.role, 'owner');
   });
 
-  it('transfers ownership: a second owner joins, then the first leaves (D1)', async () => {
+  it('transfers ownership: a second owner joins, then the first leaves', async () => {
     const secondToken = await join(box, ownerToken, 'owner-2', 'owner');
     const left = await call(box, 'POST', '/members/me/leave', {
       tenant: TENANT,
@@ -240,7 +240,7 @@ describe('the escalation and owner rules on member writes', () => {
     assert.equal(grants[0]?.role, 'billing-reviewer');
   });
 
-  it('refuses changing a member to a role the actor does not cover (D4, new role)', async () => {
+  it('refuses changing a member to a role the actor does not cover (the new role)', async () => {
     await join(box, ownerToken, 'member-2', 'member');
     const changed = await call(box, 'PATCH', '/members/member-2', {
       tenant: TENANT,
@@ -255,7 +255,7 @@ describe('the escalation and owner rules on member writes', () => {
     assert.equal(grants[0]?.role, 'member');
   });
 
-  it('refuses re-rolling a member whose CURRENT role the actor does not cover (D4, current)', async () => {
+  it('refuses re-rolling a member whose CURRENT role the actor does not cover (the current role)', async () => {
     await join(box, ownerToken, 'reviewer-1', 'billing-reviewer');
     const changed = await call(box, 'PATCH', '/members/reviewer-1', {
       tenant: TENANT,
@@ -270,7 +270,7 @@ describe('the escalation and owner rules on member writes', () => {
     assert.equal(grants[0]?.role, 'billing-reviewer');
   });
 
-  it('refuses removing a member whose CURRENT role the actor does not cover (D4, current)', async () => {
+  it('refuses removing a member whose CURRENT role the actor does not cover (the current role)', async () => {
     const removed = await call(box, 'DELETE', '/members/reviewer-1', {
       tenant: TENANT,
       headers: bearer(adminToken),
@@ -333,7 +333,7 @@ describe('the escalation and owner rules on member writes', () => {
     assert.equal(grants.length, 0);
   });
 
-  it('revokes the pending invitations a removed member sent (D5)', async () => {
+  it('revokes the pending invitations a removed member sent', async () => {
     await join(box, ownerToken, 'inviter-1', 'admin');
     const inviterToken = await signIn(box, 'inviter-1');
     await seedUser(box, 'late-1', 'late@acme.test');
@@ -365,7 +365,8 @@ describe('the escalation and owner rules on member writes', () => {
 
   it('answers a change to the role the member already holds without any write', async () => {
     // The admin holds a pending invitation they sent; a same-role PATCH must
-    // not stand it down (D5 runs only when the standing actually changes).
+    // not stand it down (the revocation runs only when the standing actually
+    // changes).
     await seedUser(box, 'later-1', 'later@acme.test');
     const pending = await call(box, 'POST', '/invitations', {
       tenant: TENANT,

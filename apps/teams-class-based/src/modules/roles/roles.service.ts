@@ -11,7 +11,7 @@
  *   whose name shadows a catalogue role, so a grant naming such a role would
  *   carry nothing — refusing the name at creation is what keeps that from
  *   ever being minted.
- * - The escalation check (R3) runs on EVERY permission of the definition —
+ * - The escalation check runs on EVERY permission of the definition —
  *   for an edit, the NEW definition AND the CURRENT one (the same rule as a
  *   member's role change: an editor who could not hold the role must not be
  *   able to strip it either) — not only the added permissions.
@@ -240,7 +240,7 @@ export class RolesService {
   /**
    * Replaces a custom role's permissions. The escalation check runs on every
    * permission of the NEW definition AND of the CURRENT one — the same rule
-   * as a member's role change (D4): an editor who could not hold the role
+   * as a member's role change: an editor who could not hold the role
    * must not be able to strip it either. Nothing is written when any
    * permission is missing. Catalogue roles are not editable (400) and an
    * unknown name is a 404. The write runs inside the owner fence, where the
@@ -276,7 +276,7 @@ export class RolesService {
     if (existing.length === 0)
       throw notFound(`No role named '${name}' is defined in this workspace.`);
     const currentDefinition = existing.map((row) => row.permission);
-    // D4, the current half: stripping a permission from a definition is the
+    // The current half: stripping a permission from a definition is the
     // same act as moving a member OFF it — the editor must hold what they
     // take away, exactly as `changeMemberRole` requires it of the member's
     // current role.
@@ -285,8 +285,8 @@ export class RolesService {
 
     await this.fence.commitOwnerChange(this.db, fence, async (unitOfWork) => {
       await this.grants.assertActorGrantUnchanged(unitOfWork, tenantId, actor);
-      // The current definition again, through the unit of work: the D4
-      // check was answered against the set read outside.
+      // The current definition again, through the unit of work: the check
+      // was answered against the set read outside.
       const current = await unitOfWork
         .getRepository<TenantRole>(TENANT_ROLES_ENTITY)
         .findAll({ where: { scopeType: 'tenant', scopeId: tenantId, role: name } });

@@ -588,9 +588,9 @@ to the invitation's `id:status`, so accepting or revoking it makes the mailed li
 only the invited address can accept; and the escalation check refuses anyone handing out a role
 whose permissions they do not hold — on invites, role changes, removals and custom-role edits alike.
 Owner rules ride on top: only an owner grants `owner`, the last owner cannot leave or be demoted,
-and every owner-count-changing write runs through a workspace-`version` fence that answers `409` to
-the loser of a race. Every rule is a file under `src/modules/` the developer owns, and the README
-maps each rule to its function.
+and every write to a grant, an invitation or a custom-role row runs through a workspace-`version`
+fence that re-reads what the decision rests on and answers `409` to the loser of a race. Every rule
+is a file under `src/modules/` the developer owns, and the README maps each rule to its function.
 
 ```bash
 pnpm --dir apps/teams run smoke
@@ -599,11 +599,12 @@ pnpm --dir apps/teams run smoke
 **Read, in order:**
 
 - [`escalation.ts`](../apps/teams/src/modules/access/escalation.ts) — the escalation check
-  (`assertCanGrant`) and the owner role check (`assertOwner`), on every path that writes a grant.
+  (`assertCanGrant`) and the owner role check (`assertOwner`), on invite, role change, removal and
+  custom-role create/edit.
 - [`invitations.service.ts`](../apps/teams/src/modules/invitations/invitations.service.ts) — the
   single-use token binding, the invited-email check, and the fence-guarded acceptance.
 - [`workspace.ts`](../apps/teams/src/modules/access/workspace.ts) — the owner fence: the version
-  checked inside a serializable transaction, and why it is not a conditional update.
+  read on entry, every decisive fact re-read at commit, and why it is not a conditional update.
 - [`members.service.ts`](../apps/teams/src/modules/members/members.service.ts) — role change,
   removal, leave; the last-owner rule and the revocation of invitations the member sent.
 - [`roles.service.ts`](../apps/teams/src/modules/roles/roles.service.ts) — custom roles: the name
@@ -625,7 +626,8 @@ See [Team management](./team-management.md) for the recipe and every rule, and
 and `DecoratorPlugin({ modules })` — services are `@Injectable` classes, and the route guards become
 `@ScopedPermissions([...])` and `@ScopedRoles(['owner'])` beside `@UseGuards(requireAuth())`. Its
 `test/` is copied verbatim from the functional app, so one suite proves both: if the twins ever
-diverge, the suite names the rule.
+diverge, the suite names the rule. Its README carries the same rules-to-file table as the functional
+app's.
 
 ```bash
 pnpm --dir apps/teams-class-based run smoke
@@ -639,8 +641,6 @@ pnpm --dir apps/teams-class-based run smoke
   owner checks as an `@Injectable` service.
 - [`workspace.ts`](../apps/teams-class-based/src/modules/access/workspace.ts) — the same owner
   fence, injected as `OwnerFenceService`.
-- [`README.md`](../apps/teams-class-based/README.md) — the composition and the decorators the twin
-  uses; the rules table is the functional app's.
 
 ### multi-tenant
 

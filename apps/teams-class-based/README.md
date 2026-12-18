@@ -58,7 +58,7 @@ The rules are the SAME as `../teams` (its README has the full table); here they 
 | An invitation token is signed bound to `<id>:<status>`; accepting or revoking moves the status, so the same link never verifies twice. Expired → `410`, invalid → `400` — with named problem types and no token text in a body or log                                                                                                                                                                                                                                  | `src/modules/invitations/invitations.service.ts` |
 | Only the invited email address can accept an invitation (`403` otherwise); the membership, role-exists and pending checks re-run inside the fence transaction, so concurrent accepts write one grant (`409`)                                                                                                                                                                                                                                                           | `src/modules/invitations/invitations.service.ts` |
 | An invite whose inviter is removed or demoted mid-flight refuses (`409`): the fence re-reads the inviter's grant, so a member who loses standing leaves no working link behind; a signing or mailing failure revokes the row, so inviting again works                                                                                                                                                                                                                  | `src/modules/invitations/invitations.service.ts` |
-| Removing or re-rolling a member revokes the pending invitations they sent, in the same transaction (D5, `GrantsService.revokePendingInvitationsSentBy`)                                                                                                                                                                                                                                                                                                                | `src/modules/access/grants.ts`                   |
+| Removing or re-rolling a member revokes the pending invitations they sent, in the same transaction (`GrantsService.revokePendingInvitationsSentBy`)                                                                                                                                                                                                                                                                                                                    | `src/modules/access/grants.ts`                   |
 | A custom role's name matches `^[a-z][a-z0-9-]{0,39}$`, never shadows a catalogue role (the grant resolver would drop it), and carries 1–50 catalogue permissions                                                                                                                                                                                                                                                                                                       | `src/modules/roles/roles.service.ts`             |
 | A role still assigned, or named by a pending invitation, cannot be deleted (`409`)                                                                                                                                                                                                                                                                                                                                                                                     | `src/modules/roles/roles.service.ts`             |
 
@@ -66,7 +66,7 @@ The rules are the SAME as `../teams` (its README has the full table); here they 
 
 `src/modules/access/workspace.ts` documents this in full: the memory adapter's transaction data
 sources do not implement `updateWhere`, and two of its default transactions do not conflict (shared
-slots; the second commit overwrites the first). The fence therefore expresses the plan's conditional
+slots; the second commit overwrites the first). The fence therefore expresses that conditional
 version bump with the primitives the adapter does provide: the version read by `beginOwnerChange`
 (on entry, before the decision reads) checked inside a transaction opened at `serializable`
 isolation by `commitOwnerChange` — which the memory adapter runs one at a time, and a real database
@@ -82,7 +82,8 @@ the fence's guarantee does not rest on the version alone.
 | `TEAMS_INVITE_TTL` | How long an invitation token lives (default `48h`): a bare integer number of seconds or a number with an `s`/`m`/`h`/`d` unit, greater than 0 and at most 400 days — the same rule the signed-values service enforces, validated at startup. |
 | `TEAMS_PUBLIC_URL` | The origin invitation links point at (default `http://localhost:3000`).                                                                                                                                                                      |
 
-Development values live in `.env.example` only; a deployment injects its own.
+Development values live in `.env.example` and in the smoke and test setup, which set their own; a
+deployment injects its own.
 
 ## Routes
 

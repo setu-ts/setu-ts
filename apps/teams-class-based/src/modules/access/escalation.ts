@@ -1,11 +1,16 @@
 /**
- * The escalation check (rule 3 of the plan): nobody can hand out a role whose
- * permissions they do not hold themselves, and the `owner` role is granted or
- * taken away only by another owner.
+ * The escalation check: nobody can hand out a role whose permissions they do
+ * not hold themselves, and the `owner` role is granted or taken away only by
+ * another owner.
  *
- * EVERY path that writes a `RoleGrant` goes through these methods — invite,
- * change role, remove, custom role create and edit — so a route added later
- * cannot skip the check.
+ * The paths that run it: invite, change role, remove, and custom-role
+ * create/edit. The two grant writes OUTSIDE it are covered otherwise:
+ * bootstrap makes the caller the first owner of a workspace that does not
+ * exist yet (there is no standing to check), and accept honours the check
+ * made at invite time — the invite's fence re-reads the inviter's own grant
+ * before it commits, so an invitation cannot be minted by someone whose
+ * standing vanished mid-flight. A route added later that writes a grant must
+ * call `assertCanGrant` itself; nothing enforces that.
  *
  * The framework does not enforce any of this: scoped RBAC decides what a
  * principal HOLDS, and who may grant what is application policy. Every rule

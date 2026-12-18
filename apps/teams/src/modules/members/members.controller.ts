@@ -1,7 +1,8 @@
 /**
  * Registers the members routes. Every route runs `requireAuth()` and then the
- * scoped permission the plan names; the escalation and owner rules run inside
- * the service, on every path that writes a grant.
+ * scoped permission the route names; the escalation and owner rules run
+ * inside the service on the paths that write a grant (change and remove),
+ * each calling `assertCanGrant` itself.
  *
  * @param router - The application router
  * @param services - The service registry

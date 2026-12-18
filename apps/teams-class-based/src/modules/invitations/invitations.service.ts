@@ -382,8 +382,8 @@ export class InvitationsService {
    * 4. in ONE owner-fence transaction, where the state the write depends on
    *    is re-read through the unit of work: the invitation still pending (a
    *    concurrent or replayed accept → `409`), the caller not ALREADY a
-   *    member (two invitations accepted concurrently must not write two
-   *    grants — D3's one-grant-per-member → `409`), and the invited role
+   *    member (a member holds exactly one grant, so two concurrent accepts
+   *    cannot write two → `409`), and the invited role
    *    still existing (a role deleted between the check and the write →
    *    `409`); then mark the invitation accepted and create the `RoleGrant`.
    *
@@ -423,7 +423,7 @@ export class InvitationsService {
       throw invitationTokenProblem('invalid');
     }
 
-    // The invitee is whoever owns the invited address (D2): the signed-in
+    // The invitee is whoever owns the invited address: the signed-in
     // user's stored email must equal it.
     const user = await this.db.getRepository<User>(USERS_ENTITY).findById(userId);
     if (user === null || user.email.toLowerCase() !== row.email) {

@@ -36,7 +36,7 @@ export interface ActorGrant {
 /**
  * The grant and invitation row reads and writes: a member's grant
  * (`findGrant`, `findGrantIn`), the workspace's owner count
- * (`countOwnersIn`), the D5 revocation of the pending invitations a member
+ * (`countOwnersIn`), the revocation of the pending invitations a member
  * sent (`revokePendingInvitationsSentBy`), and the actor-grant capture and
  * fence re-check (`captureActorGrant`, `assertActorGrantUnchanged`).
  */
@@ -140,10 +140,10 @@ export class GrantsService {
 
   /**
    * Revokes every PENDING invitation a member SENT, in the transaction the
-   * member's own change is running in (decision D5): once someone leaves or
-   * loses their standing, the invitations they handed out must not stay
-   * redeemable. The revoked status changes the invitation's token binding, so
-   * a mailed link stops verifying.
+   * member's own change is running in: once someone leaves or loses their
+   * standing, the invitations they handed out must not stay redeemable. The
+   * revoked status changes the invitation's token binding, so a mailed link
+   * stops verifying.
    *
    * @param unitOfWork - The open transaction
    * @param tenantId - The workspace

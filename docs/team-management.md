@@ -12,7 +12,7 @@ package; the class-based twin [`teams-class-based`](../apps/teams-class-based) b
 
 The workspace **is** the request tenant: `MultiTenancyPlugin({ resolver: 'header' })` reads
 `x-tenant-id`, and the scope of every role is `{ type: 'tenant', id }`. Users sign in with JWTs.
-Four entities carry the whole feature:
+Five entities carry the whole feature:
 
 - `RoleGrant` — one row per member per workspace (`subject`, `role`, `scopeType`, `scopeId`). The
   membership **is** the grant row; `createDatabaseGrantSource` reads these same rows for
@@ -21,6 +21,8 @@ Four entities carry the whole feature:
   `createDatabaseRoleSource`.
 - `Invitation` — `email`, `role`, `status` (`pending`, `accepted` or `revoked`), `invitedBy`,
   `expiresAt`.
+- `User` — the signed-in principal's row, holding the stored email accept compares the invited
+  address against. There is no sign-up route; `main.ts` seeds three demo users on first start.
 - `Workspace` — the row behind the concurrency fence below; `version` is what it checks.
 
 Both database sources only **read**; every row is written by the example's own services, and nothing
@@ -91,9 +93,8 @@ export async function assertCanGrant(
 }
 ```
 
-This is `apps/teams/src/modules/access/escalation.ts`, verbatim. `context: ctx` is what makes the
-check compare the scope against the resolved request tenant; every path that writes a grant goes
-through it, so a route added later cannot skip the check:
+This is condensed from `apps/teams/src/modules/access/escalation.ts`. `context: ctx` is what makes
+the check compare the scope against the resolved request tenant. The paths that run it:
 
 - **Invite** (`POST /invitations`) checks the invited role's permissions.
 - **Change a role** (`PATCH /members/:userId`) checks the NEW role's and the member's CURRENT role's
@@ -101,20 +102,29 @@ through it, so a route added later cannot skip the check:
 - **Remove** (`DELETE /members/:userId`) checks the member's CURRENT role — vacuous when that role
   no longer exists (removing hands out nothing, so the `members:manage` guard is the whole
   requirement then); changing such a member is refused with `409` instead.
-- **Custom role create and edit** check EVERY permission of the definition — not only the added ones
-  — so an editor cannot smuggle in a permission they lack by keeping it in the definition.
+- **Custom role create and edit** check EVERY permission of the definition — for an edit, the NEW
+  definition AND the CURRENT one (stripping is granting in reverse: the editor must hold what they
+  take away) — so an editor cannot smuggle in a permission they lack by keeping it in the
+  definition.
 
-Any miss answers `403` naming the missing permissions, and nothing is written.
+Two grant writes sit outside the check, covered otherwise: the bootstrap (`POST /workspaces`) makes
+the caller the first owner of a workspace that does not exist yet, so there is no standing to check;
+and accept honours the check made at invite time — the invite's fence re-reads the inviter's own
+grant before it commits, so an invitation cannot be minted by someone whose standing vanished
+mid-flight. A route you add later that writes a grant must call `assertCanGrant` itself; nothing
+enforces that. Any miss answers `403` naming the missing permissions, and nothing is written.
 
 ## Invitations
 
 `POST /invitations` with `{ email, role }` (`members:invite`) checks the role exists in the
 catalogue or as this workspace's custom role (`400` otherwise), runs the escalation check, refuses
 `owner` to a non-owner, and refuses (`409`) an email that is already a member or already has a
-pending invitation. Those last two checks and the row's creation share one serializable transaction,
-so on a database that serializes them two concurrent invitations of one email cannot both create a
-pending row. The token is signed **bound to the invitation row's state**, which is what makes it
-single-use:
+pending invitation. Those last two checks and the row's creation commit inside the owner fence
+(below), which re-reads — through the transaction's unit of work — the inviter's own grant, the
+invited role's definition, the email's membership and the pending rows: on a database that
+serializes them, two concurrent invitations of one email cannot both create a pending row, and an
+inviter removed or demoted mid-flight leaves no working link behind. The token is signed **bound to
+the invitation row's state**, which is what makes it single-use:
 
 ```typescript
 import { CAPABILITIES } from '@setu-ts/common';
@@ -143,11 +153,15 @@ export async function inviteMember(
 
 Adapted from `apps/teams/src/modules/invitations/invitations.service.ts`, with the mail send
 inlined. Signed values are **not** single-use on their own — binding them to state that the
-redemption itself changes is the application's idea. The mailed link carries the invitation id
-beside the token (`?invitation=…&token=…`), because the token is verified against that row's CURRENT
-`id:status` binding. The lifetime is `TEAMS_INVITE_TTL` (default `48h`); on acceptance an expired
-token answers `410` with a named problem type and a malformed or tampered one `400` — and no
-response or log ever carries the token text.
+redemption itself changes is the application's idea. The mailed link carries the workspace id and
+the invitation id beside the token (`?workspace=…&invitation=…&token=…`), because the token is
+verified against that row's CURRENT `id:status` binding; the client sends the workspace as
+`x-tenant-id`. If signing or mailing fails, the pending row is revoked in its own write, so nothing
+unreachable is left behind and inviting the address again works. The lifetime is `TEAMS_INVITE_TTL`
+(default `48h`); on acceptance an expired token answers `410` with a named problem type and a
+malformed or tampered one `400` — and no response or problem detail ever carries the token text. The
+example's one log appearance is deliberate: the `'log'` mail provider prints only the envelope, so
+`main.ts` prints each outgoing letter as a `[demo mail to …]` line (tests and `createApp` never do).
 
 Accepting (`POST /invitations/accept`, any signed-in user) keeps the order of refusals tight: a
 missing or foreign-tenant row is `400`, the same refusal an invalid token gets; the signed-in user's
@@ -170,13 +184,21 @@ or demote themselves — each `409`.
 
 The rule two concurrent writes cannot break is the last owner's. Two concurrent demotions of a
 workspace's last two owners must not both commit; the loser must answer `409`, not write on top of a
-decision made against stale rows. The fence is `apps/teams/src/modules/access/workspace.ts`: the
-write reads the workspace's `version` first, then opens the transaction with
-`{ isolation: 'serializable' }`, re-reads the row, and refuses with `409` when the version moved —
-then bumps it and does the write. The memory adapter runs such transactions one at a time; on a real
-database the same isolation option asks the database's serializable isolation, where a conflicting
-commit can fail and the caller retries. Every owner-count-changing write — accepting an owner
-invitation, granting, demoting, removing, leaving — goes through this one fence.
+decision made against stale rows. The fence is `apps/teams/src/modules/access/workspace.ts`, two
+functions around every decision: `beginOwnerChange` reads the workspace's `version` ON ENTRY —
+before any decision read the caller makes — and `commitOwnerChange` opens the transaction with
+`{ isolation: 'serializable' }`, refuses with `409` when the version moved since entry, bumps it,
+and runs the write. The `can()` checks run before the fence (they need the request context) against
+the actor's captured grant, and the fence re-reads EVERY fact the decision rests on through the
+transaction's unit of work — the actor's grant, the target's grant and role, both role definitions,
+the owner count, the pending rows — so a concurrent promotion, demotion, removal, role edit or
+accept refuses instead of committing a decision made on stale rows. The memory adapter runs such
+transactions one at a time; on a real database the same isolation option asks the database's
+serializable isolation, where a conflicting commit can fail and the caller retries. Every write to a
+grant, an invitation or a custom-role row — invite, accept, revoke, change, remove, leave, custom
+role create/edit/delete — goes through this one fence; the bootstrap is the one write it cannot
+carry (its precondition, an existing workspace row, cannot hold before the row exists), so it opens
+its own serializable transaction and re-checks the id.
 
 ## Custom roles
 
@@ -195,9 +217,10 @@ catalogue roles themselves are fixed and refuse edit and delete.
 `Invitation`) with `record: { dataChanges: { entities: …, before: true } }`: every write to them is
 recorded with its before state, **inside the write's own transaction** — a rolled-back change leaves
 no entry. `GET /audit` is owner-only (`requireScopedRole('owner')`, the same role-not-permission
-reasoning as above) and reads the trail back, bounded: it scans the most recent 1 000 watched rows
-and returns at most 200, newest first. The view shows the most recent changes only; the trail keeps
-everything.
+reasoning as above) and reads the trail back, bounded and PER WORKSPACE: every watched row's id
+carries its workspace prefix, so the view scans the most recent 1 000 rows of THIS workspace's
+watched entities and returns at most 200, newest first — another workspace's rows never enter the
+scan. The view shows the most recent changes only; the trail keeps everything.
 
 ## Changing the rules
 
@@ -234,17 +257,36 @@ app.router.get('/members', {
 import { unauthorized } from '@setu-ts/exceptions';
 import { requireAuth } from '@setu-ts/auth-plugin';
 import type { IRequestContext } from '@setu-ts/common';
-import { Controller, Get, ScopedPermissions, UseGuards } from '@setu-ts/decorator-plugin';
+import {
+  Controller,
+  Ctx,
+  Get,
+  Inject,
+  Params,
+  ScopedPermissions,
+  UseGuards,
+} from '@setu-ts/decorator-plugin';
+
+// The token the real members.service.ts registers its service under.
+const MEMBERS_SERVICE = 'members-service';
+
+interface MembersService {
+  listMembers(tenantId: string): Promise<unknown>;
+}
 
 @Controller('/members')
+@Inject(MEMBERS_SERVICE)
 export class MembersController {
-  constructor(private readonly members: { listMembers(tenantId: string): Promise<unknown> }) {}
+  constructor(private readonly members: MembersService) {}
 
   // The class style (apps/teams-class-based): @ScopedPermissions is the class
-  // form of requireScopedPermission, and answers what it answers.
+  // form of requireScopedPermission and answers what it answers; @Inject
+  // names the constructor dependency's token, and @Params(Ctx()) hands the
+  // handler its request context.
   @Get('/')
   @ScopedPermissions(['members:read'])
   @UseGuards(requireAuth())
+  @Params(Ctx())
   async list(ctx: IRequestContext): Promise<unknown> {
     const tenant = ctx.request.tenant;
     if (tenant === undefined) throw unauthorized('Tenant not resolved.');
@@ -255,13 +297,44 @@ export class MembersController {
 
 The twin's `test/` is copied verbatim from the functional app, so one suite proves both behave the
 same: the invitation lifecycle, the escalation and owner rules, tenant isolation and the audit
-trail, positive and negative on every rule above. Run them:
+trail, positive and negative on every rule above.
+
+## Run it
 
 ```sh
 pnpm install
+cp .env.example .env                        # development secrets; a deployment injects its own
 pnpm --dir apps/teams run smoke             # the end-to-end pass over real HTTP
 pnpm --dir apps/teams run test              # the rule tests, positive and negative
-pnpm --dir apps/teams-class-based run smoke # the same proof, class-based
+pnpm --dir apps/teams run start             # the server on :3000, seeding ada, bo and cy once
+```
+
+There is no sign-up route: `start` seeds three demo users (`ada`, `bo`, `cy` with `ada@example.com`,
+`bo@example.com`, `cy@example.com`) the first time it runs on an empty database. Print a credential
+for one of them and call the API:
+
+```sh
+pnpm --dir apps/teams run token ada   # a one-hour JWT for ada
+TOKEN=…                               # the printed token
+curl -s -X POST localhost:3000/workspaces \
+  -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"id":"acme","name":"Acme"}'
+curl -s -X POST localhost:3000/invitations \
+  -H "authorization: Bearer $TOKEN" -H 'x-tenant-id: acme' -H 'content-type: application/json' \
+  -d '{"email":"bo@example.com","role":"viewer"}'
+```
+
+The accept link arrives on the console as a `[demo mail to …]` line — the log mail provider prints
+only the envelope, so the demo entry point prints each letter's body (tests and `createApp` never
+do). It carries `workspace=<id>` — the client sends that as `x-tenant-id` — plus the invitation id
+and the token:
+
+```sh
+BO_TOKEN=$(pnpm --dir apps/teams run token bo)
+curl -s -X POST localhost:3000/invitations/accept \
+  -H "authorization: Bearer $BO_TOKEN" -H 'x-tenant-id: acme' -H 'content-type: application/json' \
+  -d '{"invitationId":"acme:…","token":"sv1.…"}'
+curl -s localhost:3000/members -H "authorization: Bearer $TOKEN" -H 'x-tenant-id: acme'
 ```
 
 [`apps/teams/README.md`](../apps/teams/README.md) maps every rule to its file, the routes and the

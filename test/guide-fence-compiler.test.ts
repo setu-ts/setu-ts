@@ -349,15 +349,15 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
   },
   // The team-management recipe page: five TypeScript fences, all compiling
   // (the composition as a fragment, the four application-rule excerpts the
-  // same way through the ctx/app preludes), plus one shell fence for running
-  // the examples.
+  // same way through the ctx/app preludes), plus three shell fences for
+  // running the examples by hand.
   'docs/team-management.md': {
-    total: 6,
+    total: 8,
     ts: 5,
     compile: 5,
     external: 0,
     pseudocode: 0,
-    skipped: 1,
+    skipped: 3,
   },
   // M142: +1 compiling fence, the full-stack page's request-bound chat service.
   'docs/ai.md': { total: 11, ts: 10, compile: 10, external: 0, pseudocode: 0, skipped: 1 },
@@ -432,15 +432,15 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // format (+3 compiling fences), and the webhooks example section adds one
   // skipped shell fence in docs/examples.md; docs/outbound-requests.md joins
   // (+2 compiling).
-  // The teams example: docs/team-management.md joins the corpus (+6: five
-  // compiling, one skipped shell fence), and the examples.md sections for
+  // The teams example: docs/team-management.md joins the corpus (+8: five
+  // compiling, three skipped shell fences), and the examples.md sections for
   // teams and teams-class-based add two skipped shell fences.
-  total: 466,
+  total: 468,
   ts: 351,
   compile: 318,
   external: 33,
   pseudocode: 0,
-  skipped: 115,
+  skipped: 117,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {

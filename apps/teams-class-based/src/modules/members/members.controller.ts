@@ -1,8 +1,9 @@
 /**
  * The members routes, as a `@Controller`. Every route runs `requireAuth()`
- * and then the scoped permission the plan names (`@ScopedPermissions`, the
+ * and then the scoped permission the route names (`@ScopedPermissions`, the
  * class form of `requireScopedPermission`); the escalation and owner rules
- * run inside the service, on every path that writes a grant.
+ * run inside the service on the paths that write a grant (change and
+ * remove), each calling `assertCanGrant` itself.
  *
  * @module
  */

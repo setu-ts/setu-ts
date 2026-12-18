@@ -28,15 +28,16 @@
  * its precondition — an existing workspace row — cannot hold before the row
  * exists. It opens its own serializable transaction and re-checks the id.
  *
- * NOTE on `updateWhere`: the plan sketched the fence as a conditional
- * `updateWhere(tenantId, { version: v }, { version: v + 1 })`. The memory
- * adapter's transaction data sources do not implement `updateWhere` (a
- * transaction-scoped repository throws `UnsupportedQueryFeatureError`), and
- * two of the adapter's default transactions do not conflict at all — they
- * run on shared slots and the second commit overwrites the first. The fence
- * here expresses the same precondition with the primitives the adapter does
- * provide: the pre-read version checked inside a serializable transaction.
- * The README's "The owner fence" section records the same finding.
+ * NOTE on `updateWhere`: a conditional
+ * `updateWhere(tenantId, { version: v }, { version: v + 1 })` would state the
+ * precondition more directly. The memory adapter's transaction data sources
+ * do not implement `updateWhere` (a transaction-scoped repository throws
+ * `UnsupportedQueryFeatureError`), and two of the adapter's default
+ * transactions do not conflict at all — they run on shared slots and the
+ * second commit overwrites the first. The fence expresses that precondition
+ * with the primitives the adapter does provide: the pre-read version checked
+ * inside a serializable transaction. The README's "The owner fence" section
+ * records the same finding.
  *
  * Application code in `apps/teams-class-based/`; the developer owns and
  * changes it.

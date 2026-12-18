@@ -126,10 +126,10 @@ export async function countOwnersIn(unitOfWork: IUnitOfWork, tenantId: string): 
 
 /**
  * Revokes every PENDING invitation a member SENT, in the transaction the
- * member's own change is running in (decision D5): once someone leaves or
- * loses their standing, the invitations they handed out must not stay
- * redeemable. The revoked status changes the invitation's token binding, so
- * a mailed link stops verifying.
+ * member's own change is running in: once someone leaves or loses their
+ * standing, the invitations they handed out must not stay redeemable. The
+ * revoked status changes the invitation's token binding, so a mailed link
+ * stops verifying.
  *
  * @param unitOfWork - The open transaction
  * @param tenantId - The workspace

@@ -372,7 +372,7 @@ describe('the invitation lifecycle', () => {
     const statuses = [first.statusCode, second.statusCode].sort((a, b) => a - b);
     assert.equal(statuses[0], 200);
     assert.equal((statuses[1] ?? 0) >= 400, true);
-    // D3: one grant per member — the second accept must not write past it.
+    // One grant per member — the second accept must not write past it.
     const grants = await box.db
       .getRepository<RoleGrant>(ROLE_GRANTS_ENTITY)
       .findAll({ where: { subject: 'double-1', scopeId: TENANT } });
@@ -406,8 +406,9 @@ describe('the invitation lifecycle', () => {
 
   it('refuses an invite whose inviter is removed while the invite sits at the fence', async () => {
     // An admin invites; the owner removes the admin while the invite is
-    // parked at its fence commit. The removal's D5 finds no pending row yet,
-    // so the invite's own re-read of the INVITER's grant is what refuses.
+    // parked at its fence commit. The removal's revocation finds no pending
+    // row yet, so the invite's own re-read of the INVITER's grant is what
+    // refuses.
     const adminInvited = await invite(box, ownerToken, 'second-admin@acme.test', 'admin');
     assert.equal(adminInvited.statusCode, 201);
     await seedUser(box, 'admin-2', 'second-admin@acme.test');
