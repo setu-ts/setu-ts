@@ -216,32 +216,28 @@ describe('accounts example', () => {
     }
   });
 
-  it('refuses to start without a usable audit integrity key', async () => {
+  it('refuses to build without a usable audit integrity key', () => {
     const refused = (error: unknown): boolean =>
       error instanceof Error &&
       error.message.includes('AUDIT_INTEGRITY_KEY') &&
       error.message.includes('npm run setup');
-    // Composition succeeds, because `setu` composes the app to discover plugin
-    // commands without configuration; the refusal belongs to start.
-    await assert.rejects(
-      createApp(undefined, {
-        credentialsFile: { path: credentialsPath },
-        auditIntegrityKey: 'x'.repeat(31),
-      }).start(),
+    assert.throws(
+      () =>
+        createApp(undefined, {
+          credentialsFile: { path: credentialsPath },
+          auditIntegrityKey: 'x'.repeat(31),
+        }),
       refused,
     );
     const saved = process.env['AUDIT_INTEGRITY_KEY'];
-    // A short value rather than deletion: createApp loads a developer's .env
-    // when the process has none, and an already-set variable wins over it.
-    process.env['AUDIT_INTEGRITY_KEY'] = 'x'.repeat(31);
+    delete process.env['AUDIT_INTEGRITY_KEY'];
     try {
-      await assert.rejects(
-        createApp(undefined, { credentialsFile: { path: credentialsPath } }).start(),
+      assert.throws(
+        () => createApp(undefined, { credentialsFile: { path: credentialsPath } }),
         refused,
       );
     } finally {
-      if (saved === undefined) delete process.env['AUDIT_INTEGRITY_KEY'];
-      else process.env['AUDIT_INTEGRITY_KEY'] = saved;
+      if (saved !== undefined) process.env['AUDIT_INTEGRITY_KEY'] = saved;
     }
   });
 

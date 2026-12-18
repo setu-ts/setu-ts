@@ -37,7 +37,7 @@ separate: `AUDIT_INTEGRITY_KEY` lives in `.env` beside `SETU_CREDENTIALS_KEY`.
 
 The audit plugin takes its keys as a record when it is built, so this example reads
 `AUDIT_INTEGRITY_KEY` from the environment, as the audit-plugin README does. A missing or short key
-is refused at start, not when `setu` composes the app to discover its plugin commands.
+is refused when the app is built.
 
 `npm run setup` fills what is missing: it generates a credentials key, appends it to `.env` as
 `SETU_CREDENTIALS_KEY`, writes a fresh `AUDIT_INTEGRITY_KEY` there when `.env` assigns none (a
@@ -48,18 +48,18 @@ gets already lists it); `config/credentials.json` is sealed with AES-256-GCM, so
 committed, as Rails commits its encrypted credentials. The keys must not be: keep them in your
 deployment's secret store.
 
-The `setu` CLI imports `setu.config.ts` without loading `.env`, and starts the app to discover its
-plugin commands, so the config loads `.env` itself when the process has not. If
-`SETU_CREDENTIALS_KEY` is lost, the sealed file cannot be opened: restore the key in `.env`, or
+If `SETU_CREDENTIALS_KEY` is lost, the sealed file cannot be opened: restore the key in `.env`, or
 delete `config/credentials.json` and run `npm run setup` again (the secrets in it are random demo
 values).
 
 ## Rate limits
 
 Sign-up, sign-in, `POST /token` and forgot-password share one `rateLimitMiddleware` from the auth
-plugin: ten requests a minute per caller by default, and an exhausted window answers `429` with
-`Retry-After`. `AccountsAppOptions.rateLimit` changes the bound, and the store is in memory like
-every other backend here.
+plugin: ten requests a minute per client address by default, and an exhausted window answers `429`
+with `Retry-After`. Behind a proxy, register the HTTP security plugin's `ipSecurityMiddleware` with
+`trustProxy: true` and `trustedProxies` so the address is the client's, not the proxy's.
+`AccountsAppOptions.rateLimit` changes the bound, and the store is in memory like every other
+backend here.
 
 ## Mailed links
 

@@ -198,9 +198,8 @@ describe('background jobs example', () => {
 
   it('moves a job through waiting to completed, forwarding every progress step', async () => {
     await withApp(async (app) => {
-      // A long blocker with its own generous timeout: its end is a known
-      // event, so the queue reads `waiting` while the single worker is
-      // certainly held, however loaded the machine is.
+      // A blocker long enough that the pair read below lands inside its run.
+      // The read decides whether it did, so the length is not the assertion.
       const blocker = await upload(app, bytes('hold the worker'), {
         workMs: 3_000,
         timeoutMs: 20_000,
@@ -214,8 +213,22 @@ describe('background jobs example', () => {
       const body = bytes('observe me');
       const observed = await upload(app, body, { workMs: 200 });
 
-      const queued = await job(app, observed.id);
-      assert.equal(queued.state, 'waiting');
+      // With one worker a job is `waiting` exactly while the blocker is
+      // `active`. Read the observed job first, then the blocker: a blocker
+      // still active after that read was active during it (its state only
+      // moves active → completed), so the waiting read is conclusive. A pass
+      // that loses the race proves nothing and is retried; the deadline is
+      // only the failure timeout, not a claim about machine speed.
+      const queued = await eventually(
+        async () => {
+          const observedView = await job(app, observed.id);
+          const blockerView = await job(app, blocker.id);
+          return { observedView, blockerActive: blockerView.state === 'active' };
+        },
+        ({ observedView, blockerActive }) => blockerActive && observedView.state === 'waiting',
+        'the second job to be observed waiting behind the held worker',
+      );
+      assert.equal(queued.observedView.state, 'waiting');
 
       const completed = await eventually(
         () => job(app, observed.id),

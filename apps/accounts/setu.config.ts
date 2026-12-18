@@ -1,7 +1,7 @@
 import { createApplication } from '@setu-ts/kernel';
 import type { IKernelApplication } from '@setu-ts/kernel';
 import { CAPABILITIES } from '@setu-ts/common';
-import type { IPlugin, IPrincipal } from '@setu-ts/common';
+import type { IPrincipal } from '@setu-ts/common';
 import { createRuntimeServices, RuntimePlugin } from '@setu-ts/runtime';
 import { LoggerPlugin } from '@setu-ts/logger-plugin';
 import { ValidationPlugin } from '@setu-ts/validation-plugin';
@@ -46,65 +46,32 @@ const REMEMBER_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 /** The shortest audit integrity key `AuditPlugin` accepts, in UTF-8 bytes. */
 const MIN_AUDIT_KEY_BYTES = 32;
 
-/** Default bound on the password routes: ten requests a minute per caller. */
+/** Default bound on the password routes: ten requests a minute per client address. */
 const DEFAULT_RATE_LIMIT = Object.freeze({ max: 10, windowMs: 60_000 });
 
 /**
- * The audit key from the option or the environment, or `undefined` when it is
- * absent or too short for `AuditPlugin`.
+ * The audit key from the option or the environment.
  *
  * @param option - The key an embedding caller passed
  * @param env - `AUDIT_INTEGRITY_KEY` from the runtime environment
- * @returns The usable key, or `undefined`
+ * @returns The key
+ * @throws {Error} When it is missing or shorter than the 32 bytes the audit
+ *   plugin requires
  */
-function auditKeyOf(option: string | undefined, env: string | undefined): string | undefined {
+function resolveAuditKey(option: string | undefined, env: string | undefined): string {
   const key = option ?? env;
-  return key !== undefined && new TextEncoder().encode(key).byteLength >= MIN_AUDIT_KEY_BYTES
-    ? key
-    : undefined;
+  if (key === undefined || new TextEncoder().encode(key).byteLength < MIN_AUDIT_KEY_BYTES) {
+    throw new Error(
+      'AUDIT_INTEGRITY_KEY is missing or shorter than 32 bytes, so the audit trail ' +
+        'cannot be signed. Run `npm run setup` to write one to .env, or set it in the environment.',
+    );
+  }
+  return key;
 }
 
-/**
- * The refusal for a missing or too-short audit key.
- *
- * @returns The error, thrown when the application starts
- */
-function auditKeyError(): Error {
-  return new Error(
-    'AUDIT_INTEGRITY_KEY is missing or shorter than 32 bytes, so the audit trail ' +
-      'cannot be signed. Run `npm run setup` to write one to .env, or set it in the environment.',
-  );
-}
-
-/**
- * Refuses to start without a usable audit key.
- *
- * `AuditPlugin` takes its keys as a synchronous record when it is built, so a
- * missing key cannot be supplied later. It is checked in `onInit`, not when
- * the factory is called: `setu` composes this application to discover plugin
- * commands, with no configuration loaded, and a factory that throws there
- * disables every plugin command. `main.ts` still reports the refusal at start.
- *
- * @param option - The audit key an embedding caller passed, if any
- * @returns The guard plugin
- */
-function AuditKeyGuardPlugin(option: string | undefined): IPlugin {
-  return {
-    name: 'audit-key-guard',
-    version: '0.1.0',
-    register(ctx) {
-      ctx.lifecycle.onInit(() => {
-        if (auditKeyOf(option, ctx.runtime.env['AUDIT_INTEGRITY_KEY']) === undefined) {
-          throw auditKeyError();
-        }
-      });
-    },
-  };
-}
-
-/** Per-caller bounds on the password routes. */
+/** Per-client-address bounds on the password routes. */
 export interface AccountsRateLimitOptions {
-  /** Requests one caller may make per window. Default 10. */
+  /** Requests one client address may make per window. Default 10. */
   readonly max?: number;
   /** The window, in milliseconds. Default 60,000. */
   readonly windowMs?: number;
@@ -142,7 +109,7 @@ export interface AccountsAppOptions {
  *
  * @param _env - The discovery environment `setu commands` passes positionally on
  * every target; accepted and unused, because a Node project reads configuration
- * from the process environment (`.env` is loaded below).
+ * from the process environment.
  * @param options - Credentials file, mail sink and rate-limit overrides
  * @returns The configured, unstarted application
  */
@@ -150,8 +117,6 @@ export function createApp(
   _env?: Readonly<Record<string, unknown>>,
   options: AccountsAppOptions = {},
 ): IKernelApplication {
-  // The CLI composes this app without loading .env; read it before anything
-  // reads the environment.
   // Runtime services are a stateless facade over the platform globals, so a
   // standalone instance is safe while the application's own runtime does not
   // exist yet: the hasher and the mail link base read it here.
@@ -159,10 +124,9 @@ export function createApp(
   const appUrl = (runtime.env['APP_URL'] ?? DEFAULT_APP_URL).replace(/\/$/, '');
   // The audit key is read from the environment here (or passed by an embedding
   // caller), because AuditPlugin takes its keys as a record when it is built.
-  // A missing one is refused at start, not here: see AuditKeyGuardPlugin.
-  const auditKey = auditKeyOf(options.auditIntegrityKey, runtime.env['AUDIT_INTEGRITY_KEY']);
-  const auditIntegrityKeys: Record<string, string> =
-    auditKey === undefined ? {} : { [AUDIT_KEY_ID]: auditKey };
+  // A missing or short one refuses here, before an application exists.
+  const auditKey = resolveAuditKey(options.auditIntegrityKey, runtime.env['AUDIT_INTEGRITY_KEY']);
+  const auditIntegrityKeys: Record<string, string> = { [AUDIT_KEY_ID]: auditKey };
   const rateLimit = rateLimitMiddleware({
     windowMs: options.rateLimit?.windowMs ?? DEFAULT_RATE_LIMIT.windowMs,
     max: options.rateLimit?.max ?? DEFAULT_RATE_LIMIT.max,
@@ -231,21 +195,16 @@ export function createApp(
       DatabasePlugin({ type: 'memory' }),
       // After the auth plugin: recording authentication subscribes to its
       // AUTH_EVENTS source. Rows go to the memory database, with a keyed MAC
-      // per entry that `GET /audit/verify` checks. Without a usable key the
-      // plugin is left out and the guard refuses at start instead.
-      ...(auditKey === undefined
-        ? [AuditKeyGuardPlugin(options.auditIntegrityKey)]
-        : [
-            AuditPlugin({
-              storage: 'database',
-              options: {
-                client: databaseAuditClient(() => app.services.get(CAPABILITIES.DATABASE)),
-                table: AUDIT_TABLE,
-              },
-              record: { authentication: true },
-              integrity: { keys: auditIntegrityKeys, current: AUDIT_KEY_ID },
-            }),
-          ]),
+      // per entry that `GET /audit/verify` checks.
+      AuditPlugin({
+        storage: 'database',
+        options: {
+          client: databaseAuditClient(() => app.services.get(CAPABILITIES.DATABASE)),
+          table: AUDIT_TABLE,
+        },
+        record: { authentication: true },
+        integrity: { keys: auditIntegrityKeys, current: AUDIT_KEY_ID },
+      }),
       // Logs the mail lifecycle: sending, sent, cancelled (and failed).
       MailEventsLoggingPlugin(),
     ],

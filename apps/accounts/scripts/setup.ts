@@ -23,6 +23,8 @@ const ENV_FILE = '.env';
 const KEY_NAME = 'SETU_CREDENTIALS_KEY';
 /** The variable the audit plugin's integrity key is read from. */
 const AUDIT_KEY_NAME = 'AUDIT_INTEGRITY_KEY';
+/** The shortest audit key the audit plugin accepts, in UTF-8 bytes. */
+const MIN_AUDIT_KEY_BYTES = 32;
 /** The secrets sealed into the envelope. */
 const SECRET_NAMES = ['JWT_SECRET', 'SIGNING_SECRET', 'SESSION_SECRET'];
 
@@ -42,6 +44,15 @@ if (hasCredentials && credentialsKey === '') {
     `${CREDENTIALS_FILE} exists but ${ENV_FILE} does not assign ${KEY_NAME}: the sealed file ` +
       `cannot be opened without its key. Restore ${KEY_NAME} in ${ENV_FILE}, or delete ` +
       `${CREDENTIALS_FILE} and run setup again.`,
+  );
+}
+// A short key is as unusable as a missing one, and setup never replaces a key
+// line: say so instead of reporting that nothing changed, which would leave
+// `npm start` refusing the key setup just accepted.
+if (auditKey !== '' && Buffer.byteLength(auditKey, 'utf8') < MIN_AUDIT_KEY_BYTES) {
+  throw new Error(
+    `${AUDIT_KEY_NAME} in ${ENV_FILE} is shorter than ${MIN_AUDIT_KEY_BYTES} bytes; remove that ` +
+      'line and run setup again to write a new one.',
   );
 }
 if (hasCredentials && auditKey !== '') {
