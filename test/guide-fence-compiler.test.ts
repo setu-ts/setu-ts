@@ -168,12 +168,13 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     // site/--example adds one shell fence. M135: the semantic-search section
     // adds one shell fence. The realtime-clients section adds one. M136: the
     // durable-agent section adds one. The data-retention section adds one.
-    total: 29,
+    // The accounts and background-jobs sections add one each.
+    total: 31,
     ts: 1,
     compile: 1,
     external: 0,
     pseudocode: 0,
-    skipped: 28,
+    skipped: 30,
   },
   'docs/decorators.md': {
     // 28 at M76. Two blocks left the guide there: the `deno.json` "Enable
@@ -401,12 +402,13 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // The five shell-only pages (overview, generate, add, check, agents) leave the corpus,
   // which holds guides with TypeScript fences (-18 skipped). The database, messaging and
   // auth READMEs' topic pages join with the fences they carried (+82 total, +63 compiling).
-  total: 452,
+  // The accounts and background-jobs sections add two skipped shell fences in docs/examples.md.
+  total: 454,
   ts: 341,
   compile: 308,
   external: 33,
   pseudocode: 0,
-  skipped: 111,
+  skipped: 113,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {

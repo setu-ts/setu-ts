@@ -131,6 +131,18 @@ export const EXCLUDED_EXAMPLES: readonly ExcludedExample[] = [
       'Same build shape as rest-api; proves durable runs through a scripted-model smoke and a PostgreSQL restart case.',
   },
   {
+    app: 'accounts',
+    kind: 'redundant',
+    reason:
+      'Same build shape as rest-api; proves the account flows through an HTTP smoke over memory backends.',
+  },
+  {
+    app: 'background-jobs',
+    kind: 'redundant',
+    reason:
+      'Same build shape as rest-api; proves the queue pipeline through an in-process HTTP smoke.',
+  },
+  {
     app: 'cqrs',
     kind: 'redundant',
     reason: 'Same build shape as rest-api; differs only in the plugins it imports.',

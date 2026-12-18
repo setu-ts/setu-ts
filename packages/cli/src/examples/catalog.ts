@@ -6,6 +6,8 @@ export const EXAMPLES = [
   'semantic-search',
   'durable-agent',
   'data-retention',
+  'accounts',
+  'background-jobs',
   'database',
   'di-decorators',
   'cqrs',

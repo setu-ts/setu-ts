@@ -21,11 +21,12 @@ npm start       # serves until stopped
 matching the CLI version. GitHub must be reachable when scaffolding; `--dry-run` only lists paths
 and fetches nothing. Offered examples are `minimal`, `rest-api`, `mcp-tools` (from 0.12.0),
 `semantic-search` (from 0.12.0), `durable-agent` (from 0.12.0), `data-retention` (from 0.14.0),
-`database`, `di-decorators`, `cqrs`, `multi-tenant`, `static-site`, `worker-pool`, `graphql-demo`,
-`grpc`, `microservices` and `realtime`. The Redis-backed smoke checks can exit `77` when Redis is
-unavailable. For `full-stack`, use `--template full-stack`; the other excluded examples, including
-`ai-chat`, need repository scripts or source. See
-[the CLI guide](./cli-scaffolding.md#start-from-an-example) for the flag restrictions.
+`accounts` (from 0.14.0), `background-jobs` (from 0.14.0), `database`, `di-decorators`, `cqrs`,
+`multi-tenant`, `static-site`, `worker-pool`, `graphql-demo`, `grpc`, `microservices` and
+`realtime`. The Redis-backed smoke checks can exit `77` when Redis is unavailable. For `full-stack`,
+use `--template full-stack`; the other excluded examples, including `ai-chat`, need repository
+scripts or source. See [the CLI guide](./cli-scaffolding.md#start-from-an-example) for the flag
+restrictions.
 
 An example is a teaching project, not a production starting point. Some carry fixed demonstration
 values: `rest-api` signs and verifies its tokens with the fixed `DEMO_JWT_SECRET` in
@@ -164,26 +165,28 @@ reads its port from `PORT`, as that template does.
 
 ## A learning path
 
-| Step | Example                                          | Concept                                                     | Needs                                    |
-| ---- | ------------------------------------------------ | ----------------------------------------------------------- | ---------------------------------------- |
-| 1    | [minimal](../apps/minimal)                       | Compose a kernel, runtime and one route                     | —                                        |
-| 2    | [rest-api](../apps/rest-api)                     | Build an authenticated, validated API described by OpenAPI  | —                                        |
-| 3    | [database](../apps/database)                     | Use repositories and verify transaction rollback            | —                                        |
-| 4    | [di-decorators](../apps/di-decorators)           | Inject decorated services and compare request lifetimes     | —                                        |
-| 5    | [cqrs](../apps/cqrs)                             | Write through a command bus and read through a query bus    | —                                        |
-| 6    | [multi-tenant](../apps/multi-tenant)             | Isolate request data by tenant                              | —                                        |
-| 7    | [plugin-development](../apps/plugin-development) | Register and resolve a custom plugin capability             | —                                        |
-| 8    | [graphql-demo](../apps/graphql-demo)             | Compose a schema-first GraphQL API                          | —                                        |
-| 9    | [grpc](../apps/grpc)                             | Serve descriptor-backed RPC and HTTP on one port            | —                                        |
-| 10   | [static-site](../apps/static-site)               | Serve static files with caching, ETags and byte ranges      | —                                        |
-| 11   | [worker-pool](../apps/worker-pool)               | Offload CPU work and share worker buffers                   | —                                        |
-| 12   | [full-stack](../apps/full-stack)                 | Pass framework services into SSR loaders and form actions   | Node 24 and pnpm                         |
-| 13   | [realtime](../apps/realtime)                     | Deliver SSE messages across replicas                        | Redis                                    |
-| 14   | [microservices](../apps/microservices)           | Discover an HTTP service, then call it through a broker     | Redis for the second half                |
-| 15   | [grpc-workspace](../apps/grpc-workspace)         | Call a sibling workspace member over gRPC through discovery | —                                        |
-| 16   | [realtime-clients](../apps/realtime-clients)     | Resume authenticated SSE and keep WebSockets alive          | Node, Bun and Wrangler (a devDependency) |
-| 17   | [cloudflare](../apps/cloudflare)                 | Wire KV, scheduled work and queue messaging on workerd      | Wrangler                                 |
-| 18   | [compiled-binary](../apps/compiled-binary)       | Package a health application as a Node single executable    | —                                        |
+| Step | Example                                          | Concept                                                                                | Needs                                    |
+| ---- | ------------------------------------------------ | -------------------------------------------------------------------------------------- | ---------------------------------------- |
+| 1    | [minimal](../apps/minimal)                       | Compose a kernel, runtime and one route                                                | —                                        |
+| 2    | [rest-api](../apps/rest-api)                     | Build an authenticated, validated API described by OpenAPI                             | —                                        |
+| 3    | [accounts](../apps/accounts)                     | Build password sign-in, reset and verification mail, signed links and an audited trail | —                                        |
+| 4    | [database](../apps/database)                     | Use repositories and verify transaction rollback                                       | —                                        |
+| 5    | [di-decorators](../apps/di-decorators)           | Inject decorated services and compare request lifetimes                                | —                                        |
+| 6    | [cqrs](../apps/cqrs)                             | Write through a command bus and read through a query bus                               | —                                        |
+| 7    | [multi-tenant](../apps/multi-tenant)             | Isolate request data by tenant                                                         | —                                        |
+| 8    | [plugin-development](../apps/plugin-development) | Register and resolve a custom plugin capability                                        | —                                        |
+| 9    | [graphql-demo](../apps/graphql-demo)             | Compose a schema-first GraphQL API                                                     | —                                        |
+| 10   | [grpc](../apps/grpc)                             | Serve descriptor-backed RPC and HTTP on one port                                       | —                                        |
+| 11   | [static-site](../apps/static-site)               | Serve static files with caching, ETags and byte ranges                                 | —                                        |
+| 12   | [worker-pool](../apps/worker-pool)               | Offload CPU work and share worker buffers                                              | —                                        |
+| 13   | [background-jobs](../apps/background-jobs)       | Stream an upload into a queue job and fan its completion out                           | —                                        |
+| 14   | [full-stack](../apps/full-stack)                 | Pass framework services into SSR loaders and form actions                              | Node 24 and pnpm                         |
+| 15   | [realtime](../apps/realtime)                     | Deliver SSE messages across replicas                                                   | Redis                                    |
+| 16   | [microservices](../apps/microservices)           | Discover an HTTP service, then call it through a broker                                | Redis for the second half                |
+| 17   | [grpc-workspace](../apps/grpc-workspace)         | Call a sibling workspace member over gRPC through discovery                            | —                                        |
+| 18   | [realtime-clients](../apps/realtime-clients)     | Resume authenticated SSE and keep WebSockets alive                                     | Node, Bun and Wrangler (a devDependency) |
+| 19   | [cloudflare](../apps/cloudflare)                 | Wire KV, scheduled work and queue messaging on workerd                                 | Wrangler                                 |
+| 20   | [compiled-binary](../apps/compiled-binary)       | Package a health application as a Node single executable                               | —                                        |
 
 ## Example deep dives
 
@@ -232,6 +235,14 @@ The write route validates its body with `validateBody(...)`, which also document
 exist answers a Problem Details `404`. The smoke check issues a token through `issueDemoToken` and
 reads the written todo back.
 
+Three more features sit on the same routes. `POST /todos` names the read route
+(`name: 'todos.show'`) and answers `201` with a `Location` header built by `router.urlFor`.
+`GET /todos/export` negotiates with `respondByAccept(..., { onUnacceptable: 'refuse' })`:
+`application/json` and `text/csv` are served in their own shapes, and any other `Accept` is refused
+with 406 Problem Details and `Vary: Accept`. The store keeps an internal `revision` field per todo;
+the JSON arm's declared response schema strips it from every exported item, and the CSV arm maps the
+declared fields itself, since a CSV reply is not JSON the shaper never touches.
+
 **Read, in order:**
 
 - [`src/modules/index.ts`](../apps/rest-api/src/modules/index.ts) and
@@ -239,11 +250,75 @@ reads the written todo back.
   forward the router and service registry to the feature controller.
 
 - [`src/modules/todos/`](../apps/rest-api/src/modules/todos/) — registerTodosRoutes puts requireAuth
-  before the bound createBody validator and reads that validator's value when creating a todo.
+  before the bound createBody validator, reads that validator's value when creating a todo, answers
+  the create route's `Location` from `router.urlFor('todos.show', …)`, and serves the export route's
+  JSON and CSV arms through `respondByAccept`.
 - [`setu.config.ts`](../apps/rest-api/setu.config.ts) — createApp turns on the REST starter's auth,
   configures its OpenAPI document and registers the feature routes.
 - [`smoke.ts`](../apps/rest-api/smoke.ts) — issueDemoToken supplies the bearer credential; the
-  write/read assertion compares the returned todo, and the document checks enumerate the todo paths.
+  write/read assertion compares the returned todo and its `Location` header, the export assertions
+  read the CSV and the 406 back, and the document checks enumerate the todo paths.
+
+---
+
+### accounts
+
+**Concept.** Show the account flows a password application needs: sign-up, sign-in with a
+remember-me box, password reset and email verification over mailed links that open real pages,
+signed download links, rotating refresh tokens, and an audit trail with keyed integrity.
+
+The composition registers `AuthPlugin({ signedValues, accounts })` over an in-memory
+`AccountDirectory`, `SessionPlugin` with `rememberMaxAge`, `MailPlugin` on the zero-dependency `log`
+provider, `SecretsPlugin({ provider: 'credentials-file' })` and an `AuditPlugin` that records every
+authentication event into the memory database, each row signed with an HMAC-SHA-256 key. A
+suppression-list interceptor cancels mail to a listed address before it reaches the provider, and a
+small plugin logs the `sending`/`sent`/`cancelled` lifecycle from `CAPABILITIES.MAIL_EVENTS`.
+
+`npm run setup` runs once before the first start: it seals the demo credentials into
+`config/credentials.json` and writes the keys into `.env`, both gitignored — the JWT, signing and
+session secrets come from the sealed file through `SETU_CREDENTIALS_KEY`, and the audit key is
+`AUDIT_INTEGRITY_KEY` in `.env`. The mailed links point at `APP_URL`; `GET /verify-email?token=…`
+and `GET /reset-password?token=…` are the pages they open. The log provider records only
+from/to/subject, so no console ever shows a link.
+
+```bash
+pnpm --dir apps/accounts run setup   # once: seals config/credentials.json and writes the keys to .env
+pnpm --dir apps/accounts run start   # serves on http://localhost:3000
+pnpm --dir apps/accounts run smoke   # drives the routes in process; prints no links
+```
+
+**Read, in order:**
+
+- [`setu.config.ts`](../apps/accounts/setu.config.ts) — the composition: secrets, session, mail with
+  its interceptor, auth with the account directory, the mailed-link builders and the session stamp,
+  and the auditing plugin over the memory database.
+- [`scripts/setup.ts`](../apps/accounts/scripts/setup.ts) — creates the sealed credentials file and
+  its keys; a re-run changes nothing and never overwrites an existing file.
+- [`src/modules/accounts/accounts.controller.ts`](../apps/accounts/src/modules/accounts/accounts.controller.ts)
+  — sign-up, sign-in with the remember box, forgot/reset, verify, `/accounts/me`, and the
+  `POST /token` and `POST /token/refresh` pair.
+- [`src/modules/accounts/accounts.service.ts`](../apps/accounts/src/modules/accounts/accounts.service.ts)
+  — the in-memory account directory and the password verifier; the account version a reset bumps is
+  the session stamp that revokes the refresh family.
+- [`src/modules/accounts/accounts.pages.ts`](../apps/accounts/src/modules/accounts/accounts.pages.ts)
+  — the HTML the verification and reset links open; the reset form posts the token back as
+  urlencoded fields.
+- [`src/modules/files/files.controller.ts`](../apps/accounts/src/modules/files/files.controller.ts)
+  — `POST /files/:id/link` mints a ten-minute signed URL for the download, and `requireSignedUrl()`
+  guards `GET` and `DELETE /files/:id`.
+- [`src/mail/suppression.interceptor.ts`](../apps/accounts/src/mail/suppression.interceptor.ts) —
+  cancels mail to a listed address in `to`, `cc` or `bcc`, and logs the mail lifecycle events.
+- [`src/audit/client.ts`](../apps/accounts/src/audit/client.ts) — the audit plugin's client over the
+  memory database, and [`src/audit/verify.ts`](../apps/accounts/src/audit/verify.ts) the
+  `verifyAuditEntries` read-back that
+  [`src/modules/audit/audit.controller.ts`](../apps/accounts/src/modules/audit/audit.controller.ts)
+  serves as `GET /audit/verify`.
+- [`smoke.ts`](../apps/accounts/smoke.ts) — resets once through the mailed form and replays a
+  tampered token, alters a signed link, watches a reset revoke the refresh family with 401, cancels
+  a suppressed mail, and edits one stored audit row to see `mac-mismatch`.
+
+See [Signing in](./auth-sign-in.md) and [Tokens and signing](./auth-tokens.md) for the session,
+account-flow and signed-value options the example composes.
 
 ---
 
@@ -259,11 +334,22 @@ second controller shows the per-request scope: `GET /lifetimes` resolves a scope
 `@Params(Service(...))` and `container.forRequest(ctx)`, and two requests receive different
 instances: call it twice and compare `scopedId`, which differs on every request.
 
+The `catalogue` module adds the data decorators over `DatabasePlugin({ type: 'memory' })` and
+`CachePlugin({ store: 'custom' })` with a Map-backed `ICacheStore` in `src/cache/counting-store.ts`
+that counts its reads. `GET /catalogue/:id` reads through `@Cacheable` — a later call inside the
+fresh window is answered by the store, and a call inside the `staleSeconds` window returns the old
+value at once while one refresh runs behind it. `POST /catalogue` creates through `@Transactional`;
+the method makes two `db.transaction` calls and each joins the one transaction the decorator opened,
+so a title starting with `refused:` answers 409 Conflict and the created row rolls back with it.
+`POST /catalogue/:id/rename` renames and `@CacheEvict` drops the cached read, so the next read
+reloads. The fresh window is deliberately short (0.25 s) so the smoke can watch the stale window.
+
 ```bash
 pnpm --dir apps/di-decorators run start 3400
 curl localhost:3400/greetings   # {"greeting":"Hello, decorators!"}
 curl localhost:3400/lifetimes   # {"singletonShared":true,"scopeRetainsInstance":true,"scopedId":"<uuid>"}
 curl localhost:3400/lifetimes   # same flags, a different scopedId
+curl localhost:3400/catalogue/oolong   # {"id":"oolong","title":"Oolong"}
 ```
 
 **Read, in order:**
@@ -285,6 +371,14 @@ curl localhost:3400/lifetimes   # same flags, a different scopedId
   LifetimesController.report compares parameter-injected instances with container.forRequest(ctx);
   ScopedReportService gets its id from the runtime, making the request's instance visible in the
   response.
+- [`src/modules/catalogue/`](../apps/di-decorators/src/modules/catalogue/) — CatalogueService reads
+  through `@Cacheable` with `staleSeconds`, creates through `@Transactional` and renames through
+  `@CacheEvict`, over the memory database repository; CatalogueController declares the three routes.
+- [`src/cache/counting-store.ts`](../apps/di-decorators/src/cache/counting-store.ts) — the
+  Map-backed `ICacheStore` whose read counter the smoke reads through `createApp({ cacheStore })`.
+- [`smoke.ts`](../apps/di-decorators/smoke.ts) — the store counter proves a second read never
+  reaches the repository, `@CacheEvict` reloads, a read inside `staleSeconds` returns the old value
+  and refreshes once, and a throwing `@Transactional` method leaves no row.
 
 See also [Decorators — Scoped Injection](./decorators.md#scoped-injection).
 
@@ -299,11 +393,20 @@ a successful write response.
 `DatabasePlugin` on the in-memory adapter, behind a `notes` repository: create, read, update, and a
 transaction that is rolled back.
 
+The write layer shows its 0.14.0 features on the same notes. `POST /notes/rollback-check` runs an
+inner `db.transaction` whose failure the outer work catches: the joined transaction is rollback-only
+anyway, so the route answers 500 and neither row exists. `notes.locked-note-guard.ts` subscribes to
+the notes entity with `before: true`, so its refusal runs inside the write's own transaction and the
+write rolls back with it. `DatabasePlugin({ stamps: { entities: ['notes'] } })` sets `createdAt` and
+`updatedAt`, and an audit plugin with `record.dataChanges` signs every notes write, which
+`GET /audit/verify` checks with `verifyAuditEntries`.
+
 ```bash
 pnpm --dir apps/database run start 3400
 curl -X POST localhost:3400/notes -H 'content-type: application/json' -d '{"id":"1","text":"hello"}'   # 201
 curl localhost:3400/notes/1                                       # {"id":"1","text":"hello"}
 curl -X PATCH localhost:3400/notes/1 -H 'content-type: application/json' -d '{"text":"updated"}'
+curl localhost:3400/audit/verify                                   # {"valid":true,...}
 ```
 
 The memory adapter is for development and tests; the same repository code runs against PostgreSQL
@@ -317,10 +420,16 @@ through Drizzle or Prisma, or MongoDB and the other adapters. See
   forward the router and service registry to the feature controller.
 
 - [`src/modules/notes/`](../apps/database/src/modules/notes/) — notesRepository resolves the notes
-  repository from the database service; registerNotesRoutes uses it for create, findById and update.
+  repository from the database service; registerNotesRoutes uses it for create, findById, update and
+  the rollback-check route whose caught inner failure still rolls the outer transaction back.
+- [`notes.locked-note-guard.ts`](../apps/database/src/modules/notes/notes.locked-note-guard.ts) —
+  the `before: true` data-change subscription whose rejection rolls the refused write back.
+- [`src/modules/audit/`](../apps/database/src/modules/audit/) — the audit client over the memory
+  database, the integrity keys, and the `GET /audit/verify` controller.
 - [`smoke.ts`](../apps/database/smoke.ts) — The database.transaction callback throws after creating
   a note; the count afterward must equal the count before, alongside write/read and update/read
-  checks.
+  checks, a locked-note refusal that stores nothing, the write stamps, and an audit verification
+  that turns to `mac-mismatch` after one stored row is edited.
 
 ---
 
@@ -545,6 +654,14 @@ that request context.
 `tenants: ['acme', 'globex']`. Notes are stored per tenant, a request with no tenant is refused, and
 a request naming a tenant outside the list is refused before any handler runs.
 
+Each tenant reads its own database:
+`MultiTenancyPlugin({ database: new DatabasePerTenant(), dataStore: createDatabaseTenantDataStore({ databases }) })`
+builds every tenant's connected database service from `databases(tenantId)` — here
+`{ type: 'memory' }`, so the example needs no external service. The store's pool keeps at most
+`maxOpen` tenant databases open (the default of 16) and closes the least-recently-used idle one past
+it; a deployment points `databases` at real databases built from its own configuration or secret
+store.
+
 ```bash
 pnpm --dir apps/multi-tenant run start 3400
 curl -X POST localhost:3400/notes -H 'x-tenant-id: acme' -H 'content-type: application/json' -d '{"text":"a"}'   # 201
@@ -561,7 +678,9 @@ curl localhost:3400/notes                                                 # 400 
   forward the router and service registry to the feature controller.
 
 - [`setu.config.ts`](../apps/multi-tenant/setu.config.ts) — the `tenants` list; any other id answers
-  `404 Unknown Tenant`.
+  `404 Unknown Tenant`. `DatabasePerTenant` names each tenant and
+  `createDatabaseTenantDataStore({ databases })` serves it from its own connected service, with the
+  default `maxOpen` of 16 bounding the pool.
 - [`src/modules/notes/`](../apps/multi-tenant/src/modules/notes/) — tenantNotes passes ctx to the
   multi-tenancy service's getRepository; registerNotesRoutes calls it for both create and findAll,
   so each request uses its tenant's notes.
@@ -676,6 +795,16 @@ An unknown SKU, or a quantity below one, answers `400`. With billing stopped, `P
 `503`: the plugin's client reports a refused connection, and a billing no instance of which is
 known, as `Unavailable`, and orders maps that and `DeadlineExceeded` to "billing is unavailable".
 
+Both members configure `TelemetryPlugin` with ratio-1 trace-id-ratio sampling and region-only
+baggage (`baggage: { keys: ['region'] }`), and orders turns on `MetricsPlugin({ exemplars: true })`
+with one generated counter, `orders_created_total`, observed in the create handler. The member tests
+(`pnpm --dir apps/grpc-workspace run test`) prove, against a fake billing server, that a request
+carrying `baggage: region=eu,secret=x` reaches billing with `region` and without `secret`; that an
+inbound `traceparent` flagged `-00` records no span on orders even at ratio 1 while a `-01` parent's
+span keeps the remote trace id; and that `GET /metrics` with the OpenMetrics `Accept` ends in
+`# EOF` carrying the order's `trace_id` as an exemplar. Two further 0.14.0 items — a per-client
+interceptor and gRPC retry classification — wait on framework fixes; the README names them.
+
 **Read, in order:**
 
 - [`libs/contracts/proto/billing/v1/billing.proto`](../apps/grpc-workspace/libs/contracts/proto/billing/v1/billing.proto)
@@ -693,7 +822,13 @@ known, as `Unavailable`, and orders maps that and `DeadlineExceeded` to "billing
   `GrpcPlugin({ serve: false, clients })` in orders' generated `src/transport/index.ts` provides,
   and the error mapping.
 - [`apps/orders/src/controllers/orders.controller.ts`](../apps/grpc-workspace/apps/orders/src/controllers/orders.controller.ts)
-  — the flat function controller: `POST /orders` validates the line items and creates the order.
+  — the flat function controller: `POST /orders` validates the line items, creates the order and
+  observes `orders_created_total` from
+  [`src/metrics/orders-created.metric.ts`](../apps/grpc-workspace/apps/orders/src/metrics/orders-created.metric.ts).
+- [`apps/orders/test/billing-call.test.ts`](../apps/grpc-workspace/apps/orders/test/billing-call.test.ts)
+  and [`apps/orders/test/spans.test.ts`](../apps/grpc-workspace/apps/orders/test/spans.test.ts) —
+  the baggage crossing, the `-00` parent sampled away, and the OpenMetrics exemplar, over
+  [`test/support/tracer-host.ts`](../apps/grpc-workspace/apps/orders/test/support/tracer-host.ts).
 - [`smoke.ts`](../apps/grpc-workspace/smoke.ts) — starts billing and orders as separate processes
   and checks the totals, the `400` paths and the `503` after billing stops.
 
@@ -744,10 +879,15 @@ through keep-alive traffic.
 A server with SSE and WebSocket routes, driven by the `@setu-ts/sdk` realtime clients from Node
 (with and without type stripping), Bun and workerd: SSE reconnection resumes from the last event id,
 authenticated streams send their credentials, and a WebSocket stays alive across the server's
-keep-alive. Its smoke check needs Bun installed and runs Wrangler through `npx`, from the example's
-own pinned devDependency; a missing one fails the check rather than skipping it. It builds
-`@setu-ts/common` first. The SDK imports the `breaker-window`, `retry-delay` and `trace-headers`
-subpaths. They resolve to common's compiled output under plain Node, Bun and workerd.
+keep-alive. A named-event gateway shares the socket: `ChatGatewayPlugin` registers `/ws/chat`, where
+a frame carrying `{ event: 'chat.send', data, id }` is answered `{ id, data }` — or
+`{ id, error: { status: 404, title } }` for an unknown event — and the SDK client's
+`request('chat.send', …)` resolves with that acknowledgement's data. The same gateway check runs on
+every runtime the smoke drives. Its smoke check needs Bun installed and runs Wrangler through `npx`,
+from the example's own pinned devDependency; a missing one fails the check rather than skipping it.
+It builds `@setu-ts/common` first. The SDK imports the `breaker-window`, `retry-delay` and
+`trace-headers` subpaths. They resolve to common's compiled output under plain Node, Bun and
+workerd.
 
 ```bash
 pnpm --dir apps/realtime-clients run start 3400
@@ -761,13 +901,17 @@ curl localhost:3400/events                                            # 401 with
   [`events/index.ts`](../apps/realtime-clients/src/modules/events/index.ts) — managed module
   activation with the router and service registry.
 - [`src/plugins/index.ts`](../apps/realtime-clients/src/plugins/index.ts) — GENERATED_PLUGINS
-  registers IdleSocketPlugin, whose dependency waits for WebSocketPlugin.
+  registers ChatGatewayPlugin and IdleSocketPlugin, whose dependency waits for WebSocketPlugin.
+- [`src/plugins/chat-gateway.plugin.ts`](../apps/realtime-clients/src/plugins/chat-gateway.plugin.ts)
+  — the named-event table: one handler per event name, each replying with the value the
+  acknowledgement carries.
 
 - [`setu.config.ts`](../apps/realtime-clients/setu.config.ts) — createApp composes SSE and WebSocket
   plugins with short heartbeat and idle timings, plus the idle-socket plugin used by the driver.
 - [`driver.ts`](../apps/realtime-clients/driver.ts) — checkSseClient sends the bearer header and
   compares resumedWith to the first event id; checkIdleSocket waits longer than the idle timeout
-  before closing intentionally.
+  before closing intentionally; checkChatGateway resolves `request('chat.send', …)` and an unknown
+  event's 404 error reply.
 - [`run-driver.ts`](../apps/realtime-clients/run-driver.ts) — the Node and Bun command-line entry,
   kept apart from driver.ts so the Worker that imports the driver never runs it.
 - [`smoke.ts`](../apps/realtime-clients/smoke.ts) — exerciseRealtimeClients runs against a real
@@ -820,7 +964,10 @@ into the server rather than replacing it.
 ordinary `GET /health` route. Connect and gRPC-Web clients can call it. Native gRPC needs HTTP/2
 trailers, which the example's default HTTP/1.1 listener cannot send; with
 `RuntimePlugin({ http2: true })` on Node or Bun, `grpcurl` and other native clients reach the same
-port.
+port. The service is declared with the decorator plugin's RPC decorators instead of the functional
+`services` entry: `EchoService` carries `@GrpcService(ECHO_SERVICE)` and one `@GrpcMethod()` per
+procedure, and `DecoratorPlugin({ ingress: [EchoService] })` hands the bound instance to
+`GrpcPlugin` as the same `addService(definition, implementation)` call the functional form makes.
 
 ```bash
 pnpm --dir apps/grpc run start                  # port 5000
@@ -832,13 +979,15 @@ curl -X POST localhost:5000/example.EchoService/Echo -H 'content-type: applicati
 
 - [`src/modules/index.ts`](../apps/grpc/src/modules/index.ts) and
   [`echo/index.ts`](../apps/grpc/src/modules/echo/index.ts) — standard CLI-owned module activation;
-  GrpcPlugin registers the transport directly in setu.config.ts.
+  GrpcPlugin and DecoratorPlugin register the transport and the bound service in setu.config.ts.
 
-- [`src/modules/echo/`](../apps/grpc/src/modules/echo/) — echoServiceRegistration couples the
-  revived ECHO_SERVICE descriptor to echo and ping implementations; the descriptor is embedded, so
-  this example does not require a generation step.
-- [`smoke.ts`](../apps/grpc/smoke.ts) — createEchoClient sends an RPC to baseUrl, then fetch reads
-  /health using that same baseUrl.
+- [`src/modules/echo/echo.service.ts`](../apps/grpc/src/modules/echo/echo.service.ts) — the
+  decorated `EchoService` class whose `echo` and `ping` methods carry `@GrpcMethod()`, plus the
+  `connectModule` the plugin serves through; the descriptor in
+  [`echo.descriptor.ts`](../apps/grpc/src/modules/echo/echo.descriptor.ts) is embedded, so this
+  example does not require a generation step.
+- [`smoke.ts`](../apps/grpc/smoke.ts) — createEchoClient sends both procedures the functional form
+  served to baseUrl, then fetch reads /health using that same baseUrl.
 
 Next: [grpc-workspace](#grpc-workspace) calls one service from another over gRPC, in a workspace the
 CLI generates.
@@ -961,8 +1110,9 @@ buffer whose writes remain visible to the caller.
 
 CPU-bound task modules sharing one worker slot. The smoke check proves main-thread timers keep
 running during a spin, that a second task module is not starved behind a queue of the first, that
-worker writes to a `SharedArrayBuffer` are visible to the caller, and that `/health` reports the
-budget.
+worker writes to a `SharedArrayBuffer` are visible to the caller, that an ordinary `ArrayBuffer` is
+copied while `pool.run(task, input, { transfer: [buf] })` detaches the listed buffer in the caller —
+its `byteLength` is 0 afterwards — and that `/health` reports the budget.
 
 ```bash
 pnpm --dir apps/worker-pool run start 3400      # loopback-only, http://127.0.0.1:3400/health
@@ -976,10 +1126,60 @@ pnpm --dir apps/worker-pool run smoke
 
 - [`src/tasks/`](../apps/worker-pool/src/tasks/) — defineWorkerTask registers a spin that
   deliberately busy-waits; the fill task writes through a Uint8Array view and returns its length,
-  exposing the difference between shared and copied buffers.
+  exposing the difference between shared, copied and transferred buffers.
 - [`smoke.ts`](../apps/worker-pool/smoke.ts) — The describe block asserts a timer ticks during the
   spin, a fill finishes before the spin queue drains, and the shared buffer is inspected in the
-  caller after the worker returns.
+  caller after the worker returns; the transferred control reads `byteLength === 0` in the caller.
+
+---
+
+### background-jobs
+
+**Concept.** Run work off the request path: a streamed upload becomes a queue job with a priority, a
+timeout and a start-rate limit; the job reports progress and returns a result, and its completion
+fans out into a batch consumer, a delayed reminder and the owner's notification inbox.
+
+Everything runs in memory: `StoragePlugin` for the upload, `QueuePlugin({ adapter: 'memory' })` for
+the job, `MessagingPlugin` for the events and `NotificationPlugin` over a `store` channel for the
+inbox. `POST /imports` hands the undisturbed request stream to `putStream` under a counting
+transform bounded at 1 MiB — an upload past it answers 413 Problem Details with nothing stored —
+validates its query controls (`workMs`, `priority`, `timeoutMs`) before the body is touched, and
+enqueues the `import` job. `GET /jobs/:id` reads `getJob`, so the job is observable as `waiting`,
+`active` with progress, then `completed` with its result — or `failed` with `JobTimeoutError` past
+its `timeoutMs`.
+
+A finished import publishes `imports.completed` and a reminder held back with `delayMs`. The digest
+plugin consumes completions with `subscribeBatch` (five per digest), and the same import sends one
+notification through the store channel, which `GET /inbox` lists for its owner and
+`POST /inbox/read` marks read. The owner is the plain `x-user` request header; a real application
+takes it from its authenticated principal instead.
+
+```bash
+pnpm --dir apps/background-jobs run start
+pnpm --dir apps/background-jobs run smoke
+```
+
+**Read, in order:**
+
+- [`setu.config.ts`](../apps/background-jobs/setu.config.ts) — the in-memory storage, queue, broker
+  and notification store, the registered import processor, and the digest plugin.
+- [`src/modules/imports/imports.controller.ts`](../apps/background-jobs/src/modules/imports/imports.controller.ts)
+  — `POST /imports` validates the query controls, bounds and stores the stream, and enqueues the
+  job; `GET /jobs/:id` reads it back.
+- [`src/modules/imports/imports.upload.ts`](../apps/background-jobs/src/modules/imports/imports.upload.ts)
+  — the counting transform that bounds the request stream and the `x-import-key` naming rule.
+- [`src/modules/imports/imports.job.ts`](../apps/background-jobs/src/modules/imports/imports.job.ts)
+  — the processor: progress on the runtime clock, `job.signal`, the timeout and limiter, and the
+  completions it publishes.
+- [`src/modules/digest/digest.plugin.ts`](../apps/background-jobs/src/modules/digest/digest.plugin.ts)
+  — the `subscribeBatch` consumer (five completions per digest), the delayed reminder and forwarded
+  progress, recorded for `GET /digests`.
+- [`src/modules/inbox/inbox.controller.ts`](../apps/background-jobs/src/modules/inbox/inbox.controller.ts)
+  — `GET /inbox` and `POST /inbox/read` over the store channel, scoped to the caller.
+- [`smoke.ts`](../apps/background-jobs/smoke.ts) — reads the upload back byte-identical, watches a
+  job through `waiting`/`active`/`completed`, races two priorities behind a held worker, times out a
+  job past its `timeoutMs`, counts the limiter's starts, settles one batch of five, holds the
+  reminder until `delayMs`, and clears the inbox for its owner only.
 
 ---
 
@@ -1036,8 +1236,27 @@ skip fails the job unless the app is in the `ALLOW_SKIP` list; see
    `apps/<name>/apps/*` and its libraries under `apps/<name>/libs/*`, lists both in
    `pnpm-workspace.yaml`, and extends `tsconfig.apps.json` from each member's depth.
 2. Make `smoke.ts` assert the behaviour the example exists for, not only that it started.
-3. Add it to [`apps/README.md`](../apps/README.md) and to this guide.
-4. Run `pnpm run check:apps`, and `pnpm run test:tooling test/apps-layout.test.ts`. The second
+3. List it in [`apps/README.md`](../apps/README.md) — a table row saying what its smoke proves — and
+   in this guide: a `### <name>` deep dive whose "Read, in order" list names real files, a row in
+   the [learning path](#a-learning-path), and, when the example runs standalone on Node with no
+   repository script, the offered list at the top of this page and its twin in
+   [`docs/cli-scaffolding.md`](./cli-scaffolding.md#start-from-an-example).
+4. Offer it from the CLI: add the name to `EXAMPLES` in
+   [`packages/cli/src/examples/catalog.ts`](../packages/cli/src/examples/catalog.ts), regenerate
+   `EXAMPLE_MANIFEST` with `pnpm run examples:manifest`, and add a download test to
+   [`packages/cli/test/unit/examples.test.ts`](../packages/cli/test/unit/examples.test.ts) whose
+   `setu new --example <name>` run asserts the rewritten dependency ranges and the exact written
+   paths. A repository-dependent example instead gets an `EXCLUDED_EXAMPLES` entry in the catalog,
+   naming the dependency and the alternative.
+5. Classify it for deployment in [`scripts/check-deploy.ts`](../scripts/check-deploy.ts): either an
+   image build matrix entry in `BUILD_MATRIX` or an `EXCLUDED_EXAMPLES` entry with the reason — the
+   deploy gate fails while an `apps/` directory is in neither.
+6. Update the counts the gates pin: `APPS` in `website/test/repository.test.ts` — one more than
+   before, the number of `apps/*` directories — and this page's fence counts in
+   [`test/guide-fence-compiler.test.ts`](../test/guide-fence-compiler.test.ts). Run both tests and
+   copy the numbers they report; never guess a count.
+7. Add the CHANGELOG line the change needs: a newly offered example is a **cli** line.
+8. Run `pnpm run check:apps`, and `pnpm run test:tooling test/apps-layout.test.ts`. The second
    scaffolds projects with this tree's CLI and checks every example against them: the composition
    file and factory, the entry's shutdown handling, the smoke check's test runner, how feature
    folders are named, and how the module index imports and wires them. Where an example cannot
