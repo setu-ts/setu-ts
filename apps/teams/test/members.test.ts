@@ -8,6 +8,8 @@ import { after, before, describe, it } from 'node:test';
 import {
   bearer,
   call,
+  gateNextTransaction,
+  gateNextWorkspaceRead,
   invite,
   lastInvitedLinkParts,
   seedUser,
@@ -17,7 +19,7 @@ import {
 } from './support/app.ts';
 import type { Harness } from './support/app.ts';
 import { CAPABILITIES } from '@setu-ts/common';
-import { ROLE_GRANTS_ENTITY, INVITATIONS_ENTITY } from '../src/modules/entities.ts';
+import { AUDIT_TABLE, ROLE_GRANTS_ENTITY, INVITATIONS_ENTITY } from '../src/modules/entities.ts';
 import type { RoleGrant, Invitation } from '../src/modules/entities.ts';
 
 /** Bootstraps the workspace and signs its first owner in. */
@@ -359,5 +361,155 @@ describe('the escalation and owner rules on member writes', () => {
       .getRepository<RoleGrant>(ROLE_GRANTS_ENTITY)
       .findAll({ where: { subject: 'late-1', scopeId: TENANT } });
     assert.equal(grants.length, 0);
+  });
+
+  it('answers a change to the role the member already holds without any write', async () => {
+    // The admin holds a pending invitation they sent; a same-role PATCH must
+    // not stand it down (D5 runs only when the standing actually changes).
+    await seedUser(box, 'later-1', 'later@acme.test');
+    const pending = await call(box, 'POST', '/invitations', {
+      tenant: TENANT,
+      headers: bearer(adminToken),
+      body: { email: 'later@acme.test', role: 'viewer' },
+    });
+    assert.equal(pending.statusCode, 201);
+
+    const grants = await box.db
+      .getRepository<RoleGrant>(ROLE_GRANTS_ENTITY)
+      .findAll({ where: { subject: 'admin-1', scopeId: TENANT } });
+    const grantId = grants[0]?.id ?? '';
+    const audit = box.db.getRepository<Record<string, unknown>>(AUDIT_TABLE);
+    const updatesBefore = (
+      await audit.findAll({
+        where: { resource: 'RoleGrant', resource_id: grantId, action: 'update' },
+      })
+    ).length;
+
+    const sameRole = await call(box, 'PATCH', '/members/admin-1', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { role: 'admin' },
+    });
+    assert.equal(sameRole.statusCode, 200);
+    assert.equal(sameRole.json<Record<string, unknown>>()['role'], 'admin');
+
+    const updatesAfter = (
+      await audit.findAll({
+        where: { resource: 'RoleGrant', resource_id: grantId, action: 'update' },
+      })
+    ).length;
+    assert.equal(updatesAfter, updatesBefore);
+
+    const stillPending = await box.db
+      .getRepository<Invitation>(INVITATIONS_ENTITY)
+      .findAll({ where: { tenantId: TENANT, invitedBy: 'admin-1', status: 'pending' } });
+    assert.equal(stillPending.length, 1);
+  });
+});
+
+describe('decisions re-read inside the fence', () => {
+  let box: Harness;
+
+  before(async () => {
+    box = await startApp();
+  });
+
+  after(async () => {
+    await box.app.stop();
+  });
+
+  it('refuses removing a member promoted to owner while the removal sat at the fence', async () => {
+    const owner = await bootstrapWorkspace(box, 'fence-owner-1', 'fence-race');
+    const admin = await join(box, owner, 'fence-admin-1', 'admin', 'fence-race');
+    await join(box, owner, 'fence-worker-1', 'member', 'fence-race');
+
+    // The removal decides from a `member` grant; the promotion lands inside
+    // its decision window (before the fence reads the version). The refusal
+    // is whatever the fresh state makes correct — an admin may not remove an
+    // owner (403), or the fence catches the moved version (409) — the point
+    // is that the stale removal never commits.
+    gateNextWorkspaceRead(box, async () => {
+      const promoted = await call(box, 'PATCH', '/members/fence-worker-1', {
+        tenant: 'fence-race',
+        headers: bearer(owner),
+        body: { role: 'owner' },
+      });
+      assert.equal(promoted.statusCode, 200);
+    });
+    const removed = await call(box, 'DELETE', '/members/fence-worker-1', {
+      tenant: 'fence-race',
+      headers: bearer(admin),
+    });
+    assert.equal(removed.statusCode >= 400, true);
+    const grants = await box.db
+      .getRepository<RoleGrant>(ROLE_GRANTS_ENTITY)
+      .findAll({ where: { subject: 'fence-worker-1', scopeId: 'fence-race' } });
+    assert.equal(grants[0]?.role, 'owner');
+    const owners = await box.db
+      .getRepository<RoleGrant>(ROLE_GRANTS_ENTITY)
+      .findAll({ where: { scopeId: 'fence-race', role: 'owner' } });
+    assert.equal(owners.length, 2);
+  });
+
+  it('refuses a stale leave that would leave zero owners behind a promotion', async () => {
+    const owner = await bootstrapWorkspace(box, 'fence-owner-2', 'fence-transfer');
+    const workerToken = await join(box, owner, 'fence-worker-2', 'member', 'fence-transfer');
+
+    // The transfer flow (promote-then-leave) is the trigger: the member's
+    // leave decides from a `member` grant; the promotion and the owner's own
+    // leave land inside its decision window. The stale leave must refuse
+    // (the member is the sole owner now) instead of leaving no owner.
+    gateNextWorkspaceRead(box, async () => {
+      const promoted = await call(box, 'PATCH', '/members/fence-worker-2', {
+        tenant: 'fence-transfer',
+        headers: bearer(owner),
+        body: { role: 'owner' },
+      });
+      assert.equal(promoted.statusCode, 200);
+      const ownerLeft = await call(box, 'POST', '/members/me/leave', {
+        tenant: 'fence-transfer',
+        headers: bearer(owner),
+      });
+      assert.equal(ownerLeft.statusCode, 200);
+    });
+    const leave = await call(box, 'POST', '/members/me/leave', {
+      tenant: 'fence-transfer',
+      headers: bearer(workerToken),
+    });
+    assert.equal(leave.statusCode, 409);
+    const owners = await box.db
+      .getRepository<RoleGrant>(ROLE_GRANTS_ENTITY)
+      .findAll({ where: { scopeId: 'fence-transfer', role: 'owner' } });
+    assert.equal(owners.length, 1);
+    assert.equal(owners[0]?.subject, 'fence-worker-2');
+  });
+
+  it('refuses a role change whose role is deleted while the change sat at the fence', async () => {
+    const owner = await bootstrapWorkspace(box, 'fence-owner-3', 'fence-roles');
+    await join(box, owner, 'fence-worker-3', 'member', 'fence-roles');
+    const created = await call(box, 'POST', '/roles/fence-clerk', {
+      tenant: 'fence-roles',
+      headers: bearer(owner),
+      body: { permissions: ['projects:read'] },
+    });
+    assert.equal(created.statusCode, 201);
+
+    gateNextTransaction(box, async () => {
+      const deleted = await call(box, 'DELETE', '/roles/fence-clerk', {
+        tenant: 'fence-roles',
+        headers: bearer(owner),
+      });
+      assert.equal(deleted.statusCode, 204);
+    });
+    const changed = await call(box, 'PATCH', '/members/fence-worker-3', {
+      tenant: 'fence-roles',
+      headers: bearer(owner),
+      body: { role: 'fence-clerk' },
+    });
+    assert.equal(changed.statusCode, 409);
+    const grants = await box.db
+      .getRepository<RoleGrant>(ROLE_GRANTS_ENTITY)
+      .findAll({ where: { subject: 'fence-worker-3', scopeId: 'fence-roles' } });
+    assert.equal(grants[0]?.role, 'member');
   });
 });

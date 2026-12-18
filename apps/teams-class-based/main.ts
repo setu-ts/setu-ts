@@ -3,7 +3,10 @@ import { createApp } from './setu.config.ts';
 import { createRuntimeServices } from '@setu-ts/runtime';
 import { StartCancelledError } from '@setu-ts/kernel';
 import { CAPABILITIES, describeError } from '@setu-ts/common';
-import type { ILogger } from '@setu-ts/common';
+import type { ILogger, MailInterceptor } from '@setu-ts/common';
+import type { IDatabaseService } from '@setu-ts/database-plugin';
+import { USERS_ENTITY } from './src/modules/entities.ts';
+import type { User } from './src/modules/entities.ts';
 
 // Built before the application, because the port is needed at start() and
 // plugins do not register until then. Safe to hold alongside the application's
@@ -12,7 +15,16 @@ const runtime = createRuntimeServices();
 
 // Report startup failures without dumping error properties that may carry secrets.
 async function boot() {
-  const app = await createApp();
+  // The example's mail goes to the 'log' provider, which prints the envelope
+  // only. So a person running it can follow an invitation, this entry point
+  // (never createApp, so tests and real deployments are unaffected) prints the
+  // body of each outgoing letter. The body holds the single-use invitation
+  // link: never do this with a real mail provider.
+  const printLetter: MailInterceptor = (message) => {
+    console.log(`[demo mail to ${String(message.to)}] ${message.text ?? ''}`);
+    return message;
+  };
+  const app = await createApp(undefined, undefined, { interceptors: [printLetter] });
 
   // Install before start() so a signal can cancel startup.
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
@@ -36,6 +48,30 @@ async function boot() {
   }
   await app.start({ port: Number(runtime.env.PORT || '3000'), drainTimeoutMs: 10_000 });
   console.log(`Listening on http://localhost:${Number(runtime.env.PORT || '3000')}/`);
+  await seedDemoUsers(app);
+}
+
+/**
+ * Seeds the three demo users (`ada`, `bo`, `cy`) once, when the database
+ * holds no users: the example has no sign-up route, and a person running it
+ * by hand needs principals to sign in as (`pnpm run token ada`).
+ *
+ * @param app - The started application
+ */
+async function seedDemoUsers(app: Awaited<ReturnType<typeof createApp>>): Promise<void> {
+  const users = app.services
+    .get<IDatabaseService>(CAPABILITIES.DATABASE)
+    .getRepository<User>(USERS_ENTITY);
+  if ((await users.count()) > 0) return;
+  const now = createRuntimeServices().now();
+  for (const user of [
+    { id: 'ada', email: 'ada@example.com' },
+    { id: 'bo', email: 'bo@example.com' },
+    { id: 'cy', email: 'cy@example.com' },
+  ] as const) {
+    await users.create({ id: user.id, email: user.email, createdAt: now });
+  }
+  console.log('Seeded demo users: ada, bo, cy (ada@example.com, bo@example.com, cy@example.com).');
 }
 
 const startup = boot().catch((error: unknown) => {

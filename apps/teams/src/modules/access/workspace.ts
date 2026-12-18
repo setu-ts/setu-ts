@@ -1,19 +1,32 @@
 /**
- * The owner fence: the transaction every owner-count-changing write runs in.
+ * The owner fence: the transaction every write to a grant, an invitation or a
+ * custom-role row commits through.
  *
- * Two protections, in one place, on every path that can add or remove an
- * owner (accepting an owner invitation, granting, demoting, removing,
- * leaving):
+ * Three protections, in one place, on every fenced path (invite, accept,
+ * revoke, change role, remove, leave, custom-role create/edit/delete):
  *
- * 1. The workspace's `version` is read BEFORE the transaction and checked
- *    INSIDE it, then bumped. A concurrent owner-changing transaction that
- *    committed in between moved the version, and this one answers `409`
- *    instead of writing on top of a decision made against stale rows.
- * 2. The transaction is opened at `serializable` isolation. The memory
- *    adapter runs serializable transactions one at a time (exclusive slot,
- *    FIFO); on a real database the same option asks the database's own
- *    serializable isolation. Reads made inside the body therefore cannot
- *    interleave with another transaction's writes.
+ * 1. `beginOwnerChange` reads the workspace's `version` ON ENTRY — before any
+ *    decision read the caller makes (the target's grant, the roles'
+ *    definitions, the invitation) — so the version the decision rests on is
+ *    the one the fence verifies.
+ * 2. `commitOwnerChange` opens a `serializable` transaction, refuses when the
+ *    version moved since `beginOwnerChange` (a concurrent fenced write
+ *    committed in between), bumps it, and runs the write with the
+ *    transaction's unit of work. The memory adapter runs serializable
+ *    transactions one at a time (exclusive slot, FIFO); on a real database
+ *    the same option asks the database's own serializable isolation. Reads
+ *    made inside the body therefore cannot interleave with another
+ *    transaction's writes.
+ * 3. EVERY fact the decision rests on is re-read INSIDE the body through the
+ *    unit of work — the target's grant and its role, the role definitions,
+ *    the owner count, the pending invitations, and the actor's own grant
+ *    (`captureActorGrant` / `assertActorGrantUnchanged` in `grants.ts`, the
+ *    role-definition drift check in `escalation.ts`). A check answered before
+ *    the fence is made true at commit by the re-read, not by hope.
+ *
+ * The bootstrap (`POST /workspaces`) is the one write the fence cannot carry:
+ * its precondition — an existing workspace row — cannot hold before the row
+ * exists. It opens its own serializable transaction and re-checks the id.
  *
  * NOTE on `updateWhere`: the plan sketched the fence as a conditional
  * `updateWhere(tenantId, { version: v }, { version: v + 1 })`. The memory
@@ -34,37 +47,60 @@ import { conflict, notFound } from '@setu-ts/exceptions';
 import { WORKSPACES_ENTITY } from '../entities.ts';
 import type { Workspace } from '../entities.ts';
 
+/** The version snapshot a decision was made against. */
+export interface OwnerChangeFence {
+  /** The workspace the write lands in. */
+  readonly tenantId: string;
+  /** The workspace's version at the time the decision reads began. */
+  readonly version: number;
+}
+
 /**
- * Runs `work` inside the owner fence: reads the workspace version, opens a
- * serializable transaction, refuses when the version moved, bumps it, and
- * only then runs the write.
+ * Reads the workspace's version ON ENTRY — before the caller's decision
+ * reads (grants, role definitions, invitations) — and returns the fence the
+ * write commits through.
  *
  * @param db - The database service
- * @param tenantId - The workspace the write lands in
- * @param work - The write, against the transaction's unit of work
- * @returns Whatever `work` returns
+ * @param tenantId - The workspace the write will land in
+ * @returns The fence
  * @throws {HttpError} 404 when the workspace row does not exist
- * @throws {HttpError} 409 when a concurrent owner-changing write committed first
  */
-export async function inOwnerChangeTransaction<T>(
+export async function beginOwnerChange(
   db: IDatabaseService,
   tenantId: string,
+): Promise<OwnerChangeFence> {
+  const workspace = await db.getRepository<Workspace>(WORKSPACES_ENTITY).findById(tenantId);
+  if (workspace === null) throw notFound('This workspace does not exist.');
+  return { tenantId, version: workspace.version };
+}
+
+/**
+ * Commits the write through the fence: a serializable transaction that
+ * refuses when the version moved since {@linkcode beginOwnerChange}, bumps
+ * it, and runs the write with the transaction's unit of work.
+ *
+ * @param db - The database service
+ * @param fence - The version snapshot `beginOwnerChange` returned
+ * @param work - The write, against the transaction's unit of work
+ * @returns Whatever `work` returns
+ * @throws {HttpError} 409 when a concurrent fenced write committed first
+ */
+export async function commitOwnerChange<T>(
+  db: IDatabaseService,
+  fence: OwnerChangeFence,
   work: (unitOfWork: IUnitOfWork) => Promise<T>,
 ): Promise<T> {
-  const before = await db.getRepository<Workspace>(WORKSPACES_ENTITY).findById(tenantId);
-  if (before === null) throw notFound('This workspace does not exist.');
-  const version = before.version;
   return await db.transaction(
     async (unitOfWork: IUnitOfWork): Promise<T> => {
       const workspaces = unitOfWork.getRepository<Workspace>(WORKSPACES_ENTITY);
-      const current = await workspaces.findById(tenantId);
-      // The fence: a concurrent owner-changing transaction bumped the version
-      // between our read and this transaction, so the checks this write is
-      // based on are stale. Refuse rather than write on top of them.
-      if (current === null || current.version !== version) {
+      const current = await workspaces.findById(fence.tenantId);
+      // The fence: a concurrent fenced write bumped the version between the
+      // decision reads and this transaction, so the checks the write is based
+      // on are stale. Refuse rather than write on top of them.
+      if (current === null || current.version !== fence.version) {
         throw conflict('The workspace changed while the operation was running; try again.');
       }
-      await workspaces.update(tenantId, { version: version + 1 });
+      await workspaces.update(fence.tenantId, { version: fence.version + 1 });
       return await work(unitOfWork);
     },
     { isolation: 'serializable' },

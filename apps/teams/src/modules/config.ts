@@ -13,64 +13,13 @@ import { defineConfigSection } from '@setu-ts/config-plugin';
 import { z } from 'zod';
 
 /**
- * The grammar of an invitation lifetime, as the signed-values service parses
- * it: a bare number of seconds, or a number with an `s`/`m`/`h`/`d` unit.
- * (`'48h'` is the default.)
+ * The longest lifetime a signed value may carry: 400 days, in milliseconds —
+ * the bound the signed-values service enforces on `expiresIn`
+ * (`packages/auth-plugin/src/signing/signed-values.ts`). Restated here so the
+ * configuration refuses, at startup, every value the first invitation's
+ * signing would refuse.
  */
-export const INVITE_TTL_PATTERN = /^\d+(\.\d+)?(s|m|h|d)?$|^$/;
-
-/**
- * `TEAMS_INVITE_TTL` — how long an invitation token is valid; and
- * `TEAMS_PUBLIC_URL` — the origin the mailed accept link points at.
- */
-export const TEAMS_CONFIG = defineConfigSection({
-  prefix: 'TEAMS_',
-  keys: ['INVITE_TTL', 'PUBLIC_URL'],
-  schema: z.object({
-    INVITE_TTL: z.string().regex(INVITE_TTL_PATTERN).default('48h'),
-    PUBLIC_URL: z
-      .string()
-      .refine(isHttpOrigin, {
-        message: 'must be an http(s) origin such as https://teams.example.com, with no path',
-      })
-      .default('http://localhost:3000'),
-  }),
-});
-
-/**
- * Reports whether a value is an http(s) origin with no path — what a mailed
- * link is prefixed with.
- *
- * @param value - The candidate
- * @returns `true` when the value is an origin
- */
-export function isHttpOrigin(value: string): boolean {
-  try {
-    const url = new URL(value);
-    return (url.protocol === 'https:' || url.protocol === 'http:') && url.pathname === '/';
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Builds the accept link a mailed invitation carries. The link names the
- * invitation and carries the token, encoded; nothing else about it is secret.
- *
- * The invitation id rides beside the token because the token is BOUND to the
- * invitation row's state (`<id>:<status>`): the public `ISignedValues`
- * contract has no decode, so accept needs the row named to verify the token
- * against its current binding.
- *
- * @param publicUrl - The configured `TEAMS_PUBLIC_URL` origin
- * @param invitationId - The invitation the token was signed for
- * @param token - The signed invitation token
- * @returns The absolute accept URL
- */
-export function inviteLink(publicUrl: string, invitationId: string, token: string): string {
-  const origin = publicUrl.replace(/\/+$/, '');
-  return `${origin}/invitations/accept?invitation=${encodeURIComponent(invitationId)}&token=${encodeURIComponent(token)}`;
-}
+export const MAX_INVITE_TTL_MS = 400 * 24 * 60 * 60 * 1000;
 
 /** Unit multipliers for {@linkcode parseTtlMs}, in milliseconds. */
 const UNIT_MS: Readonly<Record<string, number>> = {
@@ -81,23 +30,119 @@ const UNIT_MS: Readonly<Record<string, number>> = {
 };
 
 /**
- * Converts an invitation TTL to milliseconds for the row's `expiresAt` — the
- * SAME grammar the signed-values service accepts for `expiresIn`, parsed here
- * so the stored expiry and the token's lifetime agree. The signed-values
- * service validates the string independently when it signs the token.
+ * The ONE parser for the invitation lifetime — the same grammar and bounds
+ * the signed-values service applies to `expiresIn` (a bare integer number of
+ * seconds, or a number with an `s`/`m`/`h`/`d` unit; greater than zero; at
+ * most 400 days). The configuration schema refines through it, so a value
+ * the signer would refuse stops the application, and the service uses it for
+ * the row's `expiresAt` so the stored expiry agrees with the token's.
  *
- * @param ttl - A bare number of seconds, or a number with an `s`/`m`/`h`/`d` unit
- * @returns The lifetime in milliseconds
- * @throws {RangeError} When the value does not match the grammar
+ * @param ttl - The configured lifetime
+ * @returns The lifetime in milliseconds, rounded to whole milliseconds
+ * @throws {RangeError} When the value is empty, malformed, zero, negative or
+ *   longer than the signed-values service allows
  */
 export function parseTtlMs(ttl: string): number {
-  const match = /^(\d+(?:\.\d+)?)(s|m|h|d)?$/.exec(ttl.trim());
+  const match = /^(\d+)(s|m|h|d)?$/.exec(ttl.trim());
   if (match === null) {
-    throw new RangeError(
-      `TEAMS_INVITE_TTL must be a bare number of seconds or a number with an s/m/h/d unit, received a value that does not parse`,
-    );
+    throw new RangeError('a bare integer number of seconds, or a number with an s/m/h/d unit');
   }
   const amount = Number(match[1]);
-  const unit = match[2] ?? 's';
-  return amount * (UNIT_MS[unit] ?? UNIT_MS['s']);
+  const ms = amount * (UNIT_MS[match[2] ?? 's'] ?? UNIT_MS['s']);
+  if (!Number.isFinite(ms) || ms <= 0 || ms > MAX_INVITE_TTL_MS) {
+    throw new RangeError(`a lifetime greater than 0 and at most 400 days`);
+  }
+  return Math.round(ms);
+}
+
+/**
+ * Reports whether a configured lifetime is one the signed-values service
+ * would accept — the schema refine for `TEAMS_INVITE_TTL`, so a bad value
+ * stops the application instead of breaking the first invitation.
+ *
+ * @param ttl - The candidate
+ * @returns `true` when the lifetime parses within the signer's bounds
+ */
+export function isUsableInviteTtl(ttl: string): boolean {
+  try {
+    parseTtlMs(ttl);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * `TEAMS_INVITE_TTL` — how long an invitation token is valid; and
+ * `TEAMS_PUBLIC_URL` — the origin the mailed accept link points at.
+ */
+export const TEAMS_CONFIG = defineConfigSection({
+  prefix: 'TEAMS_',
+  keys: ['INVITE_TTL', 'PUBLIC_URL'],
+  schema: z.object({
+    INVITE_TTL: z
+      .string()
+      .refine(isUsableInviteTtl, {
+        message:
+          'must be a bare integer number of seconds, or a number with an s/m/h/d unit, greater than 0 and at most 400 days',
+      })
+      .default('48h'),
+    PUBLIC_URL: z
+      .string()
+      .refine(isHttpOrigin, {
+        message: 'must be an http(s) origin such as https://teams.example.com, with no path',
+      })
+      .default('http://localhost:3000'),
+  }),
+});
+
+/**
+ * Reports whether a value is an http(s) origin with no path, query or
+ * credentials — what a mailed link is prefixed with.
+ *
+ * @param value - The candidate
+ * @returns `true` when the value is an origin
+ */
+export function isHttpOrigin(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (
+      (url.protocol === 'https:' || url.protocol === 'http:') &&
+      url.pathname === '/' &&
+      url.search === '' &&
+      url.username === '' &&
+      url.password === ''
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Builds the accept link a mailed invitation carries. The link names the
+ * workspace (the client sends it as `x-tenant-id`), the invitation and the
+ * token, encoded; nothing else about it is secret.
+ *
+ * The invitation id rides beside the token because the token is BOUND to the
+ * invitation row's state (`<id>:<status>`): the public `ISignedValues`
+ * contract has no decode, so accept needs the row named to verify the token
+ * against its current binding.
+ *
+ * @param publicUrl - The configured `TEAMS_PUBLIC_URL` origin
+ * @param tenantId - The workspace the invitation belongs to
+ * @param invitationId - The invitation the token was signed for
+ * @param token - The signed invitation token
+ * @returns The absolute accept URL
+ */
+export function inviteLink(
+  publicUrl: string,
+  tenantId: string,
+  invitationId: string,
+  token: string,
+): string {
+  const origin = publicUrl.replace(/\/+$/, '');
+  return (
+    `${origin}/invitations/accept?workspace=${encodeURIComponent(tenantId)}` +
+    `&invitation=${encodeURIComponent(invitationId)}&token=${encodeURIComponent(token)}`
+  );
 }

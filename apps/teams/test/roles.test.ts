@@ -210,6 +210,22 @@ describe('custom roles', () => {
       .getRepository<TenantRole>(TENANT_ROLES_ENTITY)
       .findAll({ where: { scopeId: TENANT, role: 'ledger' } });
     assert.deepEqual(rows.map((row) => row.permission).sort(), ['billing:manage']);
+
+    // The same rule's other half: the admin cannot STRIP `billing:manage`
+    // from a definition that carries it — taking a permission away from a
+    // role is the same act as moving a member off it, and the admin does not
+    // hold what they would take away.
+    const stripped = await call(box, 'PUT', '/roles/ledger', {
+      tenant: TENANT,
+      headers: bearer(adminToken),
+      body: { permissions: ['projects:read'] },
+    });
+    assert.equal(stripped.statusCode, 403);
+    assert.equal(stripped.body?.includes('billing:manage'), true);
+    const untouched = await box.db
+      .getRepository<TenantRole>(TENANT_ROLES_ENTITY)
+      .findAll({ where: { scopeId: TENANT, role: 'ledger' } });
+    assert.deepEqual(untouched.map((row) => row.permission).sort(), ['billing:manage']);
   });
 
   it('edits a role the actor fully covers, and refuses a 404 for an unknown one', async () => {

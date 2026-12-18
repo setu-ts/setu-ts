@@ -22,7 +22,7 @@ import {
 } from '@setu-ts/common';
 import type { IAuthorizationPolicyService, IRequestContext } from '@setu-ts/common';
 import type { IDatabaseService, IUnitOfWork } from '@setu-ts/database-plugin';
-import { forbidden } from '@setu-ts/exceptions';
+import { conflict, forbidden } from '@setu-ts/exceptions';
 import { permissionsOfCatalogueRole } from '../catalogue.ts';
 import { TENANT_ROLES_ENTITY } from '../entities.ts';
 import type { TenantRole } from '../entities.ts';
@@ -96,6 +96,53 @@ export async function assertCanGrant(
     throw forbidden(
       `You cannot grant a role carrying permissions you do not hold: ${missing.join(', ')}.`,
     );
+  }
+}
+
+/**
+ * Reports whether two permission sets carry the same members, order-free.
+ *
+ * @param a - One set
+ * @param b - The other set
+ * @returns `true` when they hold exactly the same permissions
+ */
+export function samePermissions(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  const left = [...a].sort();
+  const right = [...b].sort();
+  return left.every((permission, at) => permission === right[at]);
+}
+
+/**
+ * Refuses (409) inside the fence when a role's definition drifted since the
+ * outside read: gone (a concurrent delete), come into existence, or carrying
+ * a different permission set (a concurrent edit). The `can()` escalation
+ * checks were answered against the captured set — the fence makes that
+ * answer still true at commit.
+ *
+ * @param db - The database service
+ * @param unitOfWork - The open fence transaction
+ * @param tenantId - The workspace whose custom roles apply
+ * @param role - The role name
+ * @param captured - The permission set the outside checks saw, or `undefined`
+ *   when the role did not exist then
+ */
+export async function assertRolePermissionsUnchanged(
+  db: IDatabaseService,
+  unitOfWork: IUnitOfWork,
+  tenantId: string,
+  role: string,
+  captured: readonly string[] | undefined,
+): Promise<void> {
+  const current = await rolePermissions(db, tenantId, role, unitOfWork);
+  if (captured === undefined) {
+    if (current !== undefined) {
+      throw conflict(`The role '${role}' came into existence while the operation ran; try again.`);
+    }
+    return;
+  }
+  if (current === undefined || !samePermissions(current, captured)) {
+    throw conflict(`The role '${role}' changed while the operation was running; try again.`);
   }
 }
 

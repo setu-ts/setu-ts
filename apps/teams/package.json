@@ -26,6 +26,7 @@
   },
   "scripts": {
     "start": "tsx main.ts",
+    "token": "tsx scripts/token.ts",
     "smoke": "tsx smoke.ts",
     "test": "tsx --test --test-force-exit 'test/**/*.test.ts'",
     "check": "tsc -p tsconfig.json --noEmit"

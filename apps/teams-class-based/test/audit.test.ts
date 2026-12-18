@@ -83,13 +83,14 @@ describe('the audit trail', () => {
   });
 
   it('with more rows than the scan bound, shows the most recent changes only', async () => {
-    // One real change, then a trail with MORE watched-entity rows newer than
-    // it than the scan bound covers: the change sits outside the newest-1 000
-    // window the view scans, while a seeded newest entry stays inside it.
+    // One real change, then a trail with MORE watched-entity rows of THIS
+    // workspace newer than it than the scan bound covers: the change sits
+    // outside the newest-1 000 window the view scans, while a seeded newest
+    // entry stays inside it.
     const changed = await call(box, 'PATCH', '/members/admin-1', {
       tenant: TENANT,
       headers: bearer(ownerToken),
-      body: { role: 'member' },
+      body: { role: 'viewer' },
     });
     assert.equal(changed.statusCode, 200);
 
@@ -98,20 +99,20 @@ describe('the audit trail', () => {
     // Read after the change above: every seeded timestamp is strictly newer
     // than it, whatever the wall clock did between the requests.
     const now = runtime.now();
-    // 1 001 foreign-tenant rows: they match the scan's watched-entity filter
-    // but not the view's tenant filter, and they push the change above past
-    // the scan bound.
+    // 1 001 same-workspace rows: they match the scan (this workspace's
+    // prefix) and the view's tenant filter, and they push the change above
+    // past the scan bound.
     for (let at = 0; at < 1_001; at += 1) {
       await audit.create({
         id: runtime.uuid(),
         timestamp: now + 1,
         action: 'update',
         resource: 'RoleGrant',
-        resource_id: `filler-grant-${at}`,
+        resource_id: `acme:filler-grant-${at}`,
         user_id: null,
         result: 'success',
-        before: JSON.stringify({ scopeId: 'filler-tenant' }),
-        after: JSON.stringify({ scopeId: 'filler-tenant' }),
+        before: JSON.stringify({ scopeId: TENANT }),
+        after: JSON.stringify({ scopeId: TENANT }),
         metadata: null,
       });
     }
@@ -122,7 +123,7 @@ describe('the audit trail', () => {
       timestamp: now + 2_000,
       action: 'update',
       resource: 'RoleGrant',
-      resource_id: 'seeded-newest-grant',
+      resource_id: 'acme:seeded-newest-grant',
       user_id: null,
       result: 'success',
       before: JSON.stringify({ scopeId: TENANT, role: 'member' }),
@@ -140,15 +141,62 @@ describe('the audit trail', () => {
     assert.equal(entries.length <= 200, true);
     // The newest entry is still returned…
     assert.equal(
-      entries.some((entry) => entry['resourceId'] === 'seeded-newest-grant'),
+      entries.some((entry) => entry['resourceId'] === 'acme:seeded-newest-grant'),
       true,
     );
     // …and the real change the 1 001 newer rows pushed out of the scan
     // window is not listed any more (the trail keeps it; the view shows the
     // recent ones only).
     const pushedOut = entries.find(
-      (entry) => (entry['after'] as Record<string, unknown>)?.['role'] === 'member',
+      (entry) => (entry['after'] as Record<string, unknown>)?.['role'] === 'viewer',
     );
     assert.equal(pushedOut, undefined);
+  });
+
+  it('leaves the view unchanged when another workspace writes past the bound', async () => {
+    // A second workspace, whose writes record under ITS id prefix. Seeding
+    // the rows directly is what 1 001 real writes would record — and it is
+    // deterministic where 500 HTTP round-trips are not.
+    await seedUser(box, 'other-owner-1', 'owner@other.test');
+    const otherToken = await signIn(box, 'other-owner-1');
+    const bootstrapped = await call(box, 'POST', '/workspaces', {
+      headers: bearer(otherToken),
+      body: { id: 'other', name: 'Other' },
+    });
+    assert.equal(bootstrapped.statusCode, 201);
+
+    const runtime = box.app.services.get(CAPABILITIES.RUNTIME);
+    const audit = box.db.getRepository<Record<string, unknown>>(AUDIT_TABLE);
+    const now = runtime.now();
+    // All NEWER than every row of the first workspace (which the previous
+    // test seeded at its own now + 2 000): without the per-workspace scan
+    // they push this workspace's view out entirely.
+    for (let at = 0; at < 1_001; at += 1) {
+      await audit.create({
+        id: runtime.uuid(),
+        timestamp: now + 10_000,
+        action: 'update',
+        resource: 'RoleGrant',
+        resource_id: `other:filler-grant-${at}`,
+        user_id: null,
+        result: 'success',
+        before: JSON.stringify({ scopeId: 'other' }),
+        after: JSON.stringify({ scopeId: 'other' }),
+        metadata: null,
+      });
+    }
+
+    const before = await call(box, 'GET', '/audit', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+    });
+    assert.equal(before.statusCode, 200);
+    assert.ok(before.json<Array<unknown>>().length > 0);
+    const after = await call(box, 'GET', '/audit', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+    });
+    assert.equal(after.statusCode, 200);
+    assert.deepEqual(after.json<Array<unknown>>(), before.json<Array<unknown>>());
   });
 });

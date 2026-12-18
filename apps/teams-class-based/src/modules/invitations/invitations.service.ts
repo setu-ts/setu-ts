@@ -12,8 +12,17 @@
  * verifies twice. The framework's signed values are not single-use on their
  * own; this module is what makes them so.
  *
- * The token never appears in an API response or a problem detail, and no
- * code in this module ever logs it.
+ * The writes run inside the owner fence (`../access/workspace.ts`): the
+ * version is read on entry, the `can()` checks run before the fence against
+ * the captured actor grant, and the fence re-reads — through the unit of
+ * work — the actor's grant, the invited role's definition, the email's
+ * membership and the pending rows, so a concurrent removal of the inviter,
+ * role edit or accept cannot commit past a decision made on stale rows.
+ *
+ * The token never appears in an API response or a problem detail. Its ONE
+ * log appearance is the delivery itself: this example runs the `'log'` mail
+ * provider (which prints the envelope only), so the service logs the mailed
+ * link as the letter's body — nothing else ever logs the token.
  *
  * @module
  */
@@ -36,7 +45,7 @@ import { GRANTS_SERVICE } from '../access/grants.ts';
 import type { OwnerFenceService } from '../access/workspace.ts';
 import { OWNER_FENCE_SERVICE } from '../access/workspace.ts';
 import { inviteLink, parseTtlMs, TEAMS_CONFIG } from '../config.ts';
-import { INVITATIONS_ENTITY, ROLE_GRANTS_ENTITY, USERS_ENTITY } from '../entities.ts';
+import { INVITATIONS_ENTITY, ROLE_GRANTS_ENTITY, scopedRowId, USERS_ENTITY } from '../entities.ts';
 import type { Invitation, InvitationStatus, RoleGrant, User } from '../entities.ts';
 import type {
   AcceptInvitationBody,
@@ -160,15 +169,67 @@ export class InvitationsService {
   ) {}
 
   /**
+   * Signs the invitation token and mails its link; the two can fail
+   * independently of the committed row, and a failure leaves NOTHING
+   * pending — the row is revoked in its own write, so the remedy (invite
+   * again) works.
+   *
+   * @param row - The committed invitation row
+   * @param tenantId - The workspace
+   * @param publicUrl - The configured `TEAMS_PUBLIC_URL` origin
+   * @param inviteTtl - The configured invitation lifetime
+   */
+  async #signAndMail(
+    row: Invitation,
+    tenantId: string,
+    publicUrl: string,
+    inviteTtl: string,
+  ): Promise<void> {
+    try {
+      const token = await this.signedValues.sign(
+        INVITATION_TOKEN_PURPOSE,
+        {
+          invitationId: row.id,
+          tenantId,
+        },
+        { expiresIn: inviteTtl, bind: inviteBinding(row) },
+      );
+      await this.mailer.send({
+        to: row.email,
+        subject: 'You are invited to join a workspace',
+        text:
+          `You have been invited to join a workspace with the role '${row.role}'. ` +
+          `Accept your invitation: ${inviteLink(publicUrl, tenantId, row.id, token)}`,
+      });
+    } catch (error) {
+      // Without a mailed link the pending row is unreachable: revoke it (its
+      // own write) so inviting the address again is not refused with 409.
+      await this.db.getRepository<Invitation>(INVITATIONS_ENTITY).update(row.id, {
+        status: 'revoked',
+      });
+      throw new HttpError(
+        503,
+        'The invitation mail could not be sent; nothing is left pending — invite the address again.',
+        {
+          cause: error instanceof Error ? error : undefined,
+        },
+      );
+    }
+  }
+
+  /**
    * Invites an email address with a role, and mails the accept link.
    *
-   * The escalation check runs on the invited role's permissions and the owner
-   * rule on `owner` — both before anything is written. The member check, the
-   * pending-invitation check and the row's creation run in ONE serializable
-   * transaction (re-read through the unit of work), so two concurrent
-   * invitations of one email cannot both create a pending row. The token is
-   * signed bound to the row's `id:status` and mailed as a link after the
-   * commit; it is never returned.
+   * The escalation check runs on the invited role's permissions and the
+   * owner rule on `owner` — both before the fence, against the inviter's
+   * captured grant. The fence commit re-reads, through the unit of work: the
+   * inviter's grant (a concurrent removal or demotion refuses — the `can()`
+   * checks were answered against it), the invited role's definition (a
+   * concurrent edit or delete refuses), the email's membership and the
+   * pending rows, and then creates the row. The token is signed bound to the
+   * row's `id:status` and mailed as a link carrying the workspace id; it is
+   * never returned. A signing or mailing failure revokes the row, so nothing
+   * is left pending.
    *
    * @param ctx - The request context (the acting principal, the inviter)
    * @param tenantId - The workspace to invite into
@@ -178,9 +239,9 @@ export class InvitationsService {
    * @throws {HttpError} 403 naming any permission the actor does not hold, or
    *   when a non-owner invites as `owner`
    * @throws {HttpError} 409 when the email is already a member or a pending
-   *   invitation for it exists
-   * @throws {HttpError} 503 when the invitation was saved but the mail could
-   *   not be sent
+   *   invitation for it exists, or the inviter's access changed concurrently
+   * @throws {HttpError} 503 when the mail could not be sent — the row is
+   *   revoked, so inviting again works
    */
   async inviteMember(
     ctx: IRequestContext,
@@ -192,71 +253,59 @@ export class InvitationsService {
     const invitedBy = ctx.request.user?.id;
     if (invitedBy === undefined) throw forbidden('You are not signed in.');
 
+    const fence = await this.fence.beginOwnerChange(this.db, tenantId);
+    const actor = await this.grants.captureActorGrant(this.db, tenantId, invitedBy);
+
     const permissions = await this.escalation.rolePermissions(this.db, tenantId, body.role);
     if (permissions === undefined) throw badRequest(`Unknown role '${body.role}'.`);
     await this.escalation.assertCanGrant(ctx, tenantId, permissions);
     if (body.role === 'owner') await this.escalation.assertOwner(ctx, tenantId);
 
-    // The checks and the create share one serializable transaction: two
-    // concurrent invitations of one email serialize, and the loser re-reads the
-    // winner's pending row and refuses instead of doubling it.
-    const row = await this.db.transaction(
-      async (unitOfWork) => {
-        const users = unitOfWork.getRepository<User>(USERS_ENTITY);
-        const invitations = unitOfWork.getRepository<Invitation>(INVITATIONS_ENTITY);
-        // Refuse when the email already belongs to a member of this workspace.
-        const matches = await users.findAll({ where: { email } });
-        for (const user of matches) {
-          if ((await this.grants.findGrantIn(unitOfWork, tenantId, user.id)) !== null) {
-            throw conflict('That email is already a member of this workspace.');
-          }
-        }
-        const pending = await invitations.findAll({
-          where: { tenantId, email, status: REDEEMABLE_STATUS },
-        });
-        if (pending.length > 0) {
-          throw conflict('A pending invitation for that email already exists.');
-        }
-        const now = this.runtime.now();
-        return await invitations.create({
-          id: this.runtime.uuid(),
-          tenantId,
-          email,
-          role: body.role,
-          status: REDEEMABLE_STATUS,
-          invitedBy,
-          expiresAt: now + parseTtlMs(INVITE_TTL),
-          createdAt: now,
-        });
-      },
-      { isolation: 'serializable' },
-    );
-
-    const token = await this.signedValues.sign(
-      INVITATION_TOKEN_PURPOSE,
-      {
-        invitationId: row.id,
+    const row = await this.fence.commitOwnerChange(this.db, fence, async (unitOfWork) => {
+      // The checks above were answered against this grant: a concurrent
+      // removal or demotion of the inviter refuses instead of leaving a
+      // pending invitation behind a member who can no longer stand behind
+      // it.
+      await this.grants.assertActorGrantUnchanged(unitOfWork, tenantId, actor);
+      // The invited role's definition again, through the unit of work: a
+      // concurrent edit or delete refuses instead of inviting with a set
+      // that was never approved.
+      await this.escalation.assertRolePermissionsUnchanged(
+        this.db,
+        unitOfWork,
         tenantId,
-      },
-      { expiresIn: INVITE_TTL, bind: inviteBinding(row) },
-    );
-    try {
-      await this.mailer.send({
-        to: row.email,
-        subject: 'You are invited to join a workspace',
-        text:
-          `You have been invited to join a workspace with the role '${row.role}'. ` +
-          `Accept your invitation: ${inviteLink(PUBLIC_URL, row.id, token)}`,
-      });
-    } catch (error) {
-      throw new HttpError(
-        503,
-        'The invitation was saved, but its mail could not be sent; try again later.',
-        {
-          cause: error instanceof Error ? error : undefined,
-        },
+        body.role,
+        permissions,
       );
-    }
+      const users = unitOfWork.getRepository<User>(USERS_ENTITY);
+      const invitations = unitOfWork.getRepository<Invitation>(INVITATIONS_ENTITY);
+      // Refuse when the email already belongs to a member of this workspace.
+      const matches = await users.findAll({ where: { email } });
+      for (const user of matches) {
+        if ((await this.grants.findGrantIn(unitOfWork, tenantId, user.id)) !== null) {
+          throw conflict('That email is already a member of this workspace.');
+        }
+      }
+      const pending = await invitations.findAll({
+        where: { tenantId, email, status: REDEEMABLE_STATUS },
+      });
+      if (pending.length > 0) {
+        throw conflict('A pending invitation for that email already exists.');
+      }
+      const now = this.runtime.now();
+      return await invitations.create({
+        id: scopedRowId(tenantId, this.runtime.uuid()),
+        tenantId,
+        email,
+        role: body.role,
+        status: REDEEMABLE_STATUS,
+        invitedBy,
+        expiresAt: now + parseTtlMs(INVITE_TTL),
+        createdAt: now,
+      });
+    });
+
+    await this.#signAndMail(row, tenantId, PUBLIC_URL, INVITE_TTL);
     return toInvitationResponse(row);
   }
 
@@ -276,41 +325,51 @@ export class InvitationsService {
   /**
    * Revokes a pending invitation, so its mailed link stops verifying (the
    * status changes the token's binding). Only a pending invitation can be
-   * revoked. Runs in a serializable transaction so a concurrent accept and
-   * revoke cannot both apply: the loser re-reads the winner's state and
-   * refuses.
+   * revoked. Runs inside the owner fence: the actor's grant (the
+   * `members:invite` check was answered against it) and the invitation's
+   * current state are re-read through the unit of work, so a concurrent
+   * accept or revoke refuses instead of writing past the winner.
    *
+   * @param ctx - The request context (the acting principal)
    * @param tenantId - The workspace
    * @param invitationId - The invitation to revoke
    * @throws {HttpError} 404 when the invitation is not this workspace's
-   * @throws {HttpError} 409 when it is not pending, or a concurrent change
-   *   resolved it first
+   * @throws {HttpError} 409 when it is not pending, the actor's access
+   *   changed concurrently, or a concurrent change resolved it first
    */
-  async revokeInvitation(tenantId: string, invitationId: string): Promise<void> {
-    await this.db.transaction(
-      async (unitOfWork) => {
-        const invitations = unitOfWork.getRepository<Invitation>(INVITATIONS_ENTITY);
-        const current = await invitations.findById(invitationId);
-        if (current === null || current.tenantId !== tenantId) {
-          throw notFound('No such invitation.');
-        }
-        if (current.status !== REDEEMABLE_STATUS) {
-          throw conflict('Only a pending invitation can be revoked.');
-        }
-        await invitations.update(invitationId, { status: 'revoked' });
-      },
-      { isolation: 'serializable' },
-    );
+  async revokeInvitation(
+    ctx: IRequestContext,
+    tenantId: string,
+    invitationId: string,
+  ): Promise<void> {
+    const userId = ctx.request.user?.id;
+    if (userId === undefined) throw forbidden('You are not signed in.');
+    const fence = await this.fence.beginOwnerChange(this.db, tenantId);
+    const actor = await this.grants.captureActorGrant(this.db, tenantId, userId);
+
+    await this.fence.commitOwnerChange(this.db, fence, async (unitOfWork) => {
+      await this.grants.assertActorGrantUnchanged(unitOfWork, tenantId, actor);
+      const invitations = unitOfWork.getRepository<Invitation>(INVITATIONS_ENTITY);
+      const current = await invitations.findById(invitationId);
+      if (current === null || current.tenantId !== tenantId) {
+        throw notFound('No such invitation.');
+      }
+      if (current.status !== REDEEMABLE_STATUS) {
+        throw conflict('Only a pending invitation can be revoked.');
+      }
+      await invitations.update(invitationId, { status: 'revoked' });
+    });
   }
 
   /**
    * Accepts an invitation: the signed-in user joins the workspace with the
    * invited role.
    *
-   * The mailed link carries BOTH the invitation's id and the token (the token
-   * is bound to the invitation row's state, and the public `ISignedValues`
-   * contract has no decode, so the link names the row its token was signed
-   * for). The order of the refusals, each mapped to its status:
+   * The mailed link carries the workspace id, the invitation's id and the
+   * token (the token is bound to the invitation row's state, and the public
+   * `ISignedValues` contract has no decode, so the link names the row its
+   * token was signed for). The order of the refusals, each mapped to its
+   * status:
    *
    * 1. load the row the link names; a missing or foreign-tenant one is `400`
    *    (the same refusal an invalid token gets, so the answers do not
@@ -320,13 +379,13 @@ export class InvitationsService {
    *    (`400`), a token past its lifetime is `410`, and the verified value
    *    must name the same row and tenant (`400`);
    * 3. the signed-in user's email must equal the invited email (`403`);
-   * 4. in ONE owner-fence transaction, where the state the write depends on is
-   *    re-read through the unit of work: the invitation still pending (a
-   *    concurrent or replayed accept → `409`), the caller not ALREADY a member
-   *    (two invitations accepted concurrently must not write two grants — D3's
-   *    one-grant-per-member → `409`), and the invited role still existing (a
-   *    role deleted between the check and the write → `409`); then mark the
-   *    invitation accepted and create the `RoleGrant`.
+   * 4. in ONE owner-fence transaction, where the state the write depends on
+   *    is re-read through the unit of work: the invitation still pending (a
+   *    concurrent or replayed accept → `409`), the caller not ALREADY a
+   *    member (two invitations accepted concurrently must not write two
+   *    grants — D3's one-grant-per-member → `409`), and the invited role
+   *    still existing (a role deleted between the check and the write →
+   *    `409`); then mark the invitation accepted and create the `RoleGrant`.
    *
    * @param ctx - The request context (the accepting principal)
    * @param tenantId - The workspace the request resolved
@@ -348,12 +407,13 @@ export class InvitationsService {
     const userId = ctx.request.user?.id;
     if (userId === undefined) throw forbidden('You are not signed in.');
 
+    const fence = await this.fence.beginOwnerChange(this.db, tenantId);
     const invitations = this.db.getRepository<Invitation>(INVITATIONS_ENTITY);
     const row = await invitations.findById(body.invitationId);
     if (row === null || row.tenantId !== tenantId) throw invitationTokenProblem('invalid');
 
-    // Against the row's CURRENT binding: the status the row carries now is the
-    // one the token must have been signed against.
+    // Against the row's CURRENT binding: the status the row carries now is
+    // the one the token must have been signed against.
     const verified = await this.signedValues.verify<unknown>(INVITATION_TOKEN_PURPOSE, body.token, {
       bind: inviteBinding(row),
     });
@@ -371,13 +431,13 @@ export class InvitationsService {
     }
 
     const role = row.role;
-    await this.fence.inOwnerChangeTransaction(this.db, tenantId, async (unitOfWork) => {
+    await this.fence.commitOwnerChange(this.db, fence, async (unitOfWork) => {
       // Everything the write depends on is re-read INSIDE the fence, through
       // the unit of work: a concurrent accept of the same invitation (or a
-      // concurrent revoke) resolves it first, a concurrent accept of a DIFFERENT
-      // invitation for the same email has written the member's one grant, and a
-      // concurrent role deletion has removed the invited role. The loser
-      // refuses instead of writing past any of them.
+      // concurrent revoke) resolves it first, a concurrent accept of a
+      // DIFFERENT invitation for the same email has written the member's one
+      // grant, and a concurrent role deletion has removed the invited role.
+      // The loser refuses instead of writing past any of them.
       const rows = unitOfWork.getRepository<Invitation>(INVITATIONS_ENTITY);
       const current = await rows.findById(row.id);
       if (current === null || current.status !== REDEEMABLE_STATUS) {
@@ -393,7 +453,7 @@ export class InvitationsService {
       }
       await rows.update(row.id, { status: 'accepted' });
       await unitOfWork.getRepository<RoleGrant>(ROLE_GRANTS_ENTITY).create({
-        id: this.runtime.uuid(),
+        id: scopedRowId(tenantId, this.runtime.uuid()),
         subject: user.id,
         role,
         scopeType: 'tenant',

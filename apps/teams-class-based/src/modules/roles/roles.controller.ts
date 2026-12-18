@@ -109,7 +109,7 @@ export class RolesController {
   @ValidateParams(RoleParams)
   @Params(Param('name'), Ctx())
   async remove(name: string, ctx: IRequestContext): Promise<unknown> {
-    await this.roles.deleteRole(requireTenant(ctx).id, name);
+    await this.roles.deleteRole(ctx, requireTenant(ctx).id, name);
     return ctx.response.status(204).send();
   }
 }

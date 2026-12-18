@@ -59,7 +59,7 @@ export function registerRolesRoutes(router: IRouterApi, services?: IServiceRegis
     routes.delete('/:name', {
       middleware: [requireAuth(), requireScopedPermission('roles:manage'), params],
       handler: async (ctx) => {
-        await deleteRole(deps(), requireTenant(ctx).id, params.value(ctx).name);
+        await deleteRole(deps(), ctx, requireTenant(ctx).id, params.value(ctx).name);
         return ctx.response.status(204).send();
       },
     });

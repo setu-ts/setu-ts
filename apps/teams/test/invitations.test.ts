@@ -5,10 +5,11 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { CAPABILITIES } from '@setu-ts/common';
-import type { ISignedValues } from '@setu-ts/common';
+import type { ISignedValues, MailInterceptor } from '@setu-ts/common';
 import {
   bearer,
   call,
+  gateNextTransaction,
   invite,
   lastInvitedLink,
   lastInvitedLinkParts,
@@ -22,7 +23,7 @@ import {
 import type { Harness } from './support/app.ts';
 import type { CallResponse } from './support/app.ts';
 import { INVITATION_TOKEN_PURPOSE } from '../src/modules/invitations/invitations.service.ts';
-import { INVITATIONS_ENTITY, ROLE_GRANTS_ENTITY } from '../src/modules/entities.ts';
+import { INVITATIONS_ENTITY, ROLE_GRANTS_ENTITY, scopedRowId } from '../src/modules/entities.ts';
 import type { Invitation, RoleGrant } from '../src/modules/entities.ts';
 
 /** Accepts the most recently mailed invitation as a user. */
@@ -75,7 +76,9 @@ describe('the invitation lifecycle', () => {
     const { token } = lastInvitedLinkParts(box);
     assert.equal(JSON.stringify(created.body).includes(token), false);
     const link = lastInvitedLink(box);
-    assert.ok(link.startsWith(`${TEAMS_PUBLIC_URL}/invitations/accept?invitation=`));
+    // The link names the workspace (the client sends it as `x-tenant-id`),
+    // the invitation row and the token.
+    assert.ok(link.startsWith(`${TEAMS_PUBLIC_URL}/invitations/accept?workspace=acme&invitation=`));
 
     const accepted = await acceptLast(box, inviteeToken);
     assert.equal(accepted.statusCode, 200);
@@ -195,6 +198,13 @@ describe('the invitation lifecycle', () => {
     const { token } = lastInvitedLinkParts(box);
     await seedUser(box, 'foreign-1', 'foreign@acme.test');
     const foreignToken = await signIn(box, 'foreign-1');
+    // Tenant B must EXIST, so the refusal is the token's (400, invalid) and
+    // not the workspace's (404, no such workspace).
+    const bootstrapped = await call(box, 'POST', '/workspaces', {
+      headers: bearer(foreignToken),
+      body: { id: 'other-tenant', name: 'Other' },
+    });
+    assert.equal(bootstrapped.statusCode, 201);
     const response = await call(box, 'POST', '/invitations/accept', {
       tenant: 'other-tenant',
       headers: bearer(foreignToken),
@@ -319,7 +329,7 @@ describe('the invitation lifecycle', () => {
     const now = runtime.now();
     const seeds = await Promise.all([
       invitations.create({
-        id: runtime.uuid(),
+        id: scopedRowId(TENANT, runtime.uuid()),
         tenantId: TENANT,
         email: 'double@acme.test',
         role: 'viewer',
@@ -329,7 +339,7 @@ describe('the invitation lifecycle', () => {
         createdAt: now,
       }),
       invitations.create({
-        id: runtime.uuid(),
+        id: scopedRowId(TENANT, runtime.uuid()),
         tenantId: TENANT,
         email: 'double@acme.test',
         role: 'viewer',
@@ -367,5 +377,112 @@ describe('the invitation lifecycle', () => {
       .getRepository<RoleGrant>(ROLE_GRANTS_ENTITY)
       .findAll({ where: { subject: 'double-1', scopeId: TENANT } });
     assert.equal(grants.length, 1);
+  });
+
+  it('refuses an invite whose role is deleted while the invite sits at the fence', async () => {
+    const created = await call(box, 'POST', '/roles/interleave-clerk', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { permissions: ['projects:read'] },
+    });
+    assert.equal(created.statusCode, 201);
+    gateNextTransaction(box, async () => {
+      // Runs to completion while the invite is parked at its fence commit.
+      const deleted = await call(box, 'DELETE', '/roles/interleave-clerk', {
+        tenant: TENANT,
+        headers: bearer(ownerToken),
+      });
+      assert.equal(deleted.statusCode, 204);
+    });
+    await seedUser(box, 'late-2', 'late-two@acme.test');
+    const invited = await invite(box, ownerToken, 'late-two@acme.test', 'interleave-clerk');
+    // The fence re-reads the role's definition: deleted mid-flight refuses.
+    assert.equal(invited.statusCode, 409);
+    const pending = await box.db
+      .getRepository<Invitation>(INVITATIONS_ENTITY)
+      .findAll({ where: { tenantId: TENANT, role: 'interleave-clerk' } });
+    assert.equal(pending.length, 0);
+  });
+
+  it('refuses an invite whose inviter is removed while the invite sits at the fence', async () => {
+    // An admin invites; the owner removes the admin while the invite is
+    // parked at its fence commit. The removal's D5 finds no pending row yet,
+    // so the invite's own re-read of the INVITER's grant is what refuses.
+    const adminInvited = await invite(box, ownerToken, 'second-admin@acme.test', 'admin');
+    assert.equal(adminInvited.statusCode, 201);
+    await seedUser(box, 'admin-2', 'second-admin@acme.test');
+    const adminToken = await signIn(box, 'admin-2');
+    const joined = await acceptLast(box, adminToken);
+    assert.equal(joined.statusCode, 200);
+
+    gateNextTransaction(box, async () => {
+      const removed = await call(box, 'DELETE', '/members/admin-2', {
+        tenant: TENANT,
+        headers: bearer(ownerToken),
+      });
+      assert.equal(removed.statusCode, 204);
+    });
+    await seedUser(box, 'friend-1', 'friend@acme.test');
+    const invited = await invite(box, adminToken, 'friend@acme.test', 'admin');
+    assert.equal(invited.statusCode, 409);
+    const pending = await box.db
+      .getRepository<Invitation>(INVITATIONS_ENTITY)
+      .findAll({ where: { tenantId: TENANT, invitedBy: 'admin-2', status: 'pending' } });
+    assert.equal(pending.length, 0);
+  });
+});
+
+describe('a signing or mailing failure leaves nothing pending', () => {
+  let box: Harness;
+  let ownerToken: string;
+  let failNext: boolean;
+
+  before(async () => {
+    const flaky: MailInterceptor = (message) => {
+      if (failNext) {
+        failNext = false;
+        throw new Error('the mail provider is down');
+      }
+      return message;
+    };
+    failNext = true;
+    box = await startApp({ interceptors: [flaky] });
+    await seedUser(box, 'owner-1', 'owner@acme.test');
+    ownerToken = await signIn(box, 'owner-1');
+    const created = await call(box, 'POST', '/workspaces', {
+      headers: bearer(ownerToken),
+      body: { id: TENANT, name: 'Acme' },
+    });
+    assert.equal(created.statusCode, 201);
+  });
+
+  after(async () => {
+    await box.app.stop();
+  });
+
+  it('answers 503, revokes the stranded row, and the retry succeeds', async () => {
+    const failed = await call(box, 'POST', '/invitations', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { email: 'retry@acme.test', role: 'viewer' },
+    });
+    assert.equal(failed.statusCode, 503);
+
+    const stranded = await box.db
+      .getRepository<Invitation>(INVITATIONS_ENTITY)
+      .findAll({ where: { tenantId: TENANT, email: 'retry@acme.test' } });
+    assert.equal(stranded.length, 1);
+    assert.equal(stranded[0]?.status, 'revoked');
+
+    const retried = await call(box, 'POST', '/invitations', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { email: 'retry@acme.test', role: 'viewer' },
+    });
+    assert.equal(retried.statusCode, 201);
+    const pending = await box.db
+      .getRepository<Invitation>(INVITATIONS_ENTITY)
+      .findAll({ where: { tenantId: TENANT, email: 'retry@acme.test', status: 'pending' } });
+    assert.equal(pending.length, 1);
   });
 });

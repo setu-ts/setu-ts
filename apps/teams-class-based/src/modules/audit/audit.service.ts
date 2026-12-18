@@ -7,12 +7,16 @@
  * in `setu.config.ts`); this module only reads the rows back and keeps the
  * workspace's own.
  *
- * The read is BOUNDED: one listing scans at most the most recent
- * {@linkcode AUDIT_SCAN_LIMIT} rows of the watched entities (newest first)
- * and returns at most {@linkcode AUDIT_VIEW_LIMIT} of them. The view shows
- * the most recent changes ONLY: a change older than the scan window (pushed
- * out by {@linkcode AUDIT_SCAN_LIMIT} newer rows) no longer appears here —
- * the trail itself keeps everything.
+ * The scan is PER WORKSPACE, in the query: every watched row's id carries
+ * its workspace prefix (`scopedRowId`), and the recorded `resource_id`
+ * column sorts into the `[workspace:, workspace;)` window — no other
+ * workspace's ids can land inside it. One listing scans at most the most
+ * recent {@linkcode AUDIT_SCAN_LIMIT} rows of the watched entities for THIS
+ * workspace (newest first) and returns at most {@linkcode AUDIT_VIEW_LIMIT}
+ * of them. The view shows the most recent changes of THIS workspace only: a
+ * change older than the scan window (pushed out by
+ * {@linkcode AUDIT_SCAN_LIMIT} newer rows of the same workspace) no longer
+ * appears here — the trail itself keeps everything.
  *
  * Owner-only by the route's `@ScopedRoles(['owner'])` guard — a role check,
  * because reading the trail is what the owner role is for here, not a
@@ -24,15 +28,15 @@
 import { CAPABILITIES } from '@setu-ts/common';
 import type { IDatabaseService } from '@setu-ts/database-plugin';
 import { Inject, Injectable } from '@setu-ts/decorator-plugin';
-import { AUDIT_TABLE } from '../entities.ts';
+import { AUDIT_TABLE, scopedRowIdLowerBound, scopedRowIdUpperBound } from '../entities.ts';
 
 /** The entities whose changes the trail keeps and this view lists. */
 const WATCHED_ENTITIES: readonly string[] = ['RoleGrant', 'TenantRole', 'Invitation'];
 
 /**
- * How many of the trail's most recent rows one listing scans, newest first.
- * A trail with more rows than this still serves the route; only changes
- * older than the window are not shown.
+ * How many of the trail's most recent rows of ONE workspace a listing scans,
+ * newest first. A workspace with more rows than this still serves the route;
+ * only its changes older than the window are not shown.
  */
 export const AUDIT_SCAN_LIMIT = 1_000;
 
@@ -101,24 +105,44 @@ export class AuditService {
   constructor(private readonly db: IDatabaseService) {}
 
   /**
-   * Lists the workspace's recorded changes, newest first. The scan reads the
-   * trail's most recent {@linkcode AUDIT_SCAN_LIMIT} watched-entity rows and
-   * the view carries at most {@linkcode AUDIT_VIEW_LIMIT} of them: a change
-   * older than that window is kept by the trail but not shown here.
+   * Lists the workspace's recorded changes, newest first. The scan is the
+   * trail's most recent {@linkcode AUDIT_SCAN_LIMIT} watched-entity rows of
+   * THIS workspace — selected in the query by the row ids' workspace prefix
+   * — and the view carries at most {@linkcode AUDIT_VIEW_LIMIT} of them: a
+   * change older than that window is kept by the trail but not shown here,
+   * and another workspace's rows never enter the scan.
    *
    * @param tenantId - The workspace
    * @returns The entries
    */
   async listAuditEntries(tenantId: string): Promise<AuditEntryView[]> {
-    // `in` is a portable comparison in the repository contracts
-    // (`FilterOperator`), so the watched entities are one bounded query: the
-    // newest `AUDIT_SCAN_LIMIT` rows, newest first.
+    // `in`/`gte`/`lt` are portable comparisons in the repository contracts
+    // (`FilterOperator`), so the watched rows of ONE workspace are one
+    // bounded query: the newest `AUDIT_SCAN_LIMIT` rows whose recorded id
+    // carries this workspace's prefix, newest first.
     const rows = await this.db.getRepository<Record<string, unknown>>(AUDIT_TABLE).findAll({
       filter: {
-        type: 'comparison',
-        field: 'resource',
-        operator: 'in',
-        value: [...WATCHED_ENTITIES],
+        type: 'and',
+        filters: [
+          {
+            type: 'comparison',
+            field: 'resource',
+            operator: 'in',
+            value: [...WATCHED_ENTITIES],
+          },
+          {
+            type: 'comparison',
+            field: 'resource_id',
+            operator: 'gte',
+            value: scopedRowIdLowerBound(tenantId),
+          },
+          {
+            type: 'comparison',
+            field: 'resource_id',
+            operator: 'lt',
+            value: scopedRowIdUpperBound(tenantId),
+          },
+        ],
       },
       orderBy: { timestamp: 'desc' },
       limit: AUDIT_SCAN_LIMIT,

@@ -58,7 +58,7 @@ export function registerInvitationsRoutes(router: IRouterApi, services?: IServic
     routes.delete('/:id', {
       middleware: [requireAuth(), requireScopedPermission('members:invite'), params],
       handler: async (ctx) => {
-        await revokeInvitation(deps(), requireTenant(ctx).id, params.value(ctx).id);
+        await revokeInvitation(deps(), ctx, requireTenant(ctx).id, params.value(ctx).id);
         return ctx.response.status(204).send();
       },
     });

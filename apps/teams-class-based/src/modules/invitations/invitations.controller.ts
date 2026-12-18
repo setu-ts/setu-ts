@@ -94,7 +94,7 @@ export class InvitationsController {
   @ValidateParams(InvitationParams)
   @Params(Param('id'), Ctx())
   async revoke(id: string, ctx: IRequestContext): Promise<unknown> {
-    await this.invitations.revokeInvitation(requireTenant(ctx).id, id);
+    await this.invitations.revokeInvitation(ctx, requireTenant(ctx).id, id);
     return ctx.response.status(204).send();
   }
 

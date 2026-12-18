@@ -29,6 +29,53 @@ export const INVITATIONS_ENTITY = 'Invitation';
 /** The table `AuditPlugin({ storage: 'database' })` writes its entries to. */
 export const AUDIT_TABLE = 'audit_logs';
 
+/**
+ * The separator between the workspace id and the row id of every grant,
+ * custom-role row and invitation: the workspace-id grammar
+ * (`WORKSPACE_ID` in `workspaces.schemas.ts`) admits only `[a-z0-9-]`, so
+ * `:` can never appear inside a workspace id, and a prefixed row id names
+ * exactly one workspace.
+ */
+export const ROW_ID_SEPARATOR = ':';
+
+/**
+ * Builds a workspace-prefixed row id. The prefix is what makes the audit
+ * view's scan per workspace: the recorded `resource_id` sorts into the
+ * `[workspace:, workspace;)` window, and no other workspace's ids can land
+ * in it (every id character is either below `:` or above `;`).
+ *
+ * @param tenantId - The workspace the row belongs to
+ * @param uuid - The generated row id
+ * @returns The prefixed id
+ */
+export function scopedRowId(tenantId: string, uuid: string): string {
+  return `${tenantId}${ROW_ID_SEPARATOR}${uuid}`;
+}
+
+/**
+ * The inclusive lower bound of one workspace's row ids in an ordered scan.
+ *
+ * @param tenantId - The workspace
+ * @returns `<workspace>:` — the smallest prefixed id
+ */
+export function scopedRowIdLowerBound(tenantId: string): string {
+  return `${tenantId}${ROW_ID_SEPARATOR}`;
+}
+
+/**
+ * The EXCLUSIVE upper bound of one workspace's row ids in an ordered scan:
+ * `;` sorts directly above the separator, and every character the
+ * workspace-id grammar admits is either below `:` (so a longer workspace id
+ * such as `acme-extra` sorts below `acme:`) or above `;` (so it sorts above
+ * the window) — no other workspace's id lands inside.
+ *
+ * @param tenantId - The workspace
+ * @returns `<workspace>;`
+ */
+export function scopedRowIdUpperBound(tenantId: string): string {
+  return `${tenantId};`;
+}
+
 /** The scope type every grant, custom role and invitation in this app lives in. */
 export const SCOPE_TYPE = 'tenant';
 

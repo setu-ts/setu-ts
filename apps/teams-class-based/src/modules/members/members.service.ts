@@ -18,9 +18,14 @@
  * - D5: removing or re-rolling a member revokes the pending invitations they
  *   sent, in the same transaction.
  *
- * Every owner-count-changing write runs through the owner fence
- * (`../access/workspace.ts`): a serializable transaction that first verifies
- * the workspace version it decided on.
+ * The `can()` checks run before the fence (they need the request context);
+ * every fact they were answered against — the actor's own grant
+ * (`captureActorGrant`), the target's grant and role, the current and new
+ * role definitions, the owner count — is re-read INSIDE the fence through
+ * the unit of work, so a concurrent promotion, demotion, removal or role
+ * edit refuses with `409` instead of committing a decision made on stale
+ * rows. The workspace version is read ON ENTRY (`beginOwnerChange`), before
+ * those decision reads, so the fence protects what it verifies.
  *
  * @module
  */
@@ -97,9 +102,12 @@ export class MembersService {
   /**
    * Changes a member's role. The escalation check runs on the NEW role's and
    * the CURRENT role's permissions (D4); only an owner grants `owner` or
-   * demotes an owner; the last owner cannot be demoted. The change and the
+   * demotes an owner; the last owner cannot be demoted. A change to the role
+   * the member already holds is a NO-OP: the member is returned unchanged,
+   * with no write, no D5 revocation and no audit row. The change and the
    * revocation of the member's sent pending invitations (D5) commit together
-   * inside the owner fence.
+   * inside the owner fence, where the actor's grant, the target's grant and
+   * role, and both role definitions are re-read.
    *
    * @param ctx - The request context (the acting principal)
    * @param tenantId - The workspace
@@ -119,8 +127,21 @@ export class MembersService {
     targetUserId: string,
     body: UpdateMemberBody,
   ): Promise<MemberResponse> {
+    const userId = ctx.request.user?.id;
+    if (userId === undefined) throw forbidden('You are not signed in.');
+    // The version on entry, before any decision read; the actor's grant
+    // before the can() checks answer against it.
+    const fence = await this.fence.beginOwnerChange(this.db, tenantId);
+    const actor = await this.grants.captureActorGrant(this.db, tenantId, userId);
+
     const grant = await this.grants.findGrant(this.db, tenantId, targetUserId);
     if (grant === null) throw notFound('That user is not a member of this workspace.');
+    // A no-op change writes nothing: no fence, no D5 revocation, no audit
+    // row.
+    if (body.role === grant.role) {
+      const user = await this.db.getRepository<User>(USERS_ENTITY).findById(grant.subject);
+      return toMemberResponse(grant, user);
+    }
     const currentPermissions = await this.escalation.rolePermissions(this.db, tenantId, grant.role);
     if (currentPermissions === undefined) {
       throw conflict('The member\u2019s current role no longer exists; remove them instead.');
@@ -129,7 +150,8 @@ export class MembersService {
     if (newPermissions === undefined) throw badRequest(`Unknown role '${body.role}'.`);
 
     // D4: the actor must cover the NEW role's permissions and the CURRENT
-    // role's — without the latter they could remove a role they could not hold.
+    // role's — without the latter they could remove a role they could not
+    // hold.
     await this.escalation.assertCanGrant(ctx, tenantId, newPermissions);
     await this.escalation.assertCanGrant(ctx, tenantId, currentPermissions);
 
@@ -138,7 +160,7 @@ export class MembersService {
     if (grantsOwner || demotesOwner) await this.escalation.assertOwner(ctx, tenantId);
 
     const role = body.role;
-    return await this.fence.inOwnerChangeTransaction(this.db, tenantId, async (unitOfWork) => {
+    return await this.fence.commitOwnerChange(this.db, fence, async (unitOfWork) => {
       const grants = unitOfWork.getRepository<RoleGrant>(ROLE_GRANTS_ENTITY);
       const current = await this.grants.findGrantIn(unitOfWork, tenantId, targetUserId);
       if (current === null || current.id !== grant.id) {
@@ -149,6 +171,23 @@ export class MembersService {
           'The member\u2019s role changed while the operation was running; try again.',
         );
       }
+      await this.grants.assertActorGrantUnchanged(unitOfWork, tenantId, actor);
+      // Both definitions again, through the unit of work: the escalation
+      // checks were answered against the sets read outside.
+      await this.escalation.assertRolePermissionsUnchanged(
+        this.db,
+        unitOfWork,
+        tenantId,
+        role,
+        newPermissions,
+      );
+      await this.escalation.assertRolePermissionsUnchanged(
+        this.db,
+        unitOfWork,
+        tenantId,
+        grant.role,
+        currentPermissions,
+      );
       if (demotesOwner && (await this.grants.countOwnersIn(unitOfWork, tenantId)) <= 1) {
         throw conflict('The last owner of a workspace cannot be demoted.');
       }
@@ -162,13 +201,14 @@ export class MembersService {
 
   /**
    * Removes a member. The escalation check runs on the member's CURRENT role
-   * (D4); a grant naming a role that no longer EXISTS is removable without it —
-   * there are no permissions left to cover, and the route guard already
-   * required `members:manage`. Only an owner removes an owner (the `owner` role
-   * is catalogue-fixed, so a grant naming a deleted role is never an owner's);
-   * the last owner cannot be removed. The removal and the revocation of the
-   * member's sent pending invitations (D5) commit together inside the owner
-   * fence.
+   * (D4); a grant naming a role that no longer EXISTS is removable without
+   * it — there are no permissions left to cover, and the route guard already
+   * required `members:manage`. Only an owner removes an owner (the `owner`
+   * role is catalogue-fixed, so a grant naming a deleted role is never an
+   * owner's); the last owner cannot be removed. The removal and the
+   * revocation of the member's sent pending invitations (D5) commit together
+   * inside the owner fence, where the actor's grant, the target's grant and
+   * role, and the current role's definition are re-read.
    *
    * @param ctx - The request context (the acting principal)
    * @param tenantId - The workspace
@@ -180,24 +220,48 @@ export class MembersService {
    *   concurrent change moved the rows the decision was made on
    */
   async removeMember(ctx: IRequestContext, tenantId: string, targetUserId: string): Promise<void> {
+    const userId = ctx.request.user?.id;
+    if (userId === undefined) throw forbidden('You are not signed in.');
+    const fence = await this.fence.beginOwnerChange(this.db, tenantId);
+    const actor = await this.grants.captureActorGrant(this.db, tenantId, userId);
+
     const grant = await this.grants.findGrant(this.db, tenantId, targetUserId);
     if (grant === null) throw notFound('That user is not a member of this workspace.');
     const currentPermissions = await this.escalation.rolePermissions(this.db, tenantId, grant.role);
-    // Vacuous when the role is gone: nothing of it can be covered, and taking
-    // the grant away hands out nothing. `members:manage` (the route guard) is
-    // the whole requirement then.
+    // Vacuous when the role is gone: nothing of it can be covered, and
+    // taking the grant away hands out nothing. `members:manage` (the route
+    // guard) is the whole requirement then.
     if (currentPermissions !== undefined) {
       await this.escalation.assertCanGrant(ctx, tenantId, currentPermissions);
     }
     if (grant.role === 'owner') await this.escalation.assertOwner(ctx, tenantId);
 
-    await this.fence.inOwnerChangeTransaction(this.db, tenantId, async (unitOfWork) => {
+    await this.fence.commitOwnerChange(this.db, fence, async (unitOfWork) => {
       const grants = unitOfWork.getRepository<RoleGrant>(ROLE_GRANTS_ENTITY);
       const current = await this.grants.findGrantIn(unitOfWork, tenantId, targetUserId);
       if (current === null || current.id !== grant.id) {
         throw conflict('The member left the workspace while the operation was running.');
       }
-      if (grant.role === 'owner' && (await this.grants.countOwnersIn(unitOfWork, tenantId)) <= 1) {
+      // The removal decision was made against the captured role: a
+      // concurrent promotion (this member is an owner now) refuses instead
+      // of removing.
+      if (current.role !== grant.role) {
+        throw conflict(
+          'The member\u2019s role changed while the operation was running; try again.',
+        );
+      }
+      await this.grants.assertActorGrantUnchanged(unitOfWork, tenantId, actor);
+      await this.escalation.assertRolePermissionsUnchanged(
+        this.db,
+        unitOfWork,
+        tenantId,
+        grant.role,
+        currentPermissions,
+      );
+      if (
+        current.role === 'owner' &&
+        (await this.grants.countOwnersIn(unitOfWork, tenantId)) <= 1
+      ) {
         throw conflict('The last owner of a workspace cannot be removed.');
       }
       await grants.delete(grant.id);
@@ -209,27 +273,39 @@ export class MembersService {
   /**
    * Lets the signed-in member leave. Any member may leave; the last owner
    * cannot. The leave and the revocation of their sent pending invitations
-   * (D5) commit together inside the owner fence.
+   * (D5) commit together inside the owner fence, where the member's own
+   * grant and role are re-read: a concurrent promotion (the transfer's
+   * promote half) refuses the stale leave instead of leaving no owner
+   * behind.
    *
    * @param ctx - The request context (the leaving principal)
    * @param tenantId - The workspace
    * @returns A confirmation the route returns as `200`
    * @throws {HttpError} 404 when the caller is not a member of the workspace
-   * @throws {HttpError} 409 when the caller is the last owner, or a concurrent
-   *   change moved the rows the decision was made on
+   * @throws {HttpError} 409 when the caller is the last owner, or a
+   *   concurrent change moved the rows the decision was made on
    */
   async leaveWorkspace(ctx: IRequestContext, tenantId: string): Promise<{ left: boolean }> {
     const userId = ctx.request.user?.id;
     if (userId === undefined) throw forbidden('You are not signed in.');
+    const fence = await this.fence.beginOwnerChange(this.db, tenantId);
     const grant = await this.grants.findGrant(this.db, tenantId, userId);
     if (grant === null) throw notFound('You are not a member of this workspace.');
 
-    await this.fence.inOwnerChangeTransaction(this.db, tenantId, async (unitOfWork) => {
+    await this.fence.commitOwnerChange(this.db, fence, async (unitOfWork) => {
       const current = await this.grants.findGrantIn(unitOfWork, tenantId, userId);
       if (current === null || current.id !== grant.id) {
         throw conflict('Your membership changed while the operation was running.');
       }
-      if (grant.role === 'owner' && (await this.grants.countOwnersIn(unitOfWork, tenantId)) <= 1) {
+      // The leave decision was made against the captured role: a concurrent
+      // promotion refuses, so promote-then-leave cannot leave zero owners.
+      if (current.role !== grant.role) {
+        throw conflict('Your role changed while the operation was running; try again.');
+      }
+      if (
+        current.role === 'owner' &&
+        (await this.grants.countOwnersIn(unitOfWork, tenantId)) <= 1
+      ) {
         throw conflict('The last owner of a workspace cannot leave; promote another owner first.');
       }
       await unitOfWork.getRepository<RoleGrant>(ROLE_GRANTS_ENTITY).delete(grant.id);

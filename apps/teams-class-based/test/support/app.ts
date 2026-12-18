@@ -43,18 +43,25 @@ export interface Harness {
 }
 
 /**
- * Starts the real app with a mail interceptor capturing every message.
+ * Starts the real app with a mail interceptor capturing every message. Extra
+ * interceptors run after the capture, so a test can make ONE send fail
+ * (finding: a signing or mailing failure must not strand the row).
  *
+ * @param options - Extra mail interceptors to append after the capture
  * @returns The harness
  */
-export async function startApp(): Promise<Harness> {
+export async function startApp(
+  options: { readonly interceptors?: readonly MailInterceptor[] } = {},
+): Promise<Harness> {
   const mails: CapturedMail[] = [];
   const capture: MailInterceptor = (message) => {
     mails.push(message);
     return message;
   };
   const app = await createTestApp({
-    app: createApp(undefined, undefined, { interceptors: [capture] }),
+    app: createApp(undefined, undefined, {
+      interceptors: [...(options.interceptors ?? []), capture],
+    }),
   });
   const db = app.services.get(CAPABILITIES.DATABASE);
   return { app, db, mails };
@@ -100,6 +107,70 @@ export interface CallResponse {
   readonly body: string | undefined;
   /** The body parsed as JSON (assert-guarded by the caller's expectation). */
   json<T>(): T;
+}
+
+/**
+ * Arms the interleaving seam: the NEXT `db.transaction` call the app makes —
+ * the write-under-test's owner-fence commit — pauses before the transaction
+ * begins, runs `interleave` (another request, to completion), and only then
+ * proceeds. The hook is a test-only seam on the same `IDatabaseService`
+ * instance the production fence resolves; the production path takes no other
+ * branch. One gate per arming.
+ *
+ * @param harness - The running scenario
+ * @param interleave - The concurrent request(s) to complete while the write
+ *   under test is parked at its fence
+ */
+export function gateNextTransaction(harness: Harness, interleave: () => Promise<void>): void {
+  const db = harness.db as unknown as {
+    transaction: (
+      work: (uow: unknown) => Promise<unknown>,
+      options?: { readonly isolation?: string },
+    ) => Promise<unknown>;
+  };
+  const original = db.transaction.bind(db);
+  let armed = true;
+  db.transaction = async (work, options) => {
+    if (armed) {
+      armed = false;
+      await interleave();
+    }
+    return await original(work, options);
+  };
+}
+/**
+ * Arms the interleaving seam the code-review probes used: the NEXT workspace
+ * row read the app makes — the fence's `beginOwnerChange` version read —
+ * runs `interleave` (another request, to completion) BEFORE the version is
+ * read, so the concurrent write lands in the window between the parked
+ * request's decision reads and its fence. The hook is a test-only seam on
+ * the same `IDatabaseService` instance the production fence resolves; the
+ * production path takes no other branch. One gate per arming.
+ *
+ * @param harness - The running scenario
+ * @param interleave - The concurrent request(s) to complete inside the
+ *   parked request's decision window
+ */
+export function gateNextWorkspaceRead(harness: Harness, interleave: () => Promise<void>): void {
+  const db = harness.db as unknown as {
+    getRepository: (entity: string) => unknown;
+  };
+  const original = db.getRepository.bind(db);
+  let armed = true;
+  db.getRepository = (entity: string) => {
+    const repo = original(entity) as { findById: (id: string) => Promise<unknown> };
+    if (!armed || entity !== 'Workspace') return repo;
+    armed = false;
+    const originalFindById = repo.findById.bind(repo);
+    // The prototype chain keeps every repository member; only the read the
+    // fence bases its version on is gated.
+    const gated = Object.create(repo) as { findById: (id: string) => Promise<unknown> };
+    gated.findById = async (id: string) => {
+      await interleave();
+      return await originalFindById(id);
+    };
+    return gated;
+  };
 }
 
 /**
