@@ -122,7 +122,7 @@ the signed-in user on the context for the loader, and `/products` attaches it. T
 `README.md` carries a table comparing the two, and a kernel middleware generated into a project that
 installs `react-router-plugin` points at the route-level alternative in its own JSDoc.
 
-The frontend build runs on npm even when the server runs on Deno: Deno and Workers targets get a
+The frontend build runs on npm whatever runtime the server uses. Deno and Workers targets get a
 standalone `package.json` for Vite and React Router; Node and Bun get those dev dependencies merged
 into the manifest they already have.
 
