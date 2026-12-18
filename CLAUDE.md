@@ -1034,7 +1034,7 @@ here.
   documentation: the 30 V13/V12 rows, the CLI guide split into `docs/cli-*.md` pages with a trimmed
   CLI README, the database, messaging and auth READMEs split into guide pages, README sections
   ordered under a `check:docs` rule, a reworked `deployment.md` and a docs contents column on wide
-  screens) — complete (PR pending).
+  screens) — complete (PR #626).
 - **Milestone 143** (the `v0.13.0` smoke closeout, 294 rows in twenty-two letters, M143a–M143v) —
   complete with M143n.
 - **Next milestone** — the guarded fetch for user-supplied URLs and the webhooks example (branch
