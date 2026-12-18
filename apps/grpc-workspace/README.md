@@ -67,11 +67,14 @@ reason). In short:
 
 ## What the 0.14.0 additions show
 
-Both members configure the real OpenTelemetry provider:
-`TelemetryPlugin({ serviceName, exporter: 'console', sampling: { type: 'traceidratio', ratio: 1 }, baggage: { keys: ['region'] } })`
-— the console exporter prints every finished span to stdout — and each member's `package.json` adds
-the OpenTelemetry peers the plugin lazy-loads in exporter mode, as `setu add telemetry` installs
-them. orders also turns on `MetricsPlugin({ exemplars: true })` with one generated counter,
+Both members configure the real OpenTelemetry provider, choosing the exporter from the environment:
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` set ships spans to that collector over OTLP; without it,
+`NODE_ENV=production` — which a built member's `npm start` defaults to and the images set —
+configures no exporter, and any other `NODE_ENV`, which dev runs and the member tests use, runs the
+console exporter, which prints every finished span to stdout. Every exporter arm keeps the ratio-1
+trace-id-ratio sampling and the region-only baggage, and each member's `package.json` adds the
+OpenTelemetry peers the plugin lazy-loads in exporter mode, as `setu add telemetry` installs them.
+orders also turns on `MetricsPlugin({ exemplars: true })` with one generated counter,
 `orders_created_total`, observed in the create handler. The member tests
 (`pnpm --dir apps/grpc-workspace run test`) show, against a fake billing server:
 

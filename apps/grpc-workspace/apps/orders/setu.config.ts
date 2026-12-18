@@ -16,6 +16,7 @@ import { MessagingPlugin } from '@setu-ts/messaging-plugin';
 import { QueuePlugin } from '@setu-ts/queue-plugin';
 import { ResiliencePlugin } from '@setu-ts/resilience-plugin';
 import { TelemetryPlugin } from '@setu-ts/telemetry-plugin';
+import type { TelemetryPluginOptions } from '@setu-ts/telemetry-plugin';
 import { CqrsPlugin } from '@setu-ts/cqrs-plugin';
 import { EventsPlugin } from '@setu-ts/events-plugin';
 import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';
@@ -35,6 +36,44 @@ import {
   runtimeOptions,
   transportPlugins,
 } from './src/transport/index.ts';
+
+/**
+ * The telemetry options this process's environment chooses:
+ *
+ * - `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` names a collector: OTLP to it, so a
+ *   deployed pod ships its spans instead of printing them.
+ * - No endpoint outside production (`start:dev`, the workspace dev runner, the
+ *   tests): the console exporter, whose every finished span prints to stdout.
+ * - No endpoint in production (`npm start` defaults `NODE_ENV` to production,
+ *   the images set it): no exporter — noop mode, so the pod logs pure JSON.
+ *
+ * Every arm with an exporter carries the same sampling and baggage, so a
+ * caller carries its sampling decision and its allowed keys across the call
+ * whichever arm the process gets.
+ *
+ * @returns The options for this member's `TelemetryPlugin`
+ */
+export function telemetryOptions(): TelemetryPluginOptions {
+  const endpoint = process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
+  if (endpoint) {
+    return {
+      serviceName: 'orders',
+      exporter: 'otlp',
+      endpoint,
+      sampling: { type: 'traceidratio', ratio: 1 },
+      baggage: { keys: ['region'] },
+    };
+  }
+  if (process.env.NODE_ENV !== 'production') {
+    return {
+      serviceName: 'orders',
+      exporter: 'console',
+      sampling: { type: 'traceidratio', ratio: 1 },
+      baggage: { keys: ['region'] },
+    };
+  }
+  return {};
+}
 
 /**
  * Builds the application.
@@ -74,17 +113,15 @@ export function createApp(
       MessagingPlugin(messagingOptions()),
       QueuePlugin({ processors: [...QUEUE_PROCESSORS], ...queueOptions() }),
       ResiliencePlugin(),
-      // The console exporter runs the real OpenTelemetry provider: every
-      // finished span prints to stdout. Baggage is opt-in: only `region` is
-      // accepted, kept and propagated. The ratio applies to ROOT spans; a
-      // remote parent keeps its own decision, so an unsampled caller produces
-      // an unsampled request here.
-      TelemetryPlugin({
-        serviceName: 'orders',
-        exporter: 'console',
-        sampling: { type: 'traceidratio', ratio: 1 },
-        baggage: { keys: ['region'] },
-      }),
+      // telemetryOptions() chooses the exporter from the environment: OTLP to
+      // `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, the console exporter outside
+      // production — where every finished span prints to stdout — and none in
+      // production without an endpoint. Every exporter arm runs the real
+      // OpenTelemetry provider. Baggage is opt-in: only `region` is accepted,
+      // kept and propagated. The ratio applies to ROOT spans; a remote parent
+      // keeps its own decision, so an unsampled caller produces an unsampled
+      // request here.
+      TelemetryPlugin(telemetryOptions()),
       CqrsPlugin({ commandHandlers: COMMAND_HANDLERS, queryHandlers: QUERY_HANDLERS }),
       EventsPlugin({ handlers: EVENT_HANDLERS }),
       ServiceDiscoveryPlugin(discoveryOptions()),

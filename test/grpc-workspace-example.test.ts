@@ -35,7 +35,7 @@ const MAY_DIFFER: Readonly<Record<string, string>> = {
   'apps/orders/package.json':
     'as billing: framework ranges become workspace:^, the contracts library is linked, check is tsc only, lint names lint.config.js; the OpenTelemetry peers the console exporter needs, in dependencies as `setu add telemetry` installs them',
   'apps/billing/setu.config.ts':
-    'telemetry configured: the console exporter, ratio-1 trace-id-ratio sampling and region-only baggage, so a caller carries its sampling decision and its allowed keys across the call',
+    'telemetry configured with the exporter the environment chooses — OTLP to OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, the console exporter outside production, none in production without an endpoint — with ratio-1 trace-id-ratio sampling and region-only baggage in every exporter arm, so a caller carries its sampling decision and its allowed keys across the call',
   'apps/orders/setu.config.ts':
     "as billing's telemetry, plus exemplars on the metrics plugin, so a counter observed under a sampled request keeps its trace for the OpenMetrics scrape",
   'libs/contracts/package.json':
@@ -102,6 +102,8 @@ const ADDED: Readonly<Record<string, string>> = {
     'allowed W3C baggage crosses the call to billing, refused keys do not, and a sampled request carries its traceparent',
   'apps/orders/test/spans.test.ts':
     "an unsampled parent leaves no counter exemplar while a sampled one carries its trace_id, proved through the member's real console-exporter provider",
+  'apps/orders/test/telemetry-config.test.ts':
+    'the exporter the config chooses: a production NODE_ENV without an endpoint configures no exporter',
 };
 
 async function cli(args: readonly string[]): Promise<string> {
