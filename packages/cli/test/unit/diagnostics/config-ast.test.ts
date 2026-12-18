@@ -976,10 +976,16 @@ describe('the transportPlugins argument fact', () => {
       `${config("export const config = { plugins: [...transportPlugins()] };\nconst note = 'transportPlugins({ grpc: { a: 1 } })';")}`,
     ],
     [
-      'a same-named export of another module reads none',
-      'none',
+      'a same-named export of another module passing options reads some',
+      'some',
       "import { transportPlugins } from './other/module.ts';\n" +
         'export const config = { plugins: [...transportPlugins({ grpc: { a: 1 } })] };\n',
+    ],
+    [
+      'a same-named export of another module with no argument reads none',
+      'none',
+      "import { transportPlugins } from './other/module.ts';\n" +
+        'export const config = { plugins: [...transportPlugins()] };\n',
     ],
     [
       'a type-only import reads none',
@@ -988,9 +994,53 @@ describe('the transportPlugins argument fact', () => {
         'export const config = { plugins: [] };\n',
     ],
     [
-      'a call with no import binding reads none',
-      'none',
+      'a call with no import binding passing options reads some',
+      'some',
       'export const config = { plugins: [...transportPlugins({ grpc: { a: 1 } })] };\n',
+    ],
+    [
+      'the .js specifier of the transport module passing options reads some',
+      'some',
+      "import { transportPlugins } from './src/transport/index.js';\n" +
+        'export const config = { plugins: [...transportPlugins({ grpc: { a: 1 } })] };\n',
+    ],
+    [
+      'the directory specifier of the transport module passing options reads some',
+      'some',
+      "import { transportPlugins } from './src/transport';\n" +
+        'export const config = { plugins: [...transportPlugins({ grpc: { a: 1 } })] };\n',
+    ],
+    [
+      'the extensionless specifier of the transport module passing options reads some',
+      'some',
+      "import { transportPlugins } from './src/transport/index';\n" +
+        'export const config = { plugins: [...transportPlugins({ grpc: { a: 1 } })] };\n',
+    ],
+    [
+      'a const alias of the binding reads unknown',
+      'unknown',
+      "import { transportPlugins } from './src/transport/index.ts';\n" +
+        'const tp = transportPlugins;\n' +
+        'export const config = { plugins: [...transportPlugins(), ...tp({ grpc: { a: 1 } })] };\n',
+    ],
+    [
+      'a const alias with no argument call still reads unknown',
+      'unknown',
+      "import { transportPlugins } from './src/transport/index.ts';\n" +
+        'const tp = transportPlugins;\n' +
+        'export const config = { plugins: [...transportPlugins()] };\n',
+    ],
+    [
+      'a computed member keyed by the name reads unknown',
+      'unknown',
+      "import * as transport from './src/transport/index.ts';\n" +
+        'export const config = { plugins: [...transportPlugins(), ...transport["transportPlugins"]({ grpc: { a: 1 } })] };\n',
+    ],
+    [
+      'a dynamic import of the module reads unknown',
+      'unknown',
+      "const { transportPlugins } = await import('./src/transport/index.ts');\n" +
+        'export const config = { plugins: [...transportPlugins()] };\n',
     ],
     [
       'the first with-argument call decides, and a later one adds nothing',

@@ -161,9 +161,10 @@ describe('plugin commands against a real kernel application', () => {
   });
 
   it('a plugin command sees a value the project keeps in its dotenv file', async () => {
-    // A real project directory: the loader's default seam — Node's own
-    // `process.loadEnvFile` — reads the dotenv file from the real filesystem,
-    // and the real kernel application's runtime env is the process env.
+    // A real project directory: the loader reads the dotenv file through the
+    // filesystem seam and parses it with `util.parseEnv` — deliberately never
+    // Node's own `process.loadEnvFile` — and the real kernel application's
+    // runtime env is the process env.
     const workspace = fileURLToPath(new URL('../../../../', import.meta.url));
     await mkdir(`${workspace}.tmp`, { recursive: true });
     const dir = await mkdtemp(`${workspace}.tmp/plugin-commands-dotenv-`);
@@ -246,6 +247,68 @@ describe('plugin commands against a real kernel application', () => {
       expect(err.text()).toContain('Cannot read the envFilePath declaration from');
       expect(err.text()).toContain('no dotenv file was loaded');
     } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('still boots when .env is a symbolic link, with one line naming the file', async () => {
+    // The bounded regular-file reader the executable wires refuses a link at
+    // a dotenv file, but the refusal is that file's alone: one line names it,
+    // the values behind it are not loaded, and the command boots as before.
+    const workspace = fileURLToPath(new URL('../../../../', import.meta.url));
+    await mkdir(`${workspace}.tmp`, { recursive: true });
+    const dir = await mkdtemp(`${workspace}.tmp/plugin-commands-dotenv-link-`);
+    await writeFile(`${dir}/setu.config.ts`, 'export function createApp() {\n  return null;\n}\n');
+    await writeFile(`${dir}/real-dotenv`, 'SETU_GAP5_PROBE=from-link\n');
+    await symlink('real-dotenv', `${dir}/.env`);
+    // A pre-set value would win over the file, so the probe starts unset.
+    const saved = process.env['SETU_GAP5_PROBE'];
+    delete process.env['SETU_GAP5_PROBE'];
+    let seen: string | undefined;
+    const out = createRecorder();
+    const err = createRecorder();
+    const services = createNodeRuntimeServices();
+    try {
+      if (services.fs === undefined) throw new Error('Node provides a filesystem');
+      const code = await runCommandsListing(parseArgs([]), {
+        // The executable's process boundary wires the bounded reader; the test
+        // wires it the same way, so the link is refused here too.
+        fs: withRegularFileReads(services.fs),
+        cwd: dir,
+        log: out.sink,
+        error: err.sink,
+        loadApp: () =>
+          Promise.resolve({
+            createApp: () =>
+              createApplication({
+                plugins: [
+                  RuntimePlugin(),
+                  {
+                    name: 'env-probe',
+                    version: '0.1.0',
+                    register(ctx: IPluginContext): void {
+                      ctx.cli.register('gap5:env', () => {
+                        seen = ctx.services.get(CAPABILITIES.RUNTIME).env['SETU_GAP5_PROBE'];
+                      });
+                    },
+                  },
+                ],
+              }),
+          }),
+      });
+      expect(code, err.text()).toBe(0);
+      expect(out.text()).toContain('gap5:env');
+      expect(err.text()).toContain('Cannot read the dotenv file');
+      expect(err.text()).toContain('it was not loaded');
+      // The line names the dotenv file only: never the reader's own refusal
+      // text, which names the link's target.
+      expect(err.text()).not.toContain('symbolic link');
+      expect(err.text()).not.toContain('real-dotenv');
+      // The values behind the link never reach the environment the app sees.
+      expect(seen).toBeUndefined();
+    } finally {
+      if (saved === undefined) delete process.env['SETU_GAP5_PROBE'];
+      else process.env['SETU_GAP5_PROBE'] = saved;
       await rm(dir, { recursive: true, force: true });
     }
   });

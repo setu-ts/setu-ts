@@ -182,7 +182,11 @@ bootstrap hooks do run, so a database plugin connects and teardown is unconditio
 imports the configuration, `setu` loads the project's dotenv files — the paths `envFilePath`
 declares, in order, or `.env` when it declares none; none on Workers, whose `.dev.vars` Wrangler
 owns, and none on Deno when the configuration declares no dotenv file — so a value kept in them
-reaches the command, and a variable already set in the shell wins over every file:
+reaches the command, and a variable already set in the shell wins over every file. A dotenv file the
+CLI's bounded regular-file reader cannot read as text — a symbolic link, a file over 1 MiB, bytes
+that are not UTF-8 — is named once on stderr and not loaded, and the command continues without it
+(`setu client` loads the same files under the same rule); a filesystem failure, a permission error
+for one, still fails it:
 
 ```bash
 setu commands          # list what this project's plugins provide

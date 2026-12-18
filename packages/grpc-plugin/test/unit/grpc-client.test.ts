@@ -1016,7 +1016,12 @@ describe('GrpcClients', () => {
     const pending = call(client);
     c.close();
     release();
-    await expect(pending).rejects.toEqual(prefixedUnavailable('the gRPC client is closed'));
+    // The first rejection comes from `#transportFrom` — closed while
+    // connect-node still loads — and carries the refusal's brand from birth,
+    // like the `#attempt` site the second rejection exercises.
+    const closed: unknown = await pending.catch((e: unknown) => e);
+    expect(closed).toEqual(prefixedUnavailable('the gRPC client is closed'));
+    expect(retryHintOf(closed)).toEqual({ retryable: false });
     await expect(call(client)).rejects.toEqual(prefixedUnavailable('the gRPC client is closed'));
     expect(node.built).toHaveLength(0);
 

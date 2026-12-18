@@ -35,8 +35,13 @@
  * file win on Deno while keeping them on Node and Bun.
  *
  * A declared file the project has not created is skipped, not refused: the
- * generated dotenv file is gitignored, so a fresh clone has none. Any other
- * filesystem failure propagates, as it does everywhere else.
+ * generated dotenv file is gitignored, so a fresh clone has none. A file the
+ * bounded reader refuses as text — a symbolic link, a file over 1 MiB, bytes
+ * that are not UTF-8 — is that file's refusal alone: one line names it, the
+ * values it holds are not loaded, and the remaining declared files still
+ * load, because `loadApp` imports the project as before. A filesystem-level
+ * failure (an errno code — a permission error, for one) is the environment's,
+ * and propagates, as it does everywhere else.
  *
  * NOT exported from `src/index.ts`: internal command machinery, read by
  * [`commands/plugin-commands.ts`](../commands/plugin-commands.ts).
@@ -49,6 +54,7 @@ import type { IFileSystem } from '@setu-ts/common';
 
 import { configModulePath } from '../app-loader.ts';
 import { envFileDeclaration } from '../templates/env-file.ts';
+import { isFileSystemFailure } from './filesystem-errors.ts';
 import { escapeName } from './names.ts';
 import { joinPath, readExistingText } from './file-writer.ts';
 import { detectTargetRuntime } from './runtime-detector.ts';
@@ -83,6 +89,19 @@ function cannotReadDeclaration(configPath: string): string {
 }
 
 /**
+ * The one line a dotenv file the CLI cannot read produces — a symbolic link,
+ * a file over 1 MiB, bytes that are not UTF-8. It names the file and the
+ * outcome: never the file's contents, and never the reader's own refusal
+ * text, which names the link's target.
+ *
+ * @param path - The dotenv file's absolute path
+ * @returns The line for stderr
+ */
+function cannotReadDotenvFile(path: string): string {
+  return `Cannot read the dotenv file ${escapeName(path)}; it was not loaded.`;
+}
+
+/**
  * Reads the project's dotenv files into the process environment.
  *
  * Called before the config module is imported, so the declaration read from
@@ -97,8 +116,10 @@ function cannotReadDeclaration(configPath: string): string {
  * @throws {RuntimeMarkerUnreadableError} When a runtime marker's metadata
  *   cannot be inspected, so the runtime — and with it which files are read —
  *   is unknown
- * @throws {Error} When a declared dotenv file cannot be read for a reason
- *   other than absence
+ * @throws {Error} When a dotenv file cannot be read because the filesystem
+ *   fails — an errno code, a permission error for one. A read the bounded
+ *   reader refuses (a symbolic link, over 1 MiB, not UTF-8) is reported once
+ *   and that file is skipped, without refusing the command
  * @since 0.14.0
  */
 export async function loadProjectDotenv(
@@ -139,9 +160,21 @@ export async function loadProjectDotenv(
     const path = joinPath(dir, file);
     // A declared file the project has not created is skipped, not refused
     // (`readExistingText` answers `undefined` for absence): the dotenv file is
-    // gitignored, so a fresh clone has none. Any other read failure
-    // propagates, as every other filesystem failure does.
-    const text = await readExistingText(deps.fs, path);
+    // gitignored, so a fresh clone has none. A read the bounded reader refuses
+    // (a symbolic link, over 1 MiB, not UTF-8) is that file's refusal alone —
+    // one line names it, and the declared order continues with the next file —
+    // because `loadApp` imports the project as before. Only the read itself is
+    // classified this way: a filesystem-level failure (an errno code, matched
+    // by code and never by message text) is the environment's and propagates,
+    // as every other filesystem failure does.
+    let text: string | undefined;
+    try {
+      text = await readExistingText(deps.fs, path);
+    } catch (cause) {
+      if (isFileSystemFailure(cause)) throw cause;
+      deps.error(cannotReadDotenvFile(path));
+      continue;
+    }
     if (text === undefined) continue;
     // Assign only keys the environment does not already hold. Precedence is
     // decided here rather than delegated to `process.loadEnvFile`, whose

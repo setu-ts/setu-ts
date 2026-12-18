@@ -1,8 +1,8 @@
 /**
  * The dotenv loading plugin commands boot against: which files the
  * configuration's declaration selects, in which order, what the precedence
- * rule decides, and the lines an unreadable declaration or an unreadable
- * configuration produce.
+ * rule decides, and the lines an unreadable declaration, an unreadable
+ * configuration or an unreadable dotenv file produce.
  *
  * @module
  */
@@ -175,7 +175,44 @@ describe('dotenv selection', () => {
     expect(noDotenv.stderr).toEqual([]);
   });
 
+  it('skips a dotenv file a bounded-reader refusal rejects, and reads the next declared file', async () => {
+    // Each row is one shape the bounded regular-file reader refuses, as the
+    // production wiring (`withRegularFileReads`) rejects it: a link, a file
+    // over 1 MiB, bytes that are not UTF-8. None carries an errno code, so
+    // none is a filesystem failure — the refusal is that file's alone: one
+    // line names it, the values behind it are not loaded, and the declared
+    // order continues, the second file's values proving the run went on.
+    const refusals: readonly Error[] = [
+      new Error('/app/first.env: is a symbolic link; Setu does not read through links'),
+      new Error('/app/first.env: expected a regular file at most 1 MiB'),
+      Object.assign(new TypeError('The encoded data is not valid to decode'), {
+        code: 'ERR_ENCODING_INVALID_ENCODED_DATA',
+      }),
+    ];
+    for (const refusal of refusals) {
+      const fs = createFakeFs({ ...NODE_PROJECT, [CONFIG]: CONFIG_TWO_PATHS, ...DOTENV_FILES });
+      fs.readRegularFile = (path) =>
+        path === '/app/first.env'
+          ? Promise.reject(refusal)
+          : Promise.resolve(new TextEncoder().encode(fs.read(path)));
+      const err = createRecorder();
+      const env: Record<string, string | undefined> = {};
+      await loadProjectDotenv({ fs, error: err.sink, env }, '/app', undefined);
+      expect(err.lines, refusal.message).toEqual([
+        'Cannot read the dotenv file /app/first.env; it was not loaded.',
+      ]);
+      expect(env, refusal.message).toEqual({
+        FROM: 'second-env',
+        SHARED: 'from-second',
+        SECOND_ONLY: 'second',
+      });
+    }
+  });
+
   it('propagates a stat failure that is not a missing path', async () => {
+    // An errno failure, matched by code and never by message text, is the
+    // environment's and not the bounded reader's refusal class: it propagates,
+    // as every other filesystem failure does.
     const fs = createFakeFs({ ...NODE_PROJECT, [CONFIG]: CONFIG_ABSENT });
     const stat = fs.stat.bind(fs);
     fs.stat = (path) => {

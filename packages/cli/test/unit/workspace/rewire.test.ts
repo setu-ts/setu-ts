@@ -460,7 +460,7 @@ describe('setu workspace rpc', () => {
       'passes options to transportPlugins(), which the regenerated module will no longer take',
     );
     expect(refused.err).toMatch(/setu\.config\.ts:\d+ — passes options/);
-    expect(refused.err).toContain('the argument must be removed');
+    expect(refused.err).toContain('remove the argument from the transportPlugins() call');
     // Nothing was written: the member still serves gRPC.
     expect(ws.fs.projectWrites.length).toBe(before);
 
@@ -505,6 +505,112 @@ describe('setu workspace rpc', () => {
     const refused = await ws.run(['workspace', 'rpc', 'orders', 'http']);
     expect(refused.code).toBe(1);
     expect(refused.err).toMatch(/setu\.config\.ts:\d+ — passes options to transportPlugins\(\)/);
+  });
+
+  // The check fails closed: the specifier Bun resolves the module by may be
+  // the .js, extensionless or directory form, and any use it cannot follow —
+  // a const alias, a computed member, a dynamic import — refuses like an
+  // argument would. Over-refusal is safe; --force carries the switch.
+  for (const [label, specifier] of [
+    ['a .js specifier', './src/transport/index.js'],
+    ['a directory specifier', './src/transport'],
+  ] as const) {
+    it(`refuses ${label} of the transport module passing options`, async () => {
+      const ws = await workspace({ members: [['orders', 'microservice', 'grpc']] });
+      const config = ws.read('apps/orders/setu.config.ts');
+      await ws.write(
+        'apps/orders/setu.config.ts',
+        config
+          .replace("from './src/transport/index.ts';", `from '${specifier}';`)
+          .replace(
+            '...transportPlugins(),',
+            '...transportPlugins(),\n      ...transportPlugins({ grpc: { clientInterceptors: [log] } }),',
+          ),
+      );
+      const refused = await ws.run(['workspace', 'rpc', 'orders', 'http']);
+      expect(refused.code, refused.err).toBe(1);
+      expect(refused.err).toMatch(/setu\.config\.ts:\d+ — passes options to transportPlugins\(\)/);
+    });
+  }
+
+  it('refuses a const alias of transportPlugins passing options', async () => {
+    const ws = await workspace({ members: [['orders', 'microservice', 'grpc']] });
+    const config = ws.read('apps/orders/setu.config.ts');
+    await ws.write(
+      'apps/orders/setu.config.ts',
+      config
+        .replace(
+          'export function createApp',
+          'const tp = transportPlugins;\n\nexport function createApp',
+        )
+        .replace(
+          '...transportPlugins(),',
+          '...transportPlugins(),\n      ...tp({ grpc: { clientInterceptors: [log] } }),',
+        ),
+    );
+    const refused = await ws.run(['workspace', 'rpc', 'orders', 'http']);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain('could not be parsed to check whether its');
+  });
+
+  it('refuses a computed member access named transportPlugins passing options', async () => {
+    const ws = await workspace({ members: [['orders', 'microservice', 'grpc']] });
+    const config = ws.read('apps/orders/setu.config.ts');
+    await ws.write(
+      'apps/orders/setu.config.ts',
+      config
+        .replace(
+          "} from './src/transport/index.ts';",
+          "} from './src/transport/index.ts';\nimport * as transport from './src/transport/index.ts';",
+        )
+        .replace(
+          '...transportPlugins(),',
+          '...transportPlugins(),\n      ...transport["transportPlugins"]({ grpc: { clientInterceptors: [log] } }),',
+        ),
+    );
+    const refused = await ws.run(['workspace', 'rpc', 'orders', 'http']);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain('could not be parsed to check whether its');
+  });
+
+  it('refuses a dynamic import of the transport module passing options', async () => {
+    const ws = await workspace({ members: [['orders', 'microservice', 'grpc']] });
+    const config = ws.read('apps/orders/setu.config.ts');
+    await ws.write(
+      'apps/orders/setu.config.ts',
+      config
+        .replace(
+          'export function createApp',
+          "const { transportPlugins: dynamic } = await import('./src/transport/index.ts');\n\nexport function createApp",
+        )
+        .replace(
+          '...transportPlugins(),',
+          '...transportPlugins(),\n      ...dynamic({ grpc: { clientInterceptors: [log] } }),',
+        ),
+    );
+    // The switch does not go ahead: the tolerant mask cannot classify
+    // `import(`, so the missing-call guard refuses first, and the parse-tree
+    // fact itself reads `unknown` for the shape (pinned in the config-ast
+    // tests). Both guards fail closed.
+    const refused = await ws.run(['workspace', 'rpc', 'orders', 'http']);
+    expect(refused.code).toBe(1);
+  });
+
+  it('refuses a src file that mentions transportPlugins, and --force goes ahead', async () => {
+    const ws = await workspace({ members: [['orders', 'microservice', 'grpc']] });
+    // The config itself is clean; the plugins are composed in src instead.
+    await ws.write(
+      'apps/orders/src/plugins.ts',
+      "import { transportPlugins } from '../transport/index.ts';\nexport const extra = transportPlugins({ grpc: { clientInterceptors: [log] } });\n",
+    );
+    const refused = await ws.run(['workspace', 'rpc', 'orders', 'http']);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toMatch(
+      /apps\/orders\/src\/plugins\.ts:\d+ — mentions transportPlugins\(\)/,
+    );
+    const forced = await ws.run(['workspace', 'rpc', 'orders', 'http', '--force']);
+    expect(forced.code, forced.err).toBe(0);
+    expect(ws.read('apps/orders/src/transport/index.ts')).not.toContain('GrpcPlugin');
   });
 
   it('does not refuse transportPlugins named inside a string or a comment', async () => {
