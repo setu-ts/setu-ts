@@ -1151,6 +1151,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **cli** (#PENDING) — `setu commands`, plugin commands and `setu client` load the project's dotenv
+  files — the configuration's `envFilePath` paths in order, or `.env` when it declares none; none on
+  Workers or on a Deno project that declares no dotenv file — before booting; a shell value wins and
+  an earlier declared file beats a later one
 - **common, resilience-plugin, grpc-plugin** (#PENDING) — gRPC client errors carry a retry hint
   (`RETRY_HINT`, `RetryHint`, `withRetryHint`, `retryHintOf` in `@setu-ts/common`), and the default
   retry predicate reads it first, so a gRPC caller fault such as `NOT_FOUND` is no longer repeated

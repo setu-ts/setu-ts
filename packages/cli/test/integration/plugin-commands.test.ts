@@ -11,9 +11,13 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { createApplication } from '@setu-ts/kernel';
-import { RuntimePlugin } from '@setu-ts/runtime';
+import { createNodeRuntimeServices, RuntimePlugin } from '@setu-ts/runtime';
+import { CAPABILITIES } from '@setu-ts/common';
 import type { IApplication, IPlugin, IPluginContext } from '@setu-ts/common';
+import { withRegularFileReads } from '../../src/utils/node-regular-file.ts';
 import { createFakeFs, createRecorder } from '../fixtures/fake-fs.ts';
 import { parseArgs } from '../../src/args.ts';
 import { dispatchPluginCommand, runCommandsListing } from '../../src/commands/plugin-commands.ts';
@@ -154,5 +158,95 @@ describe('plugin commands against a real kernel application', () => {
     });
     expect(code).toBe(1);
     expect(err.text().toLowerCase()).toContain('runtime');
+  });
+
+  it('a plugin command sees a value the project keeps in its dotenv file', async () => {
+    // A real project directory: the loader's default seam — Node's own
+    // `process.loadEnvFile` — reads the dotenv file from the real filesystem,
+    // and the real kernel application's runtime env is the process env.
+    const workspace = fileURLToPath(new URL('../../../../', import.meta.url));
+    await mkdir(`${workspace}.tmp`, { recursive: true });
+    const dir = await mkdtemp(`${workspace}.tmp/plugin-commands-dotenv-`);
+    await writeFile(`${dir}/setu.config.ts`, 'export function createApp() {\n  return null;\n}\n');
+    await writeFile(`${dir}/.env`, 'SETU_GAP5_PROBE=from-dotenv\n');
+    // A pre-set value would win over the file, so the probe starts unset.
+    const saved = process.env['SETU_GAP5_PROBE'];
+    delete process.env['SETU_GAP5_PROBE'];
+    let seen: string | undefined;
+    const out = createRecorder();
+    const err = createRecorder();
+    const services = createNodeRuntimeServices();
+    try {
+      if (services.fs === undefined) throw new Error('Node provides a filesystem');
+      const code = await dispatchPluginCommand('gap5:env', parseArgs([]), {
+        fs: services.fs,
+        cwd: dir,
+        log: out.sink,
+        error: err.sink,
+        // The seam returns a module whose factory builds a REAL application.
+        loadApp: () =>
+          Promise.resolve({
+            createApp: () =>
+              createApplication({
+                plugins: [
+                  RuntimePlugin(),
+                  {
+                    name: 'env-probe',
+                    version: '0.1.0',
+                    register(ctx: IPluginContext): void {
+                      ctx.cli.register('gap5:env', () => {
+                        seen = ctx.services.get(CAPABILITIES.RUNTIME).env['SETU_GAP5_PROBE'];
+                      });
+                    },
+                  },
+                ],
+              }),
+          }),
+      });
+      expect(code, err.text()).toBe(0);
+      expect(seen).toBe('from-dotenv');
+    } finally {
+      if (saved === undefined) delete process.env['SETU_GAP5_PROBE'];
+      else process.env['SETU_GAP5_PROBE'] = saved;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('still boots when setu.config.ts is a symbolic link, with one line about the dotenv declaration', async () => {
+    // The CLI's bounded regular-file reader refuses a link, but `loadApp`
+    // imports the configuration as before: the loader reports the unknown
+    // declaration once on stderr and the command runs.
+    const workspace = fileURLToPath(new URL('../../../../', import.meta.url));
+    await mkdir(`${workspace}.tmp`, { recursive: true });
+    const dir = await mkdtemp(`${workspace}.tmp/plugin-commands-symlink-`);
+    await writeFile(`${dir}/real-config.ts`, 'export function createApp() {\n  return null;\n}\n');
+    await symlink('real-config.ts', `${dir}/setu.config.ts`);
+    const out = createRecorder();
+    const err = createRecorder();
+    const services = createNodeRuntimeServices();
+    try {
+      if (services.fs === undefined) throw new Error('Node provides a filesystem');
+      const code = await runCommandsListing(parseArgs([]), {
+        // The executable's process boundary wires the bounded reader; the test
+        // wires it the same way, so the link is refused here too.
+        fs: withRegularFileReads(services.fs),
+        cwd: dir,
+        log: out.sink,
+        error: err.sink,
+        loadApp: () =>
+          Promise.resolve({
+            createApp: () =>
+              createApplication({
+                plugins: [RuntimePlugin(), commandPlugin('db', ['db:migrate'])],
+              }),
+          }),
+      });
+      expect(code, err.text()).toBe(0);
+      expect(out.text()).toContain('db:migrate');
+      expect(err.text()).toContain('Cannot read the envFilePath declaration from');
+      expect(err.text()).toContain('no dotenv file was loaded');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
