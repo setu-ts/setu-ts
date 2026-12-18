@@ -2,7 +2,11 @@
 
 This application co-hosts a normal HTTP health route with `GrpcPlugin` and a descriptor-backed Echo
 service on one application. `src/modules/echo/echo.proto` is the readable source of the committed
-descriptor set in `echo.descriptor.ts`; no code-generation step is required.
+descriptor set in `echo.descriptor.ts`; no code-generation step is required. The service is declared
+with the decorator plugin's data decorators: `EchoService` carries `@GrpcService(ECHO_SERVICE)` and
+one `@GrpcMethod()` per procedure, and `DecoratorPlugin({ ingress: [EchoService] })` hands the bound
+instance to `GrpcPlugin` as the same `addService(definition, implementation)` call the functional
+`services` entry makes.
 
 ```bash
 pnpm --dir apps/grpc run start
@@ -17,8 +21,9 @@ curl -X POST localhost:5000/example.EchoService/Echo -H 'content-type: applicati
 
 The second request is a Connect unary call with a JSON body; it answers `{"response":"echo: hi"}`.
 
-Its smoke check sends a real Connect JSON RPC through the plugin's interception seam and verifies
-the decoded Echo response alongside the ordinary HTTP route.
+Its smoke check sends real Connect JSON RPCs through the plugin's interception seam — `Echo` and
+`Ping`, the two procedures the functional form served — and verifies the decoded responses alongside
+the ordinary HTTP route.
 
 `src/modules/index.ts` and `src/modules/echo/index.ts` are CLI-owned module indexes, called through
 `registerModules(app.router, app.services)`. The CLI has no gRPC-service schematic; the existing

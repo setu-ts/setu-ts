@@ -1,7 +1,7 @@
 import { CAPABILITIES } from '@setu-ts/common';
 import type { IMultiTenancyService, IRequestContext, ITenantRepository } from '@setu-ts/common';
 
-/** A note, stored in the partition of the tenant that wrote it. */
+/** A note, stored in the database of the tenant that wrote it. */
 export interface Note {
   readonly id: string;
   readonly text: string;

@@ -74,7 +74,12 @@ export function createApp(
       MessagingPlugin(messagingOptions()),
       QueuePlugin({ processors: [...QUEUE_PROCESSORS], ...queueOptions() }),
       ResiliencePlugin(),
-      TelemetryPlugin(),
+      // Baggage is opt-in: only `region` is accepted, kept and propagated.
+      TelemetryPlugin({
+        serviceName: 'billing',
+        sampling: { type: 'traceidratio', ratio: 1 },
+        baggage: { keys: ['region'] },
+      }),
       CqrsPlugin({ commandHandlers: COMMAND_HANDLERS, queryHandlers: QUERY_HANDLERS }),
       EventsPlugin({ handlers: EVENT_HANDLERS }),
       ServiceDiscoveryPlugin(discoveryOptions()),

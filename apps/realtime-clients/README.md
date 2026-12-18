@@ -17,9 +17,16 @@ To watch the stream yourself, send the demo bearer token the SSE route checks (`
 curl -N localhost:3400/events -H 'authorization: Bearer smoke-token'
 ```
 
-`src/plugins/index.ts` is the CLI-owned `GENERATED_PLUGINS` barrel for `IdleSocketPlugin`. The
-`events` module and `src/modules/index.ts` use generated registrars; `setu.config.ts` calls
-`registerModules(app.router, app.services)` and spreads the plugin barrel.
+`src/plugins/index.ts` is the CLI-owned `GENERATED_PLUGINS` barrel for `ChatGatewayPlugin` and
+`IdleSocketPlugin`. The `events` module and `src/modules/index.ts` use generated registrars;
+`setu.config.ts` calls `registerModules(app.router, app.services)` and spreads the plugin barrel.
+
+`ChatGatewayPlugin` registers `/ws/chat` with a named-event table: a frame carrying
+`{ event: 'chat.send', data: { text }, id }` is answered with the handler's value as `{ id, data }`,
+and an unknown event with a valid id gets `{ id, error: { status: 404, title } }`. The SDK client's
+`request('chat.send', x)` resolves with that acknowledgement's data, and the same gateway check runs
+on every runtime the smoke drives — this Node process, plain Node with type stripping, Bun, and
+workerd.
 
 Read the [example deep dive](../../docs/examples.md#realtime-clients) for the concept and source
 walkthrough.

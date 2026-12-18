@@ -533,6 +533,9 @@ importers:
 
   apps/database:
     dependencies:
+      '@setu-ts/audit-plugin':
+        specifier: workspace:^
+        version: link:../../packages/audit-plugin
       '@setu-ts/common':
         specifier: workspace:^
         version: link:../../packages/common
@@ -560,15 +563,24 @@ importers:
 
   apps/di-decorators:
     dependencies:
+      '@setu-ts/cache-plugin':
+        specifier: workspace:^
+        version: link:../../packages/cache-plugin
       '@setu-ts/common':
         specifier: workspace:^
         version: link:../../packages/common
+      '@setu-ts/database-plugin':
+        specifier: workspace:^
+        version: link:../../packages/database-plugin
       '@setu-ts/decorator-plugin':
         specifier: workspace:^
         version: link:../../packages/decorator-plugin
       '@setu-ts/di-plugin':
         specifier: workspace:^
         version: link:../../packages/di-plugin
+      '@setu-ts/exceptions':
+        specifier: workspace:^
+        version: link:../../packages/exceptions
       '@setu-ts/kernel':
         specifier: workspace:^
         version: link:../../packages/kernel
@@ -841,6 +853,9 @@ importers:
       '@connectrpc/connect-web':
         specifier: ^2.2.0
         version: 2.3.0(@bufbuild/protobuf@2.17.0)(@connectrpc/connect@2.3.0(@bufbuild/protobuf@2.17.0))
+      '@setu-ts/decorator-plugin':
+        specifier: workspace:^
+        version: link:../../packages/decorator-plugin
       '@setu-ts/grpc-plugin':
         specifier: workspace:^
         version: link:../../packages/grpc-plugin
@@ -1054,6 +1069,18 @@ importers:
       '@eslint/js':
         specifier: ^10.0.1
         version: 10.0.1(eslint@10.12.0(jiti@2.7.0)(supports-color@10.2.2))
+      '@opentelemetry/api':
+        specifier: ~1.10.0
+        version: 1.10.0
+      '@opentelemetry/context-async-hooks':
+        specifier: ^3.1.2
+        version: 3.1.2(@opentelemetry/api@1.10.0)
+      '@opentelemetry/resources':
+        specifier: ^3.1.2
+        version: 3.1.2(@opentelemetry/api@1.10.0)
+      '@opentelemetry/sdk-trace':
+        specifier: ^3.1.2
+        version: 3.1.2(@opentelemetry/api@1.10.0)
       '@setu-ts/cli':
         specifier: workspace:^
         version: link:../../../../packages/cli
@@ -1221,6 +1248,9 @@ importers:
       '@setu-ts/common':
         specifier: workspace:^
         version: link:../../packages/common
+      '@setu-ts/database-plugin':
+        specifier: workspace:^
+        version: link:../../packages/database-plugin
       '@setu-ts/kernel':
         specifier: workspace:^
         version: link:../../packages/kernel

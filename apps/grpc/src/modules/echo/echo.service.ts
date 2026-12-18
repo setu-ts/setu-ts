@@ -1,8 +1,9 @@
 import * as protobuf from '@bufbuild/protobuf';
 import * as wkt from '@bufbuild/protobuf/wkt';
 import * as connect from '@connectrpc/connect';
+import { GrpcMethod, GrpcService } from '@setu-ts/decorator-plugin';
 import { adaptConnectModule } from '@setu-ts/grpc-plugin';
-import type { GrpcPluginOptions, GrpcServiceDefinition } from '@setu-ts/grpc-plugin';
+import type { GrpcServiceDefinition } from '@setu-ts/grpc-plugin';
 import { ECHO_DESCRIPTOR_BASE64 } from './echo.descriptor.ts';
 
 /** The Connect runtime the plugin serves through, assembled from the installed packages. */
@@ -17,13 +18,21 @@ if (echoService === undefined) {
 /** The `example.EchoService` descriptor, shared by the server and the client. */
 export const ECHO_SERVICE: GrpcServiceDefinition = echoService as GrpcServiceDefinition;
 
-type GrpcServiceRegistration = NonNullable<GrpcPluginOptions['services']>[number];
+/**
+ * The server-side implementation of `example.EchoService`, declared with the
+ * data decorators instead of the functional `services` entry. `DecoratorPlugin`
+ * binds one instance in its `ingress` list and hands it to `GrpcPlugin` as the
+ * same `addService(definition, implementation)` call the functional form makes.
+ */
+@GrpcService(ECHO_SERVICE)
+export class EchoService {
+  @GrpcMethod()
+  echo(request: { message: string }): { response: string } {
+    return { response: `echo: ${request.message}` };
+  }
 
-/** The server-side implementation of `example.EchoService`. */
-export const echoServiceRegistration: GrpcServiceRegistration = {
-  definition: ECHO_SERVICE,
-  implementation: {
-    echo: (request: { message: string }) => ({ response: `echo: ${request.message}` }),
-    ping: () => ({ pong: true }),
-  },
-};
+  @GrpcMethod()
+  ping(): { pong: boolean } {
+    return { pong: true };
+  }
+}

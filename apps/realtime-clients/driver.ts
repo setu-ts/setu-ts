@@ -1,7 +1,11 @@
 // A relative source import, not `@setu-ts/sdk`: this file also runs under
 // plain Node and Bun with type stripping, which do not resolve workspace paths.
-import { createRealtimeClient, createSseClient } from '../../packages/sdk/src/index.ts';
-import { IDLE_SOCKET_PATH, SMOKE_TOKEN } from './src/contract.ts';
+import {
+  createRealtimeClient,
+  createSseClient,
+  RealtimeAckError,
+} from '../../packages/sdk/src/index.ts';
+import { CHAT_SOCKET_PATH, IDLE_SOCKET_PATH, SMOKE_TOKEN } from './src/contract.ts';
 
 const wait = (milliseconds: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -71,8 +75,56 @@ async function checkIdleSocket(baseUrl: string): Promise<void> {
   }
 }
 
+/** Whether `value` is the `{ received }` acknowledgement `chat.send` returns. */
+function isChatReply(value: unknown): value is { readonly received: string } {
+  if (typeof value !== 'object' || value === null) return false;
+  return typeof (value as Record<string, unknown>)['received'] === 'string';
+}
+
+/** Checks the gateway's named events: an ack reply, and a 404 for an unknown event. */
+async function checkChatGateway(baseUrl: string): Promise<void> {
+  let opened: () => void = () => {};
+  const open = new Promise<void>((resolve) => {
+    opened = resolve;
+  });
+  const client = createRealtimeClient({
+    url: baseUrl.replace(/^http/, 'ws') + CHAT_SOCKET_PATH,
+    parse: (data) => data,
+    reconnect: { maxAttempts: 0 },
+    onMessage: () => {},
+    onStateChange: (state) => {
+      if (state === 'open') opened();
+    },
+  });
+  try {
+    await Promise.race([
+      open,
+      wait(2_000).then(() => Promise.reject(new Error('The chat client did not connect.'))),
+    ]);
+
+    // `request` writes the frame with an id and resolves with the handler's
+    // value once the server's acknowledgement answers it.
+    const reply = await client.request('chat.send', { text: 'hello gateway' });
+    if (!isChatReply(reply) || reply.received !== 'hello gateway') {
+      throw new Error(`chat.send answered ${JSON.stringify(reply)}.`);
+    }
+
+    // An unknown event carrying a valid id gets the gateway's 404 error reply.
+    const refusal = await client.request('chat.unknown', {}).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    if (!(refusal instanceof RealtimeAckError) || refusal.status !== 404) {
+      throw new Error(`chat.unknown answered ${String(refusal)}, not a 404 error reply.`);
+    }
+  } finally {
+    client.close();
+  }
+}
+
 /** Drives both SDK clients against the real server, from Node, Bun or workerd. */
 export async function exerciseRealtimeClients(baseUrl: string): Promise<void> {
   await checkSseClient(baseUrl);
   await checkIdleSocket(baseUrl);
+  await checkChatGateway(baseUrl);
 }

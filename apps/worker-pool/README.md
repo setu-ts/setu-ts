@@ -12,7 +12,9 @@ in `src/tasks/` share that slot: `spin.task.ts` does CPU-bound work off the even
 
 The smoke checks main-thread timer progress during a 300 ms spin, completion of a second module
 before the spin queue drains, shared-buffer writes visible to the caller, an unchanged ArrayBuffer
-control, and the budget reported through `/health`.
+control, a transferred ArrayBuffer — `pool.run(task, input, { transfer: [buf] })` detaches the
+listed buffer in the caller, so its `byteLength` is 0 afterwards — and the budget reported through
+`/health`.
 
 Wait for the task promise to settle before reading shared memory. A timeout kills the worker and may
 leave a partial write; concurrent access requires an Atomics protocol.
