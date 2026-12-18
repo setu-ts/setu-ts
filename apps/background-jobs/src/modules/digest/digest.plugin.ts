@@ -19,13 +19,22 @@ import type {
 import { PIPELINE_LOG, createPipelineLog } from './digest.service.ts';
 
 /** Batch ceiling: one digest is written per five completed imports. */
-export const DIGEST_BATCH_SIZE = 5;
+const DIGEST_BATCH_SIZE = 5;
 
 /**
  * Longest a partial batch waits. A minute is well past any smoke's burst, so
  * five imports settle as exactly one batch of five.
  */
-export const DIGEST_MAX_WAIT_MS = 60_000;
+const DIGEST_MAX_WAIT_MS = 60_000;
+
+/** Options for {@linkcode DigestPlugin}. */
+export interface DigestPluginOptions {
+  /**
+   * The broker the application configured, named only when batch consumption
+   * is unavailable. The plugin cannot read it from the broker instance.
+   */
+  readonly broker: string;
+}
 
 /**
  * Registers the digest worker.
@@ -34,9 +43,10 @@ export const DIGEST_MAX_WAIT_MS = 60_000;
  * then, and no HTTP request can reach the queue before startup finishes, so no
  * completion is missed.
  *
+ * @param options - The configured broker's name
  * @returns The plugin
  */
-export function DigestPlugin(): IPlugin {
+export function DigestPlugin(options: DigestPluginOptions): IPlugin {
   return {
     name: 'digest-worker',
     version: '0.1.0',
@@ -50,7 +60,7 @@ export function DigestPlugin(): IPlugin {
         const broker = ctx.services.get(CAPABILITIES.MESSAGING);
 
         if (broker.subscribeBatch === undefined) {
-          throw new BatchConsumptionUnsupportedError('memory');
+          throw new BatchConsumptionUnsupportedError(options.broker);
         }
         await broker.subscribeBatch<ImportCompleted>(
           IMPORT_COMPLETED_TOPIC,
@@ -64,7 +74,11 @@ export function DigestPlugin(): IPlugin {
         );
 
         await broker.subscribe<ImportReminder>(IMPORT_REMINDER_TOPIC, (reminder) => {
-          log.recordReminder({ importId: reminder.importId, deliveredAt: ctx.runtime.now() });
+          log.recordReminder({
+            importId: reminder.importId,
+            publishedAt: reminder.publishedAt,
+            deliveredAt: ctx.runtime.now(),
+          });
         });
 
         await broker.subscribe<ImportProgressEvent>(IMPORT_PROGRESS_TOPIC, (event) => {

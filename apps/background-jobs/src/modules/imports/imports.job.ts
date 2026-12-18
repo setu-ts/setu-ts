@@ -27,7 +27,7 @@ export const REMINDER_DELAY_MS = 1_000;
 export const IMPORT_LIMITER = Object.freeze({ max: 2, durationMs: 300 });
 
 /** The default attempt timeout, in milliseconds; a job may set its own. */
-export const IMPORT_TIMEOUT_MS = 30_000;
+const IMPORT_TIMEOUT_MS = 30_000;
 
 /** The progress steps one import reports. */
 const IMPORT_STEPS = 4;
@@ -66,6 +66,12 @@ export interface ImportReminder {
   readonly importId: string;
   /** The owner to remind. */
   readonly owner: string;
+  /**
+   * When the import published it, on the runtime clock. The broker arms its
+   * delay after this reading, so a delivery earlier than `publishedAt +
+   * delayMs` would mean the delay was not honoured.
+   */
+  readonly publishedAt: number;
 }
 
 /** One progress event, as published on {@link IMPORT_PROGRESS_TOPIC}. */
@@ -122,7 +128,7 @@ export function createImportProcessor(
         });
         await broker.publish<ImportReminder>(
           IMPORT_REMINDER_TOPIC,
-          { importId: job.id, owner: data.owner },
+          { importId: job.id, owner: data.owner, publishedAt: runtime.now() },
           { delayMs: REMINDER_DELAY_MS },
         );
         await notifier.send({

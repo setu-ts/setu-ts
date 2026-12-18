@@ -9,7 +9,14 @@ import { CAPABILITIES } from '@setu-ts/common';
 import type { IStorage } from '@setu-ts/common';
 import type { IKernelApplication } from '@setu-ts/kernel';
 import { createApp } from './setu.config.ts';
+import type { PipelineSnapshot } from './src/modules/digest/digest.service.ts';
 import { IMPORT_LIMITER, REMINDER_DELAY_MS } from './src/modules/imports/imports.job.ts';
+import type { ImportProgress } from './src/modules/imports/imports.job.ts';
+import {
+  IMPORT_KEY_HEADER,
+  UPLOAD_LIMIT_BYTES,
+  importObjectKey,
+} from './src/modules/imports/imports.upload.ts';
 
 /** The demo owner every request names in `x-user`. */
 const OWNER = 'ada';
@@ -26,23 +33,6 @@ interface JobView {
   readonly finishedAt?: string;
 }
 
-/** One progress value an import wrote. */
-interface ProgressView {
-  readonly startedAt: number;
-  readonly step: number;
-}
-
-/** What `GET /digests` serves. */
-interface PipelineView {
-  readonly digests: readonly { readonly size: number; readonly importIds: readonly string[] }[];
-  readonly reminders: readonly { readonly importId: string; readonly deliveredAt: number }[];
-  readonly progress: readonly {
-    readonly importId: string;
-    readonly progress: unknown;
-    readonly at: number;
-  }[];
-}
-
 /** What `GET /inbox` serves. */
 interface InboxView {
   readonly unread: number;
@@ -53,6 +43,7 @@ interface InboxView {
 interface UploadView {
   readonly id: string;
   readonly objectKey: string;
+  readonly bytes: number;
 }
 
 /** Runs one case against a fresh application, then stops it. */
@@ -78,7 +69,7 @@ function bytes(text: string): Uint8Array {
  * @param body - The object bytes
  * @param query - Demo queue controls: `workMs`, `priority`, `timeoutMs`
  * @param owner - The `x-user` header
- * @returns The job id and where the bytes were stored
+ * @returns The job id, where the bytes were stored and how many were stored
  */
 async function upload(
   app: IKernelApplication,
@@ -107,10 +98,10 @@ async function job(app: IKernelApplication, id: string): Promise<JobView> {
 }
 
 /** Reads what the digest worker has seen. */
-async function pipeline(app: IKernelApplication): Promise<PipelineView> {
+async function pipeline(app: IKernelApplication): Promise<PipelineSnapshot> {
   const response = await app.inject({ method: 'GET', url: '/digests' });
   assert.equal(response.statusCode, 200, response.body ?? undefined);
-  return response.json<PipelineView>();
+  return response.json<PipelineSnapshot>();
 }
 
 /** Reads one user's inbox. */
@@ -132,7 +123,7 @@ function finishedAt(view: JobView): number {
 }
 
 /** Narrows a job's progress to the object every import writes. */
-function progressOf(view: JobView): ProgressView {
+function progressOf(view: JobView): ImportProgress {
   const progress = view.progress;
   if (typeof progress !== 'object' || progress === null || Array.isArray(progress)) {
     throw new Error(`expected object progress, got ${JSON.stringify(progress)}`);
@@ -185,13 +176,15 @@ async function eventually<T>(
 }
 
 describe('background jobs example', () => {
-  it('streams an upload into storage and reads it back byte-identical', async () => {
+  it('stores a streamed upload and reads it back byte-identical', async () => {
     await withApp(async (app) => {
       const body = bytes('first line\nsecond line: ünïcode\n');
-      const { objectKey } = await upload(app, body);
+      const { objectKey, bytes: stored } = await upload(app, body);
 
+      // The HTTP answer reports what the handler stored...
+      assert.equal(stored, body.byteLength);
+      // ...and storage holds exactly those bytes.
       const storage = app.services.get<IStorage>(CAPABILITIES.STORAGE);
-
       assert.equal(await storage.exists(objectKey), true);
       assert.deepEqual(await storage.get(objectKey), body);
     });
@@ -325,18 +318,32 @@ describe('background jobs example', () => {
       assert.equal(observed.digests.length, 1);
       assert.equal(observed.digests[0].size, 5);
       assert.equal(observed.digests[0].importIds.length, 5);
+      // The onProgress forwarding reaches its subscriber too.
+      assert.ok(observed.progress.length > 0);
+      assert.ok(
+        observed.progress.every(
+          (event) => typeof event.importId === 'string' && typeof event.at === 'number',
+        ),
+      );
     });
   });
 
   it('holds the reminder until delayMs has passed, then delivers it', async () => {
     await withApp(async (app) => {
       const uploaded = await upload(app, bytes('remind me'), { workMs: 1 });
-      const completed = await eventually(
+      await eventually(
         () => job(app, uploaded.id),
         (view) => view.state === 'completed',
         'the import to complete',
       );
 
+      // The inbox notification is sent after the reminder is published, so by
+      // now the reminder exists and its delay has only just started.
+      await eventually(
+        () => inbox(app, OWNER),
+        (view) => view.unread === 1,
+        'the completion notification',
+      );
       const before = await pipeline(app);
       assert.deepEqual(
         before.reminders.filter((reminder) => reminder.importId === uploaded.id),
@@ -352,11 +359,11 @@ describe('background jobs example', () => {
       const reminder = delivered.reminders.find((entry) => entry.importId === uploaded.id);
       assert.ok(reminder !== undefined);
 
-      // The record was written before onCompleted published the reminder, so
-      // this is a lower bound on the delay the broker actually held.
+      // publishedAt is read before the broker arms the delay, so an earlier
+      // delivery would mean the delay was not honoured.
       assert.ok(
-        reminder.deliveredAt - finishedAt(completed) >= REMINDER_DELAY_MS,
-        `delivered at ${reminder.deliveredAt} after finishing at ${completed.finishedAt}`,
+        reminder.deliveredAt - reminder.publishedAt >= REMINDER_DELAY_MS,
+        `delivered at ${reminder.deliveredAt} after publishing at ${reminder.publishedAt}`,
       );
     });
   });
@@ -415,6 +422,50 @@ describe('background jobs example', () => {
       assert.equal(other.json<{ marked: number }>().marked, 0);
       assert.equal((await inbox(app, 'grace')).unread, 0);
       assert.equal((await inbox(app, OWNER)).unread, 1);
+    });
+  });
+
+  it('refuses an upload past the byte limit with 413 and stores nothing', async () => {
+    await withApp(async (app) => {
+      const key = 'too-big';
+      const response = await app.inject({
+        method: 'POST',
+        url: '/imports',
+        headers: {
+          'x-user': OWNER,
+          [IMPORT_KEY_HEADER]: key,
+          'content-type': 'application/octet-stream',
+        },
+        body: new Uint8Array(UPLOAD_LIMIT_BYTES + 1),
+      });
+
+      assert.equal(response.statusCode, 413, response.body ?? undefined);
+      assert.match(response.headers.get('content-type') ?? '', /^application\/problem\+json/);
+      assert.equal(response.json<{ status: number }>().status, 413);
+
+      const storage = app.services.get<IStorage>(CAPABILITIES.STORAGE);
+      assert.equal(await storage.exists(importObjectKey(OWNER, key)), false);
+    });
+  });
+
+  it('refuses an invalid priority with 400 and stores nothing', async () => {
+    await withApp(async (app) => {
+      const key = 'bad-priority';
+      const response = await app.inject({
+        method: 'POST',
+        url: '/imports?priority=10',
+        headers: {
+          'x-user': OWNER,
+          [IMPORT_KEY_HEADER]: key,
+          'content-type': 'application/octet-stream',
+        },
+        body: bytes('never stored'),
+      });
+
+      assert.equal(response.statusCode, 400, response.body ?? undefined);
+
+      const storage = app.services.get<IStorage>(CAPABILITIES.STORAGE);
+      assert.equal(await storage.exists(importObjectKey(OWNER, key)), false);
     });
   });
 });

@@ -45,7 +45,7 @@ export function createApp(): IKernelApplication {
       }),
       // Consumes the events a finished import publishes and records what it
       // saw for GET /digests.
-      DigestPlugin(),
+      DigestPlugin({ broker: 'memory' }),
     ],
   });
 

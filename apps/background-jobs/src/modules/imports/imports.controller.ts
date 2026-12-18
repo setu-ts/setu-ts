@@ -10,6 +10,7 @@ import { badRequest, notFound } from '@setu-ts/exceptions';
 import { requireOwner } from '../../identity.ts';
 import { IMPORT_JOB } from './imports.job.ts';
 import type { ImportJobData } from './imports.job.ts';
+import { IMPORT_KEY_HEADER, importKeyOf, importObjectKey, limitUpload } from './imports.upload.ts';
 
 /** Work time an upload gets when it names none. */
 const DEFAULT_WORK_MS = 0;
@@ -68,6 +69,16 @@ export function registerImportsRoutes(router: IRouterApi, services?: IServiceReg
     const queue = services.get(CAPABILITIES.QUEUE);
     const runtime = services.get(CAPABILITIES.RUNTIME);
 
+    // Every control is read and validated BEFORE the body is touched, so a
+    // refusal leaves storage unchanged.
+    const importKey = importKeyOf(ctx.request.headers.get(IMPORT_KEY_HEADER), runtime);
+    const workMs = wholeNumber(ctx.query['workMs'], 'workMs', DEFAULT_WORK_MS, 0, MAX_WORK_MS);
+    const priority = wholeNumber(ctx.query['priority'], 'priority', 0, 0, MAX_PRIORITY);
+    const timeoutMs =
+      ctx.query['timeoutMs'] === undefined
+        ? undefined
+        : wholeNumber(ctx.query['timeoutMs'], 'timeoutMs', 1, 1, MAX_TIMEOUT_MS);
+
     const body = ctx.request.raw?.body;
     if (body === null || body === undefined) {
       throw badRequest('POST /imports needs a request body.');
@@ -77,25 +88,18 @@ export function registerImportsRoutes(router: IRouterApi, services?: IServiceReg
       throw new StorageOperationUnsupportedError('configured provider', 'putStream');
     }
 
-    const objectKey = `imports/${runtime.uuid()}.bin`;
-    await putStream.call(storage, objectKey, body);
+    // The raw stream has no framework bound and the memory provider buffers
+    // it whole, so it is counted and cut off here.
+    const upload = limitUpload(body);
+    const objectKey = importObjectKey(owner, importKey);
+    await putStream.call(storage, objectKey, upload.stream);
 
-    const data: ImportJobData = {
-      objectKey,
-      owner,
-      workMs: wholeNumber(ctx.query['workMs'], 'workMs', DEFAULT_WORK_MS, 0, MAX_WORK_MS),
-    };
-    const priority = wholeNumber(ctx.query['priority'], 'priority', 0, 0, MAX_PRIORITY);
-    const timeoutMs =
-      ctx.query['timeoutMs'] === undefined
-        ? undefined
-        : wholeNumber(ctx.query['timeoutMs'], 'timeoutMs', 1, 1, MAX_TIMEOUT_MS);
-
+    const data: ImportJobData = { objectKey, owner, workMs };
     const id = await queue.add(IMPORT_JOB, data, {
       priority,
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
     });
-    return ctx.response.status(202).json({ id, objectKey });
+    return ctx.response.status(202).json({ id, objectKey, bytes: upload.bytes() });
   });
 
   router.get('/jobs/:id', async (ctx) => {

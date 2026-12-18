@@ -2,7 +2,7 @@ import type { IRequestContext } from '@setu-ts/common';
 import { badRequest } from '@setu-ts/exceptions';
 
 /** The demo identity header. A real application takes the user from authentication. */
-export const OWNER_HEADER = 'x-user';
+const OWNER_HEADER = 'x-user';
 
 /** Demo owner ids: lowercase letters, digits and dashes, 1-32 characters. */
 const OWNER = /^[a-z0-9][a-z0-9-]{0,31}$/;
