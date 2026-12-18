@@ -315,6 +315,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **decorator-plugin** (#PENDING) — `@UseMiddleware(...)` attaches route middleware to the
+  interceptor/middleware/filter band, or — with the trailing `UseMiddlewareOptions` argument
+  `{ position: 'after-idempotency' }` — after the idempotency middleware, so a replayed request
+  never reaches a per-key quota.
+- **decorator-plugin** (#PENDING) — `@UseGuards`, `@UseInterceptors`, `@UseFilters` and
+  `@UseMiddleware` accept a capability token, resolved once per application at `onInit`; an
+  unregistered token or a non-function value refuses the start with a `TypeError` naming the token,
+  class and method.
 - **common** (M150, !37) — `parseAcceptHeader`, `AcceptMediaRange`, `negotiateMediaType`,
   `acceptsMediaType`, `AcceptsMediaTypeOptions`, `respondByAccept`, `RespondByAcceptOptions` and
   `appendVary` share media negotiation across HTTP features.
