@@ -23,6 +23,7 @@ import { isPublicAddress } from '../../src/adapters/shared/address-policy.ts';
 import {
   createGuardedFetchWith,
   defaultGuardedFetchDependencies,
+  formDataLowerBound,
 } from '../../src/adapters/shared/guarded-fetch.ts';
 import type { IGuardedLookup } from '../../src/adapters/shared/guarded-fetch.ts';
 
@@ -372,6 +373,67 @@ const withFormOverCap = services.createGuardedFetch!({
     case: 'form-data-over',
     refused: reason === 'request-too-large',
     saw: formConnections - before,
+  });
+}
+/** The refusal reason of a guarded-fetch rejection, or what else it was. */
+function refusalReasonOf(error: unknown): string {
+  if (error instanceof OutboundRequestRefusedError) return error.reason;
+  return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+}
+{
+  // The up-front estimate is a lower bound: a cap set to a form's exact
+  // encoded size must send it, and one byte less must refuse it before any
+  // connection. String parts only: on Deno their framing and the closing line
+  // encode at exactly the estimate (a file part adds 13 bytes there), so an
+  // over-estimate in either constant refuses a form that fits and fails here.
+  const exactForm = (): FormData => {
+    const form = new FormData();
+    form.set('a', '');
+    form.set('b', 'x');
+    return form;
+  };
+  const encoded = (await new Response(exactForm()).arrayBuffer()).byteLength;
+  const atCap = services.createGuardedFetch!({
+    trustedOrigins: [`http://127.0.0.1:${formPort}`],
+    maxRequestBytes: encoded,
+  });
+  const belowCap = services.createGuardedFetch!({
+    trustedOrigins: [`http://127.0.0.1:${formPort}`],
+    maxRequestBytes: encoded - 1,
+  });
+  const before = formConnections;
+  lastFormBody = '';
+  // An over-estimate refuses this send: report it as a value, not a crash.
+  let atStatus = 0;
+  let atReason: string | undefined;
+  try {
+    const atResponse = await atCap(`http://127.0.0.1:${formPort}/form`, {
+      method: 'POST',
+      body: exactForm(),
+    });
+    await atResponse.text();
+    atStatus = atResponse.status;
+  } catch (error) {
+    atReason = refusalReasonOf(error);
+  }
+  const receivedBytes = Buffer.byteLength(lastFormBody, 'latin1');
+  const sawAt = formConnections - before;
+  let belowReason: string | undefined;
+  try {
+    await belowCap(`http://127.0.0.1:${formPort}/form`, { method: 'POST', body: exactForm() });
+  } catch (error) {
+    belowReason = refusalReasonOf(error);
+  }
+  emit({
+    case: 'form-data-exact-cap',
+    sent: atStatus === 200,
+    atReason,
+    received: receivedBytes === encoded,
+    sawAt,
+    belowRefused: belowReason === 'request-too-large',
+    sawBelow: formConnections - before - sawAt,
+    estimate: formDataLowerBound(exactForm()),
+    encoded,
   });
 }
 formServer.close();
