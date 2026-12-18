@@ -18447,7 +18447,7 @@ every changed file at the 90% per-file bar; both publish gates.
 - [x] The signed-value service, password reset, email verification and signed route URLs
 - [x] Remember-me in `session-plugin`
 - [x] The encrypted credentials file provider in `secrets-plugin`
-- [x] READMEs, agent cards, `PUBLIC_API.md` and `CHANGELOG.md`
+- [ ] READMEs, agent cards, `PUBLIC_API.md` and `CHANGELOG.md`
 - [x] **ROADMAP.md** — this section and the Progress Tracking row `147`
 
 ---
@@ -18553,7 +18553,7 @@ stand-ins named in the plan; every changed file at the 90% per-file bar; both pu
 
 - [ ] Rows 1–4 in `queue-plugin`, 5–7 in `messaging-plugin`, 8 in `worker-pool-plugin`
 - [ ] Rows 9–12 in `notification-plugin`, `storage-plugin` and `mail-plugin`
-- [ ] READMEs, agent cards, `PUBLIC_API.md` and `CHANGELOG.md`
+- [x] READMEs, agent cards, `PUBLIC_API.md` and `CHANGELOG.md`
 - [x] **ROADMAP.md** — this section and the Progress Tracking row `149`
 
 ---
@@ -18691,10 +18691,10 @@ changed file at the 90% per-file bar; `release:publish --dry-run` and `release:v
 
 **Deliverables:**
 
-- [ ] Rows 1–2 in `common` and `runtime`, with the probes on three runtimes
-- [ ] Row 3 in the docs
-- [ ] Rows 4–5: `apps/webhooks`, its walkthrough, `docs/webhooks.md`, and every list of examples
-- [ ] READMEs, agent cards, `PUBLIC_API.md` and `CHANGELOG.md`
+- [x] Rows 1–2 in `common` and `runtime`, with the probes on three runtimes
+- [x] Row 3 in the docs
+- [x] Rows 4–5: `apps/webhooks`, its walkthrough, `docs/webhooks.md`, and every list of examples
+- [x] READMEs, agent cards, `PUBLIC_API.md` and `CHANGELOG.md`
 - [x] **ROADMAP.md** — this section and the Progress Tracking row `151`
 
 ---
@@ -19016,4 +19016,4 @@ changed file at the 90% per-file bar; `release:publish --dry-run` and `release:v
 | 148       | ✅     | database + audit + cache + multi-tenancy — transactions, audit, caching and tenancy                                                                                                                                                                                                       |
 | 149       | ✅     | queue + messaging + worker-pool + notification + storage + mail — background work and app services                                                                                                                                                                                        |
 | 150       | ✅     | kernel + decorator + openapi + websocket + grpc + resilience + metrics + telemetry — HTTP, protocols and observability                                                                                                                                                                    |
-| 151       | ⬜     | runtime + common + cli + apps/webhooks — outbound requests to user-supplied URLs, and webhooks                                                                                                                                                                                            |
+| 151       | ✅     | runtime + common + cli + apps/webhooks — outbound requests to user-supplied URLs, and webhooks                                                                                                                                                                                            |

@@ -1030,6 +1030,11 @@ here.
   negotiation with 406, gateway handlers split by event name with acknowledgements, gRPC client
   interceptors, jittered retry defaults, OpenMetrics and OTLP metric export with exemplars,
   parent-based sampling, W3C baggage and database spans; security-audited) — complete (MR !37).
+- **Milestone 151** (`runtime` + `common` + `apps/webhooks` — outbound requests to user-supplied
+  URLs and webhooks: `IRuntimeServices.createGuardedFetch` refusing private and mixed addresses,
+  credentials, redirects and oversized requests or responses within one time bound, and a Standard
+  Webhooks example with outbox delivery, signature checks and secret rotation; security-audited) —
+  complete (PR pending).
 - **Next milestone** — Milestone 143, the `v0.13.0` smoke closeout: 248 rows in eighteen letters
   (M143a–M143r) cut into eight lanes that can be built in parallel sessions, all shipping in
   `0.14.0`; the first wave (M143a, b, c, i, o, p, q and r) is complete. The 2026-12-04 plugin gap
