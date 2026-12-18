@@ -55,11 +55,11 @@ values).
 ## Rate limits
 
 Sign-up, sign-in, `POST /token` and forgot-password share one `rateLimitMiddleware` from the auth
-plugin: ten requests a minute per client address by default, and an exhausted window answers `429`
-with `Retry-After`. Behind a proxy, register the HTTP security plugin's `ipSecurityMiddleware` with
-`trustProxy: true` and `trustedProxies` so the address is the client's, not the proxy's.
-`AccountsAppOptions.rateLimit` changes the bound, and the store is in memory like every other
-backend here.
+plugin: ten requests a minute by default, keyed per signed-in user or, for an anonymous caller, per
+client address. An exhausted window answers `429` with `Retry-After`. Behind a proxy, register the
+HTTP security plugin's `ipSecurityMiddleware` with `trustProxy: true` and `trustedProxies` so the
+address is the client's, not the proxy's. `AccountsAppOptions.rateLimit` changes the bound, and the
+store is in memory like every other backend here.
 
 ## Mailed links
 

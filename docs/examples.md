@@ -803,18 +803,18 @@ known, as `Unavailable`, and orders maps that and `DeadlineExceeded` to "billing
 
 Both members configure the real OpenTelemetry provider, choosing the exporter from the environment:
 OTLP to `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` when it is set; none in production without an endpoint
-(the built `npm start` and the images set `NODE_ENV=production`); and the `console` exporter
-otherwise, which dev runs and the member tests use. Every exporter arm keeps ratio-1 trace-id-ratio
-sampling and region-only baggage (`baggage: { keys: ['region'] }`), and orders turns on
-`MetricsPlugin({ exemplars: true })` with one generated counter, `orders_created_total`, observed in
-the create handler. The member tests (`pnpm --dir apps/grpc-workspace run test`) prove, against a
-fake billing server and through that built-in provider, that a request carrying
-`baggage: region=eu,secret=x` reaches billing with `region` and without `secret`; that billing
-receives a `traceparent` for a sampled request; and that an inbound `traceparent` flagged `-00`
-leaves no exemplar on `/metrics` for its trace even at ratio 1 while a `-01` parent's order does —
-`GET /metrics` with the OpenMetrics `Accept` ends in `# EOF` carrying the order's `trace_id` as an
-exemplar. Two further 0.14.0 items — a per-client interceptor and gRPC retry classification — wait
-on framework fixes; the README names them.
+(the built `npm start` defaults `NODE_ENV` to `production`, and the images set it); and the
+`console` exporter otherwise, which dev runs and the member tests use. Every exporter arm keeps
+ratio-1 trace-id-ratio sampling and region-only baggage (`baggage: { keys: ['region'] }`), and
+orders turns on `MetricsPlugin({ exemplars: true })` with one generated counter,
+`orders_created_total`, observed in the create handler. The member tests
+(`pnpm --dir apps/grpc-workspace run test`) prove, against a fake billing server and through that
+built-in provider, that a request carrying `baggage: region=eu,secret=x` reaches billing with
+`region` and without `secret`; that billing receives a `traceparent` for a sampled request; and that
+an inbound `traceparent` flagged `-00` leaves no exemplar on `/metrics` for its trace even at ratio
+1 while a `-01` parent's order does — `GET /metrics` with the OpenMetrics `Accept` ends in `# EOF`
+carrying the order's `trace_id` as an exemplar. Two further 0.14.0 items — a per-client interceptor
+and gRPC retry classification — wait on framework fixes; the README names them.
 
 **Read, in order:**
 

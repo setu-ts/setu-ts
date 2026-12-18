@@ -47,9 +47,10 @@ import {
  * - No endpoint in production (`npm start` defaults `NODE_ENV` to production,
  *   the images set it): no exporter — noop mode, so the pod logs pure JSON.
  *
- * Every arm with an exporter carries the same sampling and baggage, so a
- * caller carries its sampling decision and its allowed keys across the call
- * whichever arm the process gets.
+ * Both exporter arms carry the same sampling and baggage, so a caller carries
+ * its sampling decision and its allowed keys across the call. The production
+ * arm without an endpoint is noop mode: no span is sampled and no baggage
+ * crosses.
  *
  * @returns The options for this member's `TelemetryPlugin`
  */

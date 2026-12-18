@@ -216,9 +216,9 @@ describe('background jobs example', () => {
       // With one worker a job is `waiting` exactly while the blocker is
       // `active`. Read the observed job first, then the blocker: a blocker
       // still active after that read was active during it (its state only
-      // moves active → completed), so the waiting read is conclusive. A pass
-      // that loses the race proves nothing and is retried; the deadline is
-      // only the failure timeout, not a claim about machine speed.
+      // moves active → completed), so the waiting read is conclusive and can
+      // never pass falsely. The blocker's 3 s run is the window the pair must
+      // land in: once it finishes, no retry can see `waiting` again.
       const queued = await eventually(
         async () => {
           const observedView = await job(app, observed.id);
