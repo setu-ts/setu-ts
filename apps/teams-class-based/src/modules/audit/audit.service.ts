@@ -1,0 +1,146 @@
+/**
+ * The audit view: the entries the audit plugin recorded for THIS workspace's
+ * grants, invitations and custom roles, read back from the trail.
+ *
+ * The audit plugin records repository writes to the watched entities INSIDE
+ * the write's own transaction (`record: { dataChanges: { …, before: true } }`
+ * in `setu.config.ts`); this module only reads the rows back and keeps the
+ * workspace's own.
+ *
+ * The read is BOUNDED: one listing scans at most the most recent
+ * {@linkcode AUDIT_SCAN_LIMIT} rows of the watched entities (newest first)
+ * and returns at most {@linkcode AUDIT_VIEW_LIMIT} of them. The view shows
+ * the most recent changes ONLY: a change older than the scan window (pushed
+ * out by {@linkcode AUDIT_SCAN_LIMIT} newer rows) no longer appears here —
+ * the trail itself keeps everything.
+ *
+ * Owner-only by the route's `@ScopedRoles(['owner'])` guard — a role check,
+ * because reading the trail is what the owner role is for here, not a
+ * permission a custom role could carry. Application code in
+ * `apps/teams-class-based/`; the developer owns and changes it.
+ *
+ * @module
+ */
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IDatabaseService } from '@setu-ts/database-plugin';
+import { Inject, Injectable } from '@setu-ts/decorator-plugin';
+import { AUDIT_TABLE } from '../entities.ts';
+
+/** The entities whose changes the trail keeps and this view lists. */
+const WATCHED_ENTITIES: readonly string[] = ['RoleGrant', 'TenantRole', 'Invitation'];
+
+/**
+ * How many of the trail's most recent rows one listing scans, newest first.
+ * A trail with more rows than this still serves the route; only changes
+ * older than the window are not shown.
+ */
+export const AUDIT_SCAN_LIMIT = 1_000;
+
+/** How many entries one listing may return, newest first. */
+export const AUDIT_VIEW_LIMIT = 200;
+
+/** One recorded change as the route returns it. */
+export interface AuditEntryView {
+  readonly timestamp: number;
+  readonly action: string;
+  readonly resource: string;
+  readonly resourceId: string | null;
+  readonly userId: string | null;
+  readonly result: string;
+  readonly before: Readonly<Record<string, unknown>> | null;
+  readonly after: Readonly<Record<string, unknown>> | null;
+}
+
+/** The DI token `AuditService` is registered under. */
+export const AUDIT_SERVICE = 'audit-service';
+
+/**
+ * Parses one row's JSON column (`before`/`after`) into an object, or `null`.
+ *
+ * @param value - The stored column value
+ * @returns The parsed object, or `null` when absent or not an object
+ */
+function parseState(value: unknown): Record<string, unknown> | null {
+  if (typeof value !== 'string' || value === '') return null;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+    return parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reports whether a recorded change belongs to the workspace: its before or
+ * after state names the workspace as `scopeId` (a grant or custom-role row)
+ * or `tenantId` (an invitation row).
+ *
+ * @param before - The row's before state
+ * @param after - The row's after state
+ * @param tenantId - The workspace
+ * @returns `true` when either state names the workspace
+ */
+function namesTenant(
+  before: Record<string, unknown> | null,
+  after: Record<string, unknown> | null,
+  tenantId: string,
+): boolean {
+  return [before, after].some(
+    (state) => state !== null && (state['scopeId'] === tenantId || state['tenantId'] === tenantId),
+  );
+}
+
+/** The audit trail read: the workspace's own recorded changes, newest first. */
+@Injectable({ token: AUDIT_SERVICE })
+@Inject(CAPABILITIES.DATABASE)
+export class AuditService {
+  /**
+   * @param db - The database service (the audit table lives in the same one)
+   */
+  constructor(private readonly db: IDatabaseService) {}
+
+  /**
+   * Lists the workspace's recorded changes, newest first. The scan reads the
+   * trail's most recent {@linkcode AUDIT_SCAN_LIMIT} watched-entity rows and
+   * the view carries at most {@linkcode AUDIT_VIEW_LIMIT} of them: a change
+   * older than that window is kept by the trail but not shown here.
+   *
+   * @param tenantId - The workspace
+   * @returns The entries
+   */
+  async listAuditEntries(tenantId: string): Promise<AuditEntryView[]> {
+    // `in` is a portable comparison in the repository contracts
+    // (`FilterOperator`), so the watched entities are one bounded query: the
+    // newest `AUDIT_SCAN_LIMIT` rows, newest first.
+    const rows = await this.db.getRepository<Record<string, unknown>>(AUDIT_TABLE).findAll({
+      filter: {
+        type: 'comparison',
+        field: 'resource',
+        operator: 'in',
+        value: [...WATCHED_ENTITIES],
+      },
+      orderBy: { timestamp: 'desc' },
+      limit: AUDIT_SCAN_LIMIT,
+    });
+    const entries: AuditEntryView[] = [];
+    for (const row of rows) {
+      const resource = row['resource'];
+      if (typeof resource !== 'string' || !WATCHED_ENTITIES.includes(resource)) continue;
+      const before = parseState(row['before']);
+      const after = parseState(row['after']);
+      if (!namesTenant(before, after, tenantId)) continue;
+      entries.push({
+        timestamp: typeof row['timestamp'] === 'number' ? row['timestamp'] : 0,
+        action: typeof row['action'] === 'string' ? row['action'] : '',
+        resource,
+        resourceId: typeof row['resource_id'] === 'string' ? row['resource_id'] : null,
+        userId: typeof row['user_id'] === 'string' ? row['user_id'] : null,
+        result: typeof row['result'] === 'string' ? row['result'] : '',
+        before,
+        after,
+      });
+    }
+    return entries.slice(0, AUDIT_VIEW_LIMIT);
+  }
+}

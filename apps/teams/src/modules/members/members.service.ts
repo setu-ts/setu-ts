@@ -25,7 +25,7 @@
  * @module
  */
 import { CAPABILITIES } from '@setu-ts/common';
-import type { IRequestContext, IServiceRegistry, IRuntimeServices } from '@setu-ts/common';
+import type { IRequestContext, IServiceRegistry } from '@setu-ts/common';
 import type { IDatabaseService } from '@setu-ts/database-plugin';
 import { badRequest, conflict, forbidden, notFound } from '@setu-ts/exceptions';
 import { assertCanGrant, assertOwner, rolePermissions } from '../access/escalation.ts';
@@ -43,14 +43,12 @@ import type { MemberResponse, UpdateMemberBody } from './members.schemas.ts';
 /** What the members routes read and write. */
 export interface MembersDeps {
   readonly db: IDatabaseService;
-  readonly runtime: IRuntimeServices;
 }
 
 /** Resolves the members dependencies once, from the service registry. */
 export function membersDeps(services: IServiceRegistry): MembersDeps {
   return {
     db: services.get(CAPABILITIES.DATABASE),
-    runtime: services.get(CAPABILITIES.RUNTIME),
   };
 }
 
