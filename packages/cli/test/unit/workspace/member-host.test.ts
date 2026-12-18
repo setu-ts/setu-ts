@@ -295,7 +295,7 @@ describe('withWorkspaceMember — the transport module', () => {
 
   it('registers the gRPC plugin, clients and toolchain for a grpc member only', () => {
     const grpc = memberOf('microservice', 'redis', 'grpc');
-    expect(grpc.module?.contents).toContain('return [GrpcPlugin()];');
+    expect(grpc.module?.contents).toContain('return [GrpcPlugin({ ...options.grpc })];');
     expect(grpc.member.extraFrameworkPackages).toEqual(['grpc-plugin']);
     expect(grpc.member.extraDependencies).toMatchObject({ '@connectrpc/connect': '^2.2.0' });
     expect(grpc.member.files.some((file) => file.path === 'buf.gen.yaml')).toBe(true);
@@ -320,7 +320,15 @@ describe('withWorkspaceMember — the transport module', () => {
     );
     const module = member.files.find((file) => file.path === TRANSPORT_MODULE);
     expect(module?.contents).toContain(
-      'return [GrpcPlugin({ serve: false, clients: { billing: {} } })];',
+      [
+        '  return [',
+        '    GrpcPlugin({',
+        '      ...options.grpc,',
+        '      serve: false,',
+        '      clients: { billing: {}, ...options.grpc?.clients },',
+        '    }),',
+        '  ];',
+      ].join('\n'),
     );
     expect(member.extraFrameworkPackages).toEqual(['grpc-plugin']);
     expect(member.extraDependencies).toMatchObject({
