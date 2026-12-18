@@ -139,6 +139,20 @@ describe('example scaffolding', () => {
       [...examplePaths('background-jobs')].sort(),
     );
   });
+  it('downloads the webhooks example with the messaging, queue and signing ranges', async () => {
+    const h = harness();
+    expect(await h.run(['new', 'demo', '--example', 'webhooks']), h.err.text()).toBe(0);
+    const prefix = '/work/demo/';
+    const manifest = JSON.parse(h.fs.read(`${prefix}package.json`));
+    expect(manifest.dependencies['standardwebhooks']).toBe('1.4.2');
+    expect(manifest.dependencies['@setu-ts/messaging-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/queue-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/scheduler-plugin']).toBe(`^${VERSION}`);
+    expect(h.fs.read(`${prefix}.env.example`)).toContain('WEBHOOKS_RECEIVER_SECRET=');
+    expect(h.fs.writes.map((path) => path.slice(prefix.length)).sort()).toEqual(
+      [...examplePaths('webhooks')].sort(),
+    );
+  });
   it('downloads the semantic-search example with the vector store and AI SDK ranges', async () => {
     const h = harness();
     expect(await h.run(['new', 'demo', '--example', 'semantic-search']), h.err.text()).toBe(0);

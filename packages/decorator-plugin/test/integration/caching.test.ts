@@ -249,7 +249,7 @@ describe('@Cacheable', () => {
         }
       }
 
-      const prefix = `m151:${crypto.randomUUID()}:`;
+      const prefix = `decorated_cache:${crypto.randomUUID()}:`;
       const store = new RedisStore(prefix, { url });
       await store.connect();
       try {

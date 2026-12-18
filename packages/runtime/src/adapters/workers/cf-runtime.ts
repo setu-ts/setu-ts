@@ -59,15 +59,17 @@ export function createCloudflareRuntimeServices(
 ): IRuntimeServices {
   const { vars } = splitWorkerEnv(options?.env ?? {});
 
-  // `fs`, `workers`, `dns`, `createDnsResolver`, `onSignal` and `onFatalError`
-  // are all deliberately ABSENT here: a Worker has no filesystem, no worker
-  // threads and no socket DNS (so neither a resolver nor one with chosen name
-  // servers), and the platform reports an uncaught error itself. For
-  // `onSignal` specifically: a Worker isolate is evicted, never signalled, so
-  // there is no signal to register for and no process to shut down
-  // gracefully. Supplying a no-op instead would be worse than omitting it — a
-  // caller checking `runtime.onSignal !== undefined` would conclude its
-  // shutdown handler will run, and it never would.
+  // `fs`, `workers`, `dns`, `createDnsResolver`, `createGuardedFetch`,
+  // `onSignal` and `onFatalError` are all deliberately ABSENT here: a Worker
+  // has no filesystem, no worker threads and no socket DNS (so neither a
+  // resolver, one with chosen name servers, nor a guarded fetch — its
+  // `lookup`-based address check has no socket hook to run in, the platform's
+  // egress controls own that), and the platform reports an uncaught error
+  // itself. For `onSignal` specifically: a Worker isolate is evicted, never
+  // signalled, so there is no signal to register for and no process to shut
+  // down gracefully. Supplying a no-op instead would be worse than omitting
+  // it — a caller checking `runtime.onSignal !== undefined` would conclude
+  // its shutdown handler will run, and it never would.
   const waitUntil = options?.waitUntil;
   return mergeRuntimeServices({
     ...(waitUntil === undefined ? {} : { waitUntil: (promise) => waitUntil(promise) }),

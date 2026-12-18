@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { buildNodeHost, createNodeRuntimeServices } from '../../src/adapters/node/node-runtime.ts';
-import type { RuntimeSignal } from '@setu-ts/common';
+import type { GuardedFetch, GuardedFetchOptions, RuntimeSignal } from '@setu-ts/common';
 import type {
   NodeFsOperations,
   NodeHost,
@@ -559,4 +559,31 @@ it('validates chosen DNS options at creation and returns independent resolvers',
   expect(() => runtime.createDnsResolver!({ servers: [], timeoutMs: 0 })).toThrow(RangeError);
   const options = { servers: ['::1'], timeoutMs: 1 };
   expect(runtime.createDnsResolver!(options)).not.toBe(runtime.createDnsResolver!(options));
+});
+
+it('exposes createGuardedFetch and uses the injected creator', () => {
+  const guard: GuardedFetch = () => Promise.resolve(new Response(null, { status: 200 }));
+  const seen: unknown[] = [];
+  const runtime = createNodeRuntimeServices(
+    createFakeNodeHost(),
+    undefined,
+    undefined,
+    undefined,
+    (options?: GuardedFetchOptions) => {
+      seen.push(options);
+      return guard;
+    },
+  );
+  expect(typeof runtime.createGuardedFetch).toBe('function');
+  expect(runtime.createGuardedFetch?.()).toBe(guard);
+  expect(runtime.createGuardedFetch?.({ timeoutMs: 5_000 })).toBe(guard);
+  expect(seen).toEqual([undefined, { timeoutMs: 5_000 }]);
+});
+
+it('builds an independent guarded fetch per call with the default creator', () => {
+  const runtime = createNodeRuntimeServices(createFakeNodeHost());
+  const first = runtime.createGuardedFetch?.();
+  const second = runtime.createGuardedFetch?.();
+  expect(typeof first).toBe('function');
+  expect(first).not.toBe(second);
 });

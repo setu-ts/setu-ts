@@ -17,8 +17,11 @@
  */
 
 import { createNodeServerDnsResolver } from '../shared/node-server-dns-resolver.ts';
+import { createGuardedFetch as createSharedGuardedFetch } from '../shared/guarded-fetch.ts';
 import type {
   DnsResolverOptions,
+  GuardedFetch,
+  GuardedFetchOptions,
   IDnsResolver,
   IFileSystem,
   IRuntimeServices,
@@ -119,6 +122,7 @@ export interface BunFileInfo {
  * @param dns - Injected DNS resolver (defaults to the shared `node:dns/promises`
  * resolver, which Bun implements)
  * @param createDnsResolver - Injected creator for resolvers with chosen name servers
+ * @param createGuardedFetch - Injected creator for guarded outbound fetches
  * @returns Complete runtime services for Bun
  */
 export function createBunRuntimeServices(
@@ -129,6 +133,7 @@ export function createBunRuntimeServices(
   workers: IWorkerHost = createWebWorkerHost(readWebWorkerGlobals(), { exitEventName: 'close' }),
   dns: IDnsResolver = createNodeDnsResolver(),
   createDnsResolver: (options: DnsResolverOptions) => IDnsResolver = createNodeServerDnsResolver,
+  createGuardedFetch: (options?: GuardedFetchOptions) => GuardedFetch = createSharedGuardedFetch,
 ): IRuntimeServices {
   // Every method rejects with the host's own error, so its `code` (`ENOENT`,
   // `EACCES`) survives; a `null`/`false` from an injected host becomes an
@@ -211,6 +216,7 @@ export function createBunRuntimeServices(
     workers,
     dns,
     createDnsResolver,
+    createGuardedFetch,
     createAsyncContext,
   });
 }

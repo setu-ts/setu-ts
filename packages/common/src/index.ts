@@ -309,9 +309,13 @@ export { UnsupportedFormEncodingError } from './errors/unsupported-form-encoding
 
 // Runtime abstraction
 export { UNPROCESSED_HEADER, UNPROCESSED_SHUTDOWN } from './unprocessed-response.ts';
+export { OutboundRequestRefusedError } from './errors/outbound-request.ts';
+export type { OutboundRefusalReason } from './errors/outbound-request.ts';
 export type {
   DnsResolverOptions,
   FatalErrorOrigin,
+  GuardedFetch,
+  GuardedFetchOptions,
   IAsyncContext,
   IDnsResolver,
   IFileSystem,

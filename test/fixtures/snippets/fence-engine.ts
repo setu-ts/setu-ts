@@ -97,6 +97,7 @@ export const GUIDES = [
   'docs/runtime-deployment.md',
   'docs/authorization.md',
   'docs/webhooks.md',
+  'docs/outbound-requests.md',
   'docs/durable-runs.md',
   'docs/database-transactions.md',
   'docs/database-backends.md',

@@ -8,6 +8,7 @@ export const EXAMPLES = [
   'data-retention',
   'accounts',
   'background-jobs',
+  'webhooks',
   'database',
   'di-decorators',
   'cqrs',

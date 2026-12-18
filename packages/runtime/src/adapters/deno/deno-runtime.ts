@@ -10,8 +10,11 @@
  */
 
 import { createDenoServerDnsResolver } from './deno-server-dns-resolver.ts';
+import { createGuardedFetch as createSharedGuardedFetch } from '../shared/guarded-fetch.ts';
 import type {
   DnsResolverOptions,
+  GuardedFetch,
+  GuardedFetchOptions,
   IDnsResolver,
   IFileSystem,
   IRuntimeServices,
@@ -110,6 +113,7 @@ export interface DenoDirEntry {
  * @param dns - Injected DNS resolver (defaults to one over the host's `resolveDns`)
  * @param globalEvents - Where uncaught errors are announced (defaults to the global scope; `null` for none)
  * @param createDnsResolver - Injected creator for resolvers with chosen name servers
+ * @param createGuardedFetch - Injected creator for guarded outbound fetches
  * @returns Complete runtime services for Deno
  */
 export function createDenoRuntimeServices(
@@ -128,6 +132,7 @@ export function createDenoRuntimeServices(
   globalEvents: GlobalEventHost | null = globalThis as unknown as GlobalEventHost,
   createDnsResolver: (options: DnsResolverOptions) => IDnsResolver = (options) =>
     createDenoServerDnsResolver(options, host),
+  createGuardedFetch: (options?: GuardedFetchOptions) => GuardedFetch = createSharedGuardedFetch,
 ): IRuntimeServices {
   const fs: IFileSystem = {
     readFile: (path: string) => host.readFile(path),
@@ -287,6 +292,7 @@ export function createDenoRuntimeServices(
     workers,
     dns,
     createDnsResolver,
+    createGuardedFetch,
     createAsyncContext,
     ...signals,
   });

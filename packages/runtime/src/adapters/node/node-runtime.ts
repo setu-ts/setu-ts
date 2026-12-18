@@ -11,8 +11,11 @@
  */
 
 import { createNodeServerDnsResolver } from '../shared/node-server-dns-resolver.ts';
+import { createGuardedFetch as createSharedGuardedFetch } from '../shared/guarded-fetch.ts';
 import type {
   DnsResolverOptions,
+  GuardedFetch,
+  GuardedFetchOptions,
   IDnsResolver,
   IFileSystem,
   IRuntimeServices,
@@ -239,6 +242,7 @@ export function buildNodeHost(
  * @param workers - Injected worker host (defaults to the `node:worker_threads` host)
  * @param dns - Injected DNS resolver (defaults to the `node:dns/promises` resolver)
  * @param createDnsResolver - Injected creator for resolvers with chosen name servers
+ * @param createGuardedFetch - Injected creator for guarded outbound fetches
  * @returns Complete runtime services for Node.js
  */
 export function createNodeRuntimeServices(
@@ -250,6 +254,7 @@ export function createNodeRuntimeServices(
   workers: IWorkerHost = createNodeWorkerHost(),
   dns: IDnsResolver = createNodeDnsResolver(),
   createDnsResolver: (options: DnsResolverOptions) => IDnsResolver = createNodeServerDnsResolver,
+  createGuardedFetch: (options?: GuardedFetchOptions) => GuardedFetch = createSharedGuardedFetch,
 ): IRuntimeServices {
   const fsImpl: IFileSystem = {
     readFile: host.readFile,
@@ -297,6 +302,7 @@ export function createNodeRuntimeServices(
     workers,
     dns,
     createDnsResolver,
+    createGuardedFetch,
     createAsyncContext,
   });
 }

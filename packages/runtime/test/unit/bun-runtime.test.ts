@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { buildBunHost, createBunRuntimeServices } from '../../src/adapters/bun/bun-runtime.ts';
 import type { BunHost, BunModules } from '../../src/adapters/bun/bun-runtime.ts';
-import type { RuntimeSignal } from '@setu-ts/common';
+import type { GuardedFetch, GuardedFetchOptions, RuntimeSignal } from '@setu-ts/common';
 
 /** Default-host modules with a scripted `writeFileSync` and Bun writer. */
 function writerModules(
@@ -736,4 +736,29 @@ it('validates chosen DNS options at creation and returns independent resolvers',
   expect(() => runtime.createDnsResolver!({ servers: [], timeoutMs: 0 })).toThrow(RangeError);
   const options = { servers: ['::1'], timeoutMs: 1 };
   expect(runtime.createDnsResolver!(options)).not.toBe(runtime.createDnsResolver!(options));
+});
+
+it('exposes createGuardedFetch and uses the injected creator', () => {
+  const guard: GuardedFetch = () => Promise.resolve(new Response(null, { status: 200 }));
+  const seen: unknown[] = [];
+  const runtime = createBunRuntimeServices(
+    createFakeBunHost(),
+    undefined,
+    undefined,
+    undefined,
+    (options?: GuardedFetchOptions) => {
+      seen.push(options);
+      return guard;
+    },
+  );
+  expect(typeof runtime.createGuardedFetch).toBe('function');
+  expect(runtime.createGuardedFetch?.()).toBe(guard);
+  expect(runtime.createGuardedFetch?.({ timeoutMs: 5_000 })).toBe(guard);
+  expect(seen).toEqual([undefined, { timeoutMs: 5_000 }]);
+});
+
+it('builds an independent guarded fetch per call with the default creator', () => {
+  const runtime = createBunRuntimeServices(createFakeBunHost());
+  expect(typeof runtime.createGuardedFetch).toBe('function');
+  expect(runtime.createGuardedFetch?.()).not.toBe(runtime.createGuardedFetch?.());
 });

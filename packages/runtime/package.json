@@ -42,7 +42,8 @@
   },
   "dependencies": {
     "@hono/node-server": "^2.0.0",
-    "@setu-ts/common": "workspace:^"
+    "@setu-ts/common": "workspace:^",
+    "ipaddr.js": "^2.5.0"
   },
   "peerDependencies": {
     "ws": "^8.23.0"
