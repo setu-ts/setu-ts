@@ -94,7 +94,7 @@ describe('dedicated browser gate', () => {
     expect(ci).not.toMatch(/ALLOW_SKIP:.*browser/);
     const browserJob = ci.split('  browser:')[1]!.split('  fork-contribution-policy:')[0]!;
     expect(browserJob).toContain('oven-sh/setup-bun@v2');
-    expect(browserJob).toContain('bun-version: 1.4.0');
+    expect(browserJob).toContain('bun-version: 1.4.5');
     expect(browserJob).toContain('denoland/setup-deno@v2');
     expect(browserJob).toContain('deno-version: 2.9.6');
   });

@@ -1,5 +1,5 @@
 FROM denoland/deno:2.9.6 AS deno
-FROM oven/bun:1.4.0 AS bun
+FROM oven/bun:1.4.5 AS bun
 FROM node:24-bookworm
 
 RUN apt-get update && apt-get install -y --no-install-recommends \

@@ -3,9 +3,13 @@ import { runWithProjectLock, type IProjectLockDependencies } from '../utils/proj
 import { reportAgentsHint } from '../utils/agents-hint.ts';
 import { findBriefWorkspace } from '../agents/workspace-walk.ts';
 import { stringFlag, type ParsedArgs } from '../args.ts';
-import { forEachProject, type ICheckDependencies } from './check.ts';
+import {
+  forEachProject,
+  reportManifestProblem,
+  type ICheckDependencies,
+  type ICheckPassOutcome,
+} from './check.ts';
 import { refuseSymlinkedMember } from '../utils/symlinked-member.ts';
-import { detectProject } from '../utils/project-detector.ts';
 import { readWorkspaceManifest, WORKSPACE_MANIFEST } from '../workspace/manifest.ts';
 import { managedFiles } from './workspace.ts';
 import { diagnoseProject } from '../diagnostics/diagnose.ts';
@@ -179,7 +183,8 @@ export async function runSyncCommand(
  *
  * @param args - The parsed sync arguments
  * @param deps - The command dependencies
- * @param dir - The workspace root
+ * @param dir - The workspace root, as the member pass classified it (never re-detected, so a
+ *   manifest deleted between the passes is refused rather than skipped)
  * @param code - The exit code members already reported
  * @returns The combined exit code
  */
@@ -189,11 +194,10 @@ async function regenerateRootManagedFiles(
   dir: string,
   code: number,
 ): Promise<number> {
-  const project = await detectProject(deps.fs, dir);
-  if (project.kind !== 'workspace-root') return code;
   const read = await readWorkspaceManifest(deps.fs, dir);
-  // forEachProject already reported a broken manifest; nothing else to say.
-  if (!read.ok) return Math.max(code, EXIT_ERROR);
+  // The manifest read for the members but fails now (it changed mid-run):
+  // reported exactly as forEachProject reports a refused manifest.
+  if (!read.ok) return Math.max(code, reportManifestProblem(deps, dir, read.problem));
   for (const warning of read.warnings) deps.error(`warning: ${warning}`);
   // The manifest is this pass's input, never its output: writing a re-rendered copy back
   // would overwrite an edit saved while the files were being formatted, and the project
@@ -251,6 +255,7 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
   // One set per invocation, as in `setu check`: the first finding of an id
   // prints its Docs and Repair lines once, across every member of the run.
   const seen = new Set<string>();
+  const outcome: ICheckPassOutcome = { workspaceRoot: false, manifestRefused: false };
   const code = await forEachProject(
     dir,
     deps,
@@ -447,11 +452,15 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
       }
     },
     'setu sync',
+    outcome,
   );
   // An interrupted member pass (it printed the interruption) stops here: the root
   // pass would read and format the whole workspace before the writer noticed the
   // signal. A signal after the members finished reaches the root pass's writer,
   // which reports it; a single project has no root pass and keeps its exit code.
   if (code === EXIT_INTERRUPTED) return code;
+  // Only the root forEachProject classified, and only when it did not already
+  // refuse (and report) the manifest.
+  if (!outcome.workspaceRoot || outcome.manifestRefused) return code;
   return await regenerateRootManagedFiles(args, deps, dir, code);
 }
