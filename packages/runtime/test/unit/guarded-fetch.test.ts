@@ -1189,10 +1189,11 @@ describe('guarded fetch | timeout and abort', () => {
     });
     // Every pull enqueues synchronously and never ends: the drain must keep
     // yielding to the timer queue, so the bound fires instead of the loop
-    // running forever.
+    // running forever. The chunks are 64 bytes so the request cap is out of
+    // reach inside the bound and the TIME rule is what settles the call.
     const endless = new ReadableStream<Uint8Array>({
       pull(controller2) {
-        controller2.enqueue(new Uint8Array(65_536));
+        controller2.enqueue(new Uint8Array(64));
       },
     });
     // `duplex` is required by undici for a stream body; the DOM types omit it.
@@ -1209,9 +1210,10 @@ describe('guarded fetch | timeout and abort', () => {
 
   it('stops a synchronously-pulling body mid-buffer at the bound', async () => {
     const fake = recordedRequests();
-    // The bound (700 ms) is set below the wall time 150 000 synchronous
-    // 8 KiB chunks take to buffer, so without the drain's yield to the timer
-    // queue the bound cannot fire and the whole body is buffered and sent.
+    // The bound (700 ms) is set below the wall time 4 000 000 synchronous
+    // 64-byte chunks take to buffer, so without the drain's yield to the
+    // timer queue the bound cannot fire and the whole body is buffered and
+    // sent. The chunks are tiny so the retained bytes stay far below the cap.
     const guard = createGuardedFetchWith(depsWith({ request: fake.request }), {
       timeoutMs: 700,
       maxRequestBytes: 1_073_741_824,
@@ -1219,8 +1221,8 @@ describe('guarded fetch | timeout and abort', () => {
     let produced = 0;
     const finiteSyncPull = new ReadableStream<Uint8Array>({
       pull(controller2) {
-        if (produced < 150_000) {
-          controller2.enqueue(new Uint8Array(8_192));
+        if (produced < 2_000_000) {
+          controller2.enqueue(new Uint8Array(64));
           produced += 1;
           return;
         }
@@ -1238,6 +1240,69 @@ describe('guarded fetch | timeout and abort', () => {
     });
     expect(fake.seen).toHaveLength(0);
   }, 20_000);
+
+  it('buffers a one-mebibyte body of 64-byte chunks whole, well inside the bound', async () => {
+    const fake = requestAnswering(() => textResponse(200, 'served'));
+    const guard = createGuardedFetchWith(depsWith({ request: fake.request }));
+    let produced = 0;
+    const manyChunks = new ReadableStream<Uint8Array>({
+      pull(controller2) {
+        if (produced < 16_384) {
+          controller2.enqueue(new Uint8Array(64));
+          produced += 1;
+          return;
+        }
+        controller2.close();
+      },
+    });
+    // `duplex` is required by undici for a stream body; the DOM types omit it.
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      body: manyChunks,
+      duplex: 'half',
+    };
+    const response = await guard('http://8.8.8.8/many-chunks', init);
+    expect(response.status).toBe(200);
+    expect(fake.seen[0]!.body!.byteLength).toBe(1_048_576);
+  }, 2_000);
+
+  it('yields to the timer queue far below the chunk count', async () => {
+    const original = globalThis.setTimeout;
+    let timerCalls = 0;
+    globalThis.setTimeout = ((callback: () => void, ms?: number) => {
+      timerCalls += 1;
+      return original(callback, ms);
+    }) as typeof setTimeout;
+    try {
+      const fake = requestAnswering(() => textResponse(200, 'served'));
+      const guard = createGuardedFetchWith(depsWith({ request: fake.request }));
+      let produced = 0;
+      const manyChunks = new ReadableStream<Uint8Array>({
+        pull(controller2) {
+          if (produced < 16_384) {
+            controller2.enqueue(new Uint8Array(64));
+            produced += 1;
+            return;
+          }
+          controller2.close();
+        },
+      });
+      // `duplex` is required by undici for a stream body; the DOM types omit it.
+      const init: RequestInit & { duplex: 'half' } = {
+        method: 'POST',
+        body: manyChunks,
+        duplex: 'half',
+      };
+      const response = await guard('http://8.8.8.8/many-chunks', init);
+      expect(response.status).toBe(200);
+      // 16 384 chunks with one yield per chunk would time the call out; the
+      // slice yield costs a handful of timers (the bound's own timer
+      // included), far below the chunk count.
+      expect(timerCalls).toBeLessThan(200);
+    } finally {
+      globalThis.setTimeout = original;
+    }
+  }, 2_000);
 
   it('times out during body buffering with the TimeoutError', async () => {
     const fake = recordedRequests();

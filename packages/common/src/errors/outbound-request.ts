@@ -4,13 +4,16 @@
  *
  * A framework call whose target a user or tenant chose — a webhook endpoint, a
  * callback, a link preview — must never reach an internal address, follow a
- * redirect, or read an unbounded body. The runtime's guarded fetch
+ * redirect, read an unbounded response, send an oversized request body, or
+ * carry credentials in its URL. The runtime's guarded fetch
  * (`createGuardedFetch`) enforces those rules and refuses with this class, so
  * caller code branches on `reason` instead of string-matching messages: an
  * `'address'` refusal is permanent (the endpoint is wrong or hostile), a
  * `'protocol'` refusal is a configuration fault, a `'redirect'` refusal means
- * the endpoint moved, and `'response-too-large'` is a bound the endpoint
- * broke. The class lives in `common` because application code and other
+ * the endpoint moved, `'response-too-large'` and `'request-too-large'` are
+ * bounds the endpoint or the caller broke, and `'credentials'` means the URL
+ * carried `user:password@host`, which is refused before any socket. The class
+ * lives in `common` because application code and other
  * packages catch it, and `common` already holds the named errors.
  *
  * It carries no HTTP status hint: the refusal is about the OUTBOUND call, and

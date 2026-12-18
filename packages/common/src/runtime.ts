@@ -594,14 +594,15 @@ export interface IRuntimeServices {
   /**
    * Creates a `fetch`-compatible function that refuses internal addresses at
    * the moment the socket picks its address, refuses IP-literal targets before
-   * connecting, refuses redirects, and bounds every call in time and response
-   * size. For URLs a user or tenant supplied (webhook endpoints, callbacks,
-   * link previews); drop the returned {@linkcode GuardedFetch} into any
-   * library that takes a `fetch`.
+   * connecting, refuses redirects, and bounds every call in time, request
+   * size and response size. For URLs a user or tenant supplied (webhook
+   * endpoints, callbacks, link previews); drop the returned
+   * {@linkcode GuardedFetch} into any library that takes a `fetch`.
    *
    * Refusals reject with `OutboundRequestRefusedError` (`reason`:
-   * `'protocol'`, `'address'`, `'redirect'`, `'response-too-large'`); a timeout
-   * rejects with `DOMException('…', 'TimeoutError')` and a caller abort with
+   * `'protocol'`, `'address'`, `'redirect'`, `'response-too-large'`,
+   * `'request-too-large'`, `'credentials'`); a timeout rejects with
+   * `DOMException('…', 'TimeoutError')` and a caller abort with
    * `init.signal.reason`, matching plain `fetch`.
    *
    * **Absent on Cloudflare Workers:** the platform resolves names inside its

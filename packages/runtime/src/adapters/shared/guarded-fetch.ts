@@ -48,8 +48,16 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 /** The default response body cap: one mebibyte. */
 const DEFAULT_MAX_RESPONSE_BYTES = 1_048_576;
 
-/** The default request body cap (plan R1). */
+/** The default request body cap: one mebibyte. */
 const DEFAULT_MAX_REQUEST_BYTES = 1_048_576;
+
+/**
+ * How long the drain buffers before yielding one macrotask to the timer
+ * queue: short enough that a bound or an abort is never more than a slice
+ * away from firing, rare enough that a many-chunk body costs a handful of
+ * timers rather than one per chunk.
+ */
+const BUFFER_YIELD_SLICE_MS = 10;
 
 /** The redirect statuses a guarded fetch refuses instead of following. */
 const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
@@ -380,6 +388,11 @@ export function createGuardedFetchWith(
           let total = 0;
           const drain = async (): Promise<void> => {
             try {
+              // The last time the drain yielded to the timer queue, on the
+              // monotonic clock: chunks buffer without a hop until this slice
+              // passes, so a many-chunk body costs one timer per slice rather
+              // than one per chunk.
+              let lastYield = performance.now();
               for (;;) {
                 const next = await reader.read();
                 if (next.done) {
@@ -394,24 +407,26 @@ export function createGuardedFetchWith(
                 }
                 chunks.push(next.value);
                 total += next.value.byteLength;
-                // The request cap is enforced while buffering: the refusal
-                // lands the moment the count passes, not when the body ends.
+                // The deadline is checked on EVERY chunk: the request cap and
+                // an abort land the moment their chunk is read, not when the
+                // next yield comes due.
                 if (total > settings.maxRequestBytes) {
                   reject(new OutboundRequestRefusedError('request-too-large', origin));
                   return;
                 }
-                // An abort that fired mid-buffering stops the read here,
-                // before the race has to notice.
                 if (controller.signal.aborted) {
                   reject(controller.signal.reason);
                   return;
                 }
-                // Yield to the timer queue between chunks: a source whose
-                // pull enqueues synchronously would otherwise chain
-                // microtasks forever and starve the time bound and the abort
-                // listener. The timer fires within a millisecond and cleans
-                // itself up; the drain never waits on it again.
-                await new Promise<void>((resolveTask) => setTimeout(resolveTask, 0));
+                // A source whose pull enqueues synchronously would otherwise
+                // chain microtasks forever and starve the time bound and the
+                // abort listener: yield one macrotask whenever the slice has
+                // elapsed, so the timer queue runs and the bound still fires.
+                const now = performance.now();
+                if (now - lastYield >= BUFFER_YIELD_SLICE_MS) {
+                  lastYield = performance.now();
+                  await new Promise<void>((resolveTask) => setTimeout(resolveTask, 0));
+                }
               }
             } catch (error) {
               reject(asError(error));

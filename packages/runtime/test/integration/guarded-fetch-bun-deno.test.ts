@@ -148,6 +148,11 @@ describe.runIf(runtimes.length > 0).each(runtimes)('guarded fetch probe on $name
     expect(byCase.get('endless-body')!['timedOut']).toBe(true);
     expect(byCase.get('endless-body')!['saw']).toBe(0);
 
+    // A one-mebibyte body of 64-byte chunks buffers whole: the slice yield
+    // does not slow a many-chunk body past the bound.
+    expect(byCase.get('many-chunk-body')!['sent']).toBe(true);
+    expect(byCase.get('many-chunk-body')!['saw']).toBe(1);
+
     // A synchronously-pulling body cannot starve the bound, and an
     // unparseable URL is rejected with fixed text carrying nothing of the input.
     expect(byCase.get('sync-pull-body')!['timedOut']).toBe(true);

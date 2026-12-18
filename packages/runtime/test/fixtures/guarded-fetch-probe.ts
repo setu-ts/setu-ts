@@ -217,9 +217,11 @@ const withSyncPullBound = services.createGuardedFetch!({
 });
 {
   const before = loop4.requests();
+  // 64-byte chunks: the request cap stays out of reach inside the bound, so
+  // the time rule is what settles the call.
   const syncPullBody = new ReadableStream<Uint8Array>({
     pull(controller2) {
-      controller2.enqueue(new Uint8Array(65_536));
+      controller2.enqueue(new Uint8Array(64));
     },
   });
   let rejection: unknown;
@@ -256,6 +258,36 @@ const withSyncPullBound = services.createGuardedFetch!({
     case: 'invalid-url',
     typeError: (rejection as { name?: string } | undefined)?.name === 'TypeError',
     clean: message === 'Invalid URL' && !JSON.stringify(rejection).includes('q=s'),
+    saw: loop4.requests() - before,
+  });
+}
+
+// A one-mebibyte body of 64-byte chunks buffers whole, well inside the
+// bound: the slice yield does not slow a many-chunk body to a crawl.
+{
+  const before = loop4.requests();
+  let produced = 0;
+  const manyChunks = new ReadableStream<Uint8Array>({
+    pull(controller2) {
+      if (produced < 16_384) {
+        controller2.enqueue(new Uint8Array(64));
+        produced += 1;
+        return;
+      }
+      controller2.close();
+    },
+  });
+  // `duplex` is required by undici for a stream body; the DOM types omit it.
+  const init: RequestInit & { duplex: 'half' } = {
+    method: 'POST',
+    body: manyChunks,
+    duplex: 'half',
+  };
+  const response = await withTrustedOrigin(`http://127.0.0.1:${loop4.port}/many-chunks`, init);
+  const body = await response.text();
+  emit({
+    case: 'many-chunk-body',
+    sent: response.status === 200 && body === 'ok',
     saw: loop4.requests() - before,
   });
 }
