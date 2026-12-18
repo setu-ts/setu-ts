@@ -16,16 +16,19 @@
 
 import type { Constructor, IRouterApi, IServiceRegistry } from '@setu-ts/common';
 
+import { CatalogueModule } from './catalogue/catalogue.module.ts';
+import { registerCatalogueModule } from './catalogue/index.ts';
 import { GreetingModule } from './greeting/greeting.module.ts';
 import { registerGreetingModule } from './greeting/index.ts';
 import { LifetimesModule } from './lifetimes/lifetimes.module.ts';
 import { registerLifetimesModule } from './lifetimes/index.ts';
 
 /** Every generated module class, for `DecoratorPlugin({ modules })`. */
-export const MODULES: readonly Constructor[] = [GreetingModule, LifetimesModule];
+export const MODULES: readonly Constructor[] = [CatalogueModule, GreetingModule, LifetimesModule];
 
 /** Registers every module's function controllers. */
 export function registerModules(router: IRouterApi, services?: IServiceRegistry): void {
+  registerCatalogueModule(router, services);
   registerGreetingModule(router, services);
   registerLifetimesModule(router, services);
 }

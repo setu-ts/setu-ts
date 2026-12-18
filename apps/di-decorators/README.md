@@ -9,6 +9,21 @@ decorated controller receives its `GreetingService` through the class-level
 request completion: singleton services are shared across requests, while scoped services are
 retained within one request and differ between requests.
 
+The `catalogue` module shows the data decorators over `DatabasePlugin({ type: 'memory' })` and
+`CachePlugin({ store: 'custom' })` with `src/cache/counting-store.ts`, a Map-backed `ICacheStore`
+that counts its reads:
+
+- `GET /catalogue/:id` reads through `@Cacheable` — the first call reaches the repository, a later
+  call inside the fresh window is answered by the store, and a call inside the `staleSeconds` window
+  returns the old value at once while ONE refresh runs behind it.
+- `POST /catalogue` creates through `@Transactional`; a title starting with `refused:` rolls the
+  insert back, so the route answers 500 and no row exists.
+- `POST /catalogue/:id/rename` renames and `@CacheEvict` drops the cached read on success, so the
+  next read reloads.
+
+The fresh window is deliberately short (`PRODUCT_TTL_SECONDS = 0.25`) so the smoke can watch the
+stale window serve and refresh; a deployment would use a longer one.
+
 ```bash
 pnpm --dir apps/di-decorators run start
 pnpm --dir apps/di-decorators run smoke

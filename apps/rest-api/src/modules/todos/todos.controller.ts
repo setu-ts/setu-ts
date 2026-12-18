@@ -1,4 +1,4 @@
-import { CAPABILITIES } from '@setu-ts/common';
+import { CAPABILITIES, respondByAccept } from '@setu-ts/common';
 import type { IRouterApi, IRuntimeServices, IServiceRegistry } from '@setu-ts/common';
 import { requireAuth } from '@setu-ts/auth-plugin';
 import { notFound } from '@setu-ts/exceptions';
@@ -8,6 +8,16 @@ import { CreateTodoBody, TodoResponse } from './todos.schemas.ts';
 import { createTodoStore } from './todos.service.ts';
 
 const createBody = validateBody(CreateTodoBody);
+
+/** Quotes one CSV field when it carries a comma, a quote or a newline. */
+function csvField(value: string): string {
+  return /[",\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
+}
+
+/** Renders todos as CSV: one `id,title` row per todo under a header row. */
+function csvOf(todos: readonly TodoResponse[]): string {
+  return ['id,title', ...todos.map((todo) => `${todo.id},${csvField(todo.title)}`)].join('\n');
+}
 
 /**
  * Registers the authenticated todo routes.
@@ -28,11 +38,38 @@ export function registerTodosRoutes(router: IRouterApi, services?: IServiceRegis
       },
       handler: (ctx) => {
         const id = ctx.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME).uuid();
-        return ctx.response.status(201).json(todos.create(id, createBody.value(ctx)));
+        // The named show route builds the Location header.
+        return ctx.response
+          .status(201)
+          .header('Location', router.urlFor('todos.show', { id }))
+          .json(todos.create(id, createBody.value(ctx)));
       },
     });
 
+    routes.get('/export', {
+      middleware: [requireAuth()],
+      schema: {
+        tags: ['Todos'],
+        summary: 'Export todos as JSON or CSV',
+      },
+      // Negotiates over `Accept` and refuses what it cannot serve: `text/csv`
+      // answers CSV, anything neither offered type accepts answers 406.
+      handler: (ctx) =>
+        respondByAccept(
+          ctx,
+          {
+            'application/json': (c) => c.response.json(todos.list()),
+            'text/csv': (c) =>
+              c.response
+                .header('Content-Type', 'text/csv; charset=utf-8')
+                .send(new TextEncoder().encode(csvOf(todos.list()))),
+          },
+          { onUnacceptable: 'refuse' },
+        ),
+    });
+
     routes.get('/:id', {
+      name: 'todos.show',
       middleware: [requireAuth()],
       schema: {
         tags: ['Todos'],

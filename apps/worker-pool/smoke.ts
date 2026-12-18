@@ -76,6 +76,20 @@ describe('worker-pool example', () => {
     assert.ok(new Uint8Array(copied).every((byte) => byte === 0));
   });
 
+  it('moves an ArrayBuffer to the worker through a transfer list', async () => {
+    const moved = new ArrayBuffer(1024);
+
+    const written = await pool.run<FillInput, number>(
+      FILL_TASK,
+      { buf: moved, pattern: PATTERN },
+      { transfer: [moved] },
+    );
+
+    assert.equal(written, 1024);
+    // The listed buffer detached in the caller: the worker owns it now.
+    assert.equal(moved.byteLength, 0);
+  });
+
   it('reports the configured worker budget through /health', async () => {
     const response = await app.inject({ method: 'GET', url: '/health' });
     const budget = response.json<WorkerPoolHealth>().checks['worker-pool']?.data.budget;

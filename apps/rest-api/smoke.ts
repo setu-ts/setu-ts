@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IRouteUrls } from '@setu-ts/common';
 import type { IKernelApplication } from '@setu-ts/kernel';
 import { issueDemoToken } from './src/auth/demo-token.ts';
 import { createApp } from './setu.config.ts';
@@ -64,6 +66,72 @@ describe('rest-api example', () => {
     assert.deepEqual(read.json(), todo);
   });
 
+  it('answers Location with the named show route for the created todo', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/todos',
+      headers: authorization,
+      body: { title: 'Locate me' },
+    });
+    assert.equal(created.statusCode, 201);
+    const { id } = created.json<{ id: string }>();
+
+    const urls = app.services.get<IRouteUrls>(CAPABILITIES.ROUTE_URLS);
+
+    assert.equal(created.headers.get('location'), urls.urlFor('todos.show', { id }));
+  });
+
+  it('strips a handler field the declared response schema does not list', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/todos',
+      headers: authorization,
+      body: { title: 'Stripped' },
+    });
+    assert.equal(created.statusCode, 201);
+
+    const read = await app.inject({
+      method: 'GET',
+      url: `/todos/${created.json<{ id: string }>().id}`,
+      headers: authorization,
+    });
+    assert.equal(read.statusCode, 200);
+
+    // The store keeps an internal `revision`, but neither declared response
+    // schema lists it, so no body carries it.
+    assert.deepEqual(Object.keys(read.json<Record<string, unknown>>()).sort(), ['id', 'title']);
+    assert.equal('revision' in created.json<Record<string, unknown>>(), false);
+  });
+
+  it('answers Accept: text/csv with CSV', async () => {
+    const response = await app.inject({
+      method: 'GET',
+      url: '/todos/export',
+      headers: { ...authorization, accept: 'text/csv' },
+    });
+
+    assert.equal(response.statusCode, 200);
+    assert.match(response.headers.get('content-type') ?? '', /text\/csv/);
+    const rows = (response.body ?? '').split('\n');
+    assert.equal(rows[0], 'id,title');
+    assert.ok(rows.slice(1).every((row) => /^[^,]+,/.test(row)));
+  });
+
+  it('answers an unacceptable Accept with 406 Problem Details and Vary: Accept', async () => {
+    const response = await app.inject({
+      method: 'GET',
+      url: '/todos/export',
+      headers: { ...authorization, accept: 'image/png' },
+    });
+
+    assert.equal(response.statusCode, 406);
+    assert.equal(response.headers.get('vary'), 'Accept');
+    const problem = response.json<{ status: number; title: string; offered: string[] }>();
+    assert.equal(problem.status, 406);
+    assert.equal(problem.title, 'Not Acceptable');
+    assert.deepEqual(problem.offered, ['application/json', 'text/csv']);
+  });
+
   it('keeps each application its own store', async () => {
     const created = await app.inject({
       method: 'POST',
@@ -111,7 +179,7 @@ describe('rest-api example', () => {
     });
 
     it('documents exactly the todo operations', () => {
-      assert.deepEqual(Object.keys(spec.paths).sort(), ['/todos', '/todos/{id}']);
+      assert.deepEqual(Object.keys(spec.paths).sort(), ['/todos', '/todos/export', '/todos/{id}']);
     });
 
     it('types the undeclared id path parameter as a string', () => {

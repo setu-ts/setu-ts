@@ -1,15 +1,23 @@
 # REST API example
 
 An in-memory todo API built with the REST starter. It enables the starter's auth and OpenAPI arms
-and adds `POST /todos` and `GET /todos/:id`.
+and adds `POST /todos`, `GET /todos/export` and `GET /todos/:id`.
+
+`POST /todos` names the read route (`name: 'todos.show'`) and sets its `Location` header with
+`router.urlFor`. `GET /todos/export` negotiates over `Accept` with `respondByAccept`:
+`application/json` and `text/csv` are served in their own shape, and any other `Accept` is refused
+with 406 Problem Details and `Vary: Accept`. The store keeps an internal `revision` field the
+declared response schemas do not list, and the response-schema layer strips it from every body.
 
 ```bash
 pnpm --dir apps/rest-api run smoke
 pnpm --dir apps/rest-api run start   # port 3000; pass another as `run start 4000`
 ```
 
-The smoke check writes a todo, reads it back through the same API, and then verifies the OpenAPI
-document is actually usable: it declares the `bearerAuth` scheme (so Swagger UI renders an
+The smoke check writes a todo, reads it back through the same API, checks the `Location` header
+against `urlFor('todos.show', { id })`, sees the undeclared `revision` field stripped from the body,
+exports the todos as CSV and watches an `image/png` `Accept` refuse with 406, and then verifies the
+OpenAPI document is actually usable: it declares the `bearerAuth` scheme (so Swagger UI renders an
 **Authorize** button and the protected routes can be tried), it carries a document-level security
 requirement, it does **not** list `/openapi.json` and `/docs` as API operations, and its `id` path
 parameter is typed as a string rather than rendering as `any`.

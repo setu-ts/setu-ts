@@ -503,6 +503,9 @@ importers:
 
   apps/database:
     dependencies:
+      '@setu-ts/audit-plugin':
+        specifier: workspace:^
+        version: link:../../packages/audit-plugin
       '@setu-ts/common':
         specifier: workspace:^
         version: link:../../packages/common
@@ -530,9 +533,15 @@ importers:
 
   apps/di-decorators:
     dependencies:
+      '@setu-ts/cache-plugin':
+        specifier: workspace:^
+        version: link:../../packages/cache-plugin
       '@setu-ts/common':
         specifier: workspace:^
         version: link:../../packages/common
+      '@setu-ts/database-plugin':
+        specifier: workspace:^
+        version: link:../../packages/database-plugin
       '@setu-ts/decorator-plugin':
         specifier: workspace:^
         version: link:../../packages/decorator-plugin
@@ -1191,6 +1200,9 @@ importers:
       '@setu-ts/common':
         specifier: workspace:^
         version: link:../../packages/common
+      '@setu-ts/database-plugin':
+        specifier: workspace:^
+        version: link:../../packages/database-plugin
       '@setu-ts/kernel':
         specifier: workspace:^
         version: link:../../packages/kernel
