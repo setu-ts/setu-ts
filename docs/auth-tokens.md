@@ -353,7 +353,7 @@ import {
   MemoryRefreshTokenStore,
   RefreshTokenService,
 } from '@setu-ts/auth-plugin';
-import type { IJwtService, IRuntimeServices } from '@setu-ts/common';
+import { CAPABILITIES, type IJwtService, type IRuntimeServices } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { createRuntimeServices, RuntimePlugin } from '@setu-ts/runtime';
 
@@ -367,8 +367,8 @@ const app = createApplication({
   ],
 });
 await app.start();
-const jwt = app.services.get<IJwtService>('jwt');
-const runtime = app.services.get<IRuntimeServices>('runtime');
+const jwt = app.services.get<IJwtService>(CAPABILITIES.JWT);
+const runtime = app.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME);
 
 declare const users: {
   findById(id: string): Promise<{ id: string; disabled: boolean; roles: string[] } | null>;
