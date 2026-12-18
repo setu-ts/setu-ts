@@ -7,7 +7,7 @@ const DEFAULT_TTL_SECONDS = 60;
 /** One stored entry: the value as given, and the instant it goes stale. */
 interface Entry {
   readonly value: unknown;
-  /** Epoch milliseconds after which the entry reads as a miss. */
+  /** The clock reading after which the entry reads as a miss. */
   readonly expiresAt: number;
 }
 
@@ -17,9 +17,18 @@ interface Entry {
  * write it accepted. The smoke reads the counters to show which
  * `@Cacheable` calls reached the repository behind the cache and which the
  * store answered.
+ *
+ * The clock is injected: expiry is measured against the `now` the
+ * application hands in, never `Date.now()` read here.
  */
 export class CountingStore implements ICacheStore {
   readonly #entries = new Map<string, Entry>();
+  readonly #now: () => number;
+
+  /** @param now - The wall clock the store measures TTLs against */
+  constructor(now: () => number) {
+    this.#now = now;
+  }
 
   /** Reads that found a live entry. */
   hits = 0;
@@ -32,7 +41,7 @@ export class CountingStore implements ICacheStore {
 
   async get<T>(key: string): Promise<T | null> {
     const entry = this.#entries.get(key);
-    if (entry !== undefined && entry.expiresAt > Date.now()) {
+    if (entry !== undefined && entry.expiresAt > this.#now()) {
       this.hits += 1;
       return entry.value as T;
     }
@@ -44,7 +53,7 @@ export class CountingStore implements ICacheStore {
   async set<T>(key: string, value: T, ttlSeconds?: number): Promise<void> {
     this.sets += 1;
     const seconds = ttlSeconds ?? DEFAULT_TTL_SECONDS;
-    this.#entries.set(key, { value, expiresAt: Date.now() + seconds * 1000 });
+    this.#entries.set(key, { value, expiresAt: this.#now() + seconds * 1000 });
   }
 
   async delete(key: string): Promise<boolean> {
@@ -53,7 +62,7 @@ export class CountingStore implements ICacheStore {
 
   async has(key: string): Promise<boolean> {
     const entry = this.#entries.get(key);
-    return entry !== undefined && entry.expiresAt > Date.now();
+    return entry !== undefined && entry.expiresAt > this.#now();
   }
 
   async clear(): Promise<void> {

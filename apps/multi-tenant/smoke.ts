@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IDatabaseService } from '@setu-ts/database-plugin';
 import type { IKernelApplication } from '@setu-ts/kernel';
 import type { Note } from './src/modules/notes/notes.service.ts';
 import { createApp, TENANT_HEADER } from './setu.config.ts';
@@ -82,6 +84,11 @@ describe('multi-tenant example', () => {
     // tenant's own database, so no other tenant's write can appear in it.
     assert.deepEqual(titles(acmeAfter), [...titles(acmeBefore), 'Acme note']);
     assert.deepEqual(titles(globexAfter), [...titles(globexBefore), 'Globex note']);
+
+    // Only the per-tenant arm satisfies this: the tenants wrote into their own
+    // databases, so the shared default database holds none of their rows.
+    const database = app.services.get<IDatabaseService>(CAPABILITIES.DATABASE);
+    assert.equal(await database.getRepository<Note>('notes').count(), 0);
   });
 
   it('refuses a tenant that is not listed, and creates nothing for it', async () => {

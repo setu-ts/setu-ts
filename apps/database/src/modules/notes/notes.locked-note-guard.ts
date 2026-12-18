@@ -1,3 +1,4 @@
+import { conflict } from '@setu-ts/exceptions';
 import { CAPABILITIES } from '@setu-ts/common';
 import type { IDataChangeSource, IPlugin, IPluginContext } from '@setu-ts/common';
 import { NOTES_ENTITY } from './notes.service.ts';
@@ -26,7 +27,9 @@ export function LockedNoteGuardPlugin(): IPlugin {
           async (event) => {
             const text = event.after?.['text'];
             if (typeof text === 'string' && text.startsWith(LOCKED_PREFIX)) {
-              throw new Error(
+              // The listener's rejection propagates unchanged, so the client
+              // sees this status; the write still rolls back.
+              throw conflict(
                 `A ${NOTES_ENTITY} write was refused: its text starts with '${LOCKED_PREFIX}'.`,
               );
             }

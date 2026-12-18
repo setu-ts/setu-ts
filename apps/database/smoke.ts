@@ -18,19 +18,6 @@ interface StampedNote extends Note {
 /** The entity the audit plugin stores its rows under. */
 const AUDIT_TABLE = 'audit_logs';
 
-/**
- * Polls `probe` until it passes or the deadline passes. The audit rows land
- * inside the notes write's own transaction, so the wait is generous, not
- * load-bearing.
- */
-async function waitFor(probe: () => Promise<boolean>, what: string): Promise<void> {
-  const deadline = Date.now() + 2_000;
-  while (!(await probe())) {
-    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}`);
-    await delay(10);
-  }
-}
-
 describe('database example', () => {
   let app: IKernelApplication;
 
@@ -119,7 +106,9 @@ describe('database example', () => {
       url: '/notes',
       body: { id: 'locked', text: 'locked: keep this text unchanged' },
     });
-    assert.equal(created.statusCode, 500);
+    // The guard's listener rejection propagates unchanged, so its 409 Conflict
+    // is the client's answer, not a masked 500.
+    assert.equal(created.statusCode, 409);
 
     const read = await app.inject({ method: 'GET', url: '/notes/locked' });
 
@@ -158,9 +147,9 @@ describe('database example', () => {
   it('verifies the recorded audit trail, and reports a stored row that was edited', async () => {
     const database = app.services.get<IDatabaseService>(CAPABILITIES.DATABASE);
     const auditRows = database.getRepository<Record<string, unknown>>(AUDIT_TABLE);
-    // The recorded rows land inside each notes write's transaction; wait for
-    // the writes the smoke above committed.
-    await waitFor(async () => (await auditRows.count()) > 0, 'the recorded audit rows');
+    // The rows land inside each notes write's own transaction, so the writes
+    // the smoke above committed are already there.
+    assert.ok((await auditRows.count()) > 0, 'the recorded audit rows are present');
 
     const verified = await app.inject({ method: 'GET', url: '/audit/verify' });
     assert.equal(verified.statusCode, 200);

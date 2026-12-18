@@ -16,8 +16,10 @@ that counts its reads:
 - `GET /catalogue/:id` reads through `@Cacheable` — the first call reaches the repository, a later
   call inside the fresh window is answered by the store, and a call inside the `staleSeconds` window
   returns the old value at once while ONE refresh runs behind it.
-- `POST /catalogue` creates through `@Transactional`; a title starting with `refused:` rolls the
-  insert back, so the route answers 500 and no row exists.
+- `POST /catalogue` creates through `@Transactional`. The method makes TWO `db.transaction` calls —
+  the create, then a check of the stored row — and each joins the one transaction the decorator
+  opened, so a title starting with `refused:` answers `409 Conflict` and the created row rolls back
+  with it. Without the decorator the two calls would commit separately and the row would stay.
 - `POST /catalogue/:id/rename` renames and `@CacheEvict` drops the cached read on success, so the
   next read reloads.
 

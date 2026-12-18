@@ -41,28 +41,30 @@ export function registerNotesRoutes(router: IRouterApi, services?: IServiceRegis
       },
     });
 
-    // The inner transaction fails and the outer work catches the failure, but
-    // the outer transaction is already rollback-only: the commit rejects with
-    // TransactionRollbackOnlyError, so this route answers 500 and neither row
-    // exists. See docs/database-transactions.md, "A nested `transaction()`
-    // joins the caller".
+    // The inner transaction joins the outer one and runs its work on the
+    // outer unit of work, so both rows write through the same transaction.
+    // The inner failure is caught, but the joined transaction is already
+    // rollback-only: the commit rejects with TransactionRollbackOnlyError —
+    // a programmer error with no status hint, so the route answers a masked
+    // 500 — and neither row exists. See docs/database-transactions.md,
+    // "A nested `transaction()` joins the caller".
     routes.post('/rollback-check', {
       middleware: [rollbackBody],
       handler: async (ctx) => {
         const body = rollbackBody.value(ctx);
         const database = ctx.services.get<IDatabaseService>(CAPABILITIES.DATABASE);
-        await database.transaction(async (uow) => {
-          await uow.getRepository<Note>(NOTES_ENTITY).create({ id: body.id, text: body.text });
+        await database.transaction(async (outer) => {
+          await outer.getRepository<Note>(NOTES_ENTITY).create({ id: body.id, text: body.text });
           try {
-            await database.transaction(async () => {
-              await uow
+            await database.transaction(async (inner) => {
+              await inner
                 .getRepository<Note>(NOTES_ENTITY)
                 .create({ id: body.innerId, text: body.text });
               throw new Error('inner step failed');
             });
           } catch {
             // Swallowed on purpose: the outer work returns from the inner
-            // failure, and the unit of work is still marked rollback-only.
+            // failure, and the joined transaction is still rollback-only.
           }
         });
         // Reached only where the runtime carries no transaction ambient context

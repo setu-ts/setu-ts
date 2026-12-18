@@ -18,7 +18,7 @@ export const TENANTS = ['acme', 'globex'] as const;
  * returns its real database options — Drizzle, Prisma, D1 — from its own
  * configuration or secret store.
  */
-function databases(_tenantId: string): DatabasePluginOptions {
+function databases(): DatabasePluginOptions {
   return { type: 'memory' };
 }
 

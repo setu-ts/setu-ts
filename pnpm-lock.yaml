@@ -548,6 +548,9 @@ importers:
       '@setu-ts/di-plugin':
         specifier: workspace:^
         version: link:../../packages/di-plugin
+      '@setu-ts/exceptions':
+        specifier: workspace:^
+        version: link:../../packages/exceptions
       '@setu-ts/kernel':
         specifier: workspace:^
         version: link:../../packages/kernel

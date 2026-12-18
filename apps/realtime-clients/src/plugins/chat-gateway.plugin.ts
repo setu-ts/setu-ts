@@ -20,7 +20,6 @@ export function ChatGatewayPlugin(): IPlugin {
     dependencies: ['websocket-plugin'],
     register(ctx): void {
       ctx.services.get<IWebSocketService>(CAPABILITIES.WEBSOCKET).route(CHAT_SOCKET_PATH, {
-        onOpen: () => {},
         events: {
           'chat.send': (_conn, data) => {
             if (!isChatMessage(data)) {

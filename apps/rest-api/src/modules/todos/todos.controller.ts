@@ -4,7 +4,7 @@ import { requireAuth } from '@setu-ts/auth-plugin';
 import { notFound } from '@setu-ts/exceptions';
 import { validateBody } from '@setu-ts/validation-plugin';
 import { ProblemDetails } from '../../shared/schemas/problem-details.schemas.ts';
-import { CreateTodoBody, TodoResponse } from './todos.schemas.ts';
+import { CreateTodoBody, TodoListResponse, TodoResponse } from './todos.schemas.ts';
 import { createTodoStore } from './todos.service.ts';
 
 const createBody = validateBody(CreateTodoBody);
@@ -15,7 +15,7 @@ function csvField(value: string): string {
 }
 
 /** Renders todos as CSV: one `id,title` row per todo under a header row. */
-function csvOf(todos: readonly TodoResponse[]): string {
+function csvOf(todos: readonly { id: string; title: string }[]): string {
   return ['id,title', ...todos.map((todo) => `${todo.id},${csvField(todo.title)}`)].join('\n');
 }
 
@@ -51,6 +51,7 @@ export function registerTodosRoutes(router: IRouterApi, services?: IServiceRegis
       schema: {
         tags: ['Todos'],
         summary: 'Export todos as JSON or CSV',
+        response: { 200: TodoListResponse },
       },
       // Negotiates over `Accept` and refuses what it cannot serve: `text/csv`
       // answers CSV, anything neither offered type accepts answers 406.
@@ -59,10 +60,12 @@ export function registerTodosRoutes(router: IRouterApi, services?: IServiceRegis
           ctx,
           {
             'application/json': (c) => c.response.json(todos.list()),
-            'text/csv': (c) =>
-              c.response
+            'text/csv': (c) => {
+              const rows = todos.list().map((todo) => ({ id: todo.id, title: todo.title }));
+              return c.response
                 .header('Content-Type', 'text/csv; charset=utf-8')
-                .send(new TextEncoder().encode(csvOf(todos.list()))),
+                .send(new TextEncoder().encode(csvOf(rows)));
+            },
           },
           { onUnacceptable: 'refuse' },
         ),

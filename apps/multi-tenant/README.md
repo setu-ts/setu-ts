@@ -8,9 +8,12 @@ example needs no external service. A request naming any other tenant answers `40
 before a handler runs.
 
 `maxOpen` bounds how many per-tenant database services the pool holds open at once (the default of
-16 here; least-recently-used idle services are closed past it). A deployment points `databases` at
-real databases — Drizzle, Prisma, D1 — built from its own configuration or secret store, the
-framework never builds a connection string.
+16 here) — at most `maxOpen`, except when every open service is in use: while all of them are leased
+and nothing is closing or building, one more is built past the bound and stays open until it is
+released. Least-recently-used idle services are closed past it. Name `onClose` in the store's
+options to end what a tenant's options built: without it, a closed Drizzle service keeps its
+connections. A deployment points `databases` at real databases — Drizzle, Prisma, D1 — built from
+its own configuration or secret store, the framework never builds a connection string.
 
 ```bash
 pnpm --dir apps/multi-tenant run start

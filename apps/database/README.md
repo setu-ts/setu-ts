@@ -8,11 +8,14 @@ unchanged.
 The example also shows the 0.14.0 write-layer features:
 
 - **Nested transactions** — `POST /notes/rollback-check` runs an inner `db.transaction` that fails
-  and whose failure the outer work catches; the outer transaction is rollback-only anyway, so the
-  route answers 500 and neither row exists.
+  and whose failure the outer work catches; the joined transaction is rollback-only anyway, so the
+  route answers 500 and neither row exists. The 500 is the framework's masked answer to
+  `TransactionRollbackOnlyError`, which carries no status hint — a programmer error, not a status to
+  copy.
 - **Data-change hooks** — `notes.locked-note-guard.ts` subscribes in `onInit` to the notes entity
   with `before: true` and refuses any write whose text starts with `locked:`: the listener runs
-  inside the write's own transaction, so the route answers 500 and nothing is stored.
+  inside the write's own transaction, its `409 Conflict` rejection propagates unchanged to the
+  client, and the write rolls back, so nothing is stored.
 - **Write stamps** — `DatabasePlugin({ stamps: { entities: ['notes'] } })` sets `createdAt` and
   `updatedAt` on create, and an update refreshes only `updatedAt`.
 - **Automatic audit with integrity** —

@@ -6,8 +6,9 @@ and adds `POST /todos`, `GET /todos/export` and `GET /todos/:id`.
 `POST /todos` names the read route (`name: 'todos.show'`) and sets its `Location` header with
 `router.urlFor`. `GET /todos/export` negotiates over `Accept` with `respondByAccept`:
 `application/json` and `text/csv` are served in their own shape, and any other `Accept` is refused
-with 406 Problem Details and `Vary: Accept`. The store keeps an internal `revision` field the
-declared response schemas do not list, and the response-schema layer strips it from every body.
+with 406 Problem Details and `Vary: Accept`. The JSON arm's declared response schema strips the
+store's internal `revision` field from every exported item; a CSV reply is not JSON, so the shaper
+never touches it — the CSV arm maps the declared fields itself.
 
 ```bash
 pnpm --dir apps/rest-api run smoke

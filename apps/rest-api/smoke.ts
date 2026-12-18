@@ -78,7 +78,35 @@ describe('rest-api example', () => {
 
     const urls = app.services.get<IRouteUrls>(CAPABILITIES.ROUTE_URLS);
 
+    // The header is the URL the named route builds for the new id — which for
+    // the show route is the resource path itself.
     assert.equal(created.headers.get('location'), urls.urlFor('todos.show', { id }));
+    assert.equal(created.headers.get('location'), `/todos/${id}`);
+  });
+
+  it('exports JSON stripped to the declared fields, and CSV built from them', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/todos',
+      headers: authorization,
+      body: { title: 'Exported' },
+    });
+    assert.equal(created.statusCode, 201);
+
+    const exported = await app.inject({
+      method: 'GET',
+      url: '/todos/export',
+      headers: { ...authorization, accept: 'application/json' },
+    });
+    assert.equal(exported.statusCode, 200);
+    const items = exported.json<Array<Record<string, unknown>>>();
+    assert.ok(items.length > 0, 'the export lists the stored todos');
+    // The store keeps an internal `revision`, and the declared response schema
+    // strips it here too: each exported item carries exactly the declared
+    // fields, in the order the schema shapes them.
+    for (const item of items) {
+      assert.deepEqual(Object.keys(item), ['title', 'id']);
+    }
   });
 
   it('strips a handler field the declared response schema does not list', async () => {

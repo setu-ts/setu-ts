@@ -1,5 +1,6 @@
 import { CAPABILITIES } from '@setu-ts/common';
 import type { IDatabaseService } from '@setu-ts/database-plugin';
+import { conflict } from '@setu-ts/exceptions';
 import {
   Cacheable,
   CacheEvict,
@@ -66,25 +67,35 @@ export class CatalogueService {
   }
 
   /**
-   * Creates a product in one transaction, then refuses a title the catalogue
-   * does not stock. The insert is already part of the transaction, so the
-   * refusal rolls it back: a blocked product leaves no row.
+   * Creates a product, then checks the stored row in a SECOND transaction,
+   * refusing a title the catalogue does not stock. Each `transaction()` call
+   * JOINS the one transaction `@Transactional()` opened, so the refusal marks
+   * it rollback-only and the first write rolls back with it: a blocked
+   * product leaves no row. Without the decorator the two writes would run in
+   * their own transactions and the created row would stay committed.
    *
    * @param input - The product to stock
    * @returns The stored product
-   * @throws When the title is on the catalogue's blocklist
+   * @throws A `409 Conflict` when the title is on the catalogue's blocklist
    */
   @Transactional()
   save(input: Product): Promise<Product> {
-    return this.db.transaction(async (uow) => {
-      const created = await uow
-        .getRepository<Product>(PRODUCTS_ENTITY)
-        .create({ id: input.id, title: input.title });
-      if (input.title.startsWith(BLOCKED_PREFIX)) {
-        throw new Error(`The catalogue refuses a title starting '${BLOCKED_PREFIX}'.`);
-      }
-      return created;
-    });
+    return this.db
+      .transaction((uow) =>
+        uow.getRepository<Product>(PRODUCTS_ENTITY).create({ id: input.id, title: input.title }),
+      )
+      .then(async (created) => {
+        await this.db.transaction(async (uow) => {
+          const stored = await uow.getRepository<Product>(PRODUCTS_ENTITY).findById(created.id);
+          if (stored === null) {
+            throw conflict(`Product ${created.id} was not stored.`);
+          }
+          if (stored.title.startsWith(BLOCKED_PREFIX)) {
+            throw conflict(`The catalogue refuses a title starting '${BLOCKED_PREFIX}'.`);
+          }
+        });
+        return created;
+      });
   }
 
   /**
@@ -95,7 +106,7 @@ export class CatalogueService {
    * @param title - The new title
    * @returns The renamed product, or `null` when the id is unknown
    */
-  @CacheEvict({ key: (id: string, _title: string) => productKey(id) })
+  @CacheEvict<[string, string]>({ key: (id) => productKey(id) })
   async rename(id: string, title: string): Promise<Product | null> {
     const products = this.db.getRepository<Product>(PRODUCTS_ENTITY);
     if ((await products.findById(id)) === null) return null;
