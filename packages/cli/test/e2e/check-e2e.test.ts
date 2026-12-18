@@ -183,6 +183,69 @@ it('checks two workspace members and names the broken member', async () => {
   expect((await run(['check', '--dir', workspace])).code).toBe(0);
 });
 
+it('keeps a member config that passes transport options through sync and check', async () => {
+  expect((await run(['new', 'workspace', '--workspace'])).code).toBe(0);
+  const workspace = `${root}/workspace`;
+  // billing serves gRPC and orders calls it, so orders' CLI-owned transport
+  // module renders the `GrpcPlugin` call and its `TransportOptions` parameter.
+  expect(
+    (
+      await run([
+        'generate',
+        'app',
+        'billing',
+        '--template',
+        'microservice',
+        '--rpc',
+        'grpc',
+        '--dir',
+        workspace,
+      ])
+    ).code,
+  ).toBe(0);
+  expect(
+    (
+      await run([
+        'generate',
+        'app',
+        'orders',
+        '--template',
+        'microservice',
+        '--depends-on',
+        'billing',
+        '--dir',
+        workspace,
+      ])
+    ).code,
+  ).toBe(0);
+  const member = `${workspace}/apps/orders`;
+  const config = `${member}/setu.config.ts`;
+  const original = await nodeFs.readFile(config, 'utf8');
+  expect(original).toContain('...transportPlugins(),');
+  // The options live in the config — the file no command rewrites — passed
+  // through the call, which `setu check` and `setu sync` still read.
+  const edited = original.replace(
+    '...transportPlugins(),',
+    '...transportPlugins({ grpc: { clientInterceptors: [] } }),',
+  );
+  expect(edited).not.toBe(original);
+  await nodeFs.writeFile(config, edited);
+  // A dry run plans no change: the module depends on the manifest alone, and
+  // the config is the developer's.
+  const dry = await run(['sync', '--dry-run', '--dir', member]);
+  expect(dry.code, dry.err).toBe(0);
+  expect(
+    dry.log.split('\n').filter((line) => line.trim() !== '' && !line.startsWith('unchanged ')),
+  ).toEqual([]);
+  // The check still finds the module through the call, with its argument.
+  const checked = await run(['check', '--dir', member]);
+  expect(checked.code, checked.err).toBe(0);
+  expect(checked.log).toMatch(/\b0 error\(s\)/);
+  // A real sync leaves the config exactly as the developer wrote it.
+  expect((await run(['sync', '--dir', member])).code).toBe(0);
+  expect(await nodeFs.readFile(config, 'utf8')).toBe(edited);
+});
+
 it('refuses a workspace member reached through a symbolic link, writing nothing through it', async () => {
   expect((await run(['new', 'workspace', '--workspace'])).code).toBe(0);
   const workspace = `${root}/workspace`;

@@ -183,29 +183,67 @@ export function ${name}(${parameter}): ${type} {
 `;
 }
 
+/** The line width generated projects format to (`deno.json` `lineWidth`, Prettier `printWidth`). */
+const GENERATED_LINE_WIDTH = 100;
+
+/** The spread that merges the member's own `grpc` options over the generated keys. */
+const GRPC_OPTIONS_SPREAD = '...options.grpc';
+
+/** The spread that merges the config's per-target `clients` entries over the generated ones. */
+const GRPC_CLIENTS_SPREAD = '...options.grpc?.clients';
+
 /**
- * The `GrpcPlugin(...)` call for a member, or `undefined` when it neither serves
- * nor calls gRPC (M139b §3.12).
+ * The `return` statement for a member's `GrpcPlugin(...)` call, or `undefined`
+ * when it neither serves nor calls gRPC (M139b §3.12).
  *
  * The plugin serves at the root — its default — so a serving member passes no
  * `basePath`, and neither does a caller's client, which is what lets native
  * clients (grpcurl, grpc-go) reach the procedures by their natural paths. The
  * targets stay named so the generated module records what this member calls.
  *
+ * The statement spreads the member's own `grpc` options over the generated
+ * keys, so a config adds `clientInterceptors`, `interceptors` and per-target
+ * `clients` entries — the config's entries winning for the same target —
+ * without replacing what the manifest decided. `serve` is the one generated
+ * key written AFTER the spread, so a cast in a config cannot make a
+ * calling-only member serve; the module's `TransportOptions` interface omits
+ * it from the type for the same reason.
+ *
+ * The layout is the one `deno fmt` and Prettier agree on: one line while it
+ * fits the projects' column budget, the argument object broken otherwise, and
+ * the `clients` entries one per line when even that overflows.
+ *
  * @param serving - The member's own gRPC wiring, when it serves
  * @param targets - The gRPC members it calls
- * @returns The call's source
+ * @returns The `return` statement, or `undefined` when there is no plugin
  */
 function grpcPluginCall(serving: boolean, targets: readonly string[]): string | undefined {
   if (!serving && targets.length === 0) return undefined;
+  const entries = targets.map((name) => `${objectKey(name)}: {}`);
   const clients =
-    targets.length === 0
-      ? ''
-      : `clients: { ${targets.map((name) => `${objectKey(name)}: {}`).join(', ')} }`;
-  const parts = [serving ? '' : 'serve: false', clients].filter((part) => part !== '');
-  return parts.length === 0
-    ? `${GRPC_PLUGIN.symbol}()`
-    : `${GRPC_PLUGIN.symbol}({ ${parts.join(', ')} })`;
+    entries.length === 0
+      ? undefined
+      : `clients: { ${[...entries, GRPC_CLIENTS_SPREAD].join(', ')} }`;
+  const parts = [
+    GRPC_OPTIONS_SPREAD,
+    ...(serving ? [] : ['serve: false']),
+    ...(clients === undefined ? [] : [clients]),
+  ];
+  const single = `return [${GRPC_PLUGIN.symbol}({ ${parts.join(', ')} })];`;
+  if (`  ${single}`.length <= GENERATED_LINE_WIDTH) return single;
+  const lines: string[] = [];
+  for (const part of parts) {
+    const inline = `      ${part},`;
+    if (part === clients && inline.length > GENERATED_LINE_WIDTH) {
+      lines.push('      clients: {');
+      for (const entry of entries) lines.push(`        ${entry},`);
+      lines.push(`        ${GRPC_CLIENTS_SPREAD},`);
+      lines.push('      },');
+    } else {
+      lines.push(inline);
+    }
+  }
+  return `return [\n    ${GRPC_PLUGIN.symbol}({\n${lines.join('\n')}\n    }),\n  ];`;
 }
 
 /**
@@ -283,6 +321,12 @@ export function renderTransportModule(input: TransportModuleInput): string {
   const serving = input.rpc.plugin !== undefined;
   const targets = input.grpcTargets ?? [];
   const grpc = grpcPluginCall(serving, targets);
+  // The doc examples name a target this member really calls, or the plugin-wide
+  // option when it calls none, so the generated text never names a stranger.
+  const grpcExample =
+    targets[0] === undefined
+      ? 'clientInterceptors: [log]'
+      : `clients: { ${objectKey(targets[0])}: { interceptors: [log] } }`;
   const messaging = shape.messaging ? optionLiteral(input.broker.messagingArgs, input) : undefined;
   const queue = shape.queue ? optionLiteral(input.broker.queueArgs, input) : undefined;
   const usesNodeRedis =
@@ -307,7 +351,9 @@ export function renderTransportModule(input: TransportModuleInput): string {
       : []),
     ...(grpc === undefined
       ? []
-      : [`import { ${GRPC_PLUGIN.symbol} } from '@setu-ts/${GRPC_PLUGIN.pkg}';`]),
+      : [
+          `import { ${GRPC_PLUGIN.symbol}, type GrpcPluginOptions } from '@setu-ts/${GRPC_PLUGIN.pkg}';`,
+        ]),
     ...(usesNodeRedis
       ? [
           `import { ${NODE_REDIS_FACTORY} } from '../${NODE_REDIS_MODULE_PATH.replace(/^src\//, '')}';`,
@@ -357,15 +403,55 @@ export function ${TRANSPORT_EXPORTS.runtime}(): RuntimeOptions {
             input,
           ),
         ]),
-    `/**
+    ...(grpc === undefined
+      ? [
+          `/**
  * The plugins this member's RPC style adds: ${pluginsDoc(serving, targets)}.
  *
  * @returns The plugins to register
  */
 export function ${TRANSPORT_EXPORTS.plugins}(): readonly IPlugin[] {
-  return [${grpc ?? ''}];
+  return [];
 }
 `,
+        ]
+      : [
+          `/**
+ * What this member's config may add to the generated \`GrpcPlugin\` options.
+ *
+ * \`setu sync\` rewrites this file, so pass them from \`setu.config.ts\` —
+ * \`...transportPlugins({ grpc: { ${grpcExample} } })\` —
+ * where sync never changes them.
+ *
+ * @since 0.14.0
+ */
+export interface TransportOptions {
+  /**
+   * \`GrpcPlugin\` options merged over the generated ones: \`clientInterceptors\`,
+   * \`interceptors\`, per-target \`clients\` entries (for example
+   * \`clients: { <target>: { interceptors: [...] } }\`) and the rest. \`serve\` is
+   * not accepted: \`setu workspace rpc\` owns it.
+   */
+  readonly grpc?: Omit<GrpcPluginOptions, 'serve'>;
+}
+
+/**
+ * The plugins this member's RPC style adds: ${pluginsDoc(serving, targets)}.
+ *
+ * Per-client gRPC options have no place here: \`setu sync\` rewrites this file,
+ * so pass them from this member's config instead, where sync never changes
+ * them, through the \`grpc\` option —
+ * \`...transportPlugins({ grpc: { ${grpcExample} } })\` —
+ * and \`serve\` is not among them: \`setu workspace rpc\` owns it.
+ *
+ * @param options - What this member's config adds to the generated \`GrpcPlugin\` options
+ * @returns The plugins to register
+ */
+export function ${TRANSPORT_EXPORTS.plugins}(options: TransportOptions = {}): readonly IPlugin[] {
+  ${grpc}
+}
+`,
+        ]),
     ...(shape.csrf
       ? [
           `/**

@@ -311,7 +311,9 @@ describe('setu workspace rpc', () => {
       ],
     });
     expect((await ws.run(['workspace', 'rpc', 'orders', 'grpc'])).code).toBe(0);
-    expect(ws.read('apps/orders/src/transport/index.ts')).toContain('GrpcPlugin()');
+    expect(ws.read('apps/orders/src/transport/index.ts')).toContain(
+      'GrpcPlugin({ ...options.grpc })',
+    );
     expect(ws.read('apps/billing/src/transport/index.ts')).not.toContain('GrpcPlugin');
     expect(JSON.parse(ws.read('apps/orders/deno.json'))).toMatchObject({
       imports: {
@@ -341,7 +343,15 @@ describe('setu workspace rpc', () => {
     ]);
     expect(orders.code, orders.err).toBe(0);
     expect(ws.read('apps/orders/src/transport/index.ts')).toContain(
-      'return [GrpcPlugin({ serve: false, clients: { billing: {} } })];',
+      [
+        '  return [',
+        '    GrpcPlugin({',
+        '      ...options.grpc,',
+        '      serve: false,',
+        '      clients: { billing: {}, ...options.grpc?.clients },',
+        '    }),',
+        '  ];',
+      ].join('\n'),
     );
     expect(JSON.parse(ws.read('apps/orders/deno.json'))).toMatchObject({
       imports: {
@@ -358,8 +368,9 @@ describe('setu workspace rpc', () => {
     expect((await ws.run(['workspace', 'rpc', 'billing', 'http'])).code).toBe(0);
     expect(ws.read('apps/orders/src/transport/index.ts')).toContain('  return [];');
     expect((await ws.run(['workspace', 'rpc', 'billing', 'grpc'])).code).toBe(0);
+    expect(ws.read('apps/orders/src/transport/index.ts')).toContain('      serve: false,');
     expect(ws.read('apps/orders/src/transport/index.ts')).toContain(
-      'GrpcPlugin({ serve: false, clients: { billing: {} } })',
+      '      clients: { billing: {}, ...options.grpc?.clients },',
     );
   });
 
@@ -384,7 +395,9 @@ describe('setu workspace rpc', () => {
     expect(refused.err).toContain('apps/orders/src/clients/billing.client.ts');
     expect(refused.err).toContain('once billing stops serving gRPC');
     // Nothing was written: orders still registers the client.
-    expect(ws.read('apps/orders/src/transport/index.ts')).toContain('GrpcPlugin({ serve: false');
+    expect(ws.read('apps/orders/src/transport/index.ts')).toContain(
+      '      clients: { billing: {}, ...options.grpc?.clients },',
+    );
 
     const forced = await ws.run(['workspace', 'rpc', 'billing', 'http', '--force']);
     expect(forced.code, forced.err).toBe(0);

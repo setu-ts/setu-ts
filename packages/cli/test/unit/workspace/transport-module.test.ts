@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   renderTransportModule,
@@ -95,7 +96,14 @@ describe('the transport module', () => {
           expect(module.includes('export function messagingOptions(')).toBe(shape.messaging);
           expect(module.includes('export function queueOptions(')).toBe(shape.queue);
           expect(module.includes('export function csrfExclusions(')).toBe(shape.csrf);
-          expect(module).toContain('export function transportPlugins(): readonly IPlugin[] {');
+          // The options parameter — and with it the `TransportOptions` export —
+          // belongs to a module that renders a `GrpcPlugin` call; a member that
+          // neither serves nor calls gRPC keeps the plain signature.
+          expect(module).toContain(
+            rpc === 'grpc'
+              ? 'export function transportPlugins(options: TransportOptions = {}): readonly IPlugin[] {'
+              : 'export function transportPlugins(): readonly IPlugin[] {',
+          );
           // No module-scope read: every environment or config access is inside
           // a function body, so importing the config for `setu commands` reads
           // nothing.
@@ -204,7 +212,7 @@ describe('the transport module', () => {
 
   it('serves gRPC at the root — no basePath — and exempts what it serves only', () => {
     const grpc = renderTransportModule(input({ host: 'app-factory', rpc: 'grpc' }));
-    expect(grpc).toContain('  return [GrpcPlugin()];');
+    expect(grpc).toContain('  return [GrpcPlugin({ ...options.grpc })];');
     expect(grpc).not.toContain('basePath');
     expect(grpc).not.toContain('mounted under');
     const http = renderTransportModule(input({ host: 'app-factory' }));
@@ -229,9 +237,19 @@ describe('the transport module', () => {
 describe('the transport module — gRPC callers (M139b §3.12)', () => {
   it('registers the client only, serving nothing, for a member that calls gRPC members', () => {
     const module = renderTransportModule(input({ grpcTargets: ['billing', 'tax-rates'] }));
-    expect(module).toContain("import { GrpcPlugin } from '@setu-ts/grpc-plugin';");
     expect(module).toContain(
-      "  return [GrpcPlugin({ serve: false, clients: { billing: {}, 'tax-rates': {} } })];",
+      "import { GrpcPlugin, type GrpcPluginOptions } from '@setu-ts/grpc-plugin';",
+    );
+    expect(module).toContain(
+      [
+        '  return [',
+        '    GrpcPlugin({',
+        '      ...options.grpc,',
+        '      serve: false,',
+        "      clients: { billing: {}, 'tax-rates': {}, ...options.grpc?.clients },",
+        '    }),',
+        '  ];',
+      ].join('\n'),
     );
     expect(module).toContain(
       " * The plugins this member's RPC style adds: `GrpcPlugin` for calling `billing`, `tax-rates` only — this member serves no gRPC.",
@@ -242,7 +260,9 @@ describe('the transport module — gRPC callers (M139b §3.12)', () => {
     const module = renderTransportModule(
       input({ host: 'app-factory', rpc: 'grpc', grpcTargets: ['billing'] }),
     );
-    expect(module).toContain('  return [GrpcPlugin({ clients: { billing: {} } })];');
+    expect(module).toContain(
+      '  return [GrpcPlugin({ ...options.grpc, clients: { billing: {}, ...options.grpc?.clients } })];',
+    );
     expect(module).toContain(
       " * The plugins this member's RPC style adds: `GrpcPlugin`, serving at the root, with clients for `billing`.",
     );
@@ -270,6 +290,129 @@ describe('the transport module — gRPC callers (M139b §3.12)', () => {
 
   it('an empty target list renders as before', () => {
     expect(renderTransportModule(input({ grpcTargets: [] }))).toBe(renderTransportModule(input()));
+  });
+});
+
+describe('the transport module — per-client gRPC options', () => {
+  // The three shapes a `GrpcPlugin` call takes, each with the exact generated
+  // statement it must render. The member's `grpc` options spread over the
+  // generated keys and `clients` merges per target; `serve` — the one key
+  // `setu workspace rpc` owns — is written AFTER the spread where the module
+  // has one, so a cast in a config cannot override it, and a serving module
+  // generates no `serve` key at all (serving is the plugin's default).
+  const shapes = [
+    {
+      name: 'serving-only',
+      input: () => input({ rpc: 'grpc' }),
+      statement: '  return [GrpcPlugin({ ...options.grpc })];',
+      hasServe: false,
+    },
+    {
+      name: 'serving-with-targets',
+      input: () => input({ rpc: 'grpc', grpcTargets: ['billing'] }),
+      statement:
+        '  return [GrpcPlugin({ ...options.grpc, clients: { billing: {}, ...options.grpc?.clients } })];',
+      hasServe: false,
+    },
+    {
+      name: 'calling-only',
+      input: () => input({ grpcTargets: ['billing'] }),
+      statement: [
+        '  return [',
+        '    GrpcPlugin({',
+        '      ...options.grpc,',
+        '      serve: false,',
+        '      clients: { billing: {}, ...options.grpc?.clients },',
+        '    }),',
+        '  ];',
+      ].join('\n'),
+      hasServe: true,
+    },
+  ] as const;
+
+  for (const host of ['plugin-list', 'app-factory'] as const) {
+    for (const shape of shapes) {
+      it(`renders the options signature for a ${shape.name} member on the ${host} host`, () => {
+        const module = renderTransportModule({ ...shape.input(), host });
+        expect(module).toContain('export interface TransportOptions {');
+        expect(module).toContain(
+          'export function transportPlugins(options: TransportOptions = {}): readonly IPlugin[] {',
+        );
+        expect(module).toContain(shape.statement);
+        // The spread comes first; the generated `serve`, when there is one,
+        // comes after it.
+        const spread = module.indexOf('...options.grpc');
+        expect(spread).toBeGreaterThan(-1);
+        const serve = module.indexOf('serve: false');
+        if (shape.hasServe) {
+          expect(serve).toBeGreaterThan(spread);
+        } else {
+          // A serving module positively generates no `serve` key: the exact
+          // statement above is the whole call.
+          expect(serve).toBe(-1);
+        }
+      });
+    }
+  }
+
+  it('breaks the call the way both formatters do when the one-line form overflows', () => {
+    // Two targets: the one-line form is over the 100-column budget, so the
+    // argument object breaks and the `clients` entries stay inline while the
+    // `clients` line itself fits.
+    const two = renderTransportModule(
+      input({ rpc: 'grpc', grpcTargets: ['billing', 'tax-rates'] }),
+    );
+    expect(two).toContain(
+      [
+        '  return [',
+        '    GrpcPlugin({',
+        '      ...options.grpc,',
+        "      clients: { billing: {}, 'tax-rates': {}, ...options.grpc?.clients },",
+        '    }),',
+        '  ];',
+      ].join('\n'),
+    );
+    // Four targets: even the broken form's `clients` line overflows, so the
+    // entries go one per line, the way `deno fmt` and Prettier break an object.
+    const many = renderTransportModule(
+      input({ grpcTargets: ['billing', 'tax-rates', 'inventory', 'shipping'] }),
+    );
+    expect(many).toContain(
+      [
+        '  return [',
+        '    GrpcPlugin({',
+        '      ...options.grpc,',
+        '      serve: false,',
+        '      clients: {',
+        '        billing: {},',
+        "        'tax-rates': {},",
+        '        inventory: {},',
+        '        shipping: {},',
+        '        ...options.grpc?.clients,',
+        '      },',
+        '    }),',
+        '  ];',
+      ].join('\n'),
+    );
+  });
+
+  // The neither-serves-nor-calls case keeps the exact text it had before the
+  // options parameter existed: no `TransportOptions`, no spread, the plain
+  // signature and `return []`. The fixtures are the renders captured from the
+  // renderer before the change, so byte-identity is the pin.
+  it('renders the neither-serves-nor-calls module byte-identically, with no TransportOptions', () => {
+    for (const host of ['plugin-list', 'app-factory'] as const) {
+      const module = renderTransportModule(input({ host }));
+      const fixture = readFileSync(
+        new URL(`../../fixtures/transport-module-http-${host}.txt`, import.meta.url),
+        'utf8',
+      );
+      expect(module).toBe(fixture);
+      expect(module).toContain('export function transportPlugins(): readonly IPlugin[] {');
+      expect(module).toContain('  return [];');
+      expect(module).not.toContain('TransportOptions');
+      expect(module).not.toContain('GrpcPlugin');
+    }
   });
 });
 

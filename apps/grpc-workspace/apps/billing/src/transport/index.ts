@@ -13,7 +13,7 @@ import type { RuntimeOptions } from '@setu-ts/runtime';
 import type { IPlugin } from '@setu-ts/common';
 import type { MessagingPluginOptions } from '@setu-ts/messaging-plugin';
 import type { QueuePluginOptions } from '@setu-ts/queue-plugin';
-import { GrpcPlugin } from '@setu-ts/grpc-plugin';
+import { GrpcPlugin, type GrpcPluginOptions } from '@setu-ts/grpc-plugin';
 
 /**
  * Serve gRPC over cleartext HTTP/2 beside HTTP/1.1 on the member's port.
@@ -46,10 +46,36 @@ export function queueOptions(): QueuePluginOptions {
 }
 
 /**
+ * What this member's config may add to the generated `GrpcPlugin` options.
+ *
+ * `setu sync` rewrites this file, so pass them from `setu.config.ts` —
+ * `...transportPlugins({ grpc: { clientInterceptors: [log] } })` —
+ * where sync never changes them.
+ *
+ * @since 0.14.0
+ */
+export interface TransportOptions {
+  /**
+   * `GrpcPlugin` options merged over the generated ones: `clientInterceptors`,
+   * `interceptors`, per-target `clients` entries (for example
+   * `clients: { <target>: { interceptors: [...] } }`) and the rest. `serve` is
+   * not accepted: `setu workspace rpc` owns it.
+   */
+  readonly grpc?: Omit<GrpcPluginOptions, 'serve'>;
+}
+
+/**
  * The plugins this member's RPC style adds: `GrpcPlugin`, serving at the root.
  *
+ * Per-client gRPC options have no place here: `setu sync` rewrites this file,
+ * so pass them from this member's config instead, where sync never changes
+ * them, through the `grpc` option —
+ * `...transportPlugins({ grpc: { clientInterceptors: [log] } })` —
+ * and `serve` is not among them: `setu workspace rpc` owns it.
+ *
+ * @param options - What this member's config adds to the generated `GrpcPlugin` options
  * @returns The plugins to register
  */
-export function transportPlugins(): readonly IPlugin[] {
-  return [GrpcPlugin()];
+export function transportPlugins(options: TransportOptions = {}): readonly IPlugin[] {
+  return [GrpcPlugin({ ...options.grpc })];
 }
