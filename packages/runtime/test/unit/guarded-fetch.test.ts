@@ -1288,7 +1288,10 @@ describe('guarded fetch | timeout and abort', () => {
       );
       const abortController = new AbortController();
       const abortReason = new Error('one millisecond is all you get');
-      const aborted = createGuardedFetchWith(depsWith({ request: fake.request }), {
+      // A request that never answers: if buffering wins the race against the
+      // 1 ms abort, the abort still settles the call, so the outcome does not
+      // depend on how fast this machine buffers 64 MiB.
+      const aborted = createGuardedFetchWith(depsWith({ request: requestThatHangs() }), {
         maxRequestBytes: 256 * 1024 * 1024,
       });
       const abortedInput = new Request('http://8.8.8.8/form', {
