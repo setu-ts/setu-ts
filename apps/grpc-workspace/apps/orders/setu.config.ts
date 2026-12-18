@@ -69,12 +69,19 @@ export function createApp(
       ValidationPlugin({ errorFormat: 'rfc9457' }),
       HttpSecurityPlugin({ requestSize: { maxBodySize: 1_048_576 } }),
       HealthPlugin({ indicators: [...HEALTH_INDICATORS] }),
-      MetricsPlugin({ customMetrics: [...CUSTOM_METRICS] }),
+      MetricsPlugin({ customMetrics: [...CUSTOM_METRICS], exemplars: true }),
       OpenApiPlugin({ errorSchema: 'rfc9457' }),
       MessagingPlugin(messagingOptions()),
       QueuePlugin({ processors: [...QUEUE_PROCESSORS], ...queueOptions() }),
       ResiliencePlugin(),
-      TelemetryPlugin(),
+      // Baggage is opt-in: only `region` is accepted, kept and propagated.
+      // The ratio applies to ROOT spans; a remote parent keeps its own
+      // decision, so an unsampled caller produces an unsampled request here.
+      TelemetryPlugin({
+        serviceName: 'orders',
+        sampling: { type: 'traceidratio', ratio: 1 },
+        baggage: { keys: ['region'] },
+      }),
       CqrsPlugin({ commandHandlers: COMMAND_HANDLERS, queryHandlers: QUERY_HANDLERS }),
       EventsPlugin({ handlers: EVENT_HANDLERS }),
       ServiceDiscoveryPlugin(discoveryOptions()),

@@ -57,6 +57,34 @@ reason). In short:
   its first `setu generate module`: the generated `src/controllers/orders.controller.ts`,
   `src/services/orders.service.ts` and `src/shared/schemas/orders.schemas.ts` now create, list and
   read orders, quoting each new one through billing. Its tests use a fake billing.
+
+## What the 0.14.0 additions show
+
+Both members configure `TelemetryPlugin` with ratio-1 trace-id-ratio sampling and region-only
+baggage (`baggage: { keys: ['region'] }`), and orders turns on `MetricsPlugin({ exemplars: true })`
+with one generated counter, `orders_created_total`, observed in the create handler. The member tests
+(`pnpm --dir apps/grpc-workspace run test`) show, against a fake billing server:
+
+- **Baggage** — a request into orders carrying `baggage: region=eu,secret=x` reaches billing with
+  `region` and without `secret`: the allowlist is applied before anything is kept, and the plugin's
+  client carries the accepted entries as the call's `baggage` header.
+- **Parent-based sampling** — an inbound `traceparent` whose flags are `-00` records no span on
+  orders even at ratio 1, while a `-01` parent's span keeps the remote trace id. The tests use the
+  telemetry plugin's documented test seam (`tracerProviderFactory`) with an in-memory tracer host,
+  since the members themselves run telemetry in noop mode (no exporter ships in the example).
+- **Exemplars** — after a sampled order, `GET /metrics` with
+  `Accept: application/openmetrics-text;version=1.0.0` ends in `# EOF` and carries the order's
+  `trace_id` as an exemplar on the counter sample.
+
+Two 0.14.0 features are deliberately not shown here. A per-client `interceptors` entry would have to
+live in `src/transport/index.ts`, which the CLI owns — `setu sync` regenerates that file from the
+workspace manifest, so a hand edit is reverted and `setu sync --dry-run` reports drift forever; the
+interceptor needs a sync-safe home in the CLI first. And the default retry predicate reads a 4xx
+from an HTTP status hint, which a connect-es `ConnectError` does not carry (it carries a gRPC
+`code`), so a billing `NOT_FOUND` is retried like any unhinted failure; showing "attempted once"
+needs a gRPC-aware predicate. Both are framework work, registered for a `fix/` branch — the example
+carries no workaround for either.
+
 - **In this repository**, framework packages are `workspace:^`, the library is linked with
   `workspace:*`, each member's `tsconfig.json` extends the repository's `tsconfig.apps.json`, member
   `check` is `tsc` only (`setu check` runs in the conformance test), `eslint.config.js` is named

@@ -26,6 +26,13 @@ describe('grpc example', () => {
     assert.equal(response.response, 'echo: from the example');
   });
 
+  it('answers the other procedure the functional form served through the same client', async () => {
+    const response = await createEchoClient(baseUrl).ping();
+
+    // The Connect client returns the protobuf message, `$typeName` included.
+    assert.equal(response.pong, true);
+  });
+
   it('serves an ordinary HTTP route on the same port', async () => {
     const response = await fetch(`${baseUrl}/health`);
 

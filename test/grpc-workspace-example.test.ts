@@ -33,7 +33,11 @@ const MAY_DIFFER: Readonly<Record<string, string>> = {
   'apps/billing/package.json':
     'framework ranges become workspace:^, the contracts library is linked, check is tsc only, lint names lint.config.js, the per-member buf toolchain is removed',
   'apps/orders/package.json':
-    'as billing: framework ranges become workspace:^, the contracts library is linked, check is tsc only, lint names lint.config.js',
+    'as billing: framework ranges become workspace:^, the contracts library is linked, check is tsc only, lint names lint.config.js; the otel packages the telemetry tests build their in-memory tracer host from',
+  'apps/billing/setu.config.ts':
+    'telemetry configured: ratio-1 trace-id-ratio sampling and region-only baggage, so a caller carries its sampling decision and its allowed keys across the call',
+  'apps/orders/setu.config.ts':
+    "as billing's telemetry, plus exemplars on the metrics plugin, so a counter observed under a sampled request keeps its trace for the OpenMetrics scrape",
   'libs/contracts/package.json':
     'the library owns the contract: @bufbuild/protobuf, check, and proto:gen through a pinned npx buf',
   'apps/billing/tsconfig.json':
@@ -47,7 +51,9 @@ const MAY_DIFFER: Readonly<Record<string, string>> = {
   'apps/billing/src/plugins/billing.plugin.ts':
     'the generated plugin stub becomes BillingService.Quote, added through IGrpcService.addService',
   'apps/orders/src/controllers/orders.controller.ts':
-    'GET lists and reads orders; POST /orders validates line items and quotes them through billing',
+    'GET lists and reads orders; POST /orders validates line items, quotes them through billing, and observes the generated orders-created counter',
+  'apps/orders/src/metrics/index.ts':
+    "the barrel lists the generated orders-created metric; the scaffold's barrel is empty",
   'apps/orders/src/services/orders.service.ts':
     'creating an order calls billing and maps its errors to 400 and 503; describeOrders stays for the services barrel',
   'apps/orders/src/shared/schemas/orders.schemas.ts':
@@ -93,7 +99,17 @@ const ADDED: Readonly<Record<string, string>> = {
   'apps/orders/test/e2e/orders.e2e.test.ts':
     'creates and reads an order against a fake billing server',
   'apps/orders/test/support/fake-billing.ts':
-    'a fake billing server and client for the orders tests',
+    'a fake billing server and client for the orders tests; its Quote records the request headers it received',
+  'apps/orders/src/metrics/orders-created.metric.ts':
+    'the generated orders-created counter, observed in the create handler',
+  'apps/orders/test/billing-call.test.ts':
+    'allowed W3C baggage crosses the call to billing and refused keys do not',
+  'apps/orders/test/spans.test.ts':
+    'parent-based sampling at ratio 1 serves an unsampled remote parent, and a sampled order carries its trace_id exemplar onto the OpenMetrics scrape',
+  'apps/orders/test/support/tracer-host.ts':
+    "the telemetry plugin's documented test seam: an in-memory tracer host over the same sampler composition production builds",
+  'apps/orders/test/support/recording-app.ts':
+    "the member's routes under the recording tracer host: its telemetry and metrics options with spans kept in memory",
 };
 
 async function cli(args: readonly string[]): Promise<string> {
