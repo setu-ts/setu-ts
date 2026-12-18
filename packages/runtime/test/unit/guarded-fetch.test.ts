@@ -6,12 +6,13 @@
  *
  * @module
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { OutboundRequestRefusedError } from '@setu-ts/common';
 import type { IDnsResolver } from '@setu-ts/common';
 import {
   createGuardedFetchWith,
   defaultGuardedFetchDependencies,
+  formDataLowerBound,
   guardBody,
   nodeDnsLookup,
   resolveGuardedFetchOptions,
@@ -1145,11 +1146,12 @@ describe('guarded fetch | timeout and abort', () => {
     const guard = createGuardedFetchWith(depsWith({ request: fake.request }), {
       maxRequestBytes: 1024,
     });
-    // The file part is 1000 bytes — under the cap once the entry name is
-    // added — but the multipart framing (boundary, disposition, content type)
-    // pushes the encoded body past 1024 bytes.
+    // The estimate counts each `"` in the filename as one byte, so it stays
+    // under 1024; every encoder escapes it to three (`%22`), which pushes the
+    // encoded body past the cap and the exact check after encoding refuses.
     const borderline = new FormData();
-    borderline.set('file', new File([new Uint8Array(1000).map((_, i) => i % 255)], 'a.txt'));
+    borderline.set('file', new File([], '"'.repeat(400)));
+    expect(formDataLowerBound(borderline)).toBeLessThan(1024);
     let refused: unknown;
     try {
       await guard('http://8.8.8.8/form', { method: 'POST', body: borderline });
@@ -1158,6 +1160,65 @@ describe('guarded fetch | timeout and abort', () => {
     }
     expect(refused).toBeInstanceOf(OutboundRequestRefusedError);
     expect((refused as OutboundRequestRefusedError).reason).toBe('request-too-large');
+    expect(fake.seen).toHaveLength(0);
+  });
+
+  it('counts filenames, content types and part framing before encoding', async () => {
+    // Shapes whose old estimate (names, values and file sizes only) was far
+    // below the encoded size. The new one is never above it.
+    const forms: Record<string, () => FormData> = {
+      empty: () => new FormData(),
+      emptyStrings: () => {
+        const form = new FormData();
+        for (let i = 0; i < 1000; i += 1) form.append('', '');
+        return form;
+      },
+      longFilenames: () => {
+        const form = new FormData();
+        for (let i = 0; i < 100; i += 1) form.append('f', new Blob([]), 'n'.repeat(1024));
+        return form;
+      },
+      untypedBlob: () => {
+        const form = new FormData();
+        form.append('f', new Blob(['xyz']));
+        return form;
+      },
+      typedUtf8: () => {
+        const form = new FormData();
+        form.append('名前', 'é'.repeat(10));
+        form.append('ü', new Blob(['z'], { type: 'text/plain' }), 'ファイル.txt');
+        return form;
+      },
+    };
+    for (const [shape, make] of Object.entries(forms)) {
+      const estimate = formDataLowerBound(make());
+      const encoded = (await new Response(make()).blob()).size;
+      expect(estimate, shape).toBeLessThanOrEqual(encoded);
+      // Within the framing the encoders differ by, not a multiple of it.
+      expect(encoded - estimate, shape).toBeLessThan(encoded / 2 + 64);
+    }
+  });
+
+  it('refuses many small parts with long filenames before encoding them', async () => {
+    const fake = recordedRequests();
+    const guard = createGuardedFetchWith(depsWith({ request: fake.request }), {
+      maxRequestBytes: 64 * 1024,
+    });
+    // 100 empty files with 1 KiB names: zero bytes of content, about 110 KiB
+    // encoded. Refused from the estimate, so the form is never encoded.
+    const form = new FormData();
+    for (let i = 0; i < 100; i += 1) form.append('f', new Blob([]), 'n'.repeat(1024));
+    const encode = vi.spyOn(Response.prototype, 'blob');
+    try {
+      await expect(
+        guard('http://8.8.8.8/form', { method: 'POST', body: form }),
+      ).rejects.toMatchObject({
+        reason: 'request-too-large',
+      });
+      expect(encode).not.toHaveBeenCalled();
+    } finally {
+      encode.mockRestore();
+    }
     expect(fake.seen).toHaveLength(0);
   });
 

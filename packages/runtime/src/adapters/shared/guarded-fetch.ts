@@ -974,17 +974,53 @@ function knownRequestBodyBytes(body: RequestInit['body']): number | null {
     return body.size;
   }
   if (body instanceof FormData) {
-    // The approximate encoded size: every entry's name and string value as
-    // UTF-8 bytes, every File/Blob by its `size`. Part headers and boundaries
-    // are not counted — the exact encoded size refuses after conversion.
-    let total = 0;
-    body.forEach((value, name) => {
-      total += new TextEncoder().encode(name).byteLength;
-      total += typeof value === 'string' ? new TextEncoder().encode(value).byteLength : value.size;
-    });
-    return total;
+    return formDataLowerBound(body);
   }
   return null;
+}
+
+/**
+ * The fewest bytes the multipart encoders of Node, Bun and Deno add, measured
+ * on each: a string part's headers and boundary line (Node and Deno, 81; Bun
+ * 103), a file part's less its content type (Node, 97; Deno 110; Bun 132),
+ * the content type an untyped file is sent with, and the closing boundary
+ * (Deno, 36; Node 38; Bun 60). The smallest of each keeps the estimate below
+ * the encoded size on every runtime.
+ */
+const FORM_STRING_PART_MIN_BYTES = 81;
+const FORM_FILE_PART_MIN_BYTES = 97;
+const FORM_DEFAULT_FILE_TYPE = 'application/octet-stream';
+const FORM_CLOSING_MIN_BYTES = 36;
+
+/**
+ * A lower bound on a FormData's encoded size: every name, string value,
+ * filename and content type as UTF-8 bytes, every file by its `size`, plus
+ * the fewest bytes any runtime's encoder adds per part. It is never above the
+ * encoded size, so a form that fits is never refused here. What it leaves out
+ * is the escaping of quotes and line breaks in names and filenames (one byte
+ * becomes three) and LF becoming CRLF in string values, so the encoded body
+ * can still be larger: the exact size is checked after encoding.
+ *
+ * @param body - The caller's form
+ * @returns Bytes the encoded body has at least
+ */
+export function formDataLowerBound(body: FormData): number {
+  const encoder = new TextEncoder();
+  let total = FORM_CLOSING_MIN_BYTES;
+  body.forEach((value, name) => {
+    total += encoder.encode(name).byteLength;
+    if (typeof value === 'string') {
+      total += FORM_STRING_PART_MIN_BYTES + encoder.encode(value).byteLength;
+      return;
+    }
+    const type = value.type === '' ? FORM_DEFAULT_FILE_TYPE : value.type;
+    total +=
+      FORM_FILE_PART_MIN_BYTES +
+      encoder.encode(value.name).byteLength +
+      encoder.encode(type).byteLength +
+      value.size;
+  });
+  return total;
 }
 
 /** The declared `Content-Length`, or `null` when absent or not a byte count. */

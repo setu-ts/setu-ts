@@ -2,8 +2,8 @@
  * Public positive control for the guarded fetch (plan M151 §6): one real
  * HTTPS call to a public target, TLS verified with the runtime's default
  * settings. Skipped unless `GUARDED_FETCH_PUBLIC_URL` names the target, so a
- * network-less environment stays green; run it with the variable set for the
- * evidence on every runtime.
+ * network-less environment stays green. This file runs it on Node; with the
+ * same variable set, `guarded-fetch-bun-deno.test.ts` runs it on Bun and Deno.
  *
  * @module
  */

@@ -9,7 +9,10 @@ import { describe, it } from 'node:test';
 import { Webhook } from 'standardwebhooks';
 import { OutboundRequestRefusedError } from '@setu-ts/common';
 import { MAX_ATTEMPTS, RETRY_AFTER_CAP_MS, RETRY_SCHEDULE_MS } from '../src/modules/config.ts';
-import { parseRetryAfterMs } from '../src/modules/deliveries/deliveries.service.ts';
+import {
+  parseRetryAfterMs,
+  sweepDeliveries,
+} from '../src/modules/deliveries/deliveries.service.ts';
 import {
   deliveryRow,
   endpointRow,
@@ -337,6 +340,102 @@ describe('the webhook delivery job', () => {
       });
       assert.equal(box.queue.adds.length, 0, `status ${status}`);
     }
+  });
+
+  it('redeliver sets the next attempt to now, so the sweep does not double its job', async () => {
+    const box = harness(() => Promise.resolve(new Response(null, { status: 204 })));
+    await box.seedEndpoint();
+    // An old failed row: created long before the sweep's age floor.
+    await box.seedDelivery({ status: 'failed', attempts: 3, createdAt: 1 });
+    const reset = await requeueOne(box, 'dlv-1');
+    assert.equal(reset?.nextAttemptAt, box.clock.now());
+    const report = await sweepDeliveries(
+      { ...box.deps, unscoped: box.deliveries },
+      0,
+      box.clock.now(),
+    );
+    assert.equal(report.requeued, 0);
+    assert.equal(box.queue.adds.length, 1);
+  });
+
+  it('of two concurrent redeliveries, one resets and adds a job and the other gets 409', async () => {
+    const box = harness(() => Promise.resolve(new Response(null, { status: 204 })));
+    await box.seedEndpoint();
+    await box.seedDelivery({ status: 'failed', attempts: 3 });
+    const results = await Promise.allSettled([requeueOne(box, 'dlv-1'), requeueOne(box, 'dlv-1')]);
+    assert.deepEqual(
+      results.map((result) => result.status),
+      ['fulfilled', 'rejected'],
+    );
+    const loser = results[1] as PromiseRejectedResult;
+    const http = loser.reason as { name?: string; statusCode?: number };
+    assert.equal(http.name, 'HttpError');
+    assert.equal(http.statusCode, 409);
+    assert.equal(box.queue.adds.length, 1);
+  });
+
+  it('a redelivery whose job cannot be added restores the row, and a retry then works', async () => {
+    const box = harness(() => Promise.resolve(new Response(null, { status: 204 })));
+    await box.seedEndpoint();
+    const before = await box.seedDelivery({
+      status: 'failed',
+      attempts: 3,
+      lastStatus: 500,
+      lastError: 'x',
+      nextAttemptAt: 42,
+    });
+    const queueDown = new Error('queue down');
+    const failing = { ...box, deps: { ...box.deps, enqueue: () => Promise.reject(queueDown) } };
+    await assert.rejects(requeueOne(failing, 'dlv-1'), queueDown);
+    assert.deepEqual(await box.deliveries.findById('dlv-1'), before);
+    const reset = await requeueOne(box, 'dlv-1');
+    assert.equal(reset?.status, 'pending');
+    assert.equal(box.queue.adds.length, 1);
+  });
+
+  it('a failed add leaves alone a row its job already changed', async () => {
+    const box = harness(() => Promise.resolve(new Response(null, { status: 204 })));
+    await box.seedEndpoint();
+    await box.seedDelivery({ status: 'failed', attempts: 3 });
+    // The add is ambiguous: the job ran and recorded an attempt, then the
+    // queue call still failed.
+    const ambiguous = {
+      ...box,
+      deps: {
+        ...box.deps,
+        enqueue: async () => {
+          await box.deliveries.update('dlv-1', { attempts: 1 });
+          throw new Error('queue timeout');
+        },
+      },
+    };
+    await assert.rejects(requeueOne(ambiguous, 'dlv-1'), /queue timeout/);
+    const row = await box.deliveries.findById('dlv-1');
+    assert.equal(row?.status, 'pending');
+    assert.equal(row?.attempts, 1);
+  });
+
+  it('redeliver refuses by name when the store cannot write conditionally', async () => {
+    const box = harness(() => Promise.resolve(new Response(null, { status: 204 })));
+    await box.seedEndpoint();
+    await box.seedDelivery({ status: 'failed' });
+    const table = box.deliveries;
+    const plain = {
+      ...box,
+      deps: {
+        ...box.deps,
+        delivery: () => ({
+          findAll: table.findAll.bind(table),
+          findById: table.findById.bind(table),
+          find: table.find.bind(table),
+          create: table.create.bind(table),
+          update: table.update.bind(table),
+          delete: table.delete.bind(table),
+        }),
+      },
+    };
+    await assert.rejects(requeueOne(plain, 'dlv-1'), /supports conditional writes/);
+    assert.equal(box.queue.adds.length, 0);
   });
 
   it('redeliver answers null for an unknown delivery, without adding a job', async () => {

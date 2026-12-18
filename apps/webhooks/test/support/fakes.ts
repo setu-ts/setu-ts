@@ -117,6 +117,27 @@ export class FakeTable<
     return updated;
   }
 
+  /**
+   * Writes only while every `where` field equals the stored value. The check
+   * and the write happen in one synchronous step, as one statement does in a
+   * real store, so two concurrent callers cannot both pass it.
+   */
+  updateWhere(
+    id: string,
+    where: Readonly<Record<string, string | number>>,
+    data: Readonly<Record<string, unknown>>,
+  ): Promise<Row | null> {
+    const current = this.#rows.get(id);
+    if (current === undefined || current.tenantId !== this.#tenantId) return Promise.resolve(null);
+    const matches = Object.entries(where).every(
+      ([key, value]) => (current as Record<string, unknown>)[key] === value,
+    );
+    if (!matches) return Promise.resolve(null);
+    const updated = { ...current, ...data };
+    this.#rows.set(id, updated);
+    return Promise.resolve(updated);
+  }
+
   delete(id: string): Promise<boolean> {
     return Promise.resolve(this.#rows.delete(id));
   }

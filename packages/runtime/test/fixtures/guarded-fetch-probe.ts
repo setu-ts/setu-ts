@@ -401,4 +401,15 @@ loop4.setMode('ok');
 
 await loop4.close();
 await loop6.close();
+
+// The public positive control, only when the parent passes a URL: one real
+// HTTPS call over the real lookup and this runtime's own TLS verification,
+// with the environment proxy still pointing at a closed port.
+const publicUrl = process.argv[2];
+if (publicUrl !== undefined && publicUrl !== '') {
+  const response = await guarded(publicUrl);
+  const text = await response.text();
+  emit({ case: 'public-https', status: response.status, nonEmpty: text !== '' });
+}
+
 emit({ case: 'done', listeners: 'closed' });

@@ -342,12 +342,22 @@ export async function enqueueAll(
  * `pending` row already has a job (perhaps an attempt in flight), and a
  * second one would start a second retry chain over the same message.
  *
+ * The reset is a conditional write on the status this call read, so of two
+ * concurrent redeliveries only one resets the row and adds a job; the other
+ * gets 409. The reset sets `nextAttemptAt` to now, so the sweep gives the new
+ * job the same grace as a fresh row's. When adding the job fails, the row is
+ * put back to the state it was read in (again conditionally, so a job that
+ * did start is never undone) and the error is rethrown: the caller can
+ * simply ask again.
+ *
  * @param deps - The resolved delivery dependencies
  * @param tenantId - The tenant resolved for the request
  * @param deliveryId - The delivery to re-queue
  * @returns The reset delivery, or `null` when the id is not this tenant's
- * @throws {HttpError} 409 while the delivery is `pending` or `delivered` —
- *   wait for it to settle, then redeliver
+ * @throws {HttpError} 409 while the delivery is `pending` or `delivered`, or
+ *   when another request reset it first — wait for it to settle, then
+ *   redeliver
+ * @throws {Error} When the delivery store cannot write conditionally
  */
 export async function redeliver(
   deps: DeliveryDeps,
@@ -362,14 +372,43 @@ export async function redeliver(
       `Delivery is ${delivery.status}; only failed or refused deliveries can be redelivered.`,
     );
   }
-  const reset = await deliveries.update(deliveryId, {
-    status: 'pending',
-    attempts: 0,
-    lastStatus: 0,
-    lastError: '',
-    nextAttemptAt: 0,
-  });
-  await deps.enqueue({ tenantId, deliveryId }, { maxAttempts: 1 });
+  // Bound: a repository may implement it as a class method.
+  const updateWhere = deliveries.updateWhere?.bind(deliveries);
+  if (updateWhere === undefined) {
+    throw new Error('Redelivery needs a delivery store that supports conditional writes.');
+  }
+  const reset = await updateWhere(
+    deliveryId,
+    { status: delivery.status, attempts: delivery.attempts },
+    {
+      status: 'pending',
+      attempts: 0,
+      lastStatus: 0,
+      lastError: '',
+      nextAttemptAt: deps.now(),
+    },
+  );
+  if (reset === null) {
+    throw conflict('Delivery was redelivered by another request; wait for it to settle.');
+  }
+  try {
+    await deps.enqueue({ tenantId, deliveryId }, { maxAttempts: 1 });
+  } catch (error) {
+    // Only an untouched reset is undone: a job that has already recorded an
+    // attempt changed the row, and the precondition then leaves it alone.
+    await updateWhere(
+      deliveryId,
+      { status: 'pending', attempts: 0, nextAttemptAt: reset.nextAttemptAt },
+      {
+        status: delivery.status,
+        attempts: delivery.attempts,
+        lastStatus: delivery.lastStatus,
+        lastError: delivery.lastError,
+        nextAttemptAt: delivery.nextAttemptAt,
+      },
+    );
+    throw error;
+  }
   return reset;
 }
 
@@ -415,8 +454,11 @@ export interface DeliverySweepReport {
  *   otherwise sit `pending` forever. The age floor keeps a young row's
  *   in-flight first job from being doubled, a future slot means the retry
  *   job exists, and only rows inside the retention window are considered.
- *   Each row is claimed first, by pushing `nextAttemptAt` forward, so an
- *   overlapping sweep cannot add a second job.
+ *   Each row is claimed first, by pushing `nextAttemptAt` forward, so a
+ *   later sweep does not add a second job. Two sweeps that read the same row
+ *   at the same moment, or a job that waits more than
+ *   {@linkcode STALE_PENDING_MS} in a backlog, can still lead to a second
+ *   send of the same webhook id, which the receiver de-duplicates.
  *
  * The scheduler's hourly job calls this.
  *

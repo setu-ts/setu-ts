@@ -68,9 +68,14 @@ function installed(binary: string): boolean {
   return spawnSync(binary, ['--version'], { encoding: 'utf8' }).status === 0;
 }
 
+// Set to run the public HTTPS control on each runtime too (see
+// guarded-fetch-public.test.ts, which runs it on Node).
+const publicUrl = process.env['GUARDED_FETCH_PUBLIC_URL'] ?? '';
+const publicArgs = publicUrl === '' ? [] : [publicUrl];
+
 const runtimes = [
-  { name: 'bun', command: 'bun', args: () => [fixture] },
-  { name: 'deno', command: 'deno', args: () => ['run', '--allow-net', fixture] },
+  { name: 'bun', command: 'bun', args: () => [fixture, ...publicArgs] },
+  { name: 'deno', command: 'deno', args: () => ['run', '--allow-net', fixture, ...publicArgs] },
 ].filter((runtime) => installed(runtime.command));
 
 describe.runIf(runtimes.length > 0).each(runtimes)('guarded fetch probe on $name', (runtime) => {
@@ -186,5 +191,15 @@ describe.runIf(runtimes.length > 0).each(runtimes)('guarded fetch probe on $name
     expect(byCase.get('form-data-caller-type')!['saw']).toBe(1);
     expect(byCase.get('form-data-over')!['refused']).toBe(true);
     expect(byCase.get('form-data-over')!['saw']).toBe(0);
+
+    // The public HTTPS control, when a URL was given: reached, TLS verified.
+    if (publicUrl === '') {
+      expect(byCase.has('public-https')).toBe(false);
+    } else {
+      const reached = byCase.get('public-https')!;
+      expect(reached['status']).toBeGreaterThanOrEqual(200);
+      expect(reached['status']).toBeLessThan(300);
+      expect(reached['nonEmpty']).toBe(true);
+    }
   }, 90_000);
 });

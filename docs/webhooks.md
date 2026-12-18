@@ -314,13 +314,19 @@ export async function createOrder(tenantId: string, total: number): Promise<void
 ```
 
 The fan-out consumes the committed event through the messaging plugin's inbox: one delivery row per
-**enabled** endpoint — created through the inbox's unit of work, so the rows commit with its marker
-— and one queue job per delivery. The `webhook-id` is `msg_<envelope id>_<endpoint id>`: stable
-across retries and redeliveries, which is what lets the receiver de-duplicate.
+**enabled** endpoint, created through the inbox's unit of work, so the rows commit with its marker.
+The `webhook-id` is `msg_<envelope id>_<endpoint id>`: stable across retries and redeliveries, which
+is what lets the receiver de-duplicate.
+
+The queue jobs are added only **after** that transaction commits. A job added inside it could reach
+a worker before the row exists; the worker would find nothing and the committed row would wait for
+the hourly sweep. So the handler collects the job data in an async context, and a wrapper around the
+subscription's handler adds the jobs once the inbox has committed. A process that stops between the
+commit and the add leaves its rows `pending`; the sweep re-queues them.
 
 ```typescript
 import { onIntegrationEvent } from '@setu-ts/messaging-plugin';
-import type { RegistryFactory, IRuntimeServices } from '@setu-ts/common';
+import type { MessageMetadata, RegistryFactory, IRuntimeServices } from '@setu-ts/common';
 import type { SubscriptionDefinition, IntegrationEventDefinition } from '@setu-ts/messaging-plugin';
 import type { IQueue } from '@setu-ts/common';
 import type { IUnitOfWork } from '@setu-ts/database-plugin';
@@ -331,6 +337,11 @@ interface OrderChanged {
   readonly action: 'created' | 'updated';
   readonly total: number;
   readonly occurredAt: string;
+}
+
+interface DeliveryJob {
+  readonly tenantId: string;
+  readonly deliveryId: string;
 }
 
 // The producer's definition (the fence above); the inbox validates the delivered
@@ -344,26 +355,44 @@ declare const deliveries: (
   uow: IUnitOfWork,
 ) => { create(row: Record<string, unknown>): Promise<{ id: string }> };
 
-export const webhookSubscription: RegistryFactory<SubscriptionDefinition> = onIntegrationEvent(
-  orderChanged,
-  async (payload, envelope, _metadata, uow: IUnitOfWork) => {
-    for (const endpoint of await endpoints(payload.tenantId)) {
-      const created = await deliveries(payload.tenantId, uow).create({
-        // The stable Standard Webhooks message id: envelope id, then endpoint id.
-        webhookId: `msg_${envelope.id}_${endpoint.id}`,
-        eventType: envelope.type,
-        payload: JSON.stringify({ id: envelope.id, type: envelope.type, data: payload }),
-        status: 'pending',
-      });
-      await queue.add(
-        'webhook-delivery',
-        { tenantId: payload.tenantId, deliveryId: created.id },
-        { maxAttempts: 1 },
-      );
-    }
-  },
-  { inbox: { consumer: 'webhook-fanout' } },
-);
+async function addJobs(jobs: readonly DeliveryJob[]): Promise<void> {
+  for (const job of jobs) await queue.add('webhook-delivery', job, { maxAttempts: 1 });
+}
+
+export const webhookSubscription: RegistryFactory<SubscriptionDefinition> = (services) => {
+  const collecting = runtime.createAsyncContext?.<DeliveryJob[]>();
+  const definition = onIntegrationEvent(
+    orderChanged,
+    async (payload, envelope, _metadata, uow: IUnitOfWork) => {
+      const jobs: DeliveryJob[] = [];
+      for (const endpoint of await endpoints(payload.tenantId)) {
+        const created = await deliveries(payload.tenantId, uow).create({
+          // The stable Standard Webhooks message id: envelope id, then endpoint id.
+          webhookId: `msg_${envelope.id}_${endpoint.id}`,
+          eventType: envelope.type,
+          payload: JSON.stringify({ id: envelope.id, type: envelope.type, data: payload }),
+          status: 'pending',
+        });
+        jobs.push({ tenantId: payload.tenantId, deliveryId: created.id });
+      }
+      // Still inside the transaction: hand the jobs out instead of adding them.
+      const collector = collecting?.get();
+      if (collector !== undefined) collector.push(...jobs);
+      else await addJobs(jobs);
+    },
+    { inbox: { consumer: 'webhook-fanout' } },
+  )(services);
+  return {
+    ...definition,
+    handler: async (raw: unknown, metadata: MessageMetadata) => {
+      if (collecting === undefined) return definition.handler(raw, metadata);
+      const collected: DeliveryJob[] = [];
+      await collecting.run(collected, () => definition.handler(raw, metadata));
+      // The inbox has committed the marker and the rows: every worker can read them.
+      await addJobs(collected);
+    },
+  };
+};
 ```
 
 ### The delivery job
