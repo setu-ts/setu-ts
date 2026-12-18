@@ -42,11 +42,11 @@ export class CatalogueController {
   }
 
   /**
-   * Creates a product through `@Transactional`; a blocked title answers 500.
+   * Creates a product through `@Transactional`; a blocked title answers 409.
    *
    * @param input - JSON body
    * @param ctx - Request context
-   * @returns 201 with the stored product, or 500 when refused
+   * @returns 201 with the stored product, or 409 when refused
    */
   @Post('/')
   @HttpCode(201)
