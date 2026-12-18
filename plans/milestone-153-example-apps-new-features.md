@@ -272,3 +272,8 @@ no `package.json` of a published package changes. The PR's merge gate is the one
 - Real password sign-in in `apps/full-stack` (`app/routes/_auth/login.tsx:36-47` still says to
   replace the check). The `accounts` example shows the API; the template's login is CLI-lane work.
 - Schema-per-tenant, signed uploads, OTLP metric export and database spans (§3.3).
+- The `grpc-workspace` client interceptor and retry items (maintainer, 2026-12-18). Building them
+  found two framework gaps, each fixed on its own `fix/` branch: the default retry predicate does
+  not read a gRPC code (`packages/resilience-plugin/src/patterns/retry.ts:138`), and a member's
+  CLI-owned `src/transport/index.ts` has no sync-safe place for per-client options. The example
+  gains both items after those fixes merge.
