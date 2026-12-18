@@ -47,7 +47,7 @@ const REMEMBER_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 const MIN_AUDIT_KEY_BYTES = 32;
 
 /** Default bound on the password routes: ten requests a minute per user or client address. */
-const DEFAULT_RATE_LIMIT = Object.freeze({ max: 10, windowMs: 60_000 });
+const DEFAULT_RATE_LIMIT = { max: 10, windowMs: 60_000 } as const;
 
 /**
  * The audit key from the option or the environment.

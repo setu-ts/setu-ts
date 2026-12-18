@@ -455,6 +455,7 @@ export const EXAMPLE_MANIFEST: Readonly<
       'smoke.ts',
       'src/modules/echo/echo.client.ts',
       'src/modules/echo/echo.descriptor.ts',
+      'src/modules/echo/echo.module.ts',
       'src/modules/echo/echo.proto',
       'src/modules/echo/echo.service.ts',
       'src/modules/echo/index.ts',

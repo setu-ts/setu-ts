@@ -5,6 +5,6 @@ import { registerNotesModule } from './notes/index.ts';
 
 /** Registers the feature routes. */
 export function registerModules(router: IRouterApi, services?: IServiceRegistry): void {
-  registerNotesModule(router, services);
   registerAuditModule(router, services);
+  registerNotesModule(router, services);
 }

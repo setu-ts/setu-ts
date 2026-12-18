@@ -6,7 +6,7 @@ import { registerInboxModule } from './inbox/index.ts';
 
 /** Registers the feature routes. */
 export function registerModules(router: IRouterApi, services?: IServiceRegistry): void {
-  registerImportsModule(router, services);
   registerDigestModule(router, services);
+  registerImportsModule(router, services);
   registerInboxModule(router, services);
 }
