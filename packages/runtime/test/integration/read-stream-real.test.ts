@@ -99,9 +99,15 @@ const bunPresent =
 it.skipIf(!bunPresent)(
   'Bun writeStream truncates an existing file, rejects an open failure and cancels its body',
   () => {
+    // Bun would resolve `@setu-ts/*` through each package's `exports` to a
+    // built `dist/`, absent on a fresh checkout; the type-check config maps
+    // every workspace export to source.
     const result = spawnSync(
       'bun',
-      [fileURLToPath(new URL('../fixtures/bun-write-stream.ts', import.meta.url))],
+      [
+        `--tsconfig-override=${fileURLToPath(new URL('../../../../tsconfig.check.json', import.meta.url))}`,
+        fileURLToPath(new URL('../fixtures/bun-write-stream.ts', import.meta.url)),
+      ],
       { encoding: 'utf8', timeout: 15_000 },
     );
     expect(result.error).toBeUndefined();
