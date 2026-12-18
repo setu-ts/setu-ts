@@ -8,10 +8,13 @@
 import { describe, expect, it } from 'vitest';
 import type {
   ContainerToken,
+  HandlerResult,
   IContainer,
   IPluginContext,
+  IRequestContext,
   IServiceRegistry,
   MiddlewareFunction,
+  NextFunction,
 } from '@setu-ts/common';
 import {
   createCapabilityToken,
@@ -318,5 +321,25 @@ describe('resolveMiddlewareSlots', () => {
     ctx.services.register(TOKEN, Plain);
     expect(() => resolveMiddlewareSlots(ctx, [makeSlot()])).toThrow(TypeError);
     expect(() => resolveMiddlewareSlots(ctx, [makeSlot()])).toThrow('is a class');
+  });
+
+  it('accepts a method-shorthand function whose name starts with "class"', () => {
+    // The name prints its own source from `toString`; the structural check
+    // reads the `prototype` descriptor instead, and a method has none.
+    const { ctx } = createFakeContext();
+    const methods = {
+      classifyTenant(
+        _ctx: IRequestContext,
+        next: NextFunction,
+      ): void | HandlerResult | Promise<void | HandlerResult> {
+        return next();
+      },
+    };
+    ctx.services.register(TOKEN, methods.classifyTenant);
+    const slots: TokenMiddlewareSlot[] = [];
+    const wrapper = createMiddlewareSlot(TOKEN, slots, LABEL);
+    resolveMiddlewareSlots(ctx, slots);
+    expect(slots[0].resolved).toBe(methods.classifyTenant);
+    expect(typeof wrapper).toBe('function');
   });
 });

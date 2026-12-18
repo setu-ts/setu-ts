@@ -465,7 +465,9 @@ function resolveGatewayEvents(
  * Refuses HTTP-only pipeline declarations — `@UseGuards` guards and
  * `@UseMiddleware` middleware, in either band — whose request context cannot
  * exist on non-HTTP ingress. A declaration that enforces nothing is worse
- * than a refusal: the M89a class of silent no-op.
+ * than a refusal: the M89a class of silent no-op. The class-level refusals
+ * apply only to a class with no HTTP routes: a class listed in both
+ * `controllers` and `ingress` enforces them on its routes.
  */
 function refuseHttpGuards(target: Constructor, entries: readonly IngressMetadata[]): void {
   // The class-level record of the class whose ingress records `target` reads:
@@ -509,20 +511,28 @@ function refuseHttpGuards(target: Constructor, entries: readonly IngressMetadata
       }
     }
   }
-  if ((classRecord?.guards.length ?? 0) > 0) {
-    throw new Error(
-      `${label} uses @UseGuards with non-HTTP ingress. ` +
-        'Use @UseIngressBehaviors or @UsePipelineBehaviors for the handler kind instead.',
-    );
-  }
-  if (
-    (classRecord?.middleware.length ?? 0) > 0 ||
-    (classRecord?.middlewareAfterIdempotency?.length ?? 0) > 0
-  ) {
-    throw new Error(
-      `${label} uses @UseMiddleware with non-HTTP ingress. ` +
-        'Use @UseIngressBehaviors or @UsePipelineBehaviors for the handler kind instead.',
-    );
+  // A class listed in BOTH `controllers` and `ingress` enforces these
+  // class-level declarations on its HTTP routes, so the class-level refusals
+  // apply only to a class with no HTTP routes (#589: a refusal for one
+  // registration list must check only that list's declarations on a class that
+  // declares both). The method-level refusals below stay: an ingress handler
+  // method's declarations cannot reach an HTTP route's chain.
+  if (metadataStore.getRoutesFor(target).length === 0) {
+    if ((classRecord?.guards.length ?? 0) > 0) {
+      throw new Error(
+        `${label} uses @UseGuards with non-HTTP ingress. ` +
+          'Use @UseIngressBehaviors or @UsePipelineBehaviors for the handler kind instead.',
+      );
+    }
+    if (
+      (classRecord?.middleware.length ?? 0) > 0 ||
+      (classRecord?.middlewareAfterIdempotency?.length ?? 0) > 0
+    ) {
+      throw new Error(
+        `${label} uses @UseMiddleware with non-HTTP ingress. ` +
+          'Use @UseIngressBehaviors or @UsePipelineBehaviors for the handler kind instead.',
+      );
+    }
   }
   const methods = metadataStore.getMethods(target);
   for (const entry of entries) {

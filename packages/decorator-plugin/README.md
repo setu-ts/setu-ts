@@ -65,9 +65,9 @@ per request), or capability tokens. An optional LAST argument `{ position: 'afte
 moves those entries after the idempotency middleware — and on a route without `@Idempotent`, to the
 same point (after validation, before the handler) — so a middleware that must not run on a REPLAYED
 request (a per-key quota, say) sits behind the replay check. A refusal the band answers is recorded
-and replayed for that idempotency key like any other response — unless it answers 408, 425 or 429,
-which release the key so a later attempt with the same key runs afresh; a quota middleware should
-answer 429.
+and replayed for that idempotency key — unless it answers below 200, 408, 425, 429 or 5xx, or
+throws, all of which release the key so a later attempt with the same key runs afresh; a quota
+middleware should answer 429.
 
 ```typescript
 import type { MiddlewareFunction } from '@setu-ts/common';
@@ -107,7 +107,9 @@ the resolved function, so no request ever sees an unresolved one, and each appli
 own registered value even when two share one controller class. A token nobody registered, one whose
 provider requires a request scope or cannot be resolved, one whose value is not a function, or one
 whose value is a class refuses the start with a `TypeError` naming the token, the class and the
-method.
+method. The class check is structural — a class's own `prototype` is non-writable — and it misses a
+bound class, which has no own `prototype`; a constructor that slips through fails per request
+(`Class constructor cannot be invoked without 'new'`) rather than at the start.
 
 ```typescript
 import { createCapabilityToken } from '@setu-ts/common';
@@ -207,10 +209,13 @@ Register the provider plugins a class uses (`QueuePlugin`, `SchedulerPlugin`, `E
 `@Gateway(path, options)` accepts WebSocket route options, including handshake guards, protocols and
 heartbeat participation. Use `@Gateway('/ws', { guards: [guard] })` to authorize an upgrade. HTTP
 `@Roles`, `@Permissions`, `@RequirePolicy`, `@ScopedRoles`, `@ScopedPermissions` and method-level
-`@Public` declarations on gateways fail registration; use handshake guards instead. `@UseGuards`
-remains invalid on non-HTTP ingress. On a class that also serves HTTP routes, only the WebSocket
-handler methods are checked, and class-level authorization, which applies to those routes, is
-accepted only when `@Gateway(path, { guards })` declares the handshake's own guards.
+`@Public` declarations on gateways fail registration; use handshake guards instead. `@UseGuards` and
+`@UseMiddleware` (both bands) are refused on non-HTTP ingress: a method-level declaration always, a
+class-level one only on a class with no HTTP routes — a class listed in both `controllers` and
+`ingress` enforces class-level declarations on its HTTP routes. On a class that also serves HTTP
+routes, only the WebSocket handler methods are checked, and class-level authorization, which applies
+to those routes, is accepted only when `@Gateway(path, { guards })` declares the handshake's own
+guards.
 
 ### Job event handlers
 

@@ -61,15 +61,18 @@ function describeValueKind(value: unknown): string {
 }
 
 /**
- * Reports whether a registered value is a class constructor. The repository
- * targets ES2024 and runs native classes, whose source always begins with the
- * `class` keyword — the one check that catches an `IMiddleware` class AND a
- * plain one, where a structural `prototype.handle` probe would miss the
- * latter and let a constructor be invoked per request as if it were a
- * middleware function.
+ * Reports whether a registered value is a class constructor, structurally: a
+ * native class's own `prototype` is non-writable, a plain, generator or async
+ * function's is writable, and arrows and methods have no own `prototype` at
+ * all. The check catches an `IMiddleware` class AND a plain one. A bound class
+ * has no own `prototype` and slips through — a constructor that slips through
+ * fails per request rather than at the start. A class behind a bare Proxy is
+ * still caught: the descriptor read forwards to the target, and the Proxy
+ * invariant forbids a trap from misreporting the class's non-configurable
+ * `prototype`.
  */
 function isClassConstructor(value: MiddlewareFunction): boolean {
-  return Function.prototype.toString.call(value).startsWith('class');
+  return Object.getOwnPropertyDescriptor(value, 'prototype')?.writable === false;
 }
 
 /**

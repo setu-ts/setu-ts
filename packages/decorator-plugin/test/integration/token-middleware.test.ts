@@ -291,6 +291,47 @@ describe('capability-token middleware', () => {
     expect(message).toContain('register a middleware function');
   });
 
+  it('accepts and runs a method-shorthand function whose name starts with "class"', async () => {
+    const token = createCapabilityToken('acme.method-entry');
+    let runs = 0;
+    const methods = {
+      classifyTenant(
+        _ctx: IRequestContext,
+        next: NextFunction,
+      ): void | HandlerResult | Promise<void | HandlerResult> {
+        runs += 1;
+        return next();
+      },
+    };
+
+    @Controller('/methods')
+    class MethodController {
+      @Get('/')
+      @UseMiddleware(token)
+      list(): number[] {
+        return [];
+      }
+    }
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        tokenPlugin('method-provider', token, methods.classifyTenant),
+        DecoratorPlugin({ controllers: [MethodController as unknown as Constructor] }),
+      ],
+    });
+    await app.start();
+    try {
+      const res = await app.inject({ method: 'GET', url: 'http://localhost/methods' });
+      expect(res.statusCode).toBe(200);
+      // The method entry was ACCEPTED (the old source-text check refused it at
+      // the start) and ran once for the request.
+      expect(runs).toBe(1);
+    } finally {
+      await app.stop();
+    }
+  });
+
   it("carries the resolved function's brands onto the wrapper the route holds", async () => {
     const token = createCapabilityToken('acme.branded-guard');
     const branded = withSecurityMetadata(async (_ctx, next) => await next(), {

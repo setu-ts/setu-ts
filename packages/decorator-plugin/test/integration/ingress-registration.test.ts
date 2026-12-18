@@ -19,14 +19,18 @@ import { SchedulerPlugin } from '@setu-ts/scheduler-plugin';
 
 import {
   CommandHandler,
+  Controller,
   Cron,
   Delay,
   Every,
+  Get,
   OnEvent,
   Processor,
   QueryHandler,
   Subscribe,
+  UseGuards,
   UseIngressBehaviors,
+  UseMiddleware,
   UsePipelineBehaviors,
 } from '../../src/index.ts';
 import { DecoratorPlugin } from '../../src/plugin/decorator-plugin.ts';
@@ -166,6 +170,59 @@ describe('decorated non-HTTP ingress through real plugins', () => {
     await until(() => received.length === 1, 'the decorated queue processor');
     expect(received).toEqual(['message-1']);
     await app.stop();
+  });
+
+  it('starts a class listed in both lists and runs its class-level guard and middleware on the HTTP route', async () => {
+    // #589: a class in BOTH `controllers` and `ingress` enforces its
+    // class-level pipeline declarations on its HTTP routes, so the
+    // class-level ingress refusal must not fire for it — while the ingress
+    // half still registers.
+    const order: string[] = [];
+    const received: string[] = [];
+
+    @Controller('/mixed')
+    @UseGuards((_ctx, next) => {
+      order.push('guard');
+      return next();
+    })
+    @UseMiddleware((_ctx, next) => {
+      order.push('middleware');
+      return next();
+    })
+    class Mixed {
+      @Get('/')
+      read(): { readonly ok: boolean } {
+        order.push('handler');
+        return { ok: true };
+      }
+
+      @Processor('mixed-job')
+      process(job: { readonly data: { readonly id: string } }): void {
+        received.push(job.data.id);
+      }
+    }
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        QueuePlugin({ adapter: 'memory', pollIntervalMs: 5 }),
+        DecoratorPlugin({ controllers: [Mixed], ingress: [Mixed] }),
+      ],
+    });
+    await app.start();
+    try {
+      const response = await app.inject({ method: 'GET', url: 'http://localhost/mixed' });
+      expect(response.statusCode).toBe(200);
+      // Both class-level declarations run on the HTTP route.
+      expect(order).toEqual(['guard', 'middleware', 'handler']);
+
+      const queue = app.services.get<IQueue>(CAPABILITIES.QUEUE);
+      await queue.add('mixed-job', { id: 'job-1' });
+      await until(() => received.length === 1, 'the decorated queue processor');
+      expect(received).toEqual(['job-1']);
+    } finally {
+      await app.stop();
+    }
   });
 
   it('scopes a short-circuiting ingress behavior to its decorated processor', async () => {

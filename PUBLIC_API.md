@@ -17847,10 +17847,13 @@ bindings.
 `@Gateway(path, options)` accepts WebSocket route options, including handshake guards, protocols and
 heartbeat participation. Use `@Gateway('/ws', { guards: [guard] })` to authorize an upgrade. HTTP
 `@Roles`, `@Permissions`, `@RequirePolicy`, `@ScopedRoles`, `@ScopedPermissions` and method-level
-`@Public` declarations on gateways fail registration; use handshake guards instead. `@UseGuards`
-remains invalid on non-HTTP ingress. On a class that also serves HTTP routes, only the WebSocket
-handler methods are checked, and class-level authorization, which applies to those routes, is
-accepted only when `@Gateway(path, { guards })` declares the handshake's own guards.
+`@Public` declarations on gateways fail registration; use handshake guards instead. `@UseGuards` and
+`@UseMiddleware` (both bands) are refused on non-HTTP ingress: a method-level declaration always, a
+class-level one only on a class with no HTTP routes — a class listed in both `controllers` and
+`ingress` enforces class-level declarations on its HTTP routes. On a class that also serves HTTP
+routes, only the WebSocket handler methods are checked, and class-level authorization, which applies
+to those routes, is accepted only when `@Gateway(path, { guards })` declares the handshake's own
+guards.
 
 Optional decorator and metadata system plugin. Provides decorators as syntactic sugar over the
 kernel's programmatic API. Decorators capture metadata in a plain `MetadataStore` (no
@@ -18103,9 +18106,9 @@ Contract notes:
   `{ position: 'after-idempotency' }` argument run after the idempotency middleware — and on a route
   WITHOUT `@Idempotent`, at the same point (after validation, before the handler) — with class-level
   entries before method-level ones in either band. A refusal the after-idempotency band answers is
-  recorded and replayed for that idempotency key like any other response — unless it answers 408,
-  425 or 429, which release the key so a later attempt with the same key runs afresh. All four
-  pipeline decorators (`@UseGuards`, `@UseInterceptors`, `@UseFilters`, `@UseMiddleware`) also
+  recorded and replayed for that idempotency key — unless it answers below 200, 408, 425, 429 or
+  5xx, or throws, all of which release the key so a later attempt with the same key runs afresh. All
+  four pipeline decorators (`@UseGuards`, `@UseInterceptors`, `@UseFilters`, `@UseMiddleware`) also
   accept a capability token — the branded string `createCapabilityToken` or `serviceToken` returns.
   A token is resolved ONCE PER APPLICATION at `onInit`, after every plugin has registered and before
   the app serves: the route's middleware slot calls the resolved function, so no request ever sees
@@ -18114,7 +18117,10 @@ Contract notes:
   metadata and friends) so the readers that run at `onBootstrap` see them. A token nobody
   registered, one whose provider requires a request scope or cannot be resolved, one whose value is
   not a function, or one whose value is a class refuses the start with a `TypeError` naming the
-  token, the class and the method.
+  token, the class and the method. The class check is structural — a class's own `prototype` is
+  non-writable — and it misses a bound class, which has no own `prototype`; a constructor that slips
+  through fails per request (`Class constructor cannot be invoked without 'new'`) rather than at the
+  start.
 - **Handler return values**: a controller method either returns a value (serialized as JSON by the
   plugin's handler wrapper) or returns a `HandlerResult` from `ctx.response.*`.
 - **Discovery**: `discoverControllers` walks via `IRuntimeServices.fs` (absent on edge platforms →
