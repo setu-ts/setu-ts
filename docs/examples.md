@@ -21,12 +21,13 @@ npm start       # serves until stopped
 matching the CLI version. GitHub must be reachable when scaffolding; `--dry-run` only lists paths
 and fetches nothing. Offered examples are `minimal`, `rest-api`, `mcp-tools` (from 0.12.0),
 `semantic-search` (from 0.12.0), `durable-agent` (from 0.12.0), `data-retention` (from 0.14.0),
-`webhooks` (from 0.14.0), `accounts` (from 0.14.0), `background-jobs` (from 0.14.0), `database`,
-`di-decorators`, `cqrs`, `multi-tenant`, `static-site`, `worker-pool`, `graphql-demo`, `grpc`,
-`microservices` and `realtime`. The Redis-backed smoke checks can exit `77` when Redis is
-unavailable. For `full-stack`, use `--template full-stack`; the other excluded examples, including
-`ai-chat`, need repository scripts or source. See
-[the CLI guide](./cli-scaffolding.md#start-from-an-example) for the flag restrictions.
+`webhooks` (from 0.14.0), `rest-api-decorators` (from 0.14.0), `cqrs-decorators` (from 0.14.0),
+`accounts` (from 0.14.0), `background-jobs` (from 0.14.0), `database`, `di-decorators`, `cqrs`,
+`multi-tenant`, `static-site`, `worker-pool`, `graphql-demo`, `grpc`, `microservices` and
+`realtime`. The Redis-backed smoke checks can exit `77` when Redis is unavailable. For `full-stack`,
+use `--template full-stack`; the other excluded examples, including `ai-chat`, need repository
+scripts or source. See [the CLI guide](./cli-scaffolding.md#start-from-an-example) for the flag
+restrictions.
 
 An example is a teaching project, not a production starting point. Some carry fixed demonstration
 values: `rest-api` signs and verifies its tokens with the fixed `DEMO_JWT_SECRET` in
@@ -264,6 +265,25 @@ declared fields itself, since a CSV reply is not JSON the shaper never touches.
 
 ---
 
+### rest-api-decorators
+
+**Concept.** The [rest-api-decorators example](../apps/rest-api-decorators) is the class-based twin
+of [rest-api](#rest-api): the same todo API composed in the CLI's class-based layout, with
+`@Controller`, `@UseGuards`, `@ValidateBody` and `@RouteName` in place of the functional route
+builders. Its smoke check is rest-api's unchanged, so the pair proves the two styles agree.
+
+```bash
+pnpm --dir apps/rest-api-decorators run smoke
+```
+
+**Read, in order:**
+
+- [`src/modules/todos/todos.controller.ts`](../apps/rest-api-decorators/src/modules/todos/todos.controller.ts)
+- [`src/modules/todos/todos.module.ts`](../apps/rest-api-decorators/src/modules/todos/todos.module.ts)
+- [`setu.config.ts`](../apps/rest-api-decorators/setu.config.ts)
+
+---
+
 ### accounts
 
 **Concept.** Show the account flows a password application needs: sign-up, sign-in with a
@@ -471,6 +491,24 @@ pnpm --dir apps/cqrs run start
   factory, creating independent state for each application.
 - [`notes.client.ts`](../apps/cqrs/src/modules/notes/notes.client.ts) — addNote and readNotes send
   through the separate buses; main.ts and smoke.ts share these helpers.
+
+---
+
+### cqrs-decorators
+
+**Concept.** The [cqrs-decorators example](../apps/cqrs-decorators) is the class-based twin of
+[cqrs](#cqrs): the same command and query handlers, declared with `@CommandHandler` and
+`@QueryHandler`. Its smoke check is cqrs's unchanged, so the pair proves the two styles agree.
+
+```bash
+pnpm --dir apps/cqrs-decorators run smoke
+```
+
+**Read, in order:**
+
+- [`src/ingress/add-note-command-handler.ingress.ts`](../apps/cqrs-decorators/src/ingress/add-note-command-handler.ingress.ts)
+- [`src/ingress/read-notes-query-handler.ingress.ts`](../apps/cqrs-decorators/src/ingress/read-notes-query-handler.ingress.ts)
+- [`setu.config.ts`](../apps/cqrs-decorators/setu.config.ts)
 
 ---
 
@@ -970,6 +1008,25 @@ curl localhost:3400/events                                            # 401 with
   kept apart from driver.ts so the Worker that imports the driver never runs it.
 - [`smoke.ts`](../apps/realtime-clients/smoke.ts) — exerciseRealtimeClients runs against a real
   server from the current Node process, type-stripped Node, Bun and a workerd client host.
+
+---
+
+### realtime-clients-decorators
+
+**Concept.** The [realtime-clients-decorators example](../apps/realtime-clients-decorators) is the
+class-based twin of [realtime-clients](#realtime-clients): the same application, with the chat and
+idle gateways declared with `@Gateway`, `@OnMessage` and `@OnOpen`. Its smoke check is
+realtime-clients' unchanged, so the pair proves the two styles agree.
+
+```bash
+pnpm --dir apps/realtime-clients-decorators run smoke
+```
+
+**Read, in order:**
+
+- [`src/ingress/chat-ws-route.ingress.ts`](../apps/realtime-clients-decorators/src/ingress/chat-ws-route.ingress.ts)
+- [`src/ingress/idle-ws-route.ingress.ts`](../apps/realtime-clients-decorators/src/ingress/idle-ws-route.ingress.ts)
+- [`src/modules/events/events.controller.ts`](../apps/realtime-clients-decorators/src/modules/events/events.controller.ts)
 
 ---
 

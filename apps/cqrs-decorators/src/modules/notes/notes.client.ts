@@ -1,9 +1,9 @@
 import { CAPABILITIES } from '@setu-ts/common';
 import type { ICommandBus, IQueryBus, IServiceRegistry } from '@setu-ts/common';
-import { ADD_NOTE_COMMAND } from '../../cqrs/add-note.command-handler.ts';
-import type { AddNoteCommand } from '../../cqrs/add-note.command-handler.ts';
-import { READ_NOTES_QUERY } from '../../cqrs/read-notes.query-handler.ts';
-import type { ReadNotesQuery } from '../../cqrs/read-notes.query-handler.ts';
+import { ADD_NOTE_COMMAND } from '../../cqrs/add-note.command.ts';
+import type { AddNoteCommand } from '../../cqrs/add-note.command.ts';
+import { READ_NOTES_QUERY } from '../../cqrs/read-notes.query.ts';
+import type { ReadNotesQuery } from '../../cqrs/read-notes.query.ts';
 
 /** Sends an add-note command through the command bus. */
 export async function addNote(services: IServiceRegistry, text: string): Promise<void> {

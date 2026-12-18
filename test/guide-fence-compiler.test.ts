@@ -169,12 +169,13 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     // adds one shell fence. The realtime-clients section adds one. M136: the
     // durable-agent section adds one. The data-retention section adds one.
     // The accounts, background-jobs and webhooks sections add one each.
-    total: 32,
+    // The three decorator-twin sections add one skipped shell fence each.
+    total: 35,
     ts: 1,
     compile: 1,
     external: 0,
     pseudocode: 0,
-    skipped: 31,
+    skipped: 34,
   },
   'docs/decorators.md': {
     // 28 at M76. Two blocks left the guide there: the `deno.json` "Enable
@@ -418,13 +419,15 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // docs/webhooks.md rewritten for both directions in Standard Webhooks
   // format (+3 compiling fences), and docs/outbound-requests.md joins (+2
   // compiling). The accounts, background-jobs and webhooks example sections
-  // add three skipped shell fences in docs/examples.md.
-  total: 460,
+  // add three skipped shell fences in docs/examples.md. The three
+  // decorator-twin sections add three more skipped shell fences in the same
+  // page.
+  total: 463,
   ts: 346,
   compile: 313,
   external: 33,
   pseudocode: 0,
-  skipped: 114,
+  skipped: 117,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {

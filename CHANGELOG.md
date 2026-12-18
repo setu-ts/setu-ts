@@ -321,7 +321,8 @@ All notable changes to this project are documented here. The format follows
   response size. New `common` exports: `GuardedFetch`, `GuardedFetchOptions`,
   `OutboundRequestRefusedError`, `OutboundRefusalReason`.
 - **cli** (#N) — `setu new --example` offers `accounts` and `background-jobs`, the two
-  zero-dependency example apps for the account flows and the queue-backed import pipeline.
+  zero-dependency example apps for the account flows and the queue-backed import pipeline, and
+  `rest-api-decorators` and `cqrs-decorators`, the class-based twins of `rest-api` and `cqrs`.
 - **common** (M150, !37) — `parseAcceptHeader`, `AcceptMediaRange`, `negotiateMediaType`,
   `acceptsMediaType`, `AcceptsMediaTypeOptions`, `respondByAccept`, `RespondByAcceptOptions` and
   `appendVary` share media negotiation across HTTP features.

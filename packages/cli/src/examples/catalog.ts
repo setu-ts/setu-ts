@@ -9,6 +9,8 @@ export const EXAMPLES = [
   'accounts',
   'background-jobs',
   'webhooks',
+  'rest-api-decorators',
+  'cqrs-decorators',
   'database',
   'di-decorators',
   'cqrs',
@@ -34,6 +36,8 @@ export const EXCLUDED_EXAMPLES: Readonly<Record<string, string>> = {
   cloudflare:
     'uses repository smoke/build scripts; use --runtime cloudflare-workers or run it in the repository',
   'realtime-clients':
+    'imports repository SDK source and scripts; use --template rest or run it in the repository',
+  'realtime-clients-decorators':
     'imports repository SDK source and scripts; use --template rest or run it in the repository',
   'plugin-development':
     'uses the repository test configuration; use --template rest or run it in the repository',

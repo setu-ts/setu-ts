@@ -149,9 +149,19 @@ export const EXCLUDED_EXAMPLES: readonly ExcludedExample[] = [
       'Same build shape as rest-api; proves the queue pipeline through an in-process HTTP smoke.',
   },
   {
+    app: 'rest-api-decorators',
+    kind: 'redundant',
+    reason: 'Same build shape as rest-api; the class-based twin of rest-api, proved by its smoke.',
+  },
+  {
     app: 'cqrs',
     kind: 'redundant',
     reason: 'Same build shape as rest-api; differs only in the plugins it imports.',
+  },
+  {
+    app: 'cqrs-decorators',
+    kind: 'redundant',
+    reason: 'Class-based twin of cqrs; the same build shape as rest-api.',
   },
   {
     app: 'database',
@@ -183,6 +193,12 @@ export const EXCLUDED_EXAMPLES: readonly ExcludedExample[] = [
     kind: 'redundant',
     reason:
       'Its smoke harness starts an ephemeral server; it has no long-lived production image to build.',
+  },
+  {
+    app: 'realtime-clients-decorators',
+    kind: 'redundant',
+    reason:
+      'Class-based twin of realtime-clients; its smoke harness starts an ephemeral server, so it has no long-lived production image to build.',
   },
   {
     app: 'static-site',

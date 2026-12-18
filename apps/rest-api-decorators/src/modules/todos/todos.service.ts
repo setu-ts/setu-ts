@@ -1,28 +1,55 @@
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IRuntimeServices } from '@setu-ts/common';
+import { Inject, Injectable } from '@setu-ts/decorator-plugin';
 import type { CreateTodoBody, TodoResponse } from './todos.schemas.ts';
 
 /** One stored todo: the declared fields plus a revision the API does not list. */
 type StoredTodo = TodoResponse & { readonly revision: number };
 
-/** Stores todos. A real service would use a repository from `DatabasePlugin`. */
-export interface TodoStore {
-  create(id: string, body: CreateTodoBody): TodoResponse;
-  get(id: string): TodoResponse | undefined;
-  list(): readonly TodoResponse[];
-}
+/** The token {@linkcode TodosService} is registered under. */
+export const TODOS_SERVICE = 'todos-service';
 
-/** Creates an in-memory store owned by one application. */
-export function createTodoStore(): TodoStore {
-  const todos = new Map<string, StoredTodo>();
-  return {
-    create(id, body) {
-      // `revision` is internal bookkeeping the handler returns with the todo;
-      // the declared response schemas do not list it, so the response-schema
-      // layer strips it from every body.
-      const todo: StoredTodo = { ...body, id, revision: 1 };
-      todos.set(id, todo);
-      return todo;
-    },
-    get: (id) => todos.get(id),
-    list: () => [...todos.values()],
-  };
+/**
+ * Stores todos. A real service would use a repository from `DatabasePlugin`.
+ *
+ * One instance is built per application, so two applications never share a
+ * store.
+ */
+@Injectable({ token: TODOS_SERVICE })
+@Inject(CAPABILITIES.RUNTIME)
+export class TodosService {
+  private readonly todos = new Map<string, StoredTodo>();
+
+  constructor(private readonly runtime: IRuntimeServices) {}
+
+  /**
+   * Stores a new todo under a fresh id.
+   *
+   * `revision` is internal bookkeeping returned with the todo; the declared
+   * response schemas do not list it, so the response-schema layer strips it
+   * from every body.
+   *
+   * @param body - The validated create body
+   * @returns The stored todo
+   */
+  create(body: CreateTodoBody): TodoResponse {
+    const todo: StoredTodo = { ...body, id: this.runtime.uuid(), revision: 1 };
+    this.todos.set(todo.id, todo);
+    return todo;
+  }
+
+  /**
+   * Reads one todo.
+   *
+   * @param id - The todo's id
+   * @returns The todo, or `undefined` when the id is unknown
+   */
+  get(id: string): TodoResponse | undefined {
+    return this.todos.get(id);
+  }
+
+  /** @returns Every stored todo. */
+  list(): readonly TodoResponse[] {
+    return [...this.todos.values()];
+  }
 }

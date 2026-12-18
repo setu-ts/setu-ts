@@ -378,6 +378,9 @@ const EXCEPTIONS: Readonly<Record<string, Partial<Record<RuleName, string>>>> = 
   cqrs: {
     entry: 'main.ts is a run-and-exit demonstration, not a server.',
   },
+  'cqrs-decorators': {
+    entry: 'main.ts is the same run-and-exit demonstration as cqrs, not a server.',
+  },
   microservices: {
     composition:
       'It composes two services, one factory each under src/service-a/ and src/service-b/.',

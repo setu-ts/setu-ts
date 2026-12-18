@@ -1,13 +1,27 @@
 import { CAPABILITIES, respondByAccept } from '@setu-ts/common';
-import type { IRouterApi, IRuntimeServices, IServiceRegistry } from '@setu-ts/common';
+import type { HandlerResult, IRequestContext, IRouteUrls } from '@setu-ts/common';
 import { requireAuth } from '@setu-ts/auth-plugin';
+import {
+  ApiOperation,
+  ApiResponse,
+  ApiTags,
+  Body,
+  Controller,
+  Ctx,
+  Get,
+  Inject,
+  Param,
+  Params,
+  Post,
+  RouteName,
+  UseGuards,
+  ValidateBody,
+} from '@setu-ts/decorator-plugin';
 import { notFound } from '@setu-ts/exceptions';
-import { validateBody } from '@setu-ts/validation-plugin';
 import { ProblemDetails } from '../../shared/schemas/problem-details.schemas.ts';
 import { CreateTodoBody, TodoListResponse, TodoResponse } from './todos.schemas.ts';
-import { createTodoStore } from './todos.service.ts';
-
-const createBody = validateBody(CreateTodoBody);
+import { TODOS_SERVICE } from './todos.service.ts';
+import type { TodosService } from './todos.service.ts';
 
 /** Quotes one CSV field when it carries a comma, a quote or a newline. */
 function csvField(value: string): string {
@@ -20,70 +34,86 @@ function csvOf(todos: readonly { id: string; title: string }[]): string {
 }
 
 /**
- * Registers the authenticated todo routes.
+ * The authenticated todo HTTP surface.
  *
- * The request body is documented from `validateBody`, and the `:id` path
- * parameter is documented as a string without a `params` schema.
+ * The request body is documented from `@ValidateBody`, and the `:id` path
+ * parameter is documented as a string without a params schema.
  */
-export function registerTodosRoutes(router: IRouterApi, services?: IServiceRegistry): void {
-  void services;
-  const todos = createTodoStore();
-  router.group('/todos', (routes) => {
-    routes.post('/', {
-      middleware: [requireAuth(), createBody],
-      schema: {
-        tags: ['Todos'],
-        summary: 'Create a todo',
-        response: { 201: TodoResponse, 401: ProblemDetails },
-      },
-      handler: (ctx) => {
-        const id = ctx.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME).uuid();
-        // The named show route builds the Location header.
-        return ctx.response
-          .status(201)
-          .header('Location', router.urlFor('todos.show', { id }))
-          .json(todos.create(id, createBody.value(ctx)));
-      },
-    });
+@Controller('/todos')
+@ApiTags('Todos')
+@UseGuards(requireAuth())
+@Inject(TODOS_SERVICE)
+export class TodosController {
+  constructor(private readonly todos: TodosService) {}
 
-    routes.get('/export', {
-      middleware: [requireAuth()],
-      schema: {
-        tags: ['Todos'],
-        summary: 'Export todos as JSON or CSV',
-        response: { 200: TodoListResponse },
-      },
-      // Negotiates over `Accept` and refuses what it cannot serve: `text/csv`
-      // answers CSV, anything neither offered type accepts answers 406.
-      handler: (ctx) =>
-        respondByAccept(
-          ctx,
-          {
-            'application/json': (c) => c.response.json(todos.list()),
-            'text/csv': (c) => {
-              const rows = todos.list().map((todo) => ({ id: todo.id, title: todo.title }));
-              return c.response
-                .header('Content-Type', 'text/csv; charset=utf-8')
-                .send(new TextEncoder().encode(csvOf(rows)));
-            },
-          },
-          { onUnacceptable: 'refuse' },
-        ),
-    });
+  /**
+   * Creates a todo and answers 201 with its `Location`.
+   *
+   * @param body - The validated create body
+   * @param ctx - Request context
+   * @returns 201 with the stored todo
+   */
+  @Post('/')
+  @ValidateBody(CreateTodoBody)
+  @ApiResponse({ status: 201, schema: TodoResponse })
+  @ApiResponse({ status: 401, schema: ProblemDetails })
+  @ApiOperation({ summary: 'Create a todo' })
+  @Params(Body<CreateTodoBody>(), Ctx())
+  create(body: CreateTodoBody, ctx: IRequestContext): HandlerResult {
+    const todo = this.todos.create(body);
+    // The named show route builds the Location header.
+    const urls = ctx.services.get<IRouteUrls>(CAPABILITIES.ROUTE_URLS);
+    return ctx.response
+      .status(201)
+      .header('Location', urls.urlFor('todos.show', { id: todo.id }))
+      .json(todo);
+  }
 
-    routes.get('/:id', {
-      name: 'todos.show',
-      middleware: [requireAuth()],
-      schema: {
-        tags: ['Todos'],
-        summary: 'Read a todo',
-        response: { 200: TodoResponse, 401: ProblemDetails, 404: ProblemDetails },
+  /**
+   * Exports every todo as JSON or CSV, negotiated over `Accept`; anything
+   * neither offered type accepts is refused with 406.
+   *
+   * @param ctx - Request context
+   * @returns The negotiated export
+   */
+  @Get('/export')
+  @ApiResponse({ status: 200, schema: TodoListResponse })
+  @ApiOperation({ summary: 'Export todos as JSON or CSV' })
+  @Params(Ctx())
+  exportTodos(ctx: IRequestContext): HandlerResult | Promise<HandlerResult> {
+    return respondByAccept(
+      ctx,
+      {
+        'application/json': (c) => c.response.json(this.todos.list()),
+        'text/csv': (c) => {
+          const rows = this.todos.list().map((todo) => ({ id: todo.id, title: todo.title }));
+          return c.response
+            .header('Content-Type', 'text/csv; charset=utf-8')
+            .send(new TextEncoder().encode(csvOf(rows)));
+        },
       },
-      handler: (ctx) => {
-        const todo = todos.get(ctx.params.id);
-        if (todo === undefined) throw notFound(`Todo ${ctx.params.id} was not found.`);
-        return ctx.response.json(todo);
-      },
-    });
-  });
+      { onUnacceptable: 'refuse' },
+    );
+  }
+
+  /**
+   * Reads one todo.
+   *
+   * @param id - Path parameter
+   * @param ctx - Request context
+   * @returns 200 with the todo
+   * @throws A `404 Not Found` when the id is unknown
+   */
+  @Get('/:id')
+  @RouteName('todos.show')
+  @ApiResponse({ status: 200, schema: TodoResponse })
+  @ApiResponse({ status: 401, schema: ProblemDetails })
+  @ApiResponse({ status: 404, schema: ProblemDetails })
+  @ApiOperation({ summary: 'Read a todo' })
+  @Params(Param('id'), Ctx())
+  show(id: string, ctx: IRequestContext): HandlerResult {
+    const todo = this.todos.get(id);
+    if (todo === undefined) throw notFound(`Todo ${id} was not found.`);
+    return ctx.response.json(todo);
+  }
 }
