@@ -375,6 +375,11 @@ const withFormOverCap = services.createGuardedFetch!({
     saw: formConnections - before,
   });
 }
+/** The refusal reason of a guarded-fetch rejection, or what else it was. */
+function refusalReasonOf(error: unknown): string {
+  if (error instanceof OutboundRequestRefusedError) return error.reason;
+  return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+}
 {
   // The up-front estimate is a lower bound: a cap set to a form's exact
   // encoded size must send it, and one byte less must refuse it before any
@@ -409,7 +414,7 @@ const withFormOverCap = services.createGuardedFetch!({
     await atResponse.text();
     atStatus = atResponse.status;
   } catch (error) {
-    atReason = (error as { reason?: string }).reason;
+    atReason = refusalReasonOf(error);
   }
   const receivedBytes = Buffer.byteLength(lastFormBody, 'latin1');
   const sawAt = formConnections - before;
@@ -417,7 +422,7 @@ const withFormOverCap = services.createGuardedFetch!({
   try {
     await belowCap(`http://127.0.0.1:${formPort}/form`, { method: 'POST', body: exactForm() });
   } catch (error) {
-    belowReason = (error as { reason?: string }).reason;
+    belowReason = refusalReasonOf(error);
   }
   emit({
     case: 'form-data-exact-cap',
