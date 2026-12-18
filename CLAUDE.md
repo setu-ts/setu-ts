@@ -12,15 +12,15 @@ appears in any published package's dependency graph (see AI_GUIDELINES §12.2).
 
 **Step 0 — be on the milestone's feature branch, in its own worktree, before you touch anything.**
 `develop` and `main` are both protected; never work on either and never commit to either directly
-(AI_GUIDELINES §15.3). `develop` is the integration branch every merge request targets except
-release and hotfix merge requests; `main` holds only the last release and changes only through a
-release or hotfix merge request (see "Branches" under Key conventions). Since 2026-12-02 the
-repository lives on GitLab (`origin` = `gitlab.com/dkpaul911/setu-ts`); GitHub (`github` remote) is
-read-only history — see "Where the repository lives" under Key conventions. A milestone gets exactly
-ONE feature branch — `feat/[milestone]-[description]` (e.g. `feat/m4-logger-plugin`) — and ALL work
-for that milestone lives on it: the initial implementation AND every follow-up fix, review change,
-or bug repair, right up until the branch is merged. Every new task — milestone or not — starts in a
-NEW git worktree at `.claude/worktrees/<name>`, never in the main checkout, which stays on `develop`
+(AI_GUIDELINES §15.3). `develop` is the integration branch every PR targets except release and
+hotfix PRs; `main` holds only the last release and changes only through a release or hotfix PR (see
+"Branches" under Key conventions). The repository lives on GitHub (`origin` =
+`github.com/setu-ts/setu-ts`); GitLab (`gitlab` remote) is a mirror of `develop`, `main` and the
+release tags — see "Where the repository lives" under Key conventions. A milestone gets exactly ONE
+feature branch — `feat/[milestone]-[description]` (e.g. `feat/m4-logger-plugin`) — and ALL work for
+that milestone lives on it: the initial implementation AND every follow-up fix, review change, or
+bug repair, right up until the branch is merged. Every new task — milestone or not — starts in a NEW
+git worktree at `.claude/worktrees/<name>`, never in the main checkout, which stays on `develop`
 (AI_GUIDELINES §15.4). Your FIRST action is:
 
 ```bash
@@ -1030,6 +1030,11 @@ here.
   negotiation with 406, gateway handlers split by event name with acknowledgements, gRPC client
   interceptors, jittered retry defaults, OpenMetrics and OTLP metric export with exemplars,
   parent-based sampling, W3C baggage and database spans; security-audited) — complete (MR !37).
+- **Move back to GitHub** (`CLAUDE.md` + `AI_GUIDELINES.md` + `AGENTS.md` + docs +
+  `scripts/changelog-prs.ts` + `.github/workflows/mirror.yml` — pull requests on GitHub again, PRs
+  into `develop` squash-merged and read by `release:verify` from their `(#N)` subject, GitHub CI as
+  the merge gate, CodeRabbit still through its CLI, and GitLab a mirror of `develop`, `main` and the
+  release tags; `chore/` approved by the maintainer 2026-12-17) — complete (PR pending).
 - **Next milestone** — Milestone 143, the `v0.13.0` smoke closeout: 248 rows in eighteen letters
   (M143a–M143r) cut into eight lanes that can be built in parallel sessions, all shipping in
   `0.14.0`; the first wave (M143a, b, c, i, o, p, q and r) is complete. The 2026-12-04 plugin gap
@@ -1089,11 +1094,11 @@ grant.
 
 **A milestone that adds or changes a package ALSO runs the publish gates — the four above cannot see
 a publish-blocking defect.** `release:publish --dry-run` runs for every change to a package;
-`release:verify` runs only when a package is added or removed or a package manifest (`package.json`)
-changes, and always on a release branch against its new version (maintainer decision 2026-12-06: on
-a feature branch the packages still carry the last release's version, so its version,
-CHANGELOG-section and merged-request checks only re-confirm that release, and it never tests what
-the code does).
+`release:verify` runs locally only when a package is added or removed or a package manifest
+(`package.json`) changes (CI's publish dry-run job runs it on every PR anyway), and always on a
+release branch against its new version (maintainer decision 2026-12-06: on a feature branch the
+packages still carry the last release's version, so its version, CHANGELOG-section and
+merged-request checks only re-confirm that release, and it never tests what the code does).
 
 ```bash
 pnpm run release:publish --dry-run  # pack, packed-manifest rules, npm lookup and publish dry run
@@ -1301,7 +1306,7 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   `pnpm run release:verify <version>` when a package is added or removed or a `package.json` changes
   — see the Verification section for the three M51 defects that every other gate passed over. A
   milestone whose package cannot publish is not done, and the merge gate (Key conventions) refuses a
-  merge request without the publish gates it requires passing.
+  PR without the publish gates it requires passing.
 - **Report the evidence.** When handing back, paste the ANSI-stripped per-file coverage table, the
   grep result, and the exit status of each publish gate that ran. "Done" without that evidence is
   not done.
@@ -1325,7 +1330,7 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   `TEMPLATE.md` and the plans being built. The archive lives on `develop` only: the release branch
   removes all of `plans/`, archive included, before it merges into `main` (next bullet).
 - **No plan file and no `ROADMAP.md` ever reach `main`.** Both are working documents of `develop`.
-  The release branch removes them as its last commit, a release merge request into `main` must show
+  The release branch removes them as its last commit, a release PR into `main` must show
   `git ls-tree -r --name-only HEAD -- plans ROADMAP.md` printing nothing on its head, and the
   back-merge restores them on `develop`. `docs/releasing.md` ("Keep plans and the roadmap off
   `main`") has the commands. So no file outside `plans/` and `ROADMAP.md` may link into either — not
@@ -1338,7 +1343,7 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   only, never on `main`. All other prompts/notes are scratchpad only and never committed (see the
   plan-cleanup rule in "Before reporting a task done").
 - `CHANGELOG.md` is one line per change; `docs/upgrading.md` is one short step per change a reader
-  must act on. The reasoning, review findings and row ids go in the merge request description.
+  must act on. The reasoning, review findings and row ids go in the PR description.
   `docs/releasing.md` ("Writing the CHANGELOG and the upgrade guide") has the shape, and
   `check:docs` refuses an entry or a step over its length.
 - Package tests use `describe`, `it`, hooks, and `expect` from `vitest` in
@@ -1349,41 +1354,43 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
 - No plugin imports another plugin — communicate via `ctx.services.get<T>(CAPABILITIES.X)`.
 - Heavy deps (Prisma, Redis clients, …) are never hard dependencies: injected via options or lazy
   bare-package imports (AI_GUIDELINES §12.2).
-- **Where the repository lives.** From 2026-12-02 development happens on GitLab: `origin` is
-  `git@gitlab.com:dkpaul911/setu-ts.git`, merge requests replace pull requests, and they are
-  referenced as `!N` (GitLab's notation; `#N` on GitLab means an issue). The GitHub repository,
-  `setu-ts/setu-ts`, is kept as the `github` remote for history only: GitHub flagged the `setu-ts`
-  organisation on 2026-11-29, which hid it and cancelled its CI. Everything merged up to PR #621
-  keeps its `#N` references; Milestone 143l, reviewed as GitHub PR #622, merged as `!3`. Releases,
-  npm trusted publishing, the website build, `CONTRIBUTING.md` and the PR template still point at
-  GitHub until they are moved (phase 4 of the move); `docs/releasing.md` describes them as they are.
-  Elsewhere in this file and AI_GUIDELINES.md, "PR" means a merge request.
-- **Two long-lived branches; merge requests target `develop` except release and hotfix merge
-  requests, which target `main`.** `develop` is where milestones, fixes and docs integrate. `main`
-  means "the last release": it moves only when a release merge request merges. Both are protected on
-  GitLab (Settings → Repository → Protected branches: no direct push, merge through merge requests
-  only), and the project's merge method stays MERGE COMMIT (Settings → Merge requests → Merge
-  method), never fast-forward. A merge request into `develop` (feature, fix, docs, chore) merges
-  with "Squash commits" on (Settings → Merge requests → Squash commits when merging is "Allow" or
-  "Encourage": "Do not allow" blocks the squash, and "Require" would squash release and back-merge
-  merge requests too), so it lands as one squash commit plus the merge commit. Merge it in GitLab's
-  web UI, which writes the project's merge commit template, or with
-  `glab mr merge <N> -R dkpaul911/setu-ts --squash --auto-merge=false --sha <full sha> --squash-message <title> --message <message>`,
-  where `<message>` is GitLab's default: `Merge branch '<branch>' into 'develop'`, a blank line, the
-  title, a blank line, and `See merge request dkpaul911/setu-ts!<N>`. Without `--message`, glab
-  writes only the title and drops the `See merge request` line `release:verify` counts merge
-  requests by; without `--auto-merge=false`, while a pipeline is running, it sets auto-merge and
-  waits for that pipeline instead of merging now. The branch keeps its full history in review, and
-  GitLab keeps it afterwards under `refs/merge-requests/<N>/head`. A release merge request into
-  `main`, a hotfix, and every back-merge `main` → `develop` merge with a merge commit and are NEVER
-  squashed, because squashing them rewrites the history `develop` and `main` must share. The squash
-  commit message is the merge request title in conventional-commit form, at most 100 words, with no
-  attribution lines (maintainer decision 2026-12-03). The release flow is `docs/releasing.md`'s: cut
-  `release/vX.Y.Z` from `develop`, merge it into `main` with a merge commit, tag that merge commit,
-  then a back-merge `main` → `develop`, also as a merge commit, so the release's version-bump
-  commits reach `develop`. A defect in a PUBLISHED release that cannot wait for the next one goes on
-  `hotfix/[issue]-[description]` cut from `main`, merges into `main`, ships as a patch release, and
-  back-merges the same way.
+- **Where the repository lives.** Development happens on GitHub: `origin` is
+  `git@github.com:setu-ts/setu-ts.git`, and changes merge through pull requests, referenced as `#N`.
+  From 2026-12-02 to 2026-12-17 the repository lived on GitLab (`dkpaul911/setu-ts`) while GitHub
+  had the `setu-ts` organisation flagged; the merge requests of that period are referenced as `!N`
+  (`!1`–`!38`), stay readable on GitLab, and keep their `!N` references in CHANGELOG.md and above.
+  GitLab is now a mirror, kept as the `gitlab` remote: `.github/workflows/mirror.yml` pushes each
+  push to `develop` and `main` and each `v*` tag to it with a deploy key, and nothing else (feature
+  branches are not mirrored). Never push to the `gitlab` remote by hand, and open no merge request
+  there.
+- **Two long-lived branches; PRs target `develop` except release and hotfix PRs, which target
+  `main`.** `develop` is where milestones, fixes and docs integrate. `main` is the repository's
+  DEFAULT branch, so a `gh pr create` without `--base` targets it — always pass `--base develop` (or
+  `--base main` for a release or hotfix PR). `main` means "the last release": it moves only when a
+  release PR merges, and each merge to `main` redeploys the public website (Cloudflare Workers
+  Builds watches `main`). Both are protected by rulesets ("protect develop", "protect main"), which
+  name each branch explicitly — never point one at `~DEFAULT_BRANCH`, since that silently moves
+  protection when the default changes. A PR into `develop` (feature, fix, docs, chore) is
+  SQUASH-merged, so it lands as one commit whose subject GitHub writes as `<PR title> (#N)`; the
+  branch keeps its full history on the PR. The squash commit message is the PR title in
+  conventional-commit form, at most 100 words, with no attribution lines (maintainer decisions
+  2026-12-03 and 2026-12-17):
+  `gh pr merge <N> --squash --match-head-commit <full sha> --subject "<title> (#<N>)" --body ""`,
+  where `--match-head-commit` refuses the merge if the head moved after the evidence. Merge with
+  that command, which pins the head; the web UI button squashes with the same title and an empty
+  body (the repository's squash defaults are the PR title and a blank message, set 2026-12-17) but
+  pins nothing. A milestone PR's title is a `feat` title ending with its milestone in parentheses,
+  `feat: … (M151)`, because a squash commit names no branch and `release:verify` reads the milestone
+  only from a `feat` title (a milestone built on a `fix/` branch, like M113h, needs an entry naming
+  its PR `#N` when it changes a published `src/`). A release PR into `main`, a hotfix, and every
+  back-merge `main` → `develop` merge with a MERGE COMMIT and are NEVER squashed (the `main` ruleset
+  refuses squash and rebase; rebase merges are off for the repository and refused by the `develop`
+  ruleset too, since 2026-12-18), because squashing them rewrites the history `develop` and `main`
+  must share. The release flow is `docs/releasing.md`'s: cut `release/vX.Y.Z` from `develop`, PR it
+  into `main` with a merge commit, tag that merge commit, then open a back-merge PR `main` →
+  `develop`, also as a merge commit, so the release's version-bump commits reach `develop`. A defect
+  in a PUBLISHED release that cannot wait for the next one goes on `hotfix/[issue]-[description]`
+  cut from `main`, PRs into `main`, ships as a patch release, and back-merges the same way.
 - **Every new task starts in a new worktree** —
   `git worktree add -b <branch> .claude/worktrees/<name> origin/develop` (`origin/main` for a
   hotfix), then work only inside it. The main checkout stays on `develop` and is never edited; a
@@ -1406,84 +1413,77 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   the milestone, not separate work. Commits: conventional format (`feat(scope): subject`); **no
   commit message may exceed 100 words** in total (AI_GUIDELINES §15.1) — the plan, the PR body, and
   the code comments are where the long reasoning goes; no direct commits to `develop` or `main`.
-- **Pushing and opening the merge request are yours to do — but only when asked.** SSH access to
-  GitLab works (`ssh -T git@gitlab.com` greets the account). Do not push or open a merge request
-  unprompted: finish the work, report the evidence, and wait for the human to ask. Publishing a
-  branch is outward-facing and their call to time. Open the merge request with the push itself, so
-  no other tool is needed:
-  `git push -o merge_request.create -o merge_request.target=develop -o merge_request.title="<title>" origin <branch>`
-  (`merge_request.target=main` for a release or hotfix), then set the description with GitLab's CLI,
-  which is logged in on this machine:
-  `glab mr update <N> -R dkpaul911/setu-ts --description "$(cat <file>)"`. Every push stays batched:
-  one push per review round.
-- **CodeRabbit reviews before the push, through its CLI — never on the merge request.** On GitLab
-  the project gets no CodeRabbit merge-request review (`.coderabbit.yaml` keeps
-  `auto_review.enabled: false`, and no review is requested). Instead, once the branch's own review
-  passes are done, CodeRabbit's CLI reviews the committed head:
+- **Pushing and opening the PR are yours to do — but only when asked.** `gh auth status` reports a
+  logged-in account and git uses SSH, so `git push` and `gh pr create` work. Do not push or open a
+  PR unprompted: finish the work, report the evidence, and wait for the human to ask. Publishing a
+  branch is outward-facing and their call to time. When asked, in this order:
+  1. Before the first push, the branch's review passes and the CodeRabbit CLI run are done on the
+     committed head (next bullet), every finding answered, and `pnpm run ci:local` (or the shards
+     the change touches) has passed.
+  2. Push to `origin` (GitHub) — never to the `gitlab` mirror: `git push -u origin <branch>`.
+  3. Open the PR with its description from a file:
+     `gh pr create --base develop --head <branch> --title "<title>" --body-file <file>`
+     (`--base main` for a release or hotfix). Add no label and post no `@coderabbitai review`
+     comment: CodeRabbit does not review PRs, and the `maintainer-review` label was deleted on
+     2026-12-17.
+  4. Record the PR number (the "Record the PR number" bullet below): the one second push.
+  5. Watch the PR's CI. A failure, or review feedback, is fixed as local commits, reviewed again,
+     and pushed once per round.
+
+  **Every push stays batched: one push per review round.** Each push to a PR runs the full CI
+  matrix, and GitHub flagged the organisation as spammy on 2026-11-29 after 48 workflow runs in one
+  day.
+
+- **CodeRabbit reviews before the push, through its CLI — never on the PR.** `.coderabbit.yaml`
+  keeps `auto_review.enabled: false`, and no `@coderabbitai review` is requested. Instead, once the
+  branch's own review passes are done, CodeRabbit's CLI reviews the committed head:
   `coderabbit review --agent --committed --base-commit "$(git merge-base HEAD origin/develop)"`, run
   from the workspace root. On the maintainer's machine the private review system wraps that command
   and keeps a ledger (`cr_cli.ts run`, setu-review); without it, list each finding and its answer in
-  the merge request description. Every finding is answered — fixed with its commit, refuted or
-  declined with the evidence, or deferred with the owning milestone — instead of in a thread. Verify
-  before agreeing: several findings have been right about the defect and wrong about the mechanism.
-  A finding against a plan the merge request archives is declined, and any implementation half of it
-  is fixed. Run it again on each new head until it is clean: the last run raised nothing new,
-  nothing is still open, and nothing marked fixed was raised again (the wrapper prints "clean";
-  without it, compare the run with the findings already answered). The CLI gives no merge-risk
-  rating; that clean run is the stop condition. **A run that returns no findings at all, on the
-  whole diff or on one `--dir` area, ends CodeRabbit on the branch** (maintainer, 2026-12-03): no
-  later CLI run on it, for any commit or area, so a clean area run leaves the remaining areas
-  without a CLI review, and no review is requested on its merge request; later commits, fix rounds
-  and merges of `develop` get the code-review and docs-claims passes only, and that 0-finding run is
-  the branch's CodeRabbit record (the wrapper refuses a further `run`). Applies to `feat/…`,
-  `fix/…`, `hotfix/…`, `release/…` and `chore/…` branches; a `docs/…` branch gets NO CodeRabbit
-  review — the docs-claims pass is its review, and it is required (maintainer, 2026-12-03); a `main`
-  → `develop` back-merge is excluded too (already-reviewed commits). AI_GUIDELINES §16.7 is
-  canonical; the CLI allows 3 reviews an hour and 100–300 files a review (split a large diff with
-  `--dir`; files at the repository root need §16.7 item 4).
-- **The merge gate, until GitLab CI exists.** A merge request merges only with this evidence in its
-  description, all on the exact head commit (maintainer decision 2026-12-03):
-  - **Always:** a full `pnpm run ci:local --include compat --include node-build` (GitHub's
-    `boundary-compatibility` and `node-build` jobs, which a plain `ci:local` skips); the publish
-    gates (`release:publish --dry-run`, `pnpm run check:versions`); `pnpm run audit:ci`;
-    `pnpm run check:browser`; the clean CodeRabbit CLI run with its findings table
-    (`cr_cli.ts summary`, or the same table written by hand without the wrapper) — on the head, or
-    on the earlier commit whose run returned no findings, which ends CodeRabbit on the branch; the
-    code-review and docs-claims passes; and the security audit record where the plan requires one or
-    the diff crosses a trust boundary (see "Verification"). A `docs/…` branch drops only two items,
+  the PR description. Every finding is answered — fixed with its commit, refuted or declined with
+  the evidence, or deferred with the owning milestone — instead of in a thread. Verify before
+  agreeing: several findings have been right about the defect and wrong about the mechanism. A
+  finding against a plan the PR archives is declined, and any implementation half of it is fixed.
+  Run it again on each new head until it is clean: the last run raised nothing new, nothing is still
+  open, and nothing marked fixed was raised again (the wrapper prints "clean"; without it, compare
+  the run with the findings already answered). The CLI gives no merge-risk rating; that clean run is
+  the stop condition. **A run that returns no findings at all, on the whole diff or on one `--dir`
+  area, ends CodeRabbit on the branch** (maintainer, 2026-12-03): no later CLI run on it, for any
+  commit or area, so a clean area run leaves the remaining areas without a CLI review; later
+  commits, fix rounds and merges of `develop` get the code-review and docs-claims passes only, and
+  that 0-finding run is the branch's CodeRabbit record (the wrapper refuses a further `run`).
+  Applies to `feat/…`, `fix/…`, `hotfix/…`, `release/…` and `chore/…` branches; a `docs/…` branch
+  gets NO CodeRabbit review — the docs-claims pass is its review, and it is required (maintainer,
+  2026-12-03); a `main` → `develop` back-merge is excluded too (already-reviewed commits).
+  AI_GUIDELINES §16.7 is canonical; the CLI allows 3 reviews an hour and 100–300 files a review
+  (split a large diff with `--dir`; files at the repository root need §16.7 item 4).
+- **Automated review comments get one reply per thread, never a bundled summary.** The code-quality
+  bot anchors findings to lines; answer in the thread
+  (`gh api repos/<owner>/<repo>/pulls/<pr>/comments/<id>/replies -f body='…'`), stating fixed (with
+  the commit), refuted (with the evidence), or deferred (with the owning milestone). AI_GUIDELINES
+  §16.5 is canonical and binds every agent.
+- **The merge gate.** A PR merges only when, on its exact head commit:
+  - **every GitHub CI job is green** — not only the checks the rulesets require: `ci.yml` (the Node
+    shards and merged CLI coverage, the Deno lane, boundary compatibility, the Node build, browser,
+    Docker/Kubernetes, the publish dry run with `release:verify` and `check:versions`, the
+    dependency audit, and the `main` branch tree; `deno-view-plugin-resolution` installs the
+    published view plugin from npm, so it checks a release rather than the branch: the one job a PR
+    may merge with red, once the failure is reported and shown not to come from the PR), plus
+    `website.yml` and `compat.yml` where their paths changed. Run `pnpm run ci:local` (or the shards
+    the change touches) before the push, so the push is not the first run;
+  - and its description carries what CI cannot run: the clean CodeRabbit CLI run with its findings
+    table (`cr_cli.ts summary`, or the same table written by hand without the wrapper) — on the
+    head, or on the earlier commit whose run returned no findings, which ends CodeRabbit on the
+    branch; the code-review and docs-claims passes; and the security audit record where the plan
+    requires one or the diff crosses a trust boundary (see "Verification"). A `docs/…` branch drops
     the CodeRabbit CLI run and the code review, both replaced by the docs-claims pass on its head; a
-    `main` → `develop` back-merge drops the CodeRabbit CLI run (its commits were reviewed). Every
-    other item still applies to both, including the tests that read documentation (they run in
-    `ci:local`) and the website build for the paths `website.yml` watches.
-  - **When the change touches what they check:** `pnpm run release:verify <version>` when a package
-    is added or removed or a package manifest (`package.json`) changes (maintainer decision
-    2026-12-06; a release merge request into `main` always runs it, against the new version);
-    `pnpm run check:deploy` (and `check:deploy --cluster --workspace`) for deployment output,
-    Dockerfiles, Compose, Kubernetes or the CLI templates that write them; `pnpm run test:deno-lane`
-    (or `--include deno-lane`) for runtime or package code; the website build (`website.yml`'s
-    steps) for changes under the paths `website.yml` watches (`docs/`, `website/`, `assets/`,
-    `scripts/generate-api-docs.ts`, `package.json`, the lockfile); the published-package compat
-    suite for changes under `compat/` or to `compat.yml`
-    (`cd compat && npm install && npm run test:node`, then `bun install && bun run test:bun`, as
-    `compat.yml` runs them; it installs the published `@setu-ts` packages).
-  - **A merge into `main`:** `git ls-tree -r --name-only HEAD -- plans ROADMAP.md` prints nothing.
-
-  A plain `ci:local` is NOT the old GitHub workflow: it runs the static, CLI, messaging, packages
-  and tooling shards and the merged CLI coverage, but not GitHub CI's `boundary-compatibility`,
-  `node-build`, `deno-lane`, `browser`, `deploy`, `audit` or `main-branch-tree` jobs, the
-  `publish-dry-run` job (the publish gates), the website build, or `compat.yml`'s published-package
-  suite, which is why the gate names each of them. (GitHub's `deno-view-plugin-resolution` job
-  installed the published view plugin from npm, so it checked a release, not the branch, and has no
-  place in the gate.) Hosted CI on a self-hosted runner replaces this list later.
-
-- **Record the merge request number in the same merge request.** The CLAUDE.md "Current status"
-  entry and the CHANGELOG entry need the number, which does not exist until the merge request does,
-  so the order is: commit the status entry as "complete (MR pending)" → push with
-  `-o merge_request.create` → edit the entry to the real `!N` → commit and push again. That second
-  push is the one exception to one-push-per-round, and the merged history never carries "MR
-  pending". That last commit changes only the status line and the CHANGELOG reference, so the merge
-  gate's evidence stays on the head before it, plus `pnpm run fmt:check` and `pnpm run check:docs`
-  on the final head (a rewrapped paragraph can fail them); the description names both heads. Same
-  for the plan archiving — all of it ships in the milestone's own merge request (see "Before
-  reporting a task done"). A non-milestone entry in `CHANGELOG.md` names its merge request as `!N`;
-  `release:verify` reads GitLab merge commits and checks for it.
+    `main` → `develop` back-merge drops the CodeRabbit CLI run (its commits were reviewed).
+- **Record the PR number in the same PR.** The CLAUDE.md "Current status" entry and the CHANGELOG
+  entry need the number, which does not exist until the PR does, so the order is: commit the status
+  entry as "complete (PR pending)" → push → `gh pr create` → edit the entry to the real `#N` →
+  commit and push again. That second push is the one exception to one-push-per-round, and the merged
+  history never carries "PR pending". Same for the plan archiving — all of it ships in the
+  milestone's own PR (see "Before reporting a task done"). A non-milestone entry in `CHANGELOG.md`
+  names its PR as `#N`; `release:verify` reads the `(#N)` of a squash commit, the merge commits of
+  release and back-merge PRs, and the GitLab merge commits of 2026-12-02 to 2026-12-17, and checks
+  for it.

@@ -40,12 +40,12 @@ Maintainers decide the public API, architecture, and release scope.
 ## Pull-request validation
 
 Setu-TS runs a substantial validation suite. Pull requests from forks deliberately do **not** start
-the repository's validation jobs, service containers, website build, or a CodeRabbit review. GitHub
-requires maintainer approval before any outside contributor's fork workflow can begin. If a
-maintainer explicitly approves one, it receives only a small policy check that does not check out
-contributor code and prevents skipped checks from satisfying merge protection. This prevents
-untriaged, untrusted changes from consuming project resources or being merged as if they had been
-validated.
+the repository's validation jobs, service containers, or website build, and CodeRabbit reviews no
+pull request (maintainers run it through its CLI on their own branches). GitHub requires maintainer
+approval before any outside contributor's fork workflow can begin. If a maintainer explicitly
+approves one, it receives only a small policy check that does not check out contributor code and
+prevents skipped checks from satisfying merge protection. This prevents untriaged, untrusted changes
+from consuming project resources or being merged as if they had been validated.
 
 After accepting a contribution, a maintainer reproduces the change in a trusted repository branch,
 where the full validation suite (`ci:local`) and the CodeRabbit CLI review run. Fork PRs are
@@ -75,8 +75,8 @@ failed targeted run is authoritative. Select members with `pnpm test:coverage cl
 `pnpm run test:coverage:pkg cli runtime`; use the member basename or its workspace path. Running
 without selections measures every member.
 
-The [local CI runner](docs/local-ci.md) requires Linux + Docker. Until the project has hosted CI on
-GitLab, a full `ci:local` run is part of every merge request's merge gate (`CLAUDE.md`).
+The [local CI runner](docs/local-ci.md) requires Linux + Docker. Run it before you push, so the PR's
+GitHub CI run, which is the merge gate (`CLAUDE.md`), is not the first time the suites run.
 
 Changes to a published package also require its documented coverage and publish checks. See
 [AI_GUIDELINES.md](AI_GUIDELINES.md) for the complete engineering requirements that apply once a

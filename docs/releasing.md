@@ -100,11 +100,11 @@ The procedure follows [npm trusted publishing](https://docs.npmjs.com/trusted-pu
 
 Each file answers one question, and each answer is short:
 
-- **`CHANGELOG.md` — what changed.** One line per change, linked to its merge request.
+- **`CHANGELOG.md` — what changed.** One line per change, linked to its PR.
 - **`docs/upgrading.md` — what a reader must do.** One step per change that needs action.
-- **The merge request description — why, and everything else.** The reasoning, review findings,
-  smoke-register row ids, exact error texts and edge cases. Package READMEs and `PUBLIC_API.md` stay
-  the full reference for behaviour.
+- **The PR description — why, and everything else.** The reasoning, review findings, smoke-register
+  row ids, exact error texts and edge cases. Package READMEs and `PUBLIC_API.md` stay the full
+  reference for behaviour.
 
 ### A CHANGELOG entry
 
@@ -126,15 +126,16 @@ entries. An entry is one or two sentences, about 40 words; `check:docs` refuses 
 ```
 
 - **The lead** names the packages by folder name (`kernel`, `auth-plugin`, `rest-starter`), then the
-  milestone and merge request in parentheses on the entry's first line: `(M143s, !16)`, `(!21)`
-  without a milestone, `#N` for a GitHub pull request merged before the move to GitLab.
-  `release:verify` finds a milestone's entry by that `(M<id>` and a merge request by its `!N`.
+  milestone and PR in parentheses on the entry's first line: `(M143h, #621)`, `(#575)` without a
+  milestone. Changes merged on GitLab between 2026-12-02 and 2026-12-17 keep their merge request
+  reference, `!N`. `release:verify` finds a milestone's entry by that `(M<id>` and any other entry
+  by its `#N` or `!N`.
 - **Name every new export.** `check:changelog-coverage` refuses an export added to a published
   barrel that `Unreleased` does not name.
 - **A breaking change** goes under `### Breaking changes`, keeps the `BREAKING —` lead (the release
   shape check counts it), and, when it asks the reader to act, links its upgrade step.
 - **Leave out** how the defect was found, review history, row ids, exact error messages and every
-  edge case; they belong in the merge request description.
+  edge case; they belong in the PR description.
 
 ### An upgrade-guide step
 
@@ -304,11 +305,10 @@ git rm -r -q plans ROADMAP.md
 git commit -m "chore(release): keep plans and the roadmap off main"
 ```
 
-Since the move to GitLab (2026-12-02), the merge gate refuses any merge request into `main`, release
-or hotfix, whose tree still holds either path (`git ls-tree -r --name-only HEAD -- plans ROADMAP.md`
-must print nothing); on GitHub the CI job **Main branch tree** did this. Nothing outside them may
-link into them — `check:docs` resolves even a GitHub URL to this repository locally — so name them
-in text.
+CI's **Main branch tree** job refuses any PR into `main`, release or hotfix, whose tree still holds
+either path (`git ls-tree -r --name-only HEAD -- plans ROADMAP.md` must print nothing). Nothing
+outside them may link into them — `check:docs` resolves even a GitHub URL to this repository locally
+— so name them in text.
 
 **The back-merge restores them.** Merging `main` into `develop` would carry the removal back, so
 take `develop`'s copies before committing the merge. The restore needs a commit `main` cannot hold,
@@ -356,41 +356,34 @@ merged yet, and fails on the tag (#452). JSR's slow-type dry run is replaced by 
 `@since` gate reads JSR through 0.8.x and later claims from npm tarball `package/src/` sources.
 `check:versions` still catches stale specifiers outside manifests; fixtures remain data.
 
-`check:third-party` also runs in CI's static shard, so `ci:local` runs it on every merge request. It
-scans every tracked text file in a published package's directory, except its top-level `test/`
-folder and its own `LICENSE`, and fails on a copyright line, an SPDX tag, a `@license` comment or
-licence wording. That includes this project's own copyright line anywhere but `LICENSE`. Rewrite
-such code, or keep its notice, add the file to `APPROVED_THIRD_PARTY` in
-`scripts/check-third-party-code.ts` with its source and SPDX licence, and add a line that is
-`` - `<path>` ``, alone or followed by whitespace, to `THIRD_PARTY_NOTICES.md` at the repository
-root, a file that may not contain `<` (write each link as a Markdown link with its text in square
-brackets), creating that file for the first approval. Only permissive licences (MIT, Apache-2.0,
-BSD, ISC and similar) can be approved, and the approved file must carry an `SPDX-License-Identifier`
-tag naming exactly that licence. An approved file that names a known copyleft or source-available
-licence, by its full name or by a short id such as GPL, MPL or BUSL, is refused unless its approval
-lists that name in `mentions`, for a file that only refers to it. The same applies to any `@license`
-value other than the approved licence or a permissive one. A tag followed on its line by more text
-after a closing `*/` or `-->` is refused; any other text after a tag counts as part of its value.
-The check cannot see code copied with its header removed, or some notices: one written as an HTML
-entity (`&copy;`) or a string escape, or one with no year such as `copyright Example` in lowercase
-or a comment such as `// (C) Example`. A UTF-16 file without a byte-order mark is read as binary and
-skipped.
+`check:third-party` also runs in CI's static shard, so `ci:local` runs it too. It scans every
+tracked text file in a published package's directory, except its top-level `test/` folder and its
+own `LICENSE`, and fails on a copyright line, an SPDX tag, a `@license` comment or licence wording.
+That includes this project's own copyright line anywhere but `LICENSE`. Rewrite such code, or keep
+its notice, add the file to `APPROVED_THIRD_PARTY` in `scripts/check-third-party-code.ts` with its
+source and SPDX licence, and add a line that is `` - `<path>` ``, alone or followed by whitespace,
+to `THIRD_PARTY_NOTICES.md` at the repository root, a file that may not contain `<` (write each link
+as a Markdown link with its text in square brackets), creating that file for the first approval.
+Only permissive licences (MIT, Apache-2.0, BSD, ISC and similar) can be approved, and the approved
+file must carry an `SPDX-License-Identifier` tag naming exactly that licence. An approved file that
+names a known copyleft or source-available licence, by its full name or by a short id such as GPL,
+MPL or BUSL, is refused unless its approval lists that name in `mentions`, for a file that only
+refers to it. The same applies to any `@license` value other than the approved licence or a
+permissive one. A tag followed on its line by more text after a closing `*/` or `-->` is refused;
+any other text after a tag counts as part of its value. The check cannot see code copied with its
+header removed, or some notices: one written as an HTML entity (`&copy;`) or a string escape, or one
+with no year such as `copyright Example` in lowercase or a comment such as `// (C) Example`. A
+UTF-16 file without a byte-order mark is read as binary and skipped.
 
 ### 3. Merge, tag, and let CI publish
 
-> **Blocked since the move to GitLab (2026-12-02).** The publish workflow (`release.yml`) and npm's
-> trusted publisher are bound to the GitHub repository `setu-ts/setu-ts`, whose organisation GitHub
-> flagged on 2026-11-29, and `origin` is now GitLab: a tag pushed to `origin` starts nothing. Until
-> publishing moves to GitLab (phase 4 of the move), do not cut a release. The tag push below names
-> the `github` remote for when that repository works again.
-
-Open the release merge request into `main` (its CodeRabbit CLI review done before the push), and
-merge with a merge commit, never squashed. Tag the merged commit, after confirming its SHA and
-running release verification there:
+Open the release PR into `main` (its CodeRabbit CLI review done before the push), and merge with a
+merge commit, never squashed. Tag the merged commit, after confirming its SHA and running release
+verification there:
 
 ```fish
 git tag v0.9.0 <reviewed-main-merge-sha>
-git push github v0.9.0
+git push origin v0.9.0
 ```
 
 `release.yml` has four jobs. `gates` has `contents: read` and runs as ten parallel shards, split

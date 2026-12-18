@@ -1,17 +1,17 @@
-# CodeRabbit never reviews a merge request. Since the move to GitLab (2026-12-02) it reviews each
+# CodeRabbit never reviews a pull request. It reviews each
 # branch before each push, through its CLI, which reads this file for its settings; findings are
 # answered in the branch's ledger (AI_GUIDELINES §16.7). `docs/…` branches get no CodeRabbit
 # review: the docs-claims pass is their review.
 #
-# Automatic review stays off: no merge request review is requested on GitLab, and a hosted review
-# of the private project would need a paid plan.
+# Automatic review stays off and no `@coderabbitai review` is requested: reviewing before the push
+# keeps each review round to one push and one CI run.
 reviews:
-  # Suppress the bot's "review skipped" status comment, which would otherwise appear on every merge
+  # Suppress the bot's "review skipped" status comment, which would otherwise appear on every pull
   # request while automatic review is off.
   review_status: false
   auto_review:
     # Off, with no positive `labels` entry and no `description_keyword`: either of those would opt
-    # a merge request back in while `enabled` is false.
+    # a pull request back in while `enabled` is false.
     enabled: false
     # Irrelevant while `enabled` is false; kept explicit so re-enabling does not silently turn on
     # re-review of every push.
