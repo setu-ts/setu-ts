@@ -27,6 +27,7 @@ import type {
 } from '@setu-ts/common';
 import { AuditPlugin, verifyAuditEntries } from '../../src/index.ts';
 import type {
+  AuditIntegrityOptions,
   AuditPluginIntegrityOptions,
   AuditSecretKey,
   StoredAuditEntry,
@@ -543,6 +544,77 @@ describe('AuditPlugin integrity named keys — caller mutation', () => {
       // Start did not fail over the injected short key or the deleted ref:
       // the plugin validates and resolves its own frozen copy, made at the
       // factory call.
+    } finally {
+      await harness.stop();
+    }
+  });
+});
+
+describe('AuditPlugin integrity key ids — an own `__proto__` id', () => {
+  /**
+   * Key ids are free strings the operator picks, so a record loaded from JSON
+   * can carry `__proto__` as one: `JSON.parse` defines it as a real OWN
+   * property, and the base validators and sinks all accept it. The factory's
+   * and the resolver's copies used to go through plain `{}` records, where an
+   * assignment to `'__proto__'` runs the prototype setter instead — a string
+   * value is silently dropped, an object value re-parents the copy — so a
+   * `__proto__` key was refused with a message claiming it was not
+   * configured, or dropped from the snapshot without a word.
+   */
+  it('signs and verifies when the `__proto__` literal is the current key', async () => {
+    const keys = JSON.parse(
+      `{"__proto__": ${JSON.stringify(LITERAL)}}`,
+    ) as AuditPluginIntegrityOptions['keys'];
+    const harness = await startHarness({ integrity: { keys, current: '__proto__' } });
+    try {
+      await logOne(harness.app);
+      const [entry] = harness.records;
+      expect(entry?.integrity?.keyId).toBe('__proto__');
+      // The verifier takes the literal form; this record holds only literals.
+      expect(
+        (await verifyAuditEntries([entry!], keys as AuditIntegrityOptions['keys'])).valid,
+      ).toBe(true);
+    } finally {
+      await harness.stop();
+    }
+  });
+
+  it('resolves, signs and verifies when the `__proto__` named entry is the current key', async () => {
+    process.env[KEY_NAME] = FROM_ENV;
+    const keys = JSON.parse(
+      `{"__proto__": {"secretName": ${JSON.stringify(KEY_NAME)}}}`,
+    ) as AuditPluginIntegrityOptions['keys'];
+    const harness = await startHarness({
+      integrity: { keys, current: '__proto__' },
+      secrets: new TestSecretManager(() => Promise.resolve(MANAGED)),
+    });
+    try {
+      await logOne(harness.app);
+      const [entry] = harness.records;
+      expect(entry?.integrity?.keyId).toBe('__proto__');
+      // The MANAGED value signed it, not the env value it must fall past.
+      expect(
+        (await verifyAuditEntries([entry!], JSON.parse(`{"__proto__": "${MANAGED}"}`))).valid,
+      ).toBe(true);
+    } finally {
+      await harness.stop();
+    }
+  });
+
+  it('keeps the `__proto__` key beside another current key, and the trail verifies', async () => {
+    const keys = JSON.parse(
+      `{"__proto__": ${JSON.stringify(LITERAL)}, "alt": ${JSON.stringify(ROTATED)}}`,
+    ) as AuditPluginIntegrityOptions['keys'];
+    const harness = await startHarness({ integrity: { keys, current: 'alt' } });
+    try {
+      await logOne(harness.app);
+      const [entry] = harness.records;
+      expect(entry?.integrity?.keyId).toBe('alt');
+      // The whole record — the `__proto__` key included — is the keyset the
+      // trail verifies under.
+      expect(
+        (await verifyAuditEntries([entry!], keys as AuditIntegrityOptions['keys'])).valid,
+      ).toBe(true);
     } finally {
       await harness.stop();
     }

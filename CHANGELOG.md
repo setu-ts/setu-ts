@@ -1155,15 +1155,15 @@ All notable changes to this project are documented here. The format follows
   (`RETRY_HINT`, `RetryHint`, `withRetryHint`, `retryHintOf` in `@setu-ts/common`), and the default
   retry predicate reads it first, so a gRPC caller fault such as `NOT_FOUND` is no longer repeated
   like a transient `UNAVAILABLE`
-  ([upgrade step](docs/upgrading.md#review-retry-defaults-wrapoptionsretry)).
-- **cli** (#PENDING) — A workspace member's generated `src/transport/index.ts` takes per-client gRPC
-  options: `transportPlugins({ grpc })` merges the config's `GrpcPlugin` options (without `serve`)
-  over the generated ones, per target in `clients`, and `setu sync` — which never rewrites
-  `setu.config.ts` — keeps them. Run `setu sync` once to pick the parameter up.
-- **auth-plugin, session-plugin** (#PENDING) — Signed tokens verify under exactly one canonical
-  base64url spelling: `+`, `/`, `=` padding or a non-zero spare bit is refused like a tampered token
-  — signed values (signed URLs, password reset, email verification), JWT signatures (own
-  `JwtService` and outside issuers) and session cookies included
+  ([upgrade step](docs/upgrading.md#grpc-client-errors-stop-the-default-retry-retryon)).
+- **cli** (#PENDING) — While a member serves or calls gRPC, its `transportPlugins()` takes
+  `{ grpc }`: the config's `GrpcPlugin` options (without `serve`) merge over the generated ones, per
+  target in `clients`; `setu workspace rpc` refuses to switch a member off gRPC while its config
+  still passes options, unless `--force`. Run `setu sync` to pick the parameter up.
+- **auth-plugin, session-plugin** (#PENDING) — Tokens read canonical base64url only: `+`, `/`, `=`
+  padding or a non-zero spare bit is refused like a tampered token — signed values, every JWT
+  segment (own `JwtService`, outside issuers, `jwt.decode()`), refresh tokens and session cookies
+  included; a padded payload segment makes the multi-tenancy `JwtResolver` resolve no tenant
   ([upgrade step](docs/upgrading.md#expect-canonical-base64url-in-verified-tokens-base64url)).
 - **audit-plugin** (#PENDING) — `AuditPlugin({ integrity })` keys may name a secret:
   `{ secretName: 'AUDIT_SIGNING_KEY' }` (`AuditPluginIntegrityOptions`, `AuditSecretKey`), mixed

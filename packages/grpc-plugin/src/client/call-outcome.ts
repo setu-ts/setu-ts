@@ -213,11 +213,21 @@ function hasInvalidGrpcStatus(error: unknown): boolean {
 }
 
 /**
- * Caller header faults (including an oversized refusal when no limit was known at call start),
- * and Connect's pre-send binary serialization and `writeMaxBytes` refusals
- * with no response metadata.
+ * Whether a call failed before anything was sent, through a fault of the
+ * CALLER: a refused request header (a connection-specific header on HTTP/2, a
+ * control character on HTTP/1.1), a header list the guard refused as too
+ * large when no limit was known when the call started, or Connect's own
+ * pre-send refusals — an input over `writeMaxBytes`, or a binary
+ * serialization failure — each with no response metadata. `callOutcome` uses
+ * this to report nothing against the instance, and the client's retry-hint
+ * marking uses it to brand the rejection `retryable: false`: shrinking the
+ * input is the caller's to do, and no other attempt can help.
+ *
+ * @param error - The rejected call
+ * @param code - The gRPC code the runtime reported for it
+ * @returns Whether the rejection is a send-side caller fault
  */
-function isPreSendFault(error: unknown, code: unknown): boolean {
+export function isPreSendFault(error: unknown, code: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;
   if (hasInvalidRequestHeaderCause(error)) return true;
   if (hasHeaderListTooLargeCause(error)) return true;

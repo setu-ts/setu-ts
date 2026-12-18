@@ -1019,6 +1019,13 @@ export async function planTransportChange(
           /['"](?:\.{1,2}\/)*(?:src\/)?gen\//,
           'imports generated proto descriptors no plugin will serve',
         ],
+        [
+          // The regenerated module takes no `transportPlugins()` argument once
+          // no `GrpcPlugin` call is rendered, so a config passing options there
+          // would fail the member's own type-check with TS2554.
+          /\btransportPlugins\(\s*[^)\s]/,
+          'passes options to transportPlugins(), which the regenerated module will no longer take, so the line must be removed',
+        ],
       );
     }
     // A caller whose gRPC targets this change empties loses the plugin's client
@@ -1045,6 +1052,13 @@ export async function planTransportChange(
           [
             /\bCAPABILITIES\.GRPC\b/,
             `resolves the gRPC service, which this member will no longer register`,
+          ],
+          [
+            // Its module loses the `GrpcPlugin` call with its last target, so
+            // its `transportPlugins()` takes no argument after the re-render:
+            // a config passing options there would fail the type-check.
+            /\btransportPlugins\(\s*[^)\s]/,
+            'passes options to transportPlugins(), which the regenerated module will no longer take, so the line must be removed',
           ],
         );
       }

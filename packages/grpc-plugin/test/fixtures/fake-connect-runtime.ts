@@ -257,12 +257,18 @@ export function createFakeConnectRuntime(
     // The fake world's Connect errors are the fake runtime's own classes;
     // anything else — a plain `Error`, a thrown non-object — carries no code.
     errorCode(error: unknown): number | undefined {
-      return error instanceof FakeUnavailableError || error instanceof FakeResourceExhaustedError
+      return error instanceof FakeUnavailableError ||
+        error instanceof FakeResourceExhaustedError ||
+        error instanceof FakeAbortedError ||
+        error instanceof FakeInternalError
         ? error.code
         : undefined;
     },
     errorMetadata(error: unknown): Headers | undefined {
-      return error instanceof FakeUnavailableError || error instanceof FakeResourceExhaustedError
+      return error instanceof FakeUnavailableError ||
+        error instanceof FakeResourceExhaustedError ||
+        error instanceof FakeAbortedError ||
+        error instanceof FakeInternalError
         ? error.metadata
         : undefined;
     },
@@ -278,5 +284,22 @@ export class FakeUnavailableError extends Error {
 /** The fake runtime's `ResourceExhausted` error. */
 export class FakeResourceExhaustedError extends Error {
   readonly code = 8;
+  readonly metadata = new Headers();
+}
+
+/**
+ * The fake runtime's `Aborted` error — the code connect-node reports a local
+ * transport fault under: a reset connection (`read ECONNRESET`) or a peer
+ * stream cancel. A wire `Aborted` is the server's own answer; a non-wire one
+ * is the transport fault, and the two must not be classified the same way.
+ */
+export class FakeAbortedError extends Error {
+  readonly code = 10;
+  readonly metadata = new Headers();
+}
+
+/** The fake runtime's `Internal` error — what connect-node reports a pre-send caller fault under. */
+export class FakeInternalError extends Error {
+  readonly code = 13;
   readonly metadata = new Headers();
 }

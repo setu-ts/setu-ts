@@ -350,6 +350,73 @@ describeNode('the default retry policy and gRPC application codes', () => {
   );
 });
 
+/**
+ * The transport-fault companion to the rows above: a connection the server
+ * destroys mid-call reaches the client as a Connect error carrying a CODE,
+ * but `isWireError` false — it is no server's answer. On HTTP/2 Node reports
+ * the dead session's stream as `CANCEL`, so connect-node raises
+ * `Canceled "[canceled] http/2 stream closed with error code CANCEL (0x8)"`
+ * (on HTTP/1.1 the same destruction arrives as `Aborted`, per the probe in
+ * the review). Both stand at `retryable: false` in the code table, so the
+ * client marks only WIRE errors from the code: this fault stays unmarked and
+ * the default retry repeats it, and a replica that crashed mid-call is
+ * reached again. Counted at the transport, so the assertion is on the wire,
+ * not on the predicate in isolation.
+ */
+describeNode('a connection the server destroys mid-call stays retried', () => {
+  it('makes the default retry reach the crashed server again', async () => {
+    // `resetAndDestroy` after the request arrives is the wire shape of a
+    // replica killed mid-call: the client reads ECONNRESET and connect-node
+    // raises `Aborted "[aborted] read ECONNRESET"`.
+    const crashed = createServer((socket) => {
+      socket.once('data', () => socket.resetAndDestroy());
+    });
+    const crashedPort = await unusedPort();
+    await new Promise<void>((resolve) => crashed.listen(crashedPort, '127.0.0.1', resolve));
+    closers.push(
+      () =>
+        new Promise<void>((resolve, reject) =>
+          crashed.close((error) => (error ? reject(error) : resolve())),
+        ),
+    );
+    let counted = 0;
+    const caller = await startCaller([{ id: 'crashed', port: crashedPort }], {
+      // Retain the instance: all three attempts fail, which stays under the
+      // five-failure ejection trip, so every attempt reaches the server.
+      ejection: {},
+      extra: [ResiliencePlugin()],
+      clients: {
+        billing: {
+          basePath: '/grpc',
+          interceptors: [
+            (next: unknown): unknown =>
+              (request: unknown) => {
+                counted += 1;
+                return (next as (req: unknown) => Promise<unknown>)(request);
+              },
+          ],
+        },
+      },
+    });
+    const billing = grpcClient(caller.services, SVC.echo, 'billing') as unknown as Echo;
+    const resilience = caller.services.get<IResilienceService>(CAPABILITIES.RESILIENCE);
+    let caught: unknown;
+    try {
+      await resilience.wrap(() => billing.echo({ message: 'first' }), {
+        retry: { limit: 3, delay: 1 },
+      })();
+    } catch (error) {
+      caught = error;
+    }
+    // The fault is the transport one the probe measured, and the retry made
+    // all three attempts against it.
+    expect(caught).toBeInstanceOf(ConnectError);
+    expect((caught as ConnectError).code).toBe(Code.Canceled);
+    expect((caught as ConnectError).message).toContain('CANCEL (0x8)');
+    expect(counted).toBe(3);
+  });
+});
+
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** What the serving side observed. */

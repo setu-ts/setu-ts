@@ -7,8 +7,14 @@
  */
 import { describe, expect, it } from 'vitest';
 import { CAPABILITIES } from '@setu-ts/common';
-import type { IPluginContext, IRuntimeServices, ISecretManager } from '@setu-ts/common';
+import type {
+  IPluginContext,
+  IRuntimeServices,
+  ISecretManager,
+  IServiceRegistry,
+} from '@setu-ts/common';
 import { AuditPlugin } from '../../src/index.ts';
+import { resolveIntegrityKeys } from '../../src/integrity/secret-keys.ts';
 import type {
   AuditIntegrityOptions,
   AuditPluginIntegrityOptions,
@@ -222,5 +228,30 @@ describe('AuditPlugin integrity secret names — barrel exports', () => {
     const literal: AuditIntegrityOptions = { keys: { k1: SECRET }, current: 'k1' };
     const literalOpts: AuditPluginOptions = { integrity: literal };
     expect(literalOpts.integrity).toBe(literal);
+  });
+});
+
+describe('AuditPlugin integrity key ids — an own `__proto__` id', () => {
+  /**
+   * Key ids are free strings the operator picks, so a record loaded from JSON
+   * can carry `__proto__` as one: `JSON.parse` defines it as a real OWN
+   * property. Copying the entries into a plain `{}` runs the prototype
+   * setter instead, silently dropping the entry (or re-parenting the copy).
+   */
+  it('is kept in the resolved record beside another current key', async () => {
+    const keys = JSON.parse(
+      `{"__proto__": ${JSON.stringify(SECRET)}, "alt": ${JSON.stringify(SECRET)}}`,
+    ) as AuditPluginIntegrityOptions['keys'];
+    const resolved = await resolveIntegrityKeys(
+      { keys, current: 'alt' },
+      { has: () => false } as unknown as IServiceRegistry,
+      makeTestRuntime(),
+    );
+    // The id survives the copy as a real own property, with its value — and
+    // `current` still names a key of the resolved record.
+    expect(Object.hasOwn(resolved.keys, '__proto__')).toBe(true);
+    expect(resolved.keys['__proto__']).toBe(SECRET);
+    expect(Object.hasOwn(resolved.keys, 'alt')).toBe(true);
+    expect(resolved.keys['alt']).toBe(SECRET);
   });
 });

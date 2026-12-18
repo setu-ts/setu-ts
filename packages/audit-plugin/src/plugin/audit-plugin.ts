@@ -337,9 +337,12 @@ function validatePluginIntegrity(
   }
   // The plugin's own copies: literals carry fresh bytes — a caller mutating
   // its own `Uint8Array` after the factory call changes nothing — and named
-  // entries carry the name only.
-  const keys: Record<string, string | Uint8Array | AuditSecretKey> = {};
-  const measured: Record<string, string | Uint8Array> = {};
+  // entries carry the name only. Both are null-prototype: the key ids are
+  // free strings the operator picks, so an own `__proto__` id (a JSON key)
+  // must become a real own property here, not run a prototype setter that
+  // silently drops it.
+  const keys: Record<string, string | Uint8Array | AuditSecretKey> = Object.create(null);
+  const measured: Record<string, string | Uint8Array> = Object.create(null);
   let named = false;
   for (const [keyId, key] of entries) {
     // The declared union is what the TYPE says; a runtime caller can still

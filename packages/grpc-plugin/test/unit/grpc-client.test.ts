@@ -5,6 +5,7 @@ import {
   UNPROCESSED_HEADER,
   UNPROCESSED_SHUTDOWN,
   retryHintOf,
+  withRetryHint,
 } from '@setu-ts/common';
 import type {
   GrpcClientOptions,
@@ -39,12 +40,18 @@ import {
   loadConnectNode,
 } from '../../src/client/connect-node-loader.ts';
 import type { ConnectNodeModuleLike } from '../../src/client/connect-node-loader.ts';
-import { GrpcExcessiveLoadError, GrpcRuntimeLoadError } from '../../src/errors/grpc-errors.ts';
+import {
+  GrpcExcessiveLoadError,
+  GrpcHeaderListTooLargeError,
+  GrpcRuntimeLoadError,
+} from '../../src/errors/grpc-errors.ts';
 import type { ClientTransportLike } from '../../src/interfaces/connect-runtime.ts';
 import { GrpcService } from '../../src/services/grpc-service.ts';
 import { EmbeddedDescriptors } from '../../src/descriptors/embedded-descriptors.ts';
 import {
   createFakeConnectRuntime,
+  FakeAbortedError,
+  FakeInternalError,
   FakeResourceExhaustedError,
   FakeUnavailableError,
 } from '../fixtures/fake-connect-runtime.ts';
@@ -1577,8 +1584,11 @@ describe('retry-hint marking on the delegate transport', () => {
   // is the answer the marking sees.
   const target = 'http://127.0.0.1:1';
 
-  it('marks a rejected Connect error and rethrows the SAME object', async () => {
-    const refusal = new FakeUnavailableError('down');
+  it('marks a rejected wire Connect error and rethrows the SAME object', async () => {
+    // A wire error is the server's own answer: the code table decides. The
+    // fake runtime reports `isWireError` from the error's own property, the
+    // way the real adapter reports Connect's flag.
+    const refusal = Object.assign(new FakeUnavailableError('down'), { isWireError: true });
     const { clients: c } = clients(
       {},
       fakeNode(() => Promise.reject(refusal)),
@@ -1592,8 +1602,8 @@ describe('retry-hint marking on the delegate transport', () => {
     }
   });
 
-  it('marks a rejected stream error the same way', async () => {
-    const refusal = new FakeResourceExhaustedError('calm');
+  it('marks a rejected wire stream error the same way', async () => {
+    const refusal = Object.assign(new FakeResourceExhaustedError('calm'), { isWireError: true });
     const { clients: c } = clients(
       {},
       fakeNode(() => Promise.reject(refusal)),
@@ -1624,6 +1634,64 @@ describe('retry-hint marking on the delegate transport', () => {
     }
   });
 
+  it('leaves a non-wire Aborted (a transport reset) unmarked', async () => {
+    // connect-node reports a connection the server dropped mid-call as a
+    // Connect `Aborted` — a CODE, but not a server answer. The code table is
+    // about answers, so a transport fault keeps the answer an unmarked error
+    // always got: the retry may repeat it.
+    const reset = new FakeAbortedError('[aborted] read ECONNRESET');
+    const { clients: c } = clients(
+      {},
+      fakeNode(() => Promise.reject(reset)),
+    );
+    try {
+      const rejection: unknown = await call(c.client(BILLING, target)).catch((e: unknown) => e);
+      expect(rejection).toBe(reset);
+      expect(retryHintOf(rejection)).toBeUndefined();
+    } finally {
+      c.close();
+    }
+  });
+
+  it("marks a wire Aborted (the server's own answer) false", async () => {
+    // The SAME code from the wire is an answer: the table refuses it.
+    const answer = Object.assign(new FakeAbortedError('the handler stopped'), {
+      isWireError: true,
+    });
+    const { clients: c } = clients(
+      {},
+      fakeNode(() => Promise.reject(answer)),
+    );
+    try {
+      const rejection: unknown = await call(c.client(BILLING, target)).catch((e: unknown) => e);
+      expect(rejection).toBe(answer);
+      expect(retryHintOf(rejection)).toEqual({ retryable: false });
+    } finally {
+      c.close();
+    }
+  });
+
+  it('keeps a hint its thrower already set', async () => {
+    // An error already carrying a hint keeps it: the code that threw it
+    // decided, and this client — which only observed the rejection — is not
+    // that code. Branding it again from the code would invert the decision.
+    const answer = Object.assign(
+      withRetryHint(new FakeAbortedError('quota'), { retryable: true }),
+      { isWireError: true },
+    );
+    const { clients: c } = clients(
+      {},
+      fakeNode(() => Promise.reject(answer)),
+    );
+    try {
+      const rejection: unknown = await call(c.client(BILLING, target)).catch((e: unknown) => e);
+      expect(rejection).toBe(answer);
+      expect(retryHintOf(rejection)).toEqual({ retryable: true });
+    } finally {
+      c.close();
+    }
+  });
+
   it('rethrows a frozen Connect error unmarked and unchanged', async () => {
     // Marking must never replace or lose the call's own error: branding a
     // frozen error throws TypeError inside the marking, and the original is
@@ -1642,14 +1710,86 @@ describe('retry-hint marking on the delegate transport', () => {
     }
   });
 
-  it('marks a locally made Unavailable (the closed client) too', async () => {
-    // The marking sits on the promise `#call` returns, so errors the client
-    // builds itself — `runtime.unavailable(...)` — carry the hint as well.
+  it("marks the closed client's refusal final (retryable: false)", async () => {
+    // `close()` is final: the sessions are gone, so a wrapped call must not
+    // keep backing off against a client that can never succeed again.
     const { clients: c } = clients({});
     const client = c.client(BILLING, target);
     c.close();
     const rejection: unknown = await call(client).catch((e: unknown) => e);
     expect(rejection).toBeInstanceOf(FakeUnavailableError);
-    expect(retryHintOf(rejection)).toEqual({ retryable: true });
+    expect(retryHintOf(rejection)).toEqual({ retryable: false });
+  });
+
+  it('marks the excessive-load refusal final (retryable: false)', async () => {
+    // A stream reset with ENHANCE_YOUR_CALM: the client's behaviour looked
+    // excessive, the call was not resent, and repeating it would repeat the
+    // excess. The client wraps the reset in `ResourceExhausted` with the
+    // `GrpcExcessiveLoadError` as cause — the rejection is that wrap.
+    const calm = Object.assign(
+      new Error('http/2 stream closed with error code ENHANCE_YOUR_CALM (0xb)'),
+      {
+        rawMessage: 'http/2 stream closed with error code ENHANCE_YOUR_CALM (0xb)',
+        metadata: new Headers(),
+      },
+    );
+    const { clients: c } = clients(
+      {},
+      fakeNode(() => Promise.reject(calm)),
+    );
+    try {
+      const rejection: unknown = await call(c.client(BILLING, target)).catch((e: unknown) => e);
+      expect(rejection).toBeInstanceOf(FakeResourceExhaustedError);
+      expect(retryHintOf(rejection)).toEqual({ retryable: false });
+    } finally {
+      c.close();
+    }
+  });
+
+  it('marks a pre-send caller fault final (retryable: false)', async () => {
+    // The send-side refusals `callOutcome` exempts from instance reporting:
+    // the input is the caller's to shrink, so no other attempt helps.
+    const rows: ReadonlyArray<readonly [string, Error]> = [
+      [
+        'an input over writeMaxBytes',
+        Object.assign(
+          new FakeResourceExhaustedError(
+            'message size 1048576 is larger than configured writeMaxBytes 65536',
+          ),
+          { rawMessage: 'message size 1048576 is larger than configured writeMaxBytes 65536' },
+        ),
+      ],
+      [
+        'a binary serialization failure',
+        Object.assign(new FakeInternalError('serialize binary: field "message": not a string'), {
+          rawMessage: 'serialize binary: field "message": not a string',
+        }),
+      ],
+      [
+        'a connection-specific request header',
+        Object.assign(new FakeInternalError('Invalid HTTP/2 connection header received'), {
+          cause: { code: 'ERR_HTTP2_INVALID_CONNECTION_HEADERS' },
+        }),
+      ],
+      [
+        'a refused header list over the client threshold',
+        Object.assign(new FakeInternalError('the stream was refused before sending'), {
+          cause: new GrpcHeaderListTooLargeError(70000, 65536, 'unadvertised-refusal'),
+        }),
+      ],
+    ];
+    for (const [label, refusal] of rows) {
+      const { clients: c } = clients(
+        {},
+        fakeNode(() => Promise.reject(refusal)),
+      );
+      try {
+        const rejection: unknown = await call(c.client(BILLING, target)).catch((e: unknown) => e);
+        expect(rejection, label).toBe(refusal);
+        expect(retryHintOf(rejection), label).toEqual({ retryable: false });
+      } finally {
+        c.close();
+      }
+    }
   });
 });

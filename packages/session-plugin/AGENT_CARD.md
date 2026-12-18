@@ -43,7 +43,7 @@ export function registerCartFormRoutes(router: IRouterApi): void {
 - Cookies encrypt by default; `mode: 'sign'` exposes them. `maxAge`: 7200 s; optional
   `idleTimeoutMs` in ms. Defaults: secure, httpOnly, lax; local HTTP needs
   `cookie: { secure: false }`. Segments decode canonically.
-- Missing keys yield `undefined`; commit changes with `set`.
+- Missing keys yield `undefined`; commit nested changes with `set`.
 - `csrf: {}` checks unsafe methods: `_csrf` field or `x-csrf-token` header.
 - `csrf.exemptBearer` defaults true: a header credential (Bearer, X-API-Key) that restored no
   session skips CSRF and commits no cookie, even on excluded paths; not for restored sessions or
@@ -58,6 +58,6 @@ export function registerCartFormRoutes(router: IRouterApi): void {
 - `regenerate` rotates id, keeps data and clears CSRF; refetch after sign-in/MFA; `destroy` logs
   out.
 - Remember-me: `rememberMaxAge`, `setPersistence`. Commit rotates id and keeps CSRF.
-- `rolling` renews expiry; `tenantBinding` defaults true, tenant mismatch refuses (403).
+- `rolling` renews expiry; `tenantBinding` defaults true; mismatch refuses (403).
 - Per-visitor responses get private, no-store, Vary: Cookie. Handler Cache-Control combines by
   middleware order. Public forms for new visitors fail CSRF.

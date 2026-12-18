@@ -70,7 +70,10 @@ export async function resolveIntegrityKeys(
   services: IServiceRegistry,
   runtime: IRuntimeServices,
 ): Promise<AuditIntegrityOptions> {
-  const resolved: Record<string, string | Uint8Array> = {};
+  // Null-prototype: the key ids are free strings the operator picks, so an
+  // own `__proto__` id (a JSON key) must become a real own property, not run
+  // a prototype setter that silently drops it.
+  const resolved: Record<string, string | Uint8Array> = Object.create(null);
   for (const [keyId, key] of Object.entries(integrity.keys)) {
     if (typeof key === 'string' || key instanceof Uint8Array) {
       resolved[keyId] = key;

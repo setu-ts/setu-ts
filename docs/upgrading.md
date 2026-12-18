@@ -57,22 +57,25 @@ Replace unknown `backoff` values with `'fixed'` to keep the previous fixed waits
 
 - A gRPC client error now carries a retry hint, and the default predicate reads it first: it repeats
   `Unavailable`, `DeadlineExceeded`, `ResourceExhausted` and the other transient codes, and stops on
-  `NotFound`, `InvalidArgument`, `PermissionDenied` and the other caller faults.
-- An application that relied on repeating those faults passes `retryOn: () => true` to its `wrap`.
+  `NotFound`, `InvalidArgument`, `PermissionDenied` and the other caller faults. A fault the SERVER
+  never answered — a connection reset or another transport fault, however its code reads — is still
+  retried, as are refusals the server never processed.
+- An application that relied on repeating those faults passes `retry: { retryOn: () => true }` to
+  its `wrap`.
 
 ### Expect canonical base64url in verified tokens (`base64url`)
 
-**Who:** applications verifying JWTs minted by an outside issuer, or replaying tokens another system
-wrote.
+**Who:** applications verifying outside-issuer JWTs, replaying tokens another system wrote, or
+resolving tenants from JWT payloads.
 
-- A signed value (signed URLs, password reset, email verification), a JWT signature and a session
-  cookie segment now decode as CANONICAL base64url only: the alphabet `A-Z a-z 0-9 - _`, no `+`, `/`
-  or `=` padding, and the last character's spare bits zero — exactly the encoding Setu writes. Any
-  other spelling of the same bytes is refused like a tampered token: `signed.verify` answers
-  `malformed`, JWT verification rejects, a reset link answers `invalid`, a cookie yields an empty
-  session.
-- An outside issuer that pads its signatures (`=`) must stop; tokens Setu minted are already
-  canonical and keep verifying.
+- A signed value, every JWT segment (header, payload and signature — own `JwtService`, outside
+  issuers and `jwt.decode()` alike), refresh tokens and a session cookie segment now decode as
+  CANONICAL base64url only: the alphabet `A-Z a-z 0-9 - _`, no `+`, `/` or `=` padding, spare bits
+  zero. Any other spelling is refused like a tampered token: `signed.verify` answers `malformed`,
+  JWT verification rejects, a reset link answers `invalid`, a cookie yields an empty session.
+- An outside issuer that pads its signatures (`=`) must stop; tokens Setu minted keep verifying. A
+  padded payload segment makes `jwt.decode()` answer `null`, so the multi-tenancy `JwtResolver`
+  resolves none.
 
 ### Split gateway handlers by event name (`@OnMessage`)
 

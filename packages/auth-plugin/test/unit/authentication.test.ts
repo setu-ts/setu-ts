@@ -199,23 +199,40 @@ describe('authentication ceremony', () => {
   it('refuses a spare-bit variant of clientDataJSON as malformed', async () => {
     const harness = createCeremoniesHarness();
     const authenticator = await enrol(harness);
-    const sample = await harness.ceremonies.authenticationOptions(harness.ctx);
-    const probe = await authenticator.assertionResult({ challenge: sample.challenge });
-    const clientDataJson = probe.response['clientDataJSON'];
-    if (typeof clientDataJson !== 'string') {
+    // The spellings are counted on one fresh assertion; every attempt below
+    // builds its own variant from its own fresh assertion, so the variant
+    // always matches the ceremony it is submitted to.
+    const countedOptions = await harness.ceremonies.authenticationOptions(harness.ctx);
+    const countedBody = await authenticator.assertionResult({
+      challenge: countedOptions.challenge,
+    });
+    const countedJson = countedBody.response['clientDataJSON'];
+    if (typeof countedJson !== 'string') {
       throw new Error('the fixture did not build a clientDataJSON string');
     }
-    const variants = spareBitVariants(clientDataJson);
+    const spellings = spareBitVariants(countedJson);
     // The fixture's encoding must carry spare bits, or the loop is vacuous.
-    expect(variants.length).toBeGreaterThan(0);
-    for (const variant of variants) {
-      // The variant decodes to the same clientDataJSON bytes, so without the
-      // canonicality check in decodeBase64Url the whole ceremony passes:
-      // challenge, origin and signature all match the canonical response.
-      expect(lenientDecode(variant), variant).toEqual(lenientDecode(clientDataJson));
-      // A fresh challenge per attempt: a refused ceremony consumed its own.
+    expect(spellings.length).toBeGreaterThan(0);
+    for (let spelling = 0; spelling < spellings.length; spelling++) {
+      // The variant is built from the SAME fresh assertion it is submitted
+      // with: its clientDataJSON carries that ceremony's challenge, and the
+      // assertion's signature covers those very bytes, so without the
+      // canonicality check in decodeBase64Url the whole ceremony would
+      // succeed — challenge, origin and signature all match the canonical
+      // response.
       const optionsJson = await harness.ceremonies.authenticationOptions(harness.ctx);
       const body = await authenticator.assertionResult({ challenge: optionsJson.challenge });
+      const clientDataJson = body.response['clientDataJSON'];
+      if (typeof clientDataJson !== 'string') {
+        throw new Error('the fixture did not build a clientDataJSON string');
+      }
+      const variants = spareBitVariants(clientDataJson);
+      // The challenge's byte length is fixed, so every ceremony's
+      // clientDataJSON is the same length and carries the same spare bits:
+      // the nth spelling exists for every attempt.
+      expect(variants.length, clientDataJson).toBe(spellings.length);
+      const variant = variants[spelling]!;
+      expect(lenientDecode(variant), variant).toEqual(lenientDecode(clientDataJson));
       body.response['clientDataJSON'] = variant;
       const outcome = await harness.ceremonies.verifyAuthentication(harness.ctx, body);
       expect(outcome, variant).toEqual({ ok: false, reason: 'malformed' });

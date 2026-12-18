@@ -18,6 +18,7 @@
  */
 
 import { reindentLiteral, wrapPluginArgs } from '../templates/plugin-args.ts';
+import { GENERATED_LINE_WIDTH } from '../templates/root-settings.ts';
 import { starterOptionLiteral } from '../templates/broker.ts';
 import { NODE_REDIS_FACTORY, NODE_REDIS_MODULE_PATH } from '../templates/node-redis.ts';
 import { GRPC_PLUGIN, type RpcSpec } from './rpc.ts';
@@ -182,9 +183,6 @@ export function ${name}(${parameter}): ${type} {
 }
 `;
 }
-
-/** The line width generated projects format to (`deno.json` `lineWidth`, Prettier `printWidth`). */
-const GENERATED_LINE_WIDTH = 100;
 
 /** The spread that merges the member's own `grpc` options over the generated keys. */
 const GRPC_OPTIONS_SPREAD = '...options.grpc';

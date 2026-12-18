@@ -439,6 +439,107 @@ describe('setu workspace rpc', () => {
     expect(ws.read('apps/orders/src/transport/index.ts')).toContain('GrpcPlugin(');
   });
 
+  it('refuses to switch a member off gRPC while its config passes transportPlugins options, and --force goes ahead', async () => {
+    const ws = await workspace({ members: [['orders', 'microservice', 'grpc']] });
+    const config = ws.read('apps/orders/setu.config.ts');
+    await ws.write(
+      'apps/orders/setu.config.ts',
+      config.replace(
+        '...transportPlugins()',
+        '...transportPlugins({ grpc: { clientInterceptors: [log] } })',
+      ),
+    );
+    const before = ws.fs.projectWrites.length;
+    const refused = await ws.run(['workspace', 'rpc', 'orders', 'http']);
+    expect(refused.code).toBe(1);
+    // The refusal names the config line, with the file and its number.
+    expect(refused.err).toContain('setu.config.ts');
+    expect(refused.err).toContain(
+      'passes options to transportPlugins(), which the regenerated module will no longer take',
+    );
+    expect(refused.err).toMatch(/setu\.config\.ts:\d+ — passes options/);
+    // Nothing was written: the member still serves gRPC.
+    expect(ws.fs.projectWrites.length).toBe(before);
+
+    const forced = await ws.run(['workspace', 'rpc', 'orders', 'http', '--force']);
+    expect(forced.code, forced.err).toBe(0);
+    // The regenerated module takes no argument, as the refusal said.
+    expect(ws.read('apps/orders/src/transport/index.ts')).not.toContain('GrpcPlugin');
+  });
+
+  it("refuses to empty a caller's last gRPC target while its config passes transportPlugins options (M139b review)", async () => {
+    const ws = await workspace({ members: [['billing', 'microservice', 'grpc']] });
+    const added = await ws.run([
+      'g',
+      'app',
+      'orders',
+      '--template',
+      'microservice',
+      '--depends-on',
+      'billing',
+    ]);
+    expect(added.code, added.err).toBe(0);
+    const config = ws.read('apps/orders/setu.config.ts');
+    await ws.write(
+      'apps/orders/setu.config.ts',
+      config.replace(
+        '...transportPlugins()',
+        '...transportPlugins({ grpc: { clients: { billing: { interceptors: [log] } } } })',
+      ),
+    );
+    const refused = await ws.run(['workspace', 'rpc', 'billing', 'http']);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toMatch(
+      /apps\/orders\/setu\.config\.ts:\d+ — passes options to transportPlugins\(\)/,
+    );
+
+    const forced = await ws.run(['workspace', 'rpc', 'billing', 'http', '--force']);
+    expect(forced.code, forced.err).toBe(0);
+    expect(ws.read('apps/orders/src/transport/index.ts')).toContain('  return [];');
+  });
+
+  it('does not refuse a transportPlugins() call with no argument', async () => {
+    const ws = await workspace({ members: [['orders', 'microservice', 'grpc']] });
+    // The scaffolded config passes no argument: `...transportPlugins()`.
+    expect(ws.read('apps/orders/setu.config.ts')).toContain('...transportPlugins()');
+    const changed = await ws.run(['workspace', 'rpc', 'orders', 'http']);
+    expect(changed.code, changed.err).toBe(0);
+    expect(ws.read('apps/orders/src/transport/index.ts')).not.toContain('GrpcPlugin');
+  });
+
+  it('does not refuse a caller that still serves gRPC when its config passes transportPlugins options (M139b review)', async () => {
+    const ws = await workspace({ members: [['billing', 'microservice', 'grpc']] });
+    const added = await ws.run([
+      'g',
+      'app',
+      'orders',
+      '--template',
+      'microservice',
+      '--depends-on',
+      'billing',
+      '--rpc',
+      'grpc',
+    ]);
+    expect(added.code, added.err).toBe(0);
+    const config = ws.read('apps/orders/setu.config.ts');
+    await ws.write(
+      'apps/orders/setu.config.ts',
+      config.replace(
+        '...transportPlugins()',
+        '...transportPlugins({ grpc: { clients: { billing: { interceptors: [log] } } } })',
+      ),
+    );
+    // orders keeps serving gRPC: its module keeps the `GrpcPlugin` call and
+    // the parameter, so the config's options still type-check.
+    const changed = await ws.run(['workspace', 'rpc', 'billing', 'http']);
+    expect(changed.code, changed.err).toBe(0);
+    expect(changed.err).not.toContain('passes options to transportPlugins()');
+    expect(ws.read('apps/orders/src/transport/index.ts')).toContain('GrpcPlugin(');
+    expect(ws.read('apps/orders/src/transport/index.ts')).toContain(
+      'options: TransportOptions = {}',
+    );
+  });
+
   it('changes nothing when the member already has the style', async () => {
     const ws = await workspace();
     const result = await ws.run(['workspace', 'rpc', 'orders', 'http']);

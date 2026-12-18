@@ -39,8 +39,11 @@ export function encodeBase64Url(bytes: Uint8Array): string {
  * {@linkcode encodeBase64Url} writes for the decoded bytes: the alphabet
  * `A-Z a-z 0-9 - _`, no `=` padding, and the spare ("pad") bits of the last
  * character zero, as RFC 4648 §3.5 requires of encoders. `atob` ignores the
- * spare bits, so up to four alternate spellings decode to the same bytes;
- * every decoding is therefore checked by re-encoding the decoded bytes and
+ * spare bits (and strips ASCII whitespace inside the input), so several
+ * spellings can decode to the same bytes: a one-byte tail leaves four spare
+ * bits, so sixteen spellings decode alike — fifteen alternates, three for a
+ * two-byte tail; an RSA-2048 signature's 256-byte length is the same shape.
+ * Every decoding is therefore checked by re-encoding the decoded bytes and
  * requiring the identical string. Without the check an application that keys
  * on the token string — a used-token denylist, an idempotency key, a cache —
  * can be bypassed by a spelling that verifies to the same bytes.
@@ -48,7 +51,8 @@ export function encodeBase64Url(bytes: Uint8Array): string {
  * @param input - The canonical base64url string to decode
  * @returns The decoded bytes
  * @throws {TypeError} When the input decodes but is not canonical base64url:
- * a `+`, `/` or `=` character, or a non-zero spare bit in the last character
+ * a `+`, `/` or `=` character, whitespace inside the input, or a non-zero
+ * spare bit in the last character
  * @throws {Error} Whatever `atob` throws for input that is not even base64 —
  * a character outside the base64 alphabet, or a length of 1 modulo 4
  *
