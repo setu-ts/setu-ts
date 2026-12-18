@@ -5,8 +5,11 @@ service on one application. `src/modules/echo/echo.proto` is the readable source
 descriptor set in `echo.descriptor.ts`; no code-generation step is required. The service is declared
 with the decorator plugin's ingress (RPC) decorators: `EchoService` carries
 `@GrpcService(ECHO_SERVICE)` and one `@GrpcMethod()` per procedure, and
-`DecoratorPlugin({ ingress: [EchoService] })` hands the bound instance to `GrpcPlugin` as the same
-`addService(definition, implementation)` call the functional `services` entry makes.
+`DecoratorPlugin({ modules: [...MODULES], ingress: [EchoService] })` hands the bound instance to
+`GrpcPlugin` as the same `addService(definition, implementation)` call the functional `services`
+entry makes. `src/modules/echo/echo.module.ts` is an empty `@Module({})`: it is the module
+declaration `setu check` requires, and `@Module` has no ingress list, so the service is passed
+through `ingress`.
 
 ```bash
 pnpm --dir apps/grpc run start

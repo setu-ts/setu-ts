@@ -1077,8 +1077,10 @@ trailers, which the example's default HTTP/1.1 listener cannot send; with
 `RuntimePlugin({ http2: true })` on Node or Bun, `grpcurl` and other native clients reach the same
 port. The service is declared with the decorator plugin's RPC decorators instead of the functional
 `services` entry: `EchoService` carries `@GrpcService(ECHO_SERVICE)` and one `@GrpcMethod()` per
-procedure, and `DecoratorPlugin({ ingress: [EchoService] })` hands the bound instance to
-`GrpcPlugin` as the same `addService(definition, implementation)` call the functional form makes.
+procedure, and `DecoratorPlugin({ modules: [...MODULES], ingress: [EchoService] })` hands the bound
+instance to `GrpcPlugin` as the same `addService(definition, implementation)` call the functional
+form makes. The empty `@Module({})` in `echo.module.ts` is the module declaration `setu check`
+requires; `@Module` has no ingress list, so the service is passed through `ingress`.
 
 ```bash
 pnpm --dir apps/grpc run start                  # port 5000
@@ -1088,9 +1090,11 @@ curl -X POST localhost:5000/example.EchoService/Echo -H 'content-type: applicati
 
 **Read, in order:**
 
-- [`src/modules/index.ts`](../apps/grpc/src/modules/index.ts) and
-  [`echo/index.ts`](../apps/grpc/src/modules/echo/index.ts) — standard CLI-owned module activation;
-  GrpcPlugin and DecoratorPlugin register the transport and the bound service in setu.config.ts.
+- [`src/modules/index.ts`](../apps/grpc/src/modules/index.ts),
+  [`echo/index.ts`](../apps/grpc/src/modules/echo/index.ts) and
+  [`echo/echo.module.ts`](../apps/grpc/src/modules/echo/echo.module.ts) — standard CLI-owned module
+  activation over the empty module declaration; GrpcPlugin and DecoratorPlugin register the
+  transport and the bound service in setu.config.ts.
 
 - [`src/modules/echo/echo.service.ts`](../apps/grpc/src/modules/echo/echo.service.ts) — the
   decorated `EchoService` class whose `echo` and `ping` methods carry `@GrpcMethod()`, plus the
