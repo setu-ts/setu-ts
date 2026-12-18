@@ -102,6 +102,7 @@ const guarded = services.createGuardedFetch!();
 
 const loop4 = await startListener('127.0.0.1');
 let lastFormContentType = '';
+let lastFormBody = '';
 let formConnections = 0;
 const loop6 = await startListener('::1');
 
@@ -300,8 +301,10 @@ const withSyncPullBound = services.createGuardedFetch!({
 const formServer = nodeHttp.createServer((request, response) => {
   lastFormContentType = request.headers['content-type'] ?? '';
   formConnections += 1;
-  request.resume();
+  const received: Buffer[] = [];
+  request.on('data', (chunk: Buffer) => received.push(chunk));
   request.on('end', () => {
+    lastFormBody = Buffer.concat(received).toString('latin1');
     response.writeHead(200, { 'content-type': 'text/plain' });
     response.end('ok');
   });
@@ -331,7 +334,26 @@ const withFormOverCap = services.createGuardedFetch!({
   emit({
     case: 'form-data-under',
     sent: underResponse.status === 200 && underBody === 'ok',
-    multipart: lastFormContentType.startsWith('multipart/form-data; boundary='),
+    multipart: /^multipart\/form-data;\s*boundary=/.test(lastFormContentType),
+    saw: formConnections - before,
+  });
+}
+{
+  // A caller-set content type loses to the generated one: the boundary the
+  // receiver is told must be the one the encoded parts use.
+  const before = formConnections;
+  const typed = new FormData();
+  typed.set('note', 'hello');
+  const typedResponse = await withFormTrusted(`http://127.0.0.1:${formPort}/form`, {
+    method: 'POST',
+    body: typed,
+    headers: { 'content-type': 'multipart/form-data; boundary=WRONG' },
+  });
+  await typedResponse.text();
+  const boundary = /boundary=(.+)$/.exec(lastFormContentType)?.[1] ?? 'WRONG';
+  emit({
+    case: 'form-data-caller-type',
+    generated: boundary !== 'WRONG' && lastFormBody.includes(`--${boundary}--`),
     saw: formConnections - before,
   });
 }

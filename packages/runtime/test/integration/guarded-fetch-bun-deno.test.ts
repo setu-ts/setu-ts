@@ -166,6 +166,8 @@ describe.runIf(runtimes.length > 0).each(runtimes)('guarded fetch probe on $name
     expect(byCase.get('form-data-under')!['sent']).toBe(true);
     expect(byCase.get('form-data-under')!['multipart']).toBe(true);
     expect(byCase.get('form-data-under')!['saw']).toBe(1);
+    expect(byCase.get('form-data-caller-type')!['generated']).toBe(true);
+    expect(byCase.get('form-data-caller-type')!['saw']).toBe(1);
     expect(byCase.get('form-data-over')!['refused']).toBe(true);
     expect(byCase.get('form-data-over')!['saw']).toBe(0);
   }, 90_000);

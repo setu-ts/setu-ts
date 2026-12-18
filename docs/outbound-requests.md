@@ -92,7 +92,9 @@ fetches alike.
 A refused call does not cancel the body of a `Request` passed as `input` — undici derives that
 stream, and cancelling the stream it builds for a FormData crashes Node — the call rejects and the
 caller's body stays theirs to close. A ReadableStream or async-iterable `init.body` IS cancelled, so
-the caller's own stream learns the call was refused.
+the caller's own stream learns the call was refused. Pass a FormData as `init.body` rather than
+inside a `Request`: the guard sizes it before reading it, while a `Request` built from a FormData
+has its file parts read into memory by the platform as soon as it is constructed.
 
 ## Which addresses are refused
 

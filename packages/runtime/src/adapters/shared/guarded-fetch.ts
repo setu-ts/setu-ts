@@ -338,7 +338,11 @@ export function createGuardedFetchWith(
       if (blob.size > settings.maxRequestBytes) {
         throw new OutboundRequestRefusedError('request-too-large', origin);
       }
-      const contentType = multipart.headers.get('content-type');
+      // The Response header carries the generated boundary on Node and Deno;
+      // Bun fills that header lazily and reads it as null here, so the Blob's
+      // own type, which carries the same boundary, is the fallback.
+      const contentType =
+        multipart.headers.get('content-type') ?? (blob.type !== '' ? blob.type : null);
       if (contentType !== null) {
         multipartContentType = contentType;
       }
@@ -457,9 +461,9 @@ export function createGuardedFetchWith(
                 }
                 chunks.push(next.value);
                 total += next.value.byteLength;
-                // The deadline is checked on EVERY chunk: the request cap and
-                // an abort land the moment their chunk is read, not when the
-                // next yield comes due.
+                // The request cap and the abort flag are checked on every
+                // chunk, so they land the moment their chunk is read; the time
+                // bound fires at the next yield.
                 if (total > settings.maxRequestBytes) {
                   reject(new OutboundRequestRefusedError('request-too-large', origin));
                   return;
@@ -847,9 +851,9 @@ function releaseRequestBodyReader(
   }
   // Release the lock instead of cancelling: cancelling a stream undici built
   // for a FormData leaves its detached encoder enqueuing into a closed
-  // stream, and the resulting unhandled `ERR_INVALID_STATE` crashes Node
-  //. A release with an in-flight read settles that read
-  // without touching the stream.
+  // stream, and the resulting unhandled `ERR_INVALID_STATE` crashes Node.
+  // A release with an in-flight read settles that read without touching the
+  // stream.
   try {
     reader.releaseLock();
   } catch {
@@ -915,9 +919,11 @@ function requestHeadersOf(headers: Headers): Headers {
 
 /**
  * The byte length of a caller body whose length is known without reading it,
- * or `null` when it is not (a stream or a form body). Strings and
- * URLSearchParams are UTF-8 encoded, ArrayBuffer views carry `byteLength`,
- * a Blob carries `size`, and a missing body is zero bytes.
+ * or `null` when it is not (a stream). Strings and URLSearchParams are UTF-8
+ * encoded, ArrayBuffer views carry `byteLength`, a Blob carries `size`, a
+ * FormData counts its names and string values as UTF-8 plus each file part's
+ * `size` (a lower bound on its encoded size), and a missing body is zero
+ * bytes.
  *
  * @param body - The caller's `init.body`, when one was given
  * @returns The body's byte length, or `null` when it cannot be known up front
