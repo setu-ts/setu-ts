@@ -558,18 +558,15 @@ function inspectNode(node: AstNode, context: WalkContext, state: WalkState): voi
     const importedStarter = STARTER_ARMS.find((starter) => starter.pkg === pkg);
     if (importedStarter !== undefined)
       for (const owned of importedStarter.arms.keys()) state.starterOwnedPackages.add(owned);
-    const specifier = stringValue(node.source);
     for (const entry of nodeList(node.specifiers)) {
       const imported = identifierName(entry.imported);
       const local = identifierName(entry.local);
       if (imported !== undefined) state.imports.add(imported);
       if (local !== undefined) state.imports.add(local);
-      if (specifier === undefined || local === undefined || entry.importKind === 'type') continue;
-      if (entry.type === 'ImportSpecifier' && imported !== undefined) {
-        if (pkg !== undefined) state.factoryImports.set(local, { pkg, factory: imported });
-      } else if (entry.type === 'ImportNamespaceSpecifier') {
-        if (pkg !== undefined) state.namespaceImports.set(local, pkg);
-      }
+      if (pkg === undefined || local === undefined || entry.importKind === 'type') continue;
+      if (entry.type === 'ImportSpecifier' && imported !== undefined)
+        state.factoryImports.set(local, { pkg, factory: imported });
+      else if (entry.type === 'ImportNamespaceSpecifier') state.namespaceImports.set(local, pkg);
     }
   }
 

@@ -434,11 +434,12 @@ export interface TransportOptions {
  * @returns The plugins to register
  */
 export function ${TRANSPORT_EXPORTS.plugins}(options: TransportOptions = {}): readonly IPlugin[] {
-  if (options.grpc !== undefined)
+  if (options.grpc !== undefined) {
     throw new TypeError(
       'transportPlugins: this member (${input.member}) does not use gRPC, so it takes no ' +
         '\`grpc\` option. Remove the \`grpc\` option from transportPlugins() in setu.config.ts',
     );
+  }
   return [];
 }
 `,

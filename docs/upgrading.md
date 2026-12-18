@@ -65,6 +65,13 @@ Replace unknown `backoff` values with `'fixed'` to keep the previous fixed waits
   (`retry: { retryOn: () => true, limit: 3, delay: 100 }`), since a partial policy without
   `defaultRetry` throws.
 
+### Sync workspace members for `transportPlugins({ grpc })` (`setu sync`)
+
+**Who:** workspace projects.
+
+- Every member's generated `src/transport/index.ts` changes, so `setu check` reports drift until
+  `setu sync` runs. Run it once at the workspace root.
+
 ### Expect canonical base64url in verified tokens (`base64url`)
 
 **Who:** applications verifying outside-issuer JWTs, replaying tokens another system wrote, or
