@@ -1513,9 +1513,6 @@ importers:
       '@setu-ts/runtime':
         specifier: workspace:^
         version: link:../../packages/runtime
-      '@setu-ts/validation-plugin':
-        specifier: workspace:^
-        version: link:../../packages/validation-plugin
       swagger-ui-dist:
         specifier: ^5
         version: 5.33.3

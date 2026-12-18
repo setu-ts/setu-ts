@@ -15,8 +15,8 @@ list, instead of factories handed to `CqrsPlugin`.
 - `CqrsPlugin()` stays bare: it wires no handlers itself when the decorator plugin registers them.
 - `NotesModule` provides the application-owned note store through a `@Module` factory provider, and
   `src/modules/index.ts` exports `MODULES` for `DecoratorPlugin({ modules, ingress })`.
-- `src/modules/notes/notes.client.ts` is unchanged from the functional twin: it sends the same
-  commands and queries through the buses.
+- `src/modules/notes/notes.client.ts` sends the same commands and queries through the buses as the
+  functional twin's; only its imports name the contract files below.
 
 ## Running it
 

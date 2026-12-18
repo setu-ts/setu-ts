@@ -11,7 +11,6 @@
     "@setu-ts/kernel": "workspace:^",
     "@setu-ts/rest-starter": "workspace:^",
     "@setu-ts/runtime": "workspace:^",
-    "@setu-ts/validation-plugin": "workspace:^",
     "swagger-ui-dist": "^5",
     "tsx": "^4.20.6",
     "zod": "^4.6.6"

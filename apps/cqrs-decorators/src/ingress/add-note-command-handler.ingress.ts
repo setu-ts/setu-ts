@@ -14,7 +14,7 @@ import type { NoteStore } from '../modules/notes/notes.service.ts';
  * every plugin has registered.
  */
 @Inject(NOTE_STORE, CAPABILITIES.RUNTIME)
-export class AddNoteCommandHandler {
+export class AddNoteCommandHandlerIngress {
   constructor(
     private readonly store: NoteStore,
     private readonly runtime: IRuntimeServices,

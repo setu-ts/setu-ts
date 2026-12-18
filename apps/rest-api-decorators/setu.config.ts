@@ -1,11 +1,11 @@
 import type { IKernelApplication } from '@setu-ts/kernel';
 import { createRestApp } from '@setu-ts/rest-starter';
 import { DEMO_JWT_SECRET } from './src/auth/demo-token.ts';
-import { MODULES } from './src/modules/index.ts';
+import { MODULES, registerModules } from './src/modules/index.ts';
 
 /** Builds the todo API on the REST starter, without starting it. */
 export function createApp(): IKernelApplication {
-  return createRestApp({
+  const app = createRestApp({
     auth: {
       jwt: { secret: DEMO_JWT_SECRET },
       rbac: { roles: {} },
@@ -24,4 +24,7 @@ export function createApp(): IKernelApplication {
     // Every todo route is declared by a decorator on a controller a module lists.
     decorators: { modules: [...MODULES] },
   });
+  // Registers each module's function controllers; this app's routes are all decorated.
+  registerModules(app.router, app.services);
+  return app;
 }

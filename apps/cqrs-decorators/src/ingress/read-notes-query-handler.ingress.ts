@@ -6,7 +6,7 @@ import type { NoteStore } from '../modules/notes/notes.service.ts';
 
 /** The read side; querying never mutates the feature store. */
 @Inject(NOTE_STORE)
-export class ReadNotesQueryHandler {
+export class ReadNotesQueryHandlerIngress {
   constructor(private readonly store: NoteStore) {}
 
   /**
