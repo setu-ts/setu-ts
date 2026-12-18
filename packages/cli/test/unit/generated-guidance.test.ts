@@ -333,7 +333,9 @@ describe('generated code and guidance', () => {
     for (const plugins of [[], ['decorator-plugin']]) {
       const event = generateEventHandler(names, options(plugins))[0]!.contents;
       expect(event).toContain('at-most-once');
-      expect(event).toContain('not redelivered');
+      expect(event).toContain('the event is not\n * redelivered');
+      // V13-19: logging is conditional on a registered logger in both arms.
+      expect(event).toContain('logged when a\n * logger is registered, otherwise dropped silently');
       expect(event).toContain('defineIntegrationEvent');
     }
     expect(generateJob(names, options())[0]!.contents).toContain(

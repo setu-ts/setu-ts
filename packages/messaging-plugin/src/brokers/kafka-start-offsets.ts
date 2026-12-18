@@ -106,7 +106,8 @@ export function startAwareRoundRobin(
  * lowering is not logged. Joining needs only Read on the group, while
  * committing offsets also needs Read on the topic, so under split ACLs this
  * gives a principal that cannot commit a way to make a new group replay. The
- * README states the trust and that restricting group membership is the remedy.
+ * brokers guide (`docs/messaging-brokers.md`) states the trust and that
+ * restricting group membership is the remedy.
  *
  * @param own - This member's snapshot for `topic`
  * @param topic - The topic whose advertisements are read

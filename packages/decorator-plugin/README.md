@@ -11,28 +11,6 @@ the method body runs.
 
 The store itself is registered under `CAPABILITIES.METADATA_STORE` (`'metadata-store'`).
 
-## Named routes, gateway events, gRPC and retries
-
-Use `@RouteName('users.show')` on a method with one HTTP binding. `@Version('v1')` declares a
-version and the kernel chooses whether it goes into the URI, a header or an Accept parameter.
-
-Use bare `@OnMessage` for a gateway's fallback and `@OnMessage('chat.send')` for a named text event.
-Startup requires one handler per name and at most one fallback. A named handler's return value is
-the acknowledgement when the sender gave an id. With named handlers configured, a malformed id drops
-the frame. Binary frames go to the fallback when present.
-
-Register a class decorated with `@GrpcService(definition)` in the plugin's `ingress` array. Mark
-methods with `@GrpcMethod()` or supply the descriptor's local method name. gRPC methods and their
-service class refuse HTTP auth decorators. If the class also serves HTTP, put those decorators on
-the HTTP methods.
-
-`@Retryable()` uses the resilience provider's default retry policy. `@Retryable({ limit: 3 })`
-overrides a field of that policy. Include `limit` and `delay` when there is no default and supply a
-registered resilience provider. The decorator supplies no caller cancellation signal. A pending
-retry sleep can outlive app shutdown, up to the scheduled delay. Subsequent attempts remain bounded
-by the policy limit. For cancellable work use `IResilienceService.wrap` with an abort-aware
-operation and a caller signal.
-
 ## Schema compatibility
 
 `@ValidateBody`, `@ValidateQuery`, and `@ValidateParams` preserve application-created schemas and
@@ -654,6 +632,28 @@ checked through the permissions it bundles). They run after `@Roles`/`@Permissio
 `@RequirePolicy`, answer `401`/`403` with the same bodies as the guards, and are not governed by
 `enforceRoles`. See
 [Scoped Roles](https://github.com/setu-ts/setu-ts/blob/main/docs/authorization.md#scoped-roles).
+
+## Named routes, gateway events, gRPC and retries
+
+Use `@RouteName('users.show')` on a method with one HTTP binding. `@Version('v1')` declares a
+version and the kernel chooses whether it goes into the URI, a header or an Accept parameter.
+
+Use bare `@OnMessage` for a gateway's fallback and `@OnMessage('chat.send')` for a named text event.
+Startup requires one handler per name and at most one fallback. A named handler's return value is
+the acknowledgement when the sender gave an id. With named handlers configured, a malformed id drops
+the frame. Binary frames go to the fallback when present.
+
+Register a class decorated with `@GrpcService(definition)` in the plugin's `ingress` array. Mark
+methods with `@GrpcMethod()` or supply the descriptor's local method name. gRPC methods and their
+service class refuse HTTP auth decorators. If the class also serves HTTP, put those decorators on
+the HTTP methods.
+
+`@Retryable()` uses the resilience provider's default retry policy. `@Retryable({ limit: 3 })`
+overrides a field of that policy. Include `limit` and `delay` when there is no default and supply a
+registered resilience provider. The decorator supplies no caller cancellation signal. A pending
+retry sleep can outlive app shutdown, up to the scheduled delay. Subsequent attempts remain bounded
+by the policy limit. For cancellable work use `IResilienceService.wrap` with an abort-aware
+operation and a caller signal.
 
 ## Exports
 

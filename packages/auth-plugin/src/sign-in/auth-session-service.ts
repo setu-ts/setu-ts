@@ -326,8 +326,8 @@ export async function verifyAuthSessionRecord(
 ): Promise<IPrincipal | null> {
   let principal: IPrincipal | null = record.principal;
   // What `sessionStamp` receives: the re-read's own object, so a reader may
-  // recognise the principal its `refreshPrincipal` loaded (the README's
-  // WeakSet recipe); the request gets the snapshot.
+  // recognise the principal its `refreshPrincipal` loaded (the WeakSet recipe
+  // in `docs/auth-sign-in.md`); the request gets the snapshot.
   let stampSubject: IPrincipal = record.principal;
   if (checks.refreshPrincipal !== undefined) {
     // A failing identity store must not turn every signed-in request into a

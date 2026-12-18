@@ -436,8 +436,8 @@ describe('rewriteMarkdownLinks', () => {
 });
 
 /**
- * The two tests that build from every docs page parse about 1.2 MB of Markdown (about 3 s
- * here, 2026-12-17), which grows with the docs; Vitest's 5 s default leaves too little room.
+ * The two tests that build from every docs page parse about 1.7 MB of Markdown (2026-12-18),
+ * which grows with the docs; Vitest's 5 s default leaves too little room.
  */
 const LLMS_BUILD_TIMEOUT_MS = 30_000;
 

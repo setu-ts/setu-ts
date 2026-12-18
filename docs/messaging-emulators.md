@@ -206,7 +206,7 @@ broker and emits a Compose stack that starts the emulator beside them, so this n
 of its own. Export each member's generated secrets first: Compose maps every generated secret to a
 required `<MEMBER>_<VARIABLE>` shell variable, such as `ADMIN_SESSION_SECRET` or `ADMIN_JWT_SECRET`
 for a member named `admin`, and refuses to start until each is set (see
-[Deploying a project the CLI scaffolded](./deployment.md#deploying-a-project-the-cli-scaffolded)).
+[Deploy a workspace](./deployment.md#deploy-a-workspace)).
 
 ```bash
 docker compose -f docker/compose.yaml up -d          # emulator + every member

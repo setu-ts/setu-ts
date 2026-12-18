@@ -9,16 +9,6 @@ Schemas are duck-typed through the public `safeParse` method. The supported Zod 
 applications install their own supported version. The optional `/zod` subpath imports Zod.
 `pnpm run check:compat` exercises validation and OpenAPI generation with Zod 4.
 
-## Enforcing declared JSON responses
-
-This plugin also provides `CAPABILITIES.RESPONSE_SCHEMA`. The kernel refuses a parseable response
-declaration without a provider. The plugin uses the parsed value for JSON at the declared status. A
-schema mismatch becomes a server error.
-
-Top-level objects with a supported strip operation lose extra fields. Nested schemas keep their own
-policy, and a top-level union or transform can retain extra fields. Framework error JSON bypasses
-the shaper. For documentation alone use a branded JSON Schema or documentation metadata.
-
 ## Installation
 
 ```typescript
@@ -246,6 +236,16 @@ imports the other; the `Symbol.for`-keyed brand in `common` is the whole channel
 
 The brand is a description, not a mechanism: it is symbol-keyed and non-enumerable, the middleware's
 identity and behaviour are unchanged, and removing it would change nothing this package does.
+
+## Enforcing declared JSON responses
+
+This plugin also provides `CAPABILITIES.RESPONSE_SCHEMA`. The kernel refuses a parseable response
+declaration without a provider. The plugin uses the parsed value for JSON at the declared status. A
+schema mismatch becomes a server error.
+
+Top-level objects with a supported strip operation lose extra fields. Nested schemas keep their own
+policy, and a top-level union or transform can retain extra fields. Framework error JSON bypasses
+the shaper. For documentation alone use a branded JSON Schema or documentation metadata.
 
 ## Exports
 

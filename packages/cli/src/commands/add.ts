@@ -1042,7 +1042,7 @@ function printNodeRedisImportNote(
 function printAuthSignInRecipe(log: (line: string) => void, signedValues = false): void {
   log(
     `  The full-stack password sign-in recipe: ${siteUrl(
-      'packages/auth-plugin/#in-the-full-stack-template',
+      'docs/auth-sign-in/#in-the-full-stack-template',
     )}`,
   );
   log(
@@ -1120,7 +1120,7 @@ function printSignedValuesRefusal(
 function printAccountFlowsRecipe(log: (line: string) => void): void {
   log(
     `  Password reset and email verification need an AccountDirectory over your own user table: ${siteUrl(
-      'packages/auth-plugin/#password-reset-and-email-verification',
+      'docs/auth-sign-in/#password-reset-and-email-verification',
     )}`,
   );
 }
@@ -1156,7 +1156,7 @@ function printMessagingCustomNote(source: string | undefined, log: (line: string
       "  A custom broker is your own ICustomMessageBroker instance; register MessagingPlugin({ broker: 'custom', instance: <your broker> }) in setu.config.ts.",
     );
   }
-  log(`  See ${siteUrl('packages/messaging-plugin/#writing-a-custom-broker')}`);
+  log(`  See ${siteUrl('docs/messaging-brokers/#writing-a-custom-broker')}`);
 }
 
 /**

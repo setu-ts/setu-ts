@@ -12,23 +12,6 @@ This package is the framework's contract layer: every other package depends on i
 nothing. It contains only interfaces, type aliases, constants, and pure zero-dependency type
 utilities — no runtime behavior beyond those.
 
-## HTTP negotiation, named routes and propagation
-
-Use `parseAcceptHeader` to read media ranges. Invalid quality values remove their range.
-`negotiateMediaType` selects a representation, `acceptsMediaType` tests one representation and
-`respondByAccept` dispatches between handlers and adds `Vary: Accept`. For an explicit HTML
-navigation check use `{ explicit: true }`, which requires an exact range with positive quality.
-
-`IRouteUrls` resolves registered names to origin-relative paths and HTTP methods.
-`IResponseSchemaService` is the kernel's provider port for compiling declared response schemas.
-Named-event clients and servers share `RealtimeEvent`, `parseEventFrame`, `sendEvent` and
-`NO_ACKNOWLEDGEMENT`.
-
-Use the dependency-free `@setu-ts/common/retry-delay` subpath for `retryDelayFor`; the root entry
-continues to export `fullJitterDelay(attempt, initialMs, maxMs, random?)`. The
-`@setu-ts/common/trace-headers` subpath provides the W3C trace and baggage wire codec. Use an
-allowlist for baggage before forwarding it.
-
 ## Installation
 
 ```bash
@@ -380,6 +363,23 @@ See the repository's
 `FieldRedaction` type, the classification table, and the full contract, and
 [`ARCHITECTURE.md`](https://github.com/setu-ts/setu-ts/blob/main/ARCHITECTURE.md) for how this
 package fits the plugin architecture.
+
+## HTTP negotiation, named routes and propagation
+
+Use `parseAcceptHeader` to read media ranges. Invalid quality values remove their range.
+`negotiateMediaType` selects a representation, `acceptsMediaType` tests one representation and
+`respondByAccept` dispatches between handlers and adds `Vary: Accept`. For an explicit HTML
+navigation check use `{ explicit: true }`, which requires an exact range with positive quality.
+
+`IRouteUrls` resolves registered names to origin-relative paths and HTTP methods.
+`IResponseSchemaService` is the kernel's provider port for compiling declared response schemas.
+Named-event clients and servers share `RealtimeEvent`, `parseEventFrame`, `sendEvent` and
+`NO_ACKNOWLEDGEMENT`.
+
+Use the dependency-free `@setu-ts/common/retry-delay` subpath for `retryDelayFor`; the root entry
+continues to export `fullJitterDelay(attempt, initialMs, maxMs, random?)`. The
+`@setu-ts/common/trace-headers` subpath provides the W3C trace and baggage wire codec. Use an
+allowlist for baggage before forwarding it.
 
 ## Exports
 

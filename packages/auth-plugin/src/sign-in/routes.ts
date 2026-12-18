@@ -5,7 +5,7 @@
  * Two routes per provider (`GET <basePath>/<name>/login`,
  * `GET <basePath>/<name>/callback`) and ONE logout for the whole plugin
  * (`POST <basePath>/logout`). Logout is `POST` so the session plugin's form CSRF
- * check applies when configured; the README's logout form therefore carries the
+ * check applies when configured; the logout form in `docs/auth-sign-in.md` carries the
  * CSRF token field, because without it a composition with `csrf` configured
  * answers 403 on every logout.
  *

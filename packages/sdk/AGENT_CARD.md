@@ -11,7 +11,7 @@ const client = createClient({
   baseUrl: "https://api.example.com",
   retry: { limit: 3, delay: 100, backoff: "exponential" },
 });
-const response = await client.request<{ id: string }[]>({ method: "GET", path: "/users" });
+const response = await client.request<{ id: string }[]>({ method: "GET", path: "users" });
 console.log(response.data);
 ```
 

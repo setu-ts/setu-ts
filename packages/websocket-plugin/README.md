@@ -7,20 +7,6 @@ Declare routes with lifecycle handlers, address peers individually or through na
 let the runtime's HTTP adapter perform the RFC 6455 handshake — the same application code runs on
 Node, Deno, Bun, and Cloudflare Workers.
 
-## Named events and acknowledgements
-
-Set `WebSocketHandlers.events` to a record of event names and handlers. A named text frame has
-`{ event, data?, id? }`. When present, the id must be 1–64 printable ASCII characters. It requests
-one acknowledgement with the handler's value or a status and title for an error. A behavior that
-short-circuits without entering the handler suppresses the automatic acknowledgement. Use
-`sendEvent` for an unsolicited server push.
-
-On a route with named event handlers, `onMessage` receives binary and unmatched text frames. A
-malformed request id is dropped before fallback. Without a fallback, binary frames are dropped with
-a debug log when a logger is present. Unhandled requests with valid ids go through the plugin-level
-behavior chain and can receive a 404. Named handlers run with the ingress name `path#event`. Routes
-without an event table keep the raw message path.
-
 ## When to use it
 
 Reach for WebSockets when the **client also sends**: chat, collaborative editing, multiplayer state,
@@ -514,6 +500,20 @@ only on an approved development dataset: counts aggregate every tenant using the
 ## Health
 
 Registers a `websocket` health indicator reporting `{ available, connections, rooms, routes }`.
+
+## Named events and acknowledgements
+
+Set `WebSocketHandlers.events` to a record of event names and handlers. A named text frame has
+`{ event, data?, id? }`. When present, the id must be 1–64 printable ASCII characters. It requests
+one acknowledgement with the handler's value or a status and title for an error. A behavior that
+short-circuits without entering the handler suppresses the automatic acknowledgement. Use
+`sendEvent` for an unsolicited server push.
+
+On a route with named event handlers, `onMessage` receives binary and unmatched text frames. A
+malformed request id is dropped before fallback. Without a fallback, binary frames are dropped with
+a debug log when a logger is present. Unhandled requests with valid ids go through the plugin-level
+behavior chain and can receive a 404. Named handlers run with the ingress name `path#event`. Routes
+without an event table keep the raw message path.
 
 ## Exports
 

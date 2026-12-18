@@ -3,12 +3,6 @@
 GraphQL plugin for the Setu-TS framework. Provides schema-first and code-first GraphQL support over
 the kernel router.
 
-## Response media type
-
-The shared `Accept` parser ignores malformed quality values. The endpoint can send
-`application/graphql-response+json` when the header explicitly names it with positive quality.
-Otherwise it uses `application/json`.
-
 ## Features
 
 - Schema-first construction (SDL + resolver map)
@@ -318,6 +312,12 @@ at least 1: any other value of either is refused when the plugin registers.
   distinct from the `400 INVALID_JSON` a body that was read and was not JSON still gets: a client
   told its JSON is bad re-sends the same oversized document, where one told its body is too large
   does not
+
+## Response media type
+
+The shared `Accept` parser ignores malformed quality values. The endpoint can send
+`application/graphql-response+json` when the header explicitly names it with positive quality.
+Otherwise it uses `application/json`.
 
 ## License
 

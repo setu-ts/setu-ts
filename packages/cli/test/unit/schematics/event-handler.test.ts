@@ -54,6 +54,14 @@ describe('event-handler schematic', () => {
     expect(file.contents).not.toContain('event.payload');
   });
 
+  it('states the delivery contract: logged when a logger exists, dropped silently otherwise', () => {
+    // V13-19: the comment must not claim unconditional logging — EventsPlugin's
+    // default error handler is a silent no-op without a logger.
+    expect(file.contents).toContain(
+      'a handler that throws is logged when a\n * logger is registered, otherwise dropped silently, and the event is not\n * redelivered.',
+    );
+  });
+
   it('emits a zero-parameter factory with a written-out return type', () => {
     // The factory is the single construction site; a written-out return type is
     // required because an inferred one is a JSR slow type.

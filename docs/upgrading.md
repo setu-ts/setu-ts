@@ -248,8 +248,8 @@ what this CLI renders (the heading's version stamp aside); `--strict` fails on i
 member briefs gain a `## Corrections` section and an `llms.txt` pointer, and the full-stack rules
 changed, so those briefs differ and `setu agents --check` exits `1` until `setu agents` rewrites
 them; that command has no silences. Under `setu check` you can instead silence W008 in
-`.setu-ts/check.json`; the [CI recipe](./cli.md#wiring-check-setu-check-and-setu-sync) runs with
-`--strict --no-silence`, so silences do not help there.
+`.setu-ts/check.json`; the [CI recipe](./cli-check.md#wiring-check-setu-check-and-setu-sync) runs
+with `--strict --no-silence`, so silences do not help there.
 
 ### `setu check` and `setu sync` stderr gain two pointer lines
 
@@ -268,6 +268,13 @@ data.
 Every built-in command now refuses `--dir <file>` with a named error and exits `1`. `setu build`,
 `setu client`, `setu credentials init` and `setu commands` exited `2` (a usage error) before, so a
 script checking the code sees `1` now.
+
+### `setu build` refuses a task reference whose file does not exist
+
+**Who:** projects whose build passed with a stale `*.task.ts` reference (`@setu-ts/cli`).
+
+A reference that parses but names no file on disk now refuses the build, naming the file and line.
+Fix or delete the stale path; a build that references existing task files is unaffected.
 
 ### `setu adopt` refuses files it cannot inspect
 
@@ -1811,6 +1818,27 @@ process eviction. Tenant is a string; principal is a non-empty string or null.
   `AuthenticationUnavailableError` (503 with `errorHandler`) instead of 401 — check the key format
   and return `null` to reject it.
 
+### Scoped tokens are confined by default (`confineScopedTokens`)
+
+**Who:** applications whose identity provider stamps every access token with scopes
+(`@setu-ts/auth-plugin`).
+
+A principal whose token carries a `scope` or `scp` claim now fails every role, permission and
+scoped-RBAC check, and reaches only routes guarded by `requireScopes` — issuing a narrow token can
+no longer widen it to its subject's whole role
+([Scoped tokens are confined](../packages/auth-plugin/README.md#scoped-tokens-are-confined)). Move
+those routes to `requireScopes`, sign browsers in with a session, or set
+`confineScopedTokens: false` to restore the 0.12 behaviour. Sessions and tokens without a scope
+claim are unaffected.
+
+### A JWT without `sub` authenticates nothing
+
+**Who:** applications issuing or accepting JWTs (`@setu-ts/auth-plugin`).
+
+The JWT strategy refuses a verified token whose `sub` claim is missing or not a non-empty string:
+the request stays anonymous, so guarded routes answer 401 and `request.user` is absent. Issue tokens
+whose `sub` names the principal.
+
 ### `vector-store` joins `/ready`
 
 **Who:** applications with `VectorStorePlugin` registered, and custom `IVectorStoreAdapter`
@@ -1960,7 +1988,9 @@ its name, while a bare `Blob` is named `blob` by the runtime.
 **Who:** projects using `formFile` (`@setu-ts/validation-plugin`).
 
 Install `zod` (`^4.6.6`) when using `formFile` from `@setu-ts/validation-plugin/zod`. It is an
-optional peer needed only by that subpath.
+optional peer needed only by that subpath. On npm, a project on Zod 3 or below 4.6.6 answers
+`ERESOLVE` instead of installing: upgrade Zod to `^4.6.6`, or install with `--legacy-peer-deps` in a
+project that never imports `@setu-ts/validation-plugin/zod`.
 
 ### `OpenApiCodegenError` refuses unsupported bodies
 
@@ -1988,12 +2018,25 @@ Use `?.`, or check which media type the body lists.
 
 - The generated document lists the errors a route's guards, body validator, rate limiter and
   idempotency middleware answer with, in ascending status order. Run `setu client` once; until you
-  do, `setu client --check` reports drift.
+  do, `setu client --check` reports drift. Regenerated `is<Op>Error` guards match every declared
+  non-2xx status, so branching on one checks `e.status`.
 - Pass `OpenApiPlugin({ deriveErrorResponses: false })` to stop the derived statuses; the ordering
   stays, and a declared 409, 415, 422 or 429 without a description reads by its status name.
 - `createRestApp()` sets `errorSchema: 'rfc9457'` under RFC 9457; `buildRestPlugins()` and
   `createMicroserviceApp()` do not — pass `openapi: { errorSchema: 'rfc9457' }` where an RFC 9457
   `errorHandler` is installed.
+
+### `setu build` refuses a computed worker-task reference
+
+**Who:** projects with worker-pool tasks (`@setu-ts/cli`, `@setu-ts/worker-pool-plugin`).
+
+Only a literal `new URL('./<name>.task.ts', import.meta.url)` is bundled and rewritten. Any other
+expression naming a `.task.ts` path — a template literal, a concatenation, `import.meta.resolve` —
+refuses the build with
+`<file>:<line>: worker task references must use new URL('<relative>.task.ts', import.meta.url).`
+Keep the literal in the call: a path held in a variable builds, and the task is then missing from
+`dist/` at run time
+([Building with `setu build`](../packages/worker-pool-plugin/README.md#building-with-setu-build)).
 
 ### `X-Forwarded-Host` is believed only on opt-in
 
@@ -2078,12 +2121,52 @@ every brief written by an older CLI as stale, so a CI job running it fails on th
   recorded an inspector port it prints the `--inspect=127.0.0.1:<port>` to set in `start:debug`, and
   the `VITE_PORT` lines a full-stack `dev.ts` that does not read it must set.
 
+### A failed boot prints one `Startup failed` line
+
+**Who:** projects created by an older CLI (`@setu-ts/cli`).
+
+<!-- version:history -->
+
+Copy the boot catch the 0.12.0 `main.ts` generates, so a startup failure names the cause without
+dumping error properties that may carry secrets. `boot()` creates and starts the application, and
+`app` stays bound for the shutdown block that follows it:
+
+```typescript
+const app = await boot().catch((error: unknown) => {
+  console.error(`Startup failed: ${describeError(error)}`);
+  return runtime.exit(1);
+});
+```
+
+`describeError` comes from `@setu-ts/common`. The `StartCancelledError` branch a project created now
+also carries is its own Unreleased step,
+[`start()` rejects with `StartCancelledError`](#start-rejects-with-startcancellederror).
+
+### Start scripts carry the runtime's `--env-file` flag
+
+**Who:** projects created by an older CLI, on any runtime (`@setu-ts/cli`).
+
+The generated `start`, `start:dev` and `test` scripts load dotenv themselves; a project created
+earlier adds the flag by hand: Node takes `--env-file-if-exists=<path>`, the project's dotenv path
+(`.env` by default), Bun takes `--env-file` only for a file not named `.env`, Deno takes
+`--env-file=<path>` when the config declares one, and a Workers project takes none.
+
+### The full-stack error handler logs through `describeError`
+
+**Who:** full-stack projects created by an older CLI (`@setu-ts/cli`).
+
+Copy the generated `handleError` in `app/entry.server.tsx`: it returns for an aborted request and
+for a React Router 404, and logs everything else once through the application logger as
+`SSR request failed` — path, request id, `describeError` and a masked stack — instead of a raw stack
+trace on stderr.
+
 ### Deno tooling commands carry `--no-lock`
 
 **Who:** workspace members with Deno tooling tasks (`@setu-ts/cli`).
 
 - Generated `deno run npm:` commands carry `--no-lock` in new projects only; in an existing member,
-  add `--no-lock` to each such task by hand so it stops writing `deno.lock`.
+  add `--no-lock` to each such task by hand so it stops writing `deno.lock`. Then delete `deno.lock`
+  and run `deno install`, so entries for packages the member no longer imports leave the lock.
 - The runtime image no longer pins `@setu-ts/testing`; regenerate the container files with
   `setu workspace ports --reallocate`, which also reassigns ports (see the ports step above).
 
@@ -2463,7 +2546,8 @@ RateLimit: "default";r=99;t=60
 **Who:** projects that register routes (`@setu-ts/cli`).
 
 A project that followed the guide without this change fails `setu check` (E014, E006, E003); the
-layout is in [the CLI guide](cli.md#controllers-and-domain-modules). A flat project switches once:
+layout is in [the CLI guide](cli-generate.md#controllers-and-domain-modules). A flat project
+switches once:
 
 ```bash
 setu g module orders --adopt-controllers

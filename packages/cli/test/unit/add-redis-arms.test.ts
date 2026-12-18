@@ -582,7 +582,7 @@ describe('the messaging shapes of the arm flags', () => {
       "  A custom broker is your own ICustomMessageBroker instance; register MessagingPlugin({ broker: 'custom', instance: <your broker> }) in setu.config.ts.",
     );
     expect(h.logs.join('\n')).toContain(
-      `  See ${siteUrl('packages/messaging-plugin/#writing-a-custom-broker')}`,
+      `  See ${siteUrl('docs/messaging-brokers/#writing-a-custom-broker')}`,
     );
   });
 });

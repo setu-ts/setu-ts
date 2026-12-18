@@ -25,7 +25,7 @@ and fetches nothing. Offered examples are `minimal`, `rest-api`, `mcp-tools` (fr
 `worker-pool`, `graphql-demo`, `grpc`, `microservices` and `realtime`. The Redis-backed smoke checks
 can exit `77` when Redis is unavailable. For `full-stack`, use `--template full-stack`; the other
 excluded examples, including `ai-chat`, need repository scripts or source. See
-[the CLI guide](./cli.md#start-from-an-example) for the flag restrictions.
+[the CLI guide](./cli-scaffolding.md#start-from-an-example) for the flag restrictions.
 
 An example is a teaching project, not a production starting point. Some carry fixed demonstration
 values: `rest-api` signs and verifies its tokens with the fixed `DEMO_JWT_SECRET` in

@@ -232,9 +232,8 @@ function createApplication(options?: ApplicationOptions): Application;
 
 interface ApplicationOptions {
   plugins?: IPlugin[];
-  onError?: (error: Error, ctx: RequestContext) => void;
-  onRequest?: (ctx: RequestContext) => void | Promise<void>;
-  onResponse?: (ctx: RequestContext) => void | Promise<void>;
+  diagnostics?: KernelDiagnosticsOptions;
+  versioning?: VersioningStrategy;
 }
 
 interface Application {
@@ -3086,6 +3085,9 @@ The cursor is opaque and carries a fingerprint of the sort it was minted under, 
 under a different `orderBy` is refused rather than served a silently wrong page. The resolved sort
 always ends in the entity's key columns: over rows sharing a sort value, a walk without that
 tiebreaker silently **loses rows** — measured at four of six against live PostgreSQL and MongoDB.
+Without `orderBy` at all, the resolved sort is the entity's key columns ascending — on the memory
+adapter, random-UUID keys, which are not creation order. Bigtable instead reads row-key order, and
+DynamoDB a `Query`'s sort-key order (a `Scan` has no order).
 
 `ORDER BY` on a `Date` column requires the `Date` arm of the ordered comparison, which is why that
 widening ships alongside. Cloudflare D1 refuses a `Date` by name: SQLite has no date type, so the
@@ -3608,7 +3610,7 @@ precisely because there is no driver output in its body to mask.
 **Driver conditions (since 0.14.0).** `DatabaseService` classifies repository calls, `query()`,
 transaction acquisition and database-specific errors thrown by transaction work. Commit maps only
 server refusal verdicts. The
-[database README](packages/database-plugin/README.md#what-a-driver-condition-returns-to-the-client)
+[database errors guide](./docs/database-errors-health.md#what-a-driver-condition-returns-to-the-client)
 lists the complete signal table. SQLSTATE `40001`/`40P01` are conflicts; other class-40 codes do not
 establish a retry-safe refusal. Numeric codes are backend-specific.
 
@@ -8120,7 +8122,7 @@ construction. No `consumerRetry: false` arm exists. Injected `IRedisStreamsClien
 `([id, fields] | null)[]`, and `xinfo(...args)` returning consumer field/value arrays, plus `xgroup`
 accepting `DELCONSUMER` and returning a number for that command. Redis 6.2 null claims of trimmed
 entries are acknowledged; Redis 7 removes them server-side. Empty race-loser claims are never
-acknowledged. See the [messaging README](packages/messaging-plugin/README.md#redis-streams-recovery)
+acknowledged. See the [messaging brokers guide](./docs/messaging-brokers.md#redis-streams-recovery)
 for defaults, retention, ordering, and command cost.
 
 ### Plugin Options
@@ -9195,7 +9197,7 @@ Pub/Sub uses
 `Promise<boolean | undefined>`. Resolution means true; gRPC 14 means false, 4 means unknown, any
 other numeric code (including 7/16 authorization responses) means true; no numeric code means false.
 An omitted transport probe means unknown. Unknown still reports up. See the
-[per-broker probe table](packages/messaging-plugin/README.md#health-indicator).
+[per-broker probe table](./docs/messaging-brokers.md#health-indicator).
 
 The Kafka, Pub/Sub, RabbitMQ, Redis Streams and NATS plugin arms — and their `KafkaOptions`,
 `PubSubOptions`, `RabbitMqOptions`, `RedisStreamsOptions` and `NatsOptions` shapes — accept
@@ -13420,13 +13422,13 @@ Deno uses file-level format/lint ignores. `--check` compares the same generated 
 writes: 0 current, 1 missing/stale/load failure, with the first differing line for drift. Workspace
 roots refuse with member guidance. `setu add sdk` adds `client` and `client:check` scripts/tasks
 without replacing existing entries or changing `check`. See
-[typed client generation](docs/cli.md#typed-client-setu-client).
+[typed client generation](docs/cli-build.md#typed-client-setu-client).
 
 `setu credentials init [--file <path>] [--key-name <name>] [--dir <path>] [--dry-run]` creates the
 encrypted credentials file `SecretsPlugin({ provider: 'credentials-file' })` reads and writes its
 key into the project's dotenv file (printing it once, only when the project loads none), with the
 `SecretsPlugin` registration line; an existing file is refused and never overwritten. See
-[encrypted credentials](docs/cli.md#encrypted-credentials-setu-credentials-init).
+[encrypted credentials](docs/cli-build.md#encrypted-credentials-setu-credentials-init).
 
 `setu build [--dir <path>] [--dry-run]` checks CLI wiring and bundles one Node project or workspace
 member into dist/main.js and a source map (none with `SETU_SOURCE_MAPS=off`), plus
@@ -13435,7 +13437,7 @@ packages remain external; runtime devDependency imports fail with the importing 
 checks and reports without bundling or writing. Workspace roots and non-Node targets refuse with
 exit 2; build failures exit 1. Generated Node build scripts type-check before invoking this command;
 production start runs the bundle. Use start:dev and start:debug for development. See
-[CLI build](docs/cli.md#production-build-setu-build).
+[CLI build](docs/cli-build.md#production-build-setu-build).
 
 Every socket-target scaffold includes `test/app.test.ts`: it starts the application's own
 composition through `createTestApplication()` from `test/support/app.ts`, checks its smoke-test
@@ -17301,7 +17303,7 @@ slash-prefixed spelling.
 
 | Export                          | Kind | Purpose                                                                                                                                                                                                                                                                                                                                                      |
 | ------------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `ApplicationOptions`            | type | Options for `createApplication` (`{ plugins?: IPlugin[]; diagnostics?: KernelDiagnosticsOptions }`)                                                                                                                                                                                                                                                          |
+| `ApplicationOptions`            | type | Options for `createApplication` (`{ plugins?: IPlugin[]; diagnostics?: KernelDiagnosticsOptions; versioning?: VersioningStrategy }`)                                                                                                                                                                                                                         |
 | `IKernelApplication`            | type | `IApplication` extended with `inject()` for serverless request injection, and `unregister(name)`                                                                                                                                                                                                                                                             |
 | `InjectRequest`                 | type | Synthetic request shape for `inject()` (`{ method, url, headers?, body?, ip?, signal? }` — bytes verbatim with no content-type default, a `Blob` defaulted from its own non-empty `type`, `URLSearchParams` urlencoded-defaulted, plain object and string JSON-defaulted, anything else refused); `signal` becomes `ctx.signal` and the raw request's signal |
 | `InjectResponse`                | type | Response shape returned by `inject()` (`{ statusCode, headers, body, json<T>() }`)                                                                                                                                                                                                                                                                           |

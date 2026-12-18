@@ -2,12 +2,6 @@
 
 Static file serving plugin for the Setu-TS framework.
 
-## Accept negotiation for SPA fallback
-
-The SPA fallback on a missing path requires an explicit `text/html` media range with positive
-quality. A wildcard, `q=0` or an invalid quality value gets a 404 for the missing path. Both
-outcomes append `Accept` to `Vary`.
-
 ## Overview
 
 Provides configurable static file serving with support for:
@@ -154,6 +148,12 @@ The plugin registers a health indicator named `static-files`:
 - `down` when the root is not a directory or stat fails
 - `up` with `data: { fs: false, detail }` when no filesystem is available (e.g., Cloudflare Workers)
   — no route is registered, and `/ready` stays 200
+
+## Accept negotiation for SPA fallback
+
+The SPA fallback on a missing path requires an explicit `text/html` media range with positive
+quality. A wildcard, `q=0` or an invalid quality value gets a 404 for the missing path. Both
+outcomes append `Accept` to `Vary`.
 
 ## Exports
 

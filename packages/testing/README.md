@@ -299,6 +299,9 @@ const res2 = await inject(app, {
   body: { name: 'test' },
 });
 
+// The response headers are a web `Headers`.
+console.log(res.headers.get('content-type'));
+
 // Web Request
 const req = new Request('http://localhost/users', {
   method: 'POST',

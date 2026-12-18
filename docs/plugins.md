@@ -129,7 +129,8 @@ takes `client` and `subscriber`). `ioredis` is then never loaded, and `redis` is
 own dependency, which no Setu-TS package declares. Traces come from `instrumentations.redis` in
 `telemetry-plugin`, on Node only. See
 [Using node-redis](https://github.com/setu-ts/setu-ts/blob/main/packages/common/README.md#using-node-redis-0110)
-and `setu new --redis-client node-redis` in [the CLI guide](./cli.md#choosing-the-redis-client).
+and `setu new --redis-client node-redis` in
+[the CLI guide](./cli-scaffolding.md#choosing-the-redis-client).
 
 ## Tier 1: Core Infrastructure
 

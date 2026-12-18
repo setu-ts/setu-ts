@@ -88,7 +88,7 @@ export function preflight(host: IHostResources, requested?: number): string | un
               : undefined;
   return reason === undefined
     ? undefined
-    : `Local CI runner refused: ${reason}. The standard gates still run without it: ${NORMAL_GATES}. A merge request needs a full ci:local run (CLAUDE.md, "The merge gate, until GitLab CI exists"), so run it on a machine that meets this.`;
+    : `Local CI runner refused: ${reason}. The standard gates still run without it: ${NORMAL_GATES}. Run the full ci:local on a machine that meets this before the push, so the PR's CI run is not the first.`;
 }
 
 /** Prefer Linux's reclaimable available memory, falling back to os.freemem(). */

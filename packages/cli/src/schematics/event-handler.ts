@@ -50,8 +50,9 @@ ${payloadMembers}
 
 /**
  * Decorated event subscriber, registered through the ingress barrel.
- * Delivery is in-process and at-most-once: a handler that throws is logged and
- * the event is not redelivered. Cross-service events belong in messaging-plugin's
+ * Delivery is in-process and at-most-once: a handler that throws is logged when a
+ * logger is registered, otherwise dropped silently, and the event is not
+ * redelivered. Cross-service events belong in messaging-plugin's
  * \`defineIntegrationEvent\`.
  */
 export class ${ingress.pascal}Ingress {
@@ -85,8 +86,9 @@ ${fields === undefined ? "  /** Replace with the event's real payload. */\n  rea
 /**
  * Handles the ${names.kebab} event.
  *
- * Delivery is in-process and at-most-once: a handler that throws is logged and
- * the event is not redelivered. Cross-service events belong in messaging-plugin's
+ * Delivery is in-process and at-most-once: a handler that throws is logged when a
+ * logger is registered, otherwise dropped silently, and the event is not
+ * redelivered. Cross-service events belong in messaging-plugin's
  * \`defineIntegrationEvent\`.
  *
  * Subscribed through the \`${EVENT_HANDLERS_EXPORT}\` barrel in \`src/events/index.ts\`,

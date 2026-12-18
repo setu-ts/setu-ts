@@ -1,6 +1,7 @@
 ---
 import Base from './Base.astro';
 import DocsNavigation from '../components/DocsNavigation.astro';
+import PageToc from '../components/PageToc.astro';
 import SectionNavigation, {
   type SectionNavigationGroup,
 } from '../components/SectionNavigation.astro';
@@ -36,7 +37,7 @@ const editUrl = source
 ---
 
 <Base title={title} description={description}>
-  <div class="docs-shell">
+  <div class:list={['docs-shell', tableOfContents.length > 0 && 'has-toc']}>
     <aside class="docs-sidebar">
       {
         section ? (
@@ -72,25 +73,7 @@ const editUrl = source
         )
       }
         </details>
-        {
-          tableOfContents.length > 0 && (
-          <details class="page-toc">
-            <summary>
-              On this page
-              <span aria-hidden="true">›</span>
-            </summary>
-            <nav aria-label="On this page">
-              <ul>
-                {tableOfContents.map((item) => (
-                  <li class:list={[`toc-level-${item.level}`]}>
-                    <a href={`#${item.id}`}>{item.title}</a>
-                  </li>
-                ))}
-              </ul>
-            </nav>
-          </details>
-          )
-        }
+        {tableOfContents.length > 0 && <PageToc items={tableOfContents} />}
       </div>
       {
         editUrl && (
@@ -113,7 +96,28 @@ const editUrl = source
           </nav>
         )
       }
+      {
+        tableOfContents.length > 0 && (
+          <PageToc items={tableOfContents} variant="page-toc-wide" open />
+        )
+      }
       <slot />
     </div>
+    {
+      tableOfContents.length > 0 && (
+        <aside class="docs-toc">
+          <h2>On this page</h2>
+          <nav aria-label="On this page">
+            <ul>
+              {tableOfContents.map((item) => (
+                <li class:list={[`toc-level-${item.level}`]}>
+                  <a href={`#${item.id}`}>{item.title}</a>
+                </li>
+              ))}
+            </ul>
+          </nav>
+        </aside>
+      )
+    }
   </div>
 </Base>

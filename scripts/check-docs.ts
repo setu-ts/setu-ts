@@ -796,6 +796,34 @@ export function findLongUpgradeSteps(
 }
 
 /**
+ * Headings a package README may place above its Installation section: what the
+ * package is for and what it supports, which a reader needs before installing.
+ */
+const README_LEAD_SECTION =
+  /^(?:overview|why|when to use it|features|runtime support|trust model\b.*|.*\bcompatibility|.*\bversion support)$/i;
+
+/**
+ * Finds the sections a package README places above Installation that a reader
+ * does not need before installing: a feature section added at the top pushes the
+ * install and the first example down the page.
+ *
+ * @param headings - The README's headings, from {@linkcode collectHeadings}
+ * @returns Each misplaced level-2 heading; empty when the README has no
+ *   Installation section
+ */
+export function findSectionsAboveInstallation(
+  headings: readonly { readonly level: number; readonly text: string; readonly line: number }[],
+): readonly { readonly line: number; readonly text: string }[] {
+  const sections = headings.filter((heading) => heading.level === 2);
+  const install = sections.findIndex((heading) => /^install/i.test(heading.text.trim()));
+  if (install === -1) return [];
+  return sections
+    .slice(0, install)
+    .filter((heading) => !README_LEAD_SECTION.test(heading.text.trim()))
+    .map((heading) => ({ line: heading.line, text: heading.text }));
+}
+
+/**
  * Runs every per-document check over one document.
  *
  * @param file - Path used in findings
@@ -896,7 +924,7 @@ export function checkDocument(file: string, source: string): readonly Finding[] 
   // A CHANGELOG entry and an upgrade-guide step are both short by design —
   // `docs/releasing.md`, "Writing the CHANGELOG and the upgrade guide": an
   // entry is one or two sentences, a step is a Who line plus a code pair or a
-  // few bullets, and the reasoning belongs in the merge request description.
+  // few bullets, and the reasoning belongs in the PR description.
   // These two files are the only ones the length rules police; the same text
   // in any other document is prose, not a release record.
   if (file.endsWith('CHANGELOG.md')) {
@@ -906,7 +934,7 @@ export function checkDocument(file: string, source: string): readonly Finding[] 
         line: entry.line,
         message:
           `CHANGELOG entry has ${entry.words} words; the limit is ${CHANGELOG_ENTRY_WORD_LIMIT}. ` +
-          'Keep it to one or two sentences and move the detail to the merge request ' +
+          'Keep it to one or two sentences and move the detail to the PR ' +
           'description (docs/releasing.md, "Writing the CHANGELOG and the upgrade guide").',
       });
     }
@@ -918,8 +946,24 @@ export function checkDocument(file: string, source: string): readonly Finding[] 
         line: step.line,
         message:
           `Upgrade step has ${step.words} words of prose; the limit is ${UPGRADE_STEP_WORD_LIMIT}. ` +
-          'Keep it to a Who line and a code pair or a few bullets, and move the detail to the merge request ' +
+          'Keep it to a Who line and a code pair or a few bullets, and move the detail to the PR ' +
           'description (docs/releasing.md, "Writing the CHANGELOG and the upgrade guide").',
+      });
+    }
+  }
+
+  // A package README opens with what the package is and how to install it; a
+  // feature section above Installation (M150 put one at the top of 28 READMEs)
+  // buries the install and the first example.
+  if (/^packages\/.+\/README\.md$/.test(file.replace(/^\.\//, ''))) {
+    for (const section of findSectionsAboveInstallation(headings)) {
+      findings.push({
+        file,
+        line: section.line,
+        message:
+          `Section "${section.text}" sits above Installation. A package README opens with ` +
+          'what the package is for, then Installation and a first example; move this section ' +
+          'below them.',
       });
     }
   }

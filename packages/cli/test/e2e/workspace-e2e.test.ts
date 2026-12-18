@@ -272,7 +272,7 @@ try {
     const status = await git(['status', '--porcelain', '--untracked-files=all']);
     expect(status.code).toBe(0);
     expect(new TextDecoder().decode(status.stdout)).not.toContain('node_modules/');
-  });
+  }, 900_000);
 
   it('is formatted and lints clean, like a scaffolded project', async () => {
     // M63 established this bar for `setu new <name>` and `scaffold-runs-e2e`

@@ -39,22 +39,23 @@ export async function checkMiddleware(middleware: MiddlewareFunction): Promise<v
 
 ## Behaviour the types do not show
 
-- `autoStart` defaults to true and starts without binding a socket. The plugins arm must include a
-  runtime provider; no plugins are installed implicitly.
-- `createTestApp` returns `IKernelApplication`; `inject` resolves `statusCode`, `headers`, `body`
-  (`string | null`) and `json<T>()`. `stop()` stops plugin workers.
-- Use `autoStart: false` to add global middleware or more plugins before starting.
-- `without` checks every exact plugin name before removing anything; an unknown name throws.
-- `overrideCapability` cannot undo the real provider's registration side effects, and refuses
-  missing or multi-provider capabilities during initialization.
-- Record calls with `fakeMailer()`, `fakeQueue()`, and `fakeNotifier()`.
-- `createMockPlugin` provides a missing capability; alongside a real provider it causes a
-  duplicate-provider startup error.
+- `autoStart` defaults to true and starts without binding a socket; the plugins arm must include a
+  runtime provider, and nothing installs implicitly.
+- `inject` takes the request `body` (string, bytes, `Blob`, `URLSearchParams`, object — no
+  `payload`); `headers` is a web `Headers` (`res.headers.get('x-cache')`), besides `statusCode`,
+  `body` (`string | null`), `json<T>()`. `stop()` stops plugin workers.
+- `autoStart: false` adds global middleware or plugins before starting.
+- `without` checks every exact plugin name; an unknown name throws.
+- `overrideCapability` cannot undo the real provider's registration side effects; refuses missing or
+  multi-provider capabilities at initialization.
+- Record calls with `fakeMailer()`/`fakeQueue()`/`fakeNotifier()`.
+- `createMockPlugin` provides a missing capability; beside a real provider, a duplicate-provider
+  startup error.
 
 ## Other options
 
-- `createTestApp({ plugins })` builds an isolated composition instead of adopting `app`.
-- `overrideProvider` replaces a DI provider; `MockServiceRegistry` and `MockResponse` are doubles.
-- `inject` accepts a URL, request options or web request; `collectStream` reads streaming bodies.
+- `createTestApp({ plugins })` builds an isolated composition, not `app`.
+- `overrideProvider` replaces a DI provider; `MockServiceRegistry`/`MockResponse` are doubles.
+- `inject` takes a URL, request options or web request; `collectStream` reads streams.
 
 <!-- card-allow: json stop -->

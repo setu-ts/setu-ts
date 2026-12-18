@@ -1,6 +1,6 @@
 /**
  * Pins the generated finding catalog: the three hand-kept
- * sources — `FINDING_IDS`, the `docs/cli.md` finding table and the repair
+ * sources — `FINDING_IDS`, the `docs/cli-check.md` finding table and the repair
  * skill's per-id sections — must name the same 28 ids, the committed
  * `findings.json` must equal the generator's output byte for byte, and every
  * parser branch must refuse the drift it exists to catch.
@@ -82,7 +82,7 @@ describe('collectFindingIds', () => {
 });
 
 describe('parseFindingTable', () => {
-  it('reads all 28 rows of the committed docs/cli.md table, cells verbatim', async () => {
+  it('reads all 28 rows of the committed docs/cli-check.md table, cells verbatim', async () => {
     const { tableText } = await realSources();
     const table = parseFindingTable(tableText);
     expect([...table.keys()]).toHaveLength(28);
@@ -230,7 +230,7 @@ describe('buildCatalog over the committed sources', () => {
     const rowless = new Map(table);
     rowless.delete('setu.W002');
     expect(() => buildCatalog({ ids: ALL_IDS, table: rowless, sections })).toThrow(
-      /docs\/cli\.md: no finding table row for `setu\.W002`/,
+      /docs\/cli-check\.md: no finding table row for `setu\.W002`/,
     );
   });
 
@@ -254,7 +254,7 @@ describe('buildCatalog over the committed sources', () => {
       /section `setu\.W999` is not a FINDING_IDS value/,
     );
     expect(() => buildCatalog({ ids: [...ALL_IDS, 'setu.E998'], table, sections })).toThrow(
-      /docs\/cli\.md: no finding table row for `setu\.E998`/,
+      /docs\/cli-check\.md: no finding table row for `setu\.E998`/,
     );
   });
 

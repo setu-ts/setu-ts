@@ -5,7 +5,7 @@
  *
  * All four routes are `POST` with JSON bodies, so with the session plugin's
  * form CSRF configured the browser's `fetch` must send the header token; the
- * README's client snippet does, and the route tests pin both the 403 without
+ * client snippet in `docs/auth-sign-in.md` does, and the route tests pin both the 403 without
  * it and the success with it. The ceremony binds each response to the origin,
  * so a cross-site POST cannot produce a valid assertion — but the CSRF check
  * is still what stops a cross-site POST from running one at all.

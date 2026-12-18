@@ -10,13 +10,27 @@ import { generatorMode } from '../utils/generator-mode.ts';
  * The rooms note a generated route carries above its room code on a Workers
  * project, indented to the route handler's body; on any other runtime the
  * room code renders without it.
+ *
+ * The functional route's callback body sits at ten spaces, the decorated
+ * gateway's method body at four, so the note is rendered at the caller's
+ * indent rather than stored pre-indented.
  */
-const WORKERS_ROOMS_COMMENT = `          // On Workers, a room needs the realtime backplane: register
-          // CloudflarePlugin({ env, durableObject: { binding: 'REALTIME', topic: '<topic>' } })
-          // and export RealtimeBackplaneObject; without it websocket.room() throws
-          // WebSocketRoomsUnavailableError, while single-socket routes keep working
-          // (cloudflare-plugin README, Durable Objects — realtime backplane).
-`;
+const WORKERS_ROOMS_LINES = [
+  '// On Workers, a room needs the realtime backplane: register',
+  "// CloudflarePlugin({ env, durableObject: { binding: 'REALTIME', topic: '<topic>' } })",
+  '// and export RealtimeBackplaneObject; without it websocket.room() throws',
+  '// WebSocketRoomsUnavailableError, while single-socket routes keep working',
+  '// (cloudflare-plugin README, Durable Objects — realtime backplane).',
+] as const;
+
+/**
+ * Renders the Workers rooms note at the room code's indent.
+ *
+ * @param indent - The indentation the note's lines carry
+ * @returns The comment block, one trailing line break included
+ */
+const workersRoomsNote = (indent: string): string =>
+  `${WORKERS_ROOMS_LINES.map((line) => `${indent}${line}`).join('\n')}\n`;
 
 /** Generates a plugin that registers one WebSocket route. */
 export function generateWsRoute(
@@ -25,23 +39,41 @@ export function generateWsRoute(
 ): readonly GeneratedFile[] {
   if (generatorMode(options.plugins) === 'class-based') {
     const ingress = ingressNames(names, 'ws-route');
+    // workerd ties every socket to the request that accepted it, so a room needs
+    // the Durable Object backplane there; another runtime renders none of it.
+    const roomsNote = options.runtime === 'cloudflare-workers' ? workersRoomsNote('    ') : '';
     return [
       {
         path: `${INGRESS_SEAM.dir}/${ingress.kebab}${INGRESS_SEAM.suffix}`,
-        contents: `import type { IWebSocketConnection, WebSocketConnectionContext } from '@setu-ts/common';
-import { Gateway, OnMessage, OnOpen } from '@setu-ts/decorator-plugin';
+        contents: `import { CAPABILITIES } from '@setu-ts/common';
+import type {
+  IWebSocketConnection,
+  IWebSocketService,
+  WebSocketConnectionContext,
+} from '@setu-ts/common';
+import { Gateway, Inject, OnMessage, OnOpen } from '@setu-ts/decorator-plugin';
 
 /** Decorated WebSocket gateway, registered through the ingress barrel. */
 // Authorize the handshake: @Gateway('/ws/${names.kebab}', { guards: [...] })
 @Gateway('/ws/${names.kebab}')
+@Inject(CAPABILITIES.WEBSOCKET)
 export class ${ingress.pascal}Ingress {
+  constructor(private readonly websocket: IWebSocketService) {}
+
   @OnOpen
   open(connection: IWebSocketConnection, context: WebSocketConnectionContext): void {
-    connection.data.set('room', context.query['room'] ?? '${names.kebab}');
+    const room = context.query['room'] ?? '${names.kebab}';
+    connection.data.set('room', room);
+${roomsNote}    this.websocket.room(room).add(connection);
   }
 
   @OnMessage
-  message(_connection: IWebSocketConnection, _data: string | Uint8Array): void {
+  message(connection: IWebSocketConnection, data: string | Uint8Array): void {
+    const room = connection.data.get('room');
+    if (typeof room === 'string') {
+      this.websocket.room(room).broadcast(data, { except: connection });
+      return;
+    }
     // Replace with the route's real frame handling.
   }
 }
@@ -58,7 +90,7 @@ export class ${ingress.pascal}Ingress {
   }
   // workerd ties every socket to the request that accepted it, so a room needs
   // the Durable Object backplane there; another runtime renders none of it.
-  const roomsNote = options.runtime === 'cloudflare-workers' ? WORKERS_ROOMS_COMMENT : '';
+  const roomsNote = options.runtime === 'cloudflare-workers' ? workersRoomsNote('          ') : '';
   const contents = `import { CAPABILITIES } from '@setu-ts/common';
 import type { IPlugin, IPluginContext, IWebSocketService } from '@setu-ts/common';
 

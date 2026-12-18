@@ -1,13 +1,13 @@
-import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import { getSchematic, listSchematics } from '../../../src/schematics/registry.ts';
 import { deriveNames } from '../../../src/utils/names.ts';
 import { options } from './_shared.ts';
+import { CLI_GUIDE, readRepoDocument } from '../../fixtures/cli-guide.ts';
 
 describe('documented schematic tables', () => {
-  for (const document of ['packages/cli/README.md', 'docs/cli.md', 'PUBLIC_API.md']) {
+  for (const document of [CLI_GUIDE, 'PUBLIC_API.md']) {
     it(`${document} lists every registered schematic and only paths that its modes emit`, async () => {
-      const readme = await readFile(new URL(`../../../../../${document}`, import.meta.url), 'utf8');
+      const readme = await readRepoDocument(document);
       const table = readme
         .split('\n')
         .slice(readme.split('\n').findIndex((line) => line.startsWith('| Schematic')));

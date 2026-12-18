@@ -19,7 +19,7 @@ const ALLOWED_GITHUB_KINDS = [
     kind: 'package source documents',
     path: /^packages\/.+\/(?!(?:README|AGENT_CARD)\.md$)[^/]+\.md$/,
   },
-  { kind: 'example source', path: /^apps\/.+\.(?:ts|tsx|json|toml)$/ },
+  { kind: 'example source', path: /^apps\/.+\.(?:ts|tsx|json|toml|sql)$/ },
   { kind: 'infrastructure', path: /^(?:docker|k8s)(?:\/|$)/ },
   { kind: 'repository tooling', path: /^(?:scripts|test)(?:\/|$)/ },
   {

@@ -140,7 +140,7 @@ export function serializeSfString(value: string): string {
  * APPENDS one member: stacking two limiters on one route yields one member per
  * policy rather than one field overwriting the other.
  *
- * Registered globally — the usage below, and the one the README shows — the
+ * Registered globally — the usage below, and the one `docs/auth-limits-events.md` shows — the
  * limiter sees the operational probes too, so
  * {@linkcode RateLimitOptions.exclude} exempts them by default. Widen or
  * narrow that list rather than dropping it: an exhausted bucket that refuses

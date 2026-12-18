@@ -5,12 +5,6 @@ Exception hierarchy, factory functions, error formatters, and the global error-h
 This is a **plain package, not a plugin** — it depends on `@setu-ts/common` only and registers no
 capability. You wire the middleware into the application pipeline yourself.
 
-## HTTP negotiation and response shaping errors
-
-Status 406 has the standard title `Not Acceptable`. With the `rfc9457` or `rfc7807` formatter, a
-negotiation refusal can include Problem Details extensions. Error responses written by
-`errorHandler` bypass a route's success response shaper.
-
 ## Installation
 
 ```typescript
@@ -174,6 +168,12 @@ is how `rateLimitMiddleware` answers `429` as the registered `quota-exceeded` pr
 > alias and `rfc7807Formatter` still emit the status-derived `type`
 > (`https://setu-ts.dev/errors/404`) they always did — a deprecated symbol must not silently change
 > behavior — so upgrading is a deliberate one-word edit. Removal is scheduled for v1.0.0.
+
+## HTTP negotiation and response shaping errors
+
+Status 406 has the standard title `Not Acceptable`. With the `rfc9457` or `rfc7807` formatter, a
+negotiation refusal can include Problem Details extensions. Error responses written by
+`errorHandler` bypass a route's success response shaper.
 
 ## Exports
 
