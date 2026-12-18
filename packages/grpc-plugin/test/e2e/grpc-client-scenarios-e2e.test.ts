@@ -19,9 +19,15 @@ import type { DescService } from '@bufbuild/protobuf';
 import { FileDescriptorProtoSchema, FileDescriptorSetSchema } from '@bufbuild/protobuf/wkt';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { CAPABILITIES, UNPROCESSED_HEADER, UNPROCESSED_SHUTDOWN } from '@setu-ts/common';
-import type { IPlugin, IServiceDiscovery, ITelemetryService } from '@setu-ts/common';
+import type {
+  IPlugin,
+  IResilienceService,
+  IServiceDiscovery,
+  ITelemetryService,
+} from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import type { IKernelApplication } from '@setu-ts/kernel';
+import { ResiliencePlugin } from '@setu-ts/resilience-plugin';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { errorHandler } from '@setu-ts/exceptions';
 import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';
@@ -277,6 +283,71 @@ describeNode.each(['connect', 'grpc', 'grpc-web'] as const)('instance faults on 
     for (let n = 0; n < 4; n++) picked.add((await discovery.pick('billing'))!.id);
     expect([...picked].sort()).toEqual(['live', 'throwing']);
   });
+});
+
+/**
+ * The reproduction for the default-retry defect: the client marks the errors
+ * it rejects with a retry hint derived from the gRPC code, and the resilience
+ * plugin's DEFAULT predicate reads that marker before any status field. A
+ * server answer of `NOT_FOUND` — a permanent caller-visible condition — must
+ * run the server exactly once under `retry: { limit: 3 }`, while
+ * `UNAVAILABLE` must run it the full three times. Both run over real sockets;
+ * the server counts its own invocations, so the assertion is on the wire, not
+ * on the predicate in isolation.
+ */
+describeNode('the default retry policy and gRPC application codes', () => {
+  it.each([
+    { name: 'NotFound', code: Code.NotFound, invocations: 1 },
+    { name: 'Unavailable', code: Code.Unavailable, invocations: 3 },
+  ])(
+    'runs a server throwing $name exactly $invocations time(s) under the default retry',
+    async ({ code, invocations }) => {
+      let served = 0;
+      const throwing = createApplication({
+        plugins: [
+          RuntimePlugin({ http2: true }),
+          GrpcPlugin({
+            basePath: '/grpc',
+            services: [
+              {
+                definition: SVC.echo,
+                implementation: {
+                  echo: () => {
+                    served++;
+                    throw new ConnectError('no such order', code);
+                  },
+                },
+              },
+            ],
+          }),
+        ],
+      });
+      const throwingPort = await unusedPort();
+      await throwing.start({ port: throwingPort, hostname: '127.0.0.1' });
+      apps.push(throwing);
+      const caller = await startCaller([{ id: 'throwing', port: throwingPort }], {
+        // Retain the instance: even the Unavailable sequence's three failures
+        // stay under the five-failure ejection trip, so every attempt reaches
+        // the server and the count is the wire's, not discovery's.
+        ejection: {},
+        extra: [ResiliencePlugin()],
+      });
+      const billing = grpcClient(caller.services, SVC.echo, 'billing') as unknown as Echo;
+      const resilience = caller.services.get<IResilienceService>(CAPABILITIES.RESILIENCE);
+      let caught: unknown;
+      try {
+        await resilience.wrap(() => billing.echo({ message: 'invalid' }), {
+          retry: { limit: 3, delay: 1 },
+        })();
+      } catch (error) {
+        caught = error;
+      }
+      // The rejection is the server's own answer, not a retry artefact.
+      expect(caught).toBeInstanceOf(ConnectError);
+      expect((caught as ConnectError).code).toBe(code);
+      expect(served).toBe(invocations);
+    },
+  );
 });
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));

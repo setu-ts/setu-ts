@@ -54,6 +54,23 @@ it('reads the real wire flag on trailer and JSON errors, never on HTTP-status or
   expect(runtime.isWireError(Object.assign(new Error(), { isWireError: true }))).toBe(false);
 });
 
+it('reads the gRPC code from real Connect errors and nothing from anything else', async () => {
+  // The client marks its rejections with the code this reads, so a plain
+  // `Error` — or anything code-shaped that is not a Connect error — must read
+  // as no code: the rejection then passes through unmarked.
+  const runtime = await loadConnectModule();
+  expect(runtime.errorCode(new ConnectError('no such order', Code.NotFound))).toBe(Code.NotFound);
+  expect(runtime.errorCode(new ConnectError('down', Code.Unavailable))).toBe(Code.Unavailable);
+  expect(runtime.errorCode(new ConnectError('invalid', Code.InvalidArgument))).toBe(
+    Code.InvalidArgument,
+  );
+  expect(runtime.errorCode(new Error('reset'))).toBeUndefined();
+  expect(runtime.errorCode(Object.assign(new Error('code-shaped'), { code: 5 }))).toBeUndefined();
+  expect(runtime.errorCode({ code: 5 })).toBeUndefined();
+  expect(runtime.errorCode(null)).toBeUndefined();
+  expect(runtime.errorCode('down')).toBeUndefined();
+});
+
 /** Records every call the adapter makes into the fake modules. */
 interface Calls {
   createConnectRouter: number;

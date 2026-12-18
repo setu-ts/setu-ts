@@ -254,6 +254,13 @@ export function createFakeConnectRuntime(
     isUnavailable(error: unknown): boolean {
       return error instanceof FakeUnavailableError;
     },
+    // The fake world's Connect errors are the fake runtime's own classes;
+    // anything else — a plain `Error`, a thrown non-object — carries no code.
+    errorCode(error: unknown): number | undefined {
+      return error instanceof FakeUnavailableError || error instanceof FakeResourceExhaustedError
+        ? error.code
+        : undefined;
+    },
     errorMetadata(error: unknown): Headers | undefined {
       return error instanceof FakeUnavailableError || error instanceof FakeResourceExhaustedError
         ? error.metadata

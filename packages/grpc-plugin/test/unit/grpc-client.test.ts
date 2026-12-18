@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Code, ConnectError } from '@connectrpc/connect';
-import { CAPABILITIES, UNPROCESSED_HEADER, UNPROCESSED_SHUTDOWN } from '@setu-ts/common';
+import {
+  CAPABILITIES,
+  UNPROCESSED_HEADER,
+  UNPROCESSED_SHUTDOWN,
+  retryHintOf,
+} from '@setu-ts/common';
 import type {
   GrpcClientOptions,
   GrpcServiceDefinition,
@@ -1565,4 +1570,86 @@ it('does not send or report a resend whose pick consumed the remaining deadline'
   expect(picks).toBe(2);
   expect(sent).toBe(1);
   expect(discovery.reports).toEqual([['first', 'failure']]);
+});
+
+describe('retry-hint marking on the delegate transport', () => {
+  // A URL target: no discovery is consulted, so the transport's own rejection
+  // is the answer the marking sees.
+  const target = 'http://127.0.0.1:1';
+
+  it('marks a rejected Connect error and rethrows the SAME object', async () => {
+    const refusal = new FakeUnavailableError('down');
+    const { clients: c } = clients(
+      {},
+      fakeNode(() => Promise.reject(refusal)),
+    );
+    try {
+      const rejection: unknown = await call(c.client(BILLING, target)).catch((e: unknown) => e);
+      expect(rejection).toBe(refusal);
+      expect(retryHintOf(rejection)).toEqual({ retryable: true });
+    } finally {
+      c.close();
+    }
+  });
+
+  it('marks a rejected stream error the same way', async () => {
+    const refusal = new FakeResourceExhaustedError('calm');
+    const { clients: c } = clients(
+      {},
+      fakeNode(() => Promise.reject(refusal)),
+    );
+    try {
+      const rejection: unknown = await callStream(c.client(BILLING, target)).catch(
+        (e: unknown) => e,
+      );
+      expect(rejection).toBe(refusal);
+      expect(retryHintOf(rejection)).toEqual({ retryable: true });
+    } finally {
+      c.close();
+    }
+  });
+
+  it('leaves a non-Connect rejection unmarked', async () => {
+    const plain = new Error('reset');
+    const { clients: c } = clients(
+      {},
+      fakeNode(() => Promise.reject(plain)),
+    );
+    try {
+      const rejection: unknown = await call(c.client(BILLING, target)).catch((e: unknown) => e);
+      expect(rejection).toBe(plain);
+      expect(retryHintOf(rejection)).toBeUndefined();
+    } finally {
+      c.close();
+    }
+  });
+
+  it('rethrows a frozen Connect error unmarked and unchanged', async () => {
+    // Marking must never replace or lose the call's own error: branding a
+    // frozen error throws TypeError inside the marking, and the original is
+    // rethrown exactly as it arrived — same object, no marker.
+    const frozen = Object.freeze(new FakeUnavailableError('down'));
+    const { clients: c } = clients(
+      {},
+      fakeNode(() => Promise.reject(frozen)),
+    );
+    try {
+      const rejection: unknown = await call(c.client(BILLING, target)).catch((e: unknown) => e);
+      expect(rejection).toBe(frozen);
+      expect(retryHintOf(rejection)).toBeUndefined();
+    } finally {
+      c.close();
+    }
+  });
+
+  it('marks a locally made Unavailable (the closed client) too', async () => {
+    // The marking sits on the promise `#call` returns, so errors the client
+    // builds itself — `runtime.unavailable(...)` — carry the hint as well.
+    const { clients: c } = clients({});
+    const client = c.client(BILLING, target);
+    c.close();
+    const rejection: unknown = await call(client).catch((e: unknown) => e);
+    expect(rejection).toBeInstanceOf(FakeUnavailableError);
+    expect(retryHintOf(rejection)).toEqual({ retryable: true });
+  });
 });

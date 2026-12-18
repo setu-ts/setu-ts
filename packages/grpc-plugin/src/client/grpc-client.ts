@@ -14,6 +14,7 @@ import {
   UNPROCESSED_SHUTDOWN,
   traceHeaders,
   withDeadline,
+  withRetryHint,
 } from '@setu-ts/common';
 import type {
   GrpcClientOptions,
@@ -27,7 +28,12 @@ import type {
 import { DEFAULT_READ_MAX_BYTES } from '../interfaces/index.ts';
 import type { ClientTransportLike, ConnectRuntime } from '../interfaces/connect-runtime.ts';
 import type { ConnectNodeModuleLike, Http2SessionLike } from './connect-node-loader.ts';
-import { callOutcome, isExcessiveLoadReset, isRefusedStream } from './call-outcome.ts';
+import {
+  callOutcome,
+  isExcessiveLoadReset,
+  isRefusedStream,
+  retryableGrpcCode,
+} from './call-outcome.ts';
 import { GrpcExcessiveLoadError } from '../errors/grpc-errors.ts';
 import { findPeerHeaderListLimitError, guardHeaderList } from './header-list-guard.ts';
 
@@ -524,22 +530,24 @@ export class GrpcClients {
           // any instance is picked, so it is never reported against one.
           return Promise.reject(error);
         }
-        return this.#call(
-          target,
-          base,
-          options,
-          true,
-          (transport, timeout, reached) =>
-            transport.unary(
-              method,
-              signal,
-              timeout,
-              traced,
-              input,
-              reached === undefined ? contextValues : attemptContext(contextValues, reached),
-            ),
-          timeoutMs,
-          signal,
+        return this.#markRejection(
+          this.#call(
+            target,
+            base,
+            options,
+            true,
+            (transport, timeout, reached) =>
+              transport.unary(
+                method,
+                signal,
+                timeout,
+                traced,
+                input,
+                reached === undefined ? contextValues : attemptContext(contextValues, reached),
+              ),
+            timeoutMs,
+            signal,
+          ),
         );
       },
       stream: (method, signal, timeoutMs, header, input, contextValues) => {
@@ -551,25 +559,64 @@ export class GrpcClients {
           // any instance is picked, so it is never reported against one.
           return Promise.reject(error);
         }
-        return this.#call(
-          target,
-          base,
-          options,
-          false,
-          (transport, timeout, reached) =>
-            transport.stream(
-              method,
-              signal,
-              timeout,
-              traced,
-              input,
-              reached === undefined ? contextValues : attemptContext(contextValues, reached),
-            ),
-          timeoutMs,
-          signal,
+        return this.#markRejection(
+          this.#call(
+            target,
+            base,
+            options,
+            false,
+            (transport, timeout, reached) =>
+              transport.stream(
+                method,
+                signal,
+                timeout,
+                traced,
+                input,
+                reached === undefined ? contextValues : attemptContext(contextValues, reached),
+              ),
+            timeoutMs,
+            signal,
+          ),
         );
       },
     };
+  }
+
+  /**
+   * Marks the error a call rejects with with a retry hint, so a retry
+   * predicate that reads the marker (`retryHintOf` in `@setu-ts/common`) can
+   * answer from the gRPC code without knowing the code table. Applied to the
+   * promise `#call` returns, so it covers errors the client made itself
+   * (`runtime.unavailable(...)`, `runtime.resourceExhausted(...)`) as well as
+   * ones that came back over the wire.
+   *
+   * When the runtime reports a code for the rejection, the error is branded
+   * with {@linkcode withRetryHint} and the SAME object is rethrown. When it
+   * reports none — a non-Connect error — the rejection passes through
+   * untouched. A frozen error cannot carry the brand, and marking must never
+   * replace or lose the call's own error: when branding throws, the original
+   * is rethrown unmarked.
+   *
+   * Server-streaming errors raised mid-iteration, after `stream()` resolved,
+   * are NOT in scope: only the rejection of the call's own promise is marked.
+   */
+  #markRejection(pending: Promise<unknown>): Promise<unknown> {
+    const { runtime } = this.#deps;
+    return pending.catch((error: unknown) => {
+      const code = runtime.errorCode(error);
+      if (typeof code !== 'number') throw error;
+      // `errorCode` reports a number only for a Connect error, which is an
+      // `Error` — the same narrowing `#attempt` applies to `isUnavailable`'s
+      // answer before it casts.
+      const branded = error as Error;
+      try {
+        withRetryHint(branded, { retryable: retryableGrpcCode(code) });
+      } catch {
+        // The error is frozen and cannot carry the brand. The call's own
+        // error is the answer: rethrow it unmarked rather than losing it.
+      }
+      throw branded;
+    });
   }
 
   /**

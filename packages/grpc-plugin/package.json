@@ -64,6 +64,7 @@
     "@setu-ts/exceptions": "workspace:^",
     "@setu-ts/health-plugin": "workspace:^",
     "@setu-ts/kernel": "workspace:^",
+    "@setu-ts/resilience-plugin": "workspace:^",
     "@setu-ts/runtime": "workspace:^",
     "@setu-ts/service-discovery-plugin": "workspace:^",
     "@types/node": "^24",

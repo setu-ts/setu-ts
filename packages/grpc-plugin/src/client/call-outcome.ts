@@ -48,6 +48,70 @@ export const GRPC_CODE: Readonly<
 /** The enum members Connect accepts after parsing a decimal integer prefix. */
 const GRPC_STATUS_CODES: ReadonlySet<number> = new Set(Object.values(GRPC_CODE));
 
+/**
+ * Whether a gRPC code may be repeated, as connect-es's code→HTTP table read
+ * through the default HTTP retry rule: a 4xx is retried only for 408, 425 and
+ * 429, and a 5xx always.
+ *
+ * The table is the rule's output, one row per code, so a reader can audit it
+ * without re-deriving it:
+ *
+ * | Code                | HTTP | Retried |
+ * | ------------------- | ---- | ------- |
+ * | `Unknown`           | 500  | yes     |
+ * | `DeadlineExceeded`  | 504  | yes     |
+ * | `ResourceExhausted` | 429  | yes     |
+ * | `Unimplemented`     | 501  | yes     |
+ * | `Internal`          | 500  | yes     |
+ * | `Unavailable`       | 503  | yes     |
+ * | `DataLoss`          | 500  | yes     |
+ * | `Canceled`          | 499  | no      |
+ * | `InvalidArgument`   | 400  | no      |
+ * | `NotFound`          | 404  | no      |
+ * | `AlreadyExists`     | 409  | no      |
+ * | `PermissionDenied`  | 403  | no      |
+ * | `FailedPrecondition`| 400  | no      |
+ * | `Aborted`           | 409  | no      |
+ * | `OutOfRange`        | 400  | no      |
+ * | `Unauthenticated`   | 401  | no      |
+ *
+ * `Internal` stays retryable: Connect raises it for a status it could not
+ * decode ("invalid grpc-status"), which is a transport fault, not a server
+ * answer — the same reading {@linkcode callOutcome} gives it.
+ */
+const RETRYABLE_BY_GRPC_CODE: ReadonlyMap<number, boolean> = new Map([
+  [GRPC_CODE.Unknown, true],
+  [GRPC_CODE.DeadlineExceeded, true],
+  [GRPC_CODE.ResourceExhausted, true],
+  [GRPC_CODE.Unimplemented, true],
+  [GRPC_CODE.Internal, true],
+  [GRPC_CODE.Unavailable, true],
+  [GRPC_CODE.DataLoss, true],
+  [GRPC_CODE.Canceled, false],
+  [GRPC_CODE.InvalidArgument, false],
+  [GRPC_CODE.NotFound, false],
+  [GRPC_CODE.AlreadyExists, false],
+  [GRPC_CODE.PermissionDenied, false],
+  [GRPC_CODE.FailedPrecondition, false],
+  [GRPC_CODE.Aborted, false],
+  [GRPC_CODE.OutOfRange, false],
+  [GRPC_CODE.Unauthenticated, false],
+]);
+
+/**
+ * Whether a gRPC code may be repeated: connect-es's code→HTTP table followed
+ * by the default HTTP rule (a 4xx is retried only for 408, 425 and 429, a 5xx
+ * always). A number outside the sixteen codes has NO OPINION and reads
+ * `true` — the same answer an unmarked error gets today, so an unknown code
+ * keeps the pre-existing behaviour rather than inventing a refusal.
+ *
+ * @param code - The gRPC code a Connect error carries
+ * @returns Whether the default retry predicate may make another attempt
+ */
+export function retryableGrpcCode(code: number): boolean {
+  return RETRYABLE_BY_GRPC_CODE.get(code) ?? true;
+}
+
 const FAILURE_CODES: ReadonlySet<number> = new Set([
   GRPC_CODE.Unavailable,
   GRPC_CODE.Unimplemented,
