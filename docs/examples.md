@@ -62,11 +62,11 @@ once from the repository root with `pnpm exec tsc -b` in a fresh clone. The othe
 scripts run with `tsx`.
 
 Most apps listen on port `3000` unless you pass a port, but three do not: `graphql-demo` defaults to
-`4000`, `grpc` to `5000`, and `static-site` to `8000` — and seven others read the `PORT` environment
+`4000`, `grpc` to `5000`, and `static-site` to `8000` — and eight others read the `PORT` environment
 variable instead of the positional port: `accounts`, `ai-chat`, `data-retention`, `durable-agent`,
-`full-stack`, `mcp-tools` and `semantic-search`. Four apps' `start` scripts do not serve: `cqrs`,
-`cqrs-decorators` and `microservices` print a result and exit, and `cloudflare`'s prints how to run
-the Worker with Wrangler.
+`full-stack`, `mcp-tools`, `semantic-search` and `webhooks`. Four apps' `start` scripts do not
+serve: `cqrs`, `cqrs-decorators` and `microservices` print a result and exit, and `cloudflare`'s
+prints how to run the Worker with Wrangler.
 
 ## How every example is laid out
 
