@@ -455,6 +455,107 @@ describe('workspace brief and member walks surface filesystem failures', () => {
     expect(h.error.lines).toEqual([linkMessage]);
   });
 
+  it.each([[['check']], [['check', '--json']]])(
+    'fails %j when the manifest is deleted after the members were read, in a root with no workspaces key',
+    async (argv) => {
+      const h = harness(() => undefined);
+      // Without the manifest this root no longer classifies as a workspace, so
+      // the root pass must keep the first pass's classification, not re-detect.
+      await h.fs.writeFile('/ws/package.json', new TextEncoder().encode('{}'));
+      await h.fs.writeFile(
+        manifest,
+        new TextEncoder().encode('{"version":2,"runtime":"node","basePort":3000,"members":[]}'),
+      );
+      const read = h.fs.readRegularFile;
+      h.fs.readRegularFile = async (path, maxBytes) => {
+        const bytes = await read(path, maxBytes);
+        if (path === manifest) await h.fs.rm(manifest);
+        return bytes;
+      };
+      await expect(h.run(argv)).resolves.toBe(1);
+      expect(h.error.lines).toEqual([`Cannot read ${manifest}: absent`]);
+      if (argv.includes('--json'))
+        expect(JSON.parse(h.log.lines.at(-1)!)).toEqual({ version: 1, projects: [] });
+    },
+  );
+
+  it.each([[['sync']], [['sync', '--dry-run']]])(
+    'fails %j when the manifest is deleted after the members were read, in a root with no workspaces key',
+    async (argv) => {
+      // As for check: the root pass keeps the member pass's classification, so
+      // the root's managed files are never skipped by a silent exit 0. sync
+      // reads the manifest before the member pass too (its link check), so the
+      // deletion follows the second-to-last read, the member pass's.
+      const empty = new TextEncoder().encode(
+        '{"version":2,"runtime":"node","basePort":3000,"members":[]}',
+      );
+      let reads = 0;
+      const clean = harness((read) => {
+        reads = read;
+        return undefined;
+      });
+      await clean.fs.writeFile('/ws/package.json', new TextEncoder().encode('{}'));
+      await clean.fs.writeFile(manifest, empty);
+      await expect(clean.run(argv)).resolves.toBe(0);
+      expect(reads).toBeGreaterThan(1);
+      let seen = 0;
+      const h = harness(() => undefined);
+      await h.fs.writeFile('/ws/package.json', new TextEncoder().encode('{}'));
+      await h.fs.writeFile(manifest, empty);
+      const read = h.fs.readRegularFile;
+      h.fs.readRegularFile = async (path, maxBytes) => {
+        const bytes = await read(path, maxBytes);
+        if (path === manifest && ++seen === reads - 1) await h.fs.rm(manifest);
+        return bytes;
+      };
+      await expect(h.run(argv)).resolves.toBe(1);
+      expect(h.error.lines).toEqual([`Cannot read ${manifest}: absent`]);
+    },
+  );
+
+  it.each([[['sync']], [['sync', '--dry-run']]])(
+    'names the refusal when %j finds the manifest refused after the members were read',
+    async (argv) => {
+      // Every earlier read (the link check, the member pass) succeeds, so
+      // nothing reported the manifest yet: the root pass, the last read, must
+      // name the refusal rather than exit 1 without a word.
+      const empty = new TextEncoder().encode(
+        '{"version":2,"runtime":"node","basePort":3000,"members":[]}',
+      );
+      let reads = 0;
+      const clean = harness((read) => {
+        reads = read;
+        return undefined;
+      });
+      await clean.fs.writeFile(manifest, empty);
+      await expect(clean.run(argv)).resolves.toBe(0);
+      expect(reads).toBeGreaterThan(1);
+      const h = harness((read) =>
+        read === reads ? new Error(`${manifest}: ${linkReason}`) : undefined,
+      );
+      await h.fs.writeFile(manifest, empty);
+      await expect(h.run(argv)).resolves.toBe(1);
+      expect(h.error.lines).toEqual([linkMessage]);
+    },
+  );
+
+  it.each([[['sync']], [['sync', '--dry-run']]])(
+    'reports a manifest %j refuses in the member pass once, as check does',
+    async (argv) => {
+      // Malformed JSON passes the link check and is refused by the member pass;
+      // the root pass must not read and report it a second time.
+      const malformed = new TextEncoder().encode('{ not json');
+      const checked = harness(() => undefined);
+      await checked.fs.writeFile(manifest, malformed);
+      await expect(checked.run(['check'])).resolves.toBe(1);
+      expect(checked.error.lines.length).toBeGreaterThan(0);
+      const h = harness(() => undefined);
+      await h.fs.writeFile(manifest, malformed);
+      await expect(h.run(argv)).resolves.toBe(1);
+      expect(h.error.lines).toEqual(checked.error.lines);
+    },
+  );
+
   it('reports a workspace root EACCES once when the first check pass cannot read it', async () => {
     const h = harness(() => denied);
     await expect(h.run(['check'])).resolves.toBe(1);
