@@ -42,7 +42,7 @@ interface DrizzleRow {
  * The table name is unique per run, so a case never adopts, empties or drops
  * a pre-existing table in whatever database `POSTGRES_URL` names.
  */
-const tableName = `m151_stamps_${crypto.randomUUID().replaceAll('-', '')}`;
+const tableName = `write_stamps_${crypto.randomUUID().replaceAll('-', '')}`;
 const table = pgTable(tableName, {
   id: text('id').primaryKey(),
   note: text('note'),
@@ -135,7 +135,7 @@ describe('write stamps over live PostgreSQL (guarded)', () => {
       // The fixture's `AuditEvent` model carries `createdAt` and no
       // `updatedAt` and no `*By` columns: the update timestamp is disabled
       // and the actor fields stay off, so only `createdAt` is stamped.
-      const run = `m151_${crypto.randomUUID().replaceAll('-', '')}`;
+      const run = `write_stamps_run_${crypto.randomUUID().replaceAll('-', '')}`;
       const id = `row-${run}`;
       let clock = FIXED_NOW;
       const service = new DatabaseService(

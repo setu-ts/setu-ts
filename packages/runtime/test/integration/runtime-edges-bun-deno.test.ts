@@ -215,15 +215,11 @@ describe.runIf(installed('bun'))('Bun chosen DNS servers', () => {
     try {
       silent = await startDnsServer({ silent: true });
       const silentServer = silent.server;
-      await mkdir(resolve(root, '.tmp/runtime-edge-server'), { recursive: true });
-      await build({
-        entryPoints: [resolve(root, 'packages/runtime/test/fixtures/bun-dns-child.ts')],
-        outfile: childFile,
-        bundle: true,
-        platform: 'node',
-        format: 'esm',
-        logLevel: 'silent',
-      });
+      // `@setu-ts/*` from source: a fresh checkout has no built `dist/`.
+      await bundleWithSources(
+        resolve(root, 'packages/runtime/test/fixtures/bun-dns-child.ts'),
+        childFile,
+      );
       const output = await new Promise<string>((resolveOutput, reject) => {
         const child = spawn('bun', [childFile, server.server, silentServer], {
           stdio: ['ignore', 'pipe', 'pipe'],

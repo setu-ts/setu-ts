@@ -531,6 +531,7 @@ interface IRuntimeServices {
   readonly workers?: IWorkerHost;
   readonly dns?: IDnsResolver;
   createDnsResolver?(options: DnsResolverOptions): IDnsResolver;
+  createGuardedFetch?(options?: GuardedFetchOptions): GuardedFetch;
   onSignal?(signal: RuntimeSignal, handler: () => void): void;
   onFatalError?(handler: (error: unknown, origin: FatalErrorOrigin) => void): () => void;
   waitUntil?(promise: Promise<unknown>): void;
@@ -545,6 +546,16 @@ interface IAsyncContext<T> {
 interface DnsResolverOptions {
   readonly servers: readonly string[];
   readonly timeoutMs: number;
+}
+
+type GuardedFetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+
+interface GuardedFetchOptions {
+  readonly trustedOrigins?: readonly string[];
+  readonly timeoutMs?: number;
+  readonly maxResponseBytes?: number;
+  readonly maxRequestBytes?: number;
+  readonly resolver?: IDnsResolver;
 }
 ```
 
@@ -570,6 +581,13 @@ absent on Cloudflare Workers.
 servers and bounds each whole lookup by a positive `timeoutMs` (zero leaves only the runtime's own
 timeout); invalid options throw `RangeError`. Node, Bun and Deno provide it; it is absent on
 Cloudflare Workers.
+
+`createGuardedFetch` (since 0.14.0) returns a `GuardedFetch` — a `fetch`-compatible function for
+URLs a user or tenant supplied — that refuses internal addresses at the moment the socket picks its
+address, refuses IP-literal targets before connecting, refuses redirects, and bounds every call in
+time, request size and response size. Node, Bun and Deno provide it; Cloudflare Workers omit it —
+their platform refuses private, loopback and link-local targets itself. See
+[Outbound requests to user-supplied URLs](./outbound-requests.md) for the full contract.
 
 `createAsyncContext` (since 0.14.0) returns a new async context: `run(value, fn)` makes `value` what
 `get()` returns inside `fn` and everything it awaits or schedules. Every runtime adapter provides it

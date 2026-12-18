@@ -139,6 +139,13 @@
         "signature": "createDnsResolver?(options:DnsResolverOptions):IDnsResolver"
       },
       {
+        "kind": "method",
+        "name": "createGuardedFetch",
+        "optional": true,
+        "readonly": false,
+        "signature": "createGuardedFetch?(options?:GuardedFetchOptions):GuardedFetch"
+      },
+      {
         "kind": "property",
         "name": "dns",
         "readonly": true,

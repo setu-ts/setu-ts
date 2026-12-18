@@ -188,6 +188,14 @@ describe('cf-runtime | omitted optional services', () => {
     expect('fs' in services).toBe(false);
     expect('workers' in services).toBe(false);
   });
+
+  it('omits createGuardedFetch entirely — the platform has no socket lookup', () => {
+    const services = createCloudflareRuntimeServices();
+    // Asserted as an ABSENT KEY, not a no-op: the guarded fetch refuses
+    // internal addresses inside `lookup`, and Workers has no hook there.
+    // A silent no-op would look like a working guard that never checks.
+    expect('createGuardedFetch' in services).toBe(false);
+  });
 });
 
 // ---------------------------------------------------------------------------

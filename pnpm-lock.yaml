@@ -1426,6 +1426,70 @@ importers:
         specifier: ^4.20.6
         version: 4.23.15
 
+  apps/webhooks:
+    dependencies:
+      '@setu-ts/common':
+        specifier: workspace:^
+        version: link:../../packages/common
+      '@setu-ts/config-plugin':
+        specifier: workspace:^
+        version: link:../../packages/config-plugin
+      '@setu-ts/database-plugin':
+        specifier: workspace:^
+        version: link:../../packages/database-plugin
+      '@setu-ts/exceptions':
+        specifier: workspace:^
+        version: link:../../packages/exceptions
+      '@setu-ts/idempotency-plugin':
+        specifier: workspace:^
+        version: link:../../packages/idempotency-plugin
+      '@setu-ts/kernel':
+        specifier: workspace:^
+        version: link:../../packages/kernel
+      '@setu-ts/logger-plugin':
+        specifier: workspace:^
+        version: link:../../packages/logger-plugin
+      '@setu-ts/messaging-plugin':
+        specifier: workspace:^
+        version: link:../../packages/messaging-plugin
+      '@setu-ts/multi-tenancy-plugin':
+        specifier: workspace:^
+        version: link:../../packages/multi-tenancy-plugin
+      '@setu-ts/queue-plugin':
+        specifier: workspace:^
+        version: link:../../packages/queue-plugin
+      '@setu-ts/runtime':
+        specifier: workspace:^
+        version: link:../../packages/runtime
+      '@setu-ts/scheduler-plugin':
+        specifier: workspace:^
+        version: link:../../packages/scheduler-plugin
+      '@setu-ts/secrets-plugin':
+        specifier: workspace:^
+        version: link:../../packages/secrets-plugin
+      '@setu-ts/validation-plugin':
+        specifier: workspace:^
+        version: link:../../packages/validation-plugin
+      pino:
+        specifier: 10.x
+        version: 10.4.0
+      standardwebhooks:
+        specifier: 1.4.2
+        version: 1.4.2
+      tsx:
+        specifier: ^4.20.6
+        version: 4.23.15
+      zod:
+        specifier: ^4.6.6
+        version: 4.6.7
+    devDependencies:
+      '@setu-ts/testing':
+        specifier: workspace:^
+        version: link:../../packages/testing
+      '@types/node':
+        specifier: ^24.0.0
+        version: 24.19.2
+
   apps/worker-pool:
     dependencies:
       '@setu-ts/common':
@@ -3026,6 +3090,9 @@ importers:
       '@setu-ts/common':
         specifier: workspace:^
         version: link:../common
+      ipaddr.js:
+        specifier: ^2.5.0
+        version: 2.5.0
     devDependencies:
       '@setu-ts/cache-plugin':
         specifier: workspace:^
@@ -8132,6 +8199,10 @@ packages:
     resolution: {integrity: sha512-ehuGcf94bQXhfagULNXrJdfnWO38v070jxSx/qE87Kjzmu2fU7ro5EFAb+OPituLqgfyuQaym5DlrNydW2sJ9A==}
     engines: {node: '>=12.22.0'}
 
+  ipaddr.js@2.5.0:
+    resolution: {integrity: sha512-aq+t5NAc+cS6rZQQVWC2x98CPqGtKKTMDd4Gaodv0wShnItdKg/51djkGJ1hqH+Oy0ivDftCbSLCQob8zso01w==}
+    engines: {node: '>= 10'}
+
   is-arguments@1.2.0:
     resolution: {integrity: sha512-7bVbi0huj/wrIAOzb8U1aszg9kdi3KN/CyU19CTI7tAoZYEZoL9yCDXpbXN+uPsuWnP02cyug1gleqq+TU+YCA==}
     engines: {node: '>= 0.4'}
@@ -9221,6 +9292,9 @@ packages:
 
   standard-as-callback@2.1.0:
     resolution: {integrity: sha512-qoRRSyROncaz1z0mvYqIE4lCd9p2R90i6GxW3uZv5ucSu8tU7B5HXUP1gG8pVZsYNVaXjk8ClXHPttLyxAL48A==}
+
+  standardwebhooks@1.4.2:
+    resolution: {integrity: sha512-o+vfJtMhDfyEYh9d8qdPcr4OWN7uhru7CARM+sGaGtvc4c8+Sc/tCCFIsixuZK+lGFexM1TRXY4rAKUe7QUHbA==}
 
   std-env@3.10.0:
     resolution: {integrity: sha512-5GS12FdOZNliM5mAOxFRg7Ir0pWz8MdpYm6AY6VPkGpbA7ZzmbzNcBJQ0GPvvyWgcY7QAhCgf9Uy89I03faLkg==}
@@ -14506,6 +14580,8 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
+  ipaddr.js@2.5.0: {}
+
   is-arguments@1.2.0:
     dependencies:
       call-bound: 1.0.4
@@ -15566,6 +15642,8 @@ snapshots:
     optional: true
 
   standard-as-callback@2.1.0: {}
+
+  standardwebhooks@1.4.2: {}
 
   std-env@3.10.0: {}
 

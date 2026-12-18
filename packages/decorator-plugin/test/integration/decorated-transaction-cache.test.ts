@@ -114,7 +114,7 @@ describe('@CacheEvict inside @Transactional', () => {
     metadataStore.clear();
     // The custom store arm hands the plugin a store this test owns, so the
     // spy counts BOTH deletes: the immediate one and the follow-up.
-    const store = new MemoryStore('m151:evict:');
+    const store = new MemoryStore('decorated_tx_evict:');
     const deleteSpy = vi.spyOn(store, 'delete');
 
     @Injectable({ token: 'evicting-pipeline' })
