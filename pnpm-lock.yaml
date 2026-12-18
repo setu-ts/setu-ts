@@ -504,6 +504,27 @@ importers:
         specifier: ^4.20.6
         version: 4.23.15
 
+  apps/cqrs-decorators:
+    dependencies:
+      '@setu-ts/common':
+        specifier: workspace:^
+        version: link:../../packages/common
+      '@setu-ts/cqrs-plugin':
+        specifier: workspace:^
+        version: link:../../packages/cqrs-plugin
+      '@setu-ts/decorator-plugin':
+        specifier: workspace:^
+        version: link:../../packages/decorator-plugin
+      '@setu-ts/kernel':
+        specifier: workspace:^
+        version: link:../../packages/kernel
+      '@setu-ts/runtime':
+        specifier: workspace:^
+        version: link:../../packages/runtime
+      tsx:
+        specifier: ^4.20.6
+        version: 4.23.15
+
   apps/data-retention:
     dependencies:
       '@setu-ts/audit-plugin':
@@ -1405,6 +1426,37 @@ importers:
         specifier: ~4.153.0
         version: 4.153.0(@types/node@24.19.2)
 
+  apps/realtime-clients-decorators:
+    dependencies:
+      '@setu-ts/common':
+        specifier: workspace:^
+        version: link:../../packages/common
+      '@setu-ts/decorator-plugin':
+        specifier: workspace:^
+        version: link:../../packages/decorator-plugin
+      '@setu-ts/kernel':
+        specifier: workspace:^
+        version: link:../../packages/kernel
+      '@setu-ts/runtime':
+        specifier: workspace:^
+        version: link:../../packages/runtime
+      '@setu-ts/sdk':
+        specifier: workspace:^
+        version: link:../../packages/sdk
+      '@setu-ts/sse-plugin':
+        specifier: workspace:^
+        version: link:../../packages/sse-plugin
+      '@setu-ts/websocket-plugin':
+        specifier: workspace:^
+        version: link:../../packages/websocket-plugin
+      tsx:
+        specifier: ^4.20.6
+        version: 4.23.15
+    devDependencies:
+      wrangler:
+        specifier: ~4.153.0
+        version: 4.153.0(@types/node@24.19.2)
+
   apps/rest-api:
     dependencies:
       '@setu-ts/auth-plugin':
@@ -1413,6 +1465,42 @@ importers:
       '@setu-ts/common':
         specifier: workspace:^
         version: link:../../packages/common
+      '@setu-ts/exceptions':
+        specifier: workspace:^
+        version: link:../../packages/exceptions
+      '@setu-ts/kernel':
+        specifier: workspace:^
+        version: link:../../packages/kernel
+      '@setu-ts/rest-starter':
+        specifier: workspace:^
+        version: link:../../packages/starters/rest-starter
+      '@setu-ts/runtime':
+        specifier: workspace:^
+        version: link:../../packages/runtime
+      '@setu-ts/validation-plugin':
+        specifier: workspace:^
+        version: link:../../packages/validation-plugin
+      swagger-ui-dist:
+        specifier: ^5
+        version: 5.33.3
+      tsx:
+        specifier: ^4.20.6
+        version: 4.23.15
+      zod:
+        specifier: ^4.6.6
+        version: 4.6.7
+
+  apps/rest-api-decorators:
+    dependencies:
+      '@setu-ts/auth-plugin':
+        specifier: workspace:^
+        version: link:../../packages/auth-plugin
+      '@setu-ts/common':
+        specifier: workspace:^
+        version: link:../../packages/common
+      '@setu-ts/decorator-plugin':
+        specifier: workspace:^
+        version: link:../../packages/decorator-plugin
       '@setu-ts/exceptions':
         specifier: workspace:^
         version: link:../../packages/exceptions
