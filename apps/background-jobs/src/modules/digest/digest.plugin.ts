@@ -77,7 +77,7 @@ export function DigestPlugin(options: DigestPluginOptions): IPlugin {
           log.recordReminder({
             importId: reminder.importId,
             publishedAt: reminder.publishedAt,
-            deliveredAt: ctx.runtime.now(),
+            deliveredAt: ctx.runtime.hrtime(),
           });
         });
 

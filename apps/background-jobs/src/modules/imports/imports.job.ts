@@ -67,8 +67,8 @@ export interface ImportReminder {
   /** The owner to remind. */
   readonly owner: string;
   /**
-   * When the import published it, on the runtime clock. The broker arms its
-   * delay after this reading, so a delivery earlier than `publishedAt +
+   * When the import published it, on the runtime's monotonic clock
+   * (`hrtime()`). The broker arms its delay after this reading, so a delivery earlier than `publishedAt +
    * delayMs` would mean the delay was not honoured.
    */
   readonly publishedAt: number;
@@ -128,7 +128,7 @@ export function createImportProcessor(
         });
         await broker.publish<ImportReminder>(
           IMPORT_REMINDER_TOPIC,
-          { importId: job.id, owner: data.owner, publishedAt: runtime.now() },
+          { importId: job.id, owner: data.owner, publishedAt: runtime.hrtime() },
           { delayMs: REMINDER_DELAY_MS },
         );
         await notifier.send({

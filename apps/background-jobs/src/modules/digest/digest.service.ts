@@ -25,9 +25,9 @@ export interface DigestBatch {
 export interface ReminderEvent {
   /** The import it belongs to. */
   readonly importId: string;
-  /** When the import published it, on the runtime clock. */
+  /** When the import published it, on the runtime's monotonic clock. */
   readonly publishedAt: number;
-  /** When the broker delivered it, on the runtime clock. */
+  /** When the broker delivered it, on the runtime's monotonic clock. */
   readonly deliveredAt: number;
 }
 

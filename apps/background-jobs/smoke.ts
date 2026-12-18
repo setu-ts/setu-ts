@@ -360,9 +360,11 @@ describe('background jobs example', () => {
       assert.ok(reminder !== undefined);
 
       // publishedAt is read before the broker arms the delay, so an earlier
-      // delivery would mean the delay was not honoured.
+      // delivery would mean the delay was not honoured. Both readings are
+      // monotonic; the 1 ms allowance covers the timer firing on its own
+      // millisecond-truncated loop clock.
       assert.ok(
-        reminder.deliveredAt - reminder.publishedAt >= REMINDER_DELAY_MS,
+        reminder.deliveredAt - reminder.publishedAt >= REMINDER_DELAY_MS - 1,
         `delivered at ${reminder.deliveredAt} after publishing at ${reminder.publishedAt}`,
       );
     });
