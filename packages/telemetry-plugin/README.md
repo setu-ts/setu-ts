@@ -26,20 +26,6 @@ has a `pg`, `mysql2` or `mongodb` driver, that driver's instrumentation. See
 An application that also uses `@google-cloud/bigtable` must list `@opentelemetry/resources@^3.1.2`
 itself because Bigtable pulls version 1; the CLI writes this pin.
 
-## Parent-based sampling and baggage
-
-The built-in sampler applies `sampling.ratio` to roots. A child follows its parent's sampled
-decision, including a remote parent's decision. Set `sampling.parentBased: false` to restore the
-bare sampler. A public-facing service should strip or regenerate an inbound `traceparent` at its
-edge proxy: the ratio sampler decides by trace id, so a caller who chooses the trace id can force
-sampling either way.
-
-Baggage is opt-in. Set `baggage: { keys: ['region'] }` to accept and propagate that key, or supply a
-key predicate. With `copyToSpans: true`, the plugin adds accepted entries to request spans after
-applying the configured `redaction` policy. Without a policy it warns once at registration and
-continues propagating baggage without adding span attributes. Outbound instrumentation can read
-accepted entries through `ITelemetryService.activeBaggage` when the provider supports it.
-
 ## Installation
 
 | Feature                                               | Optional peer packages loaded                                                 |
@@ -281,6 +267,20 @@ an exporter it answers `unsupported` with the fixed coverage reason. Sampling, c
 and export behavior are unchanged. See
 [PUBLIC_API.md](https://github.com/setu-ts/setu-ts/blob/main/PUBLIC_API.md#telemetry-setu-tstelemetry-plugin)
 and `docs/diagnostics-protocol.md`.
+
+## Parent-based sampling and baggage
+
+The built-in sampler applies `sampling.ratio` to roots. A child follows its parent's sampled
+decision, including a remote parent's decision. Set `sampling.parentBased: false` to restore the
+bare sampler. A public-facing service should strip or regenerate an inbound `traceparent` at its
+edge proxy: the ratio sampler decides by trace id, so a caller who chooses the trace id can force
+sampling either way.
+
+Baggage is opt-in. Set `baggage: { keys: ['region'] }` to accept and propagate that key, or supply a
+key predicate. With `copyToSpans: true`, the plugin adds accepted entries to request spans after
+applying the configured `redaction` policy. Without a policy it warns once at registration and
+continues propagating baggage without adding span attributes. Outbound instrumentation can read
+accepted entries through `ITelemetryService.activeBaggage` when the provider supports it.
 
 ## Exports
 

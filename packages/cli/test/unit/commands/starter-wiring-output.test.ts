@@ -461,7 +461,7 @@ it('keeps the full-stack password sign-in recipe after writing the auth arm', as
   expect(h.fs.read(CONFIG_PATH)).toContain('auth: { jwt: {}, rbac: { roles: {} } },');
   const out = h.out.join('\n');
   expect(out).toContain(
-    `  The full-stack password sign-in recipe: ${siteUrl('packages/auth-plugin/#in-the-full-stack-template')}`,
+    `  The full-stack password sign-in recipe: ${siteUrl('docs/auth-sign-in/#in-the-full-stack-template')}`,
   );
   expect(out).toContain(
     '  Its arm: auth: { signIn: { providers: [] }, local: { verify: (email, password, request) => <your credential check> } }',

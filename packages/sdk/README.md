@@ -10,68 +10,6 @@ library with no dependency on `kernel`, `runtime`, or any plugin. Its imports fr
 use the type layer and the dependency-free `breaker-window`, `retry-delay` and `trace-headers`
 subpaths.
 
-## Realtime events, acknowledgements and retry timing
-
-Call `client.emit(event, data)` once the socket is open for a fire-and-forget event, or
-`await client.request(event, data)` for the acknowledgement. Wait for `onStateChange` to report
-`'open'` before sending. `client.on(event, handler)` subscribes to server pushes and returns an
-unsubscribe function.
-
-An error acknowledgement rejects with `RealtimeAckError`, a deadline with `RealtimeAckTimeoutError`
-and a closed connection with `RealtimeDisconnectedError`. Requests expire after 10 seconds by
-default and are never replayed on reconnect. A late acknowledgement is discarded. A server push with
-no event listener goes to `onMessage`.
-
-Exponential HTTP retry defaults to full jitter. Use `jitter: 'none'` for deterministic waits and
-`maxDelay` to cap the calculated schedule. The default delta-seconds `Retry-After` limit follows the
-policy's largest capped delay. Set `maxRetryAfterMs` to bound it separately.
-
-## Realtime clients
-
-`createSseClient` consumes an SSE endpoint through `fetch` on every supported runtime. It sends
-configured headers on every reconnect, ignores comment-frame heartbeats, parses JSON events, applies
-server `retry:` delays, and sends `Last-Event-ID` after an identified event. It does not delegate to
-`EventSource`, so bearer authentication works equally in browsers and server runtimes.
-
-```typescript
-import { createSseClient } from '@setu-ts/sdk';
-
-const events = createSseClient({
-  url: 'https://api.example.com/sse/scores',
-  headers: { Authorization: 'Bearer token' },
-  onEvent: ({ event, data }) => console.log(event, data),
-});
-// later: events.close()
-```
-
-`createRealtimeClient` wraps the global WebSocket with the server's application-level keep-alive
-contract. It filters the heartbeat payload (`'ping'` by default), replies to keep the server's
-inbound-idle timer fresh, reconnects with backoff, and re-applies the configured room query value.
-
-```typescript
-import { createRealtimeClient } from '@setu-ts/sdk';
-
-const board = createRealtimeClient({
-  url: 'wss://api.example.com/ws/board',
-  room: 'game-7',
-  onMessage: ({ data }) => console.log(data),
-});
-```
-
-Binary frames reach the application: binary frames — `ArrayBuffer`s, views and `Blob`s — arrive at
-`onBinary` as `ArrayBuffer`s in arrival order (the client sets the socket's `binaryType` to
-`'arraybuffer'` when the transport exposes it), and without `onBinary` they are reported through
-`onError` instead of being dropped. An `onBinary` that throws is reported through `onError`, and
-later frames still arrive; a frame of any other type is reported through `onError` too, and so is a
-heartbeat reply whose send fails. Text frames and `onMessage` are unchanged, except that a text
-frame or heartbeat arriving while a Blob frame is read waits for that read, so frames stay in
-arrival order.
-
-Both realtime clients reset their reconnect budget after a connection that stays open at least 5
-seconds, so `maxAttempts` caps consecutive failed or short-lived connections: a healthy session no
-longer exhausts it, and the next delay returns to the base — for SSE, to the server's `retry:` value
-when one was received, else the configured base.
-
 ## Installation
 
 ```bash
@@ -443,7 +381,8 @@ scaffolds already register OpenApiPlugin. Output is marked as managed, formatted
 replaced only when its first line carries the CLI marker. `--check` never writes and exits 1 when
 the file is missing or stale. `--factory` and `--type-name` select the factory and interface names
 (`createApi` and `Api` by default). See the
-[CLI guide](https://setu-ts.dev/docs/cli/#typed-client-setu-client) for all options and bounds.
+[CLI guide](https://setu-ts.dev/docs/cli-build/#typed-client-setu-client) for all options and
+bounds.
 
 ```typescript
 import { createClient } from '@setu-ts/sdk';
@@ -709,6 +648,68 @@ registering its `plugin` in a second one throws. The helper needs `crypto.getRan
 
 [Architecture](https://github.com/setu-ts/setu-ts/blob/main/ARCHITECTURE.md) ·
 [Public API](https://github.com/setu-ts/setu-ts/blob/main/PUBLIC_API.md#sdk--client-sdk-setu-tssdk)
+
+## Realtime events, acknowledgements and retry timing
+
+Call `client.emit(event, data)` once the socket is open for a fire-and-forget event, or
+`await client.request(event, data)` for the acknowledgement. Wait for `onStateChange` to report
+`'open'` before sending. `client.on(event, handler)` subscribes to server pushes and returns an
+unsubscribe function.
+
+An error acknowledgement rejects with `RealtimeAckError`, a deadline with `RealtimeAckTimeoutError`
+and a closed connection with `RealtimeDisconnectedError`. Requests expire after 10 seconds by
+default and are never replayed on reconnect. A late acknowledgement is discarded. A server push with
+no event listener goes to `onMessage`.
+
+Exponential HTTP retry defaults to full jitter. Use `jitter: 'none'` for deterministic waits and
+`maxDelay` to cap the calculated schedule. The default delta-seconds `Retry-After` limit follows the
+policy's largest capped delay. Set `maxRetryAfterMs` to bound it separately.
+
+## Realtime clients
+
+`createSseClient` consumes an SSE endpoint through `fetch` on every supported runtime. It sends
+configured headers on every reconnect, ignores comment-frame heartbeats, parses JSON events, applies
+server `retry:` delays, and sends `Last-Event-ID` after an identified event. It does not delegate to
+`EventSource`, so bearer authentication works equally in browsers and server runtimes.
+
+```typescript
+import { createSseClient } from '@setu-ts/sdk';
+
+const events = createSseClient({
+  url: 'https://api.example.com/sse/scores',
+  headers: { Authorization: 'Bearer token' },
+  onEvent: ({ event, data }) => console.log(event, data),
+});
+// later: events.close()
+```
+
+`createRealtimeClient` wraps the global WebSocket with the server's application-level keep-alive
+contract. It filters the heartbeat payload (`'ping'` by default), replies to keep the server's
+inbound-idle timer fresh, reconnects with backoff, and re-applies the configured room query value.
+
+```typescript
+import { createRealtimeClient } from '@setu-ts/sdk';
+
+const board = createRealtimeClient({
+  url: 'wss://api.example.com/ws/board',
+  room: 'game-7',
+  onMessage: ({ data }) => console.log(data),
+});
+```
+
+Binary frames reach the application: binary frames — `ArrayBuffer`s, views and `Blob`s — arrive at
+`onBinary` as `ArrayBuffer`s in arrival order (the client sets the socket's `binaryType` to
+`'arraybuffer'` when the transport exposes it), and without `onBinary` they are reported through
+`onError` instead of being dropped. An `onBinary` that throws is reported through `onError`, and
+later frames still arrive; a frame of any other type is reported through `onError` too, and so is a
+heartbeat reply whose send fails. Text frames and `onMessage` are unchanged, except that a text
+frame or heartbeat arriving while a Blob frame is read waits for that read, so frames stay in
+arrival order.
+
+Both realtime clients reset their reconnect budget after a connection that stays open at least 5
+seconds, so `maxAttempts` caps consecutive failed or short-lived connections: a healthy session no
+longer exhausts it, and the next delay returns to the base — for SSE, to the server's `retry:` value
+when one was received, else the configured base.
 
 ## Exports
 

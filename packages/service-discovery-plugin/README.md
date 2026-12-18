@@ -135,7 +135,10 @@ const call = resilience.wrap(
 ```
 
 `wrap` re-enters the function on every attempt, so each retry picks again and lands on a different
-instance once the failing one is ejected.
+instance once the failing one is ejected. Subscribe with `discovery.watch('billing', …)` when a
+caller must learn of membership changes promptly: without a watch, a change reaches `pick()` and
+`resolve()` no sooner than the first call after the cached list is `cacheTtlMs` old, because the
+refresh is the background read a warm call starts.
 
 ## Watching for changes
 
@@ -185,7 +188,7 @@ ServiceDiscoveryPlugin({
     serviceName: 'orders',
     address: '10.0.0.7',
     port: 3000,
-    drainDelayMs: 5_000,
+    drainDelayMs: 35_000,
   },
 });
 ```
@@ -194,7 +197,9 @@ Registration runs at `onBootstrap` and deregistration at `onStopping` — the ke
 **before** the application starts refusing requests. Deregistering at `onShutdown` instead would
 leave callers routed at a closed port for up to one check interval on every rolling deploy.
 `drainDelayMs` then keeps serving normally for that long after deregistering, so callers holding a
-stale instance list are served rather than refused while the change propagates.
+stale instance list are served rather than refused while the change propagates. Size the drain to
+cover a caller's `cacheTtlMs` (30 000 by default) plus one refresh: 35 000 keeps serving until every
+caller whose list predates the deregistration has made the warm call that refreshes past it.
 
 The default id is `<serviceName>@<address>:<port>`, stable across restarts, so a restarted process
 replaces its own orphan. `address` must be this instance's own address: a shared hostname gives two
@@ -257,6 +262,7 @@ working while the pod is still healthy.
 | `strategy`           | all                | `'round-robin'`              | Overridable per `pick()` call                                                                                              |
 | `ejection`           | all                | see above                    | `false` disables                                                                                                           |
 | `selfRegistration`   | consul (+ custom)  | —                            | Throws on the other arms                                                                                                   |
+| `drainDelayMs`       | consul             | `0`                          | `selfRegistration`'s serve-on after deregistration; see [Self-registration](#self-registration-consul-only)                |
 | `watchIntervalMs`    | static, dns        | `30_000`                     | Absent from the push-based arms                                                                                            |
 | `services`           | static             | —                            | Unknown name resolves to `[]`                                                                                              |
 | `address`            | consul             | —                            | Agent base URL; one that does not parse or holds credentials is refused at startup, with any `http` transport; use `token` |

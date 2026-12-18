@@ -7,12 +7,6 @@ Registers an `ISessionService` under `CAPABILITIES.SESSION`. The default is a se
 encrypted cookie — AES-256-GCM under a key derived by HKDF-SHA256, entirely through `runtime.subtle`
 — so there is **no npm dependency** and it runs on Node, Deno, Bun, and Cloudflare Workers alike.
 
-## HTML navigation and cache marking
-
-When classifying a request as HTML navigation from `Accept`, the session middleware requires an
-explicit `text/html` range with positive quality. Wildcards alone and malformed ranges do not opt
-into HTML cache marking.
-
 ## Installation
 
 ```bash
@@ -66,7 +60,7 @@ now, use a store.
 button — needs neither strategy's revocation. `@setu-ts/auth-plugin`'s `signIn.sessionStamp` records
 a digest of a stamp kept on your user record and compares it on every request, so bumping the stamp
 ends all of that user's sessions on the cookie strategy too. See the auth plugin's
-[Ending every session of a user](https://github.com/setu-ts/setu-ts/blob/main/packages/auth-plugin/README.md#ending-every-session-of-a-user).
+[Ending every session of a user](https://setu-ts.dev/docs/auth-sign-in/#ending-every-session-of-a-user).
 
 ### Revocation under concurrency
 
@@ -396,8 +390,9 @@ the header is read FIRST, so a client that sends it triggers no body parse at al
 multipart FILE part is refused (a client chooses freely whether a part carries a `filename`, so a
 non-string value never reaches the comparison)), `ignoreMethods` (default `GET`/`HEAD`/`OPTIONS`),
 `exclude` (exact paths or regular expressions that skip form CSRF), and `exemptBearer` (default
-`true`). `exclude` is only for a separately-mounted non-browser protocol surface such as
-Connect/gRPC — never use it for an application form route.
+`true`). `exclude` is only for a surface no browser session ever reaches — a separately mounted
+machine surface such as Connect/gRPC, or an unauthenticated machine endpoint such as a webhook
+receiver — never use it for an application form route.
 
 <!-- version:history -->
 
@@ -633,6 +628,12 @@ must run at a priority **above** 260, or `getSession` throws `SessionMiddlewareM
 The `session` indicator reports `{ strategy, mode, keys, store }` and goes `down` when a configured
 store reports unhealthy — the one session failure that is invisible from outside, since cookies keep
 arriving while every session reads as absent.
+
+## HTML navigation and cache marking
+
+When classifying a request as HTML navigation from `Accept`, the session middleware requires an
+explicit `text/html` range with positive quality. Wildcards alone and malformed ranges do not opt
+into HTML cache marking.
 
 ## Exports
 

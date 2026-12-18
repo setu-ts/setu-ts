@@ -1087,7 +1087,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     await reportAgentsHint(deps, dir, runtime);
     if (schematicName === 'migration' && customName === undefined) {
       deps.log(
-        `Add readiness: { migrations: MIGRATION_NAMES } from ./src/migrations/index.ts to DatabasePlugin(...) and create the setu_migrations table: ${siteUrl('packages/database-plugin/#migrations-and-readiness')}`,
+        `Add readiness: { migrations: MIGRATION_NAMES } from ./src/migrations/index.ts to DatabasePlugin(...) and create the setu_migrations table: ${siteUrl('docs/database-errors-health/#migrations-and-readiness')}`,
       );
     }
     if (installed.has('validation-plugin') && ['module', 'schema'].includes(schematicName)) {

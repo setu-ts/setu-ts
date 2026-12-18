@@ -7,7 +7,7 @@
  *
  * - `FINDING_IDS` in `packages/cli/src/diagnostics/ids.ts` — the set of ids; the
  *   id letter is the severity,
- * - the finding table in `docs/cli.md` under `## Wiring check` — the `trigger`
+ * - the finding table in `docs/cli-check.md` under `## Wiring check` — the `trigger`
  *   and `severity` cells per id, verbatim,
  * - the per-id sections of `packages/cli/skills/setu-check/SKILL.md` — the
  *   repair, the first sentence of the id's section.
@@ -35,7 +35,7 @@ import { FINDING_IDS } from '../packages/cli/src/diagnostics/ids.ts';
 import { findingDocsUrl } from '../packages/cli/src/diagnostics/pointers.ts';
 
 /** The guide whose finding table is a catalog source. */
-export const CLI_DOC = 'docs/cli.md';
+export const CLI_DOC = 'docs/cli-check.md';
 
 /** The repair skill whose per-id sections are a catalog source. */
 export const SKILL_MD = 'packages/cli/skills/setu-check/SKILL.md';
@@ -43,7 +43,7 @@ export const SKILL_MD = 'packages/cli/skills/setu-check/SKILL.md';
 /** The catalog the generator writes. */
 export const CATALOG_JSON = 'packages/cli/skills/setu-check/findings.json';
 
-/** The `docs/cli.md` section that holds the finding table. */
+/** The `docs/cli-check.md` section that holds the finding table. */
 export const FINDING_TABLE_HEADING = '## Wiring check';
 
 /** One `setu.Xnnn` finding id, as every source spells it. */
@@ -55,7 +55,7 @@ const ID_PATTERN = /^setu\.[EW]\d{3}$/;
  */
 export type FindingIdTable = Readonly<Record<string, string | Readonly<Record<string, string>>>>;
 
-/** One row of the `docs/cli.md` finding table, its cells verbatim. */
+/** One row of the `docs/cli-check.md` finding table, its cells verbatim. */
 export interface FindingTableRow {
   /** The second cell: `error` for a `setu.E…` id, `warning` for a `setu.W…` id. */
   readonly severity: string;
@@ -110,14 +110,14 @@ export function collectFindingIds(ids: FindingIdTable): readonly string[] {
 }
 
 /**
- * The `docs/cli.md` finding table: id → severity and trigger cells, verbatim.
+ * The `docs/cli-check.md` finding table: id → severity and trigger cells, verbatim.
  *
  * The table is the one under {@linkcode FINDING_TABLE_HEADING}. A row whose Id
  * cell is not a `setu.Xnnn` id, or a second row for one id, refuses: the table
  * is a source, so a malformed row must not pass silently. Cells are split by
  * {@linkcode splitTableCells}, the docs gate's own reader.
  *
- * @param markdown - The full `docs/cli.md` text
+ * @param markdown - The full `docs/cli-check.md` text
  * @param file - The file name refusals name
  * @returns The rows keyed by id, in table order
  * @throws When the section or the table header cannot be found, a row has no

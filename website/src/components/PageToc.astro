@@ -1,0 +1,32 @@
+---
+import type { TableOfContentsItem } from '../lib/docs-links';
+
+interface Props {
+  /** Headings in the rendered article. */
+  items: TableOfContentsItem[];
+  /** Extra class: `page-toc-wide` for the open list above a wide-screen article. */
+  variant?: string;
+  /** Whether the list starts open. */
+  open?: boolean;
+}
+
+const { items, variant, open = false } = Astro.props;
+---
+
+<details class:list={['page-toc', variant]} open={open}>
+  <summary>
+    On this page
+    <span aria-hidden="true">›</span>
+  </summary>
+  <nav aria-label="On this page">
+    <ul>
+      {
+        items.map((item) => (
+          <li class:list={[`toc-level-${item.level}`]}>
+            <a href={`#${item.id}`}>{item.title}</a>
+          </li>
+        ))
+      }
+    </ul>
+  </nav>
+</details>

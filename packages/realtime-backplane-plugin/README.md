@@ -258,9 +258,14 @@ MIT
 
 The `realtime-backplane` indicator reports `up`, including fan-out outages. Local request delivery
 still works. `data.reachable: false` (in `/health` only with `HealthPlugin({ details: true })`)
-exposes an unreachable backend; a transport without a probe reports `'unknown'`. `/ready` therefore
-remains 200 for this shared dependency condition. Detailed reports expose every indicator's data, so
-protect the health endpoints when they carry it
+exposes an unreachable backend; a transport without a probe reports `'unknown'`. On the `'redis'`
+and `'memory'` transports, `/ready` therefore remains 200 for this shared dependency condition.
+
+On the `'messaging'` transport the broker is also the messaging plugin's dependency, and its
+`messaging` indicator goes `down` when the broker is not ready — so `/ready` answers 503 for the
+outage, and until that indicator's 5 s probe cache refreshes. To keep a broker outage out of
+readiness there, pass `HealthPlugin({ readiness: { exclude: ['messaging'] } })`. Detailed reports
+expose every indicator's data, so protect the health endpoints when they carry it
 ([Statuses](https://github.com/setu-ts/setu-ts/blob/main/packages/health-plugin/README.md#statuses)).
 
 `data` reports `{ transport, origin, reachable }`, where `reachable` is `true`, `false`, or

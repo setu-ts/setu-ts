@@ -427,7 +427,7 @@ export interface IRequestContext {
    * @since 0.11.0
    */
   defer?(cleanup: () => void | Promise<void>): void;
-  /** Unique request ID (generated or propagated by middleware). */
+  /** Unique request ID, a fresh UUID per request; an inbound `x-request-id` is not read. */
   readonly id: string;
   /** The incoming request. */
   readonly request: IRequest;

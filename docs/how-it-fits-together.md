@@ -11,6 +11,7 @@ page answers all three in one place. The details live in the guides it links to;
 - [Stopping](#stopping)
 - [Where a Service Lives](#where-a-service-lives)
 - [Replacing a Service in a Test](#replacing-a-service-in-a-test)
+- [What Crosses a Call Between Services](#what-crosses-a-call-between-services)
 - [Next Steps](#next-steps)
 
 ## When Things Run
@@ -225,6 +226,67 @@ time the double replaces the service, the real plugin's `register()` has run, an
 has already connected. To keep that from happening, remove the plugin with `without` and provide the
 token yourself. [Programmatic API](./programmatic-api.md#testing-utilities) has the full
 `createTestApp` options.
+
+## What Crosses a Call Between Services
+
+Nothing propagates itself except trace context, and even that only through the paths built for it.
+What an outbound call carries:
+
+| What                 | How it crosses                                                                                                                                                                                                                                                                                                                                                   |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Trace context        | Through `createTraceContextInterceptor` on an `@setu-ts/sdk` client; automatically on `grpcClient` when telemetry is registered (it adds `traceparent`/`baggage`); on broker messages every first-party messaging broker sends `traceparent` and reads it on delivery when telemetry is registered, and the outbox row and traced queue publishers carry it too. |
+| Credentials          | Only through the SDK's auth interceptors (`createBearerAuthInterceptor`, `createApiKeyAuthInterceptor`). Nothing reads a credential from the incoming request to spend it outbound.                                                                                                                                                                              |
+| Request id           | Nowhere. `ctx.id` is a fresh `runtime.uuid()` per request, and no package reads an inbound `x-request-id` — every service mints its own.                                                                                                                                                                                                                         |
+| Tenant and principal | Only when the application copies them. No middleware, interceptor or broker publisher forwards `ctx.request.tenant` or `ctx.request.user`.                                                                                                                                                                                                                       |
+
+So a caller chain needs two explicit choices: attach `createTraceContextInterceptor` so the next
+service's spans join the trace, and copy the tenant (and the principal, if the next service needs
+one) with an interceptor of your own:
+
+```typescript
+import {
+  CAPABILITIES,
+  type IRequestContext,
+  type IServiceRegistry,
+  type ITelemetryService,
+} from '@setu-ts/common';
+import {
+  createClient,
+  createTraceContextInterceptor,
+  type ClientRequestInterceptor,
+} from '@setu-ts/sdk';
+
+/** The tenant header this application's edge resolves; nothing propagates it for you. */
+const TENANT_HEADER = 'x-tenant-id';
+
+/** Copies the server-resolved tenant onto the outbound call. */
+function tenantInterceptor(ctx: IRequestContext): ClientRequestInterceptor {
+  return (outbound) => {
+    const tenant = ctx.request.tenant?.id;
+    if (tenant !== undefined && !outbound.headers.has(TENANT_HEADER)) {
+      outbound.headers.set(TENANT_HEADER, tenant);
+    }
+  };
+}
+
+/** Trace context crosses only through the interceptor; the tenant only because this copies it. */
+export function billingClient(services: IServiceRegistry, ctx: IRequestContext) {
+  const telemetry = services.has(CAPABILITIES.TELEMETRY)
+    ? services.get(CAPABILITIES.TELEMETRY)
+    : undefined;
+  return createClient({
+    baseUrl: 'https://billing.internal',
+    requestInterceptors: [
+      ...(telemetry === undefined ? [] : [createTraceContextInterceptor(telemetry)]),
+      tenantInterceptor(ctx),
+    ],
+  });
+}
+```
+
+Omit the trace interceptor and the next service starts a new trace; omit the tenant interceptor and
+the next service resolves no tenant. That is the contract today: propagation of these values in code
+is application work, not framework behaviour.
 
 ## Next Steps
 

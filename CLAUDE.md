@@ -1034,13 +1034,16 @@ here.
   `scripts/changelog-prs.ts` + `.github/workflows/mirror.yml` — pull requests on GitHub again, PRs
   into `develop` squash-merged and read by `release:verify` from their `(#N)` subject, GitHub CI as
   the merge gate, CodeRabbit still through its CLI, and GitLab a mirror of `develop`, `main` and the
-  release tags; `chore/` approved by the maintainer 2026-12-17) — complete (PR pending).
-- **Next milestone** — Milestone 143, the `v0.13.0` smoke closeout: 248 rows in eighteen letters
-  (M143a–M143r) cut into eight lanes that can be built in parallel sessions, all shipping in
-  `0.14.0`; the first wave (M143a, b, c, i, o, p, q and r) is complete. The 2026-12-04 plugin gap
-  hunt added 43 rows in four more letters, M143s–M143v, each in a lane of its own, and V13-324 and
-  V13-325 joined M143s on 2026-12-05 (293 rows in twenty-two letters and twelve parallel lanes in
-  all), and opened M147–M150 for the confirmed feature gaps.
+  release tags; `chore/` approved by the maintainer 2026-12-17) — complete (PR #627).
+- **Milestone 143n** (docs + READMEs + agent cards + `PUBLIC_API.md` + the website + `cli` text —
+  documentation: the 30 V13/V12 rows, the CLI guide split into `docs/cli-*.md` pages with a trimmed
+  CLI README, the database, messaging and auth READMEs split into guide pages, README sections
+  ordered under a `check:docs` rule, a reworked `deployment.md` and a docs contents column on wide
+  screens) — complete (PR #626).
+- **Milestone 143** (the `v0.13.0` smoke closeout, 294 rows in twenty-two letters, M143a–M143v) —
+  complete with M143n.
+- **Next milestone** — the guarded fetch for user-supplied URLs and the webhooks example (branch
+  `feat/m151-guarded-fetch-webhooks`), then the `v0.14.0` release.
 
 ## Verification (run before declaring any work done)
 

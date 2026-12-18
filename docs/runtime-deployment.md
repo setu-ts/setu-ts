@@ -598,7 +598,7 @@ time out. A queue also has exactly one active consumer, so cross-service fan-out
 not available.
 
 `setu new --template microservice --runtime cloudflare-workers` scaffolds this wiring, including the
-`wrangler.toml` stanzas — see the [CLI Guide](./cli.md#runtime-targets).
+`wrangler.toml` stanzas — see the [CLI Guide](./cli-scaffolding.md#runtime-targets).
 
 ### Runtime Environment
 

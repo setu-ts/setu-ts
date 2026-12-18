@@ -2,16 +2,10 @@
 
 Background job queue plugin for Setu-TS with Memory, Redis, RabbitMQ, and SQS adapters.
 
-## Baggage propagation
-
-With telemetry and baggage enabled, traced queue publishers and the SNS publisher send allowlisted
-W3C baggage alongside the trace headers. For traced queue jobs, delivery filters baggage against the
-consumer's allowlist before activating the job span.
-
 ## Installation
 
 ```bash
-deno add npm:@setu-ts/queue-plugin
+npm install @setu-ts/queue-plugin
 ```
 
 ## Usage
@@ -652,10 +646,13 @@ RabbitMQ redelivers it and the move is tried again.
 
 ### SqsQueue
 
-AWS SQS-backed queue using the AWS SDK `@aws-sdk/client-sqs`. Supports visibility timeouts, delayed
-jobs (up to 15 minutes via `DelaySeconds`), claim renewal and dead-letter forwarding. Attempts are
-SQS's own `ApproximateReceiveCount`. Requires the `@aws-sdk/client-sqs` package at runtime (or an
-injected transport).
+AWS SQS-backed queue using the AWS SDK `@aws-sdk/client-sqs`. The adapter never creates queues:
+create every queue this process enqueues to or consumes, and any dead-letter queues and their
+redrive policies, before starting — `queues` and `deadLetterQueues` name existing queues by URL.
+Supports visibility timeouts, delayed jobs (up to 15 minutes via `DelaySeconds`), claim renewal and
+dead-letter forwarding. Attempts are SQS's own `ApproximateReceiveCount`. Requires the
+`@aws-sdk/client-sqs` package at runtime (or an injected transport). The health probe reads each
+configured queue with `GetQueueAttributes` and reports a missing queue as down.
 
 | `sqs` option               | Default  | Meaning                                                                                                                                                                                                                                                                 |
 | -------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -891,6 +888,12 @@ recurring job fires on a schedule, so the call that registered it is not the cau
 because the behaviour chain is applied by a service subclass that is necessarily outermost at
 dispatch. The processor's own work is correctly parented regardless, and with no behaviours
 configured the question does not arise.
+
+## Baggage propagation
+
+With telemetry and baggage enabled, traced queue publishers and the SNS publisher send allowlisted
+W3C baggage alongside the trace headers. For traced queue jobs, delivery filters baggage against the
+consumer's allowlist before activating the job span.
 
 ## License
 

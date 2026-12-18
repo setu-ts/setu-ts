@@ -21,7 +21,7 @@
  */
 
 import { run as runProcess } from './../scripts/lib/run.ts';
-import { mkdir, writeFile, readFile } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, readdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -110,31 +110,32 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     pseudocode: 0,
     skipped: 4,
   },
-  'docs/cli.md': {
-    // One more shell/tree fence than before M65: the domain-module section now
-    // shows the functional file set beside the class-based one. One more than
-    // that since M72: the broker-selection section carries one shell fence.
-    // One more since M114: the `--module` placement section shows a shell fence.
-    // Two more since M116: the `setu agents` section shows a shell fence and the
-    // reminder line `setu add` prints. One more since M119h: the symlinked-member
-    // refusal text fence. Three more since M118: the wiring-check section shows a
-    // shell fence, a text fence of its output and a JSON silence-file fence, and its
-    // re-audit added the pinned CI invocation as a fourth shell fence. One more
-    // since M117: the Redis-client section shows a shell fence. One fewer since the
-    // controllers redesign: one module tree serves both styles. site/--example adds one.
-    // One more since M131a: the Redis-arm `setu add` shell fence.
-    // One more since M129: the `setu client` shell fence.
-    // Two more since M131d: the `setu workspace build` and `deploy` shell fences.
-    // One more since M138: the `setu workspace broker` / `rpc` shell fence.
-    // One more since the credentials file: the `setu credentials init` shell fence.
-    // Two more since M144: the pointer-lines text fence and the `setu check --json`
-    // JSON example output in the wiring-check section.
-    total: 30,
+  'docs/cli-scaffolding.md': {
+    // Shell fences for examples, templates, runtimes, brokers and devtool, and the compiling devtool factory.
+    total: 7,
     ts: 1,
     compile: 1,
     external: 0,
     pseudocode: 0,
-    skipped: 29,
+    skipped: 6,
+  },
+  'docs/cli-workspaces.md': {
+    // Shell fences, a member tree, and one compiling transport module.
+    total: 8,
+    ts: 1,
+    compile: 1,
+    external: 0,
+    pseudocode: 0,
+    skipped: 7,
+  },
+  'docs/cli-build.md': {
+    // Shell fences for build, client, credentials and plugin commands, and the compiling plugin-command example.
+    total: 6,
+    ts: 1,
+    compile: 1,
+    external: 0,
+    pseudocode: 0,
+    skipped: 5,
   },
   'docs/plugin-architecture.md': {
     total: 17,
@@ -147,9 +148,10 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
   'docs/how-it-fits-together.md': {
     // Startup order, the registry-versus-container split and the test
     // overrides, each with a compiling example.
-    total: 4,
-    ts: 4,
-    compile: 4,
+    // M143n: +1 for the outbound propagation interceptor (V13-226).
+    total: 5,
+    ts: 5,
+    compile: 5,
     external: 0,
     pseudocode: 0,
     skipped: 0,
@@ -273,6 +275,63 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
   // The budget recipe uses modules generated from the AI guide; replacing
   // its existing fence preserves these inventory counts.
   'docs/durable-runs.md': { total: 3, ts: 2, compile: 2, external: 0, pseudocode: 0, skipped: 1 },
+  'docs/database-transactions.md': {
+    total: 5,
+    ts: 5,
+    compile: 5,
+    external: 0,
+    pseudocode: 0,
+    skipped: 0,
+  },
+  'docs/database-backends.md': {
+    total: 6,
+    ts: 4,
+    compile: 4,
+    external: 0,
+    pseudocode: 0,
+    skipped: 2,
+  },
+  'docs/database-stores.md': {
+    total: 15,
+    ts: 7,
+    compile: 7,
+    external: 0,
+    pseudocode: 0,
+    skipped: 8,
+  },
+  'docs/messaging-brokers.md': {
+    total: 6,
+    ts: 6,
+    compile: 6,
+    external: 0,
+    pseudocode: 0,
+    skipped: 0,
+  },
+  'docs/messaging-reliability.md': {
+    total: 16,
+    ts: 11,
+    compile: 11,
+    external: 0,
+    pseudocode: 0,
+    skipped: 5,
+  },
+  'docs/auth-sign-in.md': {
+    total: 19,
+    ts: 17,
+    compile: 17,
+    external: 0,
+    pseudocode: 0,
+    skipped: 2,
+  },
+  'docs/auth-tokens.md': { total: 9, ts: 9, compile: 9, external: 0, pseudocode: 0, skipped: 0 },
+  'docs/auth-limits-events.md': {
+    total: 6,
+    ts: 4,
+    compile: 4,
+    external: 0,
+    pseudocode: 0,
+    skipped: 2,
+  },
   // M142: +1 compiling fence, the full-stack page's request-bound chat service.
   'docs/ai.md': { total: 11, ts: 10, compile: 10, external: 0, pseudocode: 0, skipped: 1 },
   'docs/mcp.md': { total: 19, ts: 16, compile: 16, external: 0, pseudocode: 0, skipped: 3 },
@@ -335,12 +394,19 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // Credentials file: +1 skipped shell fence in docs/cli.md (`setu credentials init`).
   // M144: +2 skipped fences in docs/cli.md (the pointer-lines text fence and the
   // `setu check --json` JSON example output).
-  total: 378,
-  ts: 275,
-  compile: 242,
+  // M143n: +1 compiling fence in docs/how-it-fits-together.md (the outbound
+  // propagation interceptor, V13-226). M143n: docs/cli.md splits into eight pages,
+  // adding the overview's quick-start fence and the `setu add` page's fence (+2 skipped); the CLI
+  // README's adopt, workspace, devtool and plugin-command sections move in (+5 skipped, +2 compiling).
+  // The five shell-only pages (overview, generate, add, check, agents) leave the corpus,
+  // which holds guides with TypeScript fences (-18 skipped). The database, messaging and
+  // auth READMEs' topic pages join with the fences they carried (+82 total, +63 compiling).
+  total: 452,
+  ts: 341,
+  compile: 308,
   external: 33,
   pseudocode: 0,
-  skipped: 103,
+  skipped: 111,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {
@@ -443,6 +509,35 @@ describe('actual-fence compiler — every curated guide (shared engine)', () => 
     );
     expect(aggregate).toEqual(EXPECTED_AGGREGATE);
     expect(Object.keys(EXPECTED_INVENTORY)).toEqual([...GUIDES]);
+  });
+
+  it('compiles every docs page that carries a TypeScript fence, or names it as not yet gated', async () => {
+    // A page split out of a README or a guide keeps its examples compiled only
+    // if it is in GUIDES. These pages carried TypeScript fences before M143n
+    // with no gate and no recorded reason; listing them keeps the set from
+    // growing until each is gated (a follow-up).
+    const NOT_YET_GATED = new Set([
+      'docs/deployment.md',
+      'docs/react-router-dev.md',
+      'docs/releasing.md',
+      'docs/serverless.md',
+      'docs/telemetry-collector-fanout.md',
+      'docs/upgrading.md',
+    ]);
+    const gated = new Set<string>(GUIDES);
+    const ungated: string[] = [];
+    for (const name of (await readdir('docs')).filter((entry) => entry.endsWith('.md')).sort()) {
+      const path = `docs/${name}`;
+      const source = await readFile(path, 'utf8');
+      if (!/^\s*```(?:ts|typescript|tsx)\b/m.test(source)) continue;
+      if (!gated.has(path) && !NOT_YET_GATED.has(path)) ungated.push(path);
+    }
+    expect(ungated).toEqual([]);
+    // A listed page that gained a gate, or lost its fences, leaves the list.
+    for (const path of NOT_YET_GATED) {
+      expect(gated.has(path), path).toBe(false);
+      expect(/^\s*```(?:ts|typescript|tsx)\b/m.test(await readFile(path, 'utf8')), path).toBe(true);
+    }
   });
 
   it('rejects request/plugin context mixing and synthetic context widening', async () => {

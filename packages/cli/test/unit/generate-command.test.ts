@@ -822,7 +822,7 @@ describe('runGenerateCommand', () => {
     expect(h.out.text()).toContain('readiness: { migrations: MIGRATION_NAMES }');
     expect(h.out.text()).toContain('./src/migrations/index.ts');
     expect(h.out.text()).toContain(
-      'setu_migrations table: https://setu-ts.dev/packages/database-plugin/#migrations-and-readiness',
+      'setu_migrations table: https://setu-ts.dev/docs/database-errors-health/#migrations-and-readiness',
     );
     expect(h.out.text()).not.toContain('/tree/develop/');
   });

@@ -128,7 +128,7 @@ For an integration event, write the outbox row **inside** the `within` callback 
 unit of work. This is valid only when both stores use the same database; a store on another database
 receives a row its relay cannot see. Dispatch after commit. The event definition below is supplied
 by the application, as in the
-[integration-event guide](../packages/messaging-plugin/README.md#integration-events):
+[integration-event guide](./messaging-reliability.md#integration-events):
 
 ```typescript
 import type { IIdempotencyService } from '@setu-ts/common';

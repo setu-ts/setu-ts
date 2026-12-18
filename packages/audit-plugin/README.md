@@ -207,7 +207,7 @@ refusal as no database plugin at all.
 Recording refuses by name, with `AuditRecordingUnavailableError`, when either prerequisite is
 missing — at `onInit`, never per request: a database plugin registering `CAPABILITIES.DATA_CHANGES`
 (the
-[database plugin's data-change hooks](https://github.com/setu-ts/setu-ts/tree/main/packages/database-plugin#data-change-hooks)
+[database plugin's data-change hooks](https://setu-ts.dev/docs/database-transactions/#data-change-hooks)
 are the publisher), and a storage with `appendIn`. Only `storage: 'database'` has `appendIn`, so
 `record` on `memory`, `log` or `file` refuses.
 
