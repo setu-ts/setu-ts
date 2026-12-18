@@ -412,4 +412,61 @@ describe('guarded fetch on real sockets', () => {
     expect(rendered).not.toContain('hunter2');
     expect(loop4.requests().length).toBe(before);
   });
+
+  it('sends an under-cap FormData with a multipart content type the receiver parses', async () => {
+    let contentType = '';
+    let bodyBytes = 0;
+    const server = createServer((request, response) => {
+      contentType = request.headers['content-type'] ?? '';
+      request.on('data', (chunk: Buffer) => {
+        bodyBytes += chunk.byteLength;
+      });
+      request.on('end', () => {
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('ok');
+      });
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen({ host: '127.0.0.1', port: 0 }, resolve);
+    });
+    const serverAddress = server.address();
+    const serverPort =
+      serverAddress === null || typeof serverAddress === 'string' ? 0 : serverAddress.port;
+    try {
+      const guarded = createGuardedFetch({ trustedOrigins: [`http://127.0.0.1:${serverPort}`] });
+      const form = new FormData();
+      form.set('note', 'hello');
+      const response = await guarded(`http://127.0.0.1:${serverPort}/form`, {
+        method: 'POST',
+        body: form,
+      });
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe('ok');
+      // The receiver parsed a real multipart payload: the generated boundary
+      // content type, and the encoded parts framed with it on the wire.
+      expect(contentType).toMatch(/^multipart\/form-data; boundary=/);
+      const boundary = /boundary=(.+)$/.exec(contentType)?.[1] ?? '';
+      expect(boundary.length).toBeGreaterThan(0);
+      expect(bodyBytes).toBeGreaterThan(0);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('refuses an over-cap FormData before any connection', async () => {
+    const guarded = createGuardedFetch({ trustedOrigins: [`http://127.0.0.1:${loop4.port}`] });
+    const before = loop4.requests().length;
+    const oversized = new FormData();
+    oversized.set('file', new File([new Uint8Array(1_048_577).map((_, i) => i % 255)], 'big.bin'));
+    let refused: unknown;
+    try {
+      await guarded(`http://127.0.0.1:${loop4.port}/form`, { method: 'POST', body: oversized });
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused).toBeInstanceOf(OutboundRequestRefusedError);
+    expect((refused as OutboundRequestRefusedError).reason).toBe('request-too-large');
+    expect(loop4.requests().length).toBe(before);
+  });
 });

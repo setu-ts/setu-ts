@@ -309,13 +309,42 @@ export function createGuardedFetchWith(
       throw new OutboundRequestRefusedError('protocol', origin);
     }
     // A caller body whose length is known without reading it (a string,
-    // ArrayBuffer, Blob, URLSearchParams) is refused here, before anything is
-    // constructed or sent; stream bodies are counted while buffering.
+    // ArrayBuffer, Blob, URLSearchParams, or the approximate encoded size of
+    // a FormData) is refused here, before anything is constructed or sent;
+    // stream bodies are counted while buffering.
     const declaredRequestBody = knownRequestBodyBytes(init?.body);
     if (declaredRequestBody !== null && declaredRequestBody > settings.maxRequestBytes) {
       throw new OutboundRequestRefusedError('request-too-large', origin);
     }
-    const request = new Request(input, init);
+    // A FormData body is converted once, here: the platform encodes the parts
+    // (boundary included), the Blob's size is the exact encoded size and goes
+    // through the known-length check (part headers can push it over the cap —
+    // refused before anything is sent), and the caller's FormData is never
+    // read again. Sending it as one buffered multipart body also means no
+    // stream of ours can trip undici's FormData encoder, whose detached
+    // encoder keeps enqueuing after a cancel and crashes Node with an
+    // unhandled `ERR_INVALID_STATE`.
+    let requestInit: RequestInit | undefined = init;
+    let multipartContentType: string | undefined;
+    if (init?.body instanceof FormData) {
+      const multipart = new Response(init.body);
+      const blob = await multipart.blob();
+      // The caller's abort listener is armed only after this await: a caller
+      // abort that landed during the conversion still stops the call here,
+      // before anything is constructed or sent.
+      if (isAborted(callerSignal)) {
+        throw callerSignal?.reason;
+      }
+      if (blob.size > settings.maxRequestBytes) {
+        throw new OutboundRequestRefusedError('request-too-large', origin);
+      }
+      const contentType = multipart.headers.get('content-type');
+      if (contentType !== null) {
+        multipartContentType = contentType;
+      }
+      requestInit = { ...(init ?? {}), body: blob };
+    }
+    const request = new Request(input, requestInit ?? init);
 
     const trusted = trustedOrigins.has(origin);
     if (!trusted) {
@@ -369,9 +398,30 @@ export function createGuardedFetchWith(
     };
 
     const lookup = trusted ? deps.lookup : createValidatingLookup(deps, settings, origin);
+    // A refusal ends the buffering by CANCELLING the body only when the
+    // caller handed it over directly (a ReadableStream or an async-iterable
+    // `init.body`): the cancel reaches the caller's own stream, which honours
+    // it. Every other body — the stream undici derives for a `Request` input
+    // or encodes for a FormData or a Blob — has only its reader lock
+    // RELEASED, because undici's FormData encoder keeps enqueuing into a
+    // cancelled stream and the resulting unhandled `ERR_INVALID_STATE`
+    // crashes Node. A refused call was never sent, so the
+    // caller's body stays theirs to close.
+    const bodyInit = init?.body;
+    const cancelBodyOnRefusal =
+      bodyInit instanceof ReadableStream ||
+      (bodyInit !== null &&
+        bodyInit !== undefined &&
+        typeof (bodyInit as unknown as AsyncIterable<unknown>)[Symbol.asyncIterator] ===
+          'function');
 
     try {
       const headers = requestHeadersOf(request.headers);
+      // The generated multipart content-type wins over anything the caller
+      // set: a caller-supplied boundary would not match the encoded parts.
+      if (multipartContentType !== undefined) {
+        headers.set('content-type', multipartContentType);
+      }
       let body: Uint8Array | undefined;
       const bodyStream = request.body;
       if (bodyStream !== null) {
@@ -440,16 +490,16 @@ export function createGuardedFetchWith(
         try {
           body = await Promise.race([bytes, overrun]);
         } catch (error) {
-          // The bound or the abort won while the body was still open: cancel
-          // through the reader — reaching the caller's own stream — and
-          // propagate, sending nothing.
-          void reader.cancel(error).catch(() => {});
+          // The bound or the abort won while the body was still open: end the
+          // buffering (cancelling the caller's own stream, releasing one
+          // undici built) and propagate, sending nothing.
+          releaseRequestBodyReader(reader, cancelBodyOnRefusal, error);
           throw error;
         }
         // An abort that landed just as the buffering finished still stops the
         // call: nothing has been sent.
         if (controller.signal.aborted) {
-          void reader.cancel(controller.signal.reason).catch(() => {});
+          releaseRequestBodyReader(reader, cancelBodyOnRefusal, controller.signal.reason);
           throw controller.signal.reason;
         }
       }
@@ -764,6 +814,50 @@ function asError(error: unknown): Error {
 }
 
 /**
+ * Reads a signal's `aborted` through a function boundary: the entry check
+ * narrows the property for the rest of the call, and later re-checks (after
+ * awaits that can miss the not-yet-armed listener) must see the live value.
+ */
+function isAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
+/**
+ * Ends the buffering of a request body on a refusal: a body the caller handed
+ * over directly (a ReadableStream or an async-iterable `init.body`) is
+ * cancelled, so the caller's own stream learns the call was refused; every
+ * other body — the stream undici derives for a `Request` input or encodes for
+ * a FormData or a Blob — has only its reader lock released, because undici's
+ * FormData encoder keeps enqueuing into a cancelled stream and the resulting
+ * unhandled `ERR_INVALID_STATE` crashes Node. A refused call
+ * was never sent, so the caller's body stays theirs to close.
+ *
+ * @param reader - The guard's reader over the request body
+ * @param cancel - Whether the body may be cancelled
+ * @param reason - The abort reason or cancellation cause for the cancellation
+ */
+function releaseRequestBodyReader(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  cancel: boolean,
+  reason: unknown,
+): void {
+  if (cancel) {
+    void reader.cancel(reason).catch(() => {});
+    return;
+  }
+  // Release the lock instead of cancelling: cancelling a stream undici built
+  // for a FormData leaves its detached encoder enqueuing into a closed
+  // stream, and the resulting unhandled `ERR_INVALID_STATE` crashes Node
+  //. A release with an in-flight read settles that read
+  // without touching the stream.
+  try {
+    reader.releaseLock();
+  } catch {
+    // The lock is already released — nothing to release.
+  }
+}
+
+/**
  * The rejection for a response head the guard cannot turn into a web
  * `Response` — a status outside 200–599, or a reason phrase with a control
  * byte. The same `TypeError` shape `fetch` produces for such a response, and
@@ -843,6 +937,17 @@ function knownRequestBodyBytes(body: RequestInit['body']): number | null {
   }
   if (body instanceof Blob) {
     return body.size;
+  }
+  if (body instanceof FormData) {
+    // The approximate encoded size: every entry's name and string value as
+    // UTF-8 bytes, every File/Blob by its `size`. Part headers and boundaries
+    // are not counted — the exact encoded size refuses after conversion.
+    let total = 0;
+    body.forEach((value, name) => {
+      total += new TextEncoder().encode(name).byteLength;
+      total += typeof value === 'string' ? new TextEncoder().encode(value).byteLength : value.size;
+    });
+    return total;
   }
   return null;
 }

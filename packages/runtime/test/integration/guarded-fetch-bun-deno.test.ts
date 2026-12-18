@@ -160,5 +160,13 @@ describe.runIf(runtimes.length > 0).each(runtimes)('guarded fetch probe on $name
     expect(byCase.get('invalid-url')!['typeError']).toBe(true);
     expect(byCase.get('invalid-url')!['clean']).toBe(true);
     expect(byCase.get('invalid-url')!['saw']).toBe(0);
+
+    // A FormData body is sized up front, sent as one buffered multipart body
+    // under the cap, and refused before anything is constructed over it.
+    expect(byCase.get('form-data-under')!['sent']).toBe(true);
+    expect(byCase.get('form-data-under')!['multipart']).toBe(true);
+    expect(byCase.get('form-data-under')!['saw']).toBe(1);
+    expect(byCase.get('form-data-over')!['refused']).toBe(true);
+    expect(byCase.get('form-data-over')!['saw']).toBe(0);
   }, 90_000);
 });

@@ -101,6 +101,8 @@ emit({ case: 'wiring', member: typeof services.createGuardedFetch });
 const guarded = services.createGuardedFetch!();
 
 const loop4 = await startListener('127.0.0.1');
+let lastFormContentType = '';
+let formConnections = 0;
 const loop6 = await startListener('::1');
 
 const pinnedResolver: IDnsResolver = {
@@ -291,6 +293,66 @@ const withSyncPullBound = services.createGuardedFetch!({
     saw: loop4.requests() - before,
   });
 }
+
+// A FormData body is sized up front and sent as one buffered multipart body
+// (over the cap it is refused before anything is constructed). The requests
+// land on a listener that records the REQUEST's content type.
+const formServer = nodeHttp.createServer((request, response) => {
+  lastFormContentType = request.headers['content-type'] ?? '';
+  formConnections += 1;
+  request.resume();
+  request.on('end', () => {
+    response.writeHead(200, { 'content-type': 'text/plain' });
+    response.end('ok');
+  });
+});
+await new Promise<void>((resolve, reject) => {
+  formServer.once('error', reject);
+  formServer.listen({ host: '127.0.0.1', port: 0 }, resolve);
+});
+const formAddress = formServer.address();
+const formPort = formAddress === null || typeof formAddress === 'string' ? 0 : formAddress.port;
+const withFormTrusted = services.createGuardedFetch!({
+  trustedOrigins: [`http://127.0.0.1:${formPort}`],
+});
+const withFormOverCap = services.createGuardedFetch!({
+  trustedOrigins: [`http://127.0.0.1:${formPort}`],
+  maxRequestBytes: 1024,
+});
+{
+  const before = formConnections;
+  const under = new FormData();
+  under.set('note', 'hello');
+  const underResponse = await withFormTrusted(`http://127.0.0.1:${formPort}/form`, {
+    method: 'POST',
+    body: under,
+  });
+  const underBody = await underResponse.text();
+  emit({
+    case: 'form-data-under',
+    sent: underResponse.status === 200 && underBody === 'ok',
+    multipart: lastFormContentType.startsWith('multipart/form-data; boundary='),
+    saw: formConnections - before,
+  });
+}
+{
+  const before = formConnections;
+  const over = new FormData();
+  over.set('file', new File([new Uint8Array(2048).map((_, i) => i % 255)], 'big.bin'));
+  let rejection: unknown;
+  try {
+    await withFormOverCap(`http://127.0.0.1:${formPort}/form`, { method: 'POST', body: over });
+  } catch (error) {
+    rejection = error;
+  }
+  const reason = (rejection as { reason?: string } | undefined)?.reason;
+  emit({
+    case: 'form-data-over',
+    refused: reason === 'request-too-large',
+    saw: formConnections - before,
+  });
+}
+formServer.close();
 
 // A 302 from the listener is refused, status carried.
 loop4.setMode('redirect');

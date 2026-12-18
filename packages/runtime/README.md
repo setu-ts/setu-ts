@@ -270,11 +270,12 @@ public and refused addresses is refused whole.
 `GuardedFetchOptions` has `trustedOrigins` (exact origins that skip the address check only),
 `timeoutMs` (default 30_000, the whole-request bound), `maxResponseBytes` (default 1_048_576),
 `maxRequestBytes` (default 1_048_576) and `resolver` (an `IDnsResolver` answering the lookup, e.g.
-one from `createDnsResolver`). Invalid values throw `RangeError` at creation. Refusals reject with
-`OutboundRequestRefusedError` (`reason`: `'protocol'`, `'address'`, `'redirect'`,
-`'response-too-large'`, `'request-too-large'`, `'credentials'`); a timeout rejects with the
-`DOMException('…', 'TimeoutError')` plain `fetch` produces, and a caller abort with its own reason.
-See
+one from `createDnsResolver`). Invalid values throw `RangeError` at creation. A FormData body is
+sized up front and sent as one buffered multipart body; a refused call does not cancel the body of a
+`Request` passed as `input`. Refusals reject with `OutboundRequestRefusedError` (`reason`:
+`'protocol'`, `'address'`, `'redirect'`, `'response-too-large'`, `'request-too-large'`,
+`'credentials'`); a timeout rejects with the `DOMException('…', 'TimeoutError')` plain `fetch`
+produces, and a caller abort with its own reason. See
 [the outbound-requests guide](https://github.com/setu-ts/setu-ts/blob/main/docs/outbound-requests.md)
 for the full contract.
 

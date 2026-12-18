@@ -1124,6 +1124,130 @@ describe('guarded fetch | timeout and abort', () => {
     },
   );
 
+  it('refuses a FormData body over maxRequestBytes up front, before construction', async () => {
+    const fake = recordedRequests();
+    const guard = createGuardedFetchWith(depsWith({ request: fake.request }));
+    const oversized = new FormData();
+    oversized.set('file', new File([new Uint8Array(1_048_577).map((_, i) => i % 255)], 'big.bin'));
+    let refused: unknown;
+    try {
+      await guard('http://8.8.8.8/form', { method: 'POST', body: oversized });
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused).toBeInstanceOf(OutboundRequestRefusedError);
+    expect((refused as OutboundRequestRefusedError).reason).toBe('request-too-large');
+    expect(fake.seen).toHaveLength(0);
+  });
+
+  it('refuses a FormData whose parts fit but whose encoding exceeds the cap', async () => {
+    const fake = recordedRequests();
+    const guard = createGuardedFetchWith(depsWith({ request: fake.request }), {
+      maxRequestBytes: 1024,
+    });
+    // The file part is 1000 bytes — under the cap once the entry name is
+    // added — but the multipart framing (boundary, disposition, content type)
+    // pushes the encoded body past 1024 bytes.
+    const borderline = new FormData();
+    borderline.set('file', new File([new Uint8Array(1000).map((_, i) => i % 255)], 'a.txt'));
+    let refused: unknown;
+    try {
+      await guard('http://8.8.8.8/form', { method: 'POST', body: borderline });
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused).toBeInstanceOf(OutboundRequestRefusedError);
+    expect((refused as OutboundRequestRefusedError).reason).toBe('request-too-large');
+    expect(fake.seen).toHaveLength(0);
+  });
+
+  it('sends an under-cap FormData as one buffered multipart body', async () => {
+    const fake = requestAnswering(() => textResponse(200, 'served'));
+    const guard = createGuardedFetchWith(depsWith({ request: fake.request }));
+    const form = new FormData();
+    form.set('note', 'hello');
+    // A caller-set content type loses to the generated one: a caller-supplied
+    // boundary would not match the parts the platform encoded.
+    const response = await guard('http://8.8.8.8/form', {
+      method: 'POST',
+      body: form,
+      headers: { 'content-type': 'text/plain' },
+    });
+    expect(response.status).toBe(200);
+    const recorded = fake.seen[0]!;
+    expect(recorded.headers.get('content-type') ?? '').toMatch(/^multipart\/form-data; boundary=/);
+    expect(recorded.body!.byteLength).toBeGreaterThan(0);
+  });
+
+  it('settles Request-input FormData refusals without crashing Node', async () => {
+    const unhandled: unknown[] = [];
+    const uncaught: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    const onUncaught = (error: unknown): void => {
+      uncaught.push(error);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    process.on('uncaughtException', onUncaught);
+    try {
+      const fake = recordedRequests();
+      const guard = createGuardedFetchWith(depsWith({ request: fake.request }), {
+        maxRequestBytes: 1024,
+      });
+      // (i) An over-cap FormData through a Request input: undici derives the
+      // body stream, and cancelling it would crash Node — the refusal
+      // releases the lock instead.
+      const oversized = new FormData();
+      oversized.set('file', new File([new Uint8Array(2048).map((_, i) => i % 255)], 'big.bin'));
+      const input = new Request('http://8.8.8.8/form', { method: 'POST', body: oversized });
+      await expect(guard(input)).rejects.toMatchObject({ reason: 'request-too-large' });
+      expect(fake.seen).toHaveLength(0);
+      // (ii) A 1 ms time bound on a Request input built from a 64-mebibyte
+      // FormData (the size the re-audit crashed with): buffering takes longer
+      // than the bound, the bound fires mid-buffering, and the lock is
+      // released.
+      const big = new FormData();
+      big.set('file', new File([new Uint8Array(64 * 1024 * 1024).map((_, i) => i % 255)], 'b.bin'));
+      const bounded = createGuardedFetchWith(depsWith({ request: fake.request }), {
+        maxRequestBytes: 256 * 1024 * 1024,
+        timeoutMs: 1,
+      });
+      const boundedInput = new Request('http://8.8.8.8/form', {
+        method: 'POST',
+        body: big,
+      });
+      await expect(bounded(boundedInput)).rejects.toMatchObject({ name: 'TimeoutError' });
+      // (iii) A 1 ms caller abort on the same shape, with its own FormData so
+      // the scenarios share nothing.
+      const abortForm = new FormData();
+      abortForm.set(
+        'file',
+        new File([new Uint8Array(64 * 1024 * 1024).map((_, i) => i % 255)], 'c.bin'),
+      );
+      const abortController = new AbortController();
+      const abortReason = new Error('one millisecond is all you get');
+      const aborted = createGuardedFetchWith(depsWith({ request: fake.request }), {
+        maxRequestBytes: 256 * 1024 * 1024,
+      });
+      const abortedInput = new Request('http://8.8.8.8/form', {
+        method: 'POST',
+        body: abortForm,
+      });
+      const pending = aborted(abortedInput, { signal: abortController.signal });
+      setTimeout(() => abortController.abort(abortReason), 1);
+      await expect(pending).rejects.toBe(abortReason);
+      // Every scenario settled with its own error: no unhandled rejection or
+      // uncaught exception reached the process.
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(unhandled).toEqual([]);
+      expect(uncaught).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      process.off('uncaughtException', onUncaught);
+    }
+  });
+
   it('refuses a stream body the moment its buffered count passes maxRequestBytes', async () => {
     let cancelled = false;
     // Five chunks of six bytes: without the counting refusal the whole 30-byte
@@ -1208,39 +1332,6 @@ describe('guarded fetch | timeout and abort', () => {
     expect(fake.seen).toHaveLength(0);
   }, 1_500);
 
-  it('stops a synchronously-pulling body mid-buffer at the bound', async () => {
-    const fake = recordedRequests();
-    // The bound (700 ms) is set below the wall time 4 000 000 synchronous
-    // 64-byte chunks take to buffer, so without the drain's yield to the
-    // timer queue the bound cannot fire and the whole body is buffered and
-    // sent. The chunks are tiny so the retained bytes stay far below the cap.
-    const guard = createGuardedFetchWith(depsWith({ request: fake.request }), {
-      timeoutMs: 700,
-      maxRequestBytes: 1_073_741_824,
-    });
-    let produced = 0;
-    const finiteSyncPull = new ReadableStream<Uint8Array>({
-      pull(controller2) {
-        if (produced < 2_000_000) {
-          controller2.enqueue(new Uint8Array(64));
-          produced += 1;
-          return;
-        }
-        controller2.close();
-      },
-    });
-    // `duplex` is required by undici for a stream body; the DOM types omit it.
-    const init: RequestInit & { duplex: 'half' } = {
-      method: 'POST',
-      body: finiteSyncPull,
-      duplex: 'half',
-    };
-    await expect(guard('http://8.8.8.8/sync-pull-finite', init)).rejects.toMatchObject({
-      name: 'TimeoutError',
-    });
-    expect(fake.seen).toHaveLength(0);
-  }, 20_000);
-
   it('buffers a one-mebibyte body of 64-byte chunks whole, well inside the bound', async () => {
     const fake = requestAnswering(() => textResponse(200, 'served'));
     const guard = createGuardedFetchWith(depsWith({ request: fake.request }));
@@ -1295,9 +1386,11 @@ describe('guarded fetch | timeout and abort', () => {
       };
       const response = await guard('http://8.8.8.8/many-chunks', init);
       expect(response.status).toBe(200);
-      // 16 384 chunks with one yield per chunk would time the call out; the
-      // slice yield costs a handful of timers (the bound's own timer
-      // included), far below the chunk count.
+      // 16 384 chunks with one yield per chunk would cost 16 384 timers and
+      // crawl past any bound: the slice keeps the count far below the chunk
+      // count. (That yields happen at all is pinned by the endless
+      // synchronously-pulling test, which can only settle at its bound
+      // through one.)
       expect(timerCalls).toBeLessThan(200);
     } finally {
       globalThis.setTimeout = original;

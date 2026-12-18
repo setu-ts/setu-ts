@@ -1147,7 +1147,9 @@ interface GuardedFetchOptions { // since 0.14.0
   readonly trustedOrigins?: readonly string[]; // exact origins; a non-origin throws RangeError
   readonly timeoutMs?: number; // default 30_000; a positive integer up to 2_147_483_647
   readonly maxResponseBytes?: number; // default 1_048_576; a positive integer
-  readonly maxRequestBytes?: number; // default 1_048_576; a positive integer
+  readonly maxRequestBytes?: number; // default 1_048_576; a positive integer; a FormData is sized
+  // up front, converted once into one buffered multipart body, and the exact
+  // encoded size refuses before anything is sent
   readonly resolver?: IDnsResolver; // answers the hostname lookup when given
 }
 
@@ -1177,11 +1179,12 @@ whatever `init.redirect` says), `'response-too-large'` (the declared `Content-Le
 streamed body, passed `maxResponseBytes`), `'request-too-large'` (the request body passed
 `maxRequestBytes` — refused up front for a string, ArrayBuffer, Blob or URLSearchParams body, and
 counted while a stream body is buffered) or `'credentials'` (the URL carried `user:password@host`,
-which the guard refuses before any lookup or socket, trusted origins included). A timeout is NOT
-this class: it rejects with the same `DOMException('…', 'TimeoutError')` a plain `fetch` produces,
-and a caller abort with `init.signal.reason`. See
-[Outbound requests to user-supplied URLs](docs/outbound-requests.md) for the refused address ranges
-and the full contract.
+which the guard refuses before any lookup or socket, trusted origins included). A refused call does
+not cancel the body of a `Request` passed as `input` — undici derives that stream, and cancelling
+the stream it builds for a FormData crashes Node. A timeout is NOT this class: it rejects with the
+same `DOMException('…', 'TimeoutError')` a plain `fetch` produces, and a caller abort with
+`init.signal.reason`. See [Outbound requests to user-supplied URLs](docs/outbound-requests.md) for
+the refused address ranges and the full contract.
 
 ```typescript
 const guarded = runtime.createGuardedFetch?.({
