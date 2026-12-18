@@ -1151,6 +1151,25 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **common, resilience-plugin, grpc-plugin** (#PENDING) — gRPC client errors carry a retry hint
+  (`RETRY_HINT`, `RetryHint`, `withRetryHint`, `retryHintOf` in `@setu-ts/common`), and the default
+  retry predicate reads it first, so a gRPC caller fault such as `NOT_FOUND` is no longer repeated
+  like a transient `UNAVAILABLE`
+  ([upgrade step](docs/upgrading.md#review-retry-defaults-wrapoptionsretry)).
+- **cli** (#PENDING) — A workspace member's generated `src/transport/index.ts` takes per-client gRPC
+  options: `transportPlugins({ grpc })` merges the config's `GrpcPlugin` options (without `serve`)
+  over the generated ones, per target in `clients`, and `setu sync` — which never rewrites
+  `setu.config.ts` — keeps them. Run `setu sync` once to pick the parameter up.
+- **auth-plugin, session-plugin** (#PENDING) — Signed tokens verify under exactly one canonical
+  base64url spelling: `+`, `/`, `=` padding or a non-zero spare bit is refused like a tampered token
+  — signed values (signed URLs, password reset, email verification), JWT signatures (own
+  `JwtService` and outside issuers) and session cookies included
+  ([upgrade step](docs/upgrading.md#expect-canonical-base64url-in-verified-tokens-base64url)).
+- **audit-plugin** (#PENDING) — `AuditPlugin({ integrity })` keys may name a secret:
+  `{ secretName: 'AUDIT_SIGNING_KEY' }` (`AuditPluginIntegrityOptions`, `AuditSecretKey`), mixed
+  with literal entries, resolves once at start — secrets capability, then config, then environment —
+  under the same 32-byte floor; a missing or short value refuses the start with a `RangeError`
+  naming the key id and secret name, never the value.
 - **cli** (!38) — `setu check` no longer crashes with a stack trace on an `AGENTS.md` the filesystem
   refuses to read: it prints `Cannot read <path>: <reason>` on stderr, still checks the rest of the
   project and exits `1`, so `setu build`, which runs it first, stops with the same line.

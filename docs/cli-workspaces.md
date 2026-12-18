@@ -116,6 +116,15 @@ full-stack member passes `runtime: runtimeOptions()`, `messagingOptions(config)`
 calls are the same on every broker and style, so changing either regenerates the module and leaves
 the config alone.
 
+Per-client gRPC options go in the config, not the module, for the same reason: `setu sync` rewrites
+the module, so an interceptor written into it would be lost on the next sync. `transportPlugins()`
+takes `{ grpc }` — `GrpcPlugin` options without `serve`, merged over the generated ones, with
+`clients` merged per target — and the config passes them where sync never looks:
+`...transportPlugins({ grpc: { clients: { billing: { interceptors: [log] } } } })`. `serve` is not
+among them: `setu workspace rpc` owns whether a member serves gRPC. Existing members get the new
+parameter on their next `setu sync`; calling `GrpcPlugin(...)` a second time in the config still
+throws `Duplicate plugin name`, so this parameter is the way.
+
 ```bash
 setu workspace broker redis                     # every member, Dockerfile, Compose, k8s, README section
 setu workspace broker redis --broker-url redis://cache:6379

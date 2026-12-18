@@ -114,7 +114,8 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/session-plugin/README.md': 13,
   // M148: +1 for the verifyAuditEntries example in the tamper-evidence section.
   // Recording authentication events: +1 for the AuditPlugin registration example.
-  'packages/audit-plugin/README.md': 7,
+  // Integrity secret names: +1 for the SecretsPlugin credentials-file registration example.
+  'packages/audit-plugin/README.md': 8,
   // M101h: +1 for the Redaction policy-shape example.
   // M117: +1 for the node-redis example; `redis` resolves through the snippet tsconfig to the
   // devDependency `common` already carries, so the fence checks against node-redis's own types.

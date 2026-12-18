@@ -44,7 +44,8 @@ if (principal === null) {
   errors or limit breaches return 503. Scoped RBAC policies need target `context`.
 - API-key `validate`: null = bad key; throw → 503.
 - API-key, JWT and issuer headers refuse Cookie.
-- JWT_SECRET: option → secrets → config → env. HS256 needs ≥32 bytes; RS256 skips lookup.
+- JWT_SECRET: option → secrets → config → env. HS256 needs ≥32 bytes; RS256 skips lookup; canonical
+  base64url.
 - Sign-in/MFA clear CSRF. `signIn.sessionStamp` (else `accounts.sessionStamp`) revokes sessions.
   JWTs need non-empty `sub`; scoped tokens fail RBAC guards. `tenantClaim` binds tokens to tenants.
 - `requireAuth({ credentials: 'header' })` limits credential kind; `signInPage` redirects with

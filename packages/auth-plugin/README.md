@@ -137,6 +137,20 @@ The outside-issuer verifier configured through `issuers` also uses fractional se
 and as not yet valid while `now + clockToleranceSec < nbf` (unchanged). The tolerance defaults to 30
 seconds and is at most 300 seconds.
 
+## Canonical base64url
+
+Every token this plugin verifies decodes its base64url segments canonically: a signed value (the
+`sv1.` tokens behind signed URLs, password reset and email verification links), a JWT signature —
+the first-party `JwtService` and the outside-issuer verifier alike — and the base64url fields of a
+passkey ceremony. Canonical means exactly the text the encoder writes: the alphabet
+`A-Z a-z 0-9 - _`, no `+`, `/` or `=` padding, and the spare bits of the last character zero. `atob`
+ignores spare bits, so one RSA signature can have fifteen spellings that decode to the same bytes;
+under the canonical rule a token verifies under exactly one spelling, and any other spelling of the
+same bytes gets the same answer as a tampered token — `signed.verify` reports `malformed`, a reset
+link answers `invalid`, JWT verification rejects. The decoder is internal, not an export: the rule
+is a behaviour. Tokens this plugin minted are canonical and keep verifying; an outside issuer that
+pads its signatures must stop.
+
 ## Strategies
 
 - **JwtStrategy** — passive bearer-token authentication. `jwt.header: 'cookie'` (any case) is

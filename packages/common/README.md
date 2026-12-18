@@ -125,6 +125,19 @@ may send that request again.
 `uploadMetadataOf` treats throwing brand or metadata getters as absent and returns valid metadata by
 identity.
 
+## Retry hints (since 0.14.0)
+
+`withRetryHint(error, { retryable })` brands an error with whether repeating the failed call can
+help, and `retryHintOf(error)` reads the brand back (`RETRY_HINT` is its `Symbol.for` key,
+`RetryHint` the shape). It is the retry counterpart of `withHttpStatusHint`: the status hint decides
+how an error is ANSWERED, the retry hint how it may be REPEATED. The reader is narrow on purpose —
+retry predicates only (`@setu-ts/resilience-plugin`'s default reads it first, before any status
+field); the kernel fallback and `errorHandler` never look at it, so branding an error never changes
+the HTTP response a client sees. A malformed or hostile brand reads as absent, and the answer is a
+frozen snapshot. `@setu-ts/grpc-plugin`'s clients brand every Connect error a unary call, or the
+opening of a streaming call, rejects with, so the default retry predicate can tell a transient
+`UNAVAILABLE` from a permanent `NOT_FOUND` without knowing gRPC's code table.
+
 ## Usage
 
 Since 0.13.0, standard tokens infer their interfaces from the augmentable `CapabilityServices` map.
@@ -487,6 +500,7 @@ allowlist for baggage before forwarding it.
 | `respondWithAuthorizationFailure`     | function  |
 | `respondWithError`                    | function  |
 | `responseMetadataOf`                  | function  |
+| `retryHintOf`                         | function  |
 | `routeMiddlewareOf`                   | function  |
 | `scopedPermissionAbility`             | function  |
 | `scopedRoleAbility`                   | function  |
@@ -524,6 +538,7 @@ allowlist for baggage before forwarding it.
 | `withMcpToolMetadata`                 | function  |
 | `withRateLimitMetadata`               | function  |
 | `withResponseMetadata`                | function  |
+| `withRetryHint`                       | function  |
 | `withSecurityMetadata`                | function  |
 | `withUploadMetadata`                  | function  |
 | `withValidationMetadata`              | function  |
@@ -613,6 +628,7 @@ allowlist for baggage before forwarding it.
 | `RESERVED_HEADER_NAMES`               | const     |
 | `RESERVED_HEADER_PREFIXES`            | const     |
 | `RESPONSE_METADATA`                   | const     |
+| `RETRY_HINT`                          | const     |
 | `SCOPED_RBAC_POLICY`                  | const     |
 | `SECURITY_METADATA`                   | const     |
 | `SESSION_STATE_KEY`                   | const     |
@@ -931,6 +947,7 @@ allowlist for baggage before forwarding it.
 | `RequestBoundService`                 | interface |
 | `RequestOptions`                      | interface |
 | `RespondByAcceptOptions`              | interface |
+| `RetryHint`                           | interface |
 | `RetryOptions`                        | interface |
 | `RetryPolicy`                         | interface |
 | `RoleDefinition`                      | interface |

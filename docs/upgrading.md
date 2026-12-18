@@ -51,6 +51,29 @@ Replace unknown `backoff` values with `'fixed'` to keep the previous fixed waits
 - Custom providers must accept partial objects in `WrapOptions.retry`. Merge them over your default
   policy and require `limit` and `delay` when no default supplies them.
 
+### gRPC client errors stop the default retry (`retryOn`)
+
+**Who:** resilience users whose retried calls are gRPC clients.
+
+- A gRPC client error now carries a retry hint, and the default predicate reads it first: it repeats
+  `Unavailable`, `DeadlineExceeded`, `ResourceExhausted` and the other transient codes, and stops on
+  `NotFound`, `InvalidArgument`, `PermissionDenied` and the other caller faults.
+- An application that relied on repeating those faults passes `retryOn: () => true` to its `wrap`.
+
+### Expect canonical base64url in verified tokens (`base64url`)
+
+**Who:** applications verifying JWTs minted by an outside issuer, or replaying tokens another system
+wrote.
+
+- A signed value (signed URLs, password reset, email verification), a JWT signature and a session
+  cookie segment now decode as CANONICAL base64url only: the alphabet `A-Z a-z 0-9 - _`, no `+`, `/`
+  or `=` padding, and the last character's spare bits zero — exactly the encoding Setu writes. Any
+  other spelling of the same bytes is refused like a tampered token: `signed.verify` answers
+  `malformed`, JWT verification rejects, a reset link answers `invalid`, a cookie yields an empty
+  session.
+- An outside issuer that pads its signatures (`=`) must stop; tokens Setu minted are already
+  canonical and keep verifying.
+
 ### Split gateway handlers by event name (`@OnMessage`)
 
 **Who:** gateway authors moving dispatch logic out of an existing message handler.

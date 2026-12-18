@@ -210,7 +210,17 @@ const billing = grpcClient(app.services, BillingService, 'billing');
   (`could not resolve "billing"`, the backend's error as `cause`), when the connection fails, and
   after the application stops (`the gRPC client is closed`); `DeadlineExceeded` past the deadline;
   otherwise the server's code. A missing `@connectrpc/connect-node` rejects the call with
-  `GrpcRuntimeLoadError`.
+  `GrpcRuntimeLoadError`. Every Connect error a unary call, or the opening of a streaming call,
+  rejects with is also marked with a retry hint (`withRetryHint` from `@setu-ts/common`), so a retry
+  predicate that reads the marker — `ResiliencePlugin`'s default does — answers from the gRPC code
+  without knowing it: connect's code→HTTP table read through the default HTTP rule (a 4xx retried
+  only for 408, 425 and 429, a 5xx always) makes `Unknown`, `DeadlineExceeded`, `ResourceExhausted`,
+  `Unimplemented`, `Internal`, `Unavailable` and `DataLoss` retryable, and `Canceled`,
+  `InvalidArgument`, `NotFound`, `AlreadyExists`, `PermissionDenied`, `FailedPrecondition`,
+  `Aborted`, `OutOfRange` and `Unauthenticated` not. A code outside the sixteen reads retryable, the
+  same answer an unmarked error gets; a non-Connect rejection passes through unmarked, a frozen
+  error is rethrown unmarked, and errors raised mid-stream — after a server-streaming call opened —
+  are not marked: only the call's own promise rejection is.
 - **Runtimes.** Node and Bun. On Cloudflare Workers `grpcClient()` throws a `TypeError` where it is
   called: connect-node loads there, but `workerd` implements no `node:http2` client, and an HTTP/1.1
   call hangs until its deadline (measured on `workerd`). **Not on Deno yet:** Deno's own Node-style
