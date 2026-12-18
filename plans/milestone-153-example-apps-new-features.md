@@ -81,7 +81,7 @@ Every surface an example will call, read in source on `origin/develop` at `ade6d
 | Password sign-in, remember-me, password reset, email verification                     | `accounts` (new)        | REST routes for sign-up, sign-in with a remember box, forgot and reset, and verify, over an in-memory `AccountDirectory`.                                                                  |
 | Signed route links                                                                    | `accounts`              | `POST /files/:id/link` (signed in) returns a 10-minute signed URL for `GET /files/:id`.                                                                                                    |
 | Refresh families revoked by a stamp change                                            | `accounts`              | `POST /token` and `POST /token/refresh`; a password reset bumps the stamp.                                                                                                                 |
-| Credentials file                                                                      | `accounts`              | `JWT_SECRET` and `SIGNING_SECRET` come from `config/credentials.json`, sealed by `setu credentials init` and opened with `SETU_CREDENTIALS_KEY`.                                           |
+| Credentials file                                                                      | `accounts`              | `JWT_SECRET`, `SIGNING_SECRET` and `SESSION_SECRET` come from `config/credentials.json`, sealed by `npm run setup` and opened with `SETU_CREDENTIALS_KEY`.                                 |
 | Mail interceptors and lifecycle events                                                | `accounts`              | A suppression-list interceptor cancels mail to a listed address; a `MAIL_EVENTS` listener logs `sending`/`sent`/`cancelled`.                                                               |
 | Authentication-event audit with integrity                                             | `accounts`              | `record: { authentication: true }` with `integrity`; `GET /audit/verify` returns `verifyAuditEntries`.                                                                                     |
 | Nested transaction (rollback-only join)                                               | `database`              | A route whose inner transaction fails and is caught still rolls back the whole write.                                                                                                      |
@@ -109,9 +109,11 @@ Every surface an example will call, read in source on `origin/develop` at `ade6d
 
 - **Decision:** every addition runs on memory, log and console backends, so `check:apps` needs no
   new CI service and no new `ALLOW_SKIP` entry. The credentials file is sealed by the smoke into a
-  temporary directory with a generated key. The `accounts` app's committed `config/credentials.json`
-  is sealed with a key that is not committed; `main.ts` and the README name `setu credentials init`
-  as the way to create one's own.
+  temporary directory with a generated key. The `accounts` app commits no credentials file:
+  `npm run setup` (`scripts/setup.ts`) writes a new key to `.env` and seals freshly generated
+  secrets into `config/credentials.json`, then `npm start` (maintainer, 2026-12-18). The audit
+  integrity key is `AUDIT_INTEGRITY_KEY` in `.env`, because `AuditPlugin` takes its keys as a record
+  and cannot read the secrets capability; that gap is fixed on its own `fix/` branch.
 - **Why:** an example that skips in CI is not proved there (`check-apps.ts`, exit 77).
 - **Test home:** §6 rows run under plain `check:apps`.
 
@@ -182,7 +184,7 @@ None (checked). No option is added to any package.
 | `apps/accounts/src/modules/files/*`                                                           | Signed-link route and the guarded download.                         |
 | `apps/accounts/src/mail/suppression.interceptor.ts`                                           | The mail interceptor and the events listener.                       |
 | `apps/accounts/src/audit/*`                                                                   | `IAuditDbClient` over the memory database, and `/audit/verify`.     |
-| `apps/accounts/config/credentials.json`                                                       | The sealed demo credentials (§3.2).                                 |
+| `apps/accounts/scripts/setup.ts`                                                              | Creates the key and the sealed credentials file (§3.2).             |
 | `apps/background-jobs/{package.json,tsconfig.json,setu.config.ts,main.ts,smoke.ts,README.md}` | The scaffold shape.                                                 |
 | `apps/background-jobs/src/modules/imports/*`                                                  | Upload route, job processor, `GET /jobs/:id`.                       |
 | `apps/background-jobs/src/modules/digest/*`                                                   | `subscribeBatch` consumer and delayed reminder.                     |
