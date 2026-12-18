@@ -6,8 +6,11 @@
  * has registered — never at class-definition time and never per request. Each
  * token entry in a route's middleware array becomes a slot whose wrapper calls
  * the resolved function; the resolution fills the slot before the application
- * serves, so no request ever sees an unresolved one. A token nobody
- * registered, or one whose value is not a function, refuses the start with a
+ * serves, so no request ever sees an unresolved one, and it copies the
+ * resolved function's own symbol-keyed brands onto the wrapper so the readers
+ * that run at `onBootstrap` see them. A token nobody registered, one whose
+ * provider is scope-bound or cannot be resolved, or one whose value is not a
+ * middleware function — a class included — refuses the start with a
  * `TypeError` naming the token, the class and the method.
  *
  * Not exported from the package barrel — these are implementation details.
@@ -29,6 +32,15 @@ export interface TokenMiddlewareSlot {
   readonly token: CapabilityToken;
   /** The route label every refusal names: `Route METHOD /path (Class.handler)`. */
   readonly label: string;
+  /**
+   * The wrapper the route's middleware array holds, set when
+   * {@linkcode createMiddlewareSlot} files the slot. Resolution copies the
+   * resolved function's own symbol-keyed brands onto it, so the readers that
+   * run at `onBootstrap` see what the registered function carries. Absent on
+   * a slot filled by hand (the seam tests do that) — resolution then only
+   * records `resolved`.
+   */
+  wrapper?: MiddlewareFunction;
   /** The function registered under the token, filled at `onInit`. */
   resolved?: MiddlewareFunction;
 }
@@ -46,6 +58,37 @@ function describeValueKind(value: unknown): string {
   if (kind === 'object') return 'an object';
   if (kind === 'undefined') return 'undefined';
   return `a ${kind}`;
+}
+
+/**
+ * Reports whether a registered value is a class constructor. The repository
+ * targets ES2024 and runs native classes, whose source always begins with the
+ * `class` keyword — the one check that catches an `IMiddleware` class AND a
+ * plain one, where a structural `prototype.handle` probe would miss the
+ * latter and let a constructor be invoked per request as if it were a
+ * middleware function.
+ */
+function isClassConstructor(value: MiddlewareFunction): boolean {
+  return Function.prototype.toString.call(value).startsWith('class');
+}
+
+/**
+ * Copies the resolved function's own symbol-keyed properties — the route
+ * brands (`SECURITY_METADATA` and friends) that every reader scans for at
+ * `onBootstrap` — onto the slot's wrapper, so a token entry carries what the
+ * registered function carries. String-keyed properties are NOT copied: the
+ * wrapper's behaviour is the slot's, not the source's. A source that lists a
+ * symbol but refuses to describe it (a lying proxy) is skipped rather than
+ * defined as `undefined`.
+ */
+function copyRouteBrands(source: MiddlewareFunction, target: MiddlewareFunction | undefined): void {
+  if (target === undefined) return;
+  for (const symbol of Object.getOwnPropertySymbols(source)) {
+    const descriptor = Object.getOwnPropertyDescriptor(source, symbol);
+    if (descriptor !== undefined) {
+      Object.defineProperty(target, symbol, descriptor);
+    }
+  }
 }
 
 /**
@@ -68,8 +111,7 @@ export function createMiddlewareSlot(
     return entry;
   }
   const slot: TokenMiddlewareSlot = { token: entry, label };
-  slots.push(slot);
-  return (ctx, next) => {
+  const wrapper: MiddlewareFunction = (ctx, next) => {
     const resolved = slot.resolved;
     if (resolved === undefined) {
       // Unreachable in a served request: `onInit` resolves every slot before
@@ -82,6 +124,9 @@ export function createMiddlewareSlot(
     }
     return resolved(ctx, next);
   };
+  slot.wrapper = wrapper;
+  slots.push(slot);
+  return wrapper;
 }
 
 /**
@@ -93,7 +138,8 @@ export function createMiddlewareSlot(
  * @param label - The route label the refusal names
  * @returns The registered middleware function
  * @throws {TypeError} When no provider is registered, the provider needs a
- * request scope, it cannot be resolved, or its value is not a function
+ * request scope, it cannot be resolved, its value is not a function, or its
+ * value is a class constructor
  */
 function resolveMiddlewareToken(
   ctx: IPluginContext,
@@ -131,18 +177,29 @@ function resolveMiddlewareToken(
         'used as middleware must resolve to a MiddlewareFunction.',
     );
   }
+  if (isClassConstructor(provider)) {
+    throw new TypeError(
+      `${label} is declared with the capability token '${token}' as middleware, but the ` +
+        `value registered for it is a class. A class cannot stand in for pipeline ` +
+        `middleware: register a middleware function under '${token}' before the ` +
+        'application starts.',
+    );
+  }
   return provider;
 }
 
 /**
  * Fills every slot with the function registered under its token, resolving
- * each DISTINCT token once per application. Run from `onInit`, after every
- * plugin has registered and before the application serves.
+ * each DISTINCT token once per application, and copies the resolved
+ * function's own symbol-keyed brands onto each slot's wrapper so the readers
+ * that run at `onBootstrap` see them. Run from `onInit`, after every plugin
+ * has registered and before the application serves.
  *
  * @param ctx - The plugin context
  * @param slots - Every token slot this application's routes declared
  * @throws {TypeError} When a token is unregistered, scope-bound,
- * unresolvable, or not a function — naming the token, the class and the method
+ * unresolvable, not a function, or a class — naming the token, the class and
+ * the method
  */
 export function resolveMiddlewareSlots(
   ctx: IPluginContext,
@@ -156,5 +213,6 @@ export function resolveMiddlewareSlots(
       resolvedByToken.set(slot.token, resolved);
     }
     slot.resolved = resolved;
+    copyRouteBrands(resolved, slot.wrapper);
   }
 }

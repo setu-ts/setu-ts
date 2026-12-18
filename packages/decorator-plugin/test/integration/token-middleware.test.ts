@@ -20,8 +20,9 @@ import type {
   MiddlewareFunction,
   NextFunction,
 } from '@setu-ts/common';
-import { createCapabilityToken } from '@setu-ts/common';
+import { createCapabilityToken, securityMetadataOf, withSecurityMetadata } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
+import { OpenApiPlugin } from '@setu-ts/openapi-plugin';
 import { RuntimePlugin } from '@setu-ts/runtime';
 
 import {
@@ -128,22 +129,28 @@ describe('capability-token middleware', () => {
       ],
     });
     await appA.start();
-    await appB.start();
     try {
-      await appA.inject({ method: 'GET', url: 'http://localhost/state' });
-      expect(aCalls).toBe(1);
-      expect(bCalls).toBe(0);
+      // B starts inside A's cleanup scope: a rejected `appB.start()` must not
+      // leave A running, and each app stops in its own `finally` so a
+      // rejecting `appB.stop()` cannot skip `appA.stop()`.
+      await appB.start();
+      try {
+        await appA.inject({ method: 'GET', url: 'http://localhost/state' });
+        expect(aCalls).toBe(1);
+        expect(bCalls).toBe(0);
 
-      await appB.inject({ method: 'GET', url: 'http://localhost/state' });
-      expect(aCalls).toBe(1);
-      expect(bCalls).toBe(1);
+        await appB.inject({ method: 'GET', url: 'http://localhost/state' });
+        expect(aCalls).toBe(1);
+        expect(bCalls).toBe(1);
 
-      await appA.inject({ method: 'GET', url: 'http://localhost/state' });
-      expect(aCalls).toBe(2);
-      expect(bCalls).toBe(1);
+        await appA.inject({ method: 'GET', url: 'http://localhost/state' });
+        expect(aCalls).toBe(2);
+        expect(bCalls).toBe(1);
+      } finally {
+        await appB.stop();
+      }
     } finally {
       await appA.stop();
-      await appB.stop();
     }
   });
 
@@ -207,6 +214,163 @@ describe('capability-token middleware', () => {
     expect(message).toContain('acme.not-a-function');
     expect(message).toContain('BadController.list');
     expect(message).toContain('not a function');
+  });
+
+  it('refuses the start when the token resolves to an IMiddleware class', async () => {
+    const token = createCapabilityToken('acme.class-guard');
+    class Guard implements IMiddleware {
+      handle(
+        _ctx: IRequestContext,
+        next: NextFunction,
+      ): void | HandlerResult | Promise<void | HandlerResult> {
+        return next();
+      }
+    }
+
+    @Controller('/classy')
+    class ClassyController {
+      @Get('/')
+      @UseMiddleware(token)
+      list(): number[] {
+        return [];
+      }
+    }
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        tokenPlugin('class-provider', token, Guard),
+        DecoratorPlugin({ controllers: [ClassyController as unknown as Constructor] }),
+      ],
+    });
+    let error: unknown;
+    try {
+      await app.start();
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(TypeError);
+    const message = error instanceof Error ? error.message : String(error);
+    expect(message).toContain('acme.class-guard');
+    expect(message).toContain('ClassyController.list');
+    expect(message).toContain('register a middleware function');
+  });
+
+  it('refuses the start when the token resolves to a plain class', async () => {
+    const token = createCapabilityToken('acme.plain-class');
+    class NotAMiddleware {
+      run(): void {}
+    }
+
+    @Controller('/plain')
+    class PlainController {
+      @Get('/')
+      @UseMiddleware(token)
+      list(): number[] {
+        return [];
+      }
+    }
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        tokenPlugin('plain-provider', token, NotAMiddleware),
+        DecoratorPlugin({ controllers: [PlainController as unknown as Constructor] }),
+      ],
+    });
+    let error: unknown;
+    try {
+      await app.start();
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(TypeError);
+    const message = error instanceof Error ? error.message : String(error);
+    expect(message).toContain('acme.plain-class');
+    expect(message).toContain('PlainController.list');
+    expect(message).toContain('register a middleware function');
+  });
+
+  it("carries the resolved function's brands onto the wrapper the route holds", async () => {
+    const token = createCapabilityToken('acme.branded-guard');
+    const branded = withSecurityMetadata(async (_ctx, next) => await next(), {
+      authenticated: true,
+    });
+
+    @Controller('/branded')
+    class BrandedController {
+      @Get('/')
+      @UseMiddleware(token)
+      list(): number[] {
+        return [];
+      }
+    }
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        tokenPlugin('branded-provider', token, branded),
+        DecoratorPlugin({ controllers: [BrandedController as unknown as Constructor] }),
+      ],
+    });
+    await app.start();
+    try {
+      const route = app.router.listRoutes().find((candidate) => candidate.path === '/branded');
+      // The route holds the slot's wrapper, and the wrapper carries the brand
+      // the registered function had: the readers that run at `onBootstrap`
+      // see what a directly-attached function would carry.
+      const middleware = route?.definition.middleware ?? [];
+      expect(middleware.some((fn) => securityMetadataOf(fn)?.authenticated === true)).toBe(true);
+      const res = await app.inject({ method: 'GET', url: 'http://localhost/branded' });
+      expect(res.statusCode).toBe(200);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('the OpenAPI document derives the security requirement and 401 from a token-resolved guard', async () => {
+    const token = createCapabilityToken('acme.openapi-guard');
+    const branded = withSecurityMetadata(async (_ctx, next) => await next(), {
+      authenticated: true,
+    });
+
+    @Controller('/documented')
+    class DocumentedController {
+      @Get('/restricted')
+      @UseGuards(token)
+      restricted(): { readonly secret: boolean } {
+        return { secret: true };
+      }
+    }
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        tokenPlugin('openapi-provider', token, branded),
+        OpenApiPlugin({
+          title: 'Token API',
+          version: '1.0.0',
+          securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer' } },
+          deriveSecurity: { scheme: 'bearerAuth' },
+        }),
+        DecoratorPlugin({ controllers: [DocumentedController as unknown as Constructor] }),
+      ],
+    });
+    await app.start();
+    try {
+      const response = await app.inject({
+        method: 'GET',
+        url: 'http://localhost/openapi.json',
+      });
+      const spec = (await response.json()) as {
+        paths: Record<string, Record<string, Record<string, unknown>>>;
+      };
+      expect(spec.paths['/documented/restricted']?.get?.security).toEqual([{ bearerAuth: [] }]);
+      // The derived 401: the document names the response the brand promises.
+      expect(spec.paths['/documented/restricted']?.get?.responses).toHaveProperty('401');
+    } finally {
+      await app.stop();
+    }
   });
 
   it('regression: a function guard entry runs unchanged and can short-circuit', async () => {

@@ -279,7 +279,9 @@ describe('@UseMiddleware — position: after-idempotency', () => {
 
   it('stops the handler when the middleware responds without calling next()', async () => {
     let handlerRuns = 0;
+    let refusalRuns = 0;
     const refusing: MiddlewareFunction = (ctx: IRequestContext): HandlerResult => {
+      refusalRuns += 1;
       ctx.response.status(403).json({ error: 'quota exceeded' });
       return { __handlerResult: true } as HandlerResult;
     };
@@ -310,6 +312,71 @@ describe('@UseMiddleware — position: after-idempotency', () => {
       });
       expect(res.statusCode).toBe(403);
       expect(handlerRuns).toBe(0);
+      expect(refusalRuns).toBe(1);
+
+      // The refusal is recorded like any other response: re-sending the same
+      // key is replayed from the store, and neither the band nor the handler
+      // runs again.
+      const replay = await app.inject({
+        method: 'POST',
+        url: 'http://localhost/tools/run',
+        headers: { [IDEMPOTENCY_KEY_HEADER]: 'quota-2' },
+        body: {},
+      });
+      expect(replay.statusCode).toBe(403);
+      expect(replay.headers.get(IDEMPOTENT_REPLAYED_HEADER)).toBe('true');
+      expect(refusalRuns).toBe(1);
+      expect(handlerRuns).toBe(0);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('releases the key when the band refuses with 429, so a resend runs afresh', async () => {
+    let refusalRuns = 0;
+    const quota: MiddlewareFunction = (ctx: IRequestContext): HandlerResult => {
+      refusalRuns += 1;
+      ctx.response.status(429).json({ error: 'too many requests' });
+      return { __handlerResult: true } as HandlerResult;
+    };
+    @Controller('/tools')
+    class QuotaController {
+      @Post('/run')
+      @Idempotent({ principal: 'optional' })
+      @UseMiddleware(quota, { position: 'after-idempotency' })
+      run(): { readonly ok: boolean } {
+        return { ok: true };
+      }
+    }
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        IdempotencyPlugin(),
+        DecoratorPlugin({ controllers: [QuotaController as unknown as Constructor] }),
+      ],
+    });
+    await app.start();
+    try {
+      const first = await app.inject({
+        method: 'POST',
+        url: 'http://localhost/tools/run',
+        headers: { [IDEMPOTENCY_KEY_HEADER]: 'quota-3' },
+        body: {},
+      });
+      expect(first.statusCode).toBe(429);
+      expect(refusalRuns).toBe(1);
+
+      // 429 is a release status: the key is released rather than recorded, so
+      // the resend is NOT replayed — the band runs again and refuses again.
+      const second = await app.inject({
+        method: 'POST',
+        url: 'http://localhost/tools/run',
+        headers: { [IDEMPOTENCY_KEY_HEADER]: 'quota-3' },
+        body: {},
+      });
+      expect(second.statusCode).toBe(429);
+      expect(second.headers.get(IDEMPOTENT_REPLAYED_HEADER)).toBeNull();
+      expect(refusalRuns).toBe(2);
     } finally {
       await app.stop();
     }

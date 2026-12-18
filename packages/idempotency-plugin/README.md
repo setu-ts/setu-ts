@@ -67,8 +67,9 @@ await app.start({ port: 3000 });
 
 **List `idempotent()` LAST in the route's `middleware` array — after guards and validation.** An
 unkeyed or invalid request that never reaches the store must not consume a key, and a request that
-fails validation must be retryable with the same key. `@Idempotent()` is appended last by the
-decorator plugin for the same reason.
+fails validation must be retryable with the same key. `@Idempotent()` is appended by the decorator
+plugin after every band of the route's chain except `@UseMiddleware` entries declared with
+`position: 'after-idempotency'`, for the same reason.
 
 ## The HTTP check order
 

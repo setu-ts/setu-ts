@@ -18102,14 +18102,19 @@ Contract notes:
   interceptor/middleware/filter band; entries declared with the trailing
   `{ position: 'after-idempotency' }` argument run after the idempotency middleware — and on a route
   WITHOUT `@Idempotent`, at the same point (after validation, before the handler) — with class-level
-  entries before method-level ones in either band. All four pipeline decorators (`@UseGuards`,
-  `@UseInterceptors`, `@UseFilters`, `@UseMiddleware`) also accept a capability token — the branded
-  string `createCapabilityToken` or `serviceToken` returns. A token is resolved ONCE PER APPLICATION
-  at `onInit`, after every plugin has registered and before the app serves: the route's middleware
-  slot calls the resolved function, so no request ever sees an unresolved slot, and two applications
-  sharing one controller class each use their own registered value. A token nobody registered, one
-  whose value is not a function, or one whose provider requires a request scope refuses the start
-  with a `TypeError` naming the token, the class and the method.
+  entries before method-level ones in either band. A refusal the after-idempotency band answers is
+  recorded and replayed for that idempotency key like any other response — unless it answers 408,
+  425 or 429, which release the key so a later attempt with the same key runs afresh. All four
+  pipeline decorators (`@UseGuards`, `@UseInterceptors`, `@UseFilters`, `@UseMiddleware`) also
+  accept a capability token — the branded string `createCapabilityToken` or `serviceToken` returns.
+  A token is resolved ONCE PER APPLICATION at `onInit`, after every plugin has registered and before
+  the app serves: the route's middleware slot calls the resolved function, so no request ever sees
+  an unresolved slot, two applications sharing one controller class each use their own registered
+  value, and the slot's wrapper carries the resolved function's own symbol-keyed brands (security
+  metadata and friends) so the readers that run at `onBootstrap` see them. A token nobody
+  registered, one whose provider requires a request scope or cannot be resolved, one whose value is
+  not a function, or one whose value is a class refuses the start with a `TypeError` naming the
+  token, the class and the method.
 - **Handler return values**: a controller method either returns a value (serialized as JSON by the
   plugin's handler wrapper) or returns a `HandlerResult` from `ctx.response.*`.
 - **Discovery**: `discoverControllers` walks via `IRuntimeServices.fs` (absent on edge platforms →

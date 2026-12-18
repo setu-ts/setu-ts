@@ -804,8 +804,10 @@ function requireViewEngine(
 }
 
 /**
- * Appends the idempotency middleware LAST for a `@Idempotent` route (M109a
- * §3.9), refusing a safe-method route and a missing provider at `register()`.
+ * Appends the idempotency middleware for a `@Idempotent` route after every
+ * band of its chain except the `@UseMiddleware` `position: 'after-idempotency'`
+ * band (M109a §3.9), refusing a safe-method route and a missing provider at
+ * `register()`.
  */
 function appendIdempotencyMiddleware(
   target: Constructor,
@@ -1744,7 +1746,8 @@ function registerController(
       appendValidationMiddleware(ctx, target, route, middleware, validation);
     }
     // Appended AFTER the validation band whether or not `enforceSchemas` is on,
-    // so a `@ValidateBody` route always runs idempotency last (M109a §3.9).
+    // so a `@ValidateBody` route always runs idempotency after every band
+    // except the `position: 'after-idempotency'` middleware (M109a §3.9).
     appendIdempotencyMiddleware(target, route, labelPath, middleware, idempotency);
     // D13: `position: 'after-idempotency'` entries run after the idempotency
     // middleware — and on a route WITHOUT `@Idempotent`, at the same point

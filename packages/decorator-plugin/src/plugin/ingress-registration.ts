@@ -461,7 +461,12 @@ function resolveGatewayEvents(
   return handlers;
 }
 
-/** Refuses HTTP guards whose request context cannot exist on non-HTTP ingress. */
+/**
+ * Refuses HTTP-only pipeline declarations — `@UseGuards` guards and
+ * `@UseMiddleware` middleware, in either band — whose request context cannot
+ * exist on non-HTTP ingress. A declaration that enforces nothing is worse
+ * than a refusal: the M89a class of silent no-op.
+ */
 function refuseHttpGuards(target: Constructor, entries: readonly IngressMetadata[]): void {
   // The class-level record of the class whose ingress records `target` reads:
   // an undecorated subclass inherits its base's `@Gateway` and handlers, so it
@@ -510,13 +515,29 @@ function refuseHttpGuards(target: Constructor, entries: readonly IngressMetadata
         'Use @UseIngressBehaviors or @UsePipelineBehaviors for the handler kind instead.',
     );
   }
+  if (
+    (classRecord?.middleware.length ?? 0) > 0 ||
+    (classRecord?.middlewareAfterIdempotency?.length ?? 0) > 0
+  ) {
+    throw new Error(
+      `${label} uses @UseMiddleware with non-HTTP ingress. ` +
+        'Use @UseIngressBehaviors or @UsePipelineBehaviors for the handler kind instead.',
+    );
+  }
   const methods = metadataStore.getMethods(target);
   for (const entry of entries) {
     if (!('handler' in entry)) continue;
     const method = methods.get(entry.handler);
-    if (method !== undefined && method.guards.length > 0) {
+    if (method === undefined) continue;
+    if (method.guards.length > 0) {
       throw new Error(
         `${className(target)}.${entry.handler} uses @UseGuards with non-HTTP ingress. ` +
+          'Use @UseIngressBehaviors or @UsePipelineBehaviors for the handler kind instead.',
+      );
+    }
+    if (method.middleware.length > 0 || method.middlewareAfterIdempotency.length > 0) {
+      throw new Error(
+        `${className(target)}.${entry.handler} uses @UseMiddleware with non-HTTP ingress. ` +
           'Use @UseIngressBehaviors or @UsePipelineBehaviors for the handler kind instead.',
       );
     }

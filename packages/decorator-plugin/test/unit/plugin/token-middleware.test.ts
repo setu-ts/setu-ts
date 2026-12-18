@@ -13,7 +13,12 @@ import type {
   IServiceRegistry,
   MiddlewareFunction,
 } from '@setu-ts/common';
-import { createCapabilityToken } from '@setu-ts/common';
+import {
+  createCapabilityToken,
+  SECURITY_METADATA,
+  securityMetadataOf,
+  withSecurityMetadata,
+} from '@setu-ts/common';
 
 import { createFakeContext } from '../../fixtures/fake-context.ts';
 import {
@@ -113,6 +118,12 @@ describe('createMiddlewareSlot', () => {
     expect(slots[0].label).toBe(LABEL);
     expect(slots[0].resolved).toBeUndefined();
     expect(typeof wrapper).toBe('function');
+  });
+
+  it('files the wrapper on the slot for the resolution to brand', () => {
+    const slots: TokenMiddlewareSlot[] = [];
+    const wrapper = createMiddlewareSlot(TOKEN, slots, LABEL);
+    expect(slots[0].wrapper).toBe(wrapper);
   });
 
   it('refuses to run before the slot is resolved', () => {
@@ -255,5 +266,57 @@ describe('resolveMiddlewareSlots', () => {
     const slots = [makeSlot()];
     resolveMiddlewareSlots(ctx, slots);
     expect(slots[0].resolved).toBe(registryFn);
+  });
+
+  it("copies the resolved function's symbol brands onto the wrapper", () => {
+    const { ctx } = createFakeContext();
+    const branded = withSecurityMetadata(() => {}, { authenticated: true });
+    ctx.services.register(TOKEN, branded);
+    const slots: TokenMiddlewareSlot[] = [];
+    const wrapper = createMiddlewareSlot(TOKEN, slots, LABEL);
+    resolveMiddlewareSlots(ctx, slots);
+    expect(slots[0].resolved).toBe(branded);
+    expect(securityMetadataOf(wrapper)?.authenticated).toBe(true);
+  });
+
+  it('skips a symbol the source lists but refuses to describe', () => {
+    // A lying proxy: `ownKeys` lists the brand, `getOwnPropertyDescriptor`
+    // refuses to describe it (allowed — the property is configurable). The
+    // copy skips it rather than defining `undefined` on the wrapper.
+    const { ctx } = createFakeContext();
+    const source = withSecurityMetadata(() => {}, { authenticated: true });
+    const lying = new Proxy(source, {
+      ownKeys: () => [SECURITY_METADATA],
+      getOwnPropertyDescriptor: () => undefined,
+    });
+    ctx.services.register(TOKEN, lying);
+    const slots: TokenMiddlewareSlot[] = [];
+    const wrapper = createMiddlewareSlot(TOKEN, slots, LABEL);
+    resolveMiddlewareSlots(ctx, slots);
+    expect(securityMetadataOf(wrapper)).toBeUndefined();
+  });
+
+  it('refuses a class registered under a token, naming token, class and method', () => {
+    const { ctx } = createFakeContext();
+    class Guard {
+      handle(): void {}
+    }
+    ctx.services.register(TOKEN, Guard);
+    expect(() => resolveMiddlewareSlots(ctx, [makeSlot()])).toThrow(TypeError);
+    expect(() => resolveMiddlewareSlots(ctx, [makeSlot()])).toThrow('acme.quota');
+    expect(() => resolveMiddlewareSlots(ctx, [makeSlot()])).toThrow('ToolController.run');
+    expect(() => resolveMiddlewareSlots(ctx, [makeSlot()])).toThrow(
+      'register a middleware function',
+    );
+  });
+
+  it('refuses a plain class (no handle method) registered under a token', () => {
+    const { ctx } = createFakeContext();
+    class Plain {
+      run(): void {}
+    }
+    ctx.services.register(TOKEN, Plain);
+    expect(() => resolveMiddlewareSlots(ctx, [makeSlot()])).toThrow(TypeError);
+    expect(() => resolveMiddlewareSlots(ctx, [makeSlot()])).toThrow('is a class');
   });
 });

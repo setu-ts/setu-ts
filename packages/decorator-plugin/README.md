@@ -64,7 +64,10 @@ idempotency, then the handler. Entries are middleware functions, `IMiddleware` c
 per request), or capability tokens. An optional LAST argument `{ position: 'after-idempotency' }`
 moves those entries after the idempotency middleware — and on a route without `@Idempotent`, to the
 same point (after validation, before the handler) — so a middleware that must not run on a REPLAYED
-request (a per-key quota, say) sits behind the replay check.
+request (a per-key quota, say) sits behind the replay check. A refusal the band answers is recorded
+and replayed for that idempotency key like any other response — unless it answers 408, 425 or 429,
+which release the key so a later attempt with the same key runs afresh; a quota middleware should
+answer 429.
 
 ```typescript
 import type { MiddlewareFunction } from '@setu-ts/common';
@@ -75,6 +78,7 @@ import {
   Post,
   UseMiddleware,
 } from '@setu-ts/decorator-plugin';
+import { IdempotencyPlugin } from '@setu-ts/idempotency-plugin';
 
 let remaining = 10;
 const chargeQuota: MiddlewareFunction = (_ctx, next) => {
@@ -92,6 +96,7 @@ class ToolController {
   }
 }
 
+app.register(IdempotencyPlugin());
 app.register(DecoratorPlugin({ controllers: [ToolController] }));
 ```
 
@@ -99,9 +104,10 @@ app.register(DecoratorPlugin({ controllers: [ToolController] }));
 — the branded string `createCapabilityToken` (or `serviceToken`) returns. A token is resolved ONCE
 PER APPLICATION at `onInit`, after every plugin has registered: the route's middleware slot calls
 the resolved function, so no request ever sees an unresolved one, and each application resolves its
-own registered value even when two share one controller class. A token nobody registered, or one
-whose value is not a function, refuses the start with a `TypeError` naming the token, the class and
-the method.
+own registered value even when two share one controller class. A token nobody registered, one whose
+provider requires a request scope or cannot be resolved, one whose value is not a function, or one
+whose value is a class refuses the start with a `TypeError` naming the token, the class and the
+method.
 
 ```typescript
 import { createCapabilityToken } from '@setu-ts/common';
@@ -110,7 +116,6 @@ import {
   Controller,
   DecoratorPlugin,
   Get,
-  UseGuards,
   UseMiddleware,
 } from '@setu-ts/decorator-plugin';
 
@@ -119,7 +124,6 @@ const RATE_LIMIT = createCapabilityToken('acme.rate-limiter');
 const rateLimiter: MiddlewareFunction = (_ctx, next) => next();
 
 @Controller('/search')
-@UseGuards(RATE_LIMIT)
 class SearchController {
   @Get('/')
   @UseMiddleware(RATE_LIMIT)

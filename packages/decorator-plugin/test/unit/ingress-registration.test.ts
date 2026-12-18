@@ -34,7 +34,7 @@ import {
   UsePipelineBehaviors,
 } from '../../src/decorators/ingress.ts';
 import { Injectable } from '../../src/decorators/injection.ts';
-import { UseGuards } from '../../src/decorators/pipeline.ts';
+import { UseGuards, UseInterceptors, UseMiddleware } from '../../src/decorators/pipeline.ts';
 import { DecoratorPlugin } from '../../src/plugin/decorator-plugin.ts';
 import { metadataStore } from '../../src/metadata/metadata-store.ts';
 import { createFakeContext } from '../fixtures/fake-context.ts';
@@ -601,6 +601,67 @@ describe('non-HTTP ingress registration', () => {
     await expect(hook?.fn()).rejects.toThrow(
       /NightlyJobs \(declared on Jobs\) uses @UseGuards with non-HTTP ingress/,
     );
+  });
+
+  it('refuses method-level @UseMiddleware on an ingress handler instead of silently ignoring it', async () => {
+    class Jobs {
+      @Processor('email')
+      @UseMiddleware(async (_ctx, next) => await next())
+      process(): void {}
+    }
+
+    const { ctx, lifecycleHooks } = createFakeContext();
+    ctx.services.register(CAPABILITIES.QUEUE, queueDouble([]));
+    await DecoratorPlugin({ ingress: [Jobs] }).register(ctx);
+    const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
+    await expect(hook?.fn()).rejects.toThrow(/Jobs\.process.*UseMiddleware.*non-HTTP ingress/);
+  });
+
+  it('refuses class-level @UseMiddleware on an ingress class', async () => {
+    @UseMiddleware(async (_ctx, next) => await next())
+    class Jobs {
+      @Processor('email')
+      process(): void {}
+    }
+
+    const { ctx, lifecycleHooks } = createFakeContext();
+    ctx.services.register(CAPABILITIES.QUEUE, queueDouble([]));
+    await DecoratorPlugin({ ingress: [Jobs] }).register(ctx);
+    const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
+    await expect(hook?.fn()).rejects.toThrow(/Jobs uses @UseMiddleware with non-HTTP ingress/);
+  });
+
+  it('refuses the after-idempotency band on an ingress handler', async () => {
+    class Jobs {
+      @Processor('email')
+      @UseMiddleware(async (_ctx, next) => await next(), { position: 'after-idempotency' })
+      process(): void {}
+    }
+
+    const { ctx, lifecycleHooks } = createFakeContext();
+    ctx.services.register(CAPABILITIES.QUEUE, queueDouble([]));
+    await DecoratorPlugin({ ingress: [Jobs] }).register(ctx);
+    const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
+    await expect(hook?.fn()).rejects.toThrow(/Jobs\.process.*UseMiddleware.*non-HTTP ingress/);
+  });
+
+  it('does not refuse an interceptor on an ingress handler: the refusal names the middleware bands only', async () => {
+    // The handler carries method metadata but no guards and no middleware, so
+    // the refusal walks past both bands and the processor registers.
+    class Jobs {
+      @Processor('email')
+      @UseInterceptors(async (_ctx, next) => await next())
+      process(): void {}
+    }
+
+    const recorded: RecordedProcessor[] = [];
+    const { ctx, lifecycleHooks } = createFakeContext();
+    ctx.services.register(CAPABILITIES.QUEUE, queueDouble(recorded));
+    await DecoratorPlugin({ ingress: [Jobs] }).register(ctx);
+    const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
+    await hook?.fn();
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]?.name).toBe('email');
   });
 
   it('warns once when a fanOut subscription is not confirmed by the broker', async () => {

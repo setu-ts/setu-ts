@@ -321,8 +321,11 @@ All notable changes to this project are documented here. The format follows
   never reaches a per-key quota.
 - **decorator-plugin** (#PENDING) — `@UseGuards`, `@UseInterceptors`, `@UseFilters` and
   `@UseMiddleware` accept a capability token, resolved once per application at `onInit`; an
-  unregistered token or a non-function value refuses the start with a `TypeError` naming the token,
-  class and method.
+  unregistered token, a scope-bound or unresolvable provider, a non-function value or a class
+  refuses the start with a `TypeError` naming the token, class and method.
+- **decorator-plugin** (#PENDING) — The exported `MiddlewareLike` type now includes
+  `CapabilityToken`: additive for decorator callers, but code that consumes a `MiddlewareLike` as a
+  callable must narrow the token arm.
 - **common** (M150, !37) — `parseAcceptHeader`, `AcceptMediaRange`, `negotiateMediaType`,
   `acceptsMediaType`, `AcceptsMediaTypeOptions`, `respondByAccept`, `RespondByAcceptOptions` and
   `appendVary` share media negotiation across HTTP features.
