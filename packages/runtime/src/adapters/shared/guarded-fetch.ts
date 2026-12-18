@@ -5,11 +5,12 @@
  * The guard refuses internal addresses at the moment the socket picks its
  * address (inside `lookup`, so a name that rebinds to an internal address
  * after registration is still caught), refuses IP-literal targets before
- * connecting, refuses redirects, bounds every call in time, request size and response size,
- * and lets through only exact trusted origins named in configuration. It is
- * built on `node:http`/`node:https` with `agent: false` — a fresh connection
- * per call, so every connection passes `lookup` — and the SAME file serves
- * Node, Deno and Bun, all of which implement those modules. A
+ * connecting, refuses redirects, bounds every call in time, request size
+ * and response size, and lets through only exact trusted origins named in
+ * configuration. It is built on `node:http`/`node:https` with a fresh
+ * unpooled agent per call and the environment proxy off, so every connection
+ * passes `lookup`, and the SAME file serves Node, Deno and Bun, all of which
+ * implement those modules. A
  * dispatcher-based guard fails open on Bun; this one cannot: Bun implements
  * `lookup` too, and calls it once per connection.
  *
@@ -467,11 +468,13 @@ export function createGuardedFetchWith(
                   reject(new TypeError('Received non-Uint8Array chunk'));
                   return;
                 }
-                if (chunk.byteLength === 0) {
-                  continue;
+                // An empty chunk is not kept, but still falls through to the
+                // abort check and the yield below: a source that only ever
+                // enqueues empty chunks must still settle at the bound.
+                if (chunk.byteLength > 0) {
+                  chunks.push(chunk);
+                  total += chunk.byteLength;
                 }
-                chunks.push(chunk);
-                total += chunk.byteLength;
                 // The request cap and the abort flag are checked on every
                 // chunk, so they land the moment their chunk is read; the time
                 // bound fires at the next yield.
@@ -665,7 +668,7 @@ export const nodeGuardedRequest: IGuardedRequestFn = (request) => {
         // off: Deno routes even `agent: false` through `HTTP_PROXY` when
         // `NODE_USE_ENV_PROXY` is set, which connects to the proxy and never
         // runs the validating lookup on the target. `proxyEnv: {}` selects no
-        // proxy on Node and Deno; Bun's `node:http` reads no proxy variable.
+        // proxy on Node and Deno, and Bun gives a fresh agent no proxy either.
         agent: new transport.Agent({ proxyEnv: {} }),
         lookup: request.lookup,
         signal: request.signal,

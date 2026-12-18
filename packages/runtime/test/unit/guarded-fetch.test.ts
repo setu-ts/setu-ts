@@ -1385,6 +1385,30 @@ describe('guarded fetch | timeout and abort', () => {
     expect(fake.seen).toHaveLength(0);
   });
 
+  it('settles an endless stream of empty chunks at the bound', async () => {
+    const fake = recordedRequests();
+    const guard = createGuardedFetchWith(depsWith({ request: fake.request }), {
+      timeoutMs: 300,
+    });
+    // Every pull enqueues an empty chunk synchronously and never ends: an
+    // empty chunk must still reach the yield, or the loop starves the timer.
+    const empties = new ReadableStream<Uint8Array>({
+      pull(controller2) {
+        controller2.enqueue(new Uint8Array(0));
+      },
+    });
+    // `duplex` is required by undici for a stream body; the DOM types omit it.
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      body: empties,
+      duplex: 'half',
+    };
+    await expect(guard('http://8.8.8.8/empties-forever', init)).rejects.toMatchObject({
+      name: 'TimeoutError',
+    });
+    expect(fake.seen).toHaveLength(0);
+  }, 10_000);
+
   it('skips empty chunks in a stream body and sends the bytes around them', async () => {
     const fake = requestAnswering(() => textResponse(200, 'served'));
     const guard = createGuardedFetchWith(depsWith({ request: fake.request }));

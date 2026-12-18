@@ -96,8 +96,8 @@ when the refusal comes while it is being read (the size cap, the time bound or a
 caller's own stream learns the call was refused; a refusal made before reading starts
 (`credentials`, `protocol`, an IP-literal `address`) leaves the stream to the caller. Pass a
 FormData as `init.body` rather than inside a `Request`: the guard sizes it before reading it, while
-on Node and Bun a `Request` built from a FormData has its file parts read into memory as soon as it
-is constructed.
+on Node a `Request` built from a FormData has its file parts read into memory as soon as it is
+constructed.
 
 ## Which addresses are refused
 
