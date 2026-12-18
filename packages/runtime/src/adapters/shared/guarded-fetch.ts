@@ -460,9 +460,10 @@ export function createGuardedFetchWith(
                   resolve(all);
                   return;
                 }
-                // Only bytes are a request body: native fetch refuses any
-                // other chunk with this same TypeError, and a string chunk
-                // would make the running count NaN and slip past the cap.
+                // Only bytes are a request body: a string chunk would make the
+                // running count NaN and slip past the cap, and other views would
+                // be sent as the wrong bytes. Deno's fetch refuses such chunks
+                // too (Node's and Bun's convert them); the message is undici's.
                 const chunk: unknown = next.value;
                 if (!(chunk instanceof Uint8Array)) {
                   reject(new TypeError('Received non-Uint8Array chunk'));

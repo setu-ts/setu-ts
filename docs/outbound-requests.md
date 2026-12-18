@@ -94,10 +94,11 @@ stream, and cancelling the stream it builds for a FormData crashes Node — the 
 caller's body stays theirs to close. A ReadableStream or async-iterable `init.body` IS cancelled
 when the refusal comes while it is being read (the size cap, the time bound or an abort), so the
 caller's own stream learns the call was refused; a refusal made before reading starts
-(`credentials`, `protocol`, an IP-literal `address`) leaves the stream to the caller. Pass a
-FormData as `init.body` rather than inside a `Request`: the guard sizes it before reading it, while
-on Node a `Request` built from a FormData has its file parts read into memory as soon as it is
-constructed.
+(`credentials`, `protocol`, an IP-literal `address`) leaves the stream to the caller. A stream body
+must yield `Uint8Array` chunks: any other chunk rejects the call with a `TypeError` (not an
+`OutboundRequestRefusedError`) and cancels the stream. Pass a FormData as `init.body` rather than
+inside a `Request`: the guard sizes it before reading it, while on Node and Bun a `Request` built
+from a FormData has its file parts read into memory as soon as it is constructed.
 
 ## Which addresses are refused
 

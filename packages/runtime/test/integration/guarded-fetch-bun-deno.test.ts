@@ -92,6 +92,10 @@ describe.runIf(runtimes.length > 0).each(runtimes)('guarded fetch probe on $name
           http_proxy: 'http://127.0.0.1:9',
           HTTPS_PROXY: 'http://127.0.0.1:9',
           https_proxy: 'http://127.0.0.1:9',
+          // An inherited NO_PROXY could exempt the probe's targets and hide a
+          // bypass, so it is cleared.
+          NO_PROXY: '',
+          no_proxy: '',
         },
       });
       const timeout = setTimeout(() => {

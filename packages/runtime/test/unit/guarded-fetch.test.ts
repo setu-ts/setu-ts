@@ -1361,7 +1361,7 @@ describe('guarded fetch | timeout and abort', () => {
     ['a string chunk', 'abc'],
     ['a Uint16Array chunk', new Uint16Array([0x4142, 0x4344])],
     ['a DataView chunk', new DataView(new ArrayBuffer(4))],
-  ])('refuses %s in a stream body as native fetch does, sending nothing', async (_name, chunk) => {
+  ])('refuses %s in a stream body, sending nothing', async (_name, chunk) => {
     const fake = recordedRequests();
     const guard = createGuardedFetchWith(depsWith({ request: fake.request }), {
       maxRequestBytes: 8,
