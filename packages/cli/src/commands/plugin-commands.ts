@@ -4,8 +4,8 @@
  * Plugins publish commands through the committed `ICliApi`; the kernel stores
  * each as `{ name, handler }` under `CAPABILITIES.CLI_COMMAND` with
  * `{ multi: true }`. Reading them means booting the user's application, so
- * every path here loads the config module, starts WITHOUT a port, and tears
- * down in a `finally`.
+ * every path here loads the project's dotenv files first, then the config
+ * module, starts WITHOUT a port, and tears down in a `finally`.
  *
  * @module
  */
@@ -46,6 +46,7 @@ import {
   loadApp,
 } from '../app-loader.ts';
 
+import { loadProjectDotenv } from '../utils/project-dotenv.ts';
 import { detectTargetRuntime } from '../utils/runtime-detector.ts';
 import { cliInvocation } from '../templates/project-files.ts';
 
@@ -77,6 +78,13 @@ export interface PluginCommandDependencies {
   /** Loads the config module; defaults to a real import through `tsx`. */
   readonly loadApp?: AppLoader;
   /**
+   * The environment record the project's dotenv values are assigned into;
+   * defaults to `process.env`. A key is assigned only when the record does
+   * not already hold it, so a shell value wins and an earlier declared file
+   * overrides a later one, on every runtime.
+   */
+  readonly env?: Record<string, string | undefined>;
+  /**
    * Interrupts dispatch and runs application teardown before returning the
    * interrupted status: 130 (SIGINT), 143 (SIGTERM) or 129 (SIGHUP).
    */
@@ -86,6 +94,11 @@ export interface PluginCommandDependencies {
 /**
  * Boots the project's application, hands it to `use`, and always
  * tears down.
+ *
+ * The project's dotenv files are loaded before the config module is imported,
+ * as the generated start scripts do before the app boots: a value kept in the
+ * project's dotenv file reaches the configuration and every plugin, and a
+ * variable already set in the shell wins over every file.
  *
  * `start()` is called with NO port: the kernel skips `listen` when none is
  * given, so discovery binds no socket. It does still run every plugin's init
@@ -116,6 +129,11 @@ export async function withStartedApp<T>(
   throwIfInterrupted(deps.interrupt);
   const refusal = await denoInstallRefusal(deps.fs, dir);
   if (refusal !== undefined) throw new Error(refusal);
+  // The generated start scripts load the project's dotenv file before the app
+  // boots; this boot does not run them, so the same files are loaded here —
+  // before the config module is imported — and every plugin reads the values
+  // from the environment, as it does at startup. A shell value wins.
+  await loadProjectDotenv(deps, dir, config);
   const app = await awaitInterruptibly(
     () => loadApp(dir, config, deps.loadApp, purpose),
     deps.interrupt,

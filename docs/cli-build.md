@@ -82,10 +82,14 @@ dependency, otherwise the runtime's CLI invocation. The generated `check` script
 client drift checking is opt-in for CI.
 
 Without `--input`, the command loads `setu.config.ts`, starts the app **without a port**, reads the
-OpenAPI capability after init/bootstrap, and stops in a `finally`. Startup hooks run, so a database
-connects or a scheduler may start jobs. A shutdown failure warns without changing the outcome.
-OpenApiPlugin must be registered (already true for REST scaffolds); absent capability gets guidance
-to `setu add openapi` or `--input`.
+OpenAPI capability after init/bootstrap, and stops in a `finally`. Before it loads the
+configuration, `setu` loads the project's dotenv files — the paths `envFilePath` declares, in order,
+or `.env` when it declares none; none on Workers, whose `.dev.vars` Wrangler owns, and none on Deno
+when the configuration declares no dotenv file — so a value kept in them reaches the boot, and a
+variable already set in the shell wins over every file. Startup hooks run, so a database connects or
+a scheduler may start jobs. A shutdown failure warns without changing the outcome. OpenApiPlugin
+must be registered (already true for REST scaffolds); absent capability gets guidance to
+`setu add openapi` or `--input`.
 
 `--input` never loads the application. It accepts JSON files relative to the **CWD**, independent of
 `--dir`, or HTTP(S) URLs fetched with `accept: application/json`, a 30-second timeout, and no
@@ -174,7 +178,11 @@ variable is not in it) — generates no key and writes nothing.
 
 A plugin can register its own verb under `CAPABILITIES.CLI_COMMAND`. Discovery imports the project's
 `createApp()` and starts it with **no port** — the kernel skips `listen` without one, but init and
-bootstrap hooks do run, so a database plugin connects and teardown is unconditional:
+bootstrap hooks do run, so a database plugin connects and teardown is unconditional. Before it
+imports the configuration, `setu` loads the project's dotenv files — the paths `envFilePath`
+declares, in order, or `.env` when it declares none; none on Workers, whose `.dev.vars` Wrangler
+owns, and none on Deno when the configuration declares no dotenv file — so a value kept in them
+reaches the command, and a variable already set in the shell wins over every file:
 
 ```bash
 setu commands          # list what this project's plugins provide
