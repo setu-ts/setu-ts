@@ -158,7 +158,11 @@ Register the provider plugins that a class uses (`QueuePlugin`, `SchedulerPlugin
 queue, scheduler, `@Subscribe`/`@SubscribeBatch`, and WebSocket handlers; `@Respond` and
 `@Subscription` methods are refused at startup, and `@UsePipelineBehaviors(...)` wraps only command
 and query handlers. The decorators are deliberately separate because the two public behavior
-contracts take different contexts. Domain events receive no ingress-behavior wrapper.
+contracts take different contexts. Domain events receive no ingress-behavior wrapper. A
+`@UseIngressBehaviors(...)` entry may also be a behaviour FACTORY — a `RegistryFactory` producing an
+`IIngressBehavior`, such as `idempotentIngress({ topics })` from the idempotency plugin — resolved
+once per method at registration against the service registry; a factory that throws refuses
+`start()` naming the class and method.
 
 ## Controllers
 

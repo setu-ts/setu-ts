@@ -123,6 +123,37 @@ app.register(DecoratorPlugin({ ingress: [BackgroundWork] }));
 Register the provider plugins a class uses (`QueuePlugin`, `SchedulerPlugin`, `EventsPlugin`,
 `MessagingPlugin`, `WebSocketPlugin`, or `CqrsPlugin`) alongside the decorator plugin.
 
+`@UseIngressBehaviors(...)` accepts behaviour VALUES or behaviour FACTORIES: an entry may be an
+`IIngressBehavior`, or a `RegistryFactory` producing one — for example
+`idempotentIngress({ topics: ['orders'] })` from `@setu-ts/idempotency-plugin`, whose behaviour
+needs the resolved idempotency service. A factory is resolved ONCE per method at registration,
+against the service registry; a factory that throws refuses `start()` naming the class and method,
+with the original error as `cause`:
+
+```typescript
+import { DecoratorPlugin, Subscribe, UseIngressBehaviors } from '@setu-ts/decorator-plugin';
+import { IdempotencyPlugin, idempotentIngress } from '@setu-ts/idempotency-plugin';
+import { MessagingPlugin } from '@setu-ts/messaging-plugin';
+
+class Orders {
+  @Subscribe('orders')
+  @UseIngressBehaviors(idempotentIngress({ topics: ['orders'] }))
+  onOrder(_message: unknown): void {}
+}
+
+app.register(MessagingPlugin());
+app.register(IdempotencyPlugin());
+app.register(DecoratorPlugin({ ingress: [Orders] }));
+```
+
+Every static ingress check — duplicate primaries, HTTP guards on non-HTTP ingress, the gateway
+refusals, the behaviour-kind fit, the job-event bindings, the batch bounds, a blank topic, `fanOut`
+together with `queue` (a responder is exempt: `broker.respond` warns and honours the `queue`), and
+the presence of `subscribeBatch` — runs in a pre-pass over EVERY registered class BEFORE any
+subscription of any class goes live, so a refused class leaves nothing subscribed. One caveat the
+consumer contract states: a queue-less subscription's consumer id is unique per process, so
+idempotency records survive a restart only when the subscription declares a `queue`.
+
 `@Gateway(path, options)` accepts WebSocket route options, including handshake guards, protocols and
 heartbeat participation. Use `@Gateway('/ws', { guards: [guard] })` to authorize an upgrade. HTTP
 `@Roles`, `@Permissions`, `@RequirePolicy`, `@ScopedRoles`, `@ScopedPermissions` and method-level
@@ -204,13 +235,15 @@ app.register(DecoratorPlugin({ ingress: [Pricing] }));
 `@SubscribeBatch(topic, options?)` delivers messages in batches: the method receives
 `readonly BatchMessage<T>[]` — at least one and at most `options.maxSize` messages, in delivery
 order. Resolving acknowledges the batch; throwing fails every message through the broker's own retry
-path. Every static check — the committed `parseBatchSubscribeOptions` bounds, a blank topic, and
-`fanOut` together with `queue` — runs in a pre-pass over EVERY registered class BEFORE any
-subscription of any class goes live, as does the presence of `subscribeBatch` on the configured
-broker (its absence refuses with `BatchConsumptionUnsupportedError`). `@UseIngressBehaviors` runs
-around the handler with an envelope whose `kind` is `'messaging-batch'`, whose `payload` is the
-delivered array and whose `consumer` is the subscription's identity — the `queue` when given,
-otherwise a per-subscription id; behaviours must branch on `kind` themselves.
+path. Like every ingress declaration it is checked in the startup pre-pass over EVERY registered
+class BEFORE any subscription of any class goes live — the committed `parseBatchSubscribeOptions`
+bounds, a blank topic, `fanOut` together with `queue`, and the presence of `subscribeBatch` on the
+configured broker (its absence refuses with `BatchConsumptionUnsupportedError`).
+`@UseIngressBehaviors` runs around the handler with an envelope whose `kind` is `'messaging-batch'`,
+whose `payload` is the delivered array and whose `consumer` is the subscription's identity — the
+`queue` when given, otherwise a per-subscription id unique to this process, so idempotency records
+survive a restart only when the subscription declares a `queue`; behaviours must branch on `kind`
+themselves.
 
 ```typescript
 import { DecoratorPlugin, SubscribeBatch } from '@setu-ts/decorator-plugin';
@@ -237,9 +270,10 @@ app.register(DecoratorPlugin({ ingress: [Ingest] }));
 (`{ topic, handler, options? }`) or a factory `(services: IServiceRegistry) => definition` — for
 example the value of `onIntegrationEvent(...)`, whose inbox form binds the inbox store out of the
 registry. At `onInit` the plugin calls the method once, calls a factory return with the service
-registry, and passes the result to `broker.subscribe(topic, handler, options)`. A return that is
-neither — a blank topic, a non-function handler, `undefined` — refuses `start()` with a `TypeError`
-naming the class and method.
+registry, and passes the result to `broker.subscribe(topic, handler, options)`. Three declarations
+refuse `start()` naming the class and method: a return that is neither — a blank topic, a
+non-function handler, `undefined` — is a `TypeError`; a throw from the method, and a factory that
+throws or whose promise rejects, are `Error`s carrying the original as `cause`.
 
 ```typescript
 import { DecoratorPlugin, Subscription } from '@setu-ts/decorator-plugin';

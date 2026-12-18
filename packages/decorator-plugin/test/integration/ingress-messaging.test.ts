@@ -139,6 +139,31 @@ describe('decorated messaging ingress through the real in-memory broker', () => 
     }
   });
 
+  it('lets @Respond declare fanOut and queue together, as broker.respond does', async () => {
+    // The subscribe-side rule (`wantsFanOut`) does not apply to a responder:
+    // `broker.respond` warns once about the ignored `fanOut` and honours the
+    // `queue` as the competing-responder group.
+    class Pricing {
+      @Respond('pricing.fanout', { fanOut: true, queue: 'pricing-workers' })
+      quote(_request: { readonly sku: string }): { readonly cents: number } {
+        return { cents: 7 };
+      }
+    }
+
+    const app = createApplication({
+      plugins: [RuntimePlugin(), MessagingPlugin(), DecoratorPlugin({ ingress: [Pricing] })],
+    });
+    await app.start();
+    try {
+      const broker = app.services.get<IMessageBroker>(CAPABILITIES.MESSAGING);
+      await expect(broker.request('pricing.fanout', { sku: 'tea' })).resolves.toEqual({
+        cents: 7,
+      });
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('refuses two primary ingress decorators on one method', async () => {
     class Both {
       @Respond('pricing.doubled')

@@ -6,6 +6,7 @@ import type {
   BatchSubscribeOptions,
   Constructor,
   IContainer,
+  IIngressBehavior,
   IJob,
   ILogger,
   IMessageBroker,
@@ -14,6 +15,7 @@ import type {
   ISubscription,
   IWebSocketConnection,
   IWebSocketService,
+  IngressContext,
   MessageHandler,
   ProcessOptions,
   ScheduleOptions,
@@ -29,6 +31,7 @@ import {
   Gateway,
   OnClose,
   OnEvent,
+  OnJobEvent,
   OnMessage,
   OnOpen,
   Processor,
@@ -1050,16 +1053,21 @@ describe('non-HTTP ingress registration', () => {
   });
 
   it('refuses a later class BEFORE an earlier class subscribes, for each static refusal', async () => {
-    // Four B variants, each failing one static pre-pass check; A is always a
-    // valid @Subscribe that must never go live.
+    // Every variant refuses on decorator metadata or the capability table
+    // alone, in the pre-pass; A is always a valid @Subscribe that must never
+    // go live. `batchCapable` cases wire a broker WITH subscribeBatch, so the
+    // `batches` recorder could record if the refusal fired too late.
     const cases: readonly {
       readonly name: string;
       readonly build: () => Constructor;
       readonly message: RegExp;
+      readonly batchCapable?: boolean;
+      readonly withMessaging?: boolean;
     }[] = [
       {
         name: 'blank topic',
         message: /Later\.handle declares a blank @SubscribeBatch topic/,
+        batchCapable: true,
         build: () => {
           class Later {
             @SubscribeBatch('   ')
@@ -1071,6 +1079,7 @@ describe('non-HTTP ingress registration', () => {
       {
         name: 'batch bounds',
         message: /Later\.handle \(@SubscribeBatch\): batch subscribe options maxSize/,
+        batchCapable: true,
         build: () => {
           class Later {
             @SubscribeBatch('ingest', { maxSize: 0 })
@@ -1082,6 +1091,7 @@ describe('non-HTTP ingress registration', () => {
       {
         name: 'fanOut with queue',
         message: /Later\.handle \(@SubscribeBatch\) declares fanOut and queue together/,
+        batchCapable: true,
         build: () => {
           class Later {
             @SubscribeBatch('ingest', { fanOut: true, queue: 'workers' })
@@ -1101,8 +1111,131 @@ describe('non-HTTP ingress registration', () => {
           return Later;
         },
       },
+      {
+        name: 'no messaging provider',
+        message:
+          /Later\.handle is decorated for non-HTTP ingress, but MessagingPlugin is not registered/,
+        withMessaging: false,
+        build: () => {
+          class Later {
+            @SubscribeBatch('ingest')
+            handle(_messages: readonly unknown[]): void {}
+          }
+          return Later;
+        },
+      },
+      {
+        name: 'multiple primary ingresses',
+        message:
+          /Later\.handle has multiple primary ingress decorators \(messaging and messaging-respond\)/,
+        batchCapable: true,
+        build: () => {
+          class Later {
+            @Respond('q')
+            @Subscribe('q')
+            handle(): void {}
+          }
+          return Later;
+        },
+      },
+      {
+        name: 'HTTP guards on non-HTTP ingress',
+        message: /Later\.handle uses @UseGuards with non-HTTP ingress/,
+        batchCapable: true,
+        build: () => {
+          class Later {
+            @Subscribe('orders')
+            @UseGuards(async (_ctx, next) => await next())
+            handle(): void {}
+          }
+          return Later;
+        },
+      },
+      {
+        name: 'unsupported behaviour kind',
+        message:
+          /Later\.handle uses @UseIngressBehaviors, but its decorated ingress does not support IIngressBehavior/,
+        batchCapable: true,
+        build: () => {
+          class Later {
+            @Respond('q')
+            @UseIngressBehaviors({ handle: async (_context, next) => await next() })
+            handle(): void {}
+          }
+          return Later;
+        },
+      },
+      {
+        name: 'pipeline behaviours on a queue handler',
+        message: /Later\.handle uses @UsePipelineBehaviors, but it is not a command or query/,
+        batchCapable: true,
+        build: () => {
+          class Later {
+            @Processor('email')
+            @UsePipelineBehaviors({ handle: async (_request, next) => await next() })
+            handle(): void {}
+          }
+          return Later;
+        },
+      },
+      {
+        name: 'job event without a processor',
+        message: /Later\.onDone is decorated with @OnJobEvent, but the class has no @Processor/,
+        batchCapable: true,
+        build: () => {
+          class Later {
+            @OnJobEvent('completed')
+            onDone(_job: IJob, _result: unknown): void {}
+
+            @Subscribe('orders')
+            handle(): void {}
+          }
+          return Later;
+        },
+      },
+      {
+        name: 'gateway handler without @Gateway',
+        message: /Later has WebSocket handlers but no @Gateway\(path\) declaration/,
+        batchCapable: true,
+        build: () => {
+          class Later {
+            @OnOpen
+            open(): void {}
+          }
+          return Later;
+        },
+      },
+      {
+        name: 'empty gateway event name',
+        message:
+          /Later declares @OnMessage\(''\) on handle; an event name must be a non-empty string/,
+        batchCapable: true,
+        build: () => {
+          @Gateway('/notifications')
+          class Later {
+            @OnMessage('')
+            handle(): void {}
+          }
+          return Later;
+        },
+      },
+      {
+        name: 'throwing behaviour factory',
+        message: /Failed to resolve Later\.handle \(@UseIngressBehaviors\): no tenant service/,
+        batchCapable: true,
+        build: () => {
+          class Later {
+            @Subscribe('orders')
+            @UseIngressBehaviors(() => {
+              throw new Error('no tenant service');
+            })
+            handle(): void {}
+          }
+          return Later;
+        },
+      },
     ];
-    for (const { name, message, build } of cases) {
+    for (const { name, message, build, batchCapable = false, withMessaging = true } of cases) {
       metadataStore.clear();
       class Early {
         @Subscribe('orders')
@@ -1112,15 +1245,28 @@ describe('non-HTTP ingress registration', () => {
       const recorded: RecordedSubscribe[] = [];
       const batches: RecordedBatch[] = [];
       const { ctx, lifecycleHooks } = createFakeContext();
-      // brokerDouble has no subscribeBatch, so the missing-subscribeBatch case
-      // is exercised and the others refuse before reaching it either way.
-      ctx.services.register(
-        CAPABILITIES.MESSAGING,
-        brokerDouble(recorded, () => ({ unsubscribe: () => Promise.resolve() })),
-      );
+      if (withMessaging) {
+        // A broker WITH subscribeBatch wherever the refusal is not itself the
+        // missing method, so both recorders could record if the refusal fired
+        // after A's registration; the missing-subscribeBatch case alone wires
+        // the per-message-only double.
+        ctx.services.register(
+          CAPABILITIES.MESSAGING,
+          batchCapable
+            ? batchBrokerDouble(recorded, batches)
+            : brokerDouble(recorded, () => ({ unsubscribe: () => Promise.resolve() })),
+        );
+      }
       await DecoratorPlugin({ ingress: [Early, build()] }).register(ctx);
       const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
-      await expect(hook?.fn()).rejects.toThrow(message);
+      const outcome: unknown = await Promise.resolve(hook?.fn()).catch((error: unknown) => error);
+      if (!(outcome instanceof Error) || !message.test(outcome.message)) {
+        throw new Error(
+          `case '${name}' did not refuse with ${String(message)}: ${
+            outcome instanceof Error ? outcome.message : String(outcome)
+          }`,
+        );
+      }
       expect(recorded, `A subscribed before B was refused (${name})`).toHaveLength(0);
       expect(batches, `a batch subscribed before B was refused (${name})`).toHaveLength(0);
     }
@@ -1141,18 +1287,134 @@ describe('non-HTTP ingress registration', () => {
     );
   });
 
-  it('refuses @Respond with fanOut and queue together in the pre-pass', async () => {
-    class Pricing {
-      @Respond('pricing.quote', { fanOut: true, queue: 'pricing-workers' })
-      quote(): void {}
+  it('resolves each gateway method behaviour factory once across two @OnMessage events', async () => {
+    let factoryCalls = 0;
+    const seen: string[] = [];
+    const counting = (): IIngressBehavior => ({
+      handle: (context: IngressContext, next: () => Promise<void>): Promise<void> => {
+        seen.push(context.name);
+        return next();
+      },
+    });
+    @Gateway('/chat')
+    class Chat {
+      @OnMessage('chat.a')
+      @UseIngressBehaviors((() => {
+        factoryCalls += 1;
+        return counting();
+      }) as unknown as IIngressBehavior)
+      handleA(_connection: IWebSocketConnection, _data: string): void {}
+
+      @OnMessage('chat.b')
+      @UseIngressBehaviors((() => {
+        factoryCalls += 1;
+        return counting();
+      }) as unknown as IIngressBehavior)
+      handleB(_connection: IWebSocketConnection, _data: string): void {}
+    }
+
+    const recorded: RecordedGateway[] = [];
+    const { ctx, lifecycleHooks } = createFakeContext();
+    ctx.services.register(CAPABILITIES.WEBSOCKET, websocketDouble(recorded));
+    await DecoratorPlugin({ ingress: [Chat] }).register(ctx);
+    const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
+    await hook?.fn();
+
+    // Two methods, two events: each method's factory ran exactly ONCE (two
+    // calls in all, not one per registered event), and the resolved behaviour
+    // is live on its event's dispatch.
+    expect(factoryCalls).toBe(2);
+    await recorded[0].handlers.events?.['chat.b']?.(websocketConnection(), 'hello');
+    // The websocket envelope's name is `<gateway path>#<event>`.
+    expect(seen).toEqual(['/chat#chat.b']);
+  });
+
+  it('resolves one factory once when ONE method carries two @OnMessage events', async () => {
+    let factoryCalls = 0;
+    @Gateway('/chat')
+    class Chat {
+      @OnMessage('chat.one')
+      @OnMessage('chat.two')
+      @UseIngressBehaviors((() => {
+        factoryCalls += 1;
+        return { handle: (_c: unknown, next: () => Promise<void>) => next() };
+      }) as unknown as IIngressBehavior)
+      handle(_connection: IWebSocketConnection, _data: string): void {}
+    }
+
+    const recorded: RecordedGateway[] = [];
+    const { ctx, lifecycleHooks } = createFakeContext();
+    ctx.services.register(CAPABILITIES.WEBSOCKET, websocketDouble(recorded));
+    await DecoratorPlugin({ ingress: [Chat] }).register(ctx);
+    const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
+    await hook?.fn();
+
+    // One method, two registered events: the factory resolved ONCE, not once
+    // per event.
+    expect(factoryCalls).toBe(1);
+    expect(recorded[0].handlers.events?.['chat.one']).toBeTypeOf('function');
+    expect(recorded[0].handlers.events?.['chat.two']).toBeTypeOf('function');
+  });
+
+  it('gives a queued @Subscribe the queue as its consumer', async () => {
+    const consumers: (string | undefined)[] = [];
+    class Orders {
+      @Subscribe('orders.queued', { queue: 'order-workers' })
+      @UseIngressBehaviors({
+        handle: (context, next) => {
+          consumers.push(context.consumer);
+          return next();
+        },
+      })
+      handle(_message: unknown): void {}
+    }
+
+    let wrapped: MessageHandler | undefined;
+    const broker: IMessageBroker = {
+      ...brokerDouble([], () => ({ unsubscribe: () => Promise.resolve() })),
+      subscribe<T>(
+        _topic: string,
+        handler: MessageHandler<T>,
+        _options?: SubscribeOptions,
+      ): Promise<ISubscription> {
+        wrapped = handler as MessageHandler;
+        return Promise.resolve({ unsubscribe: () => Promise.resolve() });
+      },
+    };
+    const { ctx, lifecycleHooks } = createFakeContext();
+    ctx.services.register(CAPABILITIES.MESSAGING, broker);
+    await DecoratorPlugin({ ingress: [Orders] }).register(ctx);
+    const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
+    await hook?.fn();
+    if (wrapped === undefined) throw new Error('no subscription was registered.');
+    // A delivery through the registered wrapper sees the QUEUE as the
+    // consumer — the identity per-consumer state keys on.
+    await wrapped({ id: 'o-1' }, { topic: 'orders.queued' });
+    expect(consumers).toEqual(['order-workers']);
+  });
+
+  it('labels a throwing @UseIngressBehaviors factory with the class and method', async () => {
+    const boom = new Error('no tenant service');
+    class Orders {
+      @Subscribe('orders.tenant')
+      @UseIngressBehaviors(() => {
+        throw boom;
+      })
+      handle(): void {}
     }
 
     const { ctx, lifecycleHooks } = createFakeContext();
-    await DecoratorPlugin({ ingress: [Pricing] }).register(ctx);
-    const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
-    await expect(hook?.fn()).rejects.toThrow(
-      /Pricing\.quote \(@Respond\) declares fanOut and queue together/,
+    ctx.services.register(
+      CAPABILITIES.MESSAGING,
+      brokerDouble([], () => ({ unsubscribe: () => Promise.resolve() })),
     );
+    await DecoratorPlugin({ ingress: [Orders] }).register(ctx);
+    const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
+    const failure: unknown = await Promise.resolve(hook?.fn()).catch((error: unknown) => error);
+    expect((failure as Error).message).toBe(
+      'Failed to resolve Orders.handle (@UseIngressBehaviors): no tenant service',
+    );
+    expect((failure as { readonly cause?: unknown }).cause).toBe(boom);
   });
 
   it('labels a throw from the @Subscription method itself', async () => {

@@ -1167,8 +1167,9 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - **decorator-plugin** (#PENDING) — `@Subscribe` behaviour envelopes carry `consumer` (the
-  subscription's `queue`, else a per-subscription id) like every other messaging ingress, so
-  `idempotentIngress` works on a subscribed topic instead of refusing `consumer-missing`; a blank
+  subscription's `queue`, else a per-subscription id unique to this process) like every other
+  messaging ingress, so `idempotentIngress` works on a subscribed topic instead of refusing
+  `consumer-missing`; dedupe records survive a restart only with `queue` set, and a blank
   `@Subscribe` topic refuses `start()` like the other messaging decorators.
 - **cli** (#PENDING) — `setu commands`, plugin commands and `setu client` load the project's dotenv
   files — the configuration's `envFilePath` paths in order, or `.env` when it declares none; none on
