@@ -19238,31 +19238,32 @@ metadata values are ASCII by spec.
   original refusal remains the answer and that unsent attempt records no outcome. A unary
   `Unavailable` whose metadata carries exactly `x-setu-unprocessed: shutdown` (a server draining
   before its pipeline ran) is resent once in the same way. Only these two are resent, never an error
-  a server sent whose message names the code. A rejection of a unary call, or of the opening of a
-  streaming call, carries a retry hint (`withRetryHint` in `@setu-ts/common`), which
-  resilience-plugin's default retry predicate reads first. A server's own answer (a wire error) is
-  branded from its gRPC code through connect-es's code→HTTP table read with the default HTTP rule (a
-  4xx retried only for 408, 425 and 429, a 5xx always): `Unknown`, `DeadlineExceeded`,
-  `ResourceExhausted`, `Unimplemented`, `Internal`, `Unavailable` and `DataLoss` are retryable;
-  `Canceled`, `InvalidArgument`, `NotFound`, `AlreadyExists`, `PermissionDenied`,
-  `FailedPrecondition`, `Aborted`, `OutOfRange` and `Unauthenticated` are not; a code outside the
-  sixteen reads retryable. A fault the client raised itself is branded `retryable: false` only when
-  it is final: the closed client, the excessive-load refusal, and send-side caller faults
-  (`writeMaxBytes`, binary serialization, a refused header list). Every other local fault — a reset
-  connection arrives as `Aborted`, a peer stream cancel as `Canceled` — is left unmarked, so it is
-  still retried. An error that already carries a hint, a call whose caller signal aborted, a
-  non-Connect rejection and a frozen error are left unmarked, and errors raised mid-stream, after a
-  server-streaming call opened, are not marked: only the call's own promise rejection is.
-  `GrpcClientOptions` (`common`): `basePath` (`''`), `protocol` (`'connect'` | `'grpc'` |
-  `'grpc-web'`, default `'connect'`), `httpVersion` (`'2'` | `'1.1'`, default `'2'`; `'grpc'` needs
-  `'2'`), `timeoutMs` (1–2147483647, default `5000`); per-call options override
-  `GrpcPluginOptions.clients[target]`, which overrides the defaults. The transport is
-  `@connectrpc/connect-node`, an optional peer loaded on the first call. On Cloudflare Workers the
-  client refuses with a `TypeError` at `grpcClient()`/`client()` (`workerd` has no `node:http2`
-  client; HTTP/1.1 calls hang). On Deno it is not safe yet: Deno's Node-style HTTP clients can crash
-  the process natively when their peer goes away (a Deno defect, reproduced without Setu).
-  `grpcClientProvider(provide, definition, target, options?)` returns the same client as a
-  `ModuleFactoryProvider` (`inject: [CAPABILITIES.GRPC]`, `scope: 'singleton'`) for
+  a server sent whose message names the code. A WIRE error — an answer the server itself sent — of a
+  unary call, or of the opening of a streaming call, carries a retry hint derived from its gRPC code
+  (`withRetryHint` in `@setu-ts/common`), which resilience-plugin's default retry predicate reads
+  first; a fault the client raised itself carries the hint only when it is final (below), and every
+  other local fault stays unmarked. A server's own answer (a wire error) is branded from its gRPC
+  code through connect-es's code→HTTP table read with the default HTTP rule (a 4xx retried only for
+  408, 425 and 429, a 5xx always): `Unknown`, `DeadlineExceeded`, `ResourceExhausted`,
+  `Unimplemented`, `Internal`, `Unavailable` and `DataLoss` are retryable; `Canceled`,
+  `InvalidArgument`, `NotFound`, `AlreadyExists`, `PermissionDenied`, `FailedPrecondition`,
+  `Aborted`, `OutOfRange` and `Unauthenticated` are not; a code outside the sixteen reads retryable.
+  A fault the client raised itself is branded `retryable: false` only when it is final: the closed
+  client, the excessive-load refusal, and send-side caller faults (`writeMaxBytes`, binary
+  serialization, a refused header list). Every other local fault — a reset connection arrives as
+  `Aborted`, a peer stream cancel as `Canceled` — is left unmarked, so it is still retried. An error
+  that already carries a hint, a call whose caller signal aborted, a non-Connect rejection and a
+  frozen error are left unmarked, and errors raised mid-stream, after a server-streaming call
+  opened, are not marked: only the call's own promise rejection is. `GrpcClientOptions` (`common`):
+  `basePath` (`''`), `protocol` (`'connect'` | `'grpc'` | `'grpc-web'`, default `'connect'`),
+  `httpVersion` (`'2'` | `'1.1'`, default `'2'`; `'grpc'` needs `'2'`), `timeoutMs` (1–2147483647,
+  default `5000`); per-call options override `GrpcPluginOptions.clients[target]`, which overrides
+  the defaults. The transport is `@connectrpc/connect-node`, an optional peer loaded on the first
+  call. On Cloudflare Workers the client refuses with a `TypeError` at `grpcClient()`/`client()`
+  (`workerd` has no `node:http2` client; HTTP/1.1 calls hang). On Deno it is not safe yet: Deno's
+  Node-style HTTP clients can crash the process natively when their peer goes away (a Deno defect,
+  reproduced without Setu). `grpcClientProvider(provide, definition, target, options?)` returns the
+  same client as a `ModuleFactoryProvider` (`inject: [CAPABILITIES.GRPC]`, `scope: 'singleton'`) for
   `@Module({ providers })`, so a decorated class takes it with `@Inject(provide)`; its options and
   target are checked when it is called, and the container's client is the one `grpcClient` returns
   for the same arguments.

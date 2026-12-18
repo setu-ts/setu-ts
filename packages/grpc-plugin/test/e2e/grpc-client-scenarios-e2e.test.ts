@@ -366,8 +366,11 @@ describeNode('the default retry policy and gRPC application codes', () => {
 describeNode('a connection the server destroys mid-call stays retried', () => {
   it('makes the default retry reach the crashed server again', async () => {
     // `resetAndDestroy` after the request arrives is the wire shape of a
-    // replica killed mid-call: the client reads ECONNRESET and connect-node
-    // raises `Aborted "[aborted] read ECONNRESET"`.
+    // replica killed mid-call. On HTTP/2 Node reports the dead session's
+    // stream as CANCEL, so connect-node raises `Canceled "[canceled] http/2
+    // stream closed with error code CANCEL (0x8)"` — what the assertions
+    // below check; over HTTP/1.1 the same destruction arrives as `Aborted
+    // "[aborted] read ECONNRESET"` instead.
     const crashed = createServer((socket) => {
       socket.once('data', () => socket.resetAndDestroy());
     });

@@ -452,12 +452,15 @@ describe('setu workspace rpc', () => {
     const before = ws.fs.projectWrites.length;
     const refused = await ws.run(['workspace', 'rpc', 'orders', 'http']);
     expect(refused.code).toBe(1);
-    // The refusal names the config line, with the file and its number.
+    // The refusal names the config line, read from the config's own parse
+    // tree, and asks for the ARGUMENT, not the whole line: deleting the line
+    // would leave the config not reading its transport module at all.
     expect(refused.err).toContain('setu.config.ts');
     expect(refused.err).toContain(
       'passes options to transportPlugins(), which the regenerated module will no longer take',
     );
     expect(refused.err).toMatch(/setu\.config\.ts:\d+ — passes options/);
+    expect(refused.err).toContain('the argument must be removed');
     // Nothing was written: the member still serves gRPC.
     expect(ws.fs.projectWrites.length).toBe(before);
 
@@ -465,6 +468,69 @@ describe('setu workspace rpc', () => {
     expect(forced.code, forced.err).toBe(0);
     // The regenerated module takes no argument, as the refusal said.
     expect(ws.read('apps/orders/src/transport/index.ts')).not.toContain('GrpcPlugin');
+  });
+
+  it('refuses an argument that starts on the next line, and --force goes ahead', async () => {
+    const ws = await workspace({ members: [['orders', 'microservice', 'grpc']] });
+    const config = ws.read('apps/orders/setu.config.ts');
+    await ws.write(
+      'apps/orders/setu.config.ts',
+      config.replace(
+        '...transportPlugins()',
+        '...transportPlugins(\n        { grpc: { clientInterceptors: [log] } },\n      )',
+      ),
+    );
+    const refused = await ws.run(['workspace', 'rpc', 'orders', 'http']);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toMatch(/setu\.config\.ts:\d+ — passes options to transportPlugins\(\)/);
+    const forced = await ws.run(['workspace', 'rpc', 'orders', 'http', '--force']);
+    expect(forced.code, forced.err).toBe(0);
+  });
+
+  it('refuses an aliased transportPlugins binding that passes options', async () => {
+    const ws = await workspace({ members: [['orders', 'microservice', 'grpc']] });
+    const config = ws.read('apps/orders/setu.config.ts');
+    await ws.write(
+      'apps/orders/setu.config.ts',
+      config
+        .replace(
+          '  transportPlugins,\n} from',
+          '  transportPlugins,\n  transportPlugins as tp,\n} from',
+        )
+        .replace(
+          '...transportPlugins(),',
+          '...transportPlugins(),\n      ...tp({ grpc: { clientInterceptors: [log] } }),',
+        ),
+    );
+    const refused = await ws.run(['workspace', 'rpc', 'orders', 'http']);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toMatch(/setu\.config\.ts:\d+ — passes options to transportPlugins\(\)/);
+  });
+
+  it('does not refuse transportPlugins named inside a string or a comment', async () => {
+    const ws = await workspace({ members: [['orders', 'microservice', 'grpc']] });
+    const config = ws.read('apps/orders/setu.config.ts');
+    await ws.write(
+      'apps/orders/setu.config.ts',
+      `${config}\n// mentions transportPlugins({ grpc: { clientInterceptors: [log] } }) in prose\nconst note = 'transportPlugins({ grpc: { clientInterceptors: [log] } })';\n`,
+    );
+    const changed = await ws.run(['workspace', 'rpc', 'orders', 'http']);
+    expect(changed.code, changed.err).toBe(0);
+    expect(ws.read('apps/orders/src/transport/index.ts')).not.toContain('GrpcPlugin');
+  });
+
+  it('refuses a config it cannot parse, and --force goes ahead', async () => {
+    const ws = await workspace({ members: [['orders', 'microservice', 'grpc']] });
+    const config = ws.read('apps/orders/setu.config.ts');
+    // The calls are all there; the syntax error is elsewhere, so the tolerant
+    // masks still see the module read and only the parser fails.
+    await ws.write('apps/orders/setu.config.ts', `${config}\nconst broken = {;\n`);
+    const refused = await ws.run(['workspace', 'rpc', 'orders', 'http']);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain('could not be parsed to check whether its');
+    expect(refused.err).toContain('transportPlugins() call passes options');
+    const forced = await ws.run(['workspace', 'rpc', 'orders', 'http', '--force']);
+    expect(forced.code, forced.err).toBe(0);
   });
 
   it("refuses to empty a caller's last gRPC target while its config passes transportPlugins options (M139b review)", async () => {

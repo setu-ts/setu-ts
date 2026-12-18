@@ -392,24 +392,21 @@ const CLOSED_CLIENT_REFUSAL = 'the gRPC client is closed';
 
 /**
  * Whether a non-wire Connect rejection is a fault the client itself knows is
- * final — one no other attempt can help: the closed-client refusal, the
- * excessive-load refusal (whose message says the call was not resent), or a
- * send-side caller fault (`writeMaxBytes`, binary serialization, a refused
- * header list — the faults {@linkcode callOutcome} exempts from instance
- * reporting). Every other non-wire fault is a transport fault the retry may
- * repeat, so it is left unmarked.
+ * final — one no other attempt can help: the excessive-load refusal (whose
+ * message says the call was not resent), or a send-side caller fault
+ * (`writeMaxBytes`, binary serialization, a refused header list — the faults
+ * {@linkcode callOutcome} exempts from instance reporting). The closed-client
+ * refusal is branded where it is thrown, not recognised here: a real
+ * `ConnectError` carries the code in its `message` (`[unavailable] …`), so a
+ * message match made after the fact would never fire. Every other non-wire
+ * fault is left unmarked.
  *
  * @param error - The rejected call
  * @param code - The gRPC code the runtime reported for it
- * @param runtime - The Connect runtime the error came from
  * @returns Whether the rejection is known-final
  */
-function isFinalClientFault(error: unknown, code: number, runtime: ConnectRuntime): boolean {
-  if (runtime.isUnavailable(error) && (error as Error).message === CLOSED_CLIENT_REFUSAL) {
-    return true;
-  }
-  if (isExcessiveLoadReset(error)) return true;
-  return isPreSendFault(error, code);
+function isFinalClientFault(error: unknown, code: number): boolean {
+  return isExcessiveLoadReset(error) || isPreSendFault(error, code);
 }
 
 /** A session's state; one whose `state()` throws reads as still connected. */
@@ -669,7 +666,7 @@ export class GrpcClients {
         if (runtime.isWireError(error)) {
           // The server's own answer: the code table decides.
           withRetryHint(branded, { retryable: retryableGrpcCode(code) });
-        } else if (isFinalClientFault(error, code, runtime)) {
+        } else if (isFinalClientFault(error, code)) {
           // The client's own known-final refusals.
           withRetryHint(branded, { retryable: false });
         }
@@ -789,7 +786,12 @@ export class GrpcClients {
     setup?: <T>(pending: Promise<T>) => Promise<T>,
   ): Promise<unknown> {
     const { runtime } = this.#deps;
-    if (this.#closed) throw runtime.unavailable(CLOSED_CLIENT_REFUSAL);
+    // `close()` is final — the sessions are gone — so the refusal carries its
+    // `retryable: false` FROM BIRTH. It cannot be recognised later: a real
+    // `ConnectError` prefixes its message with the code, so no message made
+    // after the fact matches the plain text.
+    if (this.#closed)
+      throw withRetryHint(runtime.unavailable(CLOSED_CLIENT_REFUSAL), { retryable: false });
     let origin = base;
     let instance: ServiceInstance | undefined;
     let discovery: IServiceDiscovery | undefined;
@@ -892,7 +894,12 @@ export class GrpcClients {
     options: ResolvedClient,
   ): ClientTransportLike {
     // Closed while discovery picked: open no session the close cannot reach.
-    if (this.#closed) throw this.#deps.runtime.unavailable(CLOSED_CLIENT_REFUSAL);
+    // The refusal is branded where it is thrown, for the same reason as
+    // `#attempt`'s: a real `ConnectError` message carries the code prefix.
+    if (this.#closed)
+      throw withRetryHint(this.#deps.runtime.unavailable(CLOSED_CLIENT_REFUSAL), {
+        retryable: false,
+      });
     const key = `${options.protocol}|${options.httpVersion}|${options.timeoutMs}|${url}`;
     const hit = this.#origins.get(key);
     if (hit !== undefined) {

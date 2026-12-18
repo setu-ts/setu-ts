@@ -52,11 +52,22 @@ import {
   createFakeConnectRuntime,
   FakeAbortedError,
   FakeInternalError,
+  FakeNotFoundError,
   FakeResourceExhaustedError,
   FakeUnavailableError,
 } from '../fixtures/fake-connect-runtime.ts';
 
 const BILLING: GrpcServiceDefinition = { typeName: 'billing.v1.BillingService', method: {} };
+
+/**
+ * What the fake runtime's `unavailable()` now builds, the way a real
+ * `ConnectError` is shaped: the message carries the code prefix, and
+ * `rawMessage` holds the plain text. Expectations of `runtime.unavailable(...)`
+ * rejections go through here; rejections the FAKE NODE built carry no prefix.
+ */
+function prefixedUnavailable(rawMessage: string): FakeUnavailableError {
+  return Object.assign(new FakeUnavailableError(`[unavailable] ${rawMessage}`), { rawMessage });
+}
 
 describe('unprocessed shutdown answers', () => {
   const marked = (wire: boolean) => {
@@ -743,11 +754,11 @@ describe('GrpcClients', () => {
     const { clients: c, node } = clients({ discovery: () => (present ? discovery : undefined) });
     const client = c.client(BILLING, 'billing');
     await expect(call(client)).rejects.toEqual(
-      new FakeUnavailableError('no instance of "billing" is available'),
+      prefixedUnavailable('no instance of "billing" is available'),
     );
     present = false;
     await expect(call(client)).rejects.toEqual(
-      new FakeUnavailableError('no service discovery to resolve "billing"'),
+      prefixedUnavailable('no service discovery to resolve "billing"'),
     );
     expect(node.built).toHaveLength(0);
   });
@@ -1005,10 +1016,8 @@ describe('GrpcClients', () => {
     const pending = call(client);
     c.close();
     release();
-    await expect(pending).rejects.toEqual(new FakeUnavailableError('the gRPC client is closed'));
-    await expect(call(client)).rejects.toEqual(
-      new FakeUnavailableError('the gRPC client is closed'),
-    );
+    await expect(pending).rejects.toEqual(prefixedUnavailable('the gRPC client is closed'));
+    await expect(call(client)).rejects.toEqual(prefixedUnavailable('the gRPC client is closed'));
     expect(node.built).toHaveLength(0);
 
     const { clients: open, node: node2 } = clients();
@@ -1228,7 +1237,7 @@ describe('refused streams (REFUSED_STREAM)', () => {
     const { clients: c } = clients({ discovery: () => discovery }, node);
     const error = (await call(c.client(BILLING, 'billing')).catch((e: unknown) => e)) as Error;
     expect(error).toBeInstanceOf(FakeUnavailableError);
-    expect(error.message).toBe('"billing" refused the call before processing it');
+    expect(error.message).toBe('[unavailable] "billing" refused the call before processing it');
 
     // A URL target is named by its origin, never its path.
     const { clients: d } = clients(
@@ -1238,7 +1247,7 @@ describe('refused streams (REFUSED_STREAM)', () => {
     const named = (await call(d.client(BILLING, 'http://h:1/secret-path')).catch(
       (e: unknown) => e,
     )) as Error;
-    expect(named.message).toBe('"http://h:1" refused the call before processing it');
+    expect(named.message).toBe('[unavailable] "http://h:1" refused the call before processing it');
     expect(discovery.reports).toEqual([
       ['a', 'failure'],
       ['a', 'failure'],
@@ -1350,7 +1359,7 @@ describe('review fixes (M139b)', () => {
     const discovery = { pick: () => Promise.reject(backend) } as unknown as IServiceDiscovery;
     const { clients: c, node } = clients({ discovery: () => discovery });
     const error = (await call(c.client(BILLING, 'billing')).catch((e: unknown) => e)) as Error;
-    expect(error).toEqual(new FakeUnavailableError('could not resolve "billing"'));
+    expect(error).toEqual(prefixedUnavailable('could not resolve "billing"'));
     expect(node.built).toHaveLength(0);
   });
 
@@ -1719,6 +1728,55 @@ describe('retry-hint marking on the delegate transport', () => {
     const rejection: unknown = await call(client).catch((e: unknown) => e);
     expect(rejection).toBeInstanceOf(FakeUnavailableError);
     expect(retryHintOf(rejection)).toEqual({ retryable: false });
+  });
+
+  it("marks the closed client's refusal final through the REAL Connect adapter", async () => {
+    // A real `unavailable()` builds a `ConnectError` whose message carries the
+    // code (`[unavailable] …`), so a brand recognised from the message after
+    // the fact would never fire: the brand must sit on the error where it is
+    // thrown, and the fake world's client pair drives the call.
+    const real = await loadConnectModule();
+    const { clients: c } = clients({
+      runtime: {
+        ...real,
+        createClient: (service: unknown, transport: ClientTransportLike) => ({
+          service,
+          transport,
+        }),
+      },
+    });
+    const client = c.client(BILLING, target);
+    c.close();
+    const rejection: unknown = await call(client).catch((e: unknown) => e);
+    expect(rejection).toBeInstanceOf(ConnectError);
+    expect((rejection as ConnectError).rawMessage).toBe('the gRPC client is closed');
+    expect(retryHintOf(rejection)).toEqual({ retryable: false });
+  });
+
+  it('leaves a wire answer unmarked when the caller has aborted', async () => {
+    // The abort guard is what leaves this error unmarked: a wire `NotFound` is
+    // exactly what the code table brands `retryable: false`, but the caller
+    // stopped the call, and nothing in the marking decides a repeat.
+    const controller = new AbortController();
+    controller.abort();
+    const answer = Object.assign(new FakeNotFoundError('no such order'), { isWireError: true });
+    const { clients: c } = clients(
+      {},
+      fakeNode(() => Promise.reject(answer)),
+    );
+    try {
+      const rejection: unknown = await (
+        c.client(BILLING, target) as {
+          transport: ClientTransportLike;
+        }
+      ).transport
+        .unary({}, controller.signal, undefined, undefined, {})
+        .catch((e: unknown) => e);
+      expect(rejection).toBe(answer);
+      expect(retryHintOf(rejection)).toBeUndefined();
+    } finally {
+      c.close();
+    }
   });
 
   it('marks the excessive-load refusal final (retryable: false)', async () => {

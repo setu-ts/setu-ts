@@ -241,7 +241,10 @@ export function createFakeConnectRuntime(
     },
 
     unavailable(message: string): Error {
-      return new FakeUnavailableError(message);
+      // The real adapter's message carries the code prefix ("[unavailable] …");
+      // `rawMessage` holds the plain text, the way a `ConnectError` does.
+      const error = new FakeUnavailableError(`[unavailable] ${message}`);
+      return Object.assign(error, { rawMessage: message });
     },
 
     resourceExhausted(message: string, cause?: unknown): Error {
@@ -260,7 +263,8 @@ export function createFakeConnectRuntime(
       return error instanceof FakeUnavailableError ||
         error instanceof FakeResourceExhaustedError ||
         error instanceof FakeAbortedError ||
-        error instanceof FakeInternalError
+        error instanceof FakeInternalError ||
+        error instanceof FakeNotFoundError
         ? error.code
         : undefined;
     },
@@ -268,7 +272,8 @@ export function createFakeConnectRuntime(
       return error instanceof FakeUnavailableError ||
         error instanceof FakeResourceExhaustedError ||
         error instanceof FakeAbortedError ||
-        error instanceof FakeInternalError
+        error instanceof FakeInternalError ||
+        error instanceof FakeNotFoundError
         ? error.metadata
         : undefined;
     },
@@ -301,5 +306,11 @@ export class FakeAbortedError extends Error {
 /** The fake runtime's `Internal` error — what connect-node reports a pre-send caller fault under. */
 export class FakeInternalError extends Error {
   readonly code = 13;
+  readonly metadata = new Headers();
+}
+
+/** The fake runtime's `NotFound` error — a permanent server answer. */
+export class FakeNotFoundError extends Error {
+  readonly code = 5;
   readonly metadata = new Headers();
 }

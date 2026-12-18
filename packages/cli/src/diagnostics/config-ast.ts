@@ -2,6 +2,7 @@
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 import type { ParserOptions, ParseResult } from '@babel/parser';
 import { isRecognizedSpecifier, UNDECIDABLE_IDENTIFIERS } from '../devtool/sources.ts';
+import { TRANSPORT_EXPORTS, TRANSPORT_SPECIFIER } from '../workspace/transport-module.ts';
 import {
   identifierName,
   isNode,
@@ -96,6 +97,20 @@ export interface FactoryCallFact {
 /** Whether a starter arm is present and enabled. */
 export type StarterArmState = 'absent' | 'unset' | 'set' | 'unknown';
 
+/**
+ * Whether a workspace config calls the transport module's `transportPlugins`
+ * export with at least one argument — the per-client gRPC options the CLI's
+ * generated module takes only while the member serves or calls gRPC. `'none'`
+ * reads a config whose every `transportPlugins()` call (each local alias
+ * included) passes no argument; `'some'` reads one that does, carrying the
+ * first such call's line; `'unknown'` means the config did not parse, so the
+ * call sites cannot be counted and a caller must fail closed.
+ */
+export type TransportPluginsArgumentFact =
+  | { readonly state: 'none' }
+  | { readonly state: 'some'; readonly line: number }
+  | { readonly state: 'unknown' };
+
 /** One starter option arm and its statically visible instance name. */
 export interface StarterArmFact {
   readonly state: StarterArmState;
@@ -146,6 +161,14 @@ export interface ConfigAst {
    * exists, or the configuration could not be parsed.
    */
   readonly authSignedValuesSource: FactSource;
+  /**
+   * Whether the config calls the transport module's `transportPlugins` export
+   * with at least one argument, resolved through the import of
+   * `./src/transport/index.ts` so an aliased binding counts and a call inside a
+   * string or comment never does. {@link TransportPluginsArgumentFact} carries
+   * the states; `'unknown'` is a failed parse.
+   */
+  readonly transportPluginsArgument: TransportPluginsArgumentFact;
   /**
    * The `maxAge` and `rememberMaxAge` of the configuration's session
    * registration, read under the same direct-only rule as
@@ -246,6 +269,12 @@ interface ImportedFactory {
   readonly factory: string;
 }
 
+/** One value import: the name it binds locally and the module it comes from. */
+interface LocalImport {
+  readonly imported: string;
+  readonly specifier: string;
+}
+
 interface ObjectFact {
   readonly complete: boolean;
   readonly properties: ReadonlyMap<string, AstNode>;
@@ -282,6 +311,10 @@ interface WalkState {
   readonly imports: Set<string>;
   readonly factoryImports: Map<string, ImportedFactory>;
   readonly namespaceImports: Map<string, string>;
+  /** Value imports by local name, from ANY module, for the transport fact. */
+  readonly valueImports: Map<string, LocalImport>;
+  /** Namespace value imports by local name, to the module's specifier. */
+  readonly namespaceValueImports: Map<string, string>;
   readonly constBindings: Set<string>;
   readonly registerIdentifiers: Set<string>;
   readonly registeredArrays: Set<number>;
@@ -293,6 +326,7 @@ interface WalkState {
   readonly pendingStarterCalls: PendingStarterCall[];
   readonly starterOwnedPackages: Set<string>;
   workers: boolean;
+  transportPluginsArgument: TransportPluginsArgumentFact;
   stop: LocatedStop | undefined;
 }
 
@@ -369,6 +403,50 @@ function emptyObjectFact(): ObjectFact {
     complete: true,
     properties: new Map<string, AstNode>(),
   };
+}
+
+/**
+ * Records the first `transportPlugins` call that passes at least one argument:
+ * the transport module's export, reached through the value import the config
+ * binds it to (a local alias counts) or through a namespace import's member
+ * access. A `transportPlugins` inside a string literal never reaches here —
+ * this reads the parse tree, not the text — and a call the config spreads
+ * without an argument stays `'none'`, the way the generated default takes none.
+ *
+ * @param state - The walk facts, holding the answer so far
+ * @param node - The call node, for its line
+ * @param callee - The call's callee expression
+ * @param called - The callee's plain identifier name, when it has one
+ */
+function recordTransportPluginsArgument(
+  state: WalkState,
+  node: AstNode,
+  callee: unknown,
+  called: string | undefined,
+): void {
+  if (state.transportPluginsArgument.state === 'some') return;
+  if (nodeList(node.arguments).length === 0) return;
+  const direct = called === undefined ? undefined : state.valueImports.get(called);
+  if (
+    direct !== undefined &&
+    direct.imported === TRANSPORT_EXPORTS.plugins &&
+    direct.specifier === TRANSPORT_SPECIFIER
+  ) {
+    state.transportPluginsArgument = { state: 'some', line: lineOf(node) };
+    return;
+  }
+  if (
+    !isNode(callee) ||
+    callee.computed === true ||
+    (callee.type !== 'MemberExpression' && callee.type !== 'OptionalMemberExpression')
+  )
+    return;
+  const namespace = identifierName(callee.object);
+  const property = identifierName(callee.property);
+  const specifier =
+    namespace === undefined ? undefined : state.namespaceValueImports.get(namespace);
+  if (specifier === TRANSPORT_SPECIFIER && property === TRANSPORT_EXPORTS.plugins)
+    state.transportPluginsArgument = { state: 'some', line: lineOf(node) };
 }
 
 function importedFactory(callee: unknown, state: WalkState): ImportedFactory | undefined {
@@ -558,15 +636,20 @@ function inspectNode(node: AstNode, context: WalkContext, state: WalkState): voi
     const importedStarter = STARTER_ARMS.find((starter) => starter.pkg === pkg);
     if (importedStarter !== undefined)
       for (const owned of importedStarter.arms.keys()) state.starterOwnedPackages.add(owned);
+    const specifier = stringValue(node.source);
     for (const entry of nodeList(node.specifiers)) {
-      const imported = identifierName(entry.imported);
+      const imported = identifierName(entry.imported) ?? stringValue(entry.imported);
       const local = identifierName(entry.local);
       if (imported !== undefined) state.imports.add(imported);
       if (local !== undefined) state.imports.add(local);
-      if (pkg === undefined || local === undefined || entry.importKind === 'type') continue;
-      if (entry.type === 'ImportSpecifier' && imported !== undefined)
-        state.factoryImports.set(local, { pkg, factory: imported });
-      else if (entry.type === 'ImportNamespaceSpecifier') state.namespaceImports.set(local, pkg);
+      if (specifier === undefined || local === undefined || entry.importKind === 'type') continue;
+      if (entry.type === 'ImportSpecifier' && imported !== undefined) {
+        if (pkg !== undefined) state.factoryImports.set(local, { pkg, factory: imported });
+        state.valueImports.set(local, { imported, specifier });
+      } else if (entry.type === 'ImportNamespaceSpecifier') {
+        if (pkg !== undefined) state.namespaceImports.set(local, pkg);
+        state.namespaceValueImports.set(local, specifier);
+      }
     }
   }
 
@@ -584,6 +667,8 @@ function inspectNode(node: AstNode, context: WalkContext, state: WalkState): voi
         const memberCalled = identifierName(callee.property);
         if (memberCalled !== undefined) state.calls.add(memberCalled);
       }
+
+      recordTransportPluginsArgument(state, node, callee, called);
 
       const factory = importedFactory(callee, state);
       if (factory !== undefined) {
@@ -1151,6 +1236,7 @@ function failedAst(reason: string, line: number): ConfigAst {
     authSignedValues: 'unknown',
     authSignedValuesSource: 'unconfirmed',
     sessionOptions: unknownSessionOptions('unconfirmed'),
+    transportPluginsArgument: { state: 'unknown' },
     undecidable: { reason, line },
   };
 }
@@ -1186,6 +1272,8 @@ export async function parseConfigAst(
     imports: new Set(),
     factoryImports: new Map(),
     namespaceImports: new Map(),
+    valueImports: new Map(),
+    namespaceValueImports: new Map(),
     constBindings: new Set(),
     registerIdentifiers: new Set(),
     registeredArrays: new Set(),
@@ -1196,6 +1284,7 @@ export async function parseConfigAst(
     pendingStarterCalls: [],
     starterOwnedPackages: new Set(),
     workers: false,
+    transportPluginsArgument: { state: 'none' },
     stop: undefined,
   };
   try {
@@ -1217,6 +1306,7 @@ export async function parseConfigAst(
       authSignedValues: authSignedValues.state,
       authSignedValuesSource: authSignedValues.source,
       sessionOptions: sessionOptionsFact(state),
+      transportPluginsArgument: state.transportPluginsArgument,
       ...(state.stop === undefined
         ? {}
         : { undecidable: { reason: state.stop.reason, line: state.stop.line } }),

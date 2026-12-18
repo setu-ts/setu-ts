@@ -55,13 +55,15 @@ Replace unknown `backoff` values with `'fixed'` to keep the previous fixed waits
 
 **Who:** resilience users whose retried calls are gRPC clients.
 
-- A gRPC client error now carries a retry hint, and the default predicate reads it first: it repeats
-  `Unavailable`, `DeadlineExceeded`, `ResourceExhausted` and the other transient codes, and stops on
-  `NotFound`, `InvalidArgument`, `PermissionDenied` and the other caller faults. A fault the SERVER
-  never answered — a connection reset or another transport fault, however its code reads — is still
-  retried, as are refusals the server never processed.
+- A gRPC client error carries a retry hint the default predicate reads first: it repeats
+  `Unavailable`, `DeadlineExceeded`, `ResourceExhausted`, and stops on `NotFound`,
+  `InvalidArgument`, `PermissionDenied` and the other caller faults. A fault the SERVER never
+  answered — a connection reset or another transport fault — is still retried, as is a refused
+  stream or drain 503; the excessive-load refusal is NOT: marked final.
 - An application that relied on repeating those faults passes `retry: { retryOn: () => true }` to
-  its `wrap`.
+  its `wrap` — which needs the plugin's `defaultRetry`, or `limit` and `delay`
+  (`retry: { retryOn: () => true, limit: 3, delay: 100 }`), since a partial policy without
+  `defaultRetry` throws.
 
 ### Expect canonical base64url in verified tokens (`base64url`)
 

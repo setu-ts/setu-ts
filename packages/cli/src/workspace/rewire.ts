@@ -29,6 +29,11 @@ import {
   strictlyCalledOutsideImports,
   strictlyReferencedOutsideImports,
 } from '../diagnostics/wiring.ts';
+import {
+  createConfigParseBudget,
+  parseConfigAst,
+  type ConfigParseBudget,
+} from '../diagnostics/config-ast.ts';
 import { JOBS_SEAM, QUEUE_PROCESSORS_EXPORT } from '../seams/jobs.ts';
 import {
   DISCOVERY_MODULE,
@@ -911,6 +916,50 @@ function sameManifest(a: WorkspaceManifest, b: WorkspaceManifest): boolean {
 }
 
 /**
+ * Why this member's config must lose its `transportPlugins()` argument before
+ * the switch goes ahead, read from the config's OWN parse tree
+ * (`parseConfigAst`, the reader `setu check` uses): the regenerated module
+ * takes the argument only while the member serves or calls gRPC, so a config
+ * still passing options there would fail the member's type-check. The local
+ * name is resolved through the config's import of the transport module, so an
+ * aliased binding counts, and a `transportPlugins` inside a string or comment
+ * never does. A config the parser cannot read is refused too — the check must
+ * not guess.
+ *
+ * @param config - The member's `setu.config.ts` as read, or `undefined` when
+ *   it could not be read (refused fail-closed)
+ * @param context - The member's context, for the path the refusal names
+ * @param budget - The run's shared parser budget
+ * @returns The refusal, or `undefined` when the config passes no argument
+ */
+async function transportPluginsArgumentRefusal(
+  config: string | undefined,
+  context: MemberContext,
+  budget: ConfigParseBudget,
+): Promise<string | undefined> {
+  const named = escapeName(joinPath(context.root, CONFIG_FILE));
+  if (config === undefined) {
+    return `${named} could not be read to check whether its transportPlugins() call passes options, so the change is refused for this member.`;
+  }
+  const ast = await parseConfigAst(config, budget);
+  if (ast.transportPluginsArgument.state === 'some') {
+    return (
+      `${named}:${ast.transportPluginsArgument.line} — passes options to transportPlugins(), ` +
+      'which the regenerated module will no longer take, so the argument must be removed (keep `...transportPlugins()`)'
+    );
+  }
+  if (ast.transportPluginsArgument.state === 'unknown') {
+    const reason = ast.undecidable?.reason ?? 'could not parse';
+    return (
+      `${named}:${ast.undecidable?.line ?? 1} could not be parsed to check whether its ` +
+      `transportPlugins() call passes options (${escapeName(reason)}), so the change is refused ` +
+      'for this member. Fix the parse error at that line, then run this again.'
+    );
+  }
+  return undefined;
+}
+
+/**
  * Plans a change to the workspace broker or one member's RPC style.
  *
  * @param fs - The filesystem
@@ -948,6 +997,9 @@ export async function planTransportChange(
   const notes: string[] = [];
   const refusals: string[] = [];
   const orphaned: string[] = [];
+  // One parser budget for the whole plan: every config this change reads —
+  // the transportPlugins check below — shares the diagnosis-wide bound.
+  const parseBudget = createConfigParseBudget();
   const natsWarnings: string[] = [];
 
   for (const member of affected) {
@@ -1019,14 +1071,14 @@ export async function planTransportChange(
           /['"](?:\.{1,2}\/)*(?:src\/)?gen\//,
           'imports generated proto descriptors no plugin will serve',
         ],
-        [
-          // The regenerated module takes no `transportPlugins()` argument once
-          // no `GrpcPlugin` call is rendered, so a config passing options there
-          // would fail the member's own type-check with TS2554.
-          /\btransportPlugins\(\s*[^)\s]/,
-          'passes options to transportPlugins(), which the regenerated module will no longer take, so the line must be removed',
-        ],
       );
+      // The regenerated module takes no `transportPlugins()` argument once no
+      // `GrpcPlugin` call is rendered, so a config still passing options there
+      // would fail the member's own type-check. Read from the config's AST:
+      // a line regex would miss a wrapped argument, an aliased binding, and
+      // would match text inside a string.
+      const configRefusal = await transportPluginsArgumentRefusal(config, context, parseBudget);
+      if (configRefusal !== undefined) orphaned.push(configRefusal);
     }
     // A caller whose gRPC targets this change empties loses the plugin's client
     // with them (M139b §3.12), so code still calling it is orphaned the same way.
@@ -1053,14 +1105,13 @@ export async function planTransportChange(
             /\bCAPABILITIES\.GRPC\b/,
             `resolves the gRPC service, which this member will no longer register`,
           ],
-          [
-            // Its module loses the `GrpcPlugin` call with its last target, so
-            // its `transportPlugins()` takes no argument after the re-render:
-            // a config passing options there would fail the type-check.
-            /\btransportPlugins\(\s*[^)\s]/,
-            'passes options to transportPlugins(), which the regenerated module will no longer take, so the line must be removed',
-          ],
         );
+        // Its module loses the `GrpcPlugin` call with its last target, so its
+        // `transportPlugins()` takes no argument after the re-render: a config
+        // still passing options there would fail the type-check. Same AST
+        // check as the switched member's, same fail-closed rule.
+        const configRefusal = await transportPluginsArgumentRefusal(config, context, parseBudget);
+        if (configRefusal !== undefined) orphaned.push(configRefusal);
       }
     }
     // One push per hit: a file with ~130,000 matching lines, or that many files,

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { calledOutsideImports } from '../../fixtures/legacy-wiring.ts';
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 import {
   CONFIG_PARSER_OPTIONS,
@@ -934,4 +934,85 @@ it('reads a direct AuthPlugin call when the starter auth arm is unset', async ()
     'export function createApp() {\n  return app;\n}\n';
   expect((await parseConfigAst(source)).authSignedValues).toBe('set');
   expect((await parseConfigAst(source)).authSignedValuesSource).toBe('call');
+});
+
+describe('the transportPlugins argument fact', () => {
+  const config = (body: string): string =>
+    `import { transportPlugins } from './src/transport/index.ts';\n${body}\n`;
+
+  it.each([
+    [
+      'a call with no argument reads none',
+      'none',
+      config('export const config = { plugins: [...transportPlugins()] };'),
+    ],
+    [
+      'an argument on the call line reads some',
+      'some',
+      config('export const config = { plugins: [...transportPlugins({ grpc: { a: 1 } })] };'),
+    ],
+    [
+      'an argument that starts on the next line reads some',
+      'some',
+      config(
+        'export const config = { plugins: [...transportPlugins(\n  { grpc: { a: 1 } },\n)] };',
+      ),
+    ],
+    [
+      'an aliased binding passing options reads some',
+      'some',
+      "import { transportPlugins, transportPlugins as tp } from './src/transport/index.ts';\n" +
+        'export const config = { plugins: [...transportPlugins(), ...tp({ grpc: { a: 1 } })] };\n',
+    ],
+    [
+      'a namespace member call passing options reads some',
+      'some',
+      "import * as transport from './src/transport/index.ts';\n" +
+        'export const config = { plugins: [...transport.transportPlugins({ grpc: { a: 1 } })] };\n',
+    ],
+    [
+      'the name inside a string reads none',
+      'none',
+      `${config("export const config = { plugins: [...transportPlugins()] };\nconst note = 'transportPlugins({ grpc: { a: 1 } })';")}`,
+    ],
+    [
+      'a same-named export of another module reads none',
+      'none',
+      "import { transportPlugins } from './other/module.ts';\n" +
+        'export const config = { plugins: [...transportPlugins({ grpc: { a: 1 } })] };\n',
+    ],
+    [
+      'a type-only import reads none',
+      'none',
+      "import type { transportPlugins } from './src/transport/index.ts';\n" +
+        'export const config = { plugins: [] };\n',
+    ],
+    [
+      'a call with no import binding reads none',
+      'none',
+      'export const config = { plugins: [...transportPlugins({ grpc: { a: 1 } })] };\n',
+    ],
+    [
+      'the first with-argument call decides, and a later one adds nothing',
+      'some',
+      "import { transportPlugins } from './src/transport/index.ts';\n" +
+        'export const config = { plugins: [...transportPlugins({ grpc: { a: 1 } }), ...transportPlugins({ grpc: { b: 2 } })] };\n',
+    ],
+  ] as const)('%s', async (_label, expected, source) => {
+    expect((await parseConfigAst(source)).transportPluginsArgument.state).toBe(expected);
+  });
+
+  it('carries the first with-argument call line', async () => {
+    const source = config(
+      'export const config = {\n  plugins: [...transportPlugins({ grpc: { a: 1 } })],\n};',
+    );
+    const ast = await parseConfigAst(source);
+    expect(ast.transportPluginsArgument).toEqual({ state: 'some', line: 3 });
+  });
+
+  it('reads unknown when the config does not parse', async () => {
+    const ast = await parseConfigAst(`${config('export const config = {};')}\nconst broken = {;\n`);
+    expect(ast.transportPluginsArgument).toEqual({ state: 'unknown' });
+    expect(ast.undecidable).toBeDefined();
+  });
 });

@@ -1157,9 +1157,9 @@ All notable changes to this project are documented here. The format follows
   like a transient `UNAVAILABLE`
   ([upgrade step](docs/upgrading.md#grpc-client-errors-stop-the-default-retry-retryon)).
 - **cli** (#PENDING) — While a member serves or calls gRPC, its `transportPlugins()` takes
-  `{ grpc }`: the config's `GrpcPlugin` options (without `serve`) merge over the generated ones, per
-  target in `clients`; `setu workspace rpc` refuses to switch a member off gRPC while its config
-  still passes options, unless `--force`. Run `setu sync` to pick the parameter up.
+  `{ grpc }`: the config's `GrpcPlugin` options (without `serve`) merge over the generated ones.
+  Unless `--force`, `setu workspace rpc` refuses to switch a member off gRPC, or a caller off its
+  last target, while its config passes options or cannot be parsed to check.
 - **auth-plugin, session-plugin** (#PENDING) — Tokens read canonical base64url only: `+`, `/`, `=`
   padding or a non-zero spare bit is refused like a tampered token — signed values, every JWT
   segment (own `JwtService`, outside issuers, `jwt.decode()`), refresh tokens and session cookies

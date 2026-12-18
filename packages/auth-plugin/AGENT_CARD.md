@@ -26,19 +26,24 @@ import { CAPABILITIES } from '@setu-ts/common';
 import type { IAuthService, IJwtService } from '@setu-ts/common';
 
 const auth = ctx.services.get<IAuthService>(CAPABILITIES.AUTH);
-const body = await ctx.request.json<{ identifier: string; secret: string }>();
-const principal = await auth.verifyCredentials(body, ctx.request);
-if (principal === null) throw new Error('Invalid credentials');
-const jwt = ctx.services.get<IJwtService>(CAPABILITIES.JWT);
-const token = await jwt.sign({ sub: principal.id, roles: principal.roles }, { expiresIn: '1h' });
-ctx.response.json({ token });
+const principal = await auth.verifyCredentials(
+  await ctx.request.json<{ identifier: string; secret: string }>(),
+  ctx.request,
+);
+if (principal === null) {
+  ctx.response.status(401).json({ error: 'Invalid credentials' });
+} else {
+  const jwt = ctx.services.get<IJwtService>(CAPABILITIES.JWT);
+  const token = await jwt.sign({ sub: principal.id, roles: principal.roles }, { expiresIn: '1h' });
+  ctx.response.json({ token });
+}
 ```
 
 ## Behaviour
 
 - At start `ISignedValues.signRoute` binds the method. HEAD throws TypeError. Sign GET.
 - Passive auth (300) needs guards: no principal 401, denied 403, no RBAC 501. Scoped grant source
-  errors or limit breaches: 503. Scoped RBAC policies need target context.
+  errors or limit breaches: 503.
 - API-key `validate`: null = bad; throw → 503.
 - API-key, JWT and issuer headers refuse Cookie.
 - JWT_SECRET: option → secrets → config → env. HS256 needs ≥32 bytes; RS256 skips lookup.
