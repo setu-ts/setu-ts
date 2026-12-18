@@ -131,6 +131,18 @@ export const EXCLUDED_EXAMPLES: readonly ExcludedExample[] = [
       'Same build shape as rest-api; proves guarded delivery and Standard Webhooks signing through an HTTP smoke.',
   },
   {
+    app: 'teams',
+    kind: 'redundant',
+    reason:
+      'Same build shape as rest-api; proves the team-management rules through rule tests and an HTTP smoke.',
+  },
+  {
+    app: 'teams-class-based',
+    kind: 'redundant',
+    reason:
+      'Same build shape as rest-api; the decorator twin of teams, proven by the same copied test suite and smoke.',
+  },
+  {
     app: 'durable-agent',
     kind: 'redundant',
     reason:

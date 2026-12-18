@@ -391,6 +391,10 @@ When grants are resolved decides how fast a revocation takes effect:
 `'sign-in'` stores grants under a private session key, never in the principal's claims, so a
 federated token carrying a claim of the same name grants nothing.
 
+Who may grant which role — invitations, owner rules, custom-role management and their audit — is
+application policy, not a source option; [Team management](./team-management.md) walks one complete
+recipe over these sources.
+
 ### The class form, and checks inside a handler
 
 ```typescript

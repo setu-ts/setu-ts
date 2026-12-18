@@ -168,13 +168,14 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     // site/--example adds one shell fence. M135: the semantic-search section
     // adds one shell fence. The realtime-clients section adds one. M136: the
     // durable-agent section adds one. The data-retention section adds one.
-    // M151: the webhooks section adds one.
-    total: 30,
+    // M151: the webhooks section adds one. The teams and teams-class-based
+    // sections add two more.
+    total: 32,
     ts: 1,
     compile: 1,
     external: 0,
     pseudocode: 0,
-    skipped: 29,
+    skipped: 31,
   },
   'docs/decorators.md': {
     // 28 at M76. Two blocks left the guide there: the `deno.json` "Enable
@@ -346,6 +347,18 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     pseudocode: 0,
     skipped: 2,
   },
+  // The team-management recipe page: five TypeScript fences, all compiling
+  // (the composition as a fragment, the four application-rule excerpts the
+  // same way through the ctx/app preludes), plus one shell fence for running
+  // the examples.
+  'docs/team-management.md': {
+    total: 6,
+    ts: 5,
+    compile: 5,
+    external: 0,
+    pseudocode: 0,
+    skipped: 1,
+  },
   // M142: +1 compiling fence, the full-stack page's request-bound chat service.
   'docs/ai.md': { total: 11, ts: 10, compile: 10, external: 0, pseudocode: 0, skipped: 1 },
   'docs/mcp.md': { total: 19, ts: 16, compile: 16, external: 0, pseudocode: 0, skipped: 3 },
@@ -419,12 +432,15 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // format (+3 compiling fences), and the webhooks example section adds one
   // skipped shell fence in docs/examples.md; docs/outbound-requests.md joins
   // (+2 compiling).
-  total: 458,
-  ts: 346,
-  compile: 313,
+  // The teams example: docs/team-management.md joins the corpus (+6: five
+  // compiling, one skipped shell fence), and the examples.md sections for
+  // teams and teams-class-based add two skipped shell fences.
+  total: 466,
+  ts: 351,
+  compile: 318,
   external: 33,
   pseudocode: 0,
-  skipped: 112,
+  skipped: 115,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {

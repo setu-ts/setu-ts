@@ -44,6 +44,11 @@ building production-ready applications with our plugin-first, runtime-independen
   - Route guards, `@RequirePolicy`, and checks inside a handler
   - The fixed evaluation rules
 
+- [Team management](./team-management.md)
+  - The recipe: members, invitations and roles an application defines over scoped RBAC
+  - The rules that are yours to change: the escalation check, the owner fence, single-use
+    invitations
+
 - [Tools for AI agents (MCP)](./mcp.md)
   - Scoped route tools, retries, rate limits and per-principal archive quotas
 

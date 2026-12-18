@@ -315,6 +315,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **cli** — `setu new --example teams` and `--example teams-class-based` offer the team-management
+  examples: members, invitations and custom roles over scoped RBAC, each proven by its own tests and
+  smoke run.
 - **common, runtime** (M151, #628) — `IRuntimeServices.createGuardedFetch?(options)`: a
   `fetch`-compatible function for URLs a user supplied, on Node, Deno and Bun (absent on Workers) —
   it refuses internal addresses at connect time and redirects, and bounds time, request size and

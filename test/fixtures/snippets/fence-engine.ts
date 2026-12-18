@@ -107,6 +107,8 @@ export const GUIDES = [
   'docs/auth-sign-in.md',
   'docs/auth-tokens.md',
   'docs/auth-limits-events.md',
+  // The team-management recipe; every TypeScript fence compiles.
+  'docs/team-management.md',
   'docs/ai.md',
   'docs/mcp.md',
   'docs/retrieval.md',

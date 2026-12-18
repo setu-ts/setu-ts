@@ -125,6 +125,36 @@ describe('example scaffolding', () => {
       [...examplePaths('webhooks')].sort(),
     );
   });
+  it('downloads the teams example with the scoped RBAC, mail and audit ranges', async () => {
+    const h = harness();
+    expect(await h.run(['new', 'demo', '--example', 'teams']), h.err.text()).toBe(0);
+    const prefix = '/work/demo/';
+    const manifest = JSON.parse(h.fs.read(`${prefix}package.json`));
+    expect(manifest.dependencies['@setu-ts/auth-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/database-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/mail-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/audit-plugin']).toBe(`^${VERSION}`);
+    expect(h.fs.read(`${prefix}.env.example`)).toContain('TEAMS_INVITE_TTL=');
+    expect(h.fs.read(`${prefix}src/modules/catalogue.ts`)).toContain('CATALOGUE_ROLES');
+    expect(h.fs.writes.map((path) => path.slice(prefix.length)).sort()).toEqual(
+      [...examplePaths('teams')].sort(),
+    );
+  });
+  it('downloads the teams-class-based example with the decorator and DI ranges', async () => {
+    const h = harness();
+    expect(await h.run(['new', 'demo', '--example', 'teams-class-based']), h.err.text()).toBe(0);
+    const prefix = '/work/demo/';
+    const manifest = JSON.parse(h.fs.read(`${prefix}package.json`));
+    expect(manifest.dependencies['@setu-ts/auth-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/di-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/decorator-plugin']).toBe(`^${VERSION}`);
+    expect(h.fs.read(`${prefix}src/modules/members/members.controller.ts`)).toContain(
+      '@ScopedPermissions',
+    );
+    expect(h.fs.writes.map((path) => path.slice(prefix.length)).sort()).toEqual(
+      [...examplePaths('teams-class-based')].sort(),
+    );
+  });
   it('downloads the semantic-search example with the vector store and AI SDK ranges', async () => {
     const h = harness();
     expect(await h.run(['new', 'demo', '--example', 'semantic-search']), h.err.text()).toBe(0);

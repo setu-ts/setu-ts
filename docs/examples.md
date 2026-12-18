@@ -21,10 +21,11 @@ npm start       # serves until stopped
 matching the CLI version. GitHub must be reachable when scaffolding; `--dry-run` only lists paths
 and fetches nothing. Offered examples are `minimal`, `rest-api`, `mcp-tools` (from 0.12.0),
 `semantic-search` (from 0.12.0), `durable-agent` (from 0.12.0), `data-retention` (from 0.14.0),
-`webhooks` (from 0.14.0), `database`, `di-decorators`, `cqrs`, `multi-tenant`, `static-site`,
-`worker-pool`, `graphql-demo`, `grpc`, `microservices` and `realtime`. The Redis-backed smoke checks
-can exit `77` when Redis is unavailable. For `full-stack`, use `--template full-stack`; the other
-excluded examples, including `ai-chat`, need repository scripts or source. See
+`webhooks` (from 0.14.0), `teams` (from 0.14.0), `teams-class-based` (from 0.14.0), `database`,
+`di-decorators`, `cqrs`, `multi-tenant`, `static-site`, `worker-pool`, `graphql-demo`, `grpc`,
+`microservices` and `realtime`. The Redis-backed smoke checks can exit `77` when Redis is
+unavailable. For `full-stack`, use `--template full-stack`; the other excluded examples, including
+`ai-chat`, need repository scripts or source. See
 [the CLI guide](./cli-scaffolding.md#start-from-an-example) for the flag restrictions.
 
 An example is a teaching project, not a production starting point. Some carry fixed demonstration
@@ -576,6 +577,70 @@ pnpm --dir apps/webhooks run smoke
 
 See [Webhooks](./webhooks.md) for both directions in the format, and
 [Outbound requests](./outbound-requests.md) for the guard.
+
+### teams
+
+**Concept.** The [teams example](../apps/teams) is team management as application code: members,
+invitations, custom roles and an audit trail over scoped RBAC, with no framework feature behind
+them. The workspace is the request tenant; membership is a `RoleGrant` row the scoped RBAC grant
+source reads, so a role change takes effect on the next request. An invitation token is signed bound
+to the invitation's `id:status`, so accepting or revoking it makes the mailed link stop verifying;
+only the invited address can accept; and the escalation check refuses anyone handing out a role
+whose permissions they do not hold — on invites, role changes, removals and custom-role edits alike.
+Owner rules ride on top: only an owner grants `owner`, the last owner cannot leave or be demoted,
+and every owner-count-changing write runs through a workspace-`version` fence that answers `409` to
+the loser of a race. Every rule is a file under `src/modules/` the developer owns, and the README
+maps each rule to its function.
+
+```bash
+pnpm --dir apps/teams run smoke
+```
+
+**Read, in order:**
+
+- [`escalation.ts`](../apps/teams/src/modules/access/escalation.ts) — the escalation check
+  (`assertCanGrant`) and the owner role check (`assertOwner`), on every path that writes a grant.
+- [`invitations.service.ts`](../apps/teams/src/modules/invitations/invitations.service.ts) — the
+  single-use token binding, the invited-email check, and the fence-guarded acceptance.
+- [`workspace.ts`](../apps/teams/src/modules/access/workspace.ts) — the owner fence: the version
+  checked inside a serializable transaction, and why it is not a conditional update.
+- [`members.service.ts`](../apps/teams/src/modules/members/members.service.ts) — role change,
+  removal, leave; the last-owner rule and the revocation of invitations the member sent.
+- [`roles.service.ts`](../apps/teams/src/modules/roles/roles.service.ts) — custom roles: the name
+  grammar, catalogue permissions only, deletion refused while assigned or invited.
+- [`catalogue.ts`](../apps/teams/src/modules/catalogue.ts) — the one role catalogue both the plugin
+  and the escalation check read.
+- [`setu.config.ts`](../apps/teams/setu.config.ts) — the composition: the header tenant, the
+  database-backed scoped sources, the mail and audit plugins.
+- [`smoke.ts`](../apps/teams/smoke.ts) — bootstrap, invite, join through the mailed link, and the
+  escalation and last-owner refusals over HTTP.
+
+See [Team management](./team-management.md) for the recipe and every rule, and
+[Scoped Roles](./authorization.md#scoped-roles) for the guards and grant sources it stands on.
+
+### teams-class-based
+
+**Concept.** The [teams-class-based example](../apps/teams-class-based) is the class-based twin of
+[`teams`](#teams): the same routes, the same rules and the same behaviour, written with `DiPlugin()`
+and `DecoratorPlugin({ modules })` — services are `@Injectable` classes, and the route guards become
+`@ScopedPermissions([...])` and `@ScopedRoles(['owner'])` beside `@UseGuards(requireAuth())`. Its
+`test/` is copied verbatim from the functional app, so one suite proves both: if the twins ever
+diverge, the suite names the rule.
+
+```bash
+pnpm --dir apps/teams-class-based run smoke
+```
+
+**Read, in order:**
+
+- [`members.controller.ts`](../apps/teams-class-based/src/modules/members/members.controller.ts) —
+  the decorated form of the same guarded routes.
+- [`escalation.ts`](../apps/teams-class-based/src/modules/access/escalation.ts) — the escalation and
+  owner checks as an `@Injectable` service.
+- [`workspace.ts`](../apps/teams-class-based/src/modules/access/workspace.ts) — the same owner
+  fence, injected as `OwnerFenceService`.
+- [`README.md`](../apps/teams-class-based/README.md) — the composition and the decorators the twin
+  uses; the rules table is the functional app's.
 
 ### multi-tenant
 
