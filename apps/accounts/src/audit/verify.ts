@@ -1,37 +1,43 @@
 /**
- * The audit table's integrity check, served by `GET /audit/verify`.
+ * The audit table's integrity configuration and the read-back check the
+ * `GET /audit/verify` route serves.
+ *
+ * `AuditPlugin` takes its keys as a synchronous record at composition, so the
+ * key is read from `AUDIT_INTEGRITY_KEY` in the environment (the audit plugin's
+ * README shows the same), and `setu.config.ts` registers the record the verify
+ * route reads alongside the plugin.
  *
  * @module
  */
-import { CAPABILITIES } from '@setu-ts/common';
+import { CAPABILITIES, createCapabilityToken } from '@setu-ts/common';
 import type { IServiceRegistry } from '@setu-ts/common';
 import { DatabaseAuditStorage, verifyAuditEntries } from '@setu-ts/audit-plugin';
 import type { AuditVerification } from '@setu-ts/audit-plugin';
 import { databaseAuditClient } from './client.ts';
-import { AUDIT_INTEGRITY_KEY_NAME, AUDIT_KEY_ID } from './audit-key.plugin.ts';
 
 /** The entity audit rows live in. */
 export const AUDIT_TABLE = 'audit_logs';
 
+/** The key id new audit entries are stamped with. */
+export const AUDIT_KEY_ID = 'audit-key';
+
+/** The integrity key record, registered for the verify route. */
+export const AUDIT_INTEGRITY_KEYS = createCapabilityToken('audit.integrity-keys');
+
 /**
  * Reads every stored audit entry back through the audit storage and verifies
- * its keyed MAC against the key in the credentials file.
+ * its keyed MAC with the record the audit plugin signs under.
  *
- * @param services - The service registry, holding the database, secrets and runtime
+ * @param services - The service registry, holding the database, the key record and runtime
  * @returns `valid: true` for an untouched trail; otherwise one failure per
  *   edited, unstamped or unknown-key entry
  */
 export async function verifyAuditTrail(services: IServiceRegistry): Promise<AuditVerification> {
   const runtime = services.get(CAPABILITIES.RUNTIME);
-  const key = await services.get(CAPABILITIES.SECRETS).get(AUDIT_INTEGRITY_KEY_NAME);
-  if (key === null || key === '') {
-    throw new Error(
-      `The credentials file has no ${AUDIT_INTEGRITY_KEY_NAME}; the audit trail cannot be verified.`,
-    );
-  }
+  const keys = services.get<Record<string, string>>(AUDIT_INTEGRITY_KEYS);
   const storage = new DatabaseAuditStorage({
     client: databaseAuditClient(() => services.get(CAPABILITIES.DATABASE)),
     table: AUDIT_TABLE,
   });
-  return await verifyAuditEntries(await storage.query(), { [AUDIT_KEY_ID]: key }, runtime.subtle);
+  return await verifyAuditEntries(await storage.query(), keys, runtime.subtle);
 }

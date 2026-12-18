@@ -13,7 +13,13 @@ const runtime = createRuntimeServices();
 
 // Report startup failures without dumping error properties that may carry secrets.
 async function boot() {
-  const app = await createApp();
+  // Read where the app would too: the environment, loaded from .env by the
+  // start script. Passed explicitly so the key's source is visible here.
+  const auditIntegrityKey = runtime.env['AUDIT_INTEGRITY_KEY'];
+  const app = await createApp(
+    undefined,
+    auditIntegrityKey === undefined ? {} : { auditIntegrityKey },
+  );
 
   // Install before start() so a signal can cancel startup.
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {

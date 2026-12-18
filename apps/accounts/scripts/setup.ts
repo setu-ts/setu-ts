@@ -1,12 +1,13 @@
 /* eslint-disable no-console -- a setup script reports what it wrote. */
 /**
- * Creates the example's credentials file and its key, once.
+ * Creates the example's credentials file, its key and the audit key, once.
  *
- * `config/credentials.json` is a sealed envelope; `SETU_CREDENTIALS_KEY` in
- * `.env` is the key that opens it. Both are ignored by git. Four fresh random
- * secrets are sealed inside, one for each name the application reads. Running
+ * `config/credentials.json` is a sealed envelope holding `JWT_SECRET`,
+ * `SIGNING_SECRET` and `SESSION_SECRET`; `.env` holds `SETU_CREDENTIALS_KEY`,
+ * the key that opens it, beside `AUDIT_INTEGRITY_KEY`, which the audit plugin
+ * reads as a plain environment value. Both files are ignored by git. Running
  * this again changes nothing: an existing file is never overwritten, and an
- * existing `SETU_CREDENTIALS_KEY` line is never replaced.
+ * existing key line is never replaced.
  */
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRuntimeServices } from '@setu-ts/runtime';
@@ -14,19 +15,27 @@ import { generateCredentialsKey, sealCredentials } from '@setu-ts/secrets-plugin
 
 /** The sealed envelope. */
 const CREDENTIALS_FILE = 'config/credentials.json';
-/** The dotenv file holding the key that opens it. */
+/** The dotenv file holding the key that opens it and the audit key. */
 const ENV_FILE = '.env';
 /** The variable the credentials-file provider reads the key from. */
 const KEY_NAME = 'SETU_CREDENTIALS_KEY';
-/** Every secret the application reads from the envelope. */
-const SECRET_NAMES = ['JWT_SECRET', 'SIGNING_SECRET', 'SESSION_SECRET', 'AUDIT_INTEGRITY_KEY'];
+/** The variable the audit plugin's integrity key is read from. */
+const AUDIT_KEY_NAME = 'AUDIT_INTEGRITY_KEY';
+/** The secrets sealed into the envelope. */
+const SECRET_NAMES = ['JWT_SECRET', 'SIGNING_SECRET', 'SESSION_SECRET'];
 
 const runtime = createRuntimeServices();
 
-if ((await readText(CREDENTIALS_FILE)) !== null) {
-  console.log(`${CREDENTIALS_FILE} already exists; nothing changed.`);
+const env = (await readText(ENV_FILE)) ?? '';
+const hasCredentials = (await readText(CREDENTIALS_FILE)) !== null;
+const hasAuditKey = assigns(env, AUDIT_KEY_NAME);
+
+if (hasCredentials && hasAuditKey) {
+  console.log(
+    `${CREDENTIALS_FILE} exists and ${ENV_FILE} holds ${AUDIT_KEY_NAME}; nothing changed.`,
+  );
 } else {
-  await createCredentials();
+  await setUp(env, { hasCredentials, hasAuditKey });
 }
 
 /** Reads a file, or answers `null` when it does not exist. */
@@ -35,6 +44,17 @@ async function readText(path: string): Promise<string | null> {
     if (error.code === 'ENOENT') return null;
     throw error;
   });
+}
+
+/** Whether dotenv text assigns `name`, commented out included. */
+function assigns(text: string, name: string): boolean {
+  return new RegExp(`^\\s*#?\\s*${name}\\s*=`, 'm').test(text);
+}
+
+/** Appends one assignment as its own line. */
+function append(text: string, name: string, value: string): string {
+  const separator = text === '' || text.endsWith('\n') ? '' : '\n';
+  return `${text}${separator}${name}=${value}\n`;
 }
 
 /** A base64url secret of 32 random bytes, different from every value in `used`. */
@@ -48,32 +68,48 @@ function randomSecret(used: Set<string>): string {
   }
 }
 
-/** Writes the sealed envelope and appends its key to `.env`. */
-async function createCredentials(): Promise<void> {
-  const env = (await readText(ENV_FILE)) ?? '';
-  // A commented-out assignment is refused too: it still says the key is known.
-  if (new RegExp(`^\\s*#?\\s*${KEY_NAME}\\s*=`, 'm').test(env)) {
-    throw new Error(
-      `${ENV_FILE} already assigns ${KEY_NAME}; remove that line first, since the key it holds ` +
-        'may not open the new file.',
+/** Writes whichever of the credentials file and the two key lines is missing. */
+async function setUp(
+  currentEnv: string,
+  state: { readonly hasCredentials: boolean; readonly hasAuditKey: boolean },
+): Promise<void> {
+  const added: string[] = [];
+  let nextEnv = currentEnv;
+  let wroteCredentials = false;
+  if (!state.hasCredentials) {
+    // A leftover key line may belong to a file the caller still needs: refuse
+    // rather than replace it.
+    if (assigns(currentEnv, KEY_NAME)) {
+      throw new Error(
+        `${ENV_FILE} already assigns ${KEY_NAME}; remove that line first, since the key it ` +
+          'holds may not open the new file.',
+      );
+    }
+    const used = new Set<string>();
+    const record: Record<string, string> = {};
+    for (const name of SECRET_NAMES) record[name] = randomSecret(used);
+    const key = generateCredentialsKey(runtime);
+    const sealed = await sealCredentials(runtime.subtle, key, record, (length) =>
+      runtime.randomBytes(length),
     );
+    await mkdir('config', { recursive: true });
+    await writeFile(CREDENTIALS_FILE, `${sealed}\n`);
+    wroteCredentials = true;
+    nextEnv = append(nextEnv, KEY_NAME, key);
+    added.push(KEY_NAME);
   }
-  const used = new Set<string>();
-  const record: Record<string, string> = {};
-  for (const name of SECRET_NAMES) record[name] = randomSecret(used);
-  const key = generateCredentialsKey(runtime);
-  const sealed = await sealCredentials(runtime.subtle, key, record, (length) =>
-    runtime.randomBytes(length),
-  );
-  await mkdir('config', { recursive: true });
-  await writeFile(CREDENTIALS_FILE, `${sealed}\n`);
+  if (!state.hasAuditKey) {
+    nextEnv = append(nextEnv, AUDIT_KEY_NAME, randomSecret(new Set()));
+    added.push(AUDIT_KEY_NAME);
+  }
   try {
-    const separator = env === '' || env.endsWith('\n') ? '' : '\n';
-    await writeFile(ENV_FILE, `${env}${separator}${KEY_NAME}=${key}\n`, { mode: 0o600 });
+    if (nextEnv !== currentEnv) await writeFile(ENV_FILE, nextEnv, { mode: 0o600 });
   } catch (error) {
-    // Without the key the envelope can never be opened: leave neither behind.
-    await rm(CREDENTIALS_FILE, { force: true });
+    // A key without its file is unusable: leave neither behind.
+    if (wroteCredentials) await rm(CREDENTIALS_FILE, { force: true });
     throw error;
   }
-  console.log(`Created ${CREDENTIALS_FILE} and added ${KEY_NAME} to ${ENV_FILE}.`);
+  console.log(
+    `Created ${wroteCredentials ? CREDENTIALS_FILE : 'nothing'} and added ${added.join(' and ')} to ${ENV_FILE}.`,
+  );
 }

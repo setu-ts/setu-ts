@@ -14,33 +14,35 @@ npm start       # serves on http://localhost:3000/
 npm run smoke   # drives the routes in process; prints no links
 ```
 
-| File                                          | What it holds                                                      |
-| --------------------------------------------- | ------------------------------------------------------------------ |
-| `setu.config.ts`                              | The composition and the app's own registered services              |
-| `scripts/setup.ts`                            | Creates the sealed credentials file and its key in `.env`          |
-| `src/modules/accounts/accounts.controller.ts` | Sign-up, sign-in, forgot/reset, verify, `/accounts/me`, `/token`   |
-| `src/modules/accounts/accounts.pages.ts`      | The HTML the mailed verification and reset links open              |
-| `src/modules/accounts/accounts.service.ts`    | The in-memory account directory and the password verifier          |
-| `src/modules/files/files.controller.ts`       | `POST /files/:id/link` and the guarded `GET`/`DELETE /files/:id`   |
-| `src/modules/audit/audit.controller.ts`       | `GET /audit/verify`                                                |
-| `src/audit/verify.ts`                         | The read-back verification, with the key from the credentials file |
-| `src/audit/audit-key.plugin.ts`               | Fills the audit signing key from the credentials file at start     |
-| `src/audit/client.ts`                         | The audit plugin's client over this app's memory database          |
-| `src/mail/suppression.interceptor.ts`         | The suppression interceptor and the mail-events logging plugin     |
-| `smoke.ts`                                    | The example end to end over its routes, in process                 |
+| File                                          | What it holds                                                    |
+| --------------------------------------------- | ---------------------------------------------------------------- |
+| `setu.config.ts`                              | The composition and the app's own registered services            |
+| `scripts/setup.ts`                            | Creates the sealed credentials file, its key and the audit key   |
+| `src/modules/accounts/accounts.controller.ts` | Sign-up, sign-in, forgot/reset, verify, `/accounts/me`, `/token` |
+| `src/modules/accounts/accounts.pages.ts`      | The HTML the mailed verification and reset links open            |
+| `src/modules/accounts/accounts.service.ts`    | The in-memory account directory and the password verifier        |
+| `src/modules/files/files.controller.ts`       | `POST /files/:id/link` and the guarded `GET`/`DELETE /files/:id` |
+| `src/modules/audit/audit.controller.ts`       | `GET /audit/verify`                                              |
+| `src/audit/verify.ts`                         | The integrity key record and the read-back verification          |
+| `src/audit/client.ts`                         | The audit plugin's client over this app's memory database        |
+| `src/mail/suppression.interceptor.ts`         | The suppression interceptor and the mail-events logging plugin   |
+| `smoke.ts`                                    | The example end to end over its routes, in process               |
 
-## Credentials
+## Credentials and the audit key
 
-`JWT_SECRET`, `SIGNING_SECRET`, `SESSION_SECRET` and `AUDIT_INTEGRITY_KEY` come from an encrypted
-credentials file, not from plain environment variables:
-`SecretsPlugin({ provider: 'credentials-file' })` decrypts `config/credentials.json` at start with
-the key in `SETU_CREDENTIALS_KEY`.
+`JWT_SECRET`, `SIGNING_SECRET` and `SESSION_SECRET` come from an encrypted credentials file, not
+from plain environment variables: `SecretsPlugin({ provider: 'credentials-file' })` decrypts
+`config/credentials.json` at start with the key in `SETU_CREDENTIALS_KEY`. The audit key is
+separate: `AUDIT_INTEGRITY_KEY` lives in `.env` beside `SETU_CREDENTIALS_KEY`.
 
-`npm run setup` creates both when the envelope does not exist yet: it generates a key, appends it to
-`.env` as `SETU_CREDENTIALS_KEY`, and seals four freshly generated, different random secrets into
-`config/credentials.json`. Run it again and it changes nothing; it never overwrites an existing file
-or key line. Both files are ignored by git, and the key belongs in your deployment's secret store,
-never in the repository.
+The audit plugin takes its keys as a record when it is built, so this example reads
+`AUDIT_INTEGRITY_KEY` from the environment, as the audit-plugin README does.
+
+`npm run setup` fills what is missing: it generates a credentials key, appends it to `.env` as
+`SETU_CREDENTIALS_KEY`, writes a fresh `AUDIT_INTEGRITY_KEY` there when `.env` has none, and seals
+three freshly generated, different random secrets into `config/credentials.json`. Run it again and
+it changes nothing; it never overwrites an existing file or key line. Both files are ignored by git,
+and the keys belong in your deployment's secret store, never in the repository.
 
 ## Mailed links
 
@@ -87,9 +89,7 @@ process.
 ## Audit integrity
 
 `AuditPlugin` records every authentication event (`record: { authentication: true }`) into the
-memory database, signing each entry with an HMAC-SHA-256 under `AUDIT_INTEGRITY_KEY` from the
-credentials file. Because the audit option is validated while the app is composed, before the file
-is decrypted, a small plugin fills the key from the secrets capability at start and refuses to start
-without it. `GET /audit/verify` reads the rows back through `DatabaseAuditStorage` and checks them
-with `verifyAuditEntries`: an untouched trail is `valid: true`, and one edited row reports
+memory database, signing each entry with an HMAC-SHA-256 under `AUDIT_INTEGRITY_KEY` from `.env`.
+`GET /audit/verify` reads the rows back through `DatabaseAuditStorage` and checks them with
+`verifyAuditEntries`: an untouched trail is `valid: true`, and one edited row reports
 `mac-mismatch`. This detects edits, not deletions.

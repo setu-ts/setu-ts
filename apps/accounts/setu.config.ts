@@ -28,12 +28,7 @@ import {
   MailEventsLoggingPlugin,
   suppressionInterceptor,
 } from './src/mail/suppression.interceptor.ts';
-import { AUDIT_TABLE } from './src/audit/verify.ts';
-import {
-  AUDIT_KEY_ID,
-  AuditKeyPlugin,
-  createAuditIntegrityKeys,
-} from './src/audit/audit-key.plugin.ts';
+import { AUDIT_INTEGRITY_KEYS, AUDIT_KEY_ID, AUDIT_TABLE } from './src/audit/verify.ts';
 import { databaseAuditClient } from './src/audit/client.ts';
 import { registerModules } from './src/modules/index.ts';
 
@@ -46,6 +41,26 @@ const DEFAULT_APP_URL = 'http://localhost:3000';
 /** The remember-me lifetime: 30 days, in seconds. */
 const REMEMBER_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 
+/**
+ * The audit key from the option or the environment.
+ *
+ * @param option - The key an embedding caller passed
+ * @param env - `AUDIT_INTEGRITY_KEY` from the runtime environment
+ * @returns The key
+ * @throws {Error} When it is missing or shorter than the 32 bytes the audit
+ *   plugin requires
+ */
+function resolveAuditKey(option: string | undefined, env: string | undefined): string {
+  const key = option ?? env;
+  if (key === undefined || new TextEncoder().encode(key).byteLength < 32) {
+    throw new Error(
+      'AUDIT_INTEGRITY_KEY is missing or shorter than 32 bytes, so the audit trail ' +
+        'cannot be signed. Run `npm run setup` to write one to .env, or set it in the environment.',
+    );
+  }
+  return key;
+}
+
 /** What an embedding caller may change, chiefly for the smoke check. */
 export interface AccountsAppOptions {
   /**
@@ -56,6 +71,11 @@ export interface AccountsAppOptions {
     readonly path?: string;
     readonly keyName?: string;
   };
+  /**
+   * The audit integrity key. Omitted, it is read from `AUDIT_INTEGRITY_KEY`
+   * in the environment, as `main.ts` does explicitly.
+   */
+  readonly auditIntegrityKey?: string;
   /** Receives every mail the log provider sends, for an in-process read-back. */
   readonly mailSink?: (message: OutgoingMail) => void;
 }
@@ -81,6 +101,10 @@ export function createApp(
   // exist yet: the hasher and the mail link base read it here.
   const runtime = createRuntimeServices();
   const appUrl = (runtime.env['APP_URL'] ?? DEFAULT_APP_URL).replace(/\/$/, '');
+  // The audit key is read from the environment here (or passed by an embedding
+  // caller), because AuditPlugin takes its keys as a record when it is built.
+  const auditKey = resolveAuditKey(options.auditIntegrityKey, runtime.env['AUDIT_INTEGRITY_KEY']);
+  const auditIntegrityKeys: Record<string, string> = { [AUDIT_KEY_ID]: auditKey };
 
   // The app's own services, registered before start so the routes and the
   // auth callbacks resolve the same instances.
@@ -97,10 +121,8 @@ export function createApp(
       : { keyName: options.credentialsFile.keyName }),
   };
 
-  // AuditPlugin validates this synchronously, before the credentials file is
-  // open; AuditKeyPlugin fills it from the secrets capability at start.
-  const auditKeys = createAuditIntegrityKeys();
-
+  // AuditPlugin validates this synchronously, so a missing or short key
+  // refuses above, before an application exists.
   const app = createApplication({
     plugins: [
       RuntimePlugin({ maxBodyBytes: 1_048_576 }),
@@ -155,14 +177,15 @@ export function createApp(
           table: AUDIT_TABLE,
         },
         record: { authentication: true },
-        integrity: { keys: auditKeys, current: AUDIT_KEY_ID },
+        integrity: { keys: auditIntegrityKeys, current: AUDIT_KEY_ID },
       }),
       // Logs the mail lifecycle: sending, sent, cancelled (and failed).
       MailEventsLoggingPlugin(),
-      // Reads the audit key from the credentials file before anything serves.
-      AuditKeyPlugin(auditKeys),
     ],
   });
+
+  // The same record the plugin signs under, for GET /audit/verify.
+  app.services.register(AUDIT_INTEGRITY_KEYS, auditIntegrityKeys);
 
   app.services.register(ACCOUNTS_DIRECTORY, accounts);
   app.services.register(ACCOUNTS_PASSWORD_HASHER, hasher);

@@ -42,6 +42,7 @@ describe('accounts example', () => {
   let scratch: string;
   let credentialsPath: string;
   let credentialsKey: string;
+  let auditKey: string;
   let mails: OutgoingMail[];
   let events: MailEvent[];
   let unsubscribe: (() => void) | undefined;
@@ -51,6 +52,9 @@ describe('accounts example', () => {
     scratch = await mkdtemp(join(tmpdir(), 'setu-accounts-'));
     credentialsPath = join(scratch, 'credentials.json');
     credentialsKey = generateCredentialsKey(runtime);
+    // The audit key is an environment value, as `main.ts` passes it; the
+    // smoke generates its own instead of reading a developer's shell.
+    auditKey = generateCredentialsKey(runtime);
     // The same envelope `npm run setup` writes, sealed in-process with a key
     // this smoke keeps only in the environment.
     await writeFile(
@@ -62,7 +66,6 @@ describe('accounts example', () => {
           JWT_SECRET: 'accounts-example-jwt-secret-at-least-32-bytes',
           SIGNING_SECRET: 'accounts-example-signing-secret-at-least-32-bytes',
           SESSION_SECRET: 'accounts-example-session-secret-at-least-32-bytes',
-          AUDIT_INTEGRITY_KEY: 'accounts-example-audit-integrity-key-at-least-32-bytes',
         },
         (length) => runtime.randomBytes(length),
       ),
@@ -73,6 +76,7 @@ describe('accounts example', () => {
     app = await createTestApp({
       app: createApp(undefined, {
         credentialsFile: { path: credentialsPath },
+        auditIntegrityKey: auditKey,
         mailSink: (message) => {
           mails.push(message);
         },
@@ -197,12 +201,40 @@ describe('accounts example', () => {
     // The application in `before` already started from the sealed file. A
     // second one, with a different key, must refuse to start.
     process.env[KEY_NAME] = generateCredentialsKey(createRuntimeServices());
-    const refused = createApp(undefined, { credentialsFile: { path: credentialsPath } });
+    const refused = createApp(undefined, {
+      credentialsFile: { path: credentialsPath },
+      auditIntegrityKey: auditKey,
+    });
     try {
       await assert.rejects(refused.start(), isCredentialsFileError);
     } finally {
       process.env[KEY_NAME] = credentialsKey;
       await refused.stop();
+    }
+  });
+
+  it('refuses to start without a usable audit integrity key', () => {
+    const refused = (error: unknown): boolean =>
+      error instanceof Error &&
+      error.message.includes('AUDIT_INTEGRITY_KEY') &&
+      error.message.includes('npm run setup');
+    assert.throws(
+      () =>
+        createApp(undefined, {
+          credentialsFile: { path: credentialsPath },
+          auditIntegrityKey: 'x'.repeat(31),
+        }),
+      refused,
+    );
+    const saved = process.env['AUDIT_INTEGRITY_KEY'];
+    delete process.env['AUDIT_INTEGRITY_KEY'];
+    try {
+      assert.throws(
+        () => createApp(undefined, { credentialsFile: { path: credentialsPath } }),
+        refused,
+      );
+    } finally {
+      if (saved !== undefined) process.env['AUDIT_INTEGRITY_KEY'] = saved;
     }
   });
 
