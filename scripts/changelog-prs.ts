@@ -26,7 +26,10 @@
  * published package's `src/` tree — the rule CLAUDE.md states for a
  * `packages/*\/src` change that alters released behaviour — and is then
  * represented by its PR number, `#<n>`, or on GitLab by its merge request
- * number, `!<n>`, which the entry must name. A PR that
+ * number, `!<n>`, which the entry must name. A PR squash-merged into `develop`
+ * has no merge commit: GitHub writes it as one commit titled `<title> (#<n>)`,
+ * which names no branch, so its milestone is read from its `feat` title instead
+ * (`feat(m139g): …` or `feat: … (M150)`). A PR that
  * touched no `src/` is exempt: a documentation, CI or plan change carries no
  * release note. The release's own PR (`release/v<version>`) is exempt too: its
  * `src/` changes are the version bump, the section it would have to name itself
@@ -64,8 +67,13 @@ export interface MergedPullRequest {
    * pull request, referenced as `#<n>` (every merge before the move to GitLab).
    */
   readonly host?: 'gitlab';
-  /** The head branch, as the merge subject names it (`feat/m103-…`). */
+  /**
+   * The head branch, as the merge subject names it (`feat/m103-…`); empty for a squash commit,
+   * whose subject names no branch.
+   */
   readonly branch: string;
+  /** A squash commit's PR title, without its `(#<n>)` suffix; the milestone is read from it. */
+  readonly title?: string;
   /** Every path the merge changed, relative to the repository root. */
   readonly changedPaths: readonly string[];
 }
@@ -103,6 +111,19 @@ const GITLAB_MERGE_SUBJECT = /^Merge branch '([^']+)' into '[^']+'$/;
  */
 const GITLAB_MERGE_REQUEST = /^See merge request \S+!(\d+)$/gm;
 
+/** Matches a GitHub squash-commit subject: `<PR title> (#<n>)`. */
+const SQUASH_SUBJECT = /^(.+) \(#(\d+)\)$/;
+
+/** A `feat` PR title and its scope list: `feat: …`, `feat(m139g): …`, `feat(cli,sdk)!: …`. */
+const FEAT_TITLE = /^feat(?:\(([^)]*)\))?!?:/;
+
+/** A milestone id, as a scope (`m139g`) or as the title's parenthesised tag (`(M150)`). */
+const MILESTONE_ID = /^m(\d+(?:[a-z]\d?)?)$/i;
+const TITLE_MILESTONE_TAG = /\(M(\d+(?:[a-z]\d?)?)\)\s*$/i;
+
+/** The committer GitHub writes on a commit it made itself, as a squash merge is. */
+const GITHUB_COMMITTER = 'noreply@github.com';
+
 /**
  * A milestone feature branch: `feat/m103-…`, `feat/m101d-…`, `feat/M70h-…`, and a lettered milestone
  * split into numbered parts, `feat/m111e1-…` (one digit after the letter, as plan-lint allows).
@@ -120,6 +141,12 @@ const PUBLISHED_SOURCE = /^packages\/(?:starters\/)?[^/]+\/src\//;
  * next release, against that release's version.
  */
 const BACK_MERGE_BRANCH = /^chore\/back-merge-v\d+\.\d+\.\d+$/;
+
+/** A work branch whose own commits a merge commit brings in: never `release/*`, `main` or `develop`. */
+const WORK_BRANCH = /^(?:feat|fix|hotfix|docs|chore)\//;
+
+/** The commit GitHub checks out for a pull request's CI run: `Merge <head> into <base>`. */
+const PR_TEST_MERGE = /^Merge [0-9a-f]{40} into [0-9a-f]{40}$/;
 
 /** The milestone tag in an entry's bold lead: `- **… (M101d).**` / `(M101b, V8-2)` / `(M111e1)`. */
 const ENTRY_LEAD_TAG = /^- \*\*[^\n]*?\((M\d+(?:[a-z]\d?)?)(?=[,) ])/gm;
@@ -155,6 +182,26 @@ export function parseMergeCommit(subject: string, body: string): MergedPullReque
   const request = [...body.matchAll(GITLAB_MERGE_REQUEST)].at(-1);
   if (branch === null || request === undefined) return null;
   return { number: Number(request[1]), branch: branch[1], host: 'gitlab' };
+}
+
+/**
+ * Parses one non-merge commit into the PR GitHub squash-merged it from, or `null` for any other
+ * commit. Only a commit GitHub itself committed counts: a branch commit whose subject happens to end
+ * in `(#<n>)` (an issue number, as on PR #598's branch) is not a pull request, and a hotfix or
+ * release PR merged with a merge commit keeps such commits in the range.
+ *
+ * @param subject - The commit subject line
+ * @param committerEmail - The commit's committer email
+ * @returns The number and the PR title (with an empty branch), or `null`
+ */
+export function parseSquashCommit(
+  subject: string,
+  committerEmail: string,
+): MergedPullRequestRef | null {
+  if (committerEmail !== GITHUB_COMMITTER) return null;
+  const match = SQUASH_SUBJECT.exec(subject);
+  if (match === null) return null;
+  return { number: Number(match[2]), branch: '', title: match[1] };
 }
 
 /** A merged pull request or merge request before its changed paths are read. */
@@ -246,9 +293,27 @@ export function shippingSection(
 export function requiredToken(pr: MergedPullRequest, version?: string): string | null {
   if (version !== undefined && pr.branch === `release/v${version}`) return null;
   if (pr.branch === 'main' || BACK_MERGE_BRANCH.test(pr.branch)) return null;
-  const milestone = MILESTONE_BRANCH.exec(pr.branch);
-  if (milestone !== null) return `M${milestone[1]}`;
+  const milestone = MILESTONE_BRANCH.exec(pr.branch)?.[1] ?? titleMilestone(pr.title ?? '');
+  if (milestone !== undefined) return `M${milestone}`;
   return pr.changedPaths.some((path) => PUBLISHED_SOURCE.test(path)) ? mergeReference(pr) : null;
+}
+
+/**
+ * The milestone a squash-merged PR's title names, read only from a `feat` title (as only a
+ * `feat/m…` branch names one): a scope that is a milestone id (`feat(m139g): …`), else a
+ * parenthesised tag that ends the title (`feat: … (M150)`).
+ *
+ * @param title - The PR title
+ * @returns The milestone id without its `M`, or `undefined`
+ */
+export function titleMilestone(title: string): string | undefined {
+  const feat = FEAT_TITLE.exec(title);
+  if (feat === null) return undefined;
+  const scoped = (feat[1] ?? '')
+    .split(',')
+    .map((scope) => MILESTONE_ID.exec(scope.trim())?.[1])
+    .find((id) => id !== undefined);
+  return scoped ?? TITLE_MILESTONE_TAG.exec(title)?.[1];
 }
 
 /** Whether `token` appears in `text` as a whole identifier. */
@@ -329,12 +394,19 @@ export async function runGit(args: readonly string[]): Promise<string> {
  * Lists every pull request merged after the most recent reachable `v*` tag.
  *
  * @param git - The git runner; defaults to a real subprocess
+ * @param pullRequestBranch - The source branch of the PR a CI run checks out; defaults to
+ *   `GITHUB_HEAD_REF`, which GitHub Actions sets only for a pull request run
  * @returns The previous tag and the PRs merged since it
  * @throws {Error} When no tag is reachable — a shallow clone — because a check
- *   that then found nothing to compare would pass while checking nothing
+ *   that then found nothing to compare would pass while checking nothing; and when
+ *   GitHub committed a non-merge commit whose subject names no PR outside every
+ *   `feat/`, `fix/`, `hotfix/`, `docs/` or `chore/` branch (not a back-merge) a PR
+ *   merged with a merge commit, and outside such a PR a CI run checks out, because skipping
+ *   it would pass with that PR unchecked
  */
 export async function mergedPullRequests(
   git: GitRunner = runGit,
+  pullRequestBranch: string | undefined = process.env['GITHUB_HEAD_REF'],
 ): Promise<{ previousTag: string; merged: readonly MergedPullRequest[] }> {
   let previousTag: string;
   try {
@@ -359,18 +431,85 @@ export async function mergedPullRequests(
   // One record per merge, ended by \x1e: GitLab names its merge request in the body.
   const log = await git(['log', '--merges', '--format=%H%x1f%s%x1f%b%x1e', `${previousTag}..HEAD`]);
   const merged: MergedPullRequest[] = [];
+  // A feat, fix, hotfix, docs or chore PR merged with a merge commit: its branch commits are its
+  // own, so a commit GitHub made there (a web-editor edit) with no `(#N)` is not refused. So is such a
+  // PR a CI run checks out (`Merge <head> into <base>`), whose commits are not merged yet; a release
+  // or back-merge PR's test merge exempts nothing, as it carries develop's or main's squashes.
+  const branchMerges: string[] = [];
+  const workBranch = (branch: string): boolean =>
+    WORK_BRANCH.test(branch) && !BACK_MERGE_BRANCH.test(branch);
+  if (
+    pullRequestBranch !== undefined &&
+    workBranch(pullRequestBranch) &&
+    PR_TEST_MERGE.test((await git(['log', '-1', '--format=%s', 'HEAD'])).trim())
+  ) {
+    branchMerges.push('HEAD');
+  }
   for (const record of log.split('\x1e')) {
     if (record.trim() === '') continue;
     const [hash, subject, body] = record.replace(/^\n+/, '').split('\x1f');
     const parsed = parseMergeCommit(subject ?? '', body ?? '');
     if (parsed === null) continue;
-    const paths = await git(['diff', '--name-only', `${hash}^1`, hash]);
-    merged.push({
-      ...parsed,
-      changedPaths: paths.split('\n').filter((path) => path !== ''),
+    if (workBranch(parsed.branch)) {
+      branchMerges.push(hash ?? '');
+    }
+    merged.push({ ...parsed, changedPaths: await changedPaths(git, hash ?? '') });
+  }
+  // A squash-merged PR is one commit GitHub committed. Each number is read once.
+  const squashLog = await git([
+    'log',
+    '--no-merges',
+    '--format=%H%x1f%ce%x1f%s',
+    `${previousTag}..HEAD`,
+  ]);
+  const squashed = new Map<number, MergedPullRequest>();
+  let insideBranchMerge: Set<string> | undefined;
+  for (const line of squashLog.split('\n')) {
+    const [hash, committer, subject] = line.split('\x1f');
+    // Known limit: a suggestion applied in GitHub's editor whose subject ends in `(#N)`, inside a
+    // PR merged with a merge commit, reads as PR N and is judged by its own subject and paths, so
+    // it can ask for an entry PR N would not, or stand in for PR N's own title. Reword such a
+    // commit before its branch merges. Skipping every commit inside a merged branch instead would
+    // hide develop's squashes a hotfix pulled in.
+    const parsed = parseSquashCommit(subject ?? '', committer ?? '');
+    if (parsed === null) {
+      // GitHub committed it outside any branch a PR merged with a merge commit, which is where a
+      // squash merge lands: its subject names no PR, so skipping it would pass with that PR
+      // unchecked. A release PR's merge does not count, as develop's squashes sit inside it.
+      if (committer === GITHUB_COMMITTER) {
+        insideBranchMerge ??= new Set(
+          (
+            await Promise.all(
+              branchMerges.map((merge) => git(['rev-list', `${merge}^1..${merge}^2`])),
+            )
+          ).flatMap((list) => list.split('\n')),
+        );
+        if (!insideBranchMerge.has(hash ?? '')) {
+          throw new Error(
+            `commit ${(hash ?? '').slice(0, 9)} ("${subject ?? ''}") was committed by GitHub, but ` +
+              'its subject lacks the (#N) suffix, so this check cannot tell which PR it came from ' +
+              'or whether the CHANGELOG covers it: a squash merged without the suffix, or an edit ' +
+              'made in GitHub on the branch being checked. Merge PRs with the documented ' +
+              '`gh pr merge --squash` command, and reword such an edit before its branch merges.',
+          );
+        }
+      }
+      continue;
+    }
+    const paths = await changedPaths(git, hash ?? '');
+    const earlier = squashed.get(parsed.number);
+    squashed.set(parsed.number, {
+      ...(earlier ?? parsed),
+      changedPaths: [...(earlier?.changedPaths ?? []), ...paths],
     });
   }
-  return { previousTag, merged };
+  return { previousTag, merged: [...merged, ...squashed.values()] };
+}
+
+/** Every path one commit changed against its first parent. */
+async function changedPaths(git: GitRunner, hash: string): Promise<readonly string[]> {
+  const paths = await git(['diff', '--name-only', `${hash}^1`, hash]);
+  return paths.split('\n').filter((path) => path !== '');
 }
 
 /**
@@ -381,7 +520,8 @@ export async function mergedPullRequests(
  */
 export function describeFindings(result: ChangelogPrResult): readonly string[] {
   return result.findings.map((finding) => {
-    const pr = `${finding.pr.host === 'gitlab' ? 'MR' : 'PR'} ${mergeReference(finding.pr)} (${finding.pr.branch})`;
+    const label = finding.pr.branch === '' ? (finding.pr.title ?? '') : finding.pr.branch;
+    const pr = `${finding.pr.host === 'gitlab' ? 'MR' : 'PR'} ${mergeReference(finding.pr)} (${label})`;
     if (finding.kind === 'missing') {
       return (
         `${pr} merged since the previous tag but ${result.shippingSection} names no entry ` +

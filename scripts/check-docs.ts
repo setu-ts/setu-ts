@@ -924,7 +924,7 @@ export function checkDocument(file: string, source: string): readonly Finding[] 
   // A CHANGELOG entry and an upgrade-guide step are both short by design —
   // `docs/releasing.md`, "Writing the CHANGELOG and the upgrade guide": an
   // entry is one or two sentences, a step is a Who line plus a code pair or a
-  // few bullets, and the reasoning belongs in the merge request description.
+  // few bullets, and the reasoning belongs in the PR description.
   // These two files are the only ones the length rules police; the same text
   // in any other document is prose, not a release record.
   if (file.endsWith('CHANGELOG.md')) {
@@ -934,7 +934,7 @@ export function checkDocument(file: string, source: string): readonly Finding[] 
         line: entry.line,
         message:
           `CHANGELOG entry has ${entry.words} words; the limit is ${CHANGELOG_ENTRY_WORD_LIMIT}. ` +
-          'Keep it to one or two sentences and move the detail to the merge request ' +
+          'Keep it to one or two sentences and move the detail to the PR ' +
           'description (docs/releasing.md, "Writing the CHANGELOG and the upgrade guide").',
       });
     }
@@ -946,7 +946,7 @@ export function checkDocument(file: string, source: string): readonly Finding[] 
         line: step.line,
         message:
           `Upgrade step has ${step.words} words of prose; the limit is ${UPGRADE_STEP_WORD_LIMIT}. ` +
-          'Keep it to a Who line and a code pair or a few bullets, and move the detail to the merge request ' +
+          'Keep it to a Who line and a code pair or a few bullets, and move the detail to the PR ' +
           'description (docs/releasing.md, "Writing the CHANGELOG and the upgrade guide").',
       });
     }

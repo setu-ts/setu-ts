@@ -17,5 +17,5 @@ Closes #
 ## Notes for maintainers
 
 State any API, runtime, dependency, migration, or release impact. A maintainer reproduces an
-accepted fork contribution on a trusted branch before requesting the project's full CI or CodeRabbit
-review.
+accepted fork contribution on a trusted branch, where the project's full CI runs and CodeRabbit's
+CLI reviews it before the push.
