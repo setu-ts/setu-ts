@@ -31,9 +31,9 @@ const MAY_DIFFER: Readonly<Record<string, string>> = {
   'package.json':
     'repository wiring: explicit start, smoke, a check and a test over every member, tsx for the apps gate; the npm-only test script is replaced',
   'apps/billing/package.json':
-    'framework ranges become workspace:^, the contracts library is linked, check is tsc only, lint names lint.config.js, the per-member buf toolchain is removed; the OpenTelemetry peers the console exporter needs, as `setu add telemetry` installs them',
+    'framework ranges become workspace:^, the contracts library is linked, check is tsc only, lint names lint.config.js, the per-member buf toolchain is removed; the OpenTelemetry peers the console and OTLP exporters need, as `setu add telemetry` installs them',
   'apps/orders/package.json':
-    'as billing: framework ranges become workspace:^, the contracts library is linked, check is tsc only, lint names lint.config.js; the OpenTelemetry peers the console exporter needs, in dependencies as `setu add telemetry` installs them',
+    'as billing: framework ranges become workspace:^, the contracts library is linked, check is tsc only, lint names lint.config.js; the OpenTelemetry peers the console and OTLP exporters need, in dependencies as `setu add telemetry` installs them',
   'apps/billing/setu.config.ts':
     'telemetry configured with the exporter the environment chooses — OTLP to OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, the console exporter outside production, none in production without an endpoint — with ratio-1 trace-id-ratio sampling and region-only baggage in every exporter arm, so a caller carries its sampling decision and its allowed keys across the call',
   'apps/orders/setu.config.ts':

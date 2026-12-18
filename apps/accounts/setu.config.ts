@@ -69,9 +69,9 @@ function resolveAuditKey(option: string | undefined, env: string | undefined): s
   return key;
 }
 
-/** Per-client-address bounds on the password routes. */
+/** Bounds on the password routes, per signed-in user or anonymous client address. */
 export interface AccountsRateLimitOptions {
-  /** Requests one client address may make per window. Default 10. */
+  /** Requests one user or client address may make per window. Default 10. */
   readonly max?: number;
   /** The window, in milliseconds. Default 60,000. */
   readonly windowMs?: number;
