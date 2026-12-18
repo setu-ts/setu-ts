@@ -1,0 +1,33 @@
+{
+  "name": "setu-ts-example-teams",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "tsx": "^4.20.6",
+    "zod": "^4.6.6",
+    "pino": "10.x",
+    "@setu-ts/common": "workspace:^",
+    "@setu-ts/kernel": "workspace:^",
+    "@setu-ts/runtime": "workspace:^",
+    "@setu-ts/config-plugin": "workspace:^",
+    "@setu-ts/logger-plugin": "workspace:^",
+    "@setu-ts/validation-plugin": "workspace:^",
+    "@setu-ts/exceptions": "workspace:^",
+    "@setu-ts/database-plugin": "workspace:^",
+    "@setu-ts/multi-tenancy-plugin": "workspace:^",
+    "@setu-ts/auth-plugin": "workspace:^",
+    "@setu-ts/mail-plugin": "workspace:^",
+    "@setu-ts/audit-plugin": "workspace:^"
+  },
+  "devDependencies": {
+    "@setu-ts/testing": "workspace:^",
+    "@types/node": "^24.0.0"
+  },
+  "scripts": {
+    "start": "tsx main.ts",
+    "smoke": "tsx smoke.ts",
+    "test": "tsx --test --test-force-exit 'test/**/*.test.ts'",
+    "check": "tsc -p tsconfig.json --noEmit"
+  }
+}

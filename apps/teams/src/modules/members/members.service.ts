@@ -1,0 +1,233 @@
+/**
+ * Members: list a workspace's memberships, change one, remove one, and let a
+ * member leave.
+ *
+ * The rules this module enforces are APPLICATION code in `apps/teams/` that
+ * the developer owns and can change — the framework ships no team management.
+ * Three of them live here:
+ *
+ * - Escalation (D4): changing or removing a member requires every permission
+ *   of the member's CURRENT role as well as of the NEW one, through the one
+ *   `assertCanGrant` check (`../access/escalation.ts`). An actor who could
+ *   change a role they do not cover could otherwise swap themselves into it.
+ * - Owner rules: only an owner grants `owner`, demotes or removes an owner
+ *   (`assertOwner` — a role check, not a permission check); the last owner
+ *   cannot be demoted or removed (`409`).
+ * - D5: removing or re-rolling a member revokes the pending invitations they
+ *   sent, in the same transaction.
+ *
+ * Every owner-count-changing write runs through the owner fence
+ * (`../access/workspace.ts`): a serializable transaction that first verifies
+ * the workspace version it decided on.
+ *
+ * @module
+ */
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IRequestContext, IServiceRegistry, IRuntimeServices } from '@setu-ts/common';
+import type { IDatabaseService } from '@setu-ts/database-plugin';
+import { badRequest, conflict, forbidden, notFound } from '@setu-ts/exceptions';
+import { assertCanGrant, assertOwner, rolePermissions } from '../access/escalation.ts';
+import {
+  countOwnersIn,
+  findGrant,
+  findGrantIn,
+  revokePendingInvitationsSentBy,
+} from '../access/grants.ts';
+import { inOwnerChangeTransaction } from '../access/workspace.ts';
+import { ROLE_GRANTS_ENTITY, USERS_ENTITY } from '../entities.ts';
+import type { RoleGrant, User } from '../entities.ts';
+import type { MemberResponse, UpdateMemberBody } from './members.schemas.ts';
+
+/** What the members routes read and write. */
+export interface MembersDeps {
+  readonly db: IDatabaseService;
+  readonly runtime: IRuntimeServices;
+}
+
+/** Resolves the members dependencies once, from the service registry. */
+export function membersDeps(services: IServiceRegistry): MembersDeps {
+  return {
+    db: services.get(CAPABILITIES.DATABASE),
+    runtime: services.get(CAPABILITIES.RUNTIME),
+  };
+}
+
+/** Maps a grant and its user to the response shape (`email` null when the user row is gone). */
+function toMemberResponse(grant: RoleGrant, user: User | null): MemberResponse {
+  return {
+    userId: grant.subject,
+    email: user?.email ?? null,
+    role: grant.role,
+    grantedAt: grant.createdAt,
+  };
+}
+
+/**
+ * Lists the workspace's members: one entry per `RoleGrant` row, joined with
+ * the user's email.
+ *
+ * @param deps - The resolved members dependencies
+ * @param tenantId - The workspace
+ * @returns The members
+ */
+export async function listMembers(deps: MembersDeps, tenantId: string): Promise<MemberResponse[]> {
+  const grants = await deps.db
+    .getRepository<RoleGrant>(ROLE_GRANTS_ENTITY)
+    .findAll({ where: { scopeType: 'tenant', scopeId: tenantId }, orderBy: { createdAt: 'asc' } });
+  const users = deps.db.getRepository<User>(USERS_ENTITY);
+  const members: MemberResponse[] = [];
+  for (const grant of grants) {
+    const user = await users.findById(grant.subject);
+    members.push(toMemberResponse(grant, user));
+  }
+  return members;
+}
+
+/**
+ * Changes a member's role. The escalation check runs on the NEW role's and
+ * the CURRENT role's permissions (D4); only an owner grants `owner` or
+ * demotes an owner; the last owner cannot be demoted. The change and the
+ * revocation of the member's sent pending invitations (D5) commit together
+ * inside the owner fence.
+ *
+ * @param deps - The resolved members dependencies
+ * @param ctx - The request context (the acting principal)
+ * @param tenantId - The workspace
+ * @param targetUserId - The member whose role changes
+ * @param body - The validated body, carrying the new role
+ * @returns The member as the route returns it
+ * @throws {HttpError} 404 when the user is not a member of the workspace
+ * @throws {HttpError} 400 when the new role is unknown
+ * @throws {HttpError} 403 naming any permission the actor does not hold, or
+ *   when the actor is not an owner and the rule needs one
+ * @throws {HttpError} 409 when the change would leave no owner, or a
+ *   concurrent change moved the rows the decision was made on
+ */
+export async function changeMemberRole(
+  deps: MembersDeps,
+  ctx: IRequestContext,
+  tenantId: string,
+  targetUserId: string,
+  body: UpdateMemberBody,
+): Promise<MemberResponse> {
+  const grant = await findGrant(deps.db, tenantId, targetUserId);
+  if (grant === null) throw notFound('That user is not a member of this workspace.');
+  const currentPermissions = await rolePermissions(deps.db, tenantId, grant.role);
+  if (currentPermissions === undefined) {
+    throw conflict('The member\u2019s current role no longer exists; remove them instead.');
+  }
+  const newPermissions = await rolePermissions(deps.db, tenantId, body.role);
+  if (newPermissions === undefined) throw badRequest(`Unknown role '${body.role}'.`);
+
+  // D4: the actor must cover the NEW role's permissions and the CURRENT
+  // role's — without the latter they could remove a role they could not hold.
+  await assertCanGrant(ctx, tenantId, newPermissions);
+  await assertCanGrant(ctx, tenantId, currentPermissions);
+
+  const grantsOwner = body.role === 'owner' && grant.role !== 'owner';
+  const demotesOwner = grant.role === 'owner' && body.role !== 'owner';
+  if (grantsOwner || demotesOwner) await assertOwner(ctx, tenantId);
+
+  const role = body.role;
+  return await inOwnerChangeTransaction(deps.db, tenantId, async (unitOfWork) => {
+    const grants = unitOfWork.getRepository<RoleGrant>(ROLE_GRANTS_ENTITY);
+    const current = await findGrantIn(unitOfWork, tenantId, targetUserId);
+    if (current === null || current.id !== grant.id) {
+      throw conflict('The member left the workspace while the operation was running.');
+    }
+    if (current.role !== grant.role) {
+      throw conflict('The member\u2019s role changed while the operation was running; try again.');
+    }
+    if (demotesOwner && (await countOwnersIn(unitOfWork, tenantId)) <= 1) {
+      throw conflict('The last owner of a workspace cannot be demoted.');
+    }
+    const updated = await grants.update(grant.id, { role });
+    // D5: a member whose standing changed loses the invitations they sent.
+    await revokePendingInvitationsSentBy(unitOfWork, tenantId, targetUserId);
+    const user = await unitOfWork.getRepository<User>(USERS_ENTITY).findById(updated.subject);
+    return toMemberResponse(updated, user);
+  });
+}
+
+/**
+ * Removes a member. The escalation check runs on the member's CURRENT role
+ * (D4); only an owner removes an owner; the last owner cannot be removed.
+ * The removal and the revocation of the member's sent pending invitations
+ * (D5) commit together inside the owner fence.
+ *
+ * @param deps - The resolved members dependencies
+ * @param ctx - The request context (the acting principal)
+ * @param tenantId - The workspace
+ * @param targetUserId - The member to remove
+ * @throws {HttpError} 404 when the user is not a member of the workspace
+ * @throws {HttpError} 403 naming any permission the actor does not hold, or
+ *   when the actor is not an owner and the rule needs one
+ * @throws {HttpError} 409 when the removal would leave no owner, or a
+ *   concurrent change moved the rows the decision was made on
+ */
+export async function removeMember(
+  deps: MembersDeps,
+  ctx: IRequestContext,
+  tenantId: string,
+  targetUserId: string,
+): Promise<void> {
+  const grant = await findGrant(deps.db, tenantId, targetUserId);
+  if (grant === null) throw notFound('That user is not a member of this workspace.');
+  const currentPermissions = await rolePermissions(deps.db, tenantId, grant.role);
+  if (currentPermissions === undefined) {
+    throw conflict('The member\u2019s current role no longer exists.');
+  }
+  await assertCanGrant(ctx, tenantId, currentPermissions);
+  if (grant.role === 'owner') await assertOwner(ctx, tenantId);
+
+  await inOwnerChangeTransaction(deps.db, tenantId, async (unitOfWork) => {
+    const grants = unitOfWork.getRepository<RoleGrant>(ROLE_GRANTS_ENTITY);
+    const current = await findGrantIn(unitOfWork, tenantId, targetUserId);
+    if (current === null || current.id !== grant.id) {
+      throw conflict('The member left the workspace while the operation was running.');
+    }
+    if (grant.role === 'owner' && (await countOwnersIn(unitOfWork, tenantId)) <= 1) {
+      throw conflict('The last owner of a workspace cannot be removed.');
+    }
+    await grants.delete(grant.id);
+    // D5: their sent pending invitations stop being redeemable with them.
+    await revokePendingInvitationsSentBy(unitOfWork, tenantId, targetUserId);
+  });
+}
+
+/**
+ * Lets the signed-in member leave. Any member may leave; the last owner
+ * cannot. The leave and the revocation of their sent pending invitations
+ * (D5) commit together inside the owner fence.
+ *
+ * @param deps - The resolved members dependencies
+ * @param ctx - The request context (the leaving principal)
+ * @param tenantId - The workspace
+ * @returns A confirmation the route returns as `200`
+ * @throws {HttpError} 404 when the caller is not a member of the workspace
+ * @throws {HttpError} 409 when the caller is the last owner, or a concurrent
+ *   change moved the rows the decision was made on
+ */
+export async function leaveWorkspace(
+  deps: MembersDeps,
+  ctx: IRequestContext,
+  tenantId: string,
+): Promise<{ left: boolean }> {
+  const userId = ctx.request.user?.id;
+  if (userId === undefined) throw forbidden('You are not signed in.');
+  const grant = await findGrant(deps.db, tenantId, userId);
+  if (grant === null) throw notFound('You are not a member of this workspace.');
+
+  await inOwnerChangeTransaction(deps.db, tenantId, async (unitOfWork) => {
+    const current = await findGrantIn(unitOfWork, tenantId, userId);
+    if (current === null || current.id !== grant.id) {
+      throw conflict('Your membership changed while the operation was running.');
+    }
+    if (grant.role === 'owner' && (await countOwnersIn(unitOfWork, tenantId)) <= 1) {
+      throw conflict('The last owner of a workspace cannot leave; promote another owner first.');
+    }
+    await unitOfWork.getRepository<RoleGrant>(ROLE_GRANTS_ENTITY).delete(grant.id);
+    await revokePendingInvitationsSentBy(unitOfWork, tenantId, userId);
+  });
+  return { left: true };
+}

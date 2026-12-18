@@ -1,0 +1,122 @@
+/**
+ * The escalation check (rule 3 of the plan): nobody can hand out a role whose
+ * permissions they do not hold themselves, and the `owner` role is granted or
+ * taken away only by another owner.
+ *
+ * EVERY path that writes a `RoleGrant` goes through these functions — invite,
+ * change role, remove, custom role create and edit — so a route added later
+ * cannot skip the check.
+ *
+ * The framework does not enforce any of this: scoped RBAC decides what a
+ * principal HOLDS, and who may grant what is application policy. Every rule
+ * here is application code in `apps/teams/` that the developer owns and can
+ * change.
+ *
+ * @module
+ */
+import {
+  CAPABILITIES,
+  SCOPED_RBAC_POLICY,
+  scopedPermissionAbility,
+  scopedRoleAbility,
+} from '@setu-ts/common';
+import type { IAuthorizationPolicyService, IRequestContext } from '@setu-ts/common';
+import type { IDatabaseService } from '@setu-ts/database-plugin';
+import { forbidden } from '@setu-ts/exceptions';
+import { permissionsOfCatalogueRole } from '../catalogue.ts';
+import { TENANT_ROLES_ENTITY } from '../entities.ts';
+import type { TenantRole } from '../entities.ts';
+
+/**
+ * The permissions a role carries, for the escalation check. A catalogue role
+ * expands through `inherits`; anything else resolves against THIS tenant's
+ * `TenantRole` rows.
+ *
+ * @param db - The database service
+ * @param tenantId - The workspace whose custom roles apply
+ * @param role - The role name
+ * @returns Every permission the role grants, or `undefined` for an unknown role
+ */
+export async function rolePermissions(
+  db: IDatabaseService,
+  tenantId: string,
+  role: string,
+): Promise<readonly string[] | undefined> {
+  const catalogue = permissionsOfCatalogueRole(role);
+  if (catalogue !== undefined) return catalogue;
+  const rows = await db.getRepository<TenantRole>(TENANT_ROLES_ENTITY).findAll({
+    where: { scopeType: 'tenant', scopeId: tenantId, role },
+  });
+  if (rows.length === 0) return undefined;
+  return rows.map((row) => row.permission);
+}
+
+/**
+ * Refuses unless the signed-in principal holds EVERY permission, in the
+ * workspace — the rule that keeps an `admin` (no `billing:manage`) from
+ * inviting someone as a role that carries `billing:manage`. The check runs
+ * through the SAME policy evaluator the route guards use
+ * (`SCOPED_RBAC_POLICY`), with the request as `context` so the scope is
+ * compared against the resolved request tenant.
+ *
+ * @param ctx - The request context (the acting principal and the tenant)
+ * @param tenantId - The workspace the grant would be made in
+ * @param permissions - Every permission the granted role carries
+ * @throws {HttpError} 403 naming the permissions the actor does not hold
+ */
+export async function assertCanGrant(
+  ctx: IRequestContext,
+  tenantId: string,
+  permissions: readonly string[],
+): Promise<void> {
+  const policies = ctx.services.get<IAuthorizationPolicyService>(
+    CAPABILITIES.AUTHORIZATION_POLICIES,
+  );
+  const missing: string[] = [];
+  for (const permission of permissions) {
+    const held = await policies.can(
+      ctx.request.user ?? null,
+      SCOPED_RBAC_POLICY,
+      scopedPermissionAbility(permission),
+      {
+        scope: { type: 'tenant', id: tenantId },
+        context: ctx,
+      },
+    );
+    if (!held) missing.push(permission);
+  }
+  if (missing.length > 0) {
+    throw forbidden(
+      `You cannot grant a role carrying permissions you do not hold: ${missing.join(', ')}.`,
+    );
+  }
+}
+
+/**
+ * Refuses unless the signed-in principal holds the `owner` ROLE in the
+ * workspace. A role check, not a permission check: the owner rules
+ * (invite as owner, grant owner, demote or remove an owner) belong to the
+ * role, and a non-owner may hold every permission an owner holds through a
+ * custom role without being one.
+ *
+ * @param ctx - The request context
+ * @param tenantId - The workspace
+ * @throws {HttpError} 403 when the actor does not hold the `owner` role
+ */
+export async function assertOwner(ctx: IRequestContext, tenantId: string): Promise<void> {
+  const policies = ctx.services.get<IAuthorizationPolicyService>(
+    CAPABILITIES.AUTHORIZATION_POLICIES,
+  );
+  const isOwner = await policies.can(
+    ctx.request.user ?? null,
+    SCOPED_RBAC_POLICY,
+    scopedRoleAbility('owner'),
+    {
+      scope: { type: 'tenant', id: tenantId },
+      context: ctx,
+    },
+  );
+  if (!isOwner) {
+    throw forbidden('Only an owner of this workspace can do that.');
+  }
+}
