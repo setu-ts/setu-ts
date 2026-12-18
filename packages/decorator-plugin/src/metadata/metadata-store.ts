@@ -25,6 +25,7 @@ import type {
   ModuleFactoryProvider,
   PolicyDefinition,
   ProcessOptions,
+  RegistryFactory,
   RouteMcpToolMetadata,
   ScheduleOptions,
   ScopeSource,
@@ -321,7 +322,7 @@ export type IngressMetadata =
   | {
       readonly kind: 'ingress-behaviors';
       readonly handler: string;
-      readonly behaviors: readonly IIngressBehavior[];
+      readonly behaviors: readonly (IIngressBehavior | RegistryFactory<IIngressBehavior>)[];
     }
   | {
       readonly kind: 'pipeline-behaviors';

@@ -4,6 +4,7 @@ import { BatchConsumptionUnsupportedError, CAPABILITIES } from '@setu-ts/common'
 import type {
   BatchMessage,
   BatchSubscribeOptions,
+  Constructor,
   IContainer,
   IJob,
   ILogger,
@@ -816,7 +817,9 @@ describe('non-HTTP ingress registration', () => {
     await hook?.fn();
 
     expect(warns).toHaveLength(1);
-    expect(warns[0].message).toBe('@Subscribe fanOut subscription was not confirmed by the broker');
+    expect(warns[0].message).toBe(
+      '@SubscribeBatch fanOut subscription was not confirmed by the broker',
+    );
     expect(warns[0].meta).toEqual({ topic: 'orders', handler: 'Ingest.handle' });
   });
 
@@ -847,7 +850,9 @@ describe('non-HTTP ingress registration', () => {
     await hook?.fn();
 
     expect(warns).toHaveLength(1);
-    expect(warns[0].message).toBe('@Subscribe fanOut subscription was not confirmed by the broker');
+    expect(warns[0].message).toBe(
+      '@Subscription fanOut subscription was not confirmed by the broker',
+    );
     expect(warns[0].meta).toEqual({ topic: 'orders', handler: 'Orders.onOrder' });
   });
 
@@ -922,7 +927,12 @@ describe('non-HTTP ingress registration', () => {
     ctx.services.register(CAPABILITIES.MESSAGING, batchBrokerDouble(recorded, batches));
     await DecoratorPlugin({ ingress: [Mixed] }).register(ctx);
     const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
-    await expect(hook?.fn()).rejects.toThrow(/batch subscribe options maxSize/);
+    const failure: unknown = await Promise.resolve(hook?.fn()).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(RangeError);
+    expect((failure as RangeError).message).toBe(
+      'Mixed.handle (@SubscribeBatch): batch subscribe options maxSize must be a whole number from 1 to 1000',
+    );
+    expect((failure as { readonly cause?: unknown }).cause).toBeInstanceOf(RangeError);
     // The valid @Subscribe never went live: the refusal is decided before the
     // registration loop reaches any subscription.
     expect(recorded).toHaveLength(0);
@@ -1002,14 +1012,23 @@ describe('non-HTTP ingress registration', () => {
   it('mints a per-subscription consumer for a queue-less @SubscribeBatch', async () => {
     const consumers: (string | undefined)[] = [];
     class Ingest {
-      @SubscribeBatch('ingest.events')
+      @SubscribeBatch('ingest.one')
       @UseIngressBehaviors({
         handle: (context, next) => {
           consumers.push(context.consumer);
           return next();
         },
       })
-      handle(_messages: readonly unknown[]): void {}
+      handleOne(_messages: readonly unknown[]): void {}
+
+      @SubscribeBatch('ingest.two')
+      @UseIngressBehaviors({
+        handle: (context, next) => {
+          consumers.push(context.consumer);
+          return next();
+        },
+      })
+      handleTwo(_messages: readonly unknown[]): void {}
     }
 
     const recorded: RecordedBatch[] = [];
@@ -1018,8 +1037,201 @@ describe('non-HTTP ingress registration', () => {
     await DecoratorPlugin({ ingress: [Ingest] }).register(ctx);
     const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
     await hook?.fn();
-    await recorded[0].handler([{ message: { id: 1 }, metadata: { topic: 'ingest.events' } }]);
-    expect(consumers).toHaveLength(1);
-    expect(consumers[0]).toMatch(/^subscription:.+:[0-9]+$/);
+    expect(recorded).toHaveLength(2);
+    await recorded[0].handler([{ message: { id: 1 }, metadata: { topic: 'ingest.one' } }]);
+    await recorded[1].handler([{ message: { id: 2 }, metadata: { topic: 'ingest.two' } }]);
+    expect(consumers).toHaveLength(2);
+    for (const consumer of consumers) {
+      expect(consumer).toMatch(/^subscription:.+:[0-9]+$/);
+    }
+    // Two queue-less subscribers never share an id — the property the formula
+    // exists for.
+    expect(consumers[0]).not.toBe(consumers[1]);
+  });
+
+  it('refuses a later class BEFORE an earlier class subscribes, for each static refusal', async () => {
+    // Four B variants, each failing one static pre-pass check; A is always a
+    // valid @Subscribe that must never go live.
+    const cases: readonly {
+      readonly name: string;
+      readonly build: () => Constructor;
+      readonly message: RegExp;
+    }[] = [
+      {
+        name: 'blank topic',
+        message: /Later\.handle declares a blank @SubscribeBatch topic/,
+        build: () => {
+          class Later {
+            @SubscribeBatch('   ')
+            handle(_messages: readonly unknown[]): void {}
+          }
+          return Later;
+        },
+      },
+      {
+        name: 'batch bounds',
+        message: /Later\.handle \(@SubscribeBatch\): batch subscribe options maxSize/,
+        build: () => {
+          class Later {
+            @SubscribeBatch('ingest', { maxSize: 0 })
+            handle(_messages: readonly unknown[]): void {}
+          }
+          return Later;
+        },
+      },
+      {
+        name: 'fanOut with queue',
+        message: /Later\.handle \(@SubscribeBatch\) declares fanOut and queue together/,
+        build: () => {
+          class Later {
+            @SubscribeBatch('ingest', { fanOut: true, queue: 'workers' })
+            handle(_messages: readonly unknown[]): void {}
+          }
+          return Later;
+        },
+      },
+      {
+        name: 'missing subscribeBatch',
+        message: /The configured broker does not implement subscribeBatch/,
+        build: () => {
+          class Later {
+            @SubscribeBatch('ingest')
+            handle(_messages: readonly unknown[]): void {}
+          }
+          return Later;
+        },
+      },
+    ];
+    for (const { name, message, build } of cases) {
+      metadataStore.clear();
+      class Early {
+        @Subscribe('orders')
+        onOrder(): void {}
+      }
+
+      const recorded: RecordedSubscribe[] = [];
+      const batches: RecordedBatch[] = [];
+      const { ctx, lifecycleHooks } = createFakeContext();
+      // brokerDouble has no subscribeBatch, so the missing-subscribeBatch case
+      // is exercised and the others refuse before reaching it either way.
+      ctx.services.register(
+        CAPABILITIES.MESSAGING,
+        brokerDouble(recorded, () => ({ unsubscribe: () => Promise.resolve() })),
+      );
+      await DecoratorPlugin({ ingress: [Early, build()] }).register(ctx);
+      const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
+      await expect(hook?.fn()).rejects.toThrow(message);
+      expect(recorded, `A subscribed before B was refused (${name})`).toHaveLength(0);
+      expect(batches, `a batch subscribed before B was refused (${name})`).toHaveLength(0);
+    }
+    metadataStore.clear();
+  });
+
+  it('refuses a blank @Subscribe topic', async () => {
+    class Subscribers {
+      @Subscribe('  ')
+      handle(): void {}
+    }
+
+    const { ctx, lifecycleHooks } = createFakeContext();
+    await DecoratorPlugin({ ingress: [Subscribers] }).register(ctx);
+    const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
+    await expect(hook?.fn()).rejects.toThrow(
+      /Subscribers\.handle declares a blank @Subscribe topic/,
+    );
+  });
+
+  it('refuses @Respond with fanOut and queue together in the pre-pass', async () => {
+    class Pricing {
+      @Respond('pricing.quote', { fanOut: true, queue: 'pricing-workers' })
+      quote(): void {}
+    }
+
+    const { ctx, lifecycleHooks } = createFakeContext();
+    await DecoratorPlugin({ ingress: [Pricing] }).register(ctx);
+    const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
+    await expect(hook?.fn()).rejects.toThrow(
+      /Pricing\.quote \(@Respond\) declares fanOut and queue together/,
+    );
+  });
+
+  it('labels a throw from the @Subscription method itself', async () => {
+    const boom = new Error('registry is not ready');
+    class Consumers {
+      @Subscription()
+      orders(): unknown {
+        throw boom;
+      }
+    }
+
+    const { ctx, lifecycleHooks } = createFakeContext();
+    ctx.services.register(
+      CAPABILITIES.MESSAGING,
+      brokerDouble([], () => ({ unsubscribe: () => Promise.resolve() })),
+    );
+    await DecoratorPlugin({ ingress: [Consumers] }).register(ctx);
+    const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
+    const failure: unknown = await Promise.resolve(hook?.fn()).catch((error: unknown) => error);
+    expect((failure as Error).message).toBe(
+      'Failed to resolve Consumers.orders (@Subscription): registry is not ready',
+    );
+    expect((failure as { readonly cause?: unknown }).cause).toBe(boom);
+  });
+
+  it('labels an async @Subscription factory rejection', async () => {
+    const boom = new Error('inbox store rejected');
+    class Consumers {
+      @Subscription()
+      orders(): unknown {
+        // The factory REJECTS rather than throwing synchronously — the case
+        // `resolveRegistryEntry`'s synchronous try/catch does not see.
+        return async () => {
+          await Promise.resolve();
+          throw boom;
+        };
+      }
+    }
+
+    const { ctx, lifecycleHooks } = createFakeContext();
+    ctx.services.register(
+      CAPABILITIES.MESSAGING,
+      brokerDouble([], () => ({ unsubscribe: () => Promise.resolve() })),
+    );
+    await DecoratorPlugin({ ingress: [Consumers] }).register(ctx);
+    const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
+    const failure: unknown = await Promise.resolve(hook?.fn()).catch((error: unknown) => error);
+    expect((failure as Error).message).toBe(
+      'Failed to resolve Consumers.orders (@Subscription): inbox store rejected',
+    );
+    expect((failure as { readonly cause?: unknown }).cause).toBe(boom);
+  });
+
+  it('advises the supported kinds when @UseIngressBehaviors sits on an @OnEvent method', async () => {
+    class Auditors {
+      @OnEvent('audit.recorded')
+      @UseIngressBehaviors({ handle: async (_context, next) => await next() })
+      onAudit(): void {}
+    }
+
+    const { ctx, lifecycleHooks } = createFakeContext();
+    await DecoratorPlugin({ ingress: [Auditors] }).register(ctx);
+    const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
+    await expect(hook?.fn()).rejects.toThrow(
+      /Auditors\.onAudit uses @UseIngressBehaviors, but its decorated ingress does not support IIngressBehavior\. It applies to queue, scheduler, @Subscribe\/@SubscribeBatch, and gateway handlers\./,
+    );
+  });
+
+  it('advises the supported kinds when no primary ingress is declared', async () => {
+    class Stranded {
+      @UseIngressBehaviors({ handle: async (_context, next) => await next() })
+      handle(): void {}
+    }
+
+    const { ctx, lifecycleHooks } = createFakeContext();
+    await DecoratorPlugin({ ingress: [Stranded] }).register(ctx);
+    const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
+    await expect(hook?.fn()).rejects.toThrow(
+      /Stranded\.handle uses @UseIngressBehaviors, but its decorated ingress does not support IIngressBehavior\. It applies to queue, scheduler, @Subscribe\/@SubscribeBatch, and gateway handlers\./,
+    );
   });
 });

@@ -15,6 +15,7 @@ import type {
   IIngressBehavior,
   IPipelineBehavior,
   ProcessOptions,
+  RegistryFactory,
   ScheduleOptions,
   SubscribeOptions,
   WebSocketRouteOptions,
@@ -310,10 +311,11 @@ export function SubscribeBatch(
  * - a subscription definition, `{ topic, handler, options? }` — the same
  *   shape the imperative `broker.subscribe` accepts; or
  * - a factory `(services: IServiceRegistry) => definition`, resolved through
- *   the registry's committed `resolveRegistryEntry` — a factory that throws
- *   refuses `start()` naming this class and method, with the original error
- *   as `cause` — so a handler that needs a resolved capability closes over
- *   it: for example the value of `onIntegrationEvent(...)` with an inbox.
+ *   the registry's committed `resolveRegistryEntry` — a factory that throws,
+ *   one whose promise rejects, and a throw from the method itself all refuse
+ *   `start()` naming this class and method, with the original error as
+ *   `cause` — so a handler that needs a resolved capability closes over it:
+ *   for example the value of `onIntegrationEvent(...)` with an inbox.
  *
  * The definition shape is checked structurally at start: a non-blank string
  * `topic` and a function `handler` are required, and anything else —
@@ -468,11 +470,19 @@ export function QueryHandler(type: string): SetuMethodDecorator {
  * and gateway handlers. Event, command, query, `@Respond`, and `@Subscription`
  * handlers using it are refused at application startup.
  *
- * @param behaviors - Behaviours to run around the decorated handler
+ * Each entry is an {@linkcode IIngressBehavior}, or a
+ * {@linkcode RegistryFactory} producing one — for example
+ * `idempotentIngress({ topics })` from `@setu-ts/idempotency-plugin`, whose
+ * behaviour needs a resolved capability. A factory is resolved ONCE at
+ * registration, against the service registry; a factory that throws refuses
+ * `start()` naming the class and method, with the original error as `cause`.
+ *
+ * @param behaviors - Behaviours (or behaviour factories) to run around the
+ *   decorated handler
  * @returns A standard method decorator
  */
 export function UseIngressBehaviors(
-  ...behaviors: readonly IIngressBehavior[]
+  ...behaviors: readonly (IIngressBehavior | RegistryFactory<IIngressBehavior>)[]
 ): SetuMethodDecorator {
   return methodDecorator((store, target, handler) => {
     store.addIngress(target, { kind: 'ingress-behaviors', handler, behaviors });

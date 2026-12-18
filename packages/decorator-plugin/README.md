@@ -204,10 +204,13 @@ app.register(DecoratorPlugin({ ingress: [Pricing] }));
 `@SubscribeBatch(topic, options?)` delivers messages in batches: the method receives
 `readonly BatchMessage<T>[]` — at least one and at most `options.maxSize` messages, in delivery
 order. Resolving acknowledges the batch; throwing fails every message through the broker's own retry
-path. The bounds are validated with the committed `parseBatchSubscribeOptions`, and a configured
-broker without `subscribeBatch` refuses `start()` with a `BatchConsumptionUnsupportedError`.
-`@UseIngressBehaviors` runs around the handler with an envelope whose `kind` is `'messaging-batch'`
-and whose `payload` is the delivered array.
+path. Every static check — the committed `parseBatchSubscribeOptions` bounds, a blank topic, and
+`fanOut` together with `queue` — runs in a pre-pass over EVERY registered class BEFORE any
+subscription of any class goes live, as does the presence of `subscribeBatch` on the configured
+broker (its absence refuses with `BatchConsumptionUnsupportedError`). `@UseIngressBehaviors` runs
+around the handler with an envelope whose `kind` is `'messaging-batch'`, whose `payload` is the
+delivered array and whose `consumer` is the subscription's identity — the `queue` when given,
+otherwise a per-subscription id; behaviours must branch on `kind` themselves.
 
 ```typescript
 import { DecoratorPlugin, SubscribeBatch } from '@setu-ts/decorator-plugin';

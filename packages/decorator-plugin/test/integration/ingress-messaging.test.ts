@@ -8,6 +8,7 @@ import type {
 } from '@setu-ts/common';
 import { createDatabaseInboxStore, DatabasePlugin } from '@setu-ts/database-plugin';
 import type { IDatabaseService, IUnitOfWork } from '@setu-ts/database-plugin';
+import { IdempotencyPlugin, idempotentIngress } from '@setu-ts/idempotency-plugin';
 import { createApplication } from '@setu-ts/kernel';
 import {
   RemoteHandlerError,
@@ -16,6 +17,7 @@ import {
   onIntegrationEvent,
   publishIntegrationEvent,
 } from '@setu-ts/messaging-plugin';
+import { LoggerPlugin } from '@setu-ts/logger-plugin';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { SchedulerPlugin } from '@setu-ts/scheduler-plugin';
 
@@ -490,6 +492,43 @@ describe('decorated messaging ingress through the real in-memory broker', () => 
         .getRepository<Record<string, unknown>>('Person')
         .findAll();
       expect(people).toHaveLength(1);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('lets idempotentIngress deduplicate a @Subscribe topic through its consumer', async () => {
+    const handled: string[] = [];
+    class Orders {
+      @Subscribe('orders.dedup')
+      @UseIngressBehaviors(idempotentIngress({ topics: ['orders.dedup'] }))
+      onOrder(message: { readonly id: string }): void {
+        handled.push(message.id);
+      }
+    }
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        LoggerPlugin(),
+        IdempotencyPlugin(),
+        MessagingPlugin(),
+        DecoratorPlugin({ ingress: [Orders] }),
+      ],
+    });
+    await app.start();
+    try {
+      const broker = app.services.get<IMessageBroker>(CAPABILITIES.MESSAGING);
+      await broker.publish('orders.dedup', { id: 'o-1' }, { deduplicationId: 'dup-1' });
+      await until(() => handled.length === 1, 'the first delivery');
+      // The duplicate id is SKIPPED (the behaviour claims it as completed), and
+      // a different id is processed: the envelope carried a consumer identity,
+      // where a missing one refuses every listed delivery consumer-missing.
+      await broker.publish('orders.dedup', { id: 'o-1' }, { deduplicationId: 'dup-1' });
+      await broker.publish('orders.dedup', { id: 'o-2' }, { deduplicationId: 'dup-2' });
+      await until(() => handled.length === 2, 'the new id');
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(handled).toEqual(['o-1', 'o-2']);
     } finally {
       await app.stop();
     }

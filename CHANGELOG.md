@@ -349,7 +349,11 @@ All notable changes to this project are documented here. The format follows
   subscription's `consumer`, and must branch on `kind`.
 - **decorator-plugin** (#PENDING) — `@Subscription()` subscribes the definition — or
   `(services) => definition` factory, e.g. `onIntegrationEvent` with an inbox — that the method
-  returns through `broker.subscribe`; a malformed return or a throwing factory refuses `start()`.
+  returns through `broker.subscribe`; a malformed return, a throw from the method, and a factory
+  that throws or rejects all refuse `start()` naming the class and method.
+- **decorator-plugin** (#PENDING) — `@UseIngressBehaviors` accepts a `RegistryFactory` producing an
+  `IIngressBehavior` (e.g. `idempotentIngress(...)`), resolved once at registration against the
+  service registry; a throwing factory refuses `start()` naming the class and method.
 - **kernel** (M150, !37) — `VersioningStrategy` selects URI, header or media-type versioning.
 - **cli, openapi-plugin** (M150, !37) — `getDocument` and `apiVersion` support named per-version
   documents. Select a document with `setu client --document`.
@@ -1162,6 +1166,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **decorator-plugin** (#PENDING) — `@Subscribe` behaviour envelopes carry `consumer` (the
+  subscription's `queue`, else a per-subscription id) like every other messaging ingress, so
+  `idempotentIngress` works on a subscribed topic instead of refusing `consumer-missing`; a blank
+  `@Subscribe` topic refuses `start()` like the other messaging decorators.
 - **cli** (#PENDING) — `setu commands`, plugin commands and `setu client` load the project's dotenv
   files — the configuration's `envFilePath` paths in order, or `.env` when it declares none; none on
   Workers or on a Deno project that declares no dotenv file — before booting; a shell value wins and
