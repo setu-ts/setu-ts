@@ -1034,7 +1034,7 @@ here.
   `scripts/changelog-prs.ts` + `.github/workflows/mirror.yml` — pull requests on GitHub again, PRs
   into `develop` squash-merged and read by `release:verify` from their `(#N)` subject, GitHub CI as
   the merge gate, CodeRabbit still through its CLI, and GitLab a mirror of `develop`, `main` and the
-  release tags; `chore/` approved by the maintainer 2026-12-17) — complete (PR pending).
+  release tags; `chore/` approved by the maintainer 2026-12-17) — complete (PR #627).
 - **Milestone 143n** (docs + READMEs + agent cards + `PUBLIC_API.md` + the website + `cli` text —
   documentation: the 30 V13/V12 rows, the CLI guide split into `docs/cli-*.md` pages with a trimmed
   CLI README, the database, messaging and auth READMEs split into guide pages, README sections
