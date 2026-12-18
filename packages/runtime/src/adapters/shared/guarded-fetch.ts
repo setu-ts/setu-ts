@@ -62,12 +62,16 @@ const BUFFER_YIELD_SLICE_MS = 10;
 
 /**
  * The options of the one-shot agent each guarded request runs on: never kept
- * alive, and with the environment proxy off. A variable rather than a literal
- * at the call: Deno's bundled Node typings omit `proxyEnv` (its runtime
- * honours it), and a non-literal skips the excess-property check while
- * `keepAlive` keeps it assignable to `AgentOptions` in both typings.
+ * alive, and with the environment proxy off. Built fresh per call, so code
+ * that reaches one request's agent cannot change another's `proxyEnv`. A
+ * function result rather than a literal at the call: Deno's bundled Node
+ * typings omit `proxyEnv` (its runtime honours it), and a non-literal skips
+ * the excess-property check while `keepAlive` keeps it assignable to
+ * `AgentOptions` in both typings.
  */
-const UNPOOLED_NO_ENV_PROXY = { keepAlive: false, proxyEnv: {} };
+function unpooledNoEnvProxy(): { keepAlive: boolean; proxyEnv: Record<string, string> } {
+  return { keepAlive: false, proxyEnv: {} };
+}
 
 /** The redirect statuses a guarded fetch refuses instead of following. */
 const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
@@ -679,7 +683,7 @@ export const nodeGuardedRequest: IGuardedRequestFn = (request) => {
         // `NODE_USE_ENV_PROXY` is set, which connects to the proxy and never
         // runs the validating lookup on the target. `proxyEnv: {}` selects no
         // proxy on Node and Deno, and Bun gives a fresh agent no proxy either.
-        agent: new transport.Agent(UNPOOLED_NO_ENV_PROXY),
+        agent: new transport.Agent(unpooledNoEnvProxy()),
         lookup: request.lookup,
         signal: request.signal,
       },

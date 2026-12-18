@@ -12,6 +12,7 @@ import { createServer } from 'node:http';
 import { createServer as createTlsServer } from 'node:https';
 import type { Server } from 'node:http';
 import * as net from 'node:net';
+import diagnosticsChannel from 'node:diagnostics_channel';
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { OutboundRequestRefusedError } from '@setu-ts/common';
@@ -216,6 +217,34 @@ describe('guarded fetch on real sockets', () => {
     expect(response.status).toBe(200);
     expect(await response.text()).toBe('ok');
     expect(loop4.requests()).toContain('/trusted');
+  });
+
+  it('gives every request its own agent options, so changing one cannot proxy the next', async () => {
+    const guarded = createGuardedFetch({ trustedOrigins: [`http://127.0.0.1:${loop4.port}`] });
+    const agents: Array<{ options: { proxyEnv?: Record<string, string> } }> = [];
+    const onStart = (message: unknown): void => {
+      const { request } = message as { request: { agent: (typeof agents)[number] } };
+      agents.push(request.agent);
+    };
+    diagnosticsChannel.subscribe('http.client.request.start', onStart);
+    try {
+      await (await guarded(`http://127.0.0.1:${loop4.port}/agent-1`)).text();
+      // In-process code that reached the first request's agent points its
+      // proxy settings at a closed port.
+      const first = agents[0]!;
+      expect(first.options.proxyEnv).toEqual({});
+      first.options.proxyEnv!['HTTP_PROXY'] = 'http://127.0.0.1:9';
+      first.options.proxyEnv!['http_proxy'] = 'http://127.0.0.1:9';
+      const response = await guarded(`http://127.0.0.1:${loop4.port}/agent-2`);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe('ok');
+    } finally {
+      diagnosticsChannel.unsubscribe('http.client.request.start', onStart);
+    }
+    expect(agents).toHaveLength(2);
+    expect(agents[1]).not.toBe(agents[0]);
+    expect(agents[1]!.options.proxyEnv).toEqual({});
+    expect(loop4.requests()).toContain('/agent-2');
   });
 
   it('reaches the listener when the seam calls the address public — the address check refused the others', async () => {

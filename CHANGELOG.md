@@ -380,7 +380,7 @@ All notable changes to this project are documented here. The format follows
   a typed key is sent unchanged, so the same key twice replays (`Idempotent-Replayed: true`). The
   API is unchanged: a request without a required key still gets `400`.
 
-- **testing** (M151, !30) — `fakeMailer`, `fakeQueue` and `fakeNotifier` record mail, jobs and
+- **testing** (!30) — `fakeMailer`, `fakeQueue` and `fakeNotifier` record mail, jobs and
   notifications for capability overrides (`FakeMailer`, `FakeMailEntry`, `FakeQueue`,
   `FakeQueueEntry`, `FakeNotifier`).
 - **decorator-plugin** (!30) — `@Transactional`, `@Cacheable` and `@CacheEvict` method decorators:
