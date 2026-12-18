@@ -1046,7 +1046,7 @@ here.
   URLs and webhooks: `IRuntimeServices.createGuardedFetch` refusing private and mixed addresses,
   credentials, redirects and oversized requests or responses within one time bound, and a Standard
   Webhooks example with outbox delivery, signature checks and secret rotation; security-audited) —
-  complete (PR pending).
+  complete (PR #628).
 - **Next milestone** — the `v0.14.0` release.
 
 ## Verification (run before declaring any work done)
