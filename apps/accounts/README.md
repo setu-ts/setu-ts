@@ -36,13 +36,30 @@ from plain environment variables: `SecretsPlugin({ provider: 'credentials-file' 
 separate: `AUDIT_INTEGRITY_KEY` lives in `.env` beside `SETU_CREDENTIALS_KEY`.
 
 The audit plugin takes its keys as a record when it is built, so this example reads
-`AUDIT_INTEGRITY_KEY` from the environment, as the audit-plugin README does.
+`AUDIT_INTEGRITY_KEY` from the environment, as the audit-plugin README does. A missing or short key
+is refused at start, not when `setu` composes the app to discover its plugin commands.
 
 `npm run setup` fills what is missing: it generates a credentials key, appends it to `.env` as
-`SETU_CREDENTIALS_KEY`, writes a fresh `AUDIT_INTEGRITY_KEY` there when `.env` has none, and seals
-three freshly generated, different random secrets into `config/credentials.json`. Run it again and
-it changes nothing; it never overwrites an existing file or key line. Both files are ignored by git,
-and the keys belong in your deployment's secret store, never in the repository.
+`SETU_CREDENTIALS_KEY`, writes a fresh `AUDIT_INTEGRITY_KEY` there when `.env` assigns none (a
+commented or empty line assigns none), and seals three freshly generated, different random secrets
+into `config/credentials.json`. Run it again and it changes nothing; it never overwrites an existing
+file or key line. `.env` holds the keys and is ignored by git (the `.gitignore` a downloaded project
+gets already lists it); `config/credentials.json` is sealed with AES-256-GCM, so it may be
+committed, as Rails commits its encrypted credentials. The keys must not be: keep them in your
+deployment's secret store.
+
+The `setu` CLI imports `setu.config.ts` without loading `.env`, and starts the app to discover its
+plugin commands, so the config loads `.env` itself when the process has not. If
+`SETU_CREDENTIALS_KEY` is lost, the sealed file cannot be opened: restore the key in `.env`, or
+delete `config/credentials.json` and run `npm run setup` again (the secrets in it are random demo
+values).
+
+## Rate limits
+
+Sign-up, sign-in, `POST /token` and forgot-password share one `rateLimitMiddleware` from the auth
+plugin: ten requests a minute per caller by default, and an exhausted window answers `429` with
+`Retry-After`. `AccountsAppOptions.rateLimit` changes the bound, and the store is in memory like
+every other backend here.
 
 ## Mailed links
 
@@ -82,9 +99,10 @@ the password is hashed before the check so the answer costs the same either way.
 
 `MailPlugin` uses the zero-dependency `log` provider, a `sink` the smoke reads, and one interceptor:
 mail to `blocked@example.com` is cancelled before it reaches the provider, whether the address is in
-`to`, `cc` or `bcc`. A separate plugin subscribes to `CAPABILITIES.MAIL_EVENTS` and logs `sending`,
-`sent`, `cancelled` (and `failed`), so the lifecycle is visible without any mail leaving the
-process.
+`to`, `cc` or `bcc`. Every route that takes an address validates it as one bare address
+(`z.email()`), so a recipient list or a display name answers `400` before any mail is built. A
+separate plugin subscribes to `CAPABILITIES.MAIL_EVENTS` and logs `sending`, `sent`, `cancelled`
+(and `failed`), so the lifecycle is visible without any mail leaving the process.
 
 ## Audit integrity
 

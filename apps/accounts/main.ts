@@ -53,10 +53,13 @@ const startup = boot().catch((error: unknown) => {
   console.error(`Startup failed: ${describeError(error)}`);
   if (error instanceof CredentialsFileError) {
     // The sealed file and its key are separate: `npm run setup` creates both,
-    // and the key goes into .env, never the file.
+    // and the key goes into .env, never the file. A file whose key is lost
+    // cannot be opened, so deleting it is the way to start over.
     console.error(
       'Run `npm run setup` to create config/credentials.json and the .env ' +
-        'that holds SETU_CREDENTIALS_KEY.',
+        'that holds SETU_CREDENTIALS_KEY. If the file already exists, it cannot ' +
+        'be opened without its key: restore SETU_CREDENTIALS_KEY in .env, or ' +
+        'delete config/credentials.json and run setup again.',
     );
   }
   return runtime.exit(1);

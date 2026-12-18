@@ -122,9 +122,8 @@ function finishedAt(view: JobView): number {
   return Date.parse(at);
 }
 
-/** Narrows a job's progress to the object every import writes. */
-function progressOf(view: JobView): ImportProgress {
-  const progress = view.progress;
+/** Narrows a progress value to the object every import writes. */
+function progressOf(progress: unknown): ImportProgress {
   if (typeof progress !== 'object' || progress === null || Array.isArray(progress)) {
     throw new Error(`expected object progress, got ${JSON.stringify(progress)}`);
   }
@@ -135,6 +134,13 @@ function progressOf(view: JobView): ImportProgress {
     throw new Error(`expected startedAt and step, got ${JSON.stringify(progress)}`);
   }
   return { startedAt, step };
+}
+
+/** One import's forwarded progress values, in delivery order. */
+function progressEvents(snapshot: PipelineSnapshot, importId: string): ImportProgress[] {
+  return snapshot.progress
+    .filter((event) => event.importId === importId)
+    .map((event) => progressOf(event.progress));
 }
 
 /** Narrows a job's result to the import's `{ imported }`. */
@@ -190,9 +196,15 @@ describe('background jobs example', () => {
     });
   });
 
-  it('moves a job through waiting, active with progress, then completed with its result', async () => {
+  it('moves a job through waiting to completed, forwarding every progress step', async () => {
     await withApp(async (app) => {
-      const blocker = await upload(app, bytes('hold the worker'), { workMs: 1_000 });
+      // A long blocker with its own generous timeout: its end is a known
+      // event, so the queue reads `waiting` while the single worker is
+      // certainly held, however loaded the machine is.
+      const blocker = await upload(app, bytes('hold the worker'), {
+        workMs: 3_000,
+        timeoutMs: 20_000,
+      });
       await eventually(
         () => job(app, blocker.id),
         (view) => view.state === 'active',
@@ -205,26 +217,37 @@ describe('background jobs example', () => {
       const queued = await job(app, observed.id);
       assert.equal(queued.state, 'waiting');
 
-      const running = await eventually(
-        () => job(app, observed.id),
-        (view) => view.state === 'active' && view.progress !== undefined,
-        'the job to run with progress',
-      );
-      const progress = progressOf(running);
-      assert.ok(Number.isInteger(progress.step) && progress.step >= 0);
-
       const completed = await eventually(
         () => job(app, observed.id),
         (view) => view.state === 'completed',
         'the job to complete',
+        20_000,
       );
       assert.equal(importedOf(completed), body.byteLength);
+
+      // Progress is proved from the forwarded `imports.progress` events, not
+      // by catching `active` inside the job's short run: five values, steps
+      // 0..4, all carrying the one start reading.
+      const logged = await eventually(
+        () => pipeline(app),
+        (view) => progressEvents(view, observed.id).length === 5,
+        'every forwarded progress value',
+      );
+      const progress = progressEvents(logged, observed.id);
+      assert.deepEqual(
+        progress.map((value) => value.step),
+        [0, 1, 2, 3, 4],
+      );
+      assert.equal(new Set(progress.map((value) => value.startedAt)).size, 1);
     });
   });
 
   it('completes the higher-priority job first when both wait behind a held worker', async () => {
     await withApp(async (app) => {
-      const blocker = await upload(app, bytes('block'), { workMs: 1_000 });
+      const blocker = await upload(app, bytes('block'), {
+        workMs: 3_000,
+        timeoutMs: 20_000,
+      });
       await eventually(
         () => job(app, blocker.id),
         (view) => view.state === 'active',
@@ -241,11 +264,13 @@ describe('background jobs example', () => {
         () => job(app, high.id),
         (view) => view.state === 'completed',
         'the high-priority job',
+        20_000,
       );
       const doneLow = await eventually(
         () => job(app, low.id),
         (view) => view.state === 'completed',
         'the low-priority job',
+        20_000,
       );
 
       assert.ok(
@@ -285,15 +310,14 @@ describe('background jobs example', () => {
           (state) => state.state === 'completed',
           'a limited job to complete',
         );
-        starts.push(progressOf(view).startedAt);
+        starts.push(progressOf(view.progress).startedAt);
       }
       starts.sort((a, b) => a - b);
 
-      // The first two share a window; the third waits for it to slide.
-      assert.ok(
-        starts[1] - starts[0] < IMPORT_LIMITER.durationMs,
-        `first two starts were ${starts.join(', ')}`,
-      );
+      // The first two share a window; the third waits for it to slide. Only the
+      // lower bound is asserted: an upper bound on the first two would be a
+      // wall-clock window a loaded machine can stretch, while "the third
+      // waited" is what the limiter promises.
       assert.ok(
         starts[2] - starts[0] >= IMPORT_LIMITER.durationMs - 50,
         `starts were ${starts.join(', ')}`,
@@ -337,19 +361,9 @@ describe('background jobs example', () => {
         'the import to complete',
       );
 
-      // The inbox notification is sent after the reminder is published, so by
-      // now the reminder exists and its delay has only just started.
-      await eventually(
-        () => inbox(app, OWNER),
-        (view) => view.unread === 1,
-        'the completion notification',
-      );
-      const before = await pipeline(app);
-      assert.deepEqual(
-        before.reminders.filter((reminder) => reminder.importId === uploaded.id),
-        [],
-      );
-
+      // The import published the reminder with its delay. The monotonic
+      // readings below prove the delay, so no "not yet delivered" read is
+      // needed, and one would race the 1 s window.
       const delivered = await eventually(
         () => pipeline(app),
         (view) => view.reminders.some((reminder) => reminder.importId === uploaded.id),

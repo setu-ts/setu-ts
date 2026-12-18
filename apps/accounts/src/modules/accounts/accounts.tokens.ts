@@ -15,3 +15,9 @@ export const ACCOUNTS_PASSWORD_HASHER = createCapabilityToken('accounts.password
 
 /** The refresh-token service (`RefreshTokenService`), built on first use. */
 export const REFRESH_TOKENS = createCapabilityToken('accounts.refresh-tokens');
+
+/**
+ * The limiter the password routes run behind, registered by `setu.config.ts`
+ * as a `MiddlewareFunction`.
+ */
+export const ACCOUNTS_RATE_LIMIT = createCapabilityToken('accounts.rate-limit');

@@ -6,8 +6,8 @@
  */
 import { z } from 'zod';
 
-/** An address the account flows accept: 3 to 320 characters with an `@`. */
-const Email = z.string().min(3).max(320).regex(/@/, 'must be an email address');
+/** An address the account flows accept: one bare address, at most 320 characters. */
+const Email = z.email().max(320);
 
 /**
  * A password. The flows cap it at 1024; 8 is this example's own floor, shared

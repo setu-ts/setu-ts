@@ -5,11 +5,13 @@
  * `config/credentials.json` is a sealed envelope holding `JWT_SECRET`,
  * `SIGNING_SECRET` and `SESSION_SECRET`; `.env` holds `SETU_CREDENTIALS_KEY`,
  * the key that opens it, beside `AUDIT_INTEGRITY_KEY`, which the audit plugin
- * reads as a plain environment value. Both files are ignored by git. Running
- * this again changes nothing: an existing file is never overwritten, and an
- * existing key line is never replaced.
+ * reads as a plain environment value. `.env` is ignored by git, because it
+ * holds the keys; the sealed file may be committed, since it is encrypted.
+ * Running this again changes nothing: an existing file is never overwritten,
+ * and an existing key line is never replaced.
  */
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { parseEnv } from '@setu-ts/common';
 import { createRuntimeServices } from '@setu-ts/runtime';
 import { generateCredentialsKey, sealCredentials } from '@setu-ts/secrets-plugin';
 
@@ -26,16 +28,32 @@ const SECRET_NAMES = ['JWT_SECRET', 'SIGNING_SECRET', 'SESSION_SECRET'];
 
 const runtime = createRuntimeServices();
 
-const env = (await readText(ENV_FILE)) ?? '';
+// One reading of .env, shared by every presence check below: parseEnv skips
+// comments, so a commented or empty line is absent, exactly as Node's
+// --env-file sees it.
+const envText = (await readText(ENV_FILE)) ?? '';
+const env = parseEnv(envText);
 const hasCredentials = (await readText(CREDENTIALS_FILE)) !== null;
-const hasAuditKey = assigns(env, AUDIT_KEY_NAME);
+const credentialsKey = env[KEY_NAME] ?? '';
+const auditKey = env[AUDIT_KEY_NAME] ?? '';
 
-if (hasCredentials && hasAuditKey) {
+if (hasCredentials && credentialsKey === '') {
+  throw new Error(
+    `${CREDENTIALS_FILE} exists but ${ENV_FILE} does not assign ${KEY_NAME}: the sealed file ` +
+      `cannot be opened without its key. Restore ${KEY_NAME} in ${ENV_FILE}, or delete ` +
+      `${CREDENTIALS_FILE} and run setup again.`,
+  );
+}
+if (hasCredentials && auditKey !== '') {
   console.log(
     `${CREDENTIALS_FILE} exists and ${ENV_FILE} holds ${AUDIT_KEY_NAME}; nothing changed.`,
   );
 } else {
-  await setUp(env, { hasCredentials, hasAuditKey });
+  await setUp(envText, {
+    hasCredentials,
+    hasAuditKey: auditKey !== '',
+    hasCredentialsKey: credentialsKey !== '',
+  });
 }
 
 /** Reads a file, or answers `null` when it does not exist. */
@@ -44,11 +62,6 @@ async function readText(path: string): Promise<string | null> {
     if (error.code === 'ENOENT') return null;
     throw error;
   });
-}
-
-/** Whether dotenv text assigns `name`, commented out included. */
-function assigns(text: string, name: string): boolean {
-  return new RegExp(`^\\s*#?\\s*${name}\\s*=`, 'm').test(text);
 }
 
 /** Appends one assignment as its own line. */
@@ -71,15 +84,19 @@ function randomSecret(used: Set<string>): string {
 /** Writes whichever of the credentials file and the two key lines is missing. */
 async function setUp(
   currentEnv: string,
-  state: { readonly hasCredentials: boolean; readonly hasAuditKey: boolean },
+  state: {
+    readonly hasCredentials: boolean;
+    readonly hasAuditKey: boolean;
+    readonly hasCredentialsKey: boolean;
+  },
 ): Promise<void> {
   const added: string[] = [];
   let nextEnv = currentEnv;
   let wroteCredentials = false;
   if (!state.hasCredentials) {
     // A leftover key line may belong to a file the caller still needs: refuse
-    // rather than replace it.
-    if (assigns(currentEnv, KEY_NAME)) {
+    // rather than replace it. An empty or commented line is absent, not a key.
+    if (state.hasCredentialsKey) {
       throw new Error(
         `${ENV_FILE} already assigns ${KEY_NAME}; remove that line first, since the key it ` +
           'holds may not open the new file.',

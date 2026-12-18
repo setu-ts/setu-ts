@@ -3,7 +3,7 @@
  * forgot and reset, email verification, the signed-in profile, and the
  * refresh-token pair.
  */
-import type { IRouterApi, IServiceRegistry } from '@setu-ts/common';
+import type { IRouterApi, IServiceRegistry, MiddlewareFunction } from '@setu-ts/common';
 import { CAPABILITIES } from '@setu-ts/common';
 import { conflict, unauthorized } from '@setu-ts/exceptions';
 import { requireAuth } from '@setu-ts/auth-plugin';
@@ -19,7 +19,12 @@ import {
   TokenBody,
   VerifyEmailBody,
 } from './accounts.schemas.ts';
-import { ACCOUNTS_DIRECTORY, ACCOUNTS_PASSWORD_HASHER, REFRESH_TOKENS } from './accounts.tokens.ts';
+import {
+  ACCOUNTS_DIRECTORY,
+  ACCOUNTS_PASSWORD_HASHER,
+  ACCOUNTS_RATE_LIMIT,
+  REFRESH_TOKENS,
+} from './accounts.tokens.ts';
 import type { AccountsStore } from './accounts.service.ts';
 import { resetFormPage, verificationPage } from './accounts.pages.ts';
 
@@ -42,10 +47,13 @@ const linkQuery = validateQuery(LinkQuery);
  */
 export function registerAccountsRoutes(router: IRouterApi, services?: IServiceRegistry): void {
   if (services === undefined) throw new Error('account routes need the service registry');
+  // The composition registers it: one limiter shared by the four routes that
+  // run PBKDF2 or send mail, so a flood of any of them is bounded.
+  const limiter = services.get<MiddlewareFunction>(ACCOUNTS_RATE_LIMIT);
 
   router.group('/accounts', (routes) => {
     routes.post('/sign-up', {
-      middleware: [signUpBody],
+      middleware: [limiter, signUpBody],
       handler: async (ctx) => {
         const { email, password } = signUpBody.value(ctx);
         const accounts = services.get<AccountsStore>(ACCOUNTS_DIRECTORY);
@@ -72,7 +80,7 @@ export function registerAccountsRoutes(router: IRouterApi, services?: IServiceRe
     });
 
     routes.post('/sign-in', {
-      middleware: [signInBody],
+      middleware: [limiter, signInBody],
       handler: async (ctx) => {
         const { email, password, remember } = signInBody.value(ctx);
         const principal = await ctx.services
@@ -110,7 +118,7 @@ export function registerAccountsRoutes(router: IRouterApi, services?: IServiceRe
     });
 
     routes.post('/forgot-password', {
-      middleware: [forgotBody],
+      middleware: [limiter, forgotBody],
       handler: async (ctx) => {
         // Answers 202 whether or not the address names an account; the call
         // itself resolves either way, and mails the link after it.
@@ -171,7 +179,7 @@ export function registerAccountsRoutes(router: IRouterApi, services?: IServiceRe
   // A token pair, and its rotation. The service is built on first use, because
   // the JWT capability it needs exists only after the application starts.
   router.post('/token', {
-    middleware: [tokenBody],
+    middleware: [limiter, tokenBody],
     handler: async (ctx) => {
       const { email, password } = tokenBody.value(ctx);
       const principal = await ctx.services

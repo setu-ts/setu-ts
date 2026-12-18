@@ -77,6 +77,9 @@ describe('accounts example', () => {
       app: createApp(undefined, {
         credentialsFile: { path: credentialsPath },
         auditIntegrityKey: auditKey,
+        // The smoke's own traffic (many sign-ups and sign-ins) stays well
+        // under the limit; the rate-limit case below runs its own app.
+        rateLimit: { max: 1_000 },
         mailSink: (message) => {
           mails.push(message);
         },
@@ -213,28 +216,83 @@ describe('accounts example', () => {
     }
   });
 
-  it('refuses to start without a usable audit integrity key', () => {
+  it('refuses to start without a usable audit integrity key', async () => {
     const refused = (error: unknown): boolean =>
       error instanceof Error &&
       error.message.includes('AUDIT_INTEGRITY_KEY') &&
       error.message.includes('npm run setup');
-    assert.throws(
-      () =>
-        createApp(undefined, {
-          credentialsFile: { path: credentialsPath },
-          auditIntegrityKey: 'x'.repeat(31),
-        }),
+    // Composition succeeds, because `setu` composes the app to discover plugin
+    // commands without configuration; the refusal belongs to start.
+    await assert.rejects(
+      createApp(undefined, {
+        credentialsFile: { path: credentialsPath },
+        auditIntegrityKey: 'x'.repeat(31),
+      }).start(),
       refused,
     );
     const saved = process.env['AUDIT_INTEGRITY_KEY'];
-    delete process.env['AUDIT_INTEGRITY_KEY'];
+    // A short value rather than deletion: createApp loads a developer's .env
+    // when the process has none, and an already-set variable wins over it.
+    process.env['AUDIT_INTEGRITY_KEY'] = 'x'.repeat(31);
     try {
-      assert.throws(
-        () => createApp(undefined, { credentialsFile: { path: credentialsPath } }),
+      await assert.rejects(
+        createApp(undefined, { credentialsFile: { path: credentialsPath } }).start(),
         refused,
       );
     } finally {
-      if (saved !== undefined) process.env['AUDIT_INTEGRITY_KEY'] = saved;
+      if (saved === undefined) delete process.env['AUDIT_INTEGRITY_KEY'];
+      else process.env['AUDIT_INTEGRITY_KEY'] = saved;
+    }
+  });
+
+  it('accepts one bare email address and refuses a list or a display name', async () => {
+    for (const email of ['x@y.com, blocked@example.com', 'Name <blocked@example.com>']) {
+      const response = await call('/accounts/sign-up', {
+        method: 'POST',
+        body: { email, password: PASSWORD },
+      });
+      assert.equal(response.statusCode, 400, `${email}: ${response.body ?? ''}`);
+    }
+
+    // The same Email rule guards every other route an address enters.
+    const cases: readonly (readonly [string, Record<string, unknown>])[] = [
+      ['/accounts/sign-in', { email: 'x@y.com, blocked@example.com', password: PASSWORD }],
+      ['/accounts/forgot-password', { email: 'Name <blocked@example.com>' }],
+      ['/token', { email: 'x@y.com, blocked@example.com', password: PASSWORD }],
+    ];
+    for (const [url, body] of cases) {
+      const response = await call(url, { method: 'POST', body });
+      assert.equal(response.statusCode, 400, `${url}: ${response.body ?? ''}`);
+    }
+  });
+
+  it('rate-limits the password routes and answers 429 with Retry-After', async () => {
+    const limited = await createTestApp({
+      app: createApp(undefined, {
+        credentialsFile: { path: credentialsPath },
+        auditIntegrityKey: auditKey,
+        // One budget shared by the four routes; two requests exhaust it.
+        rateLimit: { max: 2, windowMs: 60_000 },
+      }),
+    });
+    try {
+      for (let index = 0; index < 2; index++) {
+        const allowed = await limited.inject({
+          method: 'POST',
+          url: '/accounts/forgot-password',
+          body: { email: 'nobody@example.com' },
+        });
+        assert.equal(allowed.statusCode, 202, allowed.body ?? '');
+      }
+      const refused = await limited.inject({
+        method: 'POST',
+        url: '/accounts/forgot-password',
+        body: { email: 'nobody@example.com' },
+      });
+      assert.equal(refused.statusCode, 429, refused.body ?? '');
+      assert.match(refused.headers.get('retry-after') ?? '', /^\d+$/);
+    } finally {
+      await limited.stop();
     }
   });
 

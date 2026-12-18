@@ -36,7 +36,8 @@ overwrites the same object instead of adding another; without one the app mints 
   `active` with progress, then `completed` with its result - or `failed` with `JobTimeoutError`.
 - **Completion events.** A finished import publishes `imports.completed` and a reminder with
   `delayMs` on the memory broker. The digest worker consumes completions with `subscribeBatch`
-  (`maxSize: 5`) and writes one digest per batch.
+  (`maxSize: 5`, `maxWaitMs: 60_000`) and writes one digest per batch: up to five completions, or
+  what arrived within a minute, whichever comes first.
 - **Notification inbox.** A finished import sends a notification through a `store` channel, so
   `GET /inbox` lists it for its owner and `POST /inbox/read` marks it read. The store is scoped by
   recipient: marking another user's id changes nothing.
