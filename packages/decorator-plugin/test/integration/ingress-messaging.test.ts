@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CAPABILITIES } from '@setu-ts/common';
-import type { IMessageBroker } from '@setu-ts/common';
+import type {
+  IInboxStore,
+  IMessageBroker,
+  IServiceRegistry,
+  RegistryFactory,
+} from '@setu-ts/common';
+import { createDatabaseInboxStore, DatabasePlugin } from '@setu-ts/database-plugin';
+import type { IDatabaseService, IUnitOfWork } from '@setu-ts/database-plugin';
 import { createApplication } from '@setu-ts/kernel';
 import {
   RemoteHandlerError,
@@ -10,6 +17,7 @@ import {
   publishIntegrationEvent,
 } from '@setu-ts/messaging-plugin';
 import { RuntimePlugin } from '@setu-ts/runtime';
+import { SchedulerPlugin } from '@setu-ts/scheduler-plugin';
 
 import {
   DecoratorPlugin,
@@ -121,9 +129,9 @@ describe('decorated messaging ingress through the real in-memory broker', () => 
       plugins: [RuntimePlugin(), MessagingPlugin(), DecoratorPlugin({ ingress: [Pricing] })],
     });
     try {
-      const started = app.start();
-      await expect(started).rejects.toBeInstanceOf(TypeError);
-      await expect(started).rejects.toThrow(/Pricing\.quote uses @UseIngressBehaviors/);
+      await expect(app.start()).rejects.toThrow(
+        'Pricing.quote uses @UseIngressBehaviors, but its decorated ingress does not support IIngressBehavior. No ingress behaviours run on a responder',
+      );
     } finally {
       await app.stop();
     }
@@ -200,14 +208,22 @@ describe('decorated messaging ingress through the real in-memory broker', () => 
   });
 
   it('runs an ingress behaviour around the batch with kind messaging-batch', async () => {
-    const seen: { readonly kind: string; readonly payloadLength: number }[] = [];
+    const seen: {
+      readonly kind: string;
+      readonly payloadLength: number;
+      readonly consumer: string | undefined;
+    }[] = [];
     let handlerRan = false;
     class Ingest {
-      @SubscribeBatch('ingest.behaved', { maxSize: 2 })
+      @SubscribeBatch('ingest.behaved', { maxSize: 2, queue: 'ingest-workers' })
       @UseIngressBehaviors({
         handle: (context, next) => {
           const payload = context.payload as readonly unknown[];
-          seen.push({ kind: context.kind, payloadLength: payload.length });
+          seen.push({
+            kind: context.kind,
+            payloadLength: payload.length,
+            consumer: context.consumer,
+          });
           return next();
         },
       })
@@ -225,7 +241,9 @@ describe('decorated messaging ingress through the real in-memory broker', () => 
       await broker.publish('ingest.behaved', { id: 1 });
       await broker.publish('ingest.behaved', { id: 2 });
       await until(() => seen.length === 1, 'the batch behaviour');
-      expect(seen).toEqual([{ kind: 'messaging-batch', payloadLength: 2 }]);
+      expect(seen).toEqual([
+        { kind: 'messaging-batch', payloadLength: 2, consumer: 'ingest-workers' },
+      ]);
       expect(handlerRan).toBe(true);
     } finally {
       await app.stop();
@@ -384,6 +402,94 @@ describe('decorated messaging ingress through the real in-memory broker', () => 
       });
       await until(() => payloads.length === 1, 'the integration-event handler');
       expect(payloads).toEqual(['o-9']);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('delivers the INBOX form of onIntegrationEvent through @Subscription, inbox active first', async () => {
+    // The pin: the inbox store is VERIFIED (messaging-plugin's onInit) before
+    // the decorated method runs (DecoratorPlugin's onInit, which resolves the
+    // factory and subscribes). MessagingPlugin's priority (NORMAL) beats
+    // DecoratorPlugin's (LOW), and CAPABILITIES.MESSAGING sits in the
+    // decorator plugin's optionalDependencies.
+    const order: string[] = [];
+    const storeFactory = createDatabaseInboxStore();
+    // A delegating wrapper, not a prototype trick: the real store uses
+    // private fields, so every call must land on the built instance itself.
+    const store: RegistryFactory<IInboxStore> = (services: IServiceRegistry) => {
+      const built = storeFactory(services);
+      return {
+        find: (markerId) => built.find(markerId),
+        run: (marker, work) => built.run(marker, work),
+        recordFailure: (ids, update) => built.recordFailure(ids, update),
+        park: (marker) => built.park(marker),
+        parked: (limit) => built.parked(limit),
+        release: (ids, action, now) => built.release(ids, action, now),
+        stats: () => built.stats(),
+        purge: (before, limit) => built.purge(before, limit),
+        verify: () => {
+          order.push('inbox-verified');
+          return built.verify();
+        },
+      };
+    };
+
+    const peopleHired = defineIntegrationEvent<{ readonly personId: string }>({
+      type: 'people.hired',
+      version: 1,
+      topic: 'people.hired.v1',
+      parse: (value) => value as { readonly personId: string },
+    });
+    const payloads: string[] = [];
+    class Consumers {
+      @Subscription()
+      orders(): unknown {
+        order.push('subscription-produced');
+        return onIntegrationEvent(
+          peopleHired,
+          async (payload, _envelope, _metadata, uow: IUnitOfWork) => {
+            payloads.push(payload.personId);
+            await uow.getRepository<Record<string, unknown>>('Person').create({
+              id: payload.personId,
+            });
+          },
+          { inbox: { consumer: 'decorator-ingress' } },
+        );
+      }
+    }
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        SchedulerPlugin(),
+        DatabasePlugin({ type: 'memory' }),
+        MessagingPlugin({ inbox: { store } }),
+        DecoratorPlugin({ ingress: [Consumers] }),
+      ],
+    });
+    await app.start();
+    try {
+      expect(order).toEqual(['inbox-verified', 'subscription-produced']);
+      const broker = app.services.get<IMessageBroker>(CAPABILITIES.MESSAGING);
+      await publishIntegrationEvent(createFakeRuntime(), broker, peopleHired, {
+        personId: 'p-9',
+      });
+      await until(() => payloads.length === 1, 'the inbox-form handler');
+      expect(payloads).toEqual(['p-9']);
+      // The delivery went THROUGH the inbox: the store holds the processed
+      // marker, and the business write committed with it.
+      const markers = await app.services
+        .get<IDatabaseService>(CAPABILITIES.DATABASE)
+        .getRepository<Record<string, unknown>>('Inbox')
+        .findAll();
+      expect(markers).toHaveLength(1);
+      expect(markers[0]).toMatchObject({ consumer: 'decorator-ingress', status: 'processed' });
+      const people = await app.services
+        .get<IDatabaseService>(CAPABILITIES.DATABASE)
+        .getRepository<Record<string, unknown>>('Person')
+        .findAll();
+      expect(people).toHaveLength(1);
     } finally {
       await app.stop();
     }

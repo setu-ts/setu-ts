@@ -176,7 +176,7 @@ request-reply arm. At `onInit` it calls `broker.respond(topic, handler, options)
 return value (or the value its promise resolves to) is the reply the requesting caller receives, and
 a throw reaches the caller as the broker's remote-handler failure. No ingress behaviours run on a
 responder — `PipelinedBroker.respond` is deliberately unwrapped — so `@UseIngressBehaviors` on a
-`@Respond` method refuses `start()` with a `TypeError` naming the class and method.
+`@Respond` method refuses `start()` with an `Error` naming the class and method.
 
 ```typescript
 import { DecoratorPlugin, Respond } from '@setu-ts/decorator-plugin';

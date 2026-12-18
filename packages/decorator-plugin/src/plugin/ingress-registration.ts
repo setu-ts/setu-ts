@@ -10,6 +10,7 @@ import type {
   IQueryBus,
   IQueue,
   IScheduler,
+  ISubscription,
   IWebSocketService,
   GrpcServiceDefinition,
   IngressContext,
@@ -27,6 +28,7 @@ import {
   composeBehaviorChain,
   NO_ACKNOWLEDGEMENT,
   parseBatchSubscribeOptions,
+  resolveRegistryEntry,
 } from '@setu-ts/common';
 
 import { className } from '../internal.ts';
@@ -350,15 +352,20 @@ function ingressBehaviors(
       'websocket-close',
     ].includes(primary.kind)
   ) {
-    // A TypeError: the declaration itself is wrong — the decorator names a
-    // primary ingress whose lifecycle cannot run behaviours — so the same
-    // refusal a `@CommandHandler` (and every other unsupported kind) gets.
-    // `@Respond` is refused here on purpose: its responder RETURNS a value,
-    // and `PipelinedBroker.respond` deliberately forwards unwrapped, so
-    // behaviours would silently guard nothing.
-    throw new TypeError(
+    // The advice is per kind: for a CQRS handler the other decorator pair is
+    // the answer, while `@Respond` and `@Subscription` are refused because no
+    // ingress behaviour chain runs on them at all — a responder RETURNS the
+    // reply (the broker forwards it unwrapped), and a produced subscription is
+    // wrapped by the broker's plugin-level pipeline.
+    const advice =
+      primary?.kind === 'messaging-respond'
+        ? 'No ingress behaviours run on a responder: it returns the reply, and the broker forwards it unwrapped.'
+        : primary?.kind === 'subscription'
+          ? 'No ingress behaviours run on a produced subscription; use MessagingPlugin({ behaviors }) for the broker-level pipeline.'
+          : 'Use @UsePipelineBehaviors only on CQRS handlers.';
+    throw new Error(
       `${className(target)}.${handler} uses @UseIngressBehaviors, but its decorated ingress ` +
-        'does not support IIngressBehavior. Use @UsePipelineBehaviors only on CQRS handlers.',
+        `does not support IIngressBehavior. ${advice}`,
     );
   }
   return behaviors;
@@ -685,6 +692,33 @@ function queueOptionsWithJobEvents(
 }
 
 /**
+ * Warns once when a subscription declared with `fanOut: true` is not confirmed
+ * by the broker (`ISubscription.fanOut`) — one decorated method is one
+ * `broker.subscribe`/`subscribeBatch` call at registration, and support is
+ * read only from the committed `ISubscription.fanOut` marker. `@Subscribe`,
+ * `@SubscribeBatch` and `@Subscription` share this one helper and wording,
+ * matching the declarative `MessagingPlugin({ subscriptions })` path; a
+ * logger failure cannot change subscription startup.
+ */
+function warnUnconfirmedFanOut(
+  ctx: IPluginContext,
+  topic: string,
+  handler: string,
+  options: SubscribeOptions | undefined,
+  subscription: ISubscription,
+): void {
+  if (options?.fanOut !== true || subscription.fanOut === true) return;
+  try {
+    ctx.logger?.warn('@Subscribe fanOut subscription was not confirmed by the broker', {
+      topic,
+      handler,
+    });
+  } catch {
+    /* Diagnostics cannot change subscription startup. */
+  }
+}
+
+/**
  * The structural shape a `@Subscription` method must produce — declared here,
  * in this package, because messaging-plugin's `SubscriptionDefinition` cannot
  * be imported (no plugin imports another plugin). It is checked structurally
@@ -699,19 +733,16 @@ interface SubscriptionDefinitionLike {
   readonly options?: SubscribeOptions;
 }
 
-/** A factory form: called with the service registry at `onInit`. */
-type SubscriptionFactory = (services: IServiceRegistry) => unknown;
-
 /**
  * Reports whether a `@Subscription` method's return is a usable definition:
- * an object with a non-empty string `topic` and a function `handler`.
+ * an object with a non-blank string `topic` and a function `handler`.
  */
 function isSubscriptionDefinition(value: unknown): value is SubscriptionDefinitionLike {
   if (typeof value !== 'object' || value === null) return false;
   const candidate = value as { topic?: unknown; handler?: unknown };
   return (
     typeof candidate.topic === 'string' &&
-    candidate.topic.length > 0 &&
+    candidate.topic.trim().length > 0 &&
     typeof candidate.handler === 'function'
   );
 }
@@ -738,11 +769,17 @@ async function resolveSubscriptionDefinition(
   services: IServiceRegistry,
 ): Promise<SubscriptionDefinitionLike> {
   const produced: unknown = await method();
-  // The factory arm: `typeof` is the only signal a method-level return gives,
-  // so a function return is called with the registry and its product is what
-  // must be a definition.
+  // The factory arm goes through the ONE committed resolver, so a factory
+  // that throws refuses `start()` naming this class and method, with the
+  // original error as `cause` — the declarative path's rule.
   const definition: unknown =
-    typeof produced === 'function' ? await (produced as SubscriptionFactory)(services) : produced;
+    typeof produced === 'function'
+      ? await resolveRegistryEntry(
+          produced as (services: IServiceRegistry) => unknown,
+          services,
+          `${className(target)}.${handler} (@Subscription)`,
+        )
+      : produced;
   if (!isSubscriptionDefinition(definition)) {
     // The refused value is never echoed back: it is the developer's own
     // return, but the shape refusal is what names the fix.
@@ -770,12 +807,34 @@ export async function registerIngresses(
   // applications in one process each declare their own class for a shared
   // definition and both start; within one pass, two classes refuse.
   const grpcServiceOwners = new Map<unknown, Constructor>();
+  // The consumer identity a queue-less `@SubscribeBatch` envelope carries,
+  // built the way `PipelinedBroker.subscribeBatch` builds its: the broker's
+  // formula is `options.queue ?? subscription:<prefix>:<n>`, with a
+  // per-process prefix and a counter that advances only for queue-less
+  // subscriptions, so two subscribers on one topic never share an id.
+  const batchConsumerPrefix = ctx.runtime.uuid();
+  let batchConsumers = 0;
   for (const target of targets) {
     const entries = metadataStore.getIngress(target);
     if (entries.length === 0) continue;
 
     refuseMultiplePrimaryIngresses(target, entries);
     refuseHttpGuards(target, entries);
+    // Static decorator metadata, refused BEFORE the instance is constructed —
+    // the rule the gateway refusals above follow — so a configuration error
+    // never leaves an earlier subscription of this class, or of an earlier
+    // class in the pass, live and consuming.
+    for (const entry of entries) {
+      if (entry.kind !== 'messaging-respond' && entry.kind !== 'messaging-batch') continue;
+      if (entry.topic.trim() === '') {
+        throw new Error(
+          `${className(target)}.${entry.handler} declares a blank ` +
+            `${entry.kind === 'messaging-respond' ? '@Respond' : '@SubscribeBatch'} topic; ` +
+            'use a non-blank topic name.',
+        );
+      }
+      if (entry.kind === 'messaging-batch') parseBatchSubscribeOptions(entry.options);
+    }
     // Before the instance is constructed, so a refused gateway never runs its
     // constructor's side effects — the rule the lifecycle refusals follow.
     let gatewayEvents = new Map<string, string>();
@@ -954,16 +1013,13 @@ export async function registerIngresses(
             },
             entry.options,
           );
-          if (entry.options?.fanOut === true && subscription.fanOut !== true) {
-            try {
-              ctx.logger?.warn('@Subscribe fanOut subscription was not confirmed by the broker', {
-                topic: entry.topic,
-                handler: `${className(target)}.${entry.handler}`,
-              });
-            } catch {
-              /* Diagnostics cannot change subscription startup. */
-            }
-          }
+          warnUnconfirmedFanOut(
+            ctx,
+            entry.topic,
+            `${className(target)}.${entry.handler}`,
+            entry.options,
+            subscription,
+          );
           break;
         }
         case 'messaging-respond': {
@@ -999,11 +1055,12 @@ export async function registerIngresses(
             throw new BatchConsumptionUnsupportedError('configured');
           }
           const behaviors = ingressBehaviors(entries, target, entry.handler);
-          // Validated with the ONE committed parser — the same call every
-          // broker's `subscribeBatch` makes — so the bounds hold for a fake or
-          // custom broker too, before anything subscribes.
-          parseBatchSubscribeOptions(entry.options);
-          await broker.subscribeBatch(
+          // The envelope's consumer is what `PipelinedBroker.subscribeBatch`
+          // carries: the subscription's `queue` when given, otherwise a
+          // per-subscription id unique to this process.
+          const consumer =
+            entry.options?.queue ?? `subscription:${batchConsumerPrefix}:${++batchConsumers}`;
+          const subscription = await broker.subscribeBatch(
             entry.topic,
             async (messages) => {
               await composeBehaviorChain(
@@ -1011,12 +1068,20 @@ export async function registerIngresses(
                   kind: 'messaging-batch',
                   name: entry.topic,
                   payload: messages,
+                  consumer,
                 },
                 behaviors,
                 async () => await method(messages),
               );
             },
             entry.options,
+          );
+          warnUnconfirmedFanOut(
+            ctx,
+            entry.topic,
+            `${className(target)}.${entry.handler}`,
+            entry.options,
+            subscription,
           );
           break;
         }
@@ -1034,7 +1099,18 @@ export async function registerIngresses(
             method,
             ctx.services,
           );
-          await broker.subscribe(definition.topic, definition.handler, definition.options);
+          const subscription = await broker.subscribe(
+            definition.topic,
+            definition.handler,
+            definition.options,
+          );
+          warnUnconfirmedFanOut(
+            ctx,
+            definition.topic,
+            `${className(target)}.${entry.handler}`,
+            definition.options,
+            subscription,
+          );
           break;
         }
         case 'command': {

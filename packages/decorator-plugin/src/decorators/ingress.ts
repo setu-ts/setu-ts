@@ -221,7 +221,7 @@ export function Subscribe(topic: string, options?: SubscribeOptions): SetuMethod
  * NO ingress behaviours run on a responder: `PipelinedBroker.respond` is
  * deliberately unwrapped (M86 §3.12), because a responder RETURNS a value
  * where every ingress handler is void. `@UseIngressBehaviors` on a `@Respond`
- * method therefore refuses `start()` with a `TypeError` naming the class and
+ * method therefore refuses `start()` with an `Error` naming the class and
  * method. One primary ingress per method, like `@Subscribe`.
  *
  * @param topic - The request topic to respond on
@@ -260,15 +260,18 @@ export function Respond(topic: string, options?: SubscribeOptions): SetuMethodDe
  *
  * The bounds are validated with the committed `parseBatchSubscribeOptions` —
  * a `maxSize` outside 1–1000 or a `maxWaitMs` outside 1–60000 refuses
- * `start()`. A configured broker whose `subscribeBatch` is absent (the
- * optional method of `IMessageBroker`) refuses `start()` with a
- * `BatchConsumptionUnsupportedError` naming `configured`.
+ * `start()`, in the pre-pass, before any subscription of the class goes live.
+ * A blank (whitespace-only) topic refuses `start()` the same way, and a
+ * configured broker whose `subscribeBatch` is absent (the optional method of
+ * `IMessageBroker`) refuses `start()` with a `BatchConsumptionUnsupportedError`
+ * naming `configured`.
  *
  * `@UseIngressBehaviors` runs around the handler with an `IngressContext`
- * whose `kind` is `'messaging-batch'`, `name` the topic and `payload` the
- * delivered `BatchMessage` array — the same envelope
- * `PipelinedBroker.subscribeBatch` builds. Behaviours written for one message
- * (kind `'messaging'`) do not run on a batch.
+ * whose `kind` is `'messaging-batch'`, `name` the topic, `payload` the
+ * delivered `BatchMessage` array, and `consumer` the subscription's identity —
+ * the same envelope `PipelinedBroker.subscribeBatch` builds. Behaviours run
+ * for EVERY delivery and must branch on `kind` themselves: a behaviour written
+ * for one message (kind `'messaging'`) also sees `'messaging-batch'`.
  *
  * @param topic - Broker topic
  * @param options - Batch bounds (`maxSize`, `maxWaitMs`) and consumer-group
@@ -306,12 +309,13 @@ export function SubscribeBatch(
  *
  * - a subscription definition, `{ topic, handler, options? }` — the same
  *   shape the imperative `broker.subscribe` accepts; or
- * - a factory `(services: IServiceRegistry) => definition`, called with the
- *   service registry, so a handler that needs a resolved capability closes
- *   over it — for example the value of `onIntegrationEvent(...)` with an
- *   inbox.
+ * - a factory `(services: IServiceRegistry) => definition`, resolved through
+ *   the registry's committed `resolveRegistryEntry` — a factory that throws
+ *   refuses `start()` naming this class and method, with the original error
+ *   as `cause` — so a handler that needs a resolved capability closes over
+ *   it: for example the value of `onIntegrationEvent(...)` with an inbox.
  *
- * The definition shape is checked structurally at start: a non-empty string
+ * The definition shape is checked structurally at start: a non-blank string
  * `topic` and a function `handler` are required, and anything else —
  * including `undefined` — refuses `start()` with a `TypeError` naming the
  * class and method. The shape is declared in this package; it imports nothing
@@ -460,8 +464,9 @@ export function QueryHandler(type: string): SetuMethodDecorator {
 /**
  * Attaches non-HTTP ingress behaviours to one handler.
  *
- * This decorator is valid for queue, scheduler, messaging, and gateway handlers.
- * Event, command, and query handlers using it are refused at application startup.
+ * This decorator is valid for queue, scheduler, `@Subscribe`/`@SubscribeBatch`,
+ * and gateway handlers. Event, command, query, `@Respond`, and `@Subscription`
+ * handlers using it are refused at application startup.
  *
  * @param behaviors - Behaviours to run around the decorated handler
  * @returns A standard method decorator

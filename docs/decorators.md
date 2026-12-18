@@ -155,7 +155,8 @@ routes and the gateway declares its own handshake guards.
 Register the provider plugins that a class uses (`QueuePlugin`, `SchedulerPlugin`, `EventsPlugin`,
 `MessagingPlugin`, `WebSocketPlugin`, or `CqrsPlugin`) alongside the decorator plugin:
 `DecoratorPlugin({ ingress: [BackgroundWork, UpdatesGateway] })`. `@UseIngressBehaviors(...)` wraps
-queue, scheduler, messaging, and WebSocket handlers; `@UsePipelineBehaviors(...)` wraps only command
+queue, scheduler, `@Subscribe`/`@SubscribeBatch`, and WebSocket handlers; `@Respond` and
+`@Subscription` methods are refused at startup, and `@UsePipelineBehaviors(...)` wraps only command
 and query handlers. The decorators are deliberately separate because the two public behavior
 contracts take different contexts. Domain events receive no ingress-behavior wrapper.
 

@@ -342,13 +342,14 @@ All notable changes to this project are documented here. The format follows
 - **decorator-plugin** (#PENDING) — `@Respond(topic, options?)` registers a request-reply responder
   through `broker.respond`; the method's return value is the reply the requesting caller receives.
   No ingress behaviours run on a responder, and `@UseIngressBehaviors` on one refuses `start()` with
-  a `TypeError`.
+  an `Error`.
 - **decorator-plugin** (#PENDING) — `@SubscribeBatch(topic, options?)` delivers `BatchMessage`
   arrays to a batch consumer through `broker.subscribeBatch`, refusing a configured broker without
-  it with `BatchConsumptionUnsupportedError`; behaviours see kind `messaging-batch`.
+  it with `BatchConsumptionUnsupportedError`; behaviours see kind `messaging-batch` with the
+  subscription's `consumer`, and must branch on `kind`.
 - **decorator-plugin** (#PENDING) — `@Subscription()` subscribes the definition — or
   `(services) => definition` factory, e.g. `onIntegrationEvent` with an inbox — that the method
-  returns through `broker.subscribe`; a malformed return refuses `start()` with a `TypeError`.
+  returns through `broker.subscribe`; a malformed return or a throwing factory refuses `start()`.
 - **kernel** (M150, !37) — `VersioningStrategy` selects URI, header or media-type versioning.
 - **cli, openapi-plugin** (M150, !37) — `getDocument` and `apiVersion` support named per-version
   documents. Select a document with `setu client --document`.
