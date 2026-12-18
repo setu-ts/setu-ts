@@ -10,6 +10,7 @@
 import '../metadata/symbol-metadata.ts';
 
 import type {
+  BatchSubscribeOptions,
   CronScheduleOptions,
   IIngressBehavior,
   IPipelineBehavior,
@@ -206,6 +207,140 @@ export function Subscribe(topic: string, options?: SubscribeOptions): SetuMethod
       topic,
       ...(options !== undefined ? { options } : {}),
     });
+  });
+}
+
+/**
+ * Registers the method as the responder for a request topic — the brokered
+ * request-reply arm (`IMessageBroker.request` / `IMessageBroker.respond`). At
+ * `onInit` the plugin calls `broker.respond(topic, handler, options)`; the
+ * method's return value — or the value its promise resolves to — is the reply
+ * the requesting caller receives, and a throw reaches the caller as the
+ * broker's remote-handler failure.
+ *
+ * NO ingress behaviours run on a responder: `PipelinedBroker.respond` is
+ * deliberately unwrapped (M86 §3.12), because a responder RETURNS a value
+ * where every ingress handler is void. `@UseIngressBehaviors` on a `@Respond`
+ * method therefore refuses `start()` with a `TypeError` naming the class and
+ * method. One primary ingress per method, like `@Subscribe`.
+ *
+ * @param topic - The request topic to respond on
+ * @param options - Consumer-group options; pass `queue` to load-balance
+ *   requests across competing responders
+ * @returns A standard method decorator
+ * @example
+ * ```typescript
+ * class Pricing {
+ *   @Respond('pricing.quote')
+ *   quote(request: { readonly sku: string }): { readonly cents: number } {
+ *     return { cents: 4250 };
+ *   }
+ * }
+ * ```
+ * @since 0.14.0
+ */
+export function Respond(topic: string, options?: SubscribeOptions): SetuMethodDecorator {
+  return methodDecorator((store, target, handler) => {
+    store.addIngress(target, {
+      kind: 'messaging-respond',
+      handler,
+      topic,
+      ...(options !== undefined ? { options } : {}),
+    });
+  });
+}
+
+/**
+ * Subscribes a method to a broker topic in batches. At `onInit` the plugin
+ * calls `broker.subscribeBatch(topic, handler, options)` and the method
+ * receives `readonly BatchMessage<T>[]` — at least one and at most
+ * `options.maxSize` messages, in delivery order. Resolving the method
+ * acknowledges the batch; throwing fails every message through the broker's
+ * own retry and dead-letter path.
+ *
+ * The bounds are validated with the committed `parseBatchSubscribeOptions` —
+ * a `maxSize` outside 1–1000 or a `maxWaitMs` outside 1–60000 refuses
+ * `start()`. A configured broker whose `subscribeBatch` is absent (the
+ * optional method of `IMessageBroker`) refuses `start()` with a
+ * `BatchConsumptionUnsupportedError` naming `configured`.
+ *
+ * `@UseIngressBehaviors` runs around the handler with an `IngressContext`
+ * whose `kind` is `'messaging-batch'`, `name` the topic and `payload` the
+ * delivered `BatchMessage` array — the same envelope
+ * `PipelinedBroker.subscribeBatch` builds. Behaviours written for one message
+ * (kind `'messaging'`) do not run on a batch.
+ *
+ * @param topic - Broker topic
+ * @param options - Batch bounds (`maxSize`, `maxWaitMs`) and consumer-group
+ *   options
+ * @returns A standard method decorator
+ * @example
+ * ```typescript
+ * class Ingest {
+ *   @SubscribeBatch('ingest.events', { maxSize: 100 })
+ *   handle(messages: readonly { readonly message: { readonly id: string } }[]): void {
+ *     for (const delivered of messages) store(delivered.message.id);
+ *   }
+ * }
+ * ```
+ * @since 0.14.0
+ */
+export function SubscribeBatch(
+  topic: string,
+  options?: BatchSubscribeOptions,
+): SetuMethodDecorator {
+  return methodDecorator((store, target, handler) => {
+    store.addIngress(target, {
+      kind: 'messaging-batch',
+      handler,
+      topic,
+      ...(options !== undefined ? { options } : {}),
+    });
+  });
+}
+
+/**
+ * Subscribes through a method that PRODUCES the subscription. At `onInit` the
+ * plugin calls the method once — with no arguments — and passes its return to
+ * `broker.subscribe(topic, handler, options)`:
+ *
+ * - a subscription definition, `{ topic, handler, options? }` — the same
+ *   shape the imperative `broker.subscribe` accepts; or
+ * - a factory `(services: IServiceRegistry) => definition`, called with the
+ *   service registry, so a handler that needs a resolved capability closes
+ *   over it — for example the value of `onIntegrationEvent(...)` with an
+ *   inbox.
+ *
+ * The definition shape is checked structurally at start: a non-empty string
+ * `topic` and a function `handler` are required, and anything else —
+ * including `undefined` — refuses `start()` with a `TypeError` naming the
+ * class and method. The shape is declared in this package; it imports nothing
+ * from the messaging plugin.
+ *
+ * The method takes no arguments. One primary ingress per method, and no
+ * ingress behaviours of its own: the broker's plugin-level pipeline already
+ * wraps every subscription it registers.
+ *
+ * @returns A standard method decorator
+ * @example
+ * ```typescript
+ * class Consumers {
+ *   @Subscription()
+ *   orders(): { readonly topic: string; readonly handler: (message: unknown) => void } {
+ *     return {
+ *       topic: 'orders.created',
+ *       handler: (message: unknown) => {
+ *         provision(message as { readonly id: string });
+ *       },
+ *     };
+ *   }
+ * }
+ * ```
+ * @since 0.14.0
+ */
+export function Subscription(): SetuMethodDecorator {
+  return methodDecorator((store, target, handler) => {
+    store.addIngress(target, { kind: 'subscription', handler });
   });
 }
 

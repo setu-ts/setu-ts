@@ -129,7 +129,8 @@ const READMES: Readonly<Record<string, number>> = {
   // M110b: +1 for the Scoped roles (@ScopedRoles/@ScopedPermissions) example.
   // Data decorators: +1 for the @Transactional/@Cacheable/@CacheEvict example.
   // M149: +1 for the @OnJobEvent job-event handler example.
-  'packages/decorator-plugin/README.md': 11,
+  // Ingress messaging: +3 for the @Respond, @SubscribeBatch and @Subscription examples.
+  'packages/decorator-plugin/README.md': 14,
   // M92: the new package's README is born gated — usage, functional renderView,
   // the @Render decorator and the raw() opt-out.
   'packages/view-plugin/README.md': 6,

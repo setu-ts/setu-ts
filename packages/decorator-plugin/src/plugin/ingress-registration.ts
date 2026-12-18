@@ -13,12 +13,21 @@ import type {
   IWebSocketService,
   GrpcServiceDefinition,
   IngressContext,
+  IServiceRegistry,
   JobProgress,
+  MessageHandler,
   ProcessOptions,
+  SubscribeOptions,
   WebSocketEventHandler,
   WebSocketHandlers,
 } from '@setu-ts/common';
-import { CAPABILITIES, NO_ACKNOWLEDGEMENT, composeBehaviorChain } from '@setu-ts/common';
+import {
+  BatchConsumptionUnsupportedError,
+  CAPABILITIES,
+  composeBehaviorChain,
+  NO_ACKNOWLEDGEMENT,
+  parseBatchSubscribeOptions,
+} from '@setu-ts/common';
 
 import { className } from '../internal.ts';
 import type {
@@ -334,13 +343,20 @@ function ingressBehaviors(
       'scheduler-every',
       'scheduler-delay',
       'messaging',
+      'messaging-batch',
       'websocket-open',
       'websocket-message',
       'websocket-event',
       'websocket-close',
     ].includes(primary.kind)
   ) {
-    throw new Error(
+    // A TypeError: the declaration itself is wrong — the decorator names a
+    // primary ingress whose lifecycle cannot run behaviours — so the same
+    // refusal a `@CommandHandler` (and every other unsupported kind) gets.
+    // `@Respond` is refused here on purpose: its responder RETURNS a value,
+    // and `PipelinedBroker.respond` deliberately forwards unwrapped, so
+    // behaviours would silently guard nothing.
+    throw new TypeError(
       `${className(target)}.${handler} uses @UseIngressBehaviors, but its decorated ingress ` +
         'does not support IIngressBehavior. Use @UsePipelineBehaviors only on CQRS handlers.',
     );
@@ -669,6 +685,77 @@ function queueOptionsWithJobEvents(
 }
 
 /**
+ * The structural shape a `@Subscription` method must produce — declared here,
+ * in this package, because messaging-plugin's `SubscriptionDefinition` cannot
+ * be imported (no plugin imports another plugin). It is checked structurally
+ * at start, never by type.
+ */
+interface SubscriptionDefinitionLike {
+  /** The topic to subscribe to. */
+  readonly topic: string;
+  /** Invoked per delivered message. */
+  readonly handler: MessageHandler;
+  /** Consumer-group configuration, as the imperative `subscribe` accepts. */
+  readonly options?: SubscribeOptions;
+}
+
+/** A factory form: called with the service registry at `onInit`. */
+type SubscriptionFactory = (services: IServiceRegistry) => unknown;
+
+/**
+ * Reports whether a `@Subscription` method's return is a usable definition:
+ * an object with a non-empty string `topic` and a function `handler`.
+ */
+function isSubscriptionDefinition(value: unknown): value is SubscriptionDefinitionLike {
+  if (typeof value !== 'object' || value === null) return false;
+  const candidate = value as { topic?: unknown; handler?: unknown };
+  return (
+    typeof candidate.topic === 'string' &&
+    candidate.topic.length > 0 &&
+    typeof candidate.handler === 'function'
+  );
+}
+
+/**
+ * Resolves one `@Subscription` method into the definition it subscribes:
+ * calls the method once (with no arguments), calls a factory return with the
+ * service registry, and refuses — with a `TypeError` naming the class and
+ * method — anything that is not `{ topic, handler, options? }`.
+ *
+ * @param target - The decorated class
+ * @param handler - The decorated method name
+ * @param method - The bound method
+ * @param services - The plugin context's service registry, handed to a
+ *   factory return
+ * @returns The definition to pass to `broker.subscribe`
+ * @throws {TypeError} When the method (or its factory) produces neither a
+ *   definition nor a factory
+ */
+async function resolveSubscriptionDefinition(
+  target: Constructor,
+  handler: string,
+  method: Method,
+  services: IServiceRegistry,
+): Promise<SubscriptionDefinitionLike> {
+  const produced: unknown = await method();
+  // The factory arm: `typeof` is the only signal a method-level return gives,
+  // so a function return is called with the registry and its product is what
+  // must be a definition.
+  const definition: unknown =
+    typeof produced === 'function' ? await (produced as SubscriptionFactory)(services) : produced;
+  if (!isSubscriptionDefinition(definition)) {
+    // The refused value is never echoed back: it is the developer's own
+    // return, but the shape refusal is what names the fix.
+    throw new TypeError(
+      `${className(target)}.${handler} is decorated with @Subscription, which requires the ` +
+        'method to return a subscription definition ({ topic, handler, options? }) or a ' +
+        'factory (services) => definition; it returned neither.',
+    );
+  }
+  return definition;
+}
+
+/**
  * Registers the non-HTTP declarations of one explicit class list.
  *
  * This is intentionally a push pass: no ingress plugin reads decorator metadata,
@@ -877,6 +964,77 @@ export async function registerIngresses(
               /* Diagnostics cannot change subscription startup. */
             }
           }
+          break;
+        }
+        case 'messaging-respond': {
+          const broker = requireCapability<IMessageBroker>(
+            ctx,
+            CAPABILITIES.MESSAGING,
+            'MessagingPlugin',
+            target,
+            entry.handler,
+          );
+          // Forwarded UNWRAPPED on purpose: the responder RETURNS a value
+          // where ingress handlers are void, and `PipelinedBroker.respond`
+          // deliberately runs no chain in front of it (M86 §3.12). The
+          // method's return value — or its promise's resolution — is the
+          // reply, and a throw follows the broker's remote-handler failure
+          // path.
+          await broker.respond(
+            entry.topic,
+            async (message, metadata) => await method(message, metadata),
+            entry.options,
+          );
+          break;
+        }
+        case 'messaging-batch': {
+          const broker = requireCapability<IMessageBroker>(
+            ctx,
+            CAPABILITIES.MESSAGING,
+            'MessagingPlugin',
+            target,
+            entry.handler,
+          );
+          if (broker.subscribeBatch === undefined) {
+            throw new BatchConsumptionUnsupportedError('configured');
+          }
+          const behaviors = ingressBehaviors(entries, target, entry.handler);
+          // Validated with the ONE committed parser — the same call every
+          // broker's `subscribeBatch` makes — so the bounds hold for a fake or
+          // custom broker too, before anything subscribes.
+          parseBatchSubscribeOptions(entry.options);
+          await broker.subscribeBatch(
+            entry.topic,
+            async (messages) => {
+              await composeBehaviorChain(
+                {
+                  kind: 'messaging-batch',
+                  name: entry.topic,
+                  payload: messages,
+                },
+                behaviors,
+                async () => await method(messages),
+              );
+            },
+            entry.options,
+          );
+          break;
+        }
+        case 'subscription': {
+          const broker = requireCapability<IMessageBroker>(
+            ctx,
+            CAPABILITIES.MESSAGING,
+            'MessagingPlugin',
+            target,
+            entry.handler,
+          );
+          const definition = await resolveSubscriptionDefinition(
+            target,
+            entry.handler,
+            method,
+            ctx.services,
+          );
+          await broker.subscribe(definition.topic, definition.handler, definition.options);
           break;
         }
         case 'command': {

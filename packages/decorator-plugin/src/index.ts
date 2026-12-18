@@ -46,7 +46,10 @@ export {
   type OnJobEventType,
   Processor,
   QueryHandler,
+  Respond,
   Subscribe,
+  SubscribeBatch,
+  Subscription,
   UseIngressBehaviors,
   UsePipelineBehaviors,
 } from './decorators/ingress.ts';

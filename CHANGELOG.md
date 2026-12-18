@@ -339,6 +339,16 @@ All notable changes to this project are documented here. The format follows
   interceptors support decorated RPC registration and outgoing call hooks.
 - **decorator-plugin** (M150, !37) — `Retryable` applies the configured resilience retry policy to
   an asynchronous method.
+- **decorator-plugin** (#PENDING) — `@Respond(topic, options?)` registers a request-reply responder
+  through `broker.respond`; the method's return value is the reply the requesting caller receives.
+  No ingress behaviours run on a responder, and `@UseIngressBehaviors` on one refuses `start()` with
+  a `TypeError`.
+- **decorator-plugin** (#PENDING) — `@SubscribeBatch(topic, options?)` delivers `BatchMessage`
+  arrays to a batch consumer through `broker.subscribeBatch`, refusing a configured broker without
+  it with `BatchConsumptionUnsupportedError`; behaviours see kind `messaging-batch`.
+- **decorator-plugin** (#PENDING) — `@Subscription()` subscribes the definition — or
+  `(services) => definition` factory, e.g. `onIntegrationEvent` with an inbox — that the method
+  returns through `broker.subscribe`; a malformed return refuses `start()` with a `TypeError`.
 - **kernel** (M150, !37) — `VersioningStrategy` selects URI, header or media-type versioning.
 - **cli, openapi-plugin** (M150, !37) — `getDocument` and `apiVersion` support named per-version
   documents. Select a document with `setu client --document`.

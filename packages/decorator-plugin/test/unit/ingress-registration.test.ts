@@ -1,7 +1,9 @@
 import type { ContainerToken } from '@setu-ts/common';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { CAPABILITIES } from '@setu-ts/common';
+import { BatchConsumptionUnsupportedError, CAPABILITIES } from '@setu-ts/common';
 import type {
+  BatchMessage,
+  BatchSubscribeOptions,
   IContainer,
   IJob,
   ILogger,
@@ -29,7 +31,9 @@ import {
   OnMessage,
   OnOpen,
   Processor,
+  Respond,
   Subscribe,
+  SubscribeBatch,
   UseIngressBehaviors,
   UsePipelineBehaviors,
 } from '../../src/decorators/ingress.ts';
@@ -144,6 +148,31 @@ function websocketConnection(): IWebSocketConnection {
 interface RecordedSubscribe {
   readonly topic: string;
   readonly options: SubscribeOptions | undefined;
+}
+
+interface RecordedBatch {
+  readonly topic: string;
+  readonly handler: (messages: readonly BatchMessage<unknown>[]) => void | Promise<void>;
+  readonly options: BatchSubscribeOptions | undefined;
+}
+
+function batchBrokerDouble(recorded: RecordedBatch[]): IMessageBroker {
+  const base = brokerDouble(recorded, () => ({ unsubscribe: () => Promise.resolve() }));
+  return {
+    ...base,
+    subscribeBatch<T>(
+      topic: string,
+      handler: (messages: readonly BatchMessage<T>[]) => void | Promise<void>,
+      options?: BatchSubscribeOptions,
+    ) {
+      recorded.push({
+        topic,
+        handler: handler as (messages: readonly BatchMessage<unknown>[]) => void | Promise<void>,
+        options,
+      });
+      return Promise.resolve({ unsubscribe: () => Promise.resolve() });
+    },
+  };
 }
 
 function brokerDouble(
@@ -671,5 +700,73 @@ describe('non-HTTP ingress registration', () => {
     await hook?.fn();
 
     expect(recorded.map((entry) => entry.topic)).toEqual(['orders']);
+  });
+
+  it('registers a @SubscribeBatch method with its options and delivers the batch to it', async () => {
+    const received: number[] = [];
+    class Ingest {
+      @SubscribeBatch('ingest.events', { maxSize: 25, queue: 'ingest-workers' })
+      handle(messages: readonly { readonly message: { readonly id: number } }[]): void {
+        for (const entry of messages) {
+          received.push(entry.message.id);
+        }
+      }
+    }
+
+    const recorded: RecordedBatch[] = [];
+    const { ctx, lifecycleHooks } = createFakeContext();
+    ctx.services.register(CAPABILITIES.MESSAGING, batchBrokerDouble(recorded));
+    await DecoratorPlugin({ ingress: [Ingest] }).register(ctx);
+    const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
+    await hook?.fn();
+
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0].topic).toBe('ingest.events');
+    expect(recorded[0].options).toEqual({ maxSize: 25, queue: 'ingest-workers' });
+    await recorded[0].handler([
+      { message: { id: 1 }, metadata: { topic: 'ingest.events' } },
+      { message: { id: 2 }, metadata: { topic: 'ingest.events' } },
+    ]);
+    expect(received).toEqual([1, 2]);
+  });
+
+  it('refuses @SubscribeBatch when the configured broker has no subscribeBatch', async () => {
+    class Ingest {
+      @SubscribeBatch('ingest.events')
+      handle(_messages: readonly unknown[]): void {}
+    }
+
+    // `brokerDouble` implements only the per-message `subscribe`.
+    const { ctx, lifecycleHooks } = createFakeContext();
+    ctx.services.register(
+      CAPABILITIES.MESSAGING,
+      brokerDouble([], () => ({ unsubscribe: () => Promise.resolve() })),
+    );
+    await DecoratorPlugin({ ingress: [Ingest] }).register(ctx);
+    const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
+    await expect(hook?.fn()).rejects.toBeInstanceOf(BatchConsumptionUnsupportedError);
+    await expect(hook?.fn()).rejects.toThrow(
+      'The configured broker does not implement subscribeBatch; subscribe per message instead',
+    );
+  });
+
+  it('refuses @UseIngressBehaviors on a @Respond method with a TypeError', async () => {
+    class Pricing {
+      @Respond('pricing.behaved')
+      @UseIngressBehaviors({ handle: async (_context, next) => await next() })
+      quote(): void {}
+    }
+
+    const { ctx, lifecycleHooks } = createFakeContext();
+    ctx.services.register(
+      CAPABILITIES.MESSAGING,
+      brokerDouble([], () => ({ unsubscribe: () => Promise.resolve() })),
+    );
+    await DecoratorPlugin({ ingress: [Pricing] }).register(ctx);
+    const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
+    await expect(hook?.fn()).rejects.toBeInstanceOf(TypeError);
+    await expect(hook?.fn()).rejects.toThrow(
+      /Pricing\.quote uses @UseIngressBehaviors, but its decorated ingress does not support/,
+    );
   });
 });

@@ -169,6 +169,105 @@ for the same event all fail startup with an `Error` naming the class and method.
 `@OnJobEvent` on a class at compile time; from untyped JavaScript, a class-level use fails startup
 the same way.
 
+### Request-reply responders
+
+`@Respond(topic, options?)` registers the method as the responder for a request topic — the brokered
+request-reply arm. At `onInit` it calls `broker.respond(topic, handler, options)`; the method's
+return value (or the value its promise resolves to) is the reply the requesting caller receives, and
+a throw reaches the caller as the broker's remote-handler failure. No ingress behaviours run on a
+responder — `PipelinedBroker.respond` is deliberately unwrapped — so `@UseIngressBehaviors` on a
+`@Respond` method refuses `start()` with a `TypeError` naming the class and method.
+
+```typescript
+import { DecoratorPlugin, Respond } from '@setu-ts/decorator-plugin';
+import { MessagingPlugin } from '@setu-ts/messaging-plugin';
+
+class Pricing {
+  @Respond('pricing.quote', { queue: 'pricing-workers' })
+  quote(request: { readonly sku: string }): { readonly cents: number } {
+    return { cents: request.sku === 'tea' ? 4250 : 999 };
+  }
+}
+
+// A caller, from any service that resolves CAPABILITIES.MESSAGING:
+// const reply = await broker.request<{ readonly sku: string }, { readonly cents: number }>(
+//   'pricing.quote',
+//   { sku: 'tea' },
+// );
+
+app.register(MessagingPlugin());
+app.register(DecoratorPlugin({ ingress: [Pricing] }));
+```
+
+### Batch consumers
+
+`@SubscribeBatch(topic, options?)` delivers messages in batches: the method receives
+`readonly BatchMessage<T>[]` — at least one and at most `options.maxSize` messages, in delivery
+order. Resolving acknowledges the batch; throwing fails every message through the broker's own retry
+path. The bounds are validated with the committed `parseBatchSubscribeOptions`, and a configured
+broker without `subscribeBatch` refuses `start()` with a `BatchConsumptionUnsupportedError`.
+`@UseIngressBehaviors` runs around the handler with an envelope whose `kind` is `'messaging-batch'`
+and whose `payload` is the delivered array.
+
+```typescript
+import { DecoratorPlugin, SubscribeBatch } from '@setu-ts/decorator-plugin';
+import { MessagingPlugin } from '@setu-ts/messaging-plugin';
+
+const seen: string[] = [];
+
+class Ingest {
+  @SubscribeBatch('ingest.events', { maxSize: 100, maxWaitMs: 1000 })
+  handle(messages: readonly { readonly message: { readonly id: string } }[]): void {
+    for (const delivered of messages) {
+      seen.push(delivered.message.id);
+    }
+  }
+}
+
+app.register(MessagingPlugin());
+app.register(DecoratorPlugin({ ingress: [Ingest] }));
+```
+
+### Produced subscriptions
+
+`@Subscription()` goes on a method that takes no arguments and returns a subscription definition
+(`{ topic, handler, options? }`) or a factory `(services: IServiceRegistry) => definition` — for
+example the value of `onIntegrationEvent(...)`, whose inbox form binds the inbox store out of the
+registry. At `onInit` the plugin calls the method once, calls a factory return with the service
+registry, and passes the result to `broker.subscribe(topic, handler, options)`. A return that is
+neither — a blank topic, a non-function handler, `undefined` — refuses `start()` with a `TypeError`
+naming the class and method.
+
+```typescript
+import { DecoratorPlugin, Subscription } from '@setu-ts/decorator-plugin';
+import {
+  defineIntegrationEvent,
+  MessagingPlugin,
+  onIntegrationEvent,
+} from '@setu-ts/messaging-plugin';
+
+const orderPlaced = defineIntegrationEvent<{ readonly orderId: string }>({
+  type: 'orders.placed',
+  version: 1,
+  topic: 'orders.placed.v1',
+  parse: (value) => value as { readonly orderId: string },
+});
+
+const handled: string[] = [];
+
+class Consumers {
+  @Subscription()
+  orders() {
+    return onIntegrationEvent(orderPlaced, async (payload) => {
+      handled.push(payload.orderId);
+    });
+  }
+}
+
+app.register(MessagingPlugin());
+app.register(DecoratorPlugin({ ingress: [Consumers] }));
+```
+
 ## Validation is enforced
 
 `@ValidateBody(schema)` (and `@ValidateQuery` / `@ValidateParams`) do not merely describe a route
@@ -452,7 +551,8 @@ refusals.
   class `@Inject`s one by its (string) token. With `DiPlugin` the entry is a container provider;
   without it the factory runs once against the service registry, with string tokens only
 - **Non-HTTP ingress** — `@Processor`, `@Cron`, `@Every`, `@Delay`, `@OnEvent`, `@Subscribe`,
-  `@CommandHandler`, `@QueryHandler`, `@Gateway` (+ `@OnOpen`/`@OnMessage`/`@OnClose`)
+  `@Respond`, `@SubscribeBatch`, `@Subscription`, `@CommandHandler`, `@QueryHandler`, `@Gateway` (+
+  `@OnOpen`/`@OnMessage`/`@OnClose`)
 - **Injection** — `@Injectable`, `@Inject`, `@Optional`
 - **Security** — `@Roles`, `@Permissions` (enforced — see below), `@Public` (unrestricted OpenAPI
   marking)
@@ -709,6 +809,7 @@ operation and a caller signal.
 | `RequirePolicy`               | function  |
 | `resolveParameter`            | function  |
 | `resolveParameters`           | function  |
+| `Respond`                     | function  |
 | `ResponseHeader`              | function  |
 | `Retryable`                   | function  |
 | `Roles`                       | function  |
@@ -717,6 +818,8 @@ operation and a caller signal.
 | `ScopedRoles`                 | function  |
 | `Service`                     | function  |
 | `Subscribe`                   | function  |
+| `SubscribeBatch`              | function  |
+| `Subscription`                | function  |
 | `Transactional`               | function  |
 | `UseFilters`                  | function  |
 | `UseGuards`                   | function  |
