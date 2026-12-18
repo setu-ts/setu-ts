@@ -13970,7 +13970,11 @@ HTTP member and a gRPC member still reach each other over HTTP through the disco
 Both live in a CLI-owned `src/transport/index.ts` per member, which exports `runtimeOptions()`
 (always: `{ http2: true }` for a member that serves gRPC, `{}` otherwise; since 0.13.0),
 `messagingOptions()` and `queueOptions()` (where the member registers those plugins),
-`transportPlugins()`, and on a full-stack member `csrfExclusions()`. The member's `setu.config.ts`
+`transportPlugins(options)` on every member (since 0.14.0: on a member that serves or calls gRPC the
+`grpc` entry merges the config's `GrpcPlugin` options — without `serve` — over the generated ones;
+on a member without gRPC a `grpc` option throws a `TypeError` at start naming the member and
+`setu.config.ts`, so a stale option left by a switch is answered loudly rather than failing the
+member's type-check), and on a full-stack member `csrfExclusions()`. The member's `setu.config.ts`
 calls these, so it reads the same on every broker and style, and `setu workspace broker <name>` /
 `setu workspace rpc <member> <style>` change either one by regenerating the module and the manifest
 (a broker change also regenerates the Dockerfile, `.dockerignore`, Compose, Kubernetes and the

@@ -97,13 +97,13 @@ describe('the transport module', () => {
           expect(module.includes('export function queueOptions(')).toBe(shape.queue);
           expect(module.includes('export function csrfExclusions(')).toBe(shape.csrf);
           // The options parameter — and with it the `TransportOptions` export —
-          // belongs to a module that renders a `GrpcPlugin` call; a member that
-          // neither serves nor calls gRPC keeps the plain signature.
+          // exists on EVERY member: the config's call keeps its shape across a
+          // switch, and a `grpc` option on a member without gRPC throws at
+          // start instead of failing that member's type-check.
           expect(module).toContain(
-            rpc === 'grpc'
-              ? 'export function transportPlugins(options: TransportOptions = {}): readonly IPlugin[] {'
-              : 'export function transportPlugins(): readonly IPlugin[] {',
+            'export function transportPlugins(options: TransportOptions = {}): readonly IPlugin[] {',
           );
+          expect(module).toContain('export interface TransportOptions {');
           // No module-scope read: every environment or config access is inside
           // a function body, so importing the config for `setu commands` reads
           // nothing.
@@ -216,7 +216,7 @@ describe('the transport module', () => {
     expect(grpc).not.toContain('basePath');
     expect(grpc).not.toContain('mounted under');
     const http = renderTransportModule(input({ host: 'app-factory' }));
-    expect(http).not.toContain('GrpcPlugin');
+    expect(http).not.toContain('GrpcPlugin(');
     expect(http).toContain('export function csrfExclusions(): readonly RegExp[] {\n  return [];');
   });
 
@@ -397,10 +397,13 @@ describe('the transport module — per-client gRPC options', () => {
   });
 
   // The neither-serves-nor-calls case keeps the exact text it had before the
-  // options parameter existed: no `TransportOptions`, no spread, the plain
-  // signature and `return []`. The fixtures are the renders captured from the
-  // renderer before the change, so byte-identity is the pin.
-  it('renders the neither-serves-nor-calls module byte-identically, with no TransportOptions', () => {
+  // D15: a member that neither serves nor calls gRPC keeps the SAME call shape
+  // as a gRPC member — `transportPlugins(options: TransportOptions = {})` with
+  // a `TransportOptions` export — so a config that passes `{ grpc: … }` still
+  // compiles and is refused at start, not at the member's type-check. The
+  // fixtures are the renders captured from THIS renderer, and byte-identity
+  // between two renders is the CLI-ownership pin.
+  it('renders the neither-serves-nor-calls module byte-identically, with the options shape', () => {
     for (const host of ['plugin-list', 'app-factory'] as const) {
       const module = renderTransportModule(input({ host }));
       const fixture = readFileSync(
@@ -408,10 +411,17 @@ describe('the transport module — per-client gRPC options', () => {
         'utf8',
       );
       expect(module).toBe(fixture);
-      expect(module).toContain('export function transportPlugins(): readonly IPlugin[] {');
+      expect(renderTransportModule(input({ host }))).toBe(module);
+      expect(module).toContain('export interface TransportOptions {');
+      expect(module).toContain(
+        'export function transportPlugins(options: TransportOptions = {}): readonly IPlugin[] {',
+      );
+      expect(module).toContain('if (options.grpc !== undefined)');
+      // Loose type, no plugin import, and no rendered `GrpcPlugin` call.
+      expect(module).toContain('readonly grpc?: Readonly<Record<string, unknown>>;');
+      expect(module).not.toContain("from '@setu-ts/grpc-plugin'");
+      expect(module).not.toContain('GrpcPlugin(');
       expect(module).toContain('  return [];');
-      expect(module).not.toContain('TransportOptions');
-      expect(module).not.toContain('GrpcPlugin');
     }
   });
 });

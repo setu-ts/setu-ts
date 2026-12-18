@@ -117,23 +117,18 @@ calls are the same on every broker and style, so changing either regenerates the
 the config alone.
 
 Per-client gRPC options go in the config, not the module, for the same reason: `setu sync` rewrites
-the module, so an interceptor written into it would be lost on the next sync. While the member
-serves gRPC or calls a gRPC target — and only then — `transportPlugins()` takes `{ grpc }`:
-`GrpcPlugin` options without `serve`, merged over the generated ones, with `clients` merged per
-target. The config passes them where sync never looks:
+the module, so an interceptor written into it would be lost on the next sync. `transportPlugins()`
+takes `{ grpc }` on EVERY member — the parameter never changes shape, so a config that passes
+options keeps compiling across a switch. On a member that serves or calls gRPC, the `grpc` entry
+holds `GrpcPlugin` options without `serve`, merged over the generated ones, with `clients` merged
+per target; the config passes them where sync never looks:
 `...transportPlugins({ grpc: { clients: { billing: { interceptors: [log] } } } })`. `serve` is not
-among them: `setu workspace rpc` owns whether a member serves gRPC. A member that neither serves nor
-calls gRPC gets a zero-parameter `transportPlugins()`, so `setu workspace rpc` refuses to switch a
-member off gRPC — or to take a caller's last gRPC target away — while anything it would leave behind
-still passes options. The check reads the config's parse tree and fails closed: any
-`transportPlugins` reference it cannot follow (an aliased binding kept in a `const`, a dynamic
-import, a computed member), or a config it cannot parse, refuses as much as a call that passes
-options does, and so does any other `src/**` file that mentions `transportPlugins` at all. The
-refusal names the file and line and asks to remove the argument from the `transportPlugins()` call —
-the config must keep reading its transport module. `--force` overrides these refusals. Existing
-members get the parameter on their next `setu sync` when their wiring has it; calling
-`GrpcPlugin(...)` a second time in the config still throws `Duplicate plugin name`, so this
-parameter is the way.
+among them: `setu workspace rpc` owns whether a member serves gRPC. On a member that neither serves
+nor calls gRPC the generated module registers no `GrpcPlugin`, so a `grpc` option throws a
+`TypeError` at start — naming the member and `setu.config.ts` — and a stale option left by a switch
+is answered loudly when the member starts, not by failing its type-check. Existing members get the
+parameter on their next `setu sync`; calling `GrpcPlugin(...)` a second time in the config still
+throws `Duplicate plugin name`, so this parameter is the way.
 
 ```bash
 setu workspace broker redis                     # every member, Dockerfile, Compose, k8s, README section

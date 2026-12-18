@@ -1152,18 +1152,18 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - **cli** (#PENDING) — `setu commands`, plugin commands and `setu client` load the project's dotenv
-  files — the configuration's `envFilePath` paths in order, or `.env` when it declares none; none on
-  Workers or on a Deno project that declares no dotenv file — before booting; a shell value wins and
-  an earlier declared file beats a later one
+  files — the config's `envFilePath` paths in order, or `.env`; none on Workers or a Deno project
+  without one; a shell value wins, an earlier file beats a later one, and a file the CLI refuses to
+  read is named on stderr and skipped
 - **common, resilience-plugin, grpc-plugin** (#PENDING) — gRPC client errors carry a retry hint
   (`RETRY_HINT`, `RetryHint`, `withRetryHint`, `retryHintOf` in `@setu-ts/common`), and the default
   retry predicate reads it first, so a gRPC caller fault such as `NOT_FOUND` is no longer repeated
   like a transient `UNAVAILABLE`
   ([upgrade step](docs/upgrading.md#grpc-client-errors-stop-the-default-retry-retryon)).
-- **cli** (#PENDING) — While a member serves or calls gRPC, its `transportPlugins()` takes
-  `{ grpc }`: the config's `GrpcPlugin` options (without `serve`) merge over the generated ones.
-  Unless `--force`, `setu workspace rpc` refuses to switch a member off gRPC, or a caller off its
-  last target, while its config passes options or cannot be parsed to check.
+- **cli** (#PENDING) — Every member's `transportPlugins()` takes `{ grpc }`: on a member that serves
+  or calls gRPC the config's `GrpcPlugin` options (without `serve`) merge over the generated ones;
+  without gRPC a `grpc` option throws a `TypeError` at start naming `setu.config.ts`, so
+  `setu workspace rpc` switches freely. Run `setu sync` to pick the parameter up.
 - **auth-plugin, session-plugin** (#PENDING) — Tokens read canonical base64url only: `+`, `/`, `=`
   padding or a non-zero spare bit is refused like a tampered token — signed values, every JWT
   segment (own `JwtService`, outside issuers, `jwt.decode()`), refresh tokens and session cookies

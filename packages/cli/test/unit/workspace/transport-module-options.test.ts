@@ -89,6 +89,9 @@ describe('the rendered transport module, imported for real', () => {
   const caller = () =>
     renderModule(input({ grpcTargets: ['billing'] }), 'transport-options-caller');
   const serving = () => renderModule(input({ rpc: 'grpc' }), 'transport-options-serving');
+  // D15: a member that neither serves nor calls gRPC keeps the SAME call shape,
+  // so a config that passes `{ grpc: … }` compiles — and is refused at start.
+  const plain = () => renderModule(input(), 'transport-options-plain');
 
   it('passes the config plugin-wide clientInterceptors to GrpcPlugin', async () => {
     const module = await caller();
@@ -169,6 +172,28 @@ describe('the rendered transport module, imported for real', () => {
         grpc: { serve: true, services: [{ definition: null }] } as never,
       }),
     ).toThrow(/serve: false serves nothing/);
+  });
+
+  it('refuses a grpc option on a member that neither serves nor calls gRPC', async () => {
+    const module = await plain();
+    // No options: the member registers no plugin, exactly as before D15.
+    expect(module.transportPlugins()).toEqual([]);
+    // A `grpc` option compiles against the loose type and throws at start:
+    // the message names the option and the file the developer removes it from.
+    expect(() => module.transportPlugins({ grpc: {} })).toThrow(TypeError);
+    expect(() => module.transportPlugins({ grpc: {} })).toThrow(/grpc/);
+    expect(() => module.transportPlugins({ grpc: {} })).toThrow(/setu\.config\.ts/);
+    expect(() => module.transportPlugins({ grpc: { clientInterceptors: [] } })).toThrow(
+      /does not use gRPC/,
+    );
+    // The refusal is the module's own, not `GrpcPlugin`'s: the fixture imports
+    // no gRPC plugin at all, so a bad interceptor never reaches a factory.
+    const source = await readFile(
+      join(import.meta.dirname, 'transport-options-plain.fixture.ts'),
+      'utf8',
+    );
+    expect(source).not.toContain("from '@setu-ts/grpc-plugin'");
+    expect(source).toContain('if (options.grpc !== undefined)');
   });
 });
 

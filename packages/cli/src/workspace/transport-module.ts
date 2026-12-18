@@ -404,11 +404,41 @@ export function ${TRANSPORT_EXPORTS.runtime}(): RuntimeOptions {
     ...(grpc === undefined
       ? [
           `/**
+ * What this member's config may pass to \`transportPlugins()\`. This member
+ * neither serves nor calls gRPC, so a \`grpc\` option here is refused at start.
+ *
+ * The type is deliberately loose — it imports nothing from
+ * \`@setu-ts/grpc-plugin\`, which this member does not depend on — and a
+ * config's \`grpc\` entry compiles against it, then throws when the member
+ * starts.
+ *
+ * @since 0.14.0
+ */
+export interface TransportOptions {
+  /**
+   * Not accepted by this member: it registers no \`GrpcPlugin\`, so a \`grpc\`
+   * option passed to \`transportPlugins()\` throws a \`TypeError\` at start
+   * naming \`setu.config.ts\`.
+   */
+  readonly grpc?: Readonly<Record<string, unknown>>;
+}
+
+/**
  * The plugins this member's RPC style adds: ${pluginsDoc(serving, targets)}.
  *
+ * A \`grpc\` option has nothing to merge into here — the generated module
+ * registers no \`GrpcPlugin\` — so one passed from \`setu.config.ts\` throws a
+ * \`TypeError\` at start instead of being ignored.
+ *
+ * @param options - What this member's config adds (only \`grpc\`, which throws)
  * @returns The plugins to register
  */
-export function ${TRANSPORT_EXPORTS.plugins}(): readonly IPlugin[] {
+export function ${TRANSPORT_EXPORTS.plugins}(options: TransportOptions = {}): readonly IPlugin[] {
+  if (options.grpc !== undefined)
+    throw new TypeError(
+      'transportPlugins: this member (${input.member}) does not use gRPC, so it takes no ' +
+        '\`grpc\` option. Remove the \`grpc\` option from transportPlugins() in setu.config.ts',
+    );
   return [];
 }
 `,
