@@ -10,6 +10,8 @@
  *   of the member's CURRENT role as well as of the NEW one, through the one
  *   `assertCanGrant` check (`../access/escalation.ts`). An actor who could
  *   change a role they do not cover could otherwise swap themselves into it.
+ *   The check is vacuous for a grant whose role no longer exists — changing
+ *   such a member is refused, REMOVING them needs `members:manage` only.
  * - Owner rules: only an owner grants `owner`, demotes or removes an owner
  *   (`assertOwner` — a role check, not a permission check); the last owner
  *   cannot be demoted or removed (`409`).
@@ -151,9 +153,13 @@ export async function changeMemberRole(
 
 /**
  * Removes a member. The escalation check runs on the member's CURRENT role
- * (D4); only an owner removes an owner; the last owner cannot be removed.
- * The removal and the revocation of the member's sent pending invitations
- * (D5) commit together inside the owner fence.
+ * (D4); a grant naming a role that no longer EXISTS is removable without it —
+ * there are no permissions left to cover, and the route guard already
+ * required `members:manage`. Only an owner removes an owner (the `owner` role
+ * is catalogue-fixed, so a grant naming a deleted role is never an owner's);
+ * the last owner cannot be removed. The removal and the revocation of the
+ * member's sent pending invitations (D5) commit together inside the owner
+ * fence.
  *
  * @param deps - The resolved members dependencies
  * @param ctx - The request context (the acting principal)
@@ -174,10 +180,12 @@ export async function removeMember(
   const grant = await findGrant(deps.db, tenantId, targetUserId);
   if (grant === null) throw notFound('That user is not a member of this workspace.');
   const currentPermissions = await rolePermissions(deps.db, tenantId, grant.role);
-  if (currentPermissions === undefined) {
-    throw conflict('The member\u2019s current role no longer exists.');
+  // Vacuous when the role is gone: nothing of it can be covered, and taking
+  // the grant away hands out nothing. `members:manage` (the route guard) is
+  // the whole requirement then.
+  if (currentPermissions !== undefined) {
+    await assertCanGrant(ctx, tenantId, currentPermissions);
   }
-  await assertCanGrant(ctx, tenantId, currentPermissions);
   if (grant.role === 'owner') await assertOwner(ctx, tenantId);
 
   await inOwnerChangeTransaction(deps.db, tenantId, async (unitOfWork) => {

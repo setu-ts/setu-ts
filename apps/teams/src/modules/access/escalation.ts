@@ -21,7 +21,7 @@ import {
   scopedRoleAbility,
 } from '@setu-ts/common';
 import type { IAuthorizationPolicyService, IRequestContext } from '@setu-ts/common';
-import type { IDatabaseService } from '@setu-ts/database-plugin';
+import type { IDatabaseService, IUnitOfWork } from '@setu-ts/database-plugin';
 import { forbidden } from '@setu-ts/exceptions';
 import { permissionsOfCatalogueRole } from '../catalogue.ts';
 import { TENANT_ROLES_ENTITY } from '../entities.ts';
@@ -35,16 +35,23 @@ import type { TenantRole } from '../entities.ts';
  * @param db - The database service
  * @param tenantId - The workspace whose custom roles apply
  * @param role - The role name
+ * @param unitOfWork - An open transaction to read through, so a check inside
+ *   a fence sees the transaction's own view of the role rows
  * @returns Every permission the role grants, or `undefined` for an unknown role
  */
 export async function rolePermissions(
   db: IDatabaseService,
   tenantId: string,
   role: string,
+  unitOfWork?: IUnitOfWork,
 ): Promise<readonly string[] | undefined> {
   const catalogue = permissionsOfCatalogueRole(role);
   if (catalogue !== undefined) return catalogue;
-  const rows = await db.getRepository<TenantRole>(TENANT_ROLES_ENTITY).findAll({
+  const roles =
+    unitOfWork === undefined
+      ? db.getRepository<TenantRole>(TENANT_ROLES_ENTITY)
+      : unitOfWork.getRepository<TenantRole>(TENANT_ROLES_ENTITY);
+  const rows = await roles.findAll({
     where: { scopeType: 'tenant', scopeId: tenantId, role },
   });
   if (rows.length === 0) return undefined;

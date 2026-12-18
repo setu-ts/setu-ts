@@ -284,4 +284,88 @@ describe('the invitation lifecycle', () => {
       .findAll({ where: { subject: 'member-1', scopeId: TENANT } });
     assert.equal(memberGrants.length, 1);
   });
+
+  it('lets exactly one of two concurrent invites through, leaving one pending row', async () => {
+    const email = 'raced-invite@acme.test';
+    const headers = bearer(ownerToken);
+    const [first, second] = await Promise.all([
+      call(box, 'POST', '/invitations', {
+        tenant: TENANT,
+        headers,
+        body: { email, role: 'viewer' },
+      }),
+      call(box, 'POST', '/invitations', {
+        tenant: TENANT,
+        headers,
+        body: { email, role: 'viewer' },
+      }),
+    ]);
+    const statuses = [first.statusCode, second.statusCode].sort((a, b) => a - b);
+    assert.equal(statuses[0], 201);
+    assert.equal(statuses[1], 409);
+    const pending = await box.db
+      .getRepository<Invitation>(INVITATIONS_ENTITY)
+      .findAll({ where: { tenantId: TENANT, email, status: 'pending' } });
+    assert.equal(pending.length, 1);
+  });
+
+  it('writes exactly one grant when two invitations for one email are accepted concurrently', async () => {
+    // Two PENDING invitations for one email, seeded directly: the invite
+    // route refuses a second pending row, so the pair arrives the way a
+    // historical race could have left it.
+    const runtime = box.app.services.get(CAPABILITIES.RUNTIME);
+    const signed = box.app.services.get<ISignedValues>(CAPABILITIES.SIGNED_VALUES);
+    const invitations = box.db.getRepository<Invitation>(INVITATIONS_ENTITY);
+    const now = runtime.now();
+    const seeds = await Promise.all([
+      invitations.create({
+        id: runtime.uuid(),
+        tenantId: TENANT,
+        email: 'double@acme.test',
+        role: 'viewer',
+        status: 'pending',
+        invitedBy: 'owner-1',
+        expiresAt: now + 48 * 3_600_000,
+        createdAt: now,
+      }),
+      invitations.create({
+        id: runtime.uuid(),
+        tenantId: TENANT,
+        email: 'double@acme.test',
+        role: 'viewer',
+        status: 'pending',
+        invitedBy: 'owner-1',
+        expiresAt: now + 48 * 3_600_000,
+        createdAt: now,
+      }),
+    ]);
+    const tokens = await Promise.all(
+      seeds.map((row): Promise<string> =>
+        signed.sign(
+          INVITATION_TOKEN_PURPOSE,
+          { invitationId: row.id, tenantId: TENANT },
+          { expiresIn: '48h', bind: `${row.id}:pending` },
+        ),
+      ),
+    );
+    await seedUser(box, 'double-1', 'double@acme.test');
+    const acceptorToken = await signIn(box, 'double-1');
+    const [first, second] = await Promise.all(
+      seeds.map((row, at) =>
+        call(box, 'POST', '/invitations/accept', {
+          tenant: TENANT,
+          headers: bearer(acceptorToken),
+          body: { invitationId: row.id, token: tokens[at] },
+        }),
+      ),
+    );
+    const statuses = [first.statusCode, second.statusCode].sort((a, b) => a - b);
+    assert.equal(statuses[0], 200);
+    assert.equal((statuses[1] ?? 0) >= 400, true);
+    // D3: one grant per member — the second accept must not write past it.
+    const grants = await box.db
+      .getRepository<RoleGrant>(ROLE_GRANTS_ENTITY)
+      .findAll({ where: { subject: 'double-1', scopeId: TENANT } });
+    assert.equal(grants.length, 1);
+  });
 });

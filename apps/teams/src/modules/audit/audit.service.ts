@@ -7,6 +7,13 @@
  * in `setu.config.ts`); this module only reads the rows back and keeps the
  * workspace's own.
  *
+ * The read is BOUNDED: one listing scans at most the most recent
+ * {@linkcode AUDIT_SCAN_LIMIT} rows of the watched entities (newest first)
+ * and returns at most {@linkcode AUDIT_VIEW_LIMIT} of them. The view shows
+ * the most recent changes ONLY: a change older than the scan window (pushed
+ * out by {@linkcode AUDIT_SCAN_LIMIT} newer rows) no longer appears here —
+ * the trail itself keeps everything.
+ *
  * Owner-only by the route's `requireScopedRole('owner')` guard — a role
  * check, because reading the trail is what the owner role is for here, not a
  * permission a custom role could carry. Application code in `apps/teams/`;
@@ -22,8 +29,15 @@ import { AUDIT_TABLE } from '../entities.ts';
 /** The entities whose changes the trail keeps and this view lists. */
 const WATCHED_ENTITIES: readonly string[] = ['RoleGrant', 'TenantRole', 'Invitation'];
 
-/** How many entries one listing may carry. */
-const MAX_ENTRIES = 200;
+/**
+ * How many of the trail's most recent rows one listing scans, newest first.
+ * A trail with more rows than this still serves the route; only changes
+ * older than the window are not shown.
+ */
+export const AUDIT_SCAN_LIMIT = 1_000;
+
+/** How many entries one listing may return, newest first. */
+export const AUDIT_VIEW_LIMIT = 200;
 
 /** One recorded change as the route returns it. */
 export interface AuditEntryView {
@@ -85,8 +99,10 @@ function namesTenant(
 }
 
 /**
- * Lists the workspace's recorded changes, newest first, capped at
- * {@linkcode MAX_ENTRIES}.
+ * Lists the workspace's recorded changes, newest first. The scan reads the
+ * trail's most recent {@linkcode AUDIT_SCAN_LIMIT} watched-entity rows and
+ * the view carries at most {@linkcode AUDIT_VIEW_LIMIT} of them: a change
+ * older than that window is kept by the trail but not shown here.
  *
  * @param deps - The resolved audit dependencies
  * @param tenantId - The workspace
@@ -96,7 +112,19 @@ export async function listAuditEntries(
   deps: AuditDeps,
   tenantId: string,
 ): Promise<AuditEntryView[]> {
-  const rows = await deps.db.getRepository<Record<string, unknown>>(AUDIT_TABLE).findAll();
+  // `in` is a portable comparison in the repository contracts
+  // (`FilterOperator`), so the watched entities are one bounded query: the
+  // newest `AUDIT_SCAN_LIMIT` rows, newest first.
+  const rows = await deps.db.getRepository<Record<string, unknown>>(AUDIT_TABLE).findAll({
+    filter: {
+      type: 'comparison',
+      field: 'resource',
+      operator: 'in',
+      value: [...WATCHED_ENTITIES],
+    },
+    orderBy: { timestamp: 'desc' },
+    limit: AUDIT_SCAN_LIMIT,
+  });
   const entries: AuditEntryView[] = [];
   for (const row of rows) {
     const resource = row['resource'];
@@ -115,6 +143,5 @@ export async function listAuditEntries(
       after,
     });
   }
-  entries.sort((a, b) => b.timestamp - a.timestamp);
-  return entries.slice(0, MAX_ENTRIES);
+  return entries.slice(0, AUDIT_VIEW_LIMIT);
 }

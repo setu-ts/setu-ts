@@ -30,7 +30,7 @@ import type { IDatabaseService } from '@setu-ts/database-plugin';
 import { getConfigSection } from '@setu-ts/config-plugin';
 import { HttpError, badRequest, conflict, forbidden, notFound } from '@setu-ts/exceptions';
 import { assertCanGrant, assertOwner, rolePermissions } from '../access/escalation.ts';
-import { findGrant } from '../access/grants.ts';
+import { findGrantIn } from '../access/grants.ts';
 import { inOwnerChangeTransaction } from '../access/workspace.ts';
 import { inviteLink, parseTtlMs, TEAMS_CONFIG } from '../config.ts';
 import { INVITATIONS_ENTITY, ROLE_GRANTS_ENTITY, USERS_ENTITY } from '../entities.ts';
@@ -139,9 +139,13 @@ function invitationTokenProblem(reason: 'malformed' | 'invalid' | 'expired'): ne
 /**
  * Invites an email address with a role, and mails the accept link.
  *
- * The escalation check runs on the invited role's permissions; inviting as
- * `owner` needs the `owner` role. The token is signed bound to the row's
- * `id:status` and mailed as a link; it is never returned.
+ * The escalation check runs on the invited role's permissions and the owner
+ * rule on `owner` — both before anything is written. The member check, the
+ * pending-invitation check and the row's creation run in ONE serializable
+ * transaction (re-read through the unit of work), so two concurrent
+ * invitations of one email cannot both create a pending row. The token is
+ * signed bound to the row's `id:status` and mailed as a link after the
+ * commit; it is never returned.
  *
  * @param deps - The resolved invitations dependencies
  * @param ctx - The request context (the acting principal, the inviter)
@@ -172,32 +176,40 @@ export async function inviteMember(
   await assertCanGrant(ctx, tenantId, permissions);
   if (body.role === 'owner') await assertOwner(ctx, tenantId);
 
-  // Refuse when the email already belongs to a member of this workspace, or
-  // when a pending invitation for it exists.
-  const users = deps.db.getRepository<User>(USERS_ENTITY);
-  const invitations = deps.db.getRepository<Invitation>(INVITATIONS_ENTITY);
-  const matches = await users.findAll({ where: { email } });
-  for (const user of matches) {
-    if ((await findGrant(deps.db, tenantId, user.id)) !== null) {
-      throw conflict('That email is already a member of this workspace.');
-    }
-  }
-  const pending = await invitations.findAll({
-    where: { tenantId, email, status: REDEEMABLE_STATUS },
-  });
-  if (pending.length > 0) throw conflict('A pending invitation for that email already exists.');
-
-  const now = deps.runtime.now();
-  const row = await invitations.create({
-    id: deps.runtime.uuid(),
-    tenantId,
-    email,
-    role: body.role,
-    status: REDEEMABLE_STATUS,
-    invitedBy,
-    expiresAt: now + parseTtlMs(INVITE_TTL),
-    createdAt: now,
-  });
+  // The checks and the create share one serializable transaction: two
+  // concurrent invitations of one email serialize, and the loser re-reads the
+  // winner's pending row and refuses instead of doubling it.
+  const row = await deps.db.transaction(
+    async (unitOfWork) => {
+      const users = unitOfWork.getRepository<User>(USERS_ENTITY);
+      const invitations = unitOfWork.getRepository<Invitation>(INVITATIONS_ENTITY);
+      // Refuse when the email already belongs to a member of this workspace.
+      const matches = await users.findAll({ where: { email } });
+      for (const user of matches) {
+        if ((await findGrantIn(unitOfWork, tenantId, user.id)) !== null) {
+          throw conflict('That email is already a member of this workspace.');
+        }
+      }
+      const pending = await invitations.findAll({
+        where: { tenantId, email, status: REDEEMABLE_STATUS },
+      });
+      if (pending.length > 0) {
+        throw conflict('A pending invitation for that email already exists.');
+      }
+      const now = deps.runtime.now();
+      return await invitations.create({
+        id: deps.runtime.uuid(),
+        tenantId,
+        email,
+        role: body.role,
+        status: REDEEMABLE_STATUS,
+        invitedBy,
+        expiresAt: now + parseTtlMs(INVITE_TTL),
+        createdAt: now,
+      });
+    },
+    { isolation: 'serializable' },
+  );
 
   const token = await deps.signedValues.sign(
     INVITATION_TOKEN_PURPOSE,
@@ -296,10 +308,13 @@ export async function revokeInvitation(
  *    (`400`), a token past its lifetime is `410`, and the verified value
  *    must name the same row and tenant (`400`);
  * 3. the signed-in user's email must equal the invited email (`403`);
- * 4. already a member → `409`; the invited role must still exist → `409`;
- * 5. in ONE owner-fence transaction: re-read the row, refuse when it is no
- *    longer pending (a concurrent or replayed accept → `409`), mark it
- *    accepted and create the `RoleGrant`.
+ * 4. in ONE owner-fence transaction, where the state the write depends on is
+ *    re-read through the unit of work: the invitation still pending (a
+ *    concurrent or replayed accept → `409`), the caller not ALREADY a member
+ *    (two invitations accepted concurrently must not write two grants — D3's
+ *    one-grant-per-member → `409`), and the invited role still existing (a
+ *    role deleted between the check and the write → `409`); then mark the
+ *    invitation accepted and create the `RoleGrant`.
  *
  * @param deps - The resolved invitations dependencies
  * @param ctx - The request context (the accepting principal)
@@ -344,21 +359,25 @@ export async function acceptInvitation(
   if (user === null || user.email.toLowerCase() !== row.email) {
     throw forbidden('Only the invited email address can accept this invitation.');
   }
-  if ((await findGrant(deps.db, tenantId, user.id)) !== null) {
-    throw conflict('You are already a member of this workspace.');
-  }
-  const permissions = await rolePermissions(deps.db, tenantId, row.role);
-  if (permissions === undefined) throw conflict('The invited role no longer exists.');
 
   const role = row.role;
   await inOwnerChangeTransaction(deps.db, tenantId, async (unitOfWork) => {
-    // Re-read inside the fence: a concurrent accept of the same invitation
-    // (or a concurrent revoke) resolves it first, and the loser refuses
-    // instead of writing a second grant.
+    // Everything the write depends on is re-read INSIDE the fence, through
+    // the unit of work: a concurrent accept of the same invitation (or a
+    // concurrent revoke) resolves it first, a concurrent accept of a DIFFERENT
+    // invitation for the same email has written the member's one grant, and a
+    // concurrent role deletion has removed the invited role. The loser
+    // refuses instead of writing past any of them.
     const rows = unitOfWork.getRepository<Invitation>(INVITATIONS_ENTITY);
     const current = await rows.findById(row.id);
     if (current === null || current.status !== REDEEMABLE_STATUS) {
       throw conflict('The invitation was already handled.');
+    }
+    if ((await findGrantIn(unitOfWork, tenantId, user.id)) !== null) {
+      throw conflict('You are already a member of this workspace.');
+    }
+    if ((await rolePermissions(deps.db, tenantId, role, unitOfWork)) === undefined) {
+      throw conflict('The invited role no longer exists.');
     }
     await rows.update(row.id, { status: 'accepted' });
     await unitOfWork.getRepository<RoleGrant>(ROLE_GRANTS_ENTITY).create({

@@ -16,6 +16,7 @@ import {
   TENANT,
 } from './support/app.ts';
 import type { Harness } from './support/app.ts';
+import { CAPABILITIES } from '@setu-ts/common';
 import { ROLE_GRANTS_ENTITY, INVITATIONS_ENTITY } from '../src/modules/entities.ts';
 import type { RoleGrant, Invitation } from '../src/modules/entities.ts';
 
@@ -292,6 +293,42 @@ describe('the escalation and owner rules on member writes', () => {
       headers: bearer(ownerToken),
     });
     assert.equal(removed.statusCode, 204);
+  });
+
+  it('removes a member whose role no longer exists, and still refuses changing them', async () => {
+    // A grant naming a role the workspace never defined (or deleted): seeded
+    // directly, the way a deleted custom role could leave it.
+    const runtime = box.app.services.get(CAPABILITIES.RUNTIME);
+    await box.db.getRepository<RoleGrant>(ROLE_GRANTS_ENTITY).create({
+      id: runtime.uuid(),
+      subject: 'ghost-1',
+      role: 'vanished-role',
+      scopeType: 'tenant',
+      scopeId: TENANT,
+      createdAt: runtime.now(),
+    });
+
+    // Changing them is refused: the CURRENT role's permissions are unknown,
+    // so the escalation check cannot run (the message names the way out).
+    const changed = await call(box, 'PATCH', '/members/ghost-1', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { role: 'member' },
+    });
+    assert.equal(changed.statusCode, 409);
+    assert.match(changed.body ?? '', /remove them instead/);
+
+    // Removing them is `members:manage` only: there are no permissions left
+    // to cover.
+    const removed = await call(box, 'DELETE', '/members/ghost-1', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+    });
+    assert.equal(removed.statusCode, 204);
+    const grants = await box.db
+      .getRepository<RoleGrant>(ROLE_GRANTS_ENTITY)
+      .findAll({ where: { subject: 'ghost-1', scopeId: TENANT } });
+    assert.equal(grants.length, 0);
   });
 
   it('revokes the pending invitations a removed member sent (D5)', async () => {
