@@ -1037,7 +1037,8 @@ here.
   screens) — complete (PR pending).
 - **Milestone 143** (the `v0.13.0` smoke closeout, 294 rows in twenty-two letters, M143a–M143v) —
   complete with M143n.
-- **Next milestone** — the `v0.14.0` release: every M143 letter and M144–M152 are merged.
+- **Next milestone** — Milestone 151 (a guarded fetch for user-supplied URLs and the webhooks
+  example), then the `v0.14.0` release.
 
 ## Verification (run before declaring any work done)
 
