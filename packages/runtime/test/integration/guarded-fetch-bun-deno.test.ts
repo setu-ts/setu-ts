@@ -79,8 +79,20 @@ describe.runIf(runtimes.length > 0).each(runtimes)('guarded fetch probe on $name
     let stdout = '';
     let stderr = '';
     await new Promise<string>((resolveOutput, reject) => {
+      // The environment proxy is switched on and points at a closed port: a
+      // guard that let the runtime route through it would never run its
+      // lookup, so the internal targets would fail to connect instead of
+      // being refused 'address', and the trusted origin would not be reached.
       const child: ChildProcess = spawn(runtime.command, runtime.args(), {
         stdio: ['ignore', 'pipe', 'pipe'],
+        env: {
+          ...process.env,
+          NODE_USE_ENV_PROXY: '1',
+          HTTP_PROXY: 'http://127.0.0.1:9',
+          http_proxy: 'http://127.0.0.1:9',
+          HTTPS_PROXY: 'http://127.0.0.1:9',
+          https_proxy: 'http://127.0.0.1:9',
+        },
       });
       const timeout = setTimeout(() => {
         child.kill();

@@ -389,7 +389,7 @@ export interface GuardedFetchOptions {
   readonly maxResponseBytes?: number;
   /**
    * Largest request body in bytes. A body whose length is known up front (a
-   * string, ArrayBuffer, Blob or URLSearchParams) refuses before anything is
+   * string, ArrayBuffer, typed array, Blob, URLSearchParams or FormData) refuses before anything is
    * sent; a stream body is counted while it is buffered and refused the
    * moment it passes the cap — a body exactly at the cap is sent whole.
    *

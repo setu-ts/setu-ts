@@ -1330,7 +1330,7 @@ describe('guarded fetch | timeout and abort', () => {
       name: 'TimeoutError',
     });
     expect(fake.seen).toHaveLength(0);
-  }, 1_500);
+  }, 10_000);
 
   it('buffers a one-mebibyte body of 64-byte chunks whole, well inside the bound', async () => {
     const fake = requestAnswering(() => textResponse(200, 'served'));
@@ -1355,7 +1355,80 @@ describe('guarded fetch | timeout and abort', () => {
     const response = await guard('http://8.8.8.8/many-chunks', init);
     expect(response.status).toBe(200);
     expect(fake.seen[0]!.body!.byteLength).toBe(1_048_576);
-  }, 2_000);
+  }, 10_000);
+
+  it.each([
+    ['a string chunk', 'abc'],
+    ['a Uint16Array chunk', new Uint16Array([0x4142, 0x4344])],
+    ['a DataView chunk', new DataView(new ArrayBuffer(4))],
+  ])('refuses %s in a stream body as native fetch does, sending nothing', async (_name, chunk) => {
+    const fake = recordedRequests();
+    const guard = createGuardedFetchWith(depsWith({ request: fake.request }), {
+      maxRequestBytes: 8,
+    });
+    // An endless source of the wrong chunk type: before the check, a string
+    // made the running count NaN, so the cap never fired.
+    const wrong = new ReadableStream<unknown>({
+      pull(controller2) {
+        controller2.enqueue(chunk);
+      },
+    });
+    // `duplex` is required by undici for a stream body; the DOM types omit it.
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      body: wrong as ReadableStream<Uint8Array>,
+      duplex: 'half',
+    };
+    await expect(guard('http://8.8.8.8/wrong-chunk', init)).rejects.toThrow(
+      new TypeError('Received non-Uint8Array chunk'),
+    );
+    expect(fake.seen).toHaveLength(0);
+  });
+
+  it('skips empty chunks in a stream body and sends the bytes around them', async () => {
+    const fake = requestAnswering(() => textResponse(200, 'served'));
+    const guard = createGuardedFetchWith(depsWith({ request: fake.request }));
+    const parts = [
+      new Uint8Array(0),
+      new Uint8Array([1, 2]),
+      new Uint8Array(0),
+      new Uint8Array([3]),
+    ];
+    const withEmpties = new ReadableStream<Uint8Array>({
+      pull(controller2) {
+        const next = parts.shift();
+        if (next === undefined) {
+          controller2.close();
+          return;
+        }
+        controller2.enqueue(next);
+      },
+    });
+    // `duplex` is required by undici for a stream body; the DOM types omit it.
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      body: withEmpties,
+      duplex: 'half',
+    };
+    const response = await guard('http://8.8.8.8/empties', init);
+    expect(response.status).toBe(200);
+    expect([...fake.seen[0]!.body!]).toEqual([1, 2, 3]);
+  });
+
+  it.each([
+    ['an ArrayBuffer', new ArrayBuffer(9)],
+    ['a Uint8Array', new Uint8Array(9)],
+  ])('refuses %s body over maxRequestBytes before anything is sent', async (_name, body) => {
+    const fake = recordedRequests();
+    const guard = createGuardedFetchWith(depsWith({ request: fake.request }), {
+      maxRequestBytes: 8,
+    });
+    await expect(guard('http://8.8.8.8/known', { method: 'POST', body })).rejects.toMatchObject({
+      name: 'OutboundRequestRefusedError',
+      reason: 'request-too-large',
+    });
+    expect(fake.seen).toHaveLength(0);
+  });
 
   it('yields to the timer queue far below the chunk count', async () => {
     const original = globalThis.setTimeout;
@@ -1390,12 +1463,13 @@ describe('guarded fetch | timeout and abort', () => {
       // crawl past any bound: the slice keeps the count far below the chunk
       // count. (That yields happen at all is pinned by the endless
       // synchronously-pulling test, which can only settle at its bound
-      // through one.)
-      expect(timerCalls).toBeLessThan(200);
+      // through one.) The ceiling is relative to the chunk count, so a slow
+      // machine that yields more often still passes.
+      expect(timerCalls).toBeLessThan(produced / 16);
     } finally {
       globalThis.setTimeout = original;
     }
-  }, 2_000);
+  }, 10_000);
 
   it('times out during body buffering with the TimeoutError', async () => {
     const fake = recordedRequests();

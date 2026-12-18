@@ -554,6 +554,7 @@ interface GuardedFetchOptions {
   readonly trustedOrigins?: readonly string[];
   readonly timeoutMs?: number;
   readonly maxResponseBytes?: number;
+  readonly maxRequestBytes?: number;
   readonly resolver?: IDnsResolver;
 }
 ```
@@ -584,8 +585,8 @@ Cloudflare Workers.
 `createGuardedFetch` (since 0.14.0) returns a `GuardedFetch` — a `fetch`-compatible function for
 URLs a user or tenant supplied — that refuses internal addresses at the moment the socket picks its
 address, refuses IP-literal targets before connecting, refuses redirects, and bounds every call in
-time and response size. Node, Bun and Deno provide it; Cloudflare Workers omit it — their platform
-refuses private, loopback and link-local targets itself. See
+time, request size and response size. Node, Bun and Deno provide it; Cloudflare Workers omit it —
+their platform refuses private, loopback and link-local targets itself. See
 [Outbound requests to user-supplied URLs](./outbound-requests.md) for the full contract.
 
 `createAsyncContext` (since 0.14.0) returns a new async context: `run(value, fn)` makes `value` what

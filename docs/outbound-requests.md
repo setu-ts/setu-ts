@@ -4,7 +4,7 @@ An application that calls a URL a user or tenant supplied — a webhook endpoint
 preview — has one framework-owned way to do it safely: `IRuntimeServices.createGuardedFetch`. It
 returns a `fetch`-compatible function that refuses internal addresses at the moment the socket picks
 its address, refuses IP-literal targets before connecting, refuses redirects, and bounds every call
-in time and response size.
+in time, request size and response size.
 
 ## A check before the request is not a guard
 
@@ -62,7 +62,7 @@ export async function deliver(ctx: IRequestContext, url: string, payload: string
 | `trustedOrigins`   | —                   | Exact origins (`new URL(x).origin === x`, checked at creation) the guard may reach without the address check. Skipping covers the address rule only: the protocol, redirect, size and time rules still apply. An origin covers every path on it.                                                                                                                                                                              |
 | `timeoutMs`        | `30_000`            | The whole-request bound: connection, request, response headers and the full body read. A FormData body is encoded before the bound starts.                                                                                                                                                                                                                                                                                    |
 | `maxResponseBytes` | `1_048_576` (1 MiB) | The largest response body. A declared `Content-Length` above the cap refuses before reading; a streamed body errors once it passes the cap.                                                                                                                                                                                                                                                                                   |
-| `maxRequestBytes`  | `1_048_576` (1 MiB) | The largest request body. A body whose length is known up front (a string, ArrayBuffer, Blob or URLSearchParams) refuses before anything is sent; a stream body is counted while it is buffered and refused the moment it passes the cap — a body exactly at the cap is sent whole.                                                                                                                                           |
+| `maxRequestBytes`  | `1_048_576` (1 MiB) | The largest request body. A body whose length is known up front (a string, ArrayBuffer, typed array, Blob, URLSearchParams or FormData) refuses before anything is sent; a stream body is counted while it is buffered and refused the moment it passes the cap — a body exactly at the cap is sent whole.                                                                                                                    |
 | (FormData bodies)  | —                   | A FormData body is sized up front (entry names and string values as UTF-8 bytes, File/Blob parts by their `size`), converted once into a single buffered multipart body, and the exact encoded size is checked before anything is sent — a refused FormData call is never constructed. The generated multipart content type wins over a caller-set one, because a caller-supplied boundary would not match the encoded parts. |
 | `resolver`         | —                   | An `IDnsResolver` answering the hostname lookup — for example one from `runtime.createDnsResolver`. Absent, the runtime's own lookup answers.                                                                                                                                                                                                                                                                                 |
 
@@ -73,14 +73,14 @@ A guarded call is never unbounded: `0` is refused for all three bounds, and an i
 
 Every refusal rejects with `OutboundRequestRefusedError`, whose `reason` names the rule:
 
-| `reason`               | Refusal                                                                                                                                                                                                                          |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `'protocol'`           | The URL's scheme is not `http:` or `https:`.                                                                                                                                                                                     |
-| `'address'`            | The target is, or resolves to, an address the guard does not reach. The message names the address and its range; the `address` field carries the literal.                                                                        |
-| `'redirect'`           | The response was a 301, 302, 303, 307 or 308. The guard never follows redirects, whatever `init.redirect` says; the `status` field carries the status.                                                                           |
-| `'response-too-large'` | The declared `Content-Length`, or the streamed body, passed `maxResponseBytes`. On the declared length, `status` carries the status the server answered with.                                                                    |
-| `'request-too-large'`  | The request body passed `maxRequestBytes` — a body whose length is known up front (a string, ArrayBuffer, Blob or URLSearchParams) refuses before anything is sent, and a stream body is counted while it is buffered.           |
-| `'credentials'`        | The URL carried credentials (`user:password@host`). The guard refuses before any lookup or socket — Node's own fetch refuses such a URL, while Bun and Deno would send the credentials as Basic auth — trusted origins included. |
+| `reason`               | Refusal                                                                                                                                                                                                                                            |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `'protocol'`           | The URL's scheme is not `http:` or `https:`.                                                                                                                                                                                                       |
+| `'address'`            | The target is, or resolves to, an address the guard does not reach. The message names the address and its range; the `address` field carries the literal.                                                                                          |
+| `'redirect'`           | The response was a 301, 302, 303, 307 or 308. The guard never follows redirects, whatever `init.redirect` says; the `status` field carries the status.                                                                                             |
+| `'response-too-large'` | The declared `Content-Length`, or the streamed body, passed `maxResponseBytes`. On the declared length, `status` carries the status the server answered with.                                                                                      |
+| `'request-too-large'`  | The request body passed `maxRequestBytes` — a body whose length is known up front (a string, ArrayBuffer, typed array, Blob, URLSearchParams or FormData) refuses before anything is sent, and a stream body is counted while it is buffered.      |
+| `'credentials'`        | The URL carried credentials (a username or password before the host). The guard refuses before any lookup or socket — Node's own fetch refuses such a URL, while Bun and Deno would send the credentials as Basic auth — trusted origins included. |
 
 The error's `origin` carries the scheme, host and port only — never the path or query, which
 routinely carry tokens — so logging the error never leaks a secret.
@@ -91,10 +91,13 @@ fetches alike.
 
 A refused call does not cancel the body of a `Request` passed as `input` — undici derives that
 stream, and cancelling the stream it builds for a FormData crashes Node — the call rejects and the
-caller's body stays theirs to close. A ReadableStream or async-iterable `init.body` IS cancelled, so
-the caller's own stream learns the call was refused. Pass a FormData as `init.body` rather than
-inside a `Request`: the guard sizes it before reading it, while on Node a `Request` built from a
-FormData has its file parts read into memory as soon as it is constructed.
+caller's body stays theirs to close. A ReadableStream or async-iterable `init.body` IS cancelled
+when the refusal comes while it is being read (the size cap, the time bound or an abort), so the
+caller's own stream learns the call was refused; a refusal made before reading starts
+(`credentials`, `protocol`, an IP-literal `address`) leaves the stream to the caller. Pass a
+FormData as `init.body` rather than inside a `Request`: the guard sizes it before reading it, while
+on Node and Bun a `Request` built from a FormData has its file parts read into memory as soon as it
+is constructed.
 
 ## Which addresses are refused
 

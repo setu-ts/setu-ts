@@ -5,7 +5,7 @@
  * The guard refuses internal addresses at the moment the socket picks its
  * address (inside `lookup`, so a name that rebinds to an internal address
  * after registration is still caught), refuses IP-literal targets before
- * connecting, refuses redirects, bounds every call in time and response size,
+ * connecting, refuses redirects, bounds every call in time, request size and response size,
  * and lets through only exact trusted origins named in configuration. It is
  * built on `node:http`/`node:https` with `agent: false` — a fresh connection
  * per call, so every connection passes `lookup` — and the SAME file serves
@@ -459,8 +459,19 @@ export function createGuardedFetchWith(
                   resolve(all);
                   return;
                 }
-                chunks.push(next.value);
-                total += next.value.byteLength;
+                // Only bytes are a request body: native fetch refuses any
+                // other chunk with this same TypeError, and a string chunk
+                // would make the running count NaN and slip past the cap.
+                const chunk: unknown = next.value;
+                if (!(chunk instanceof Uint8Array)) {
+                  reject(new TypeError('Received non-Uint8Array chunk'));
+                  return;
+                }
+                if (chunk.byteLength === 0) {
+                  continue;
+                }
+                chunks.push(chunk);
+                total += chunk.byteLength;
                 // The request cap and the abort flag are checked on every
                 // chunk, so they land the moment their chunk is read; the time
                 // bound fires at the next yield.
@@ -634,8 +645,8 @@ export function defaultGuardedFetchDependencies(): IGuardedFetchDependencies {
 
 /**
  * The default request transport: one `node:http`/`node:https` request per
- * call with `agent: false`, so every connection passes the validating
- * `lookup`, and the guard's abort signal destroys the socket. TLS
+ * call on its own unpooled agent with the environment proxy off, so every
+ * connection passes the validating `lookup`, and the guard's abort signal destroys the socket. TLS
  * verification is the runtime's default.
  *
  * @param request - The checked request to issue
@@ -650,7 +661,12 @@ export const nodeGuardedRequest: IGuardedRequestFn = (request) => {
       {
         method: request.method,
         headers: outgoingHeaders,
-        agent: false,
+        // A one-shot agent, never pooled, with the environment proxy turned
+        // off: Deno routes even `agent: false` through `HTTP_PROXY` when
+        // `NODE_USE_ENV_PROXY` is set, which connects to the proxy and never
+        // runs the validating lookup on the target. `proxyEnv: {}` selects no
+        // proxy on Node and Deno; Bun's `node:http` reads no proxy variable.
+        agent: new transport.Agent({ proxyEnv: {} }),
         lookup: request.lookup,
         signal: request.signal,
       },

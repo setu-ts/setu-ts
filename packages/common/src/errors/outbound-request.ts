@@ -12,7 +12,7 @@
  * `'protocol'` refusal is a configuration fault, a `'redirect'` refusal means
  * the endpoint moved, `'response-too-large'` and `'request-too-large'` are
  * bounds the endpoint or the caller broke, and `'credentials'` means the URL
- * carried `user:password@host`, which is refused before any socket. The class
+ * carried a username or password before the host, which is refused before any socket. The class
  * lives in `common` because application code and other
  * packages catch it, and `common` already holds the named errors.
  *
@@ -35,9 +35,9 @@
  * - `response-too-large` — the declared `Content-Length`, or the streamed body,
  *   passed `maxResponseBytes`.
  * - `request-too-large` — the request body passed `maxRequestBytes`, known up
- *   front for a string, ArrayBuffer, Blob or URLSearchParams body, and counted
+ *   front for a string, ArrayBuffer, typed array, Blob, URLSearchParams or FormData body, and counted
  *   while a stream body is buffered.
- * - `credentials` — the URL carried credentials (`user:password@host`), which
+ * - `credentials` — the URL carried credentials (a username or password before the host), which
  *   Node's own fetch refuses and Bun and Deno would send as Basic auth.
  *
  * @since 0.14.0
@@ -153,6 +153,6 @@ function messageFor(
     case 'request-too-large':
       return `${target} refused: the request body exceeded the maximum request size`;
     case 'credentials':
-      return `${target} refused: URLs that carry credentials (user:password before the host) are not allowed`;
+      return `${target} refused: URLs that carry credentials (a username or password before the host) are not allowed`;
   }
 }

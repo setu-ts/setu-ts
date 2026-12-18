@@ -18447,7 +18447,7 @@ every changed file at the 90% per-file bar; both publish gates.
 - [x] The signed-value service, password reset, email verification and signed route URLs
 - [x] Remember-me in `session-plugin`
 - [x] The encrypted credentials file provider in `secrets-plugin`
-- [ ] READMEs, agent cards, `PUBLIC_API.md` and `CHANGELOG.md`
+- [x] READMEs, agent cards, `PUBLIC_API.md` and `CHANGELOG.md`
 - [x] **ROADMAP.md** — this section and the Progress Tracking row `147`
 
 ---
@@ -18553,7 +18553,7 @@ stand-ins named in the plan; every changed file at the 90% per-file bar; both pu
 
 - [ ] Rows 1–4 in `queue-plugin`, 5–7 in `messaging-plugin`, 8 in `worker-pool-plugin`
 - [ ] Rows 9–12 in `notification-plugin`, `storage-plugin` and `mail-plugin`
-- [x] READMEs, agent cards, `PUBLIC_API.md` and `CHANGELOG.md`
+- [ ] READMEs, agent cards, `PUBLIC_API.md` and `CHANGELOG.md`
 - [x] **ROADMAP.md** — this section and the Progress Tracking row `149`
 
 ---

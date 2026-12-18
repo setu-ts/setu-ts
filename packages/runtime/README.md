@@ -262,10 +262,10 @@ already refuses private, loopback and link-local targets. Call it as
 
 It refuses internal addresses at the moment the socket picks its address (inside `lookup`, so a name
 that rebinds after registration is still caught), refuses IP-literal targets before connecting,
-refuses redirects — 301, 302, 303, 307, 308 — and bounds every call in time and response size.
-Address classification is an allow-list on `ipaddr.js`: IPv4 only public unicast, IPv6 only public
-unicast inside `2000::/3`, IPv4-mapped addresses judged as IPv4. A name whose DNS answer mixes
-public and refused addresses is refused whole.
+refuses redirects — 301, 302, 303, 307, 308 — and bounds every call in time, request size and
+response size. Address classification is an allow-list on `ipaddr.js`: IPv4 only public unicast,
+IPv6 only public unicast inside `2000::/3`, IPv4-mapped addresses judged as IPv4. A name whose DNS
+answer mixes public and refused addresses is refused whole.
 
 `GuardedFetchOptions` has `trustedOrigins` (exact origins that skip the address check only),
 `timeoutMs` (default 30_000, the whole-request bound), `maxResponseBytes` (default 1_048_576),

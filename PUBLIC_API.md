@@ -1171,20 +1171,21 @@ class OutboundRequestRefusedError extends Error {
 
 `trustedOrigins` skips the address rule for an exact origin named in configuration — protocol,
 redirect, size and time rules still apply. Invalid option values throw `RangeError` at creation, so
-a guarded call is never unbounded (`0` is refused for both bounds). Refusals reject with
+a guarded call is never unbounded (`0` is refused for every bound). Refusals reject with
 `OutboundRequestRefusedError` naming the rule in `reason`: `'protocol'` (not an `http:`/`https:`
 URL), `'address'` (the target is, or resolves to, a non-public address — the message names the
 address and its range), `'redirect'` (a 301, 302, 303, 307 or 308 response; the guard never follows,
 whatever `init.redirect` says), `'response-too-large'` (the declared `Content-Length`, or the
 streamed body, passed `maxResponseBytes`), `'request-too-large'` (the request body passed
-`maxRequestBytes` — refused up front for a string, ArrayBuffer, Blob or URLSearchParams body, and
-counted while a stream body is buffered) or `'credentials'` (the URL carried `user:password@host`,
-which the guard refuses before any lookup or socket, trusted origins included). A refused call does
-not cancel the body of a `Request` passed as `input` — undici derives that stream, and cancelling
-the stream it builds for a FormData crashes Node. A timeout is NOT this class: it rejects with the
-same `DOMException('…', 'TimeoutError')` a plain `fetch` produces, and a caller abort with
-`init.signal.reason`. See [Outbound requests to user-supplied URLs](docs/outbound-requests.md) for
-the refused address ranges and the full contract.
+`maxRequestBytes` — refused up front for a string, ArrayBuffer, typed array, Blob, URLSearchParams
+or FormData body, and counted while a stream body is buffered) or `'credentials'` (the URL carried a
+username or password before the host, which the guard refuses before any lookup or socket, trusted
+origins included). A refused call does not cancel the body of a `Request` passed as `input` — undici
+derives that stream, and cancelling the stream it builds for a FormData crashes Node. A timeout is
+NOT this class: it rejects with the same `DOMException('…', 'TimeoutError')` a plain `fetch`
+produces, and a caller abort with `init.signal.reason`. See
+[Outbound requests to user-supplied URLs](docs/outbound-requests.md) for the refused address ranges
+and the full contract.
 
 ```typescript
 const guarded = runtime.createGuardedFetch?.({
