@@ -23,7 +23,8 @@
     "@setu-ts/testing": "workspace:^"
   },
   "scripts": {
-    "start": "tsx main.ts",
+    "setup": "tsx scripts/setup.ts",
+    "start": "tsx --env-file-if-exists=.env main.ts",
     "smoke": "tsx smoke.ts",
     "check": "tsc -p tsconfig.json --noEmit"
   }

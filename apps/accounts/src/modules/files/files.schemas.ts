@@ -13,4 +13,3 @@ export const FileParams = z.object({
     .max(64)
     .regex(/^[a-z0-9-]+$/),
 });
-export type FileParams = z.infer<typeof FileParams>;

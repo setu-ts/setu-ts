@@ -46,12 +46,11 @@ const startup = boot().catch((error: unknown) => {
   }
   console.error(`Startup failed: ${describeError(error)}`);
   if (error instanceof CredentialsFileError) {
-    // The sealed file and its key are separate: `setu credentials init`
-    // creates both, and the key goes into the environment, never the file.
+    // The sealed file and its key are separate: `npm run setup` creates both,
+    // and the key goes into .env, never the file.
     console.error(
-      'Create config/credentials.json with `setu credentials init`, add JWT_SECRET, ' +
-        'SIGNING_SECRET and SESSION_SECRET to it, and set SETU_CREDENTIALS_KEY ' +
-        'to the key it wrote to .env.',
+      'Run `npm run setup` to create config/credentials.json and the .env ' +
+        'that holds SETU_CREDENTIALS_KEY.',
     );
   }
   return runtime.exit(1);

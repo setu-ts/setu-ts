@@ -4,10 +4,11 @@
  *
  * @module
  */
-import type { AccountDirectory, AccountRecord } from '@setu-ts/auth-plugin';
+import type { AccountDirectory, AccountRecord, PasswordHasher } from '@setu-ts/auth-plugin';
+import type { IPrincipal } from '@setu-ts/common';
 
 /** One stored account. */
-export interface AccountUser {
+interface AccountUser {
   /** The account id, the principal id it signs in as. */
   readonly id: string;
   /** The address, stored lower-case. */
@@ -25,7 +26,7 @@ export interface AccountUser {
 }
 
 /** What {@linkcode AccountsStore.create} needs. */
-export interface NewAccount {
+interface NewAccount {
   /** A unique id, from the runtime's `uuid()` at the route. */
   readonly id: string;
   /** The address as typed; the store normalizes it. */
@@ -35,13 +36,21 @@ export interface NewAccount {
 }
 
 /**
+ * The hash of a password nobody has, verified when an address is unknown so a
+ * sign-in for it costs the same PBKDF2 work as a wrong password does. Public
+ * by nature: it protects nothing.
+ */
+const DUMMY_PASSWORD_HASH =
+  'pbkdf2$600000$Juu87F7Z4HDw6p0_Yn9NpQ$Ljg6zM4pCRBEr_Pwi_4-m_s1hYNsIVtRzyN3KnJiWVU';
+
+/**
  * Lower-cases and trims an address, so one account has one spelling and a
  * lookup matches however the user typed it.
  *
  * @param email - The address as typed
  * @returns The normalized address
  */
-export function normalizeEmail(email: string): string {
+function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
@@ -157,4 +166,30 @@ export class AccountsStore implements AccountDirectory {
           passwordHash: user.passwordHash,
         };
   }
+}
+
+/**
+ * The `local.verify` callback for `AuthPlugin`: checks a password against the
+ * account directory.
+ *
+ * An unknown address is verified against {@linkcode DUMMY_PASSWORD_HASH} and
+ * then refused, so it spends the same PBKDF2 work as a wrong password and the
+ * answer time does not say whether the account exists.
+ *
+ * @param hasher - The shared password hasher
+ * @param accounts - The account directory
+ * @returns The verifier `AuthPlugin({ local: { verify } })` takes
+ */
+export function createPasswordVerifier(
+  hasher: Pick<PasswordHasher, 'verify'>,
+  accounts: AccountsStore,
+): (identifier: string, secret: string) => Promise<IPrincipal | null> {
+  return async (identifier, secret) => {
+    const record = await accounts.findByEmail(identifier);
+    const stored = record?.passwordHash ?? DUMMY_PASSWORD_HASH;
+    const matches = await hasher.verify(stored, secret);
+    return record !== null && record.passwordHash !== null && matches
+      ? { id: record.id, roles: ['user'] }
+      : null;
+  };
 }

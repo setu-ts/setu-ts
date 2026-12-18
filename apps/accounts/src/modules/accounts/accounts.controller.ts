@@ -8,9 +8,10 @@ import { CAPABILITIES } from '@setu-ts/common';
 import { conflict, unauthorized } from '@setu-ts/exceptions';
 import { requireAuth } from '@setu-ts/auth-plugin';
 import type { PasswordHasher, RefreshTokenService } from '@setu-ts/auth-plugin';
-import { validateBody } from '@setu-ts/validation-plugin';
+import { validateBody, validateQuery } from '@setu-ts/validation-plugin';
 import {
   ForgotPasswordBody,
+  LinkQuery,
   RefreshBody,
   ResetPasswordBody,
   SignInBody,
@@ -20,14 +21,17 @@ import {
 } from './accounts.schemas.ts';
 import { ACCOUNTS_DIRECTORY, ACCOUNTS_PASSWORD_HASHER, REFRESH_TOKENS } from './accounts.tokens.ts';
 import type { AccountsStore } from './accounts.service.ts';
+import { resetFormPage, verificationPage } from './accounts.pages.ts';
 
 const signUpBody = validateBody(SignUpBody);
 const signInBody = validateBody(SignInBody);
 const forgotBody = validateBody(ForgotPasswordBody);
-const resetBody = validateBody(ResetPasswordBody);
+// Forms too: the mailed reset form posts urlencoded, while the API posts JSON.
+const resetBody = validateBody(ResetPasswordBody, { forms: true });
 const verifyBody = validateBody(VerifyEmailBody);
 const tokenBody = validateBody(TokenBody);
 const refreshBody = validateBody(RefreshBody);
+const linkQuery = validateQuery(LinkQuery);
 
 /**
  * Registers the account routes.
@@ -46,9 +50,8 @@ export function registerAccountsRoutes(router: IRouterApi, services?: IServiceRe
         const { email, password } = signUpBody.value(ctx);
         const accounts = services.get<AccountsStore>(ACCOUNTS_DIRECTORY);
         const hasher = services.get<PasswordHasher>(ACCOUNTS_PASSWORD_HASHER);
-        if (accounts.findUserByEmail(email) !== undefined) {
-          throw conflict('An account with that email address already exists.');
-        }
+        // Hashed before the duplicate check, so a taken address answers no
+        // faster than a free one.
         const user = accounts.create({
           id: ctx.services.get(CAPABILITIES.RUNTIME).uuid(),
           email,
@@ -142,6 +145,27 @@ export function registerAccountsRoutes(router: IRouterApi, services?: IServiceRe
           : ctx.response.status(400).json({ status: outcome.status });
       },
     });
+  });
+
+  // The two pages the mailed links open. The reset page only shows the form;
+  // redeeming stays with POST /accounts/reset-password, which accepts the
+  // form's urlencoded post as well as JSON. No CSRF middleware is configured
+  // for this example, and the reset token itself is the capability the form
+  // carries, so the post needs no session.
+  router.get('/verify-email', {
+    middleware: [linkQuery],
+    handler: async (ctx) => {
+      const outcome = await ctx.services
+        .get(CAPABILITIES.ACCOUNT_FLOWS)
+        .verifyEmail(linkQuery.value(ctx).token);
+      const accepted = outcome.status === 'verified' || outcome.status === 'already-verified';
+      return ctx.response.status(accepted ? 200 : 400).html(verificationPage(outcome.status));
+    },
+  });
+
+  router.get('/reset-password', {
+    middleware: [linkQuery],
+    handler: (ctx) => ctx.response.html(resetFormPage(linkQuery.value(ctx).token)),
   });
 
   // A token pair, and its rotation. The service is built on first use, because

@@ -23,17 +23,25 @@ import {
   ACCOUNTS_PASSWORD_HASHER,
   REFRESH_TOKENS,
 } from './src/modules/accounts/accounts.tokens.ts';
-import { AccountsStore } from './src/modules/accounts/accounts.service.ts';
+import { AccountsStore, createPasswordVerifier } from './src/modules/accounts/accounts.service.ts';
 import {
   MailEventsLoggingPlugin,
   suppressionInterceptor,
 } from './src/mail/suppression.interceptor.ts';
-import { AUDIT_INTEGRITY, AUDIT_TABLE } from './src/audit/verify.ts';
+import { AUDIT_TABLE } from './src/audit/verify.ts';
+import {
+  AUDIT_KEY_ID,
+  AuditKeyPlugin,
+  createAuditIntegrityKeys,
+} from './src/audit/audit-key.plugin.ts';
 import { databaseAuditClient } from './src/audit/client.ts';
 import { registerModules } from './src/modules/index.ts';
 
 /** Where the sealed credentials file lives, from the app directory. */
 const DEFAULT_CREDENTIALS_FILE = 'config/credentials.json';
+
+/** The public origin the mailed links point at, unless `APP_URL` says otherwise. */
+const DEFAULT_APP_URL = 'http://localhost:3000';
 
 /** The remember-me lifetime: 30 days, in seconds. */
 const REMEMBER_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
@@ -68,13 +76,16 @@ export function createApp(
   _env?: Readonly<Record<string, unknown>>,
   options: AccountsAppOptions = {},
 ): IKernelApplication {
+  // Runtime services are a stateless facade over the platform globals, so a
+  // standalone instance is safe while the application's own runtime does not
+  // exist yet: the hasher and the mail link base read it here.
+  const runtime = createRuntimeServices();
+  const appUrl = (runtime.env['APP_URL'] ?? DEFAULT_APP_URL).replace(/\/$/, '');
+
   // The app's own services, registered before start so the routes and the
   // auth callbacks resolve the same instances.
   const accounts = new AccountsStore();
-  // Runtime services are a stateless facade over the platform globals, so a
-  // standalone instance is safe while the application's own runtime does not
-  // exist yet. The hasher signs up and verifies through it.
-  const hasher = new PasswordHasher(createRuntimeServices());
+  const hasher = new PasswordHasher(runtime);
   // One reader for cookie sessions and account flows: a reset bumps the
   // account's version, which ends both.
   const sessionStamp = (principal: IPrincipal): string | null => accounts.stamp(principal.id);
@@ -86,11 +97,16 @@ export function createApp(
       : { keyName: options.credentialsFile.keyName }),
   };
 
+  // AuditPlugin validates this synchronously, before the credentials file is
+  // open; AuditKeyPlugin fills it from the secrets capability at start.
+  const auditKeys = createAuditIntegrityKeys();
+
   const app = createApplication({
     plugins: [
       RuntimePlugin({ maxBodyBytes: 1_048_576 }),
       // The credentials file is read here, at start, with SETU_CREDENTIALS_KEY:
-      // JWT_SECRET, SIGNING_SECRET and SESSION_SECRET come from it.
+      // JWT_SECRET, SIGNING_SECRET, SESSION_SECRET and AUDIT_INTEGRITY_KEY come
+      // from it.
       SecretsPlugin({
         provider: 'credentials-file',
         options: { credentialsFile },
@@ -101,8 +117,9 @@ export function createApp(
         store: 'memory',
         maxAge: 7_200,
         rememberMaxAge: REMEMBER_MAX_AGE_SECONDS,
-        // Plain HTTP on localhost, so the cookie cannot be Secure-only.
-        cookie: { secure: false },
+        // 'auto' follows the request protocol: Secure behind HTTPS, omitted on
+        // plain-HTTP localhost.
+        cookie: { secure: 'auto' },
       }),
       // The zero-dependency backend: it records mail instead of sending it.
       MailPlugin({
@@ -115,24 +132,15 @@ export function createApp(
         // Secrets are resolved from the credentials file, not passed here.
         jwt: {},
         signedValues: {},
-        local: {
-          verify: async (identifier: string, secret: string): Promise<IPrincipal | null> => {
-            const record = await accounts.findByEmail(identifier);
-            if (record === null || record.passwordHash === null) return null;
-            const matches = await hasher.verify(record.passwordHash, secret);
-            return matches ? { id: record.id, roles: ['user'] } : null;
-          },
-        },
+        local: { verify: createPasswordVerifier(hasher, accounts) },
         signIn: { providers: [], sessionStamp },
         accounts: {
           directory: accounts,
           passwordReset: {
-            link: (token: string) =>
-              `http://localhost:3000/reset-password?token=${encodeURIComponent(token)}`,
+            link: (token: string) => `${appUrl}/reset-password?token=${encodeURIComponent(token)}`,
           },
           emailVerification: {
-            link: (token: string) =>
-              `http://localhost:3000/verify-email?token=${encodeURIComponent(token)}`,
+            link: (token: string) => `${appUrl}/verify-email?token=${encodeURIComponent(token)}`,
           },
         },
       }),
@@ -147,10 +155,12 @@ export function createApp(
           table: AUDIT_TABLE,
         },
         record: { authentication: true },
-        integrity: AUDIT_INTEGRITY,
+        integrity: { keys: auditKeys, current: AUDIT_KEY_ID },
       }),
       // Logs the mail lifecycle: sending, sent, cancelled (and failed).
       MailEventsLoggingPlugin(),
+      // Reads the audit key from the credentials file before anything serves.
+      AuditKeyPlugin(auditKeys),
     ],
   });
 
@@ -159,11 +169,11 @@ export function createApp(
   // Built on first use: the JWT capability it needs is registered by the auth
   // plugin at start, after this composition runs.
   app.services.registerFactory(REFRESH_TOKENS, () => {
-    const runtime = app.services.get(CAPABILITIES.RUNTIME);
+    const requestRuntime = app.services.get(CAPABILITIES.RUNTIME);
     return new RefreshTokenService({
       jwt: app.services.get(CAPABILITIES.JWT),
-      store: new MemoryRefreshTokenStore(runtime),
-      runtime,
+      store: new MemoryRefreshTokenStore(requestRuntime),
+      runtime: requestRuntime,
       // Re-reads the user at every refresh, so a deleted account refuses one.
       resolvePrincipal: (stored) => {
         const user = accounts.findUserById(stored.id);

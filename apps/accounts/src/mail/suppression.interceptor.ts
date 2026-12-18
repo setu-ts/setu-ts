@@ -14,7 +14,7 @@ import type { IPlugin, MailEvent, MailInterceptor } from '@setu-ts/common';
 export const SUPPRESSED_ADDRESS = 'blocked@example.com';
 
 /** Addresses whose mail is cancelled, matched case-insensitively. */
-export const SUPPRESSED_ADDRESSES: readonly string[] = [SUPPRESSED_ADDRESS];
+const SUPPRESSED_ADDRESSES: readonly string[] = [SUPPRESSED_ADDRESS];
 
 /** One recipient list, whether the message named a single address or several. */
 function recipientsOf(to: string | readonly string[]): readonly string[] {
@@ -22,12 +22,17 @@ function recipientsOf(to: string | readonly string[]): readonly string[] {
 }
 
 /**
- * Cancels a message when any recipient is suppressed, and otherwise passes it
- * on unchanged. Interceptors run after template rendering and before defaults
- * and validation, so the final message is what is checked.
+ * Cancels a message when any recipient of `to`, `cc` or `bcc` is suppressed,
+ * and otherwise passes it on unchanged. Interceptors run after template
+ * rendering and before defaults and validation, so the final message is what
+ * is checked.
  */
 export const suppressionInterceptor: MailInterceptor = (message) => {
-  const recipients = recipientsOf(message.to).map((address) => address.trim().toLowerCase());
+  const recipients = [
+    ...recipientsOf(message.to),
+    ...(message.cc ?? []),
+    ...(message.bcc ?? []),
+  ].map((address) => address.trim().toLowerCase());
   return recipients.some((address) => SUPPRESSED_ADDRESSES.includes(address)) ? false : message;
 };
 
