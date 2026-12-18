@@ -191,6 +191,15 @@ describe.runIf(runtimes.length > 0).each(runtimes)('guarded fetch probe on $name
     expect(byCase.get('form-data-caller-type')!['saw']).toBe(1);
     expect(byCase.get('form-data-over')!['refused']).toBe(true);
     expect(byCase.get('form-data-over')!['saw']).toBe(0);
+    const exact = byCase.get('form-data-exact-cap')!;
+    expect(exact).toMatchObject({
+      sent: true,
+      received: true,
+      sawAt: 1,
+      belowRefused: true,
+      sawBelow: 0,
+    });
+    expect(exact['estimate']).toBeLessThanOrEqual(exact['encoded'] as number);
 
     // The public HTTPS control, when a URL was given: reached, TLS verified.
     if (publicUrl === '') {

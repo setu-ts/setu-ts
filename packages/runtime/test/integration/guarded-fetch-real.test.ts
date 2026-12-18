@@ -240,6 +240,13 @@ describe('guarded fetch on real sockets', () => {
       expect(await response.text()).toBe('ok');
     } finally {
       diagnosticsChannel.unsubscribe('http.client.request.start', onStart);
+      // Undo the write: if the options are ever shared again, this test fails
+      // alone instead of proxying every later request in the file.
+      const written = agents[0]?.options.proxyEnv;
+      if (written !== undefined) {
+        delete written['HTTP_PROXY'];
+        delete written['http_proxy'];
+      }
     }
     expect(agents).toHaveLength(2);
     expect(agents[1]).not.toBe(agents[0]);
