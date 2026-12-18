@@ -8,6 +8,7 @@ import {
 import type { CeremoniesHarness } from '../fixtures/passkey-ceremonies.ts';
 import { fromBase64Url, VirtualAuthenticator } from '../fixtures/virtual-authenticator.ts';
 import { encodeBase64Url } from '../../src/utils/base64url.ts';
+import { lenientDecode, spareBitVariants } from '../fixtures/base64url-variants.ts';
 
 /** Registers one credential on the harness and returns the authenticator. */
 async function enrol(harness: CeremoniesHarness): Promise<VirtualAuthenticator> {
@@ -193,5 +194,37 @@ describe('authentication ceremony', () => {
     });
     const outcome = await harness.ceremonies.verifyAuthentication(harness.ctx, body);
     expect(outcome).toEqual({ ok: false, reason: 'signature-invalid' });
+  });
+
+  it('refuses a spare-bit variant of clientDataJSON as malformed', async () => {
+    const harness = createCeremoniesHarness();
+    const authenticator = await enrol(harness);
+    const sample = await harness.ceremonies.authenticationOptions(harness.ctx);
+    const probe = await authenticator.assertionResult({ challenge: sample.challenge });
+    const clientDataJson = probe.response['clientDataJSON'];
+    if (typeof clientDataJson !== 'string') {
+      throw new Error('the fixture did not build a clientDataJSON string');
+    }
+    const variants = spareBitVariants(clientDataJson);
+    // The fixture's encoding must carry spare bits, or the loop is vacuous.
+    expect(variants.length).toBeGreaterThan(0);
+    for (const variant of variants) {
+      // The variant decodes to the same clientDataJSON bytes, so without the
+      // canonicality check in decodeBase64Url the whole ceremony passes:
+      // challenge, origin and signature all match the canonical response.
+      expect(lenientDecode(variant), variant).toEqual(lenientDecode(clientDataJson));
+      // A fresh challenge per attempt: a refused ceremony consumed its own.
+      const optionsJson = await harness.ceremonies.authenticationOptions(harness.ctx);
+      const body = await authenticator.assertionResult({ challenge: optionsJson.challenge });
+      body.response['clientDataJSON'] = variant;
+      const outcome = await harness.ceremonies.verifyAuthentication(harness.ctx, body);
+      expect(outcome, variant).toEqual({ ok: false, reason: 'malformed' });
+    }
+    // The canonical response still signs in.
+    const fresh = await harness.ceremonies.authenticationOptions(harness.ctx);
+    const canonical = await authenticator.assertionResult({ challenge: fresh.challenge });
+    expect(await harness.ceremonies.verifyAuthentication(harness.ctx, canonical)).toMatchObject({
+      ok: true,
+    });
   });
 });

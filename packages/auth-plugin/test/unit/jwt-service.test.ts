@@ -5,6 +5,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { JwtService } from '../../src/services/jwt-service.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
+import { lenientDecode, spareBitVariants } from '../fixtures/base64url-variants.ts';
 
 describe('JwtService', () => {
   describe('HS256', () => {
@@ -62,6 +63,26 @@ describe('JwtService', () => {
       const tamperedPayload = payload.slice(0, -2) + 'XX';
       const tamperedToken = `${header}.${tamperedPayload}.${signature}`;
       await expect(jwt.verify(tamperedToken)).rejects.toThrow();
+    });
+
+    it('refuses a spare-bit variant of the signature, and keeps the canonical token', async () => {
+      const token = await jwt.sign({ sub: 'user123' });
+      const [header, payload, signature] = token.split('.');
+      const variants = spareBitVariants(signature);
+      // A 32-byte HMAC carries 2 spare bits, so variants must exist or the
+      // loop below is vacuous.
+      expect(variants.length).toBeGreaterThan(0);
+      for (const variant of variants) {
+        // The variant decodes to the same signature bytes, so without the
+        // canonicality check in decodeBase64Url it verifies exactly like the
+        // canonical token.
+        expect(lenientDecode(variant), variant).toEqual(lenientDecode(signature));
+        await expect(jwt.verify(`${header}.${payload}.${variant}`), variant).rejects.toThrow(
+          TypeError,
+        );
+      }
+      const verified = await jwt.verify<{ sub: string }>(token);
+      expect(verified.sub).toBe('user123');
     });
 
     it('rejects an expired token', async () => {
@@ -259,6 +280,26 @@ describe('JwtService', () => {
       const tamperedPayload = payload.slice(0, -2) + 'XX';
       const tamperedToken = `${header}.${tamperedPayload}.${signature}`;
       await expect(jwt.verify(tamperedToken)).rejects.toThrow();
+    });
+
+    it('refuses a spare-bit variant of the 256-byte signature, and keeps the canonical token', async () => {
+      const token = await jwt.sign({ sub: 'rs256user' });
+      const [header, payload, signature] = token.split('.');
+      const variants = spareBitVariants(signature);
+      // A 256-byte RSA signature carries 4 spare bits: 15 alternate
+      // spellings, or the loop below is vacuous.
+      expect(variants.length).toBe(15);
+      for (const variant of variants) {
+        // The variant decodes to the same signature bytes, so without the
+        // canonicality check in decodeBase64Url it verifies exactly like the
+        // canonical token.
+        expect(lenientDecode(variant), variant).toEqual(lenientDecode(signature));
+        await expect(jwt.verify(`${header}.${payload}.${variant}`), variant).rejects.toThrow(
+          TypeError,
+        );
+      }
+      const verified = await jwt.verify<{ sub: string }>(token);
+      expect(verified.sub).toBe('rs256user');
     });
 
     it('adds exp claim from expiresIn', async () => {
