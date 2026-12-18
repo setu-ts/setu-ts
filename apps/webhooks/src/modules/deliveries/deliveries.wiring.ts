@@ -74,9 +74,10 @@ export function deliveryDeps(services: IServiceRegistry): DeliveryDeps {
  * The queue jobs are added AFTER that transaction commits, not inside it: the
  * fan-out hands its job data out through an async context, and this
  * subscription's handler wrapper — which runs after the inbox store's
- * `run()` has committed the marker and the rows — adds them. A job added
- * inside the transaction could reach a worker first, find no row, and strand
- * the row `pending` forever. On a runtime without an async context the
+ * `run()` has finished — adds them. A job added inside the transaction could
+ * reach a worker first, find no row, and leave the row `pending` until the
+ * hourly sweep re-queues it. A transaction that rolled back still hands its
+ * job data out; those jobs find no row and return. On a runtime without an async context the
  * fallback is the old order (add inside the transaction); the hourly sweep's
  * stale re-queue is the safety net there.
  *
@@ -117,7 +118,8 @@ export function webhookSubscription(): RegistryFactory<SubscriptionDefinition> {
         }
         const collected: DeliveryJobData[] = [];
         await collecting.run(collected, () => definition.handler(raw, metadata));
-        // `store.run()` has committed here: the rows exist for every worker.
+        // `store.run()` has finished: committed rows are visible to every worker,
+        // and a job for a rolled-back row finds nothing and returns.
         await enqueueAll(deps, collected);
       },
     };

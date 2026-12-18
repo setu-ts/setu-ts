@@ -283,7 +283,7 @@ export interface FanOutEvent {
  * their data, and the caller adds them only after the transaction has
  * committed (the wiring's subscription wrapper) — a job that ran inside the
  * transaction could reach a worker before the rows exist, find nothing, and
- * strand the row `pending` with no job left to pick it up.
+ * leave the row `pending` until the hourly sweep re-queues it.
  *
  * @param deps - The resolved delivery dependencies
  * @param tenantId - The tenant the event belongs to
@@ -346,9 +346,13 @@ export async function enqueueAll(
  * concurrent redeliveries only one resets the row and adds a job; the other
  * gets 409. The reset sets `nextAttemptAt` to now, so the sweep gives the new
  * job the same grace as a fresh row's. When adding the job fails, the row is
- * put back to the state it was read in (again conditionally, so a job that
- * did start is never undone) and the error is rethrown: the caller can
- * simply ask again.
+ * put back to the state it was read in and the queue's error is rethrown:
+ * the caller can simply ask again. The restore is conditional on the reset
+ * being untouched, so a job that has already recorded an attempt is never
+ * undone. A queue whose `add` can fail after a worker already took the job
+ * leaves one window: a job still waiting on its POST has written nothing, so
+ * its row is restored beneath it, and a retry can then start a second chain
+ * of the same webhook id, which the receiver de-duplicates.
  *
  * @param deps - The resolved delivery dependencies
  * @param tenantId - The tenant resolved for the request
@@ -396,17 +400,26 @@ export async function redeliver(
   } catch (error) {
     // Only an untouched reset is undone: a job that has already recorded an
     // attempt changed the row, and the precondition then leaves it alone.
-    await updateWhere(
-      deliveryId,
-      { status: 'pending', attempts: 0, nextAttemptAt: reset.nextAttemptAt },
-      {
-        status: delivery.status,
-        attempts: delivery.attempts,
-        lastStatus: delivery.lastStatus,
-        lastError: delivery.lastError,
-        nextAttemptAt: delivery.nextAttemptAt,
-      },
-    );
+    try {
+      await updateWhere(
+        deliveryId,
+        { status: 'pending', attempts: 0, nextAttemptAt: reset.nextAttemptAt },
+        {
+          status: delivery.status,
+          attempts: delivery.attempts,
+          lastStatus: delivery.lastStatus,
+          lastError: delivery.lastError,
+          nextAttemptAt: delivery.nextAttemptAt,
+        },
+      );
+    } catch {
+      // The queue's error is the one the caller acts on. The row stays
+      // pending and the sweep re-queues it.
+      deps.logger.warn('Could not restore a delivery after its job failed to queue', {
+        tenantId,
+        deliveryId,
+      });
+    }
     throw error;
   }
   return reset;

@@ -388,7 +388,8 @@ export const webhookSubscription: RegistryFactory<SubscriptionDefinition> = (ser
       if (collecting === undefined) return definition.handler(raw, metadata);
       const collected: DeliveryJob[] = [];
       await collecting.run(collected, () => definition.handler(raw, metadata));
-      // The inbox has committed the marker and the rows: every worker can read them.
+      // The inbox's transaction has finished. A job for a rolled-back row finds
+      // nothing and returns.
       await addJobs(collected);
     },
   };

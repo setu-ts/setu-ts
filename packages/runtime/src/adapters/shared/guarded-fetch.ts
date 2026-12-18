@@ -319,8 +319,8 @@ export function createGuardedFetchWith(
       throw new OutboundRequestRefusedError('protocol', origin);
     }
     // A caller body whose length is known without reading it (a string,
-    // ArrayBuffer, Blob, URLSearchParams, or the approximate encoded size of
-    // a FormData) is refused here, before anything is constructed or sent;
+    // ArrayBuffer, Blob, URLSearchParams, or `formDataLowerBound` for a
+    // FormData) is refused here, before anything is constructed or sent;
     // stream bodies are counted while buffering.
     const declaredRequestBody = knownRequestBodyBytes(init?.body);
     if (declaredRequestBody !== null && declaredRequestBody > settings.maxRequestBytes) {
@@ -950,9 +950,8 @@ function requestHeadersOf(headers: Headers): Headers {
  * The byte length of a caller body whose length is known without reading it,
  * or `null` when it is not (a stream). Strings and URLSearchParams are UTF-8
  * encoded, ArrayBuffer views carry `byteLength`, a Blob carries `size`, a
- * FormData counts its names and string values as UTF-8 plus each file part's
- * `size` (a lower bound on its encoded size), and a missing body is zero
- * bytes.
+ * FormData is sized by {@linkcode formDataLowerBound} (a lower bound on its
+ * encoded size), and a missing body is zero bytes.
  *
  * @param body - The caller's `init.body`, when one was given
  * @returns The body's byte length, or `null` when it cannot be known up front
@@ -982,7 +981,8 @@ function knownRequestBodyBytes(body: RequestInit['body']): number | null {
 /**
  * The fewest bytes the multipart encoders of Node, Bun and Deno add, measured
  * on each: a string part's headers and boundary line (Node and Deno, 81; Bun
- * 103), a file part's less its content type (Node, 97; Deno 110; Bun 132),
+ * 103), a file part's less its content type (Node, 97 for an empty filename, which
+ * it sends without `; filename=""`, and 110 otherwise; Deno 110; Bun 132),
  * the content type an untyped file is sent with, and the closing boundary
  * (Deno, 36; Node 38; Bun 60). The smallest of each keeps the estimate below
  * the encoded size on every runtime.
@@ -997,8 +997,8 @@ const FORM_CLOSING_MIN_BYTES = 36;
  * filename and content type as UTF-8 bytes, every file by its `size`, plus
  * the fewest bytes any runtime's encoder adds per part. It is never above the
  * encoded size, so a form that fits is never refused here. What it leaves out
- * is the escaping of quotes and line breaks in names and filenames (one byte
- * becomes three) and LF becoming CRLF in string values, so the encoded body
+ * is the escaping of quotes and line breaks in names and filenames (a quote
+ * becomes three bytes, a line break six) and LF becoming CRLF in string values, so the encoded body
  * can still be larger: the exact size is checked after encoding.
  *
  * @param body - The caller's form

@@ -415,6 +415,44 @@ describe('the webhook delivery job', () => {
     assert.equal(row?.attempts, 1);
   });
 
+  it('a restore that fails is logged, and the queue error still reaches the caller', async () => {
+    const box = harness(() => Promise.resolve(new Response(null, { status: 204 })));
+    await box.seedEndpoint();
+    await box.seedDelivery({ status: 'failed', attempts: 3 });
+    const table = box.deliveries;
+    let calls = 0;
+    const queueDown = new Error('queue down');
+    const flaky = {
+      ...box,
+      deps: {
+        ...box.deps,
+        enqueue: () => Promise.reject(queueDown),
+        delivery: () => ({
+          findAll: table.findAll.bind(table),
+          findById: table.findById.bind(table),
+          find: table.find.bind(table),
+          create: table.create.bind(table),
+          update: table.update.bind(table),
+          delete: table.delete.bind(table),
+          updateWhere: (
+            id: string,
+            where: Readonly<Record<string, string | number>>,
+            data: Readonly<Record<string, unknown>>,
+          ) => {
+            calls += 1;
+            // The reset goes through; the restore's store write fails.
+            if (calls === 1) return table.updateWhere(id, where, data);
+            return Promise.reject(new Error('store down'));
+          },
+        }),
+      },
+    };
+    await assert.rejects(requeueOne(flaky, 'dlv-1'), queueDown);
+    assert.equal(box.logger.warnings.length, 1);
+    assert.deepEqual(box.logger.warnings[0]?.metadata, { tenantId: TENANT, deliveryId: 'dlv-1' });
+    assert.equal((await box.deliveries.findById('dlv-1'))?.status, 'pending');
+  });
+
   it('redeliver refuses by name when the store cannot write conditionally', async () => {
     const box = harness(() => Promise.resolve(new Response(null, { status: 204 })));
     await box.seedEndpoint();
