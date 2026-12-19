@@ -497,4 +497,37 @@ describe('background jobs example', () => {
       assert.equal(await storage.exists(importObjectKey(OWNER, key)), false);
     });
   });
+
+  it('refuses a malformed x-import-key or x-user with a 400 naming the rule, and stores nothing', async () => {
+    await withApp(async (app) => {
+      for (const [header, value] of [
+        [IMPORT_KEY_HEADER, '-retry'],
+        [IMPORT_KEY_HEADER, 'k'.repeat(65)],
+        ['x-user', '-grace'],
+      ] as const) {
+        const response = await app.inject({
+          method: 'POST',
+          url: '/imports',
+          headers: {
+            'x-user': OWNER,
+            [IMPORT_KEY_HEADER]: 'well-formed',
+            'content-type': 'application/octet-stream',
+            [header]: value,
+          },
+          body: bytes('never stored'),
+        });
+
+        assert.equal(response.statusCode, 400, `${header}: ${value}`);
+        const problem = JSON.parse(response.body ?? '{}') as { detail?: string };
+        assert.match(
+          problem.detail ?? '',
+          /starting with a letter or digit/,
+          `${header}: ${value}`,
+        );
+      }
+
+      const storage = app.services.get<IStorage>(CAPABILITIES.STORAGE);
+      assert.equal(await storage.exists(importObjectKey(OWNER, 'well-formed')), false);
+    });
+  });
 });

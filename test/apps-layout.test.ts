@@ -408,7 +408,8 @@ const SETU_CHECK_EXCEPTIONS: Readonly<
  * Examples that silence a `setu check` finding in `.setu-ts/check.json`, and
  * why. A silence is an exception the CLI applies, so each `.setu-ts/check.json`
  * must equal its entry here, id and path; a bare id, which silences a finding
- * everywhere in the project, or any entry not listed fails the test.
+ * everywhere in the project, or any entry not listed fails the test. A workspace
+ * member is keyed `<container>/<member>`; a container root lists none.
  */
 const SETU_CHECK_SILENCES: Readonly<
   Record<
@@ -594,19 +595,18 @@ describe('example applications follow the generated layout', () => {
         { cwd: CLI, capture: 'file', timeoutMs: 60_000 },
       );
       const output = `${stdout}${stderr}`;
-      const summaries = [
-        ...output.matchAll(/setu check: (\d+) error\(s\), (\d+) warning\(s\), (\d+) silenced/g),
-      ];
+      const summaries = [...output.matchAll(/setu check: (\d+) error\(s\), (\d+) warning\(s\)/g)];
       expect(summaries.length, `apps/${container}:\n${output}`).toBeGreaterThan(0);
       for (const summary of summaries) {
-        // A container root lists no silences: a root `.setu-ts/check.json` would hide root findings.
-        expect([summary[1], summary[2], summary[3]], `apps/${container}:\n${output}`).toEqual([
-          '0',
-          '0',
-          '0',
-        ]);
+        expect([summary[1], summary[2]], `apps/${container}:\n${output}`).toEqual(['0', '0']);
       }
       expect(code, `apps/${container}:\n${output}`).toBe(0);
+      // A member's silences are compared in the per-example test; the root
+      // lists none, since a root `.setu-ts/check.json` would hide root findings.
+      const rootSilences = await stat(join(APPS, container, '.setu-ts', 'check.json')).catch(
+        () => null,
+      );
+      expect(rootSilences, `apps/${container}/.setu-ts/check.json`).toBeNull();
     }
   }, 120_000);
 

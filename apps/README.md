@@ -12,8 +12,9 @@ config's `paths`, so framework imports run HEAD source. Most `start` scripts run
 artifacts: `setu.config.ts`, `main.ts`, and CLI-owned module, plugin or CQRS barrels where those
 seams are used. Module compositions call `registerModules(app.router, app.services)`; class-based
 ones also pass `MODULES` to DecoratorPlugin, and custom plugins register through
-`GENERATED_PLUGINS`. `setu sync` regenerates those files and `setu check` checks their wiring. No
-example adds an empty barrel for an unused artifact family.
+`GENERATED_PLUGINS`, except where a plugin takes options and the example's composition registers it
+by hand. `setu sync` regenerates those files and `setu check` checks their wiring. No example adds
+an empty barrel for an unused artifact family.
 
 The [examples guide](../docs/examples.md#how-every-example-is-laid-out) explains the layouts:
 single-route examples need no modules; GraphQL and gRPC keep their transport-specific files inside
