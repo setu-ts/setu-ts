@@ -197,16 +197,16 @@ three clean twins now and the other five after the gaps are fixed.
   - `microservices-decorators`: service B's responder is `@Respond(GREETING_TOPIC)` in an ingress
     class, registered only when `REDIS_URL` is set (no broker, no messaging ingress).
   - `mcp-tools-decorators`: `@Controller('/items')` with `@UseGuards(requireScopes(...))`,
-    `@ValidateBody`/`@ValidateQuery`/`@ValidateParams`, `@Idempotent()`, `@McpTool(...)`. **D6 (A):**
-    two capability tokens registered per application in `setu.config.ts` — `TOOL_RATE_LIMIT`, whose
-    value keeps one limiter per `method + ctx.route` (so the limit stays per tool and reads
+    `@ValidateBody`/`@ValidateQuery`/`@ValidateParams`, `@Idempotent()`, `@McpTool(...)`. **D6
+    (A):** two capability tokens registered per application in `setu.config.ts` — `TOOL_RATE_LIMIT`,
+    whose value keeps one limiter per `method + ctx.route` (so the limit stays per tool and reads
     `MCP_RATE_MAX` from that application's config), and `ARCHIVE_QUOTA`, used as
     `@UseMiddleware(ARCHIVE_QUOTA, { position: 'after-idempotency' })`. A closure built at class
     definition would be shared by every application in one process.
   - `background-jobs-decorators`: the import processor as `@Processor` with
     `@OnJobEvent('progress')` and `@OnJobEvent('completed')`; the digest worker as
-    `@SubscribeBatch(IMPORT_COMPLETED_TOPIC, { maxSize: 5, maxWaitMs: 60_000 })` and `@Subscribe` for
-    the reminder and progress topics; the routes as `@Controller`s.
+    `@SubscribeBatch(IMPORT_COMPLETED_TOPIC, { maxSize: 5, maxWaitMs: 60_000 })` and `@Subscribe`
+    for the reminder and progress topics; the routes as `@Controller`s.
   - `accounts-decorators`: the account routes as a `@Controller` with
     `@UseMiddleware(ACCOUNTS_RATE_LIMIT)` (a token resolved per application) and `@ValidateBody`.
   - `webhooks-decorators`: the fan-out as `@Subscription()` returning `webhookSubscription()`, the
