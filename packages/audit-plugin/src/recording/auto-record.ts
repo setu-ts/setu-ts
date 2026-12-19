@@ -26,14 +26,17 @@ import type {
   DataChangeEvent,
   DataChangeSubscription,
   EntityKey,
+  IAsyncContext,
   IAuditLogger,
   IDataChangeSource,
   IPluginContext,
+  IRequestContext,
 } from '@setu-ts/common';
 import { CAPABILITIES } from '@setu-ts/common';
-import type { AuditRecordOptions, IAuditStorage } from '../interfaces/index.ts';
+import type { AuditAttribution, AuditRecordOptions, IAuditStorage } from '../interfaces/index.ts';
 import { AuditRecordingUnavailableError } from '../errors.ts';
 import { canonicalJson } from '../integrity/integrity.ts';
+import { isPlainObject } from '../services/audit-service.ts';
 
 /**
  * The one line a failing authentication-record write produces: the message
@@ -44,6 +47,24 @@ import { canonicalJson } from '../integrity/integrity.ts';
  */
 export const AUTHENTICATION_RECORD_WARNING =
   'audit-plugin: failed to record an authentication event in the audit trail; the sign-in is unchanged';
+
+/**
+ * The attribution seam the plugin wires when
+ * `record.dataChanges.attribute` is configured: the application's hook and
+ * the ONE async context its `audit-attribution` middleware installs the
+ * request context object into. Both arms exist together or not at all —
+ * the plugin builds the carrier at registration and refuses with
+ * `AuditAttributionUnavailableError` when the runtime has no
+ * `createAsyncContext`.
+ *
+ * @since 0.14.0
+ */
+export interface AuditAttributionCarrier {
+  /** The application's synchronous attribution hook. */
+  readonly attribute: AuditAttribution;
+  /** The async context the middleware installed the request context into. */
+  readonly context: IAsyncContext<IRequestContext>;
+}
 
 /**
  * Opens the data-change recording for one configured `AuditPlugin`.
@@ -70,6 +91,10 @@ export const AUTHENTICATION_RECORD_WARNING =
  *   by the plugin exactly the way `DatabasePlugin` derives it
  * @param auditTable - The database storage's own table name, or `undefined`
  *   when the storage is not the database backend
+ * @param attribution - The attribution carrier when
+ *   `record.dataChanges.attribute` is configured, else `undefined`; with it
+ *   the listener calls the hook once per recorded row and merges its
+ *   `userId` and `metadata` into the entry
  * @returns The unsubscribe function, called on the plugin's shutdown
  * @throws {AuditRecordingUnavailableError} When no plugin registered
  *   `sourceToken`, or the storage has no `appendIn`
@@ -82,6 +107,7 @@ export function subscribeToDataChanges(
   options: NonNullable<AuditRecordOptions['dataChanges']>,
   sourceToken: CapabilityToken,
   auditTable: string | undefined,
+  attribution: AuditAttributionCarrier | undefined,
 ): () => void {
   if (!ctx.services.has(sourceToken)) {
     throw new AuditRecordingUnavailableError(
@@ -116,7 +142,7 @@ export function subscribeToDataChanges(
   const subscription: DataChangeSubscription =
     options.before === undefined ? { entities } : { entities, before: options.before };
   return source.subscribe(subscription, (event) =>
-    event.entity === auditTable ? Promise.resolve() : recordDataChange(event, logger),
+    event.entity === auditTable ? Promise.resolve() : recordDataChange(event, logger, attribution),
   );
 }
 
@@ -127,18 +153,26 @@ export function subscribeToDataChanges(
  * row joins the change's transaction and redaction and integrity apply
  * exactly as for `log()`. `before` is omitted when the event carries none or
  * a null one; `after` when the event carries none (a delete); `resourceId`
- * when the write carried no key.
+ * when the write carried no key. With an attribution carrier configured, the
+ * hook is called once per row and its `userId`/`metadata` merged in first.
  *
- * A rejection — the storage's `appendIn` failing — propagates unchanged, so
- * the data change rolls back with its audit row.
+ * A rejection — the storage's `appendIn` failing, or the attribution hook
+ * throwing or returning a bad shape — propagates unchanged, so the data
+ * change rolls back with its audit row.
  *
  * @param event - The write's event
  * @param logger - The audit service the plugin registered
+ * @param attribution - The attribution carrier when
+ *   `record.dataChanges.attribute` is configured, else `undefined`
  * @returns A promise that settles when the audit row is written, or rejects
- *   with the storage failure
+ *   with the storage failure or attribution error
  * @since 0.14.0
  */
-async function recordDataChange(event: DataChangeEvent, logger: IAuditLogger): Promise<void> {
+async function recordDataChange(
+  event: DataChangeEvent,
+  logger: IAuditLogger,
+  attribution: AuditAttributionCarrier | undefined,
+): Promise<void> {
   const entry: { -readonly [Key in keyof AuditEntry]: AuditEntry[Key] } = {
     action: event.operation,
     resource: event.entity,
@@ -148,7 +182,59 @@ async function recordDataChange(event: DataChangeEvent, logger: IAuditLogger): P
   if (resourceId !== undefined) entry.resourceId = resourceId;
   if (event.before != null) entry.before = event.before;
   if (event.after !== undefined) entry.after = event.after;
+  applyAttribution(entry, attribution);
   await logger.log(entry, { scope: event.scope });
+}
+
+/**
+ * Merges the attribution hook's result into one recorded entry: `userId`
+ * when the result has a string one, `metadata` when it has a plain object.
+ * The hook is called with the request context object the middleware
+ * installed — `undefined` outside a request — and CANNOT set or override
+ * `action`, `resource`, `resourceId`, `before`, `after` or `result`: keys
+ * beside `userId` and `metadata` are ignored, and those two are read only.
+ * A hook that throws propagates; a result that is not an object, a
+ * `userId` that is not a string, or a `metadata` that is not a plain object
+ * throws a `TypeError` whose message names the hook and the bad field,
+ * never the value — each fails the write like a storage failure, so the
+ * change rolls back with its audit row.
+ *
+ * Internal seam rather than an inline closure, so every refusal arm can be
+ * driven directly by tests (the real pipeline reaches them only through a
+ * full kernel app and a rolled-back write).
+ *
+ * @param entry - The entry being built; mutated in place before the write
+ * @param attribution - The attribution carrier when
+ *   `record.dataChanges.attribute` is configured, else `undefined`
+ * @throws {TypeError} When the hook returns a non-object, a non-string
+ *   `userId`, or a `metadata` that is not a plain object
+ * @since 0.14.0
+ */
+export function applyAttribution(
+  entry: { -readonly [Key in keyof AuditEntry]: AuditEntry[Key] },
+  attribution: AuditAttributionCarrier | undefined,
+): void {
+  if (attribution === undefined) return;
+  const attributed = attribution.attribute(attribution.context.get());
+  if (typeof attributed !== 'object' || attributed === null) {
+    throw new TypeError('audit record.dataChanges.attribute must return an object');
+  }
+  // An absent or explicitly `undefined` field contributes nothing; any
+  // other wrong shape is the JavaScript caller's mistake, refused here.
+  if (attributed.userId !== undefined) {
+    if (typeof attributed.userId !== 'string') {
+      throw new TypeError('audit record.dataChanges.attribute returned a non-string userId');
+    }
+    entry.userId = attributed.userId;
+  }
+  if (attributed.metadata !== undefined) {
+    if (!isPlainObject(attributed.metadata)) {
+      throw new TypeError(
+        'audit record.dataChanges.attribute returned a metadata that is not a plain object',
+      );
+    }
+    entry.metadata = attributed.metadata;
+  }
 }
 
 /**

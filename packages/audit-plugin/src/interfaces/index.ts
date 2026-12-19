@@ -10,6 +10,7 @@
 import type {
   ILogger,
   IOutboxWriteScope,
+  IRequestContext,
   IRedactionService,
   RedactionPolicy,
 } from '@setu-ts/common';
@@ -227,6 +228,33 @@ export interface AuditRecordOptions {
      * @since 0.14.0
      */
     readonly connection?: string;
+    /**
+     * Attributes each recorded row to an actor the application decides.
+     * The framework itself records no actor: no `userId`, no IP, no user
+     * agent, no principal — the hook decides every attributed field, so
+     * whether personal data enters the trail is the application's choice.
+     * It is called synchronously ONCE per recorded row, with the request
+     * context object while the write happens inside a request (a principal
+     * that authentication middleware sets later is still visible: the hook
+     * receives the context object, not a snapshot) and with `undefined`
+     * outside any request — a job, a script, a lifecycle-hook write. Its
+     * `userId` (when a string) and `metadata` (when a plain object) are
+     * merged into the entry; it cannot set or override `action`, `resource`,
+     * `resourceId`, `before`, `after` or `result`, which the framework
+     * derives from the write itself. A hook that throws — or returns a
+     * non-object, a non-string `userId`, or a non-plain-object `metadata` —
+     * fails the write exactly like a storage failure: the rejection
+     * propagates and the data change rolls back with its audit row.
+     * Configuring it adds one global middleware (`audit-attribution`,
+     * priority 15) that installs the request context into an async context
+     * for the whole pipeline, and refuses to start with
+     * `AuditAttributionUnavailableError` when the runtime exposes no
+     * `createAsyncContext`. Without it nothing changes: no middleware, no
+     * async context, and recorded entries carry no `userId` or `metadata`.
+     *
+     * @since 0.14.0
+     */
+    readonly attribute?: AuditAttribution;
   };
   /**
    * Record sign-in events: every event the auth plugin's
@@ -242,3 +270,41 @@ export interface AuditRecordOptions {
    */
   readonly authentication?: true;
 }
+
+/**
+ * What an {@linkcode AuditAttribution} hook may contribute to one recorded
+ * data-change entry: an acting principal and free-form context. Every other
+ * field of the entry — `action`, `resource`, `resourceId`, `before`,
+ * `after`, `result` — is derived by the framework from the write itself;
+ * keys a hook returns beside `userId` and `metadata` are ignored.
+ *
+ * @since 0.14.0
+ */
+export interface AuditAttributionResult {
+  /** The acting principal's identifier, when the hook knows one. */
+  readonly userId?: string;
+  /** Free-form structured context attached to the recorded entry. */
+  readonly metadata?: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * The synchronous attribution hook `record.dataChanges.attribute`
+ * configures. It is called once per recorded row — with the request context
+ * object while the write happens inside a request, and with `undefined`
+ * outside any request (a job, a script, a lifecycle-hook write).
+ *
+ * Synchronous only: it runs inside the write's own transaction, so a hook
+ * that throws fails the write exactly like a storage failure — the rejection
+ * propagates and the data change rolls back with its audit row.
+ *
+ * @param request - The framework request context the write happened in, or
+ *   `undefined` outside a request. The authenticated principal, when one was
+ *   set, is at `request.request.user`.
+ * @returns What the recorded entry carries: `userId` when the result has a
+ *   string one and `metadata` when it has a plain object. A result that is
+ *   not an object, a `userId` that is not a string, or a `metadata` that is
+ *   not a plain object fails the write with a `TypeError` whose message
+ *   names the hook and the bad field, never the value
+ * @since 0.14.0
+ */
+export type AuditAttribution = (request: IRequestContext | undefined) => AuditAttributionResult;

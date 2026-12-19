@@ -10,6 +10,7 @@ import type {
   IPlugin,
   IPluginContext,
   IRedactionService,
+  IRequestContext,
   IRuntimeServices,
   RedactionPolicy,
 } from '@setu-ts/common';
@@ -22,6 +23,7 @@ import {
   resolveProbeTiming,
 } from '@setu-ts/common';
 import type {
+  AuditAttribution,
   AuditIntegrityOptions,
   AuditPluginOptions,
   AuditRecordOptions,
@@ -31,9 +33,11 @@ import type {
 } from '../interfaces/index.ts';
 import { AuditService } from '../services/audit-service.ts';
 import { validateIntegrityOptions } from '../integrity/integrity.ts';
+import { AuditAttributionUnavailableError } from '../errors.ts';
 import {
   subscribeToAuthenticationEvents,
   subscribeToDataChanges,
+  type AuditAttributionCarrier,
 } from '../recording/auto-record.ts';
 import { MemoryAuditStorage } from '../storage/memory-audit.ts';
 import { LogAuditStorage } from '../storage/log-audit.ts';
@@ -201,6 +205,17 @@ export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
       // `reachable: 'unknown'`, never a falsely affirmative `true`.
       ctx.health.register('audit', createAuditIndicator(storage, storageType, ctx));
 
+      // Attribution is wired at registration or not at all: the carrier
+      // (hook + async context + middleware) exists exactly when
+      // `record.dataChanges.attribute` is configured, and a runtime without
+      // `createAsyncContext` refuses HERE, before anything starts — never
+      // per request. Without `attribute` nothing is created: no middleware,
+      // no async context, and recorded entries keep their current shape.
+      const attribution =
+        dataChanges?.attribute === undefined
+          ? undefined
+          : createAttributionCarrier(ctx, dataChanges.attribute);
+
       // The recording subscriptions open at `onInit` — the first
       // phase at which the registry holds every capability, and still before
       // the application serves — and close with the storage. Each unsubscribe
@@ -218,6 +233,7 @@ export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
               dataChanges,
               dataChangesSource,
               auditTable,
+              attribution,
             );
           }
           if (authentication) {
@@ -233,6 +249,56 @@ export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
       });
     },
   };
+}
+
+/**
+ * The `audit-attribution` middleware's priority: between security headers
+ * (10) and metrics (20), so its `run` encloses every inner middleware and
+ * the route handler — any watched write anywhere in the request is
+ * attributed, including one whose principal authentication middleware (300)
+ * sets long after this stage ran (the context OBJECT is installed, not a
+ * snapshot). It stays outside the error-handler band (0), whose outermost
+ * position belongs to the application.
+ */
+const ATTRIBUTION_MIDDLEWARE_PRIORITY = 15;
+
+/**
+ * Wires the attribution carrier for a configured
+ * `record.dataChanges.attribute`: ONE async context per plugin instance,
+ * ONE global middleware that installs the request context object into it
+ * for the whole pipeline, and the hook itself. An internal seam rather than
+ * an inline closure, so the refusal arm is driven directly by tests.
+ *
+ * @param ctx - The plugin context, for the runtime and the middleware pipeline
+ * @param attribute - The validated application hook
+ * @returns The carrier handed to the recording listener
+ * @throws {AuditAttributionUnavailableError} When the runtime exposes no
+ *   `createAsyncContext` (a runtime without `AsyncLocalStorage`): the
+ *   middleware could not be installed and no write inside a request could
+ *   ever be attributed, so attribution cannot silently degrade — the
+ *   application asked for it by name
+ * @since 0.14.0
+ */
+function createAttributionCarrier(
+  ctx: IPluginContext,
+  attribute: AuditAttribution,
+): AuditAttributionCarrier {
+  const createAsyncContext = ctx.runtime.createAsyncContext;
+  if (createAsyncContext === undefined) {
+    throw new AuditAttributionUnavailableError(
+      'audit record.dataChanges.attribute needs a runtime with createAsyncContext (AsyncLocalStorage); register the @setu-ts/runtime plugin for this platform',
+    );
+  }
+  // ONE context per plugin instance: the middleware writes it per request,
+  // the recording listener reads it at write time. Called through the
+  // narrowed option — a property of function type on `IRuntimeServices`, so
+  // a detached call is the contract's own shape.
+  const context = createAsyncContext<IRequestContext>();
+  ctx.middleware.add((rctx, next) => context.run(rctx, next), {
+    priority: ATTRIBUTION_MIDDLEWARE_PRIORITY,
+    name: 'audit-attribution',
+  });
+  return { attribute, context };
 }
 
 /**
@@ -267,8 +333,9 @@ function validateIntegrity(
  * @returns The validated `dataChanges` options, or `undefined` when none are
  *   configured
  * @throws {TypeError} When `dataChanges.entities` is not a non-empty list of
- *   non-empty strings, or `dataChanges.connection` is present but not a
- *   non-empty string
+ *   non-empty strings, `dataChanges.connection` is present but not a
+ *   non-empty string, or `dataChanges.attribute` is present but not a
+ *   function
  * @since 0.14.0
  */
 function validateRecordDataChanges(
@@ -294,6 +361,13 @@ function validateRecordDataChanges(
     throw new TypeError(
       'AuditPlugin record.dataChanges.connection must be a non-empty string naming a database plugin instance',
     );
+  }
+  // The attribution hook is the same story: a JavaScript caller can hand
+  // over anything, and a non-function would only explode at the first
+  // recorded write — refused HERE, when the factory is called.
+  const attribute: unknown = dataChanges.attribute;
+  if (attribute !== undefined && typeof attribute !== 'function') {
+    throw new TypeError('AuditPlugin record.dataChanges.attribute must be a function when set');
   }
   return dataChanges;
 }

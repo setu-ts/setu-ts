@@ -232,6 +232,60 @@ database-per-tenant the audit row is written inside the tenant's schema or datab
 table must exist there or be schema-qualified; otherwise the audit row's write fails and the change
 rolls back with it. The DDL is under [Database row shape](#database-row-shape).
 
+### Attributing changes
+
+By itself the framework records no actor: a recorded entry carries no `userId`, no IP, no user
+agent, no principal — only the write's `action`, `resource`, `resourceId`, `before`, `after` and
+`result`. Configure `attribute` to attribute each recorded row to an actor YOUR application decides,
+so whether personal data enters the trail is the application's choice, not the framework's:
+
+```typescript
+import { AuditPlugin } from '@setu-ts/audit-plugin';
+import type { IRequestContext } from '@setu-ts/common';
+
+app.register(
+  AuditPlugin({
+    storage: 'database',
+    options: { client: myDbClient },
+    record: {
+      dataChanges: {
+        entities: ['Order'],
+        attribute: (request: IRequestContext | undefined) => {
+          // `request.request.user` is the principal the authentication
+          // middleware attached to the request; `request.id` is its request id.
+          const userId = request?.request.user?.id;
+          return {
+            ...(userId === undefined ? {} : { userId }),
+            metadata: { requestId: request?.id },
+          };
+        },
+      },
+    },
+  }),
+);
+```
+
+The hook is synchronous and is called once per recorded row, inside the write's own transaction:
+with the request context object when the write happens inside a request — a principal that
+authentication middleware (priority 300) attaches AFTER the attribution middleware (priority 15)
+installed the context is still visible, because the context object is carried, not a snapshot — and
+with `undefined` outside any request (a job, a script, a lifecycle-hook write). Its return is
+merged: `userId` when the result has a string one and `metadata` when it has a plain object; keys
+beside those two are ignored, so a hook cannot set or override `action`, `resource`, `resourceId`,
+`before`, `after` or `result`, which the framework derives from the write itself. A hook that throws
+— or returns a non-object, a non-string `userId`, or a `metadata` that is not a plain object — fails
+the write exactly like a storage failure: the rejection propagates and the data change rolls back
+with its audit row. A bad return is a `TypeError` whose message names the hook and the bad field,
+never the value. Redaction and integrity apply to the attributed entry exactly as for every entry.
+
+Without `attribute` nothing changes: no middleware, no async context, and recorded entries carry no
+`userId` or `metadata` of their own. Configuring it adds one global `audit-attribution` middleware
+that installs the request context into an async context for the whole pipeline, and refuses to start
+with `AuditAttributionUnavailableError` when the runtime exposes no `createAsyncContext` —
+attribution cannot silently degrade, because the application asked for it by name.
+`createAsyncContext` is provided on Node, Deno and Bun, and on Cloudflare Workers (with
+`nodejs_compat`).
+
 ## Tamper evidence
 
 `integrity` signs every stored entry, so an entry edited or forged by someone without the key is
@@ -376,28 +430,31 @@ MIT
 
 ## Exports
 
-| Export                           | Kind      |
-| -------------------------------- | --------- |
-| `AuditPlugin`                    | function  |
-| `verifyAuditEntries`             | function  |
-| `AuditRecordingUnavailableError` | class     |
-| `AuditScopeUnsupportedError`     | class     |
-| `AuditService`                   | class     |
-| `DatabaseAuditStorage`           | class     |
-| `FileAuditStorage`               | class     |
-| `LogAuditStorage`                | class     |
-| `MemoryAuditStorage`             | class     |
-| `AuditEntry`                     | interface |
-| `AuditIntegrityOptions`          | interface |
-| `AuditPluginOptions`             | interface |
-| `AuditQuery`                     | interface |
-| `AuditRecordOptions`             | interface |
-| `AuditStorageOptions`            | interface |
-| `AuditVerification`              | interface |
-| `IAuditDbClient`                 | interface |
-| `IAuditLogger`                   | interface |
-| `StoredAuditEntry`               | interface |
-| `AuditStorageType`               | type      |
+| Export                             | Kind      |
+| ---------------------------------- | --------- |
+| `AuditPlugin`                      | function  |
+| `verifyAuditEntries`               | function  |
+| `AuditAttributionUnavailableError` | class     |
+| `AuditRecordingUnavailableError`   | class     |
+| `AuditScopeUnsupportedError`       | class     |
+| `AuditService`                     | class     |
+| `DatabaseAuditStorage`             | class     |
+| `FileAuditStorage`                 | class     |
+| `LogAuditStorage`                  | class     |
+| `MemoryAuditStorage`               | class     |
+| `AuditAttributionResult`           | interface |
+| `AuditEntry`                       | interface |
+| `AuditIntegrityOptions`            | interface |
+| `AuditPluginOptions`               | interface |
+| `AuditQuery`                       | interface |
+| `AuditRecordOptions`               | interface |
+| `AuditStorageOptions`              | interface |
+| `AuditVerification`                | interface |
+| `IAuditDbClient`                   | interface |
+| `IAuditLogger`                     | interface |
+| `StoredAuditEntry`                 | interface |
+| `AuditAttribution`                 | type      |
+| `AuditStorageType`                 | type      |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.
