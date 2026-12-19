@@ -657,9 +657,15 @@ importers:
       '@setu-ts/runtime':
         specifier: workspace:^
         version: link:../../packages/runtime
+      '@setu-ts/validation-plugin':
+        specifier: workspace:^
+        version: link:../../packages/validation-plugin
       tsx:
         specifier: ^4.20.6
         version: 4.23.15
+      zod:
+        specifier: ^4.6.6
+        version: 4.6.7
 
   apps/durable-agent:
     dependencies:

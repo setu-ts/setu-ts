@@ -21,7 +21,10 @@ that counts its reads:
   opened, so a title starting with `refused:` answers `409 Conflict` and the created row rolls back
   with it. Without the decorator the two calls would commit separately and the row would stay.
 - `POST /catalogue/:id/rename` renames and `@CacheEvict` drops the cached read on success, so the
-  next read reloads.
+  next read reloads. A blocked title answers `409 Conflict` here too, and nothing is evicted.
+- Both `POST` routes declare their body with `@ValidateBody` and a Zod schema in
+  `catalogue.schemas.ts`, so `ValidationPlugin` answers `400` before the service runs when a field
+  is missing or not a string.
 
 The fresh window is deliberately short (`PRODUCT_TTL_SECONDS = 0.25`) so the smoke can watch the
 stale window serve and refresh; a deployment would use a longer one.

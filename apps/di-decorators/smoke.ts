@@ -177,4 +177,39 @@ describe('di-decorators example', () => {
     const read = await app.inject({ method: 'GET', url: '/catalogue/blocked' });
     assert.equal(read.statusCode, 404);
   });
+
+  it('refuses a body whose title is not a string with 400, on create and on rename', async () => {
+    const create = await app.inject({
+      method: 'POST',
+      url: '/catalogue/',
+      body: { id: 'numeric', title: 42 },
+    });
+    assert.equal(create.statusCode, 400, create.body ?? undefined);
+    const unstored = await app.inject({ method: 'GET', url: '/catalogue/numeric' });
+    assert.equal(unstored.statusCode, 404);
+
+    const rename = await app.inject({
+      method: 'POST',
+      url: '/catalogue/tea/rename',
+      body: { title: 7 },
+    });
+    assert.equal(rename.statusCode, 400, rename.body ?? undefined);
+  });
+
+  it('refuses a rename to a blocked title with 409 and keeps the stored title', async () => {
+    const before = await app.inject({ method: 'GET', url: '/catalogue/tea' });
+    assert.equal(before.statusCode, 200);
+    const title = before.json<Product>().title;
+
+    const refused = await app.inject({
+      method: 'POST',
+      url: '/catalogue/tea/rename',
+      body: { title: 'refused: discontinued' },
+    });
+    assert.equal(refused.statusCode, 409);
+
+    const rows = app.services.get<IDatabaseService>(CAPABILITIES.DATABASE);
+    const stored = await rows.getRepository<Product>(PRODUCTS_ENTITY).findById('tea');
+    assert.equal(stored?.title, title);
+  });
 });

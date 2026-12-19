@@ -34,6 +34,19 @@ export interface Product {
   readonly title: string;
 }
 
+/**
+ * Refuses a title the catalogue does not stock; the one rule `save` and
+ * `rename` both apply.
+ *
+ * @param title - The title to check
+ * @throws A `409 Conflict` when the title starts with the blocked prefix
+ */
+function refuseBlockedTitle(title: string): void {
+  if (title.startsWith(BLOCKED_PREFIX)) {
+    throw conflict(`The catalogue refuses a title starting '${BLOCKED_PREFIX}'.`);
+  }
+}
+
 /** Builds the cache key for one product read. */
 function productKey(id: string): string {
   return `catalogue:product:${id}`;
@@ -90,9 +103,7 @@ export class CatalogueService {
           if (stored === null) {
             throw conflict(`Product ${created.id} was not stored.`);
           }
-          if (stored.title.startsWith(BLOCKED_PREFIX)) {
-            throw conflict(`The catalogue refuses a title starting '${BLOCKED_PREFIX}'.`);
-          }
+          refuseBlockedTitle(stored.title);
         });
         return created;
       });
@@ -105,9 +116,11 @@ export class CatalogueService {
    * @param id - The product's id
    * @param title - The new title
    * @returns The renamed product, or `null` when the id is unknown
+   * @throws A `409 Conflict` when the new title is blocked; nothing is evicted
    */
   @CacheEvict<[string, string]>({ key: (id) => productKey(id) })
   async rename(id: string, title: string): Promise<Product | null> {
+    refuseBlockedTitle(title);
     const products = this.db.getRepository<Product>(PRODUCTS_ENTITY);
     if ((await products.findById(id)) === null) return null;
     return products.update(id, { title });
