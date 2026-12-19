@@ -559,18 +559,21 @@ function gatewayRefusalCause(
  * The class-level refusal message for one pipeline decorator and the rule
  * that refused it: `grpc` (HTTP guards never reach an RPC), `gateway` (the
  * class carries a `@Gateway` declaration, so a class-level declaration would
- * guard the HTTP routes only and never the WebSocket handshake), `unlisted`
- * (the declaring class is not registered as a controller, so its routes — and
- * with them the declaration — never register; a class that carries route
- * metadata hears the listing remedy, which names the declaring class for an
- * inherited declaration), or `no-routes` (the declaring class is listed in
- * `controllers` but registers no HTTP routes, so the declaration would guard
- * nothing).
+ * guard the HTTP routes only and never the WebSocket handshake; the remedy is
+ * the refused decorator's own, and an unlisted class with route metadata also
+ * hears the listing remedy, since its method-level declarations would guard
+ * routes that never register), `unlisted` (the declaring class is not
+ * registered as a controller, so its routes — and with them the declaration —
+ * never register; a class that carries route metadata hears the listing
+ * remedy, which names the declaring class for an inherited declaration), or
+ * `no-routes` (the declaring class is listed in `controllers` but registers no
+ * HTTP routes, so the declaration would guard nothing).
  */
 function classLevelPipelineRefusal(
   label: string,
   decorator: '@UseGuards' | '@UseMiddleware',
   rule: 'grpc' | 'gateway' | 'unlisted' | 'no-routes',
+  listed: boolean,
   hasRoutes: boolean,
   listingSubject: string,
 ): string {
@@ -582,12 +585,27 @@ function classLevelPipelineRefusal(
         '(GrpcPluginOptions.interceptors), or split the HTTP routes and the RPCs ' +
         'into separate classes.'
       );
-    case 'gateway':
+    case 'gateway': {
+      // The remedy names the refused decorator itself: a middleware is not a
+      // guard, so only `@UseGuards` pairs with the handshake's declaration.
+      // An unlisted class with route metadata hears the listing remedy too —
+      // its method-level declarations would guard routes that never register.
+      const remedy =
+        decorator === '@UseGuards'
+          ? 'Put @UseGuards on each HTTP route method, and guard the upgrade ' +
+            'with @Gateway(path, { guards })'
+          : 'Put @UseMiddleware on each HTTP route method';
       return (
         `${label} uses ${decorator} with a gateway. A class-level ${decorator} would ` +
-        'guard only the HTTP routes, never the WebSocket handshake. Put @UseGuards ' +
-        'on each HTTP route method, and @Gateway(path, { guards }) for the upgrade.'
+        'guard only the HTTP routes, never the WebSocket handshake. ' +
+        remedy +
+        '.' +
+        (!listed && hasRoutes
+          ? ` List ${listingSubject} in \`controllers\` so its routes, and with them the ` +
+            'declaration, register.'
+          : '')
       );
+    }
     case 'unlisted':
       return (
         `${label} uses ${decorator} with non-HTTP ingress. Use ` +
@@ -724,6 +742,7 @@ function refuseHttpGuards(
           label,
           '@UseGuards',
           refusedRule,
+          listed,
           routesRegistered,
           listingSubject,
         ),
@@ -738,6 +757,7 @@ function refuseHttpGuards(
           label,
           '@UseMiddleware',
           refusedRule,
+          listed,
           routesRegistered,
           listingSubject,
         ),

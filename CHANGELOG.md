@@ -329,9 +329,9 @@ All notable changes to this project are documented here. The format follows
   longer repeated like a transient `UNAVAILABLE`
   ([upgrade step](docs/upgrading.md#grpc-client-errors-stop-the-default-retry-retryon)).
 - **BREAKING — cli** (#PENDING) — Every member's `transportPlugins({ grpc })` takes a `grpc` option:
-  on a member that serves or calls gRPC the config's `GrpcPlugin` options (without `serve` or
-  `basePath`) merge over the generated ones; `serve`, `basePath` or `grpc` on a member without gRPC
-  throw a `TypeError` at start naming `setu.config.ts`; run `setu sync` to pick the parameter up.
+  on a gRPC member the config's options (without `serve` or `basePath`) merge over the generated
+  ones; `serve` or `basePath` throw on every member, `grpc` on a member without gRPC — each a
+  `TypeError` at start naming `setu.config.ts`. Run `setu sync`.
 - **BREAKING — auth-plugin, session-plugin** (#PENDING) — Tokens read canonical base64url only: `+`,
   `/`, `=` padding or non-zero spare bits are refused like tampering — signed values, every verified
   JWT segment, refresh tokens, session cookies and passkey/WebAuthn fields (`clientDataJSON`,

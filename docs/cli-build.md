@@ -187,8 +187,9 @@ reaches the command, and a variable already set in the shell wins over every fil
 files load: the command does not read `.env.local`/`.env.<NODE_ENV>` or expand `${VAR}` as Bun's own
 start does. A dotenv file the CLI's bounded regular-file reader cannot read as text — a symbolic
 link, a file over 1 MiB, bytes that are not UTF-8 — is named once on stderr and not loaded, and the
-command continues without it (`setu client` loads the same files under the same rule); a filesystem
-failure, a permission error for one, still fails it:
+command continues without it (`setu client` loads the same files under the same rule); so is a
+declared path whose real location is outside the project, for example through a linked directory. A
+filesystem failure, a permission error for one, still fails it:
 
 ```bash
 setu commands          # list what this project's plugins provide

@@ -815,10 +815,9 @@ accepted class-level declaration guards the HTTP routes only; the handshake is g
 
 A `@Gateway` class is registered through `DecoratorPlugin`'s `ingress` list. A gateway class with
 class-level HTTP authorization (`@Roles` and friends) must also be listed in `controllers` with HTTP
-routes and handshake guards; it stays registered through `ingress` as well, and each of its HTTP
-route methods carries its own `@UseGuards`. To broadcast, resolve `CAPABILITIES.WEBSOCKET` and use
-`room(name).broadcast(data, { except })`. Without decorators, pass the same handlers as
-`WebSocketPlugin({ routes: [...] })`.
+routes and handshake guards; it stays registered through `ingress` as well. To broadcast, resolve
+`CAPABILITIES.WEBSOCKET` and use `room(name).broadcast(data, { except })`. Without decorators, pass
+the same handlers as `WebSocketPlugin({ routes: [...] })`.
 
 ## Testing
 

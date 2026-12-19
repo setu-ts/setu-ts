@@ -81,8 +81,7 @@ export interface TransportOptions {
  *
  * @param options - What this member's config adds to the generated `GrpcPlugin` options
  * @returns The plugins to register
- * @throws {TypeError} When `options.grpc` has a `serve` or `basePath`
- *   property, or when this member neither serves nor calls gRPC
+ * @throws {TypeError} When `options.grpc` has a `serve` or `basePath` property
  */
 export function transportPlugins(options: TransportOptions = {}): readonly IPlugin[] {
   if (options.grpc !== undefined) {

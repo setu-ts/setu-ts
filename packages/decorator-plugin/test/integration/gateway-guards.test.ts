@@ -230,7 +230,7 @@ describe('gateway handshake guards', () => {
       await expect(app.start()).rejects.toThrow(
         'MixedPipeline uses @UseGuards with a gateway. A class-level @UseGuards would ' +
           'guard only the HTTP routes, never the WebSocket handshake. Put @UseGuards on ' +
-          'each HTTP route method, and @Gateway(path, { guards }) for the upgrade.',
+          'each HTTP route method, and guard the upgrade with @Gateway(path, { guards }).',
       );
     } finally {
       await app.stop();
@@ -258,7 +258,7 @@ describe('gateway handshake guards', () => {
       await expect(app.start()).rejects.toThrow(
         'RouteLessGateway uses @UseGuards with a gateway. A class-level @UseGuards would ' +
           'guard only the HTTP routes, never the WebSocket handshake. Put @UseGuards on ' +
-          'each HTTP route method, and @Gateway(path, { guards }) for the upgrade.',
+          'each HTTP route method, and guard the upgrade with @Gateway(path, { guards }).',
       );
     } finally {
       await app.stop();
@@ -293,7 +293,7 @@ describe('gateway handshake guards', () => {
       await expect(app.start()).rejects.toThrow(
         'MixedPipelineKept uses @UseGuards with a gateway. A class-level @UseGuards would ' +
           'guard only the HTTP routes, never the WebSocket handshake. Put @UseGuards on ' +
-          'each HTTP route method, and @Gateway(path, { guards }) for the upgrade.',
+          'each HTTP route method, and guard the upgrade with @Gateway(path, { guards }).',
       );
     } finally {
       await app.stop();
@@ -323,8 +323,8 @@ describe('gateway handshake guards', () => {
     try {
       await expect(app.start()).rejects.toThrow(
         'MixedMiddleware uses @UseMiddleware with a gateway. A class-level @UseMiddleware ' +
-          'would guard only the HTTP routes, never the WebSocket handshake. Put @UseGuards ' +
-          'on each HTTP route method, and @Gateway(path, { guards }) for the upgrade.',
+          'would guard only the HTTP routes, never the WebSocket handshake. Put ' +
+          '@UseMiddleware on each HTTP route method.',
       );
     } finally {
       await app.stop();
@@ -356,8 +356,7 @@ describe('gateway handshake guards', () => {
       await expect(app.start()).rejects.toThrow(
         'MixedMiddlewareAfter uses @UseMiddleware with a gateway. A class-level ' +
           '@UseMiddleware would guard only the HTTP routes, never the WebSocket handshake. ' +
-          'Put @UseGuards on each HTTP route method, and @Gateway(path, { guards }) for the ' +
-          'upgrade.',
+          'Put @UseMiddleware on each HTTP route method.',
       );
     } finally {
       await app.stop();
@@ -405,9 +404,10 @@ describe('gateway handshake guards', () => {
   });
 
   it('refuses class-level @UseGuards on a guarded gateway class listed only in ingress', async () => {
-    // Listed only in `ingress`, the class registers no routes at all — and a
-    // class-level declaration on a gateway class is refused whatever the
-    // class's listing, routes or handshake guards are.
+    // Listed only in `ingress`, the class carries route metadata but registers
+    // no routes — so its refusal carries the listing remedy beside the
+    // decorator-specific one, and a class-level declaration on a gateway class
+    // is refused whatever the class's listing, routes or handshake guards are.
     @Controller('/gw-only')
     @Gateway('/ws-gw-only', { guards: [() => ({ status: 401 })] })
     @UseGuards(async (_ctx, next) => await next())
@@ -426,7 +426,8 @@ describe('gateway handshake guards', () => {
       await expect(app.start()).rejects.toThrow(
         'GwOnly uses @UseGuards with a gateway. A class-level @UseGuards would guard only ' +
           'the HTTP routes, never the WebSocket handshake. Put @UseGuards on each HTTP ' +
-          'route method, and @Gateway(path, { guards }) for the upgrade.',
+          'route method, and guard the upgrade with @Gateway(path, { guards }). List the ' +
+          'class in `controllers` so its routes, and with them the declaration, register.',
       );
     } finally {
       await app.stop();

@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { createFakeFs, createRecorder } from '../fixtures/fake-fs.ts';
+import { isFileSystemFailure } from '../../src/utils/filesystem-errors.ts';
 import { loadProjectDotenv } from '../../src/utils/project-dotenv.ts';
 
 const CONFIG = '/app/setu.config.ts';
@@ -227,6 +228,43 @@ describe('dotenv selection', () => {
     await expect(
       loadProjectDotenv({ fs, error: err.sink, env: {} }, '/app', undefined),
     ).rejects.toThrow('EACCES');
+  });
+
+  it('propagates a resolution failure that carries an errno code', async () => {
+    // The containment check resolves the declared path before it is read, and
+    // a non-missing `realPath` failure — a directory without search
+    // permission, EACCES for one — arrives wrapped in the path-escape
+    // refusal, which carries no errno code of its own. The wrapped error is
+    // the environment's: the command must refuse, exactly as it did before
+    // the containment check existed, rather than boot without the values it
+    // could not read. Only a path that really resolves outside the project is
+    // skipped with the one-line warning.
+    const fs = createFakeFs({ ...NODE_PROJECT, [CONFIG]: CONFIG_ABSENT, ...DOTENV_FILES });
+    // The fixture always defines `realPath`; the interface carries it optional
+    // for filesystems that cannot resolve links.
+    const realPath = fs.realPath!.bind(fs);
+    fs.realPath = (path: string) =>
+      path === '/app/.env'
+        ? Promise.reject(
+            Object.assign(new Error('EACCES: permission denied, realpath'), { code: 'EACCES' }),
+          )
+        : realPath(path);
+    const err = createRecorder();
+    const thrown = await loadProjectDotenv(
+      { fs, error: err.sink, env: {} },
+      '/app',
+      undefined,
+    ).then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toContain('EACCES');
+    // The ORIGINAL errno error propagates, exactly as it did before the
+    // containment check existed — the wrapper around it is not thrown on.
+    expect(isFileSystemFailure(thrown)).toBe(true);
+    // Nothing was reported: the refusal is the thrown failure, not a warning.
+    expect(err.lines).toEqual([]);
   });
 
   it('keeps a set key, lets the first file win, and adds a key only the second file has', async () => {

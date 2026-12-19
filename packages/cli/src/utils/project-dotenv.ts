@@ -62,7 +62,12 @@ import { configModulePath } from '../app-loader.ts';
 import { envFileDeclaration } from '../templates/env-file.ts';
 import { isFileSystemFailure } from './filesystem-errors.ts';
 import { escapeName } from './names.ts';
-import { assertRealPathInside, joinPath, readExistingText } from './file-writer.ts';
+import {
+  assertRealPathInside,
+  joinPath,
+  PathEscapesProjectError,
+  readExistingText,
+} from './file-writer.ts';
 import { detectTargetRuntime } from './runtime-detector.ts';
 
 /** The seams the dotenv loader reads the project and writes the environment through. */
@@ -191,6 +196,18 @@ export async function loadProjectDotenv(
       await assertRealPathInside(deps.fs, dir, path);
       text = await readExistingText(deps.fs, path);
     } catch (cause) {
+      // A filesystem failure while RESOLVING the declared path rides through
+      // the containment refusal as its `cause` (`canonicalPath` wraps a
+      // non-missing `realPath` failure — a directory without search
+      // permission, EACCES for one — in a refusal carrying no errno code of
+      // its own). That failure is the environment's: the original errno error
+      // propagates, as every other filesystem failure does. The bounded
+      // reader's own refusals also carry an errno `cause` (ELOOP behind the
+      // link refusal), but those are plain errors, not containment refusals —
+      // they stay that file's skip, one line naming it.
+      if (cause instanceof PathEscapesProjectError && isFileSystemFailure(cause.cause)) {
+        throw cause.cause;
+      }
       if (isFileSystemFailure(cause)) throw cause;
       deps.error(cannotReadDotenvFile(path));
       continue;
