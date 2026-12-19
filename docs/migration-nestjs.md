@@ -954,21 +954,21 @@ app.middleware.add(myMiddleware, { priority: 25 }); // Runs before default
 The `microservice` template adds messaging, queues, resilience, telemetry, service discovery, CQRS
 and events to the REST set. In a class-based microservice, every non-HTTP ingress artifact is
 registered through `DecoratorPlugin`'s `ingress` list, which is the one place each family has a
-registration site — a `@CommandHandler`, `@QueryHandler`, `@OnEvent`, `@Subscribe` or `@Processor`
-class reaches its bus, broker or queue from there. `@OnEvent` is the in-process events bus;
-`@Subscribe` is a broker topic, so it is the match for a NestJS `@EventPattern` that crosses
-services.
+registration site — a `@CommandHandler`, `@QueryHandler`, `@OnEvent`, `@Subscribe`, `@Respond`,
+`@SubscribeBatch`, `@Subscription` or `@Processor` class reaches its bus, broker or queue from
+there. `@OnEvent` is the in-process events bus; `@Subscribe` is a broker topic, so it is the match
+for a NestJS `@EventPattern` that crosses services.
 
-| NestJS                                             | Setu-TS                                                                      |
-| -------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `@MessagePattern('user.lookup')` (RPC)             | `broker.respond('user.lookup', handler)` on the `IMessageBroker` capability  |
-| `@EventPattern('user.created')` (broker pub/sub)   | `@Subscribe('user.created')` on a class in the ingress list (a broker topic) |
-| `@nestjs/event-emitter` `@OnEvent` (in-process)    | `@OnEvent('user.created')` on a class in the ingress list                    |
-| `@nestjs/cqrs` `@CommandHandler` / `@QueryHandler` | `@CommandHandler(TYPE)` / `@QueryHandler(TYPE)` on ingress classes           |
-| `@nestjs/bull` `@Processor`                        | `@Processor('job-name')` on an ingress class                                 |
-| `@nestjs/schedule` `@Cron` / `@Interval`           | `@Cron('0 0 * * *')` / `@Every(60_000)` on an ingress class                  |
-| `@nestjs/schedule` `@Timeout`                      | `@Delay(5_000)` on an ingress class                                          |
-| `@Cron(expr, { timeZone })` / `CronExpression`     | `@Cron(expr, { timeZone: 'Europe/Berlin' })` / `CRON_PRESETS`                |
+| NestJS                                             | Setu-TS                                                                           |
+| -------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `@MessagePattern('user.lookup')` (RPC)             | `@Respond('user.lookup')` on a class in the ingress list (brokered request-reply) |
+| `@EventPattern('user.created')` (broker pub/sub)   | `@Subscribe('user.created')` on a class in the ingress list (a broker topic)      |
+| `@nestjs/event-emitter` `@OnEvent` (in-process)    | `@OnEvent('user.created')` on a class in the ingress list                         |
+| `@nestjs/cqrs` `@CommandHandler` / `@QueryHandler` | `@CommandHandler(TYPE)` / `@QueryHandler(TYPE)` on ingress classes                |
+| `@nestjs/bull` `@Processor`                        | `@Processor('job-name')` on an ingress class                                      |
+| `@nestjs/schedule` `@Cron` / `@Interval`           | `@Cron('0 0 * * *')` / `@Every(60_000)` on an ingress class                       |
+| `@nestjs/schedule` `@Timeout`                      | `@Delay(5_000)` on an ingress class                                               |
+| `@Cron(expr, { timeZone })` / `CronExpression`     | `@Cron(expr, { timeZone: 'Europe/Berlin' })` / `CRON_PRESETS`                     |
 
 ```bash
 setu new my-service --template microservice --style class-based
@@ -982,8 +982,6 @@ npm run start
 
 The generated ingress classes land in `src/ingress/` and are listed in the managed
 `src/ingress/index.ts` barrel, which `setu.config.ts` passes to `DecoratorPlugin({ ingress })`.
-Broker request-reply is imperative — `broker.respond(...)` — because a responder answers a specific
-topic and returns a value, which the decorator ingress list does not model.
 
 ## Migration Checklist
 

@@ -378,8 +378,11 @@ describe('grpc decorators — start refusals', () => {
     });
     try {
       const error = await startError(app);
+      // The provider presence check runs in the pre-pass and names the METHOD
+      // that needs the capability (the same rule the @SubscribeBatch check
+      // follows), not the decorator.
       expect(error?.message).toBe(
-        'Echo.@GrpcService is decorated for non-HTTP ingress, but GrpcPlugin is not ' +
+        'Echo.echo is decorated for non-HTTP ingress, but GrpcPlugin is not ' +
           'registered to provide grpc. Register GrpcPlugin (or another provider of grpc).',
       );
     } finally {

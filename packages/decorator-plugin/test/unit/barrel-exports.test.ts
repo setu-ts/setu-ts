@@ -67,7 +67,10 @@ const EXPECTED_VALUES = [
   'OnOpen',
   'Processor',
   'QueryHandler',
+  'Respond',
   'Subscribe',
+  'SubscribeBatch',
+  'Subscription',
   'UseIngressBehaviors',
   'UsePipelineBehaviors',
   // gRPC decorators

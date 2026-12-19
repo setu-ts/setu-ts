@@ -4,21 +4,35 @@ import type {
   ICommandBus,
   IEventBus,
   IGrpcService,
+  IIngressBehavior,
   IJob,
   IMessageBroker,
   IPluginContext,
   IQueryBus,
   IQueue,
   IScheduler,
+  ISubscription,
   IWebSocketService,
   GrpcServiceDefinition,
   IngressContext,
+  IServiceRegistry,
   JobProgress,
+  MessageHandler,
   ProcessOptions,
+  RegistryFactory,
+  SubscribeOptions,
   WebSocketEventHandler,
   WebSocketHandlers,
 } from '@setu-ts/common';
-import { CAPABILITIES, NO_ACKNOWLEDGEMENT, composeBehaviorChain } from '@setu-ts/common';
+import {
+  BatchConsumptionUnsupportedError,
+  CAPABILITIES,
+  causeMessage,
+  composeBehaviorChain,
+  NO_ACKNOWLEDGEMENT,
+  parseBatchSubscribeOptions,
+  resolveRegistryEntry,
+} from '@setu-ts/common';
 
 import { className } from '../internal.ts';
 import type {
@@ -319,7 +333,7 @@ function ingressBehaviors(
   entries: readonly IngressMetadata[],
   target: Constructor,
   handler: string,
-): readonly import('@setu-ts/common').IIngressBehavior[] {
+): readonly (IIngressBehavior | RegistryFactory<IIngressBehavior>)[] {
   const behaviors = entries
     .filter(isIngressBehaviorEntry)
     .filter((entry) => entry.handler === handler)
@@ -334,18 +348,59 @@ function ingressBehaviors(
       'scheduler-every',
       'scheduler-delay',
       'messaging',
+      'messaging-batch',
       'websocket-open',
       'websocket-message',
       'websocket-event',
       'websocket-close',
     ].includes(primary.kind)
   ) {
+    // The advice is per kind: for a CQRS handler the other decorator pair is
+    // the answer; `@Respond` and `@Subscription` are refused because no
+    // ingress behaviour chain runs on them at all — a responder RETURNS the
+    // reply (the broker forwards it unwrapped), and a produced subscription is
+    // wrapped by the broker's plugin-level pipeline; every other kind (an
+    // event handler, or a method with no ingress at all) is told which kinds
+    // ARE supported.
+    const advice =
+      primary?.kind === 'messaging-respond'
+        ? 'No ingress behaviours run on a responder: it returns the reply, and the broker forwards it unwrapped.'
+        : primary?.kind === 'subscription'
+          ? 'No ingress behaviours run on a produced subscription; use MessagingPlugin({ behaviors }) for the broker-level pipeline.'
+          : primary?.kind === 'command' || primary?.kind === 'query'
+            ? 'Use @UsePipelineBehaviors only on CQRS handlers.'
+            : 'It applies to queue, scheduler, @Subscribe/@SubscribeBatch, and gateway handlers.';
     throw new Error(
       `${className(target)}.${handler} uses @UseIngressBehaviors, but its decorated ingress ` +
-        'does not support IIngressBehavior. Use @UsePipelineBehaviors only on CQRS handlers.',
+        `does not support IIngressBehavior. ${advice}`,
     );
   }
   return behaviors;
+}
+
+/**
+ * Resolves one handler's recorded behaviours against the registry: an
+ * `IIngressBehavior` passes through, a `RegistryFactory` is called ONCE here
+ * at registration — the same rule `MessagingPlugin({ behaviors })` and
+ * `QueuePlugin({ behaviors })` apply to their own lists. A throwing factory
+ * refuses `start()` naming the class and method, with the original error as
+ * `cause`.
+ */
+function resolveBehaviors(
+  ctx: IPluginContext,
+  target: Constructor,
+  handler: string,
+  behaviors: readonly (IIngressBehavior | RegistryFactory<IIngressBehavior>)[],
+): readonly IIngressBehavior[] {
+  return behaviors.map((behavior) =>
+    typeof behavior === 'function'
+      ? resolveRegistryEntry(
+          behavior,
+          ctx.services,
+          `${className(target)}.${handler} (@UseIngressBehaviors)`,
+        )
+      : behavior,
+  );
 }
 
 function pipelineBehaviors(
@@ -448,6 +503,15 @@ function resolveGatewayEvents(
   const handlers = new Map<string, string>();
   for (const entry of entries) {
     if (entry.kind !== 'websocket-event') continue;
+    // No frame can ever address an empty event name: the parser refuses an
+    // empty `event` member, so the handler would be unreachable. Refusing in
+    // the pre-pass names the class and the method to fix.
+    if (entry.event.length === 0) {
+      throw new Error(
+        `${className(target)} declares @OnMessage('') on ${entry.handler}; ` +
+          'an event name must be a non-empty string.',
+      );
+    }
     const existing = handlers.get(entry.event);
     if (existing !== undefined) {
       throw new Error(
@@ -611,10 +675,40 @@ function resolveJobEventBindings(
 }
 
 /**
+ * Refuses `@Processor` option callbacks (`onCompleted`/`onFailed`/
+ * `onProgress`) that clash with the class's `@OnJobEvent` methods for the same
+ * job name — decorator metadata only, so the pre-pass runs it before anything
+ * subscribes.
+ *
+ * @param target - The decorated class
+ * @param entry - The `@Processor` metadata being registered
+ * @param bindings - The class's resolved job-event bindings
+ */
+function refuseProcessorOptionConflicts(
+  target: Constructor,
+  entry: Extract<IngressMetadata, { readonly kind: 'queue' }>,
+  bindings: ReadonlyMap<string, JobEventBinding>,
+): void {
+  const declared = entry.options ?? {};
+  for (const event of ['completed', 'failed', 'progress'] as const) {
+    const binding = bindings.get(`${event}\u0000${entry.name}`);
+    if (binding === undefined) continue;
+    const option = JOB_EVENT_OPTION[event];
+    if (declared[option] !== undefined) {
+      throw new Error(
+        `${className(target)}.${entry.handler} passes ${String(option)} in its @Processor ` +
+          `options and ${className(target)}.${binding.handler} declares @OnJobEvent('${event}') ` +
+          `for ${JSON.stringify(entry.name)}. Use one of the two.`,
+      );
+    }
+  }
+}
+
+/**
  * Builds the `ProcessOptions` one `@Processor` registration receives: the
  * declared options with the class's `@OnJobEvent` methods for that job name
- * mapped onto the matching callbacks. An event whose explicit option already
- * exists refuses, naming the class and both methods.
+ * mapped onto the matching callbacks. (The option-vs-`@OnJobEvent` conflict
+ * is refused by the pre-pass; this builder only binds what survives it.)
  *
  * @param target - The decorated class
  * @param instance - The class instance the handlers bind to
@@ -637,14 +731,6 @@ function queueOptionsWithJobEvents(
   for (const event of ['completed', 'failed', 'progress'] as const) {
     const binding = bindings.get(`${event}\u0000${entry.name}`);
     if (binding === undefined) continue;
-    const option = JOB_EVENT_OPTION[event];
-    if (declared[option] !== undefined) {
-      throw new Error(
-        `${className(target)}.${entry.handler} passes ${String(option)} in its @Processor ` +
-          `options and ${className(target)}.${binding.handler} declares @OnJobEvent('${event}') ` +
-          `for ${JSON.stringify(entry.name)}. Use one of the two.`,
-      );
-    }
     const bound = methodOf(instance, target, binding.handler);
     if (event === 'completed') {
       callbacks.onCompleted = async (job, result) => {
@@ -669,6 +755,134 @@ function queueOptionsWithJobEvents(
 }
 
 /**
+ * Warns once when a subscription declared with `fanOut: true` is not confirmed
+ * by the broker (`ISubscription.fanOut`) — one decorated method is one
+ * `broker.subscribe`/`subscribeBatch` call at registration, and support is
+ * read only from the committed `ISubscription.fanOut` marker. `@Subscribe`,
+ * `@SubscribeBatch` and `@Subscription` share this one helper and wording,
+ * matching the declarative `MessagingPlugin({ subscriptions })` path; a
+ * logger failure cannot change subscription startup.
+ */
+function warnUnconfirmedFanOut(
+  ctx: IPluginContext,
+  decorator: string,
+  topic: string,
+  handler: string,
+  options: SubscribeOptions | undefined,
+  subscription: ISubscription,
+): void {
+  if (options?.fanOut !== true || subscription.fanOut === true) return;
+  try {
+    ctx.logger?.warn(`${decorator} fanOut subscription was not confirmed by the broker`, {
+      topic,
+      handler,
+    });
+  } catch {
+    /* Diagnostics cannot change subscription startup. */
+  }
+}
+
+/** The decorator each messaging ingress kind is declared with. */
+const MESSAGING_DECORATOR: Readonly<
+  Record<'messaging' | 'messaging-respond' | 'messaging-batch', string>
+> = {
+  messaging: '@Subscribe',
+  'messaging-respond': '@Respond',
+  'messaging-batch': '@SubscribeBatch',
+};
+
+/** Shared empty behaviour list for handlers that declared none. */
+const NO_BEHAVIORS: readonly IIngressBehavior[] = [];
+
+/**
+ * The structural shape a `@Subscription` method must produce — declared here,
+ * in this package, because messaging-plugin's `SubscriptionDefinition` cannot
+ * be imported (no plugin imports another plugin). It is checked structurally
+ * at start, never by type.
+ */
+interface SubscriptionDefinitionLike {
+  /** The topic to subscribe to. */
+  readonly topic: string;
+  /** Invoked per delivered message. */
+  readonly handler: MessageHandler;
+  /** Consumer-group configuration, as the imperative `subscribe` accepts. */
+  readonly options?: SubscribeOptions;
+}
+
+/**
+ * Reports whether a `@Subscription` method's return is a usable definition:
+ * an object with a non-blank string `topic` and a function `handler`.
+ */
+function isSubscriptionDefinition(value: unknown): value is SubscriptionDefinitionLike {
+  if (typeof value !== 'object' || value === null) return false;
+  const candidate = value as { topic?: unknown; handler?: unknown };
+  return (
+    typeof candidate.topic === 'string' &&
+    candidate.topic.trim().length > 0 &&
+    typeof candidate.handler === 'function'
+  );
+}
+
+/**
+ * Resolves one `@Subscription` method into the definition it subscribes:
+ * calls the method once (with no arguments), calls a factory return with the
+ * service registry, and refuses — with a `TypeError` naming the class and
+ * method — anything that is not `{ topic, handler, options? }`.
+ *
+ * @param target - The decorated class
+ * @param handler - The decorated method name
+ * @param method - The bound method
+ * @param services - The plugin context's service registry, handed to a
+ *   factory return
+ * @returns The definition to pass to `broker.subscribe`
+ * @throws {Error} Named `<Class>.<method> (@Subscription)`, when the method
+ *   throws or a factory throws or its promise rejects; the original error is
+ *   the `cause`
+ * @throws {TypeError} When the method (or its factory) produces neither a
+ *   definition nor a factory
+ */
+async function resolveSubscriptionDefinition(
+  target: Constructor,
+  handler: string,
+  method: Method,
+  services: IServiceRegistry,
+): Promise<SubscriptionDefinitionLike> {
+  const label = `${className(target)}.${handler} (@Subscription)`;
+  let produced: unknown;
+  try {
+    produced = await method();
+    if (typeof produced === 'function') {
+      // The factory arm goes through the ONE committed resolver, which labels
+      // a SYNCHRONOUS factory throw.
+      produced = await resolveRegistryEntry(
+        produced as (services: IServiceRegistry) => unknown,
+        services,
+        label,
+      );
+    }
+  } catch (cause) {
+    // resolveRegistryEntry's wrap already carries the label and the cause;
+    // every other failure — a throw from the method itself, an async
+    // factory's REJECTION — is labelled here the same way, so the docs'
+    // promise holds for sync and async failures alike.
+    if (cause instanceof Error && cause.message.startsWith(`Failed to resolve ${label}: `)) {
+      throw cause;
+    }
+    throw new Error(`Failed to resolve ${label}: ${causeMessage(cause)}`, { cause });
+  }
+  if (!isSubscriptionDefinition(produced)) {
+    // The refused value is never echoed back: it is the developer's own
+    // return, but the shape refusal is what names the fix.
+    throw new TypeError(
+      `${className(target)}.${handler} is decorated with @Subscription, which requires the ` +
+        'method to return a subscription definition ({ topic, handler, options? }) or a ' +
+        'factory (services) => definition; it returned neither.',
+    );
+  }
+  return produced;
+}
+
+/**
  * Registers the non-HTTP declarations of one explicit class list.
  *
  * This is intentionally a push pass: no ingress plugin reads decorator metadata,
@@ -683,25 +897,241 @@ export async function registerIngresses(
   // applications in one process each declare their own class for a shared
   // definition and both start; within one pass, two classes refuse.
   const grpcServiceOwners = new Map<unknown, Constructor>();
+  // The consumer identity a queue-less `@Subscribe` or `@SubscribeBatch`
+  // envelope carries, built the way `PipelinedBroker` builds its: the formula
+  // is `options.queue ?? subscription:<prefix>:<n>`, with a per-process
+  // prefix and a counter that advances only for queue-less subscriptions, so
+  // two subscribers on one topic never share an id.
+  const subscriptionConsumerPrefix = ctx.runtime.uuid();
+  let subscriptionConsumers = 0;
+
+  // THE STATIC PRE-PASS: one loop over EVERY class, run to completion BEFORE
+  // the registration loop below. It refuses, before any class subscribes:
+  // blank topics, the batch bounds, `fanOut` with `queue` on subscriptions, a
+  // broker without `subscribeBatch`, a missing provider plugin for every
+  // ingress kind (Queue, Scheduler, Events, Cqrs, WebSocket, Grpc, and
+  // Messaging for the messaging decorators), conflicting job-event options,
+  // the metadata-only refusals (multiple primaries, HTTP guards on non-HTTP
+  // ingress, the gateway refusals, the behaviour-kind checks, the job-event
+  // bindings, orphan handlers), and behaviour factory failures — each
+  // `@UseIngressBehaviors` factory resolved exactly once per method, cached
+  // for the loop below. Anything a provider's own registration call refuses
+  // (gRPC declarations, scheduler values, queue options, a duplicate gateway
+  // path) and anything construction or a `@Subscription` method refuses fires
+  // only when that class registers, after earlier classes may be live; a
+  // failed `start()` then runs the provider plugins' close hooks.
+  const gatewayEventsByTarget = new Map<Constructor, ReadonlyMap<string, string>>();
+  const behaviorsByTarget = new Map<
+    Constructor,
+    ReadonlyMap<string, readonly IIngressBehavior[]>
+  >();
+  const jobEventBindingsByTarget = new Map<Constructor, ReadonlyMap<string, JobEventBinding>>();
   for (const target of targets) {
     const entries = metadataStore.getIngress(target);
     if (entries.length === 0) continue;
-
     refuseMultiplePrimaryIngresses(target, entries);
     refuseHttpGuards(target, entries);
-    // Before the instance is constructed, so a refused gateway never runs its
-    // constructor's side effects — the rule the lifecycle refusals follow.
-    let gatewayEvents = new Map<string, string>();
+    let gatewayEvents: ReadonlyMap<string, string> = new Map();
     if (entries.some((entry) => entry.kind === 'gateway')) {
       refuseMultipleGatewayHandlers(target, entries);
       gatewayEvents = resolveGatewayEvents(target, entries);
     }
-    const instance = instantiate(target);
+    // The behaviour-kind checks, and the ONCE-per-method factory resolution:
+    // one method may carry several `@UseIngressBehaviors` applications and —
+    // on a gateway — several registered events, and each factory must still
+    // run exactly once.
+    const behaviorsByHandler = new Map<string, readonly IIngressBehavior[]>();
     for (const entry of entries) {
-      if (entry.kind === 'ingress-behaviors') ingressBehaviors(entries, target, entry.handler);
+      if (entry.kind === 'ingress-behaviors') {
+        if (!behaviorsByHandler.has(entry.handler)) {
+          behaviorsByHandler.set(
+            entry.handler,
+            resolveBehaviors(
+              ctx,
+              target,
+              entry.handler,
+              ingressBehaviors(entries, target, entry.handler),
+            ),
+          );
+        }
+        continue;
+      }
       if (entry.kind === 'pipeline-behaviors') pipelineBehaviors(entries, target, entry.handler);
     }
     const jobEventBindings = resolveJobEventBindings(target, entries);
+    // A gateway's handlers without the @Gateway declaration is a metadata
+    // refusal, and it precedes every provider check below: a class whose
+    // declaration is malformed refuses for THAT, not for a missing plugin.
+    if (
+      entries.filter(isWebsocketEntry).length > 0 &&
+      !entries.some((entry) => entry.kind === 'gateway')
+    ) {
+      throw new Error(
+        `${className(target)} has WebSocket handlers but no @Gateway(path) declaration.`,
+      );
+    }
+    // The @Processor option vs @OnJobEvent conflict — decorator metadata only.
+    for (const entry of entries) {
+      if (entry.kind === 'queue') refuseProcessorOptionConflicts(target, entry, jobEventBindings);
+    }
+    let firstBatchHandler: string | undefined;
+    for (const entry of entries) {
+      if (
+        entry.kind !== 'messaging' &&
+        entry.kind !== 'messaging-respond' &&
+        entry.kind !== 'messaging-batch'
+      )
+        continue;
+      const decorator = MESSAGING_DECORATOR[entry.kind];
+      if (entry.topic.trim() === '') {
+        throw new Error(
+          `${className(target)}.${entry.handler} declares a blank ${decorator} topic; ` +
+            'use a non-blank topic name.',
+        );
+      }
+      // The subscribe-side rule (`wantsFanOut`), decided here so it never
+      // fires from inside a live subscribe call. A RESPONDER is exempt:
+      // `broker.respond` accepts the shape, warns once about the ignored
+      // `fanOut`, and honours the `queue` as the competing-responder group.
+      if (
+        entry.kind !== 'messaging-respond' &&
+        entry.options?.fanOut === true &&
+        entry.options.queue !== undefined
+      ) {
+        throw new RangeError(
+          `${className(target)}.${entry.handler} (${decorator}) declares fanOut and queue ` +
+            'together; a fanOut subscription is independent by definition and cannot join a queue group.',
+        );
+      }
+      if (entry.kind === 'messaging-batch') {
+        firstBatchHandler ??= entry.handler;
+        try {
+          parseBatchSubscribeOptions(entry.options);
+        } catch (cause) {
+          throw new RangeError(
+            `${className(target)}.${entry.handler} (@SubscribeBatch): ${(cause as Error).message}`,
+            { cause },
+          );
+        }
+      }
+    }
+    if (firstBatchHandler !== undefined) {
+      // The capability table is complete at `onInit`, so a broker without the
+      // optional method — or with no broker at all — refuses here, before
+      // anything subscribes, naming the class and method that need it.
+      const broker = requireCapability<IMessageBroker>(
+        ctx,
+        CAPABILITIES.MESSAGING,
+        'MessagingPlugin',
+        target,
+        firstBatchHandler,
+      );
+      if (broker.subscribeBatch === undefined) {
+        throw new BatchConsumptionUnsupportedError('configured');
+      }
+    }
+    // The per-kind provider checks: the capability table is complete at
+    // `onInit`, so a class whose provider plugin is missing refuses here,
+    // before anything subscribes — exactly like the subscribeBatch check
+    // above.
+    for (const entry of entries) {
+      switch (entry.kind) {
+        case 'messaging':
+        case 'messaging-respond':
+        case 'subscription':
+          requireCapability<IMessageBroker>(
+            ctx,
+            CAPABILITIES.MESSAGING,
+            'MessagingPlugin',
+            target,
+            entry.handler,
+          );
+          break;
+        case 'queue':
+          requireCapability<IQueue>(ctx, CAPABILITIES.QUEUE, 'QueuePlugin', target, entry.handler);
+          break;
+        case 'scheduler-cron':
+        case 'scheduler-every':
+        case 'scheduler-delay':
+          requireCapability<IScheduler>(
+            ctx,
+            CAPABILITIES.SCHEDULER,
+            'SchedulerPlugin',
+            target,
+            entry.handler,
+          );
+          break;
+        case 'event':
+          requireCapability<IEventBus>(
+            ctx,
+            CAPABILITIES.EVENTS,
+            'EventsPlugin',
+            target,
+            entry.handler,
+          );
+          break;
+        case 'command':
+          requireCapability<ICommandBus>(
+            ctx,
+            CAPABILITIES.COMMAND_BUS,
+            'CqrsPlugin',
+            target,
+            entry.handler,
+          );
+          break;
+        case 'query':
+          requireCapability<IQueryBus>(
+            ctx,
+            CAPABILITIES.QUERY_BUS,
+            'CqrsPlugin',
+            target,
+            entry.handler,
+          );
+          break;
+        case 'grpc-service':
+          requireCapability<IGrpcService>(
+            ctx,
+            CAPABILITIES.GRPC,
+            'GrpcPlugin',
+            target,
+            '@GrpcService',
+          );
+          break;
+        case 'grpc-method':
+          requireCapability<IGrpcService>(
+            ctx,
+            CAPABILITIES.GRPC,
+            'GrpcPlugin',
+            target,
+            entry.handler,
+          );
+          break;
+        default:
+          break;
+      }
+    }
+    if (entries.some(isWebsocketEntry) || entries.some((entry) => entry.kind === 'gateway')) {
+      requireCapability<IWebSocketService>(
+        ctx,
+        CAPABILITIES.WEBSOCKET,
+        'WebSocketPlugin',
+        target,
+        'gateway',
+      );
+    }
+    if (gatewayEvents.size > 0) gatewayEventsByTarget.set(target, gatewayEvents);
+    if (behaviorsByHandler.size > 0) behaviorsByTarget.set(target, behaviorsByHandler);
+    if (jobEventBindings.size > 0) jobEventBindingsByTarget.set(target, jobEventBindings);
+  }
+
+  for (const target of targets) {
+    const entries = metadataStore.getIngress(target);
+    if (entries.length === 0) continue;
+
+    const instance = instantiate(target);
+    const jobEventBindings =
+      jobEventBindingsByTarget.get(target) ??
+      (new Map<string, JobEventBinding>() as ReadonlyMap<string, JobEventBinding>);
 
     for (const entry of entries) {
       if (
@@ -724,7 +1154,8 @@ export async function registerIngresses(
             target,
             entry.handler,
           );
-          const behaviors = ingressBehaviors(entries, target, entry.handler);
+          // Resolved in the pre-pass, once per method.
+          const behaviors = behaviorsByTarget.get(target)?.get(entry.handler) ?? NO_BEHAVIORS;
           const options = queueOptionsWithJobEvents(target, instance, entry, jobEventBindings);
           queue.process(
             entry.name,
@@ -761,7 +1192,8 @@ export async function registerIngresses(
             target,
             entry.handler,
           );
-          const behaviors = ingressBehaviors(entries, target, entry.handler);
+          // Resolved in the pre-pass, once per method.
+          const behaviors = behaviorsByTarget.get(target)?.get(entry.handler) ?? NO_BEHAVIORS;
           await scheduler.cron(
             entry.handler,
             entry.expression,
@@ -784,7 +1216,8 @@ export async function registerIngresses(
             target,
             entry.handler,
           );
-          const behaviors = ingressBehaviors(entries, target, entry.handler);
+          // Resolved in the pre-pass, once per method.
+          const behaviors = behaviorsByTarget.get(target)?.get(entry.handler) ?? NO_BEHAVIORS;
           await scheduler.every(
             entry.handler,
             entry.intervalMs,
@@ -807,7 +1240,8 @@ export async function registerIngresses(
             target,
             entry.handler,
           );
-          const behaviors = ingressBehaviors(entries, target, entry.handler);
+          // Resolved in the pre-pass, once per method.
+          const behaviors = behaviorsByTarget.get(target)?.get(entry.handler) ?? NO_BEHAVIORS;
           await scheduler.delay(
             entry.handler,
             entry.delayMs,
@@ -843,7 +1277,8 @@ export async function registerIngresses(
             target,
             entry.handler,
           );
-          const behaviors = ingressBehaviors(entries, target, entry.handler);
+          // Resolved in the pre-pass, once per method.
+          const behaviors = behaviorsByTarget.get(target)?.get(entry.handler) ?? NO_BEHAVIORS;
           // Keep the subscription the broker returns: `@Subscribe(topic, { fanOut: true })`
           // asks for fan-out, and a broker that does not confirm it (its
           // `ISubscription.fanOut` is not `true`) is warned about once — one
@@ -851,6 +1286,13 @@ export async function registerIngresses(
           // Support is read only from the committed `ISubscription.fanOut`
           // marker; nothing reads the broker's type. No refusal, matching the
           // declarative path's rule and wording.
+          // The envelope's consumer is the subscription's identity: the
+          // `queue` when given, otherwise the per-subscription id — the
+          // contract `IngressContext.consumer` states for `'messaging'`, and
+          // what per-consumer state (idempotentIngress) reads.
+          const consumer =
+            entry.options?.queue ??
+            `subscription:${subscriptionConsumerPrefix}:${++subscriptionConsumers}`;
           const subscription = await broker.subscribe(
             entry.topic,
             async (message, metadata) => {
@@ -859,6 +1301,7 @@ export async function registerIngresses(
                   kind: 'messaging',
                   name: entry.topic,
                   payload: message,
+                  consumer,
                   ...(metadata.headers !== undefined ? { headers: metadata.headers } : {}),
                 },
                 behaviors,
@@ -867,16 +1310,108 @@ export async function registerIngresses(
             },
             entry.options,
           );
-          if (entry.options?.fanOut === true && subscription.fanOut !== true) {
-            try {
-              ctx.logger?.warn('@Subscribe fanOut subscription was not confirmed by the broker', {
-                topic: entry.topic,
-                handler: `${className(target)}.${entry.handler}`,
-              });
-            } catch {
-              /* Diagnostics cannot change subscription startup. */
-            }
-          }
+          warnUnconfirmedFanOut(
+            ctx,
+            MESSAGING_DECORATOR.messaging,
+            entry.topic,
+            `${className(target)}.${entry.handler}`,
+            entry.options,
+            subscription,
+          );
+          break;
+        }
+        case 'messaging-respond': {
+          const broker = requireCapability<IMessageBroker>(
+            ctx,
+            CAPABILITIES.MESSAGING,
+            'MessagingPlugin',
+            target,
+            entry.handler,
+          );
+          // Forwarded UNWRAPPED on purpose: the responder RETURNS a value
+          // where ingress handlers are void, and `PipelinedBroker.respond`
+          // deliberately runs no chain in front of it (M86 §3.12). The
+          // method's return value — or its promise's resolution — is the
+          // reply, and a throw follows the broker's remote-handler failure
+          // path.
+          await broker.respond(
+            entry.topic,
+            async (message, metadata) => await method(message, metadata),
+            entry.options,
+          );
+          break;
+        }
+        case 'messaging-batch': {
+          const broker = requireCapability<IMessageBroker>(
+            ctx,
+            CAPABILITIES.MESSAGING,
+            'MessagingPlugin',
+            target,
+            entry.handler,
+          );
+          // Resolved in the pre-pass, once per method. The pre-pass already
+          // refused a broker without `subscribeBatch`, so the optional method
+          // is defined here — the `!` below records that invariant.
+          const behaviors = behaviorsByTarget.get(target)?.get(entry.handler) ?? NO_BEHAVIORS;
+          // The envelope's consumer is what `PipelinedBroker.subscribeBatch`
+          // carries: the subscription's `queue` when given, otherwise a
+          // per-subscription id unique to this process.
+          const consumer =
+            entry.options?.queue ??
+            `subscription:${subscriptionConsumerPrefix}:${++subscriptionConsumers}`;
+          const subscription = await broker.subscribeBatch!(
+            entry.topic,
+            async (messages) => {
+              await composeBehaviorChain(
+                {
+                  kind: 'messaging-batch',
+                  name: entry.topic,
+                  payload: messages,
+                  consumer,
+                },
+                behaviors,
+                async () => await method(messages),
+              );
+            },
+            entry.options,
+          );
+          warnUnconfirmedFanOut(
+            ctx,
+            MESSAGING_DECORATOR['messaging-batch'],
+            entry.topic,
+            `${className(target)}.${entry.handler}`,
+            entry.options,
+            subscription,
+          );
+          break;
+        }
+        case 'subscription': {
+          const broker = requireCapability<IMessageBroker>(
+            ctx,
+            CAPABILITIES.MESSAGING,
+            'MessagingPlugin',
+            target,
+            entry.handler,
+          );
+          const definition = await resolveSubscriptionDefinition(
+            target,
+            entry.handler,
+            method,
+            ctx.services,
+          );
+          const subscription = await broker.subscribe(
+            definition.topic,
+            definition.handler,
+            definition.options,
+          );
+          warnUnconfirmedFanOut(
+            ctx,
+            '@Subscription',
+            definition.topic,
+            `${className(target)}.${entry.handler}`,
+            definition.options,
+            subscription,
+          );
           break;
         }
         case 'command': {
@@ -914,11 +1449,8 @@ export async function registerIngresses(
 
     const gateway = entries.find((entry) => entry.kind === 'gateway');
     const websocketEntries = entries.filter(isWebsocketEntry);
-    if (websocketEntries.length > 0 && gateway === undefined) {
-      throw new Error(
-        `${className(target)} has WebSocket handlers but no @Gateway(path) declaration.`,
-      );
-    }
+    // The orphan-handler refusal ran in the pre-pass; reaching here means the
+    // class's WebSocket handlers have their @Gateway declaration.
     if (gateway !== undefined) {
       const websocket = requireCapability<IWebSocketService>(
         ctx,
@@ -927,7 +1459,7 @@ export async function registerIngresses(
         target,
         'gateway',
       );
-      const events = gatewayEvents;
+      const events = gatewayEventsByTarget.get(target) ?? new Map<string, string>();
       const handlers: WebSocketHandlers = {};
       // A null prototype: `eventHandlers[event] = handler` with `event` equal
       // to `__proto__` would otherwise set the prototype instead of creating
@@ -938,17 +1470,9 @@ export async function registerIngresses(
         WebSocketEventHandler
       >;
       for (const [event, handler] of events) {
-        if (event.length === 0) {
-          // No frame can ever address an empty event name: the parser refuses
-          // an empty `event` member, so the handler would be unreachable.
-          // Refusing at start names the class and the method to fix.
-          throw new Error(
-            `${className(target)} declares @OnMessage('') on ${handler}; ` +
-              'an event name must be a non-empty string.',
-          );
-        }
         const method = methodOf(instance, target, handler);
-        const behaviors = ingressBehaviors(entries, target, handler);
+        // Resolved in the pre-pass, once per method (not once per event).
+        const behaviors = behaviorsByTarget.get(target)?.get(handler) ?? NO_BEHAVIORS;
         eventHandlers[event] = async (connection, data) => {
           // A behaviour that answers without calling `next()` means the method
           // never ran, and the service must not reply on its behalf: the marker
@@ -972,7 +1496,8 @@ export async function registerIngresses(
         // Named events were registered above, one per event.
         if (entry.kind === 'websocket-event') continue;
         const method = methodOf(instance, target, entry.handler);
-        const behaviors = ingressBehaviors(entries, target, entry.handler);
+        // Resolved in the pre-pass, once per method.
+        const behaviors = behaviorsByTarget.get(target)?.get(entry.handler) ?? NO_BEHAVIORS;
         if (entry.kind === 'websocket-open') {
           handlers.onOpen = async (connection, context) => {
             await composeBehaviorChain(

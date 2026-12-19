@@ -123,6 +123,45 @@ app.register(DecoratorPlugin({ ingress: [BackgroundWork] }));
 Register the provider plugins a class uses (`QueuePlugin`, `SchedulerPlugin`, `EventsPlugin`,
 `MessagingPlugin`, `WebSocketPlugin`, or `CqrsPlugin`) alongside the decorator plugin.
 
+`@UseIngressBehaviors(...)` accepts behaviour VALUES or behaviour FACTORIES: an entry may be an
+`IIngressBehavior`, or a `RegistryFactory` producing one — for example
+`idempotentIngress({ topics: ['orders'] })` from `@setu-ts/idempotency-plugin`, whose behaviour
+needs the resolved idempotency service. A factory is resolved ONCE per method at registration,
+against the service registry; a factory that throws refuses `start()` naming the class and method,
+with the original error as `cause`:
+
+```typescript
+import { DecoratorPlugin, Subscribe, UseIngressBehaviors } from '@setu-ts/decorator-plugin';
+import { IdempotencyPlugin, idempotentIngress } from '@setu-ts/idempotency-plugin';
+import { MessagingPlugin } from '@setu-ts/messaging-plugin';
+
+class Orders {
+  @Subscribe('orders')
+  @UseIngressBehaviors(idempotentIngress({ topics: ['orders'] }))
+  onOrder(_message: unknown): void {}
+}
+
+app.register(MessagingPlugin());
+app.register(IdempotencyPlugin());
+app.register(DecoratorPlugin({ ingress: [Orders] }));
+```
+
+The startup pre-pass runs over EVERY registered class BEFORE any class subscribes, and refuses
+there: blank topics, the batch bounds, `fanOut` together with `queue` on subscriptions (a responder
+is exempt: `broker.respond` warns and honours the `queue`), a broker without `subscribeBatch`, a
+missing provider plugin for every ingress kind (`QueuePlugin`, `SchedulerPlugin`, `EventsPlugin`,
+`CqrsPlugin`, `WebSocketPlugin`, `GrpcPlugin`, and `MessagingPlugin` for the messaging decorators),
+conflicting job-event options, the metadata-only refusals (duplicate primaries, HTTP guards on
+non-HTTP ingress, the gateway refusals, the behaviour-kind fit, the job-event bindings, orphan
+handlers), and behaviour factory failures. Anything a provider's own registration call refuses (for
+example a gRPC service's declaration errors, scheduler values, queue options or a duplicate gateway
+path) and anything the class's construction or a `@Subscription` method refuses fires only when that
+class registers, after earlier classes may already be live. A failed `start()` then runs the
+provider plugins' close hooks, and the first-party providers release what earlier classes
+registered. One caveat the consumer contract states: a queue-less subscription's consumer id is
+unique per process, so idempotency records survive a restart only when the subscription declares a
+`queue`.
+
 `@Gateway(path, options)` accepts WebSocket route options, including handshake guards, protocols and
 heartbeat participation. Use `@Gateway('/ws', { guards: [guard] })` to authorize an upgrade. HTTP
 `@Roles`, `@Permissions`, `@RequirePolicy`, `@ScopedRoles`, `@ScopedPermissions` and method-level
@@ -168,6 +207,111 @@ handlers for one event and name, or a handler whose `@Processor` options already
 for the same event all fail startup with an `Error` naming the class and method. TypeScript rejects
 `@OnJobEvent` on a class at compile time; from untyped JavaScript, a class-level use fails startup
 the same way.
+
+### Request-reply responders
+
+`@Respond(topic, options?)` registers the method as the responder for a request topic — the brokered
+request-reply arm. At `onInit` it calls `broker.respond(topic, handler, options)`; the method's
+return value (or the value its promise resolves to) is the reply the requesting caller receives, and
+a throw reaches the caller as the broker's remote-handler failure. No ingress behaviours run on a
+responder — `PipelinedBroker.respond` is deliberately unwrapped — so `@UseIngressBehaviors` on a
+`@Respond` method refuses `start()` with an `Error` naming the class and method.
+
+```typescript
+import { DecoratorPlugin, Respond } from '@setu-ts/decorator-plugin';
+import { MessagingPlugin } from '@setu-ts/messaging-plugin';
+
+class Pricing {
+  @Respond('pricing.quote', { queue: 'pricing-workers' })
+  quote(request: { readonly sku: string }): { readonly cents: number } {
+    return { cents: request.sku === 'tea' ? 4250 : 999 };
+  }
+}
+
+// A caller, from any service that resolves CAPABILITIES.MESSAGING:
+// const reply = await broker.request<{ readonly sku: string }, { readonly cents: number }>(
+//   'pricing.quote',
+//   { sku: 'tea' },
+// );
+
+app.register(MessagingPlugin());
+app.register(DecoratorPlugin({ ingress: [Pricing] }));
+```
+
+### Batch consumers
+
+`@SubscribeBatch(topic, options?)` delivers messages in batches: the method receives
+`readonly BatchMessage<T>[]` — at least one and at most `options.maxSize` messages, in delivery
+order. Resolving acknowledges the batch; throwing fails every message through the broker's own retry
+path. Like every messaging ingress declaration it is checked in the startup pre-pass over EVERY
+registered class BEFORE any subscription of any class goes live — the committed
+`parseBatchSubscribeOptions` bounds, a blank topic, `fanOut` together with `queue`, and the presence
+of `subscribeBatch` on the configured broker (its absence refuses with
+`BatchConsumptionUnsupportedError`). `@UseIngressBehaviors` runs around the handler with an envelope
+whose `kind` is `'messaging-batch'`, whose `payload` is the delivered array and whose `consumer` is
+the subscription's identity — the `queue` when given, otherwise a per-subscription id unique to this
+process, so idempotency records survive a restart only when the subscription declares a `queue`;
+behaviours must branch on `kind` themselves.
+
+```typescript
+import { DecoratorPlugin, SubscribeBatch } from '@setu-ts/decorator-plugin';
+import { MessagingPlugin } from '@setu-ts/messaging-plugin';
+
+const seen: string[] = [];
+
+class Ingest {
+  @SubscribeBatch('ingest.events', { maxSize: 100, maxWaitMs: 1000 })
+  handle(messages: readonly { readonly message: { readonly id: string } }[]): void {
+    for (const delivered of messages) {
+      seen.push(delivered.message.id);
+    }
+  }
+}
+
+app.register(MessagingPlugin());
+app.register(DecoratorPlugin({ ingress: [Ingest] }));
+```
+
+### Produced subscriptions
+
+`@Subscription()` goes on a method that takes no arguments and returns a subscription definition
+(`{ topic, handler, options? }`) or a factory `(services: IServiceRegistry) => definition` — for
+example the value of `onIntegrationEvent(...)`, whose inbox form binds the inbox store out of the
+registry. At `onInit` the plugin calls the method once, calls a factory return with the service
+registry, and passes the result to `broker.subscribe(topic, handler, options)`. Three declarations
+refuse `start()` naming the class and method: a return that is neither — a blank topic, a
+non-function handler, `undefined` — is a `TypeError`; a throw from the method, and a factory that
+throws or whose promise rejects, are `Error`s carrying the original as `cause`.
+
+```typescript
+import { DecoratorPlugin, Subscription } from '@setu-ts/decorator-plugin';
+import {
+  defineIntegrationEvent,
+  MessagingPlugin,
+  onIntegrationEvent,
+} from '@setu-ts/messaging-plugin';
+
+const orderPlaced = defineIntegrationEvent<{ readonly orderId: string }>({
+  type: 'orders.placed',
+  version: 1,
+  topic: 'orders.placed.v1',
+  parse: (value) => value as { readonly orderId: string },
+});
+
+const handled: string[] = [];
+
+class Consumers {
+  @Subscription()
+  orders() {
+    return onIntegrationEvent(orderPlaced, async (payload) => {
+      handled.push(payload.orderId);
+    });
+  }
+}
+
+app.register(MessagingPlugin());
+app.register(DecoratorPlugin({ ingress: [Consumers] }));
+```
 
 ## Validation is enforced
 
@@ -452,7 +596,8 @@ refusals.
   class `@Inject`s one by its (string) token. With `DiPlugin` the entry is a container provider;
   without it the factory runs once against the service registry, with string tokens only
 - **Non-HTTP ingress** — `@Processor`, `@Cron`, `@Every`, `@Delay`, `@OnEvent`, `@Subscribe`,
-  `@CommandHandler`, `@QueryHandler`, `@Gateway` (+ `@OnOpen`/`@OnMessage`/`@OnClose`)
+  `@Respond`, `@SubscribeBatch`, `@Subscription`, `@CommandHandler`, `@QueryHandler`, `@Gateway` (+
+  `@OnOpen`/`@OnMessage`/`@OnClose`)
 - **Injection** — `@Injectable`, `@Inject`, `@Optional`
 - **Security** — `@Roles`, `@Permissions` (enforced — see below), `@Public` (unrestricted OpenAPI
   marking)
@@ -709,6 +854,7 @@ operation and a caller signal.
 | `RequirePolicy`               | function  |
 | `resolveParameter`            | function  |
 | `resolveParameters`           | function  |
+| `Respond`                     | function  |
 | `ResponseHeader`              | function  |
 | `Retryable`                   | function  |
 | `Roles`                       | function  |
@@ -717,6 +863,8 @@ operation and a caller signal.
 | `ScopedRoles`                 | function  |
 | `Service`                     | function  |
 | `Subscribe`                   | function  |
+| `SubscribeBatch`              | function  |
+| `Subscription`                | function  |
 | `Transactional`               | function  |
 | `UseFilters`                  | function  |
 | `UseGuards`                   | function  |

@@ -248,10 +248,12 @@ export class PipelinedBroker implements MessageBrokerAdapter {
    * readonly array of {@linkcode BatchMessage}s as `payload`, and the
    * subscription's consumer identity. There is deliberately NO `headers` (each
    * message has its own, read from `BatchMessage.metadata`) and NO `attempt`
-   * (brokers redeliver and none tracks a delivery count). Behaviours matching
-   * `'messaging'` do not run on a batch — the envelope's `kind` is what tells
-   * them apart. Settlement stays the underlying broker's: this wrapper only
-   * runs the chain around the handler and returns its rejection unchanged.
+   * (brokers redeliver and none tracks a delivery count). Behaviours DO run on
+   * a batch — with `kind: 'messaging-batch'` — and must branch on `kind`
+   * themselves: `composeBehaviorChain` does not filter by kind, so a behaviour
+   * written for one message (kind `'messaging'`) also sees `'messaging-batch'`.
+   * Settlement stays the underlying broker's: this wrapper only runs the chain
+   * around the handler and returns its rejection unchanged.
    *
    * @typeParam T - The message payload type
    * @param topic - Source topic

@@ -12,6 +12,11 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Use a non-blank `@Subscribe` topic
+
+A blank or whitespace-only `@Subscribe` topic now refuses `start()` in the startup pre-pass; rename
+the topic.
+
 ### Align JSON responses with their schemas (`ResponseSchemaError`)
 
 **Who:** routes that declare parseable response schemas, including schemas declared for API

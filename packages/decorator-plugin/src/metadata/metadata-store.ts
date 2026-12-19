@@ -13,6 +13,7 @@
  * @module
  */
 import type {
+  BatchSubscribeOptions,
   Component,
   Constructor,
   CronScheduleOptions,
@@ -24,6 +25,7 @@ import type {
   ModuleFactoryProvider,
   PolicyDefinition,
   ProcessOptions,
+  RegistryFactory,
   RouteMcpToolMetadata,
   ScheduleOptions,
   ScopeSource,
@@ -259,6 +261,39 @@ export type IngressMetadata =
       readonly topic: string;
       readonly options?: SubscribeOptions;
     }
+  | {
+      /**
+       * One `@Respond(topic)` responder method, registered through
+       * `broker.respond` (since 0.14.0). No ingress behaviours apply: the RPC
+       * responder RETURNS a value where ingress handlers are void, so
+       * `PipelinedBroker.respond` is deliberately unwrapped.
+       */
+      readonly kind: 'messaging-respond';
+      readonly handler: string;
+      readonly topic: string;
+      readonly options?: SubscribeOptions;
+    }
+  | {
+      /**
+       * One `@SubscribeBatch(topic)` batch-consumer method, registered through
+       * `broker.subscribeBatch` (since 0.14.0). Its `@UseIngressBehaviors`
+       * chain sees a `kind: 'messaging-batch'` envelope, as
+       * `PipelinedBroker.subscribeBatch` builds.
+       */
+      readonly kind: 'messaging-batch';
+      readonly handler: string;
+      readonly topic: string;
+      readonly options?: BatchSubscribeOptions;
+    }
+  | {
+      /**
+       * One `@Subscription()` method whose return — a subscription definition
+       * or a factory producing one — is subscribed through `broker.subscribe`
+       * (since 0.14.0).
+       */
+      readonly kind: 'subscription';
+      readonly handler: string;
+    }
   | { readonly kind: 'gateway'; readonly path: string; readonly options?: WebSocketRouteOptions }
   | { readonly kind: 'websocket-open'; readonly handler: string }
   | { readonly kind: 'websocket-message'; readonly handler: string }
@@ -287,7 +322,7 @@ export type IngressMetadata =
   | {
       readonly kind: 'ingress-behaviors';
       readonly handler: string;
-      readonly behaviors: readonly IIngressBehavior[];
+      readonly behaviors: readonly (IIngressBehavior | RegistryFactory<IIngressBehavior>)[];
     }
   | {
       readonly kind: 'pipeline-behaviors';
