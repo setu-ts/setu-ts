@@ -121,8 +121,8 @@ export type {
 } from './metadata/method-binding.ts';
 
 // --- Pipeline decorators ---
-export { UseFilters, UseGuards, UseInterceptors } from './decorators/pipeline.ts';
-export type { MiddlewareLike } from './decorators/pipeline.ts';
+export { UseFilters, UseGuards, UseInterceptors, UseMiddleware } from './decorators/pipeline.ts';
+export type { MiddlewareLike, UseMiddlewareOptions } from './decorators/pipeline.ts';
 
 // --- Validation decorators ---
 export { ValidateBody, ValidateParams, ValidateQuery } from './decorators/validation.ts';

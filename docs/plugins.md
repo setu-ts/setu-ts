@@ -257,7 +257,7 @@ management.
 - `@Controller`, `@Get`, `@Post`, etc.
 - `@Injectable`, `@Inject`
 - `@Body`, `@Query`, `@Param`
-- `@UseGuards`, `@UseInterceptors`, `@UseFilters`
+- `@UseGuards`, `@UseInterceptors`, `@UseFilters`, `@UseMiddleware`
 
 **Note:** Decorators are **optional** and require explicit token injection (standard decorators
 carry no parameter type information).

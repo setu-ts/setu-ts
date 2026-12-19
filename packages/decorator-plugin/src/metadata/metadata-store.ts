@@ -21,7 +21,6 @@ import type {
   IIngressBehavior,
   IMetadataStore,
   IPipelineBehavior,
-  MiddlewareFunction,
   ModuleFactoryProvider,
   PolicyDefinition,
   ProcessOptions,
@@ -38,6 +37,7 @@ import type { HttpMethod, RetryPolicy } from '@setu-ts/common';
 // Type-only back-import (the `pending.ts` pattern): the decorators import the
 // store's bridge, so the store must not import them at runtime.
 import type { TransactionalOptions } from '../decorators/transactional.ts';
+import type { MiddlewareEntry } from '../internal.ts';
 
 /**
  * What the start walk reads from one recorded `@Cacheable` application: the
@@ -162,13 +162,19 @@ export interface ControllerMetadata {
   /** API version assigned to every route of the controller (e.g. `'v1'`). */
   version?: string;
   /** Class-level middleware appended to every route. */
-  middleware: MiddlewareFunction[];
+  middleware: MiddlewareEntry[];
+  /**
+   * Class-level middleware declared with `position: 'after-idempotency'`,
+   * appended after the idempotency middleware (or, on a route without
+   * `@Idempotent`, after the validation band). Absent when none was declared.
+   */
+  middlewareAfterIdempotency?: MiddlewareEntry[];
   /** Class-level guards appended to every route. */
-  guards: MiddlewareFunction[];
+  guards: MiddlewareEntry[];
   /** Class-level interceptors appended to every route. */
-  interceptors: MiddlewareFunction[];
+  interceptors: MiddlewareEntry[];
   /** Class-level error filters appended to every route. */
-  filters: MiddlewareFunction[];
+  filters: MiddlewareEntry[];
   /** Class-level OpenAPI tags inherited by every route. */
   tags: string[];
   /** Default roles for all routes (overridden by method-level `@Roles`). */
@@ -376,13 +382,19 @@ export interface RouteMetadata {
   /** Handler parameters. */
   readonly params: readonly ParameterMetadata[];
   /** Method-level middleware. */
-  readonly middleware: readonly MiddlewareFunction[];
+  readonly middleware: readonly MiddlewareEntry[];
+  /**
+   * Method-level middleware declared with `position: 'after-idempotency'`,
+   * appended after the idempotency middleware (or, on a route without
+   * `@Idempotent`, after the validation band). Absent when none was declared.
+   */
+  readonly middlewareAfterIdempotency?: readonly MiddlewareEntry[];
   /** Method-level guards. */
-  readonly guards: readonly MiddlewareFunction[];
+  readonly guards: readonly MiddlewareEntry[];
   /** Method-level interceptors. */
-  readonly interceptors: readonly MiddlewareFunction[];
+  readonly interceptors: readonly MiddlewareEntry[];
   /** Method-level error filters. */
-  readonly filters: readonly MiddlewareFunction[];
+  readonly filters: readonly MiddlewareEntry[];
   /** Validation schemas. */
   readonly schema?: RouteSchemaMetadata;
   /** OpenAPI operation metadata. */
@@ -481,13 +493,18 @@ export interface MethodMeta {
   /** Handler parameters. */
   readonly params: ParameterMetadata[];
   /** Method-level middleware. */
-  readonly middleware: MiddlewareFunction[];
+  readonly middleware: MiddlewareEntry[];
+  /**
+   * Method-level middleware declared with `position: 'after-idempotency'`
+   * (mutable twin).
+   */
+  readonly middlewareAfterIdempotency: MiddlewareEntry[];
   /** Method-level guards. */
-  readonly guards: MiddlewareFunction[];
+  readonly guards: MiddlewareEntry[];
   /** Method-level interceptors. */
-  readonly interceptors: MiddlewareFunction[];
+  readonly interceptors: MiddlewareEntry[];
   /** Method-level error filters. */
-  readonly filters: MiddlewareFunction[];
+  readonly filters: MiddlewareEntry[];
   /** Validation schemas. */
   schema?: RouteSchemaMetadata;
   /** OpenAPI operation metadata. */
@@ -589,6 +606,7 @@ function emptyMethod(handler: string): MethodMeta {
     bindings: [],
     params: [],
     middleware: [],
+    middlewareAfterIdempotency: [],
     guards: [],
     interceptors: [],
     filters: [],
@@ -660,6 +678,10 @@ export class MetadataStore implements IMetadataStore {
    */
   mergeController(target: Constructor, partial: Partial<ControllerMetadata>): void {
     const existing = this._controllers.get(target) ?? emptyController(partial.path ?? '');
+    const middlewareAfterIdempotency = [
+      ...(existing.middlewareAfterIdempotency ?? []),
+      ...(partial.middlewareAfterIdempotency ?? []),
+    ];
     const merged: ControllerMetadata = {
       path: partial.path ?? existing.path,
       middleware: [...existing.middleware, ...(partial.middleware ?? [])],
@@ -667,6 +689,7 @@ export class MetadataStore implements IMetadataStore {
       interceptors: [...existing.interceptors, ...(partial.interceptors ?? [])],
       filters: [...existing.filters, ...(partial.filters ?? [])],
       tags: [...existing.tags, ...(partial.tags ?? [])],
+      ...(middlewareAfterIdempotency.length > 0 ? { middlewareAfterIdempotency } : {}),
       ...(partial.version !== undefined
         ? { version: partial.version }
         : existing.version !== undefined
@@ -1080,6 +1103,9 @@ export class MetadataStore implements IMetadataStore {
       handler: meta.handler,
       params: [...meta.params],
       middleware: [...meta.middleware],
+      ...(meta.middlewareAfterIdempotency.length > 0
+        ? { middlewareAfterIdempotency: [...meta.middlewareAfterIdempotency] }
+        : {}),
       guards: [...meta.guards],
       interceptors: [...meta.interceptors],
       filters: [...meta.filters],

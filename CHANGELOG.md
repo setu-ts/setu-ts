@@ -315,6 +315,19 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **decorator-plugin** (#PENDING) — `@UseMiddleware(...)` attaches route middleware to the
+  interceptor/middleware/filter band, or, with the trailing `UseMiddlewareOptions`
+  `{ position: 'after-idempotency' }`, after the idempotency middleware, so replayed requests never
+  reach per-key quotas. On non-HTTP ingress it is refused like `@UseGuards`: at class level unless
+  listed in `controllers`, always on gRPC classes; gateway classes need HTTP routes and handshake
+  guards.
+- **decorator-plugin** (#PENDING) — `@UseGuards`, `@UseInterceptors`, `@UseFilters` and
+  `@UseMiddleware` accept a capability token, resolved once per application at `onInit`; an
+  unregistered token, a scope-bound or unresolvable provider, a non-function value or a class
+  refuses the start with a `TypeError` naming the token, class and method.
+- **decorator-plugin** (#PENDING) — The exported `MiddlewareLike` type now includes
+  `CapabilityToken`: additive for decorator callers, but code that consumes a `MiddlewareLike` as a
+  callable must narrow the token arm.
 - **common** (M150, !37) — `parseAcceptHeader`, `AcceptMediaRange`, `negotiateMediaType`,
   `acceptsMediaType`, `AcceptsMediaTypeOptions`, `respondByAccept`, `RespondByAcceptOptions` and
   `appendVary` share media negotiation across HTTP features.
@@ -1172,6 +1185,12 @@ All notable changes to this project are documented here. The format follows
   `consumer-missing`; dedupe records survive a restart only with `queue` set, and a blank
   `@Subscribe` topic refuses `start()`
   ([upgrade step](docs/upgrading.md#use-a-non-blank-subscribe-topic)).
+- **decorator-plugin** (#PENDING) — class-level `@Roles`, `@Permissions`, `@Public`,
+  `@RequirePolicy` and the scoped variants on a gateway class not listed in `controllers` now refuse
+  `start()` (routes and handshake guards were already required); before, a guarded gateway class
+  with route metadata accepted them, and they enforced nothing. For an inherited declaration, the
+  declaring (base) class is the one to list
+  ([upgrade step](docs/upgrading.md#list-gateway-classes-in-controllers)).
 - **cli** (#PENDING) — `setu commands`, plugin commands and `setu client` load the project's dotenv
   files — the config's `envFilePath` paths in order, or `.env`; none on Workers or a Deno project
   without one; a shell value wins, an earlier file beats a later one, and a file the CLI refuses to

@@ -5,31 +5,59 @@
  *
  * @module
  */
-import type { Constructor, HandlerResult, IMiddleware, MiddlewareFunction } from '@setu-ts/common';
+import type {
+  CapabilityToken,
+  Constructor,
+  HandlerResult,
+  IMiddleware,
+  MiddlewareFunction,
+} from '@setu-ts/common';
 
 /**
- * A middleware value accepted by pipeline decorators: either a bare
- * {@linkcode MiddlewareFunction} or a class implementing
- * {@linkcode IMiddleware}.
+ * A middleware value accepted by pipeline decorators: a bare
+ * {@linkcode MiddlewareFunction}, a class implementing {@linkcode IMiddleware},
+ * or a capability token resolved once per application at `onInit`.
+ *
+ * A capability token is a plain string at run time — the brands `createCapabilityToken`
+ * and `serviceToken` carry exist only in the type system — so a string entry is
+ * unambiguously a token and a function entry is middleware.
  *
  * @since 0.1.0
  */
-export type MiddlewareLike = MiddlewareFunction | (new () => IMiddleware);
+export type MiddlewareLike = MiddlewareFunction | (new () => IMiddleware) | CapabilityToken;
 
 /**
- * Normalizes a {@linkcode MiddlewareLike} into a bare
- * {@linkcode MiddlewareFunction}. A class implementing `IMiddleware` is
+ * What the metadata store holds for one pipeline slot after
+ * {@linkcode normalizeMiddleware}: a {@linkcode MiddlewareFunction} (a bare
+ * middleware, or a class wrapped so a fresh instance is constructed per
+ * invocation) or a capability token string the plugin resolves at `onInit`.
+ *
+ * Internal: not exported from the package barrel.
+ *
+ * @since 0.14.0
+ */
+export type MiddlewareEntry = MiddlewareFunction | CapabilityToken;
+
+/**
+ * Normalizes a {@linkcode MiddlewareLike} into its stored
+ * {@linkcode MiddlewareEntry} form. A class implementing `IMiddleware` is
  * wrapped so a fresh instance is constructed per invocation and its `handle`
- * method is called.
+ * method is called; a capability token passes through unchanged for the
+ * plugin to resolve once per application at `onInit`.
  *
- * @param mw - The middleware function or class
- * @returns A middleware function
- * @throws {TypeError} If `mw` is not a function
+ * @param mw - The middleware function, class or capability token
+ * @returns A middleware function, or the token when `mw` is one
+ * @throws {TypeError} If `mw` is neither a function nor a string
  * @since 0.1.0
  */
-export function normalizeMiddleware(mw: MiddlewareLike): MiddlewareFunction {
+export function normalizeMiddleware(mw: MiddlewareLike): MiddlewareEntry {
+  if (typeof mw === 'string') {
+    return mw;
+  }
   if (typeof mw !== 'function') {
-    throw new TypeError('Middleware must be a function or a class implementing IMiddleware.');
+    throw new TypeError(
+      'Middleware must be a function, a class implementing IMiddleware, or a capability token.',
+    );
   }
   const proto = (mw as { prototype?: unknown }).prototype;
   if (

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { Constructor } from '@setu-ts/common';
+import type { Constructor, MiddlewareFunction } from '@setu-ts/common';
+import { createCapabilityToken } from '@setu-ts/common';
 
 import { className, isHandlerResult, joinPaths, normalizeMiddleware } from '../../src/internal.ts';
 
@@ -20,12 +21,25 @@ describe('internal helpers', () => {
       const wrapped = normalizeMiddleware(Guard);
       expect(typeof wrapped).toBe('function');
       // Invoking it constructs a fresh instance and calls handle.
-      wrapped({} as never, () => Promise.resolve());
+      const fn = wrapped as MiddlewareFunction;
+      fn({} as never, () => Promise.resolve());
       expect(called).toBe(true);
     });
 
     it('throws TypeError for a non-function', () => {
       expect(() => normalizeMiddleware(42 as never)).toThrow(TypeError);
+    });
+
+    it('passes a capability token through unchanged', () => {
+      // A token is a plain string at run time; the plugin resolves it once per
+      // application at onInit, so normalization must not touch it.
+      const token = createCapabilityToken('acme.quota');
+      expect(normalizeMiddleware(token)).toBe(token);
+    });
+
+    it('throws TypeError for a plain object', () => {
+      expect(() => normalizeMiddleware({} as never)).toThrow(TypeError);
+      expect(() => normalizeMiddleware(null as never)).toThrow(TypeError);
     });
   });
 

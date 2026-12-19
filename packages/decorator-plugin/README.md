@@ -55,6 +55,91 @@ class UsersController {
 app.register(DecoratorPlugin({ controllers: [UsersController] }));
 ```
 
+## Route middleware
+
+`@UseMiddleware(...)` attaches middleware to a controller or route, in the band between interceptors
+and filters. The plugin composes a decorated route as guards, declarative authorization,
+interceptors, middleware, filters (class-level before method-level within each band), validation,
+idempotency, then the handler. Entries are middleware functions, `IMiddleware` classes (constructed
+per request), or capability tokens. An optional LAST argument `{ position: 'after-idempotency' }`
+moves those entries after the idempotency middleware — and on a route without `@Idempotent`, to the
+same point (after validation, before the handler) — so a middleware that must not run on a REPLAYED
+request (a per-key quota, say) sits behind the replay check. A refusal the band answers is recorded
+and replayed for that idempotency key — unless it answers below 200, 408, 425, 429 or 5xx, or
+throws, all of which release the key so a later attempt with the same key runs afresh; a quota
+middleware should answer 429.
+
+```typescript
+import type { MiddlewareFunction } from '@setu-ts/common';
+import {
+  Controller,
+  DecoratorPlugin,
+  Idempotent,
+  Post,
+  UseMiddleware,
+} from '@setu-ts/decorator-plugin';
+import { IdempotencyPlugin } from '@setu-ts/idempotency-plugin';
+
+let remaining = 10;
+const chargeQuota: MiddlewareFunction = (_ctx, next) => {
+  remaining -= 1;
+  return next();
+};
+
+@Controller('/tools')
+class ToolController {
+  @Post('/run')
+  @Idempotent()
+  @UseMiddleware(chargeQuota, { position: 'after-idempotency' })
+  run() {
+    return { ok: true };
+  }
+}
+
+app.register(IdempotencyPlugin());
+app.register(DecoratorPlugin({ controllers: [ToolController] }));
+```
+
+`@UseGuards`, `@UseInterceptors`, `@UseFilters` and `@UseMiddleware` also accept a capability token
+— the branded string `createCapabilityToken` (or `serviceToken`) returns. A token is resolved ONCE
+PER APPLICATION at `onInit`, after every plugin has registered: the route's middleware slot calls
+the resolved function, so no request ever sees an unresolved one, and each application resolves its
+own registered value even when two share one controller class. A token nobody registered, one whose
+provider requires a request scope or cannot be resolved, one whose value is not a function, or one
+whose value is a class refuses the start with a `TypeError` naming the token, the class and the
+method. The class check is structural — the value's own `prototype` is non-writable AND its source
+text starts with `class`, so a frozen plain function is accepted — and it misses a bound class
+(which has no own `prototype`), a Proxy-wrapped class and built-ins such as `Map` (their source
+prints as native code); a constructor that slips through fails per request because it cannot be
+called without `new`, rather than at the start.
+
+```typescript
+import { createCapabilityToken } from '@setu-ts/common';
+import type { MiddlewareFunction } from '@setu-ts/common';
+import {
+  Controller,
+  DecoratorPlugin,
+  Get,
+  UseMiddleware,
+} from '@setu-ts/decorator-plugin';
+
+const RATE_LIMIT = createCapabilityToken('acme.rate-limiter');
+
+const rateLimiter: MiddlewareFunction = (_ctx, next) => next();
+
+@Controller('/search')
+class SearchController {
+  @Get('/')
+  @UseMiddleware(RATE_LIMIT)
+  search() {
+    return { hits: [] };
+  }
+}
+
+app.services.register(RATE_LIMIT, rateLimiter);
+app.register(DecoratorPlugin({ controllers: [SearchController] }));
+```
+
 ## MCP tools
 
 `@McpTool(meta?)` marks one route method for MCP discovery. It accepts common's
@@ -165,10 +250,14 @@ unique per process, so idempotency records survive a restart only when the subsc
 `@Gateway(path, options)` accepts WebSocket route options, including handshake guards, protocols and
 heartbeat participation. Use `@Gateway('/ws', { guards: [guard] })` to authorize an upgrade. HTTP
 `@Roles`, `@Permissions`, `@RequirePolicy`, `@ScopedRoles`, `@ScopedPermissions` and method-level
-`@Public` declarations on gateways fail registration; use handshake guards instead. `@UseGuards`
-remains invalid on non-HTTP ingress. On a class that also serves HTTP routes, only the WebSocket
-handler methods are checked, and class-level authorization, which applies to those routes, is
-accepted only when `@Gateway(path, { guards })` declares the handshake's own guards.
+`@Public` declarations on gateways fail registration; use handshake guards instead. `@UseGuards` and
+`@UseMiddleware` (both bands) are refused on non-HTTP ingress: a method-level declaration always. A
+class-level declaration is accepted on a class listed in `controllers` whose ingress is queue,
+scheduler, event, messaging or CQRS, and on a listed gateway class with HTTP routes and handshake
+guards; a gRPC class is refused. For an inherited declaration, the declaring class is the one that
+must be listed. Class-level HTTP authorization on a gateway is accepted only when the class is
+listed in `controllers`, has HTTP routes and handshake guards; it guards the HTTP routes only, never
+the handshake. The WebSocket handler methods are always checked.
 
 ### Job event handlers
 
@@ -603,11 +692,13 @@ refusals.
   marking)
 - **Authorization policies** — `@Policy`, `@Ability`, `@RequirePolicy` (see Authorization policies
   below)
-- **Pipeline** — `@UseGuards`, `@UseInterceptors`, `@UseFilters`
+- **Pipeline** — `@UseGuards`, `@UseInterceptors`, `@UseFilters`, `@UseMiddleware` (see Route
+  middleware; all four also accept capability tokens)
 - **Validation** — `@ValidateBody`, `@ValidateQuery`, `@ValidateParams`
 - **Idempotency** — `@Idempotent(options?)`, appended LAST in a route's middleware (after guards,
-  declarative authorization and validation), so a refused or invalid request consumes no key; it
-  requires a `CAPABILITIES.IDEMPOTENCY` provider — see `@setu-ts/idempotency-plugin`
+  declarative authorization and validation) except for `@UseMiddleware` entries declared with
+  `position: 'after-idempotency'`, which follow it, so a refused or invalid request consumes no key;
+  it requires a `CAPABILITIES.IDEMPOTENCY` provider — see `@setu-ts/idempotency-plugin`
 - **Views** — `@Render(Component)` (renders through a `CAPABILITIES.VIEW` provider — see
   `@setu-ts/view-plugin`)
 - **Response shaping** — `@HttpCode`, `@ResponseHeader`, `@Redirect`
@@ -870,6 +961,7 @@ operation and a caller signal.
 | `UseGuards`                   | function  |
 | `UseIngressBehaviors`         | function  |
 | `UseInterceptors`             | function  |
+| `UseMiddleware`               | function  |
 | `UsePipelineBehaviors`        | function  |
 | `ValidateBody`                | function  |
 | `ValidateParams`              | function  |
@@ -902,6 +994,7 @@ operation and a caller signal.
 | `ParameterMetadata`           | interface |
 | `ParamSource`                 | interface |
 | `TransactionalOptions`        | interface |
+| `UseMiddlewareOptions`        | interface |
 | `CacheableMethodDecorator`    | type      |
 | `CacheEvictMethodDecorator`   | type      |
 | `CacheEvictOptions`           | type      |

@@ -51,6 +51,9 @@ import type { IIdempotencyService } from '@setu-ts/common';
 
 import { createPermissionsMiddleware, createRolesMiddleware } from './authorization-middleware.ts';
 import { registerIngresses } from './ingress-registration.ts';
+import { providerFor } from './provider-lookup.ts';
+import { createMiddlewareSlot, resolveMiddlewareSlots } from './token-middleware.ts';
+import type { TokenMiddlewareSlot } from './token-middleware.ts';
 import {
   appendPolicyMiddleware,
   appendScopedRbacMiddleware,
@@ -80,6 +83,7 @@ import {
   resolveParameters,
 } from '../resolvers/parameter-resolver.ts';
 import { className, isHandlerResult, joinPaths } from '../internal.ts';
+import type { MiddlewareEntry } from '../internal.ts';
 import { VERSION } from '../version.ts';
 
 /**
@@ -800,8 +804,10 @@ function requireViewEngine(
 }
 
 /**
- * Appends the idempotency middleware LAST for a `@Idempotent` route (M109a
- * §3.9), refusing a safe-method route and a missing provider at `register()`.
+ * Appends the idempotency middleware for a `@Idempotent` route after every
+ * band of its chain except the `@UseMiddleware` `position: 'after-idempotency'`
+ * band (M109a §3.9), refusing a safe-method route and a missing provider at
+ * `register()`.
  */
 function appendIdempotencyMiddleware(
   target: Constructor,
@@ -836,32 +842,6 @@ function appendIdempotencyMiddleware(
 
 class DecoratorCapabilityError extends Error {
   override readonly name = 'DecoratorCapabilityError';
-}
-
-type ProviderLookup =
-  | { readonly state: 'absent' }
-  | { readonly state: 'scoped'; readonly cause: Error }
-  | { readonly state: 'unresolved'; readonly cause: Error }
-  | { readonly state: 'resolved'; readonly provider: unknown };
-
-/** Looks in the registry, then resolves through the root DI container. */
-function providerFor(ctx: IPluginContext, token: string): ProviderLookup {
-  if (ctx.services.has(token)) {
-    return { state: 'resolved', provider: ctx.services.get<object>(token) };
-  }
-  const container = ctx.container;
-  if (container?.has(token) === true) {
-    try {
-      return { state: 'resolved', provider: container.resolve<unknown>(token) };
-    } catch (error) {
-      if (error instanceof Error) {
-        if (error.name === 'ScopeRequiredError') return { state: 'scoped', cause: error };
-        if (error.name === 'ContainerValidationError') return { state: 'unresolved', cause: error };
-      }
-      throw error;
-    }
-  }
-  return { state: 'absent' };
 }
 
 /** The cache-with-read-through remedy a `@Cacheable` refusal names. */
@@ -1154,8 +1134,12 @@ function refuseRepeatedDecorator(label: string, applications: number, decorator:
   }
 }
 
-/** Composes the post-authorization route middleware (class then method). */
-function composeMiddleware(ctrl: ControllerMetadata, route: RouteMetadata): MiddlewareFunction[] {
+/**
+ * Composes the post-authorization route middleware (class then method). The
+ * entries are {@linkcode MiddlewareEntry}s: functions run as-is, capability
+ * tokens become slots the plugin resolves once per application at `onInit`.
+ */
+function composeMiddleware(ctrl: ControllerMetadata, route: RouteMetadata): MiddlewareEntry[] {
   return [
     ...ctrl.interceptors,
     ...route.interceptors,
@@ -1167,7 +1151,7 @@ function composeMiddleware(ctrl: ControllerMetadata, route: RouteMetadata): Midd
 }
 
 /** Composes guards, which deliberately precede declarative authorization. */
-function composeGuards(ctrl: ControllerMetadata, route: RouteMetadata): MiddlewareFunction[] {
+function composeGuards(ctrl: ControllerMetadata, route: RouteMetadata): MiddlewareEntry[] {
   return [...ctrl.guards, ...route.guards];
 }
 
@@ -1633,6 +1617,7 @@ function registerController(
   viewEngineAvailable: () => boolean,
   idempotency: IIdempotencyService | undefined,
   policies: IAuthorizationPolicyService | undefined,
+  middlewareSlots: TokenMiddlewareSlot[],
 ): void {
   const ctrlMeta = metadataStore.getController(target);
   if (ctrlMeta === undefined) {
@@ -1722,7 +1707,13 @@ function registerController(
       shaping,
       resolveInstance,
     );
-    const middleware = composeGuards(ctrlMeta, route);
+    // D14: function entries pass through unchanged; a capability token entry
+    // becomes a slot resolved once per application at `onInit`. The label is
+    // what every token refusal names.
+    const slotLabel = routeLabel(target, route, labelPath);
+    const middleware: MiddlewareFunction[] = composeGuards(ctrlMeta, route).map((entry) =>
+      createMiddlewareSlot(entry, middlewareSlots, slotLabel),
+    );
     if (enforceRoles) {
       appendAuthorizationMiddleware(ctx, target, ctrlMeta, route, middleware, authorization);
     }
@@ -1746,13 +1737,27 @@ function registerController(
       middleware,
       policies,
     );
-    middleware.push(...composeMiddleware(ctrlMeta, route));
+    middleware.push(
+      ...composeMiddleware(ctrlMeta, route).map((entry) =>
+        createMiddlewareSlot(entry, middlewareSlots, slotLabel),
+      ),
+    );
     if (enforceSchemas) {
       appendValidationMiddleware(ctx, target, route, middleware, validation);
     }
     // Appended AFTER the validation band whether or not `enforceSchemas` is on,
-    // so a `@ValidateBody` route always runs idempotency last (M109a §3.9).
+    // so a `@ValidateBody` route always runs idempotency after every band
+    // except the `position: 'after-idempotency'` middleware (M109a §3.9).
     appendIdempotencyMiddleware(target, route, labelPath, middleware, idempotency);
+    // D13: `position: 'after-idempotency'` entries run after the idempotency
+    // middleware — and on a route WITHOUT `@Idempotent`, at the same point
+    // (after validation, before the handler). Class-level before method-level.
+    for (const entry of [
+      ...(ctrlMeta.middlewareAfterIdempotency ?? []),
+      ...(route.middlewareAfterIdempotency ?? []),
+    ]) {
+      middleware.push(createMiddlewareSlot(entry, middlewareSlots, slotLabel));
+    }
     if (route.mcpTool !== undefined) {
       middleware.push(
         withMcpToolMetadata((_ctx, next) => next(), {
@@ -2008,6 +2013,12 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
         );
         return instantiate(policy, ctx, bindingResolver);
       });
+      // D14: every capability token a registered route declares as middleware
+      // becomes a slot here, resolved ONCE PER APPLICATION at `onInit` — after
+      // every plugin has registered, so a token a later plugin registers is
+      // still seen. The list is this application's own: a second application
+      // registering the same class resolves its own values, never the first's.
+      const middlewareSlots: TokenMiddlewareSlot[] = [];
       for (const ctrl of controllers) {
         registerController(
           ctx,
@@ -2022,7 +2033,13 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
           viewEngineAvailable,
           idempotency,
           policyService,
+          middlewareSlots,
         );
+      }
+      if (middlewareSlots.length > 0) {
+        ctx.lifecycle.onInit(() => {
+          resolveMiddlewareSlots(ctx, middlewareSlots);
+        });
       }
       replayCustomDecorators(ctx);
 
@@ -2105,11 +2122,20 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
       if (!needsCheckHook) boundWalk.started = true;
 
       if (ingress.length > 0) {
+        // `refuseHttpGuards` accepts a class-level declaration on a class
+        // LISTED in the merged `controllers` list — options, `@Module`s,
+        // discovery — whose ingress is queue, scheduler, event, messaging or CQRS, and on
+        // a listed gateway class with HTTP routes and handshake guards; a gRPC
+        // class is refused. For an inherited declaration, the declaring class
+        // is the one that must be listed. Membership, not route metadata: an
+        // ingress-only class with @Get methods has route metadata but
+        // registers no routes, so its class-level declaration enforces nothing.
+        const inControllers = new Set<Constructor>(controllers);
         ctx.lifecycle.onInit(async () => {
           // Ingress classes register here, after the hook above, so their
           // deferred override binds get their own final retry.
           const ingressDeferred: DeferredBinding[] = [];
-          await registerIngresses(ctx, ingress, (target) => {
+          await registerIngresses(ctx, ingress, inControllers, (target) => {
             registerInContainer(
               ctx,
               target,

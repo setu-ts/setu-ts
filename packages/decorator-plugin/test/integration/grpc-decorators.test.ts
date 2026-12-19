@@ -25,6 +25,7 @@ import { DecoratorPlugin, GrpcMethod, GrpcService } from '../../src/index.ts';
 import {
   Ability,
   Controller,
+  Get,
   Permissions,
   Policy,
   Public,
@@ -32,6 +33,7 @@ import {
   Roles,
   ScopedPermissions,
   ScopedRoles,
+  UseGuards,
 } from '../../src/index.ts';
 import type { SetuClassDecorator } from '../../src/index.ts';
 import { metadataStore } from '../../src/metadata/metadata-store.ts';
@@ -699,6 +701,41 @@ describe('grpc decorators — start refusals', () => {
           'HTTP requests and never reach an RPC; authorize calls in a server interceptor ' +
           '(GrpcPluginOptions.interceptors).',
       );
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('refuses class-level @UseGuards on a dual @Controller + @GrpcService class', async () => {
+    // The gRPC half is refused outright, as `refuseGrpcHttpAuth` refuses
+    // class-level `@Roles`: HTTP guards never reach an RPC. The class is
+    // listed in `controllers` with a registered route, so the exemption for
+    // queue/scheduler/event/messaging/CQRS ingress does not reach it either.
+    const { echo } = await definitions();
+    @Controller('/echo-http')
+    @UseGuards(async (_ctx, next) => await next())
+    @GrpcService(echo)
+    class DualGuards {
+      @Get('/')
+      read(): { readonly ok: boolean } {
+        return { ok: true };
+      }
+
+      @GrpcMethod()
+      echo(request: { message: string }): { response: string } {
+        return { response: request.message };
+      }
+    }
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        GrpcPlugin(),
+        DecoratorPlugin({ controllers: [DualGuards], ingress: [DualGuards] }),
+      ],
+    });
+    try {
+      const error = await startError(app);
+      expect(error?.message).toContain('DualGuards uses @UseGuards on a gRPC service');
     } finally {
       await app.stop();
     }
