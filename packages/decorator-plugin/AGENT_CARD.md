@@ -40,7 +40,7 @@ Provide `CAPABILITIES.CONFIG`.
   `@Public()`.
 - `Gateway` guards vet handshakes. Gateway class-level HTTP auth: listed, with routes+guards; never
   gRPC. Class-level `UseGuards`/`UseMiddleware`: listed, routed queue/scheduler/event/messaging/CQRS
-  classes or gateways with routes+guards, never gRPC; inherited ones name the declaring class.
+  classes only; a gateway or gRPC class refuses; inherited ones name the declaring class.
 
 ## Other options
 

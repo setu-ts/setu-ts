@@ -148,7 +148,7 @@ describe('the rendered transport module, imported for real', () => {
     }
   });
 
-  it('keeps the generated serve: false against a cast serve: true', async () => {
+  it('keeps the generated serve: false in the source, and refuses an own serve first', async () => {
     const module = await caller();
     // Nothing on the returned plugin exposes `serve`, so the proof is two-fold:
     // the rendered text writes the generated `serve: false` AFTER the spread,
@@ -159,19 +159,54 @@ describe('the rendered transport module, imported for real', () => {
     );
     expect(source.indexOf('...options.grpc')).toBeGreaterThan(-1);
     expect(source.indexOf('serve: false')).toBeGreaterThan(source.indexOf('...options.grpc'));
-    // …and at run time the generated key wins: a cast `serve: true` WITH
-    // services is refused only when `serve: false` — the generated one — is
-    // what `GrpcPlugin` received, and `serve: false` serves nothing.
-    expect(() =>
-      module.transportPlugins({
-        grpc: { serve: true, services: [{ definition: null }] } as never,
-      }),
-    ).toThrow(TypeError);
-    expect(() =>
-      module.transportPlugins({
-        grpc: { serve: true, services: [{ definition: null }] } as never,
-      }),
-    ).toThrow(/serve: false serves nothing/);
+    // …and an own `serve` — a key the option's type omits, which a pre-typed
+    // `GrpcPluginOptions` value still carries — is refused by the generated
+    // function before `GrpcPlugin` is ever called: the message names the key
+    // and `setu.config.ts`, and the old cast can no longer move serving off
+    // the root.
+    expect(() => module.transportPlugins({ grpc: { serve: true } as never })).toThrow(TypeError);
+    expect(() => module.transportPlugins({ grpc: { serve: true } as never })).toThrow(
+      /grpc\.serve/,
+    );
+    expect(() => module.transportPlugins({ grpc: { serve: true } as never })).toThrow(
+      /setu\.config\.ts/,
+    );
+  });
+
+  it('refuses an own basePath on both gRPC shapes, and still takes clientInterceptors', async () => {
+    for (const [name, render] of [
+      ['calling-only', caller],
+      ['serving', serving],
+    ] as const) {
+      const module = await render();
+      // `basePath` is the other omitted key: a pre-typed value compiles, so
+      // the generated function re-checks it with `Object.hasOwn` and refuses
+      // at start, naming the key, the file to fix, and why.
+      expect(() => module.transportPlugins({ grpc: { basePath: '/rpc' } as never })).toThrow(
+        TypeError,
+      );
+      expect(
+        () => module.transportPlugins({ grpc: { basePath: '/rpc' } as never }),
+        `${name}: the key`,
+      ).toThrow(/grpc\.basePath/);
+      expect(
+        () => module.transportPlugins({ grpc: { basePath: '/rpc' } as never }),
+        `${name}: the file`,
+      ).toThrow(/setu\.config\.ts/);
+      expect(
+        () => module.transportPlugins({ grpc: { basePath: '/rpc' } as never }),
+        `${name}: the reason`,
+      ).toThrow(/root path/);
+      expect(
+        () => module.transportPlugins({ grpc: { basePath: '/rpc' } as never }),
+        `${name}: serving's owner`,
+      ).toThrow(/owns serving/);
+      // A key the type keeps is not refused: the merge still reaches `GrpcPlugin`.
+      expect(
+        () => module.transportPlugins({ grpc: { clientInterceptors: [(next: unknown) => next] } }),
+        `${name}: clientInterceptors`,
+      ).not.toThrow();
+    }
   });
 
   it('refuses a grpc option on a member that neither serves nor calls gRPC', async () => {

@@ -558,14 +558,14 @@ function gatewayRefusalCause(
 /**
  * The class-level refusal message for one pipeline decorator and the rule
  * that refused it: `grpc` (HTTP guards never reach an RPC), `gateway` (the
- * declaration guards HTTP routes only, and this gateway class is unlisted,
- * has no HTTP routes, or has no handshake guards to pair it with — the cause
- * sentence names which), `unlisted` (the declaring class is not registered as
- * a controller, so its routes — and with them the declaration — never
- * register; a class that carries route metadata hears the listing remedy,
- * which names the declaring class for an inherited declaration), or
- * `no-routes` (the declaring class is listed in `controllers` but registers no
- * HTTP routes, so the declaration would guard nothing).
+ * class carries a `@Gateway` declaration, so a class-level declaration would
+ * guard the HTTP routes only and never the WebSocket handshake), `unlisted`
+ * (the declaring class is not registered as a controller, so its routes — and
+ * with them the declaration — never register; a class that carries route
+ * metadata hears the listing remedy, which names the declaring class for an
+ * inherited declaration), or `no-routes` (the declaring class is listed in
+ * `controllers` but registers no HTTP routes, so the declaration would guard
+ * nothing).
  */
 function classLevelPipelineRefusal(
   label: string,
@@ -573,7 +573,6 @@ function classLevelPipelineRefusal(
   rule: 'grpc' | 'gateway' | 'unlisted' | 'no-routes',
   hasRoutes: boolean,
   listingSubject: string,
-  gatewayCause: string,
 ): string {
   switch (rule) {
     case 'grpc':
@@ -585,9 +584,9 @@ function classLevelPipelineRefusal(
       );
     case 'gateway':
       return (
-        `${label} uses ${decorator} with a gateway. A class-level ${decorator} ` +
-        'guards HTTP routes only: the class must be listed in `controllers`, have ' +
-        `HTTP routes, and declare @Gateway(path, { guards }) for the handshake. ${gatewayCause}.`
+        `${label} uses ${decorator} with a gateway. A class-level ${decorator} would ` +
+        'guard only the HTTP routes, never the WebSocket handshake. Put @UseGuards ' +
+        'on each HTTP route method, and @Gateway(path, { guards }) for the upgrade.'
       );
     case 'unlisted':
       return (
@@ -617,11 +616,12 @@ function classLevelPipelineRefusal(
  * exist on non-HTTP ingress. A declaration that enforces nothing is worse
  * than a refusal: the M89a class of silent no-op. A class-level declaration is
  * accepted on a class LISTED in `controllers` with HTTP routes whose ingress
- * is queue, scheduler, event, messaging or CQRS, and on a listed gateway class
- * with HTTP routes and handshake guards (the rule the `@Roles` check uses); a
- * gRPC class is refused outright, as `refuseGrpcHttpAuth` refuses class-level
- * `@Roles`. For an inherited declaration, the declaring class is the one that
- * must be listed in `controllers` with HTTP routes.
+ * is queue, scheduler, event, messaging or CQRS; a gateway class is refused
+ * outright — the declaration would guard the HTTP routes only and never the
+ * WebSocket handshake or the `@OnMessage` handlers — and a gRPC class is
+ * refused outright too, as `refuseGrpcHttpAuth` refuses class-level `@Roles`.
+ * For an inherited declaration, the declaring class is the one that must be
+ * listed in `controllers` with HTTP routes.
  */
 function refuseHttpGuards(
   target: Constructor,
@@ -651,8 +651,8 @@ function refuseHttpGuards(
   if (grpc) {
     refuseGrpcHttpAuth(target, entries);
   }
-  // The gateway's handshake guards, read once: the `@Roles` check below and the
-  // class-level `@UseGuards`/`@UseMiddleware` refusal both apply the same rule.
+  // The gateway's handshake guards, read once: the class-level `@Roles`
+  // acceptance below applies the three-part rule — listed, routes, guards.
   const gatewayEntry = entries.find((entry) => entry.kind === 'gateway');
   const guarded =
     gatewayEntry?.kind === 'gateway' && (gatewayEntry.options?.guards?.length ?? 0) > 0;
@@ -697,21 +697,21 @@ function refuseHttpGuards(
   }
   // Class-level @UseGuards/@UseMiddleware: accepted on a class listed in
   // `controllers` with HTTP routes whose ingress is queue, scheduler, event,
-  // messaging or CQRS, and on a listed gateway class with HTTP routes AND
-  // handshake guards (the `@Roles` rule above); a gRPC class is refused
-  // outright — HTTP guards never reach an RPC (#589: a refusal for one
-  // registration list must check only that list's declarations on a class that
-  // declares both). For an inherited declaration, the declaring class is the
-  // one that must be listed in `controllers` with HTTP routes. The
-  // method-level refusals below stay: an ingress handler method's declarations
-  // cannot reach an HTTP route's chain.
+  // messaging or CQRS; refused on EVERY gateway class — whether or not it is
+  // listed, registers routes, or declares handshake guards, the declaration
+  // would guard the HTTP routes only and never the WebSocket handshake or the
+  // `@OnMessage` handlers — and refused on a gRPC class outright, where HTTP
+  // guards never reach an RPC (#589: a refusal for one registration list must
+  // check only that list's declarations on a class that declares both). For an
+  // inherited declaration, the declaring class is the one that must be listed
+  // in `controllers` with HTTP routes. The method-level refusals below stay:
+  // an ingress handler method's declarations cannot reach an HTTP route's
+  // chain.
   let refusedRule: 'grpc' | 'gateway' | 'unlisted' | 'no-routes' | undefined;
   if (grpc) {
     refusedRule = 'grpc';
   } else if (gatewayEntry !== undefined) {
-    if (!listed || !routesRegistered || !guarded) {
-      refusedRule = 'gateway';
-    }
+    refusedRule = 'gateway';
   } else if (!listed) {
     refusedRule = 'unlisted';
   } else if (!routesRegistered) {
@@ -726,7 +726,6 @@ function refuseHttpGuards(
           refusedRule,
           routesRegistered,
           listingSubject,
-          gatewayCause,
         ),
       );
     }
@@ -741,7 +740,6 @@ function refuseHttpGuards(
           refusedRule,
           routesRegistered,
           listingSubject,
-          gatewayCause,
         ),
       );
     }

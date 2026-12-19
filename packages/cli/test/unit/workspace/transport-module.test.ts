@@ -234,6 +234,28 @@ describe('the transport module', () => {
     }
   });
 
+  it('refuses an own serve or basePath at start in the rendered gRPC module', () => {
+    // Both gRPC shapes — serving and calling-only — carry the same guard:
+    // `Object.hasOwn` re-checks the keys the option's type omits, because a
+    // value typed `GrpcPluginOptions` still compiles against the parameter.
+    // The message names the key and `setu.config.ts`, and says why: the
+    // generated CSRF exemptions and callers assume the root path, and
+    // `setu workspace rpc` owns serving.
+    for (const value of [input({ rpc: 'grpc' }), input({ grpcTargets: ['billing'] })]) {
+      const module = renderTransportModule(value);
+      expect(module).toContain('if (Object.hasOwn(options.grpc, key)) {');
+      expect(module).toContain(
+        "'` in setu.config.ts is not accepted. The generated CSRF exemptions and ' +",
+      );
+      expect(module).toContain(
+        "'callers assume the root path, and `setu workspace rpc` owns serving.',",
+      );
+    }
+    // A member without gRPC keeps its own refusal, which already names the
+    // file; it has no reserved-key guard, because there is no `grpc` to guard.
+    expect(renderTransportModule(input())).not.toContain('Object.hasOwn');
+  });
+
   it('sends a custom proto package exclusion to the config, which sync does not rewrite', () => {
     const grpc = renderTransportModule(input({ host: 'app-factory', rpc: 'grpc' }));
     expect(grpc).toContain('`setu sync` rewrites this file, so add its exclusion in this');

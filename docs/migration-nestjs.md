@@ -804,19 +804,21 @@ NestJS's `@UseGuards` has no gateway equivalent: use `@Gateway('/ws', { guards: 
 authorize the handshake. `@Roles`, `@Permissions`, `@RequirePolicy`, the scoped variants and
 `@Public` on a gateway's WebSocket handler methods fail startup. On a gateway class, class-level
 HTTP authorization is accepted only when the class is listed in `controllers`, has HTTP routes and
-handshake guards; a gRPC class is refused. Class-level `@UseGuards` and `@UseMiddleware` are
-accepted on a class listed in `controllers` with HTTP routes whose ingress is queue, scheduler,
-event, messaging or CQRS, and on a listed gateway class with HTTP routes and handshake guards; a
-gRPC class is refused. A listed class with no HTTP routes is refused too: the declaration would
-guard nothing. For an inherited declaration, the declaring class is the one that must be listed with
-HTTP routes. An accepted class-level declaration guards the HTTP routes only; the handshake is
-guarded by `@Gateway(path, { guards })`.
+handshake guards; a gRPC class is refused. Class-level `@UseGuards` and `@UseMiddleware` are refused
+on a gateway class — the declaration would guard the HTTP routes only, never the handshake, so put
+`@UseGuards` on each HTTP route method instead — and on a gRPC class; a class listed in
+`controllers` with HTTP routes whose ingress is queue, scheduler, event, messaging or CQRS takes
+them. A listed class with no HTTP routes is refused too: the declaration would guard nothing. For an
+inherited declaration, the declaring class is the one that must be listed with HTTP routes. An
+accepted class-level declaration guards the HTTP routes only; the handshake is guarded by
+`@Gateway(path, { guards })`.
 
 A `@Gateway` class is registered through `DecoratorPlugin`'s `ingress` list. A gateway class with
-class-level `@UseGuards`, `@UseMiddleware` or HTTP authorization must also be listed in
-`controllers` with HTTP routes; it stays registered through `ingress` as well. To broadcast, resolve
-`CAPABILITIES.WEBSOCKET` and use `room(name).broadcast(data, { except })`. Without decorators, pass
-the same handlers as `WebSocketPlugin({ routes: [...] })`.
+class-level HTTP authorization (`@Roles` and friends) must also be listed in `controllers` with HTTP
+routes and handshake guards; it stays registered through `ingress` as well, and each of its HTTP
+route methods carries its own `@UseGuards`. To broadcast, resolve `CAPABILITIES.WEBSOCKET` and use
+`room(name).broadcast(data, { except })`. Without decorators, pass the same handlers as
+`WebSocketPlugin({ routes: [...] })`.
 
 ## Testing
 

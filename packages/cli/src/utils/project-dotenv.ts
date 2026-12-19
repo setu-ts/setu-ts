@@ -42,9 +42,12 @@
  * bounded reader refuses as text — a symbolic link, a file over 1 MiB, bytes
  * that are not UTF-8 — is that file's refusal alone: one line names it, the
  * values it holds are not loaded, and the remaining declared files still
- * load, because `loadApp` imports the project as before. A filesystem-level
- * failure (an errno code — a permission error, for one) is the environment's,
- * and propagates, as it does everywhere else.
+ * load, because `loadApp` imports the project as before. A declared path
+ * whose real resolution leaves the project — through a linked directory, for
+ * one — is refused before it is read, the same one line naming only the
+ * declared path. A filesystem-level failure (an errno code — a permission
+ * error, for one) is the environment's, and propagates, as it does everywhere
+ * else.
  *
  * NOT exported from `src/index.ts`: internal command machinery, read by
  * [`commands/plugin-commands.ts`](../commands/plugin-commands.ts).
@@ -59,7 +62,7 @@ import { configModulePath } from '../app-loader.ts';
 import { envFileDeclaration } from '../templates/env-file.ts';
 import { isFileSystemFailure } from './filesystem-errors.ts';
 import { escapeName } from './names.ts';
-import { joinPath, readExistingText } from './file-writer.ts';
+import { assertRealPathInside, joinPath, readExistingText } from './file-writer.ts';
 import { detectTargetRuntime } from './runtime-detector.ts';
 
 /** The seams the dotenv loader reads the project and writes the environment through. */
@@ -124,8 +127,9 @@ function cannotReadDotenvFile(path: string): string {
  *   is unknown
  * @throws {Error} When a dotenv file cannot be read because the filesystem
  *   fails — an errno code, a permission error for one. A read the bounded
- *   reader refuses (a symbolic link, over 1 MiB, not UTF-8) is reported once
- *   and that file is skipped, without refusing the command
+ *   reader refuses (a symbolic link, over 1 MiB, not UTF-8), or a declared
+ *   path whose real resolution leaves the project, is reported once and that
+ *   file is skipped, without refusing the command
  * @since 0.14.0
  */
 export async function loadProjectDotenv(
@@ -176,6 +180,15 @@ export async function loadProjectDotenv(
     // as every other filesystem failure does.
     let text: string | undefined;
     try {
+      // A declared path is contained BEFORE it is read: the bounded
+      // regular-file reader refuses a link at the file itself, but a linked
+      // DIRECTORY is the caller's containment check (`assertRealPathInside`,
+      // the same real-path containment every other project read applies), so
+      // a declared path whose real resolution leaves the project is refused
+      // here rather than read from outside it. The refusal is that file's
+      // alone — one line names the declared path, and the real path it
+      // resolved to is never printed.
+      await assertRealPathInside(deps.fs, dir, path);
       text = await readExistingText(deps.fs, path);
     } catch (cause) {
       if (isFileSystemFailure(cause)) throw cause;

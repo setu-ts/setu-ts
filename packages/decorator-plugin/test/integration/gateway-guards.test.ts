@@ -17,6 +17,7 @@ import {
   ScopedPermissions,
   ScopedRoles,
   UseGuards,
+  UseMiddleware,
 } from '../../src/index.ts';
 import { metadataStore } from '../../src/metadata/metadata-store.ts';
 
@@ -204,9 +205,9 @@ describe('gateway handshake guards', () => {
   });
 
   it('refuses class-level @UseGuards on a mixed class whose gateway has no guards', async () => {
-    // The class-level `@UseGuards` guards the HTTP routes only: without
-    // handshake guards the upgrade stays open while the routes are guarded,
-    // the same rule the class-level `@Roles` check above refuses by.
+    // A class-level `@UseGuards` on a gateway class guards the HTTP routes
+    // only and never the handshake, so the gateway refuses it however complete
+    // the rest of the class is.
     @Controller('/mixed-pipeline')
     @Gateway('/ws-mixed-pipeline')
     @UseGuards(async (_ctx, next) => await next())
@@ -227,10 +228,9 @@ describe('gateway handshake guards', () => {
     });
     try {
       await expect(app.start()).rejects.toThrow(
-        'MixedPipeline uses @UseGuards with a gateway. A class-level @UseGuards guards HTTP ' +
-          'routes only: the class must be listed in `controllers`, have HTTP routes, and declare ' +
-          '@Gateway(path, { guards }) for the handshake. MixedPipeline declares no ' +
-          '@Gateway(path, { guards }).',
+        'MixedPipeline uses @UseGuards with a gateway. A class-level @UseGuards would ' +
+          'guard only the HTTP routes, never the WebSocket handshake. Put @UseGuards on ' +
+          'each HTTP route method, and @Gateway(path, { guards }) for the upgrade.',
       );
     } finally {
       await app.stop();
@@ -256,16 +256,21 @@ describe('gateway handshake guards', () => {
     });
     try {
       await expect(app.start()).rejects.toThrow(
-        'RouteLessGateway uses @UseGuards with a gateway. A class-level @UseGuards guards HTTP ' +
-          'routes only: the class must be listed in `controllers`, have HTTP routes, and declare ' +
-          '@Gateway(path, { guards }) for the handshake. RouteLessGateway has no HTTP routes.',
+        'RouteLessGateway uses @UseGuards with a gateway. A class-level @UseGuards would ' +
+          'guard only the HTTP routes, never the WebSocket handshake. Put @UseGuards on ' +
+          'each HTTP route method, and @Gateway(path, { guards }) for the upgrade.',
       );
     } finally {
       await app.stop();
     }
   });
 
-  it('keeps class-level @UseGuards on a mixed class whose gateway declares its own guards', async () => {
+  it('refuses class-level @UseGuards on a listed gateway class with routes and handshake guards', async () => {
+    // Even a fully working gateway — listed, with registered HTTP routes and
+    // its own handshake guards — refuses a class-level `@UseGuards`: the
+    // declaration would guard the HTTP routes only and never the upgrade, so
+    // the one honest reading is a refusal naming the two places the guard
+    // belongs.
     @Controller('/mixed-pipeline-kept')
     @Gateway('/ws-mixed-pipeline-kept', { guards: [() => ({ status: 401 })] })
     @UseGuards(async (_ctx, next) => await next())
@@ -285,16 +290,124 @@ describe('gateway handshake guards', () => {
       ],
     });
     try {
-      await app.start();
+      await expect(app.start()).rejects.toThrow(
+        'MixedPipelineKept uses @UseGuards with a gateway. A class-level @UseGuards would ' +
+          'guard only the HTTP routes, never the WebSocket handshake. Put @UseGuards on ' +
+          'each HTTP route method, and @Gateway(path, { guards }) for the upgrade.',
+      );
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('refuses class-level @UseMiddleware on the same fully working gateway shape', async () => {
+    // The default band: the same refusal, naming `@UseMiddleware`.
+    @Controller('/mixed-middleware')
+    @Gateway('/ws-mixed-middleware', { guards: [() => ({ status: 401 })] })
+    @UseMiddleware(async (_ctx, next) => await next())
+    class MixedMiddleware {
+      @Get('/report')
+      report(): { readonly ok: boolean } {
+        return { ok: true };
+      }
+
+      @OnOpen open(): void {}
+    }
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        WebSocketPlugin(),
+        DecoratorPlugin({ controllers: [MixedMiddleware], ingress: [MixedMiddleware] }),
+      ],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow(
+        'MixedMiddleware uses @UseMiddleware with a gateway. A class-level @UseMiddleware ' +
+          'would guard only the HTTP routes, never the WebSocket handshake. Put @UseGuards ' +
+          'on each HTTP route method, and @Gateway(path, { guards }) for the upgrade.',
+      );
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('refuses a class-level after-idempotency @UseMiddleware on the same shape', async () => {
+    // The `after-idempotency` band refuses identically: either band is a
+    // class-level declaration, and neither reaches the handshake.
+    @Controller('/mixed-middleware-after')
+    @Gateway('/ws-mixed-middleware-after', { guards: [() => ({ status: 401 })] })
+    @UseMiddleware(async (_ctx, next) => await next(), { position: 'after-idempotency' })
+    class MixedMiddlewareAfter {
+      @Get('/report')
+      report(): { readonly ok: boolean } {
+        return { ok: true };
+      }
+
+      @OnOpen open(): void {}
+    }
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        WebSocketPlugin(),
+        DecoratorPlugin({ controllers: [MixedMiddlewareAfter], ingress: [MixedMiddlewareAfter] }),
+      ],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow(
+        'MixedMiddlewareAfter uses @UseMiddleware with a gateway. A class-level ' +
+          '@UseMiddleware would guard only the HTTP routes, never the WebSocket handshake. ' +
+          'Put @UseGuards on each HTTP route method, and @Gateway(path, { guards }) for the ' +
+          'upgrade.',
+      );
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('starts a gateway class whose @Get route carries a method-level @UseGuards', async () => {
+    // A METHOD-level `@UseGuards` on the HTTP route is the documented shape:
+    // the app starts, the guard runs on the route's chain, and the gateway's
+    // own handshake guards stay the upgrade's authority.
+    const order: string[] = [];
+    @Controller('/mixed-method-guard')
+    @Gateway('/ws-mixed-method-guard', { guards: [() => ({ status: 401 })] })
+    class MixedMethodGuard {
+      @Get('/report')
+      @UseGuards(async (_ctx, next) => {
+        order.push('guard');
+        return await next();
+      })
+      report(): { readonly ok: boolean } {
+        order.push('handler');
+        return { ok: true };
+      }
+
+      @OnOpen open(): void {}
+    }
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        WebSocketPlugin(),
+        DecoratorPlugin({ controllers: [MixedMethodGuard], ingress: [MixedMethodGuard] }),
+      ],
+    });
+    await app.start();
+    try {
+      const response = await app.inject({
+        method: 'GET',
+        url: 'http://localhost/mixed-method-guard/report',
+      });
+      expect(response.statusCode).toBe(200);
+      expect(order).toEqual(['guard', 'handler']);
     } finally {
       await app.stop();
     }
   });
 
   it('refuses class-level @UseGuards on a guarded gateway class listed only in ingress', async () => {
-    // Route metadata is not registration: listed only in `ingress`, the class
-    // registers no routes, so the class-level declaration enforces nothing —
-    // handshake guards do not change that.
+    // Listed only in `ingress`, the class registers no routes at all — and a
+    // class-level declaration on a gateway class is refused whatever the
+    // class's listing, routes or handshake guards are.
     @Controller('/gw-only')
     @Gateway('/ws-gw-only', { guards: [() => ({ status: 401 })] })
     @UseGuards(async (_ctx, next) => await next())
@@ -311,10 +424,9 @@ describe('gateway handshake guards', () => {
     });
     try {
       await expect(app.start()).rejects.toThrow(
-        'GwOnly uses @UseGuards with a gateway. A class-level @UseGuards guards HTTP routes ' +
-          'only: the class must be listed in `controllers`, have HTTP routes, and declare ' +
-          '@Gateway(path, { guards }) for the handshake. GwOnly is not listed in `controllers`: ' +
-          'list it there so its routes, and with them the declaration, register.',
+        'GwOnly uses @UseGuards with a gateway. A class-level @UseGuards would guard only ' +
+          'the HTTP routes, never the WebSocket handshake. Put @UseGuards on each HTTP ' +
+          'route method, and @Gateway(path, { guards }) for the upgrade.',
       );
     } finally {
       await app.stop();

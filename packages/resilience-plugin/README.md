@@ -117,7 +117,9 @@ failures except 408, 425 and 429, retries a 5xx, and retries anything carrying n
 failures. A throwing predicate ends the sequence with its own error. A caller abort ends retries.
 Invalid backoff, jitter, cap or predicate values raise `RangeError`. A retry object in `wrap` merges
 over `defaultRetry`. Without a default, supply `limit` and `delay`; omitted backoff then means
-fixed.
+fixed. Wire `DeadlineExceeded`, `Unknown`, `Internal` and `DataLoss` from a gRPC call count as
+retryable but can arrive after the server ran the call, so wrap only idempotent calls in `retry`, or
+pass `retryOn` to narrow it.
 
 ## Exports
 

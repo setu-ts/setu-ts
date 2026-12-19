@@ -58,7 +58,8 @@ export interface TransportOptions {
    * `GrpcPlugin` options merged over the generated ones: `clientInterceptors`,
    * `interceptors`, per-target `clients` entries (for example
    * `clients: { <target>: { interceptors: [...] } }`) and the rest. The type
-   * omits `serve` and `basePath`: `setu workspace rpc` owns whether a
+   * omits `serve` and `basePath`, and passing either throws a `TypeError`
+   * at start naming `setu.config.ts`: `setu workspace rpc` owns whether a
    * member serves, and the generated exemptions and callers assume the root
    * path.
    */
@@ -72,14 +73,29 @@ export interface TransportOptions {
  * so pass them from this member's config instead, where sync never changes
  * them, through the `grpc` option —
  * `...transportPlugins({ grpc: { clients: { billing: { interceptors: [log] } } } })` —
- * whose type omits `serve` and `basePath`: `setu workspace rpc` owns
- * whether a member serves, and the generated exemptions and callers assume the
- * root path.
+ * whose type omits `serve` and `basePath`, and which refuses either at
+ * start with a `TypeError` naming `setu.config.ts`: `setu workspace rpc`
+ * owns whether a member serves, and the generated exemptions and callers
+ * assume the root path.
  *
  * @param options - What this member's config adds to the generated `GrpcPlugin` options
  * @returns The plugins to register
+ * @throws {TypeError} When `options.grpc` has a `serve` or `basePath`
+ *   property, or when this member neither serves nor calls gRPC
  */
 export function transportPlugins(options: TransportOptions = {}): readonly IPlugin[] {
+  if (options.grpc !== undefined) {
+    for (const key of ['basePath', 'serve'] as const) {
+      if (Object.hasOwn(options.grpc, key)) {
+        throw new TypeError(
+          'transportPlugins: `grpc.' +
+            key +
+            '` in setu.config.ts is not accepted. The generated CSRF exemptions and ' +
+            'callers assume the root path, and `setu workspace rpc` owns serving.',
+        );
+      }
+    }
+  }
   return [
     GrpcPlugin({
       ...options.grpc,

@@ -319,4 +319,97 @@ describe('plugin commands against a real kernel application', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('refuses a declared dotenv file a linked directory leads outside the project', async () => {
+    // The bounded regular-file reader refuses a link AT the dotenv file, but a
+    // linked DIRECTORY is the caller's containment check: `envFilePath:
+    // ['cfg/secrets.env']` with `cfg -> ../host` must not read through the
+    // directory link into the host. The refusal is that file's alone — one
+    // line naming the declared path; the real path outside the project and the
+    // values behind it never print, and the command boots as before.
+    const workspace = fileURLToPath(new URL('../../../../', import.meta.url));
+    await mkdir(`${workspace}.tmp`, { recursive: true });
+    const parent = await mkdtemp(`${workspace}.tmp/plugin-commands-dotenv-dir-link-`);
+    const dir = `${parent}/project`;
+    const host = `${parent}/host`;
+    await mkdir(dir);
+    await mkdir(host);
+    await writeFile(
+      `${dir}/setu.config.ts`,
+      [
+        'export function createApp() {',
+        '  return createApplication({',
+        "    plugins: [ConfigPlugin({ envFilePath: ['cfg/secrets.env'] })],",
+        '  });',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    await writeFile(`${host}/secrets.env`, 'SETU_GAP5_PROBE=from-host\n');
+    await symlink('../host', `${dir}/cfg`);
+    // A pre-set value would win over the file, so the probe starts unset.
+    const saved = process.env['SETU_GAP5_PROBE'];
+    delete process.env['SETU_GAP5_PROBE'];
+    let seen: string | undefined;
+    const out = createRecorder();
+    const services = createNodeRuntimeServices();
+    try {
+      if (services.fs === undefined) throw new Error('Node provides a filesystem');
+      const fs = withRegularFileReads(services.fs);
+      // Listing boots the app once and dispatch boots it again, so each phase
+      // gets its own recorder: the refusal must be ONE line per boot, naming
+      // the DECLARED path only — never the real path outside the project, and
+      // never a value from the host file.
+      const deps = (error: (line: string) => void) => ({
+        // The executable's process boundary wires the bounded reader; the test
+        // wires it the same way, so only the containment check stands between
+        // the declared path and the host file.
+        fs,
+        cwd: dir,
+        log: out.sink,
+        error,
+        loadApp: () =>
+          Promise.resolve({
+            createApp: () =>
+              createApplication({
+                plugins: [
+                  RuntimePlugin(),
+                  {
+                    name: 'env-probe',
+                    version: '0.1.0',
+                    register(ctx: IPluginContext): void {
+                      ctx.cli.register('gap5:env-dir', () => {
+                        seen = ctx.services.get(CAPABILITIES.RUNTIME).env['SETU_GAP5_PROBE'];
+                      });
+                    },
+                  },
+                ],
+              }),
+          }),
+      });
+      const listingErr = createRecorder();
+      const listingCode = await runCommandsListing(parseArgs([]), deps(listingErr.sink));
+      expect(listingCode, listingErr.text()).toBe(0);
+      expect(out.text()).toContain('gap5:env-dir');
+      const dispatchErr = createRecorder();
+      const dispatchCode = await dispatchPluginCommand(
+        'gap5:env-dir',
+        parseArgs([]),
+        deps(dispatchErr.sink),
+      );
+      expect(dispatchCode, dispatchErr.text()).toBe(0);
+      expect(process.env['SETU_GAP5_PROBE']).toBeUndefined();
+      const refusedLine = `Cannot read the dotenv file ${dir}/cfg/secrets.env; it was not loaded.`;
+      expect(dispatchErr.lines).toEqual([refusedLine]);
+      expect(listingErr.lines).toEqual([refusedLine]);
+      expect(dispatchErr.text()).not.toContain(host);
+      expect(dispatchErr.text()).not.toContain('from-host');
+      // The values behind the directory link never reach the environment.
+      expect(seen).toBeUndefined();
+    } finally {
+      if (saved === undefined) delete process.env['SETU_GAP5_PROBE'];
+      else process.env['SETU_GAP5_PROBE'] = saved;
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
 });

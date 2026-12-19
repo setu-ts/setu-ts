@@ -219,15 +219,17 @@ const billing = grpcClient(app.services, BillingService, 'billing');
   `AlreadyExists`, `PermissionDenied`, `FailedPrecondition`, `Aborted`, `OutOfRange` and
   `Unauthenticated` not. A code outside the sixteen reads retryable. A server's wire
   `ResourceExhausted` for a request over its `readMaxBytes` is marked retryable by the same table;
-  keep a retried request under the server's size limit, as shrinking it is the caller's to do. The
-  table is about ANSWERS, so it decides only for wire errors: a fault the server never answered — a
-  connection reset arriving as `Aborted`, a peer stream cancel as `Canceled` — stays unmarked and
-  keeps the answer an unmarked error always gets: the retry repeats it. The client's own known-final
-  refusals are marked `retryable: false`: the closed client, the excessive-load refusal (the call
-  was not resent), and the send-side caller faults (`writeMaxBytes`, binary serialization, a refused
-  header list). An error already carrying a hint keeps it; a non-Connect rejection passes through
-  unmarked; a frozen error is rethrown unmarked; a call whose caller signal aborted is not marked by
-  the call's own marking — the closed-client refusal is the one exception, carrying
+  keep a retried request under the server's size limit, as shrinking it is the caller's to do. Wire
+  `DeadlineExceeded`, `Unknown`, `Internal` and `DataLoss` count as retryable but can arrive after
+  the server ran the call, so wrap only idempotent calls in `retry`, or pass `retryOn` to narrow it.
+  The table is about ANSWERS, so it decides only for wire errors: a fault the server never answered
+  — a connection reset arriving as `Aborted`, a peer stream cancel as `Canceled` — stays unmarked
+  and keeps the answer an unmarked error always gets: the retry repeats it. The client's own
+  known-final refusals are marked `retryable: false`: the closed client, the excessive-load refusal
+  (the call was not resent), and the send-side caller faults (`writeMaxBytes`, binary serialization,
+  a refused header list). An error already carrying a hint keeps it; a non-Connect rejection passes
+  through unmarked; a frozen error is rethrown unmarked; a call whose caller signal aborted is not
+  marked by the call's own marking — the closed-client refusal is the one exception, carrying
   `retryable: false` from birth, before that guard; and errors raised mid-stream — after a
   server-streaming call opened — are not marked: only the call's own promise rejection is.
 - **Runtimes.** Node and Bun. On Cloudflare Workers `grpcClient()` throws a `TypeError` where it is

@@ -191,6 +191,34 @@ const GRPC_OPTIONS_SPREAD = '...options.grpc';
 const GRPC_CLIENTS_SPREAD = '...options.grpc?.clients';
 
 /**
+ * The start-time refusal of the two keys the `grpc` option's type omits, as
+ * generated source.
+ *
+ * `Omit<GrpcPluginOptions, 'serve' | 'basePath'>` is a type-level guard only:
+ * a value typed `GrpcPluginOptions` — one read from a variable, for example —
+ * still compiles against the parameter, so the generated function re-checks
+ * the two keys with `Object.hasOwn` and throws. A moved root path would
+ * desynchronize the module: the generated CSRF exemptions and callers assume
+ * the root path, and `setu workspace rpc` owns whether a member serves. The
+ * refusal names the key and `setu.config.ts`, in the same register as the
+ * module's other start-time refusals.
+ */
+const GRPC_RESERVED_KEYS_GUARD = [
+  '  if (options.grpc !== undefined) {',
+  "    for (const key of ['basePath', 'serve'] as const) {",
+  '      if (Object.hasOwn(options.grpc, key)) {',
+  '        throw new TypeError(',
+  "          'transportPlugins: `grpc.' +",
+  '            key +',
+  "            '` in setu.config.ts is not accepted. The generated CSRF exemptions and ' +",
+  "            'callers assume the root path, and `setu workspace rpc` owns serving.',",
+  '        );',
+  '      }',
+  '    }',
+  '  }',
+].join('\n');
+
+/**
  * The `return` statement for a member's `GrpcPlugin(...)` call, or `undefined`
  * when it neither serves nor calls gRPC (M139b §3.12).
  *
@@ -203,7 +231,8 @@ const GRPC_CLIENTS_SPREAD = '...options.grpc?.clients';
  * keys, so a config adds `clientInterceptors`, `interceptors` and per-target
  * `clients` entries — the config's entries winning for the same target —
  * without replacing what the manifest decided. The option's type omits `serve`
- * and `basePath` (a type-level guard only: nothing refuses them at run time):
+ * and `basePath`, and the generated function refuses either at start with a
+ * `TypeError` naming `setu.config.ts` (`{@linkcode GRPC_RESERVED_KEYS_GUARD}`):
  * the generated CSRF exemptions and callers assume the root path, and
  * `setu workspace rpc` owns whether a member serves.
  *
@@ -459,7 +488,8 @@ export interface TransportOptions {
    * \`GrpcPlugin\` options merged over the generated ones: \`clientInterceptors\`,
    * \`interceptors\`, per-target \`clients\` entries (for example
    * \`clients: { <target>: { interceptors: [...] } }\`) and the rest. The type
-   * omits \`serve\` and \`basePath\`: \`setu workspace rpc\` owns whether a
+   * omits \`serve\` and \`basePath\`, and passing either throws a \`TypeError\`
+   * at start naming \`setu.config.ts\`: \`setu workspace rpc\` owns whether a
    * member serves, and the generated exemptions and callers assume the root
    * path.
    */
@@ -473,14 +503,18 @@ export interface TransportOptions {
  * so pass them from this member's config instead, where sync never changes
  * them, through the \`grpc\` option —
  * \`...transportPlugins({ grpc: { ${grpcExample} } })\` —
- * whose type omits \`serve\` and \`basePath\`: \`setu workspace rpc\` owns
- * whether a member serves, and the generated exemptions and callers assume the
- * root path.
+ * whose type omits \`serve\` and \`basePath\`, and which refuses either at
+ * start with a \`TypeError\` naming \`setu.config.ts\`: \`setu workspace rpc\`
+ * owns whether a member serves, and the generated exemptions and callers
+ * assume the root path.
  *
  * @param options - What this member's config adds to the generated \`GrpcPlugin\` options
  * @returns The plugins to register
+ * @throws {TypeError} When \`options.grpc\` has a \`serve\` or \`basePath\`
+ *   property, or when this member neither serves nor calls gRPC
  */
 export function ${TRANSPORT_EXPORTS.plugins}(options: TransportOptions = {}): readonly IPlugin[] {
+${GRPC_RESERVED_KEYS_GUARD}
   ${grpc}
 }
 `,

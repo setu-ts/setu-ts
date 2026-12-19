@@ -330,8 +330,8 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#grpc-client-errors-stop-the-default-retry-retryon)).
 - **BREAKING — cli** (#PENDING) — Every member's `transportPlugins({ grpc })` takes a `grpc` option:
   on a member that serves or calls gRPC the config's `GrpcPlugin` options (without `serve` or
-  `basePath`) merge over the generated ones; without gRPC a `grpc` option throws a `TypeError` at
-  start naming `setu.config.ts`. Run `setu sync` to pick the parameter up.
+  `basePath`) merge over the generated ones; `serve`, `basePath` or `grpc` on a member without gRPC
+  throw a `TypeError` at start naming `setu.config.ts`; run `setu sync` to pick the parameter up.
 - **BREAKING — auth-plugin, session-plugin** (#PENDING) — Tokens read canonical base64url only: `+`,
   `/`, `=` padding or non-zero spare bits are refused like tampering — signed values, every verified
   JWT segment, refresh tokens, session cookies and passkey/WebAuthn fields (`clientDataJSON`,
@@ -345,8 +345,7 @@ All notable changes to this project are documented here. The format follows
   interceptor/middleware/filter band, or with `UseMiddlewareOptions`
   `{ position: 'after-idempotency' }` after idempotency middleware, so replayed requests skip
   per-key quotas. On non-HTTP ingress it is accepted only where `@UseGuards`: on a class listed in
-  `controllers` with HTTP routes, or a listed gateway class with HTTP routes and handshake guards;
-  gRPC classes are refused.
+  `controllers` with HTTP routes; gateway and gRPC classes are refused.
 - **decorator-plugin** (#PENDING) — `@UseGuards`, `@UseInterceptors`, `@UseFilters` and
   `@UseMiddleware` accept a capability token, resolved once per application at `onInit`; an
   unregistered token, a scope-bound or unresolvable provider, a non-function value or a class
@@ -862,10 +861,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- **decorator-plugin** (#PENDING) — Class-level `@UseGuards` is now accepted on a class listed in
-  `controllers` with HTTP routes whose ingress is queue, scheduler, event, messaging or CQRS, and on
-  a listed gateway class with HTTP routes and handshake guards; it guards the HTTP routes only, and
-  a gRPC class or a listed class with no HTTP routes refuses `start()`.
+- **decorator-plugin** (#PENDING) — Class-level `@UseGuards` and `@UseMiddleware` are accepted on a
+  class listed in `controllers` with HTTP routes whose ingress is queue, scheduler, event, messaging
+  or CQRS; a gateway class refuses them — the declaration would guard the HTTP routes only, never
+  the handshake — as do a gRPC class and a listed class with no HTTP routes.
 - **cli** (M143j, !32) — The generated full-stack entry exports `streamTimeout = 5_000` and renders
   under one abort signal combining the request's with a timeout one second past it: a RETURNED
   loader promise ends the render one second after the data stream stops; a loader that AWAITS a
