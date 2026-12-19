@@ -145,23 +145,24 @@ async function addMiddleware(ctx: IPluginContext) {
 
 The default middleware priority order:
 
-| Priority | Middleware                          | Registered by                                       |
-| -------- | ----------------------------------- | --------------------------------------------------- |
-| 0        | `errorHandler()`                    | The application (the starters and `setu new` do it) |
-| 10       | Security headers                    | `HttpSecurityPlugin`                                |
-| 20       | Metrics collection                  | `MetricsPlugin`                                     |
-| 30       | Request tracing                     | `TelemetryPlugin`                                   |
-| 40       | Tenant resolution                   | `MultiTenancyPlugin`                                |
-| 45       | Locale resolution                   | `LocalizationPlugin`                                |
-| 100      | Request logging                     | `LoggerPlugin`                                      |
-| 120      | Client address resolution           | `HttpSecurityPlugin`                                |
-| 125      | CORS                                | `HttpSecurityPlugin`                                |
-| 180      | Request size limit                  | `HttpSecurityPlugin`                                |
-| 260      | Session load and commit             | `SessionPlugin`                                     |
-| 270      | Origin-based CSRF check             | `HttpSecurityPlugin`                                |
-| 300      | Authentication                      | `AuthPlugin`                                        |
-| 325      | Form CSRF (synchronizer)            | `SessionPlugin`                                     |
-| 500      | Middleware added with no `priority` | The application                                     |
+| Priority | Middleware                                                     | Registered by                                       |
+| -------- | -------------------------------------------------------------- | --------------------------------------------------- |
+| 0        | `errorHandler()`                                               | The application (the starters and `setu new` do it) |
+| 10       | Security headers                                               | `HttpSecurityPlugin`                                |
+| 15       | Audit attribution (when `record.dataChanges.attribute` is set) | `AuditPlugin`                                       |
+| 20       | Metrics collection                                             | `MetricsPlugin`                                     |
+| 30       | Request tracing                                                | `TelemetryPlugin`                                   |
+| 40       | Tenant resolution                                              | `MultiTenancyPlugin`                                |
+| 45       | Locale resolution                                              | `LocalizationPlugin`                                |
+| 100      | Request logging                                                | `LoggerPlugin`                                      |
+| 120      | Client address resolution                                      | `HttpSecurityPlugin`                                |
+| 125      | CORS                                                           | `HttpSecurityPlugin`                                |
+| 180      | Request size limit                                             | `HttpSecurityPlugin`                                |
+| 260      | Session load and commit                                        | `SessionPlugin`                                     |
+| 270      | Origin-based CSRF check                                        | `HttpSecurityPlugin`                                |
+| 300      | Authentication                                                 | `AuthPlugin`                                        |
+| 325      | Form CSRF (synchronizer)                                       | `SessionPlugin`                                     |
+| 500      | Middleware added with no `priority`                            | The application                                     |
 
 Lower numbers run first on the way in and last on the way out. Route-level middleware (a route's
 `middleware` list, or a decorator's guards) runs after all of these, just before the handler.

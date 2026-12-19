@@ -147,6 +147,37 @@ describe('the audit trail', () => {
     );
   });
 
+  it('orders by a timestamp the driver returns as a string', async () => {
+    // A `bigint` column comes back as a bigint or a string on some drivers;
+    // the merged view still sorts it as a number.
+    const runtime = box.app.services.get(CAPABILITIES.RUNTIME);
+    await box.db.getRepository<Record<string, unknown>>(AUDIT_TABLE).create({
+      id: runtime.uuid(),
+      timestamp: String(runtime.now() + 5_000),
+      action: 'role-create',
+      resource: 'workspace',
+      resource_id: 'acme:refusal-string-stamp',
+      user_id: 'admin-1',
+      result: 'failure',
+      before: null,
+      after: null,
+      metadata: JSON.stringify({ workspace: TENANT, reason: 'escalation' }),
+    });
+    const trail = await call(box, 'GET', '/audit', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+    });
+    assert.equal(trail.statusCode, 200);
+    const entries = trail.json<Array<Record<string, unknown>>>();
+    assert.equal(entries[0]?.['resourceId'], 'acme:refusal-string-stamp');
+    assert.equal(typeof entries[0]?.['timestamp'], 'number');
+    const stamps = entries.map((entry) => Number(entry['timestamp']));
+    assert.deepEqual(
+      stamps,
+      [...stamps].sort((left, right) => right - left),
+    );
+  });
+
   it('with more rows than the scan bound, shows the most recent changes only', async () => {
     // One real change, then a trail with MORE watched-entity rows of THIS
     // workspace newer than it than the scan bound covers: the change sits

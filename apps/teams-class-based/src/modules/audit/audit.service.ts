@@ -139,6 +139,21 @@ function scanWorkspaceRows(
 }
 
 /**
+ * A recorded row's timestamp as a number: the column is a `bigint` in the
+ * documented schema, which some drivers return as a JS bigint or a string.
+ *
+ * @param value - The column's value
+ * @returns Milliseconds since the epoch, or 0 when it is not a finite number
+ */
+function timestampOf(value: unknown): number {
+  const stamp =
+    typeof value === 'number' || typeof value === 'bigint' || typeof value === 'string'
+      ? Number(value)
+      : Number.NaN;
+  return Number.isFinite(stamp) ? stamp : 0;
+}
+
+/**
  * The scanned rows that belong to this workspace, as the route returns them,
  * at most {@linkcode AUDIT_VIEW_LIMIT}. Automatic rows name the workspace in
  * before/after; the app's refusal entries carry it in metadata and are held
@@ -171,7 +186,9 @@ function toEntries(rows: readonly Record<string, unknown>[], tenantId: string): 
       continue;
     }
     entries.push({
-      timestamp: typeof row['timestamp'] === 'number' ? row['timestamp'] : 0,
+      // A `bigint` column reads back as a JS bigint on some drivers: Number()
+      // keeps the merged sort newest first either way.
+      timestamp: timestampOf(row['timestamp']),
       action: typeof row['action'] === 'string' ? row['action'] : '',
       resource,
       resourceId: typeof row['resource_id'] === 'string' ? row['resource_id'] : null,
