@@ -5,6 +5,7 @@ import type { IServiceDiscovery } from '@setu-ts/common';
 import { createTestApp, overrideCapability } from '@setu-ts/testing';
 import { createApp } from '../setu.config.ts';
 import { startFakeBilling } from './support/fake-billing.ts';
+import { CALLER_HEADER } from '../src/clients/caller.interceptor.ts';
 
 const ITEMS = [
   { sku: 'widget', quantity: 2 },
@@ -30,6 +31,26 @@ function fakeDiscovery(baseUrl: string): IServiceDiscovery {
 }
 
 describe('orders call to billing', () => {
+  it('sends the caller header the billing client interceptor stamps', async () => {
+    const fake = await startFakeBilling();
+    const app = await createTestApp({
+      app: await createApp(),
+      overrides: [overrideCapability(CAPABILITIES.SERVICE_DISCOVERY, fakeDiscovery(fake.baseUrl))],
+    });
+    try {
+      const created = await app.inject({
+        method: 'POST',
+        url: '/orders',
+        body: { items: [...ITEMS] },
+      });
+      assert.deepStrictEqual(created.statusCode, 201);
+      assert.deepStrictEqual(fake.lastQuoteHeaders()?.[CALLER_HEADER], 'orders');
+    } finally {
+      await app.stop();
+      await fake.stop();
+    }
+  });
+
   it('propagates the allowed region baggage to billing and drops the rest', async () => {
     const fake = await startFakeBilling();
     const app = await createTestApp({

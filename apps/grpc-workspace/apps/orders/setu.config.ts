@@ -36,6 +36,7 @@ import {
   runtimeOptions,
   transportPlugins,
 } from './src/transport/index.ts';
+import { stampCaller } from './src/clients/caller.interceptor.ts';
 
 /**
  * The telemetry options this process's environment chooses:
@@ -126,7 +127,9 @@ export function createApp(
       CqrsPlugin({ commandHandlers: COMMAND_HANDLERS, queryHandlers: QUERY_HANDLERS }),
       EventsPlugin({ handlers: EVENT_HANDLERS }),
       ServiceDiscoveryPlugin(discoveryOptions()),
-      ...transportPlugins(),
+      // Per-client gRPC options live here, not in the CLI-owned transport
+      // module, so `setu sync` never drops them.
+      ...transportPlugins({ grpc: { clients: { billing: { interceptors: [stampCaller] } } } }),
       ...GENERATED_PLUGINS,
       ...(devtool?.plugins ?? []),
     ],
