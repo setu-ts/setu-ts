@@ -220,7 +220,9 @@ describe('withWorkspaceMember — the transport module', () => {
     for (const template of ['rest', 'microservice', 'class-based', 'full-stack']) {
       const { module } = memberOf(template);
       expect(module?.managed).toBe(true);
-      expect(module?.contents).toContain('export function transportPlugins()');
+      expect(module?.contents).toContain(
+        'export function transportPlugins(options: TransportOptions = {}): readonly IPlugin[]',
+      );
     }
   });
 

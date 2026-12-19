@@ -233,6 +233,68 @@ describe('node-redis CLI', () => {
       expect(expected[path]).toContain(before);
       expected[path] = expected[path]!.replace(before, after);
     }
+    // And the transport module takes a `grpc` option: a member without gRPC
+    // exports `TransportOptions` and refuses a `grpc` option at start instead
+    // of the old zero-argument call. The capture holds the old HTTP block, so
+    // rewrite it to the block the generator now renders.
+    const OLD_TRANSPORT_PLUGINS =
+      '/**\n' +
+      " * The plugins this member's RPC style adds: none for HTTP, which every template already serves.\n" +
+      ' *\n' +
+      ' * @returns The plugins to register\n' +
+      ' */\n' +
+      'export function transportPlugins(): readonly IPlugin[] {\n' +
+      '  return [];\n' +
+      '}\n';
+    const NEW_TRANSPORT_PLUGINS =
+      '/**\n' +
+      " * What this member's config may pass to `transportPlugins()`. This member\n" +
+      ' * neither serves nor calls gRPC, so a `grpc` option here is refused at start.\n' +
+      ' *\n' +
+      ' * The type is deliberately loose — it imports nothing from\n' +
+      ' * `@setu-ts/grpc-plugin`, which this member does not depend on — and a\n' +
+      " * config's `grpc` entry compiles against it, then throws when the member\n" +
+      ' * starts.\n' +
+      ' *\n' +
+      ' * @since 0.14.0\n' +
+      ' */\n' +
+      'export interface TransportOptions {\n' +
+      '  /**\n' +
+      '   * Not accepted by this member: it does not register the gRPC plugin, so a `grpc`\n' +
+      '   * option passed to `transportPlugins()` throws a `TypeError` at start\n' +
+      '   * naming `setu.config.ts`.\n' +
+      '   */\n' +
+      '  readonly grpc?: Readonly<Record<string, unknown>>;\n' +
+      '}\n' +
+      '\n' +
+      '/**\n' +
+      " * The plugins this member's RPC style adds: none for HTTP, which every template already serves.\n" +
+      ' *\n' +
+      ' * A `grpc` option has nothing to merge into here — the generated module\n' +
+      ' * does not register the gRPC plugin — so one passed from `setu.config.ts` throws a\n' +
+      ' * `TypeError` at start instead of being ignored.\n' +
+      ' *\n' +
+      " * @param options - What this member's config adds (only `grpc`, which throws)\n" +
+      ' * @returns The plugins to register\n' +
+      ' */\n' +
+      'export function transportPlugins(options: TransportOptions = {}): readonly IPlugin[] {\n' +
+      '  if (options.grpc !== undefined) {\n' +
+      '    throw new TypeError(\n' +
+      "      'transportPlugins: this member (svc) does not use gRPC, so it takes no ' +\n" +
+      "        '`grpc` option. Remove the `grpc` option from transportPlugins() in setu.config.ts',\n" +
+      '    );\n' +
+      '  }\n' +
+      '  return [];\n' +
+      '}\n';
+    const transportModules = Object.keys(expected).filter((path) =>
+      path.endsWith('/src/transport/index.ts'),
+    );
+    expect(transportModules).toHaveLength(3);
+    for (const path of transportModules) {
+      expect(expected[path], path).toContain(OLD_TRANSPORT_PLUGINS);
+      expect(expected[path]!.split(OLD_TRANSPORT_PLUGINS), path).toHaveLength(2);
+      expected[path] = expected[path]!.replace(OLD_TRANSPORT_PLUGINS, NEW_TRANSPORT_PLUGINS);
+    }
     // The third deliberate change (M140b V12-124): an empty connection value
     // means unset, so every generated read falls back with a logical-or. The
     // capture holds the earlier nullish form; only the operator changes.

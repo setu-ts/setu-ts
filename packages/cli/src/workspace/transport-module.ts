@@ -416,7 +416,7 @@ export function ${TRANSPORT_EXPORTS.runtime}(): RuntimeOptions {
  */
 export interface TransportOptions {
   /**
-   * Not accepted by this member: it registers no \`GrpcPlugin\`, so a \`grpc\`
+   * Not accepted by this member: it does not register the gRPC plugin, so a \`grpc\`
    * option passed to \`transportPlugins()\` throws a \`TypeError\` at start
    * naming \`setu.config.ts\`.
    */
@@ -427,7 +427,7 @@ export interface TransportOptions {
  * The plugins this member's RPC style adds: ${pluginsDoc(serving, targets)}.
  *
  * A \`grpc\` option has nothing to merge into here — the generated module
- * registers no \`GrpcPlugin\` — so one passed from \`setu.config.ts\` throws a
+ * does not register the gRPC plugin — so one passed from \`setu.config.ts\` throws a
  * \`TypeError\` at start instead of being ignored.
  *
  * @param options - What this member's config adds (only \`grpc\`, which throws)

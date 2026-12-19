@@ -1200,11 +1200,10 @@ All notable changes to this project are documented here. The format follows
   retry predicate reads it first, so a gRPC caller fault such as `NOT_FOUND` is no longer repeated
   like a transient `UNAVAILABLE`
   ([upgrade step](docs/upgrading.md#grpc-client-errors-stop-the-default-retry-retryon)).
-- **cli** (#PENDING) — Every member's `transportPlugins()` takes `{ grpc }`: on a member that serves
-  or calls gRPC the config's `GrpcPlugin` options (without `serve`) merge over the generated ones;
-  without gRPC a `grpc` option throws a `TypeError` at start naming `setu.config.ts`, so
-  `setu workspace rpc` no longer refuses over these options. Run `setu sync` to pick the parameter
-  up.
+- **cli** (#PENDING) — Every member's `transportPlugins({ grpc })` takes a `grpc` option: on a
+  member that serves or calls gRPC the config's `GrpcPlugin` options (without `serve`) merge over
+  the generated ones; without gRPC a `grpc` option throws a `TypeError` at start naming
+  `setu.config.ts`. Run `setu sync` to pick the parameter up.
 - **auth-plugin, session-plugin** (#PENDING) — Tokens read canonical base64url only: `+`, `/`, `=`
   padding or a non-zero spare bit is refused like a tampered token — signed values, every JWT
   segment (own `JwtService`, outside issuers, `jwt.decode()`), refresh tokens and session cookies
