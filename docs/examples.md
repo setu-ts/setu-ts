@@ -368,7 +368,9 @@ value at once while one refresh runs behind it. `POST /catalogue` creates throug
 the method makes two `db.transaction` calls and each joins the one transaction the decorator opened,
 so a title starting with `refused:` answers 409 Conflict and the created row rolls back with it.
 `POST /catalogue/:id/rename` renames and `@CacheEvict` drops the cached read, so the next read
-reloads. The fresh window is deliberately short (0.25 s) so the smoke can watch the stale window.
+reloads; a blocked title answers 409 there too. Both `POST` routes declare their body with
+`@ValidateBody`, so a malformed body answers 400 before the service runs. The fresh window is
+deliberately short (0.25 s) so the smoke can watch the stale window.
 
 ```bash
 pnpm --dir apps/di-decorators run start 3400
@@ -400,7 +402,8 @@ curl localhost:3400/catalogue/oolong   # {"id":"oolong","title":"Oolong"}
   response.
 - [`src/modules/catalogue/`](../apps/di-decorators/src/modules/catalogue/) — CatalogueService reads
   through `@Cacheable` with `staleSeconds`, creates through `@Transactional` and renames through
-  `@CacheEvict`, over the memory database repository; CatalogueController declares the three routes.
+  `@CacheEvict`, over the memory database repository; CatalogueController declares the three routes
+  and `catalogue.schemas.ts` the two bodies `@ValidateBody` checks.
 - [`src/cache/counting-store.ts`](../apps/di-decorators/src/cache/counting-store.ts) — the
   Map-backed `ICacheStore` whose read counter the smoke reads through `createApp({ cacheStore })`.
 - [`smoke.ts`](../apps/di-decorators/smoke.ts) — the store counter proves a second read never
@@ -1292,7 +1295,8 @@ pnpm --dir apps/background-jobs run smoke
   — the `subscribeBatch` consumer (up to five completions per digest, or what arrived within a
   minute), the delayed reminder and forwarded progress, recorded for `GET /digests`.
 - [`src/modules/inbox/inbox.controller.ts`](../apps/background-jobs/src/modules/inbox/inbox.controller.ts)
-  — `GET /inbox` and `POST /inbox/read` over the store channel, scoped to the caller.
+  — `GET /inbox` (one page per `limit` and `cursor`) and `POST /inbox/read` over the store channel,
+  scoped to the caller.
 - [`smoke.ts`](../apps/background-jobs/smoke.ts) — reads the upload back byte-identical, watches a
   job through `waiting`/`active`/`completed`, races two priorities behind a held worker, times out a
   job past its `timeoutMs`, counts the limiter's starts, settles one batch of five, holds the

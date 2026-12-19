@@ -426,6 +426,58 @@ describe('background jobs example', () => {
     });
   });
 
+  it('pages the inbox with limit and nextCursor, and refuses a bad limit or cursor', async () => {
+    await withApp(async (app) => {
+      for (const text of ['first', 'second']) {
+        const uploaded = await upload(app, bytes(text), { workMs: 1 });
+        await eventually(
+          () => job(app, uploaded.id),
+          (view) => view.state === 'completed',
+          'the import to complete',
+        );
+      }
+      await eventually(
+        () => inbox(app, OWNER),
+        (view) => view.unread === 2,
+        'both completion notifications',
+      );
+
+      const read = async (query: string): Promise<InboxView & { nextCursor?: string }> => {
+        const response = await app.inject({
+          method: 'GET',
+          url: `/inbox?${query}`,
+          headers: { 'x-user': OWNER },
+        });
+        assert.equal(response.statusCode, 200, response.body ?? undefined);
+        return response.json<InboxView & { nextCursor?: string }>();
+      };
+      const first = await read('limit=1');
+      assert.equal(first.items.length, 1);
+      assert.equal(first.unread, 2);
+      assert.ok(first.nextCursor, 'a first page of one names the next page');
+      const second = await read(`limit=1&cursor=${encodeURIComponent(first.nextCursor)}`);
+      assert.equal(second.items.length, 1);
+      assert.notEqual(second.items[0].id, first.items[0].id);
+      assert.equal(second.nextCursor, undefined);
+
+      for (const query of ['limit=0', 'limit=101', 'limit=1.5', 'cursor=not-a-cursor']) {
+        const refused = await app.inject({
+          method: 'GET',
+          url: `/inbox?${query}`,
+          headers: { 'x-user': OWNER },
+        });
+        assert.equal(refused.statusCode, 400, `${query}: ${refused.body ?? ''}`);
+      }
+      // A cursor issued to one user is refused for another.
+      const other = await app.inject({
+        method: 'GET',
+        url: `/inbox?cursor=${encodeURIComponent(first.nextCursor)}`,
+        headers: { 'x-user': 'grace' },
+      });
+      assert.equal(other.statusCode, 400, other.body ?? undefined);
+    });
+  });
+
   it("ignores another user's notification id when marking read", async () => {
     await withApp(async (app) => {
       const uploaded = await upload(app, bytes('mine'), { workMs: 1 });

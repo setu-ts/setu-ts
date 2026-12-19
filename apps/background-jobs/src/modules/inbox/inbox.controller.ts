@@ -4,9 +4,21 @@
  * @module
  */
 import { CAPABILITIES } from '@setu-ts/common';
-import type { IRequestContext, IRouterApi, IServiceRegistry } from '@setu-ts/common';
+import type {
+  IRequestContext,
+  IRouterApi,
+  IServiceRegistry,
+  NotificationPage,
+} from '@setu-ts/common';
 import { badRequest } from '@setu-ts/exceptions';
 import { requireOwner } from '../../identity.ts';
+import { wholeNumber } from '../../query.ts';
+
+/** The inbox page size when `limit` is absent: the contract's default. */
+const DEFAULT_PAGE_SIZE = 20;
+
+/** The largest page the contract serves. */
+const MAX_PAGE_SIZE = 100;
 
 /**
  * Reads the ids to mark read from `{ "ids": ["..."] }`.
@@ -39,11 +51,25 @@ async function readIds(ctx: IRequestContext): Promise<readonly string[]> {
 export function registerInboxRoutes(router: IRouterApi, services?: IServiceRegistry): void {
   if (services === undefined) throw new Error('inbox routes need the service registry');
 
+  // One page, newest first; `nextCursor` names the next page while there is one.
   router.get('/inbox', async (ctx) => {
     const owner = requireOwner(ctx);
+    const limit = wholeNumber(ctx.query['limit'], 'limit', DEFAULT_PAGE_SIZE, 1, MAX_PAGE_SIZE);
+    const cursor = ctx.query['cursor'];
     const inbox = services.get(CAPABILITIES.NOTIFICATION_INBOX);
-    const page = await inbox.list(owner);
-    return ctx.response.json({ unread: await inbox.countUnread(owner), items: page.items });
+    let page: NotificationPage;
+    try {
+      page = await inbox.list(owner, { limit, ...(cursor === undefined ? {} : { cursor }) });
+    } catch (error) {
+      // The store refuses a cursor it did not issue to this caller.
+      if (error instanceof RangeError) throw badRequest('cursor is not one this inbox issued.');
+      throw error;
+    }
+    return ctx.response.json({
+      unread: await inbox.countUnread(owner),
+      items: page.items,
+      ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
+    });
   });
 
   router.post('/inbox/read', async (ctx) => {

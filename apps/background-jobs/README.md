@@ -12,7 +12,7 @@ message broker and the notification store are all in-process.
 | `POST /imports`    | Streams the request body into memory storage with `putStream` and enqueues an `import` job.          |
 | `GET /jobs/:id`    | The job record from `getJob`: state, progress, result or failure.                                    |
 | `GET /digests`     | What the digest worker has seen: settled batches, delivered reminders and forwarded progress values. |
-| `GET /inbox`       | The caller's stored notifications and unread count.                                                  |
+| `GET /inbox`       | One page of the caller's notifications, newest first, the unread count and `nextCursor` if more.     |
 | `POST /inbox/read` | Marks the given notification ids read for the caller, as `{ "ids": ["…"] }`.                         |
 
 `POST /imports` accepts three demo controls in the query string: `workMs` (how long the import
