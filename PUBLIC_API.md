@@ -17848,11 +17848,12 @@ bindings.
 heartbeat participation. Use `@Gateway('/ws', { guards: [guard] })` to authorize an upgrade. HTTP
 `@Roles`, `@Permissions`, `@RequirePolicy`, `@ScopedRoles`, `@ScopedPermissions` and method-level
 `@Public` declarations on gateways fail registration; use handshake guards instead. `@UseGuards` and
-`@UseMiddleware` (both bands) are refused on non-HTTP ingress: a method-level declaration always; a
-class-level one unless the class is listed in `controllers` and is neither a gateway nor a gRPC
-class — a gateway class additionally needs HTTP routes and handshake guards. Class-level HTTP
-authorization on a gateway follows the same rule, and the WebSocket handler methods are always
-checked.
+`@UseMiddleware` (both bands) are refused on non-HTTP ingress: a method-level declaration always. A
+class-level declaration is accepted on a class listed in `controllers` whose ingress is queue,
+scheduler, event or CQRS, and on a listed gateway class with HTTP routes and handshake guards; a
+gRPC class is refused. For an inherited declaration, the declaring class is the one that must be
+listed. Class-level HTTP authorization on a gateway follows the same rule, and the WebSocket handler
+methods are always checked.
 
 Optional decorator and metadata system plugin. Provides decorators as syntactic sugar over the
 kernel's programmatic API. Decorators capture metadata in a plain `MetadataStore` (no

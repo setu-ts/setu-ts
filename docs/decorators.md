@@ -150,8 +150,10 @@ class UpdatesGateway {
 
 `@Gateway('/ws', { guards: [guard] })` is what authorizes a WebSocket handshake. `@Roles`,
 `@Permissions`, `@RequirePolicy`, the scoped variants and `@Public` on a gateway's WebSocket handler
-methods fail startup, and so does class-level authorization, unless the class also serves HTTP
-routes and the gateway declares its own handshake guards.
+methods always fail startup. Class-level authorization is accepted on a class listed in
+`controllers` whose ingress is queue, scheduler, event or CQRS, and on a listed gateway class with
+HTTP routes and handshake guards; a gRPC class is refused. For an inherited declaration, the
+declaring class is the one that must be listed.
 
 Register the provider plugins that a class uses (`QueuePlugin`, `SchedulerPlugin`, `EventsPlugin`,
 `MessagingPlugin`, `WebSocketPlugin`, or `CqrsPlugin`) alongside the decorator plugin:

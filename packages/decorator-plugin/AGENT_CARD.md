@@ -36,11 +36,11 @@ Provide `CAPABILITIES.CONFIG`.
 - Plain returns serialize as JSON; `Ctx()` supplies the response writer, overriding shaping.
 - `enforceSchemas` and `enforceRoles` default true: missing request validation warns; missing
   authorization yields 501 on protected routes.
-- Register `McpPlugin({})` from @setu-ts/mcp-plugin for `@McpTool` discovery; names default to
-  operationId then method, descriptions to the operation's description, then summary. Declare
-  security or `@Public()`.
-- `Gateway` guards vet handshakes. HTTP auth decorators fail on gateway methods; classes need HTTP
-  routes and gateway guards to use them.
+- Register `McpPlugin({})` from @setu-ts/mcp-plugin for `@McpTool` discovery. Declare security or
+  `@Public()`.
+- `Gateway` guards vet handshakes. Class-level HTTP auth: accepted on `controllers`-listed
+  queue/scheduler/event/CQRS classes and listed gateways with routes+guards; refused on gRPC;
+  inherited declarations need the declaring class listed.
 
 ## Other options
 

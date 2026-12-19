@@ -207,7 +207,9 @@ describe('decorated non-HTTP ingress through real plugins', () => {
     });
     try {
       await expect(app.start()).rejects.toThrow(
-        /Sub \(declared on Base\) uses @UseGuards with non-HTTP ingress/,
+        'Sub (declared on Base) uses @UseGuards with non-HTTP ingress. Use @UseIngressBehaviors ' +
+          'or @UsePipelineBehaviors for the handler kind instead, or list Base in `controllers` ' +
+          'so its routes, and with them the declaration, register.',
       );
     } finally {
       await app.stop();

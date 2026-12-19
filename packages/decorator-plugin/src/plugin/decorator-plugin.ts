@@ -2122,13 +2122,14 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
       if (!needsCheckHook) boundWalk.started = true;
 
       if (ingress.length > 0) {
-        // `refuseHttpGuards` refuses class-level declarations on a non-HTTP
-        // ingress class unless the class is LISTED in the merged `controllers`
-        // list — options, `@Module`s, discovery — and is neither a gateway nor
-        // a gRPC class; a gateway class additionally needs HTTP routes and
-        // handshake guards. Membership, not route metadata: an ingress-only
-        // class with @Get methods has route metadata but registers no routes,
-        // so its class-level declaration enforces nothing.
+        // `refuseHttpGuards` accepts a class-level declaration on a class
+        // LISTED in the merged `controllers` list — options, `@Module`s,
+        // discovery — whose ingress is queue, scheduler, event or CQRS, and on
+        // a listed gateway class with HTTP routes and handshake guards; a gRPC
+        // class is refused. For an inherited declaration, the declaring class
+        // is the one that must be listed. Membership, not route metadata: an
+        // ingress-only class with @Get methods has route metadata but
+        // registers no routes, so its class-level declaration enforces nothing.
         const inControllers = new Set<Constructor>(controllers);
         ctx.lifecycle.onInit(async () => {
           // Ingress classes register here, after the hook above, so their

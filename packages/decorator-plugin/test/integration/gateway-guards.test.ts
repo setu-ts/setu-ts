@@ -272,7 +272,12 @@ describe('gateway handshake guards', () => {
       plugins: [RuntimePlugin(), WebSocketPlugin(), DecoratorPlugin({ ingress: [GwOnly] })],
     });
     try {
-      await expect(app.start()).rejects.toThrow(/GwOnly uses @UseGuards with a gateway/);
+      await expect(app.start()).rejects.toThrow(
+        'GwOnly uses @UseGuards with a gateway. A class-level @UseGuards guards HTTP routes ' +
+          'only: the class must be listed in `controllers`, have HTTP routes, and declare ' +
+          '@Gateway(path, { guards }) for the handshake. GwOnly is not listed in `controllers`: ' +
+          'list it there so its routes, and with them the declaration, register.',
+      );
     } finally {
       await app.stop();
     }
@@ -297,7 +302,13 @@ describe('gateway handshake guards', () => {
       plugins: [RuntimePlugin(), WebSocketPlugin(), DecoratorPlugin({ ingress: [GwRolesOnly] })],
     });
     try {
-      await expect(app.start()).rejects.toThrow('on a gateway');
+      await expect(app.start()).rejects.toThrow(
+        'GwRolesOnly uses @Roles, @Permissions, @Public, @RequirePolicy, @ScopedRoles or ' +
+          '@ScopedPermissions on a gateway. The class must be listed in `controllers`, have ' +
+          'HTTP routes, and declare @Gateway(path, { guards }) for the handshake. GwRolesOnly ' +
+          'is not listed in `controllers`: list it there so its routes, and with them the ' +
+          'declaration, register.',
+      );
     } finally {
       await app.stop();
     }
