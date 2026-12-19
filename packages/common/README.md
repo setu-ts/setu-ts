@@ -140,6 +140,18 @@ call, or the opening of a streaming call; resets, peer cancels, discovery failur
 stay unmarked. The default retry predicate can then tell a transient `UNAVAILABLE` from a permanent
 `NOT_FOUND` without knowing gRPC's code table.
 
+## Guarded outbound requests (since 0.14.0)
+
+`GuardedFetch` — the `fetch`-compatible function the optional `IRuntimeServices.createGuardedFetch`
+returns on Node, Bun and Deno (Workers omits the member); `GuardedFetchOptions` — its
+`trustedOrigins`, `timeoutMs` (default 30 000), `maxResponseBytes` (default 1 048 576),
+`maxRequestBytes` (default 1 048 576) and `resolver` settings; `OutboundRequestRefusedError` — the
+one named refusal, carrying `origin` (scheme, host and port only, never the path or query) `address`
+for the address reason, and `status` for a redirect or a declared-length size refusal;
+`OutboundRefusalReason` —
+`'protocol' | 'address' | 'redirect' | 'response-too-large' | 'request-too-large' | 'credentials'`,
+the rule the refusal names.
+
 ## Usage
 
 Since 0.13.0, standard tokens infer their interfaces from the augmentable `CapabilityServices` map.
@@ -562,6 +574,7 @@ allowlist for baggage before forwarding it.
 | `JobTimeoutError`                     | class     |
 | `MalformedRequestBodyError`           | class     |
 | `OptionalDependencyUnavailableError`  | class     |
+| `OutboundRequestRefusedError`         | class     |
 | `PrimaryKeyChangeError`               | class     |
 | `QueueRateLimitUnsupportedError`      | class     |
 | `QueueShutdownError`                  | class     |
@@ -719,6 +732,7 @@ allowlist for baggage before forwarding it.
 | `GraphqlRequestParams`                | interface |
 | `GrpcClientOptions`                   | interface |
 | `GrpcServiceDefinition`               | interface |
+| `GuardedFetchOptions`                 | interface |
 | `HandlerResult`                       | interface |
 | `HealthCheckResult`                   | interface |
 | `HealthDiagnosticsObservation`        | interface |
@@ -1095,6 +1109,7 @@ allowlist for baggage before forwarding it.
 | `GrantQuery`                          | type      |
 | `GraphqlSubscriptionOutcome`          | type      |
 | `GrpcServingStatus`                   | type      |
+| `GuardedFetch`                        | type      |
 | `HardenedCall`                        | type      |
 | `HealthIndicatorFn`                   | type      |
 | `HealthObservationState`              | type      |
@@ -1138,6 +1153,7 @@ allowlist for baggage before forwarding it.
 | `Option`                              | type      |
 | `OrderDirection`                      | type      |
 | `OutboundHttpStatusClass`             | type      |
+| `OutboundRefusalReason`               | type      |
 | `OutboxStatus`                        | type      |
 | `OutboxTransition`                    | type      |
 | `ParsedEventFrame`                    | type      |

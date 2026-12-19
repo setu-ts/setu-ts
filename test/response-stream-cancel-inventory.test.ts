@@ -176,6 +176,18 @@ const CONSTRUCTIONS: readonly Row[] = [
     evidence: /const web = Readable\.toWeb\(stream as never\);/,
   },
   {
+    // The guarded fetch's two bodies: the size-capped wrapper's cancel()
+    // cancels its reader over the transport stream and resolves at once, and
+    // the transport's `Readable.toWeb` over the node response destroys it.
+    // Neither waits: the only work behind them is the socket read they end.
+    file: 'packages/runtime/src/adapters/shared/guarded-fetch.ts',
+    count: 2,
+    cancelSettles: 'always',
+    kind: 'cancel-does-not-await',
+    evidence:
+      /cancel\(reason\) \{\s*finish\(\);\s*void reader\.cancel\(reason\)\.catch\(\(\) => \{\}\);\s*return Promise\.resolve\(\);/,
+  },
+  {
     file: 'packages/sse-plugin/src/connection/sse-connection.ts',
     count: 1,
     cancelSettles: 'always',

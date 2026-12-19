@@ -189,6 +189,8 @@ export const DOCS_DESCRIPTIONS: Readonly<Record<string, string>> = {
     'Running the full local CI on Linux with Docker, and the jobs the standard gates do not cover.',
   localization:
     'Where message strings live, how a request gets its locale, and how the same text reaches pages and the browser.',
+  'outbound-requests':
+    'The guarded fetch for URLs a user supplied: what it refuses, why the check lives in the connection lookup, and how to pass it to any fetch seam.',
   webhooks:
-    'Verifying a delivery before writing, committing work with an idempotency record, and answering 2xx quickly.',
+    'Standard Webhooks both ways: verifying and de-duplicating deliveries you receive, and sending them through the outbox, a queue job per endpoint and the guarded fetch.',
 };

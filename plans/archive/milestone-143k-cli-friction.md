@@ -14,17 +14,17 @@
   merged to `develop` and `origin/develop` is merged into this branch. The CLI line numbers in §1
   are from `develop` at `55df8561f` and are re-read after that merge; V13-169's bare-`generate` exit
   is in M143f's `generate` area, so §3.12 is re-checked against M143f's code before it is built.
-- **M149 and M151 run in parallel** and touch `common`, `decorator-plugin`, `queue-plugin`,
-  `messaging-plugin` and `storage-plugin`. This letter edits none of them except one additive,
-  optional member on `ISpan` in `packages/common/src/services/telemetry.ts` (§3.6, D6, approved
-  2026-12-12). It also edits `packages/validation-plugin/src/zod/form-json.ts` (§3.3, approved),
-  which neither M149 nor M151 touches. **Overlap with M149 (checked 2026-12-12 with
+- **M149 and decorator ergonomics (!30) run in parallel** and touch `common`, `decorator-plugin`,
+  `queue-plugin`, `messaging-plugin` and `storage-plugin`. This letter edits none of them except one
+  additive, optional member on `ISpan` in `packages/common/src/services/telemetry.ts` (§3.6, D6,
+  approved 2026-12-12). It also edits `packages/validation-plugin/src/zod/form-json.ts` (§3.3,
+  approved), which neither M149 nor !30 touches. **Overlap with M149 (checked 2026-12-12 with
   `git diff origin/develop...feat/m149-background-work`):** M149 adds `SpanOptions.links` to the
   same `common/src/services/telemetry.ts`, threads `links` through `TelemetryService.startSpan` in
   `telemetry-plugin/src/services/telemetry-service.ts` and `tracing/tracer.ts`, and extends
   `test/unit/telemetry-service.test.ts`. §3.6 touches other hunks (`ISpan`, `OtelSpan`, `NoopSpan`,
   the middleware); whichever branch merges second merges `origin/develop` and re-runs the
-  telemetry-plugin suite. M151 touches none of these files.
+  telemetry-plugin suite. !30 touches none of these files.
 - **Halves handed over.** From M143l (`m143k-handover-from-m143l.md`, M143l plan row X2, D12, D20):
   binary responses in the generated client, the `x-setu-idempotency-key` extension, and a multipart
   JSON part sent as a typed `Blob`; M143k also removes the openapi-plugin README sentence that says
@@ -192,7 +192,7 @@ finding (F1–F19).
   (`common/src/form/form-body.ts:266-273`). `formJson` therefore also accepts a `FormFile` whose
   MIME essence is JSON: its bytes (`FormFile.data`, synchronous) are decoded as UTF-8 and parsed
   like a string part; a `FormFile` of any other type is a single `custom` issue ("Expected a JSON
-  value"). `validation-plugin` is outside M149's and M151's packages.
+  value"). `validation-plugin` is outside the packages of M149 and !30.
 - **Why:** M143l D20 (accepted 2026-11-28); openapi-generator's typescript-fetch and
   typescript-axios templates send a non-primitive part this way, and orval does it exactly when the
   encoding says JSON. Done in generated code, so `encodeMultipart` and `ClientRequest.multipart` are
@@ -585,8 +585,8 @@ only if a `package.json` changes (none is planned).
   out of scope (§9).
 - A stale brief reported by `setu check` → a warning by default (D7), so image builds and
   `setu build` keep passing; only `--strict` fails, and the finding is silencable.
-- The `formJson` server half changes `validation-plugin`, outside the CLI lane → no M149/M151 branch
-  touches `form-json.ts` (checked with `git diff origin/develop...<branch>` before the edit).
+- The `formJson` server half changes `validation-plugin`, outside the CLI lane → no M149 or !30
+  branch touches `form-json.ts` (checked with `git diff origin/develop...<branch>` before the edit).
 - M143f's merge moves CLI line numbers → §1's CLI rows are re-read after the merge, before any CLI
   edit.
 

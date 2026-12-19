@@ -57,9 +57,13 @@ building production-ready applications with our plugin-first, runtime-independen
   - Server views, React Router and browser clients
   - Caching localized responses
 
-- [Inbound webhooks](./webhooks.md)
-  - Raw-body signatures and replay windows
-  - Tier-C de-duplication, outbox events and queue retries
+- [Webhooks](./webhooks.md)
+  - Receiving: Standard Webhooks signatures, replay windows, tier-C de-duplication
+  - Sending: outbox events, one queue job per endpoint, guarded delivery, retries and rotation
+
+- [Outbound requests to user-supplied URLs](./outbound-requests.md)
+  - The guarded fetch: why the check lives in the connection's own lookup
+  - Options, refusal reasons, refused address ranges, and the runtimes
 
 ## Tooling
 

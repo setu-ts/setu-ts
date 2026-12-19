@@ -350,6 +350,11 @@ All notable changes to this project are documented here. The format follows
   `@UseMiddleware` accept a capability token, resolved once per application at `onInit`; an
   unregistered token, a scope-bound or unresolvable provider, a non-function value or a class
   refuses the start with a `TypeError` naming the token, class and method.
+- **common, runtime** (M151, #628) — `IRuntimeServices.createGuardedFetch?(options)`: a
+  `fetch`-compatible function for URLs a user supplied, on Node, Deno and Bun (absent on Workers) —
+  it refuses internal addresses at connect time and redirects, and bounds time, request size and
+  response size. New `common` exports: `GuardedFetch`, `GuardedFetchOptions`,
+  `OutboundRequestRefusedError`, `OutboundRefusalReason`.
 - **common** (M150, !37) — `parseAcceptHeader`, `AcceptMediaRange`, `negotiateMediaType`,
   `acceptsMediaType`, `AcceptsMediaTypeOptions`, `respondByAccept`, `RespondByAcceptOptions` and
   `appendVary` share media negotiation across HTTP features.
@@ -428,21 +433,21 @@ All notable changes to this project are documented here. The format follows
   a typed key is sent unchanged, so the same key twice replays (`Idempotent-Replayed: true`). The
   API is unchanged: a request without a required key still gets `400`.
 
-- **testing** (M151, !30) — `fakeMailer`, `fakeQueue` and `fakeNotifier` record mail, jobs and
+- **testing** (!30) — `fakeMailer`, `fakeQueue` and `fakeNotifier` record mail, jobs and
   notifications for capability overrides (`FakeMailer`, `FakeMailEntry`, `FakeQueue`,
   `FakeQueueEntry`, `FakeNotifier`).
-- **decorator-plugin** (M151, !30) — `@Transactional`, `@Cacheable` and `@CacheEvict` method
-  decorators: each calls the same `transaction()`, `getOrSet()`, `delete()` and `clear()` an
-  application calls by hand, on an instance `DecoratorPlugin` built or bound; a call on any other
-  instance rejects with `DecoratedMethodUnboundError` before the method body runs.
-- **decorator-plugin** (M151, !30) — The decorators' option and type surface:
-  `TransactionalOptions`, `CacheableOptions`, `CacheEvictOptions` — the `CacheEvictByKeyOptions` /
+- **decorator-plugin** (!30) — `@Transactional`, `@Cacheable` and `@CacheEvict` method decorators:
+  each calls the same `transaction()`, `getOrSet()`, `delete()` and `clear()` an application calls
+  by hand, on an instance `DecoratorPlugin` built or bound; a call on any other instance rejects
+  with `DecoratedMethodUnboundError` before the method body runs.
+- **decorator-plugin** (!30) — The decorators' option and type surface: `TransactionalOptions`,
+  `CacheableOptions`, `CacheEvictOptions` — the `CacheEvictByKeyOptions` /
   `CacheEvictAllEntriesOptions` union — `CacheableMethodDecorator`, `CacheEvictMethodDecorator` and
   `InterceptingMethodDecorator`.
-- **common** (M151, !30) — `ITransactionRunner`, the one-member transaction seam `IDatabaseService`
-  now extends, and `ICacheService`, the `getOrSet` contract `@Cacheable` resolves
-  `CAPABILITIES.CACHE` as.
-- **database-plugin** (M151, !30) — `DatabasePlugin({ stamps })`: opt-in
+- **common** (!30) — `ITransactionRunner`, the one-member transaction seam `IDatabaseService` now
+  extends, and `ICacheService`, the `getOrSet` contract `@Cacheable` resolves `CAPABILITIES.CACHE`
+  as.
+- **database-plugin** (!30) — `DatabasePlugin({ stamps })`: opt-in
   `createdAt`/`updatedAt`/`createdBy`/`updatedBy` write stamps (`WriteStampOptions`) at the
   repository write layer, on every adapter, matching entity names through the adapter's `entityKey`.
 - **cli** (M143k, !28) — `setu check` reports `setu.W008` when an `AGENTS.md` brief's `setu agents`
@@ -1278,9 +1283,9 @@ All notable changes to this project are documented here. The format follows
   React Router's report. A client leaving mid-render is the kernel's 499.
 - **cli** (M143j, !32) — A render timeout is logged once per request through the entry's
   `handleError`, not once per pending `<Suspense>` boundary.
-- **auth-plugin** (M151, !30) — `AuthPlugin` now also waits for detached account-flow deliveries
-  (password reset and email verification mail) in `onShutdown`, after the kernel's request drain, so
-  a flow a late request started is not cut off when a plugin's `onClose` closes storage.
+- **auth-plugin** (!30) — `AuthPlugin` now also waits for detached account-flow deliveries (password
+  reset and email verification mail) in `onShutdown`, after the kernel's request drain, so a flow a
+  late request started is not cut off when a plugin's `onClose` closes storage.
 - **cli** (M143k, !28) — `setu build` prefixes an error line with its file and line only when the
   bundler reports one; a location-less error no longer prints a stray separator.
 - **cli** (M143k, !28) — `setu build` no longer prints the bundler's own error location; a prefix

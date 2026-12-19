@@ -168,12 +168,13 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     // site/--example adds one shell fence. M135: the semantic-search section
     // adds one shell fence. The realtime-clients section adds one. M136: the
     // durable-agent section adds one. The data-retention section adds one.
-    total: 29,
+    // M151: the webhooks section adds one.
+    total: 30,
     ts: 1,
     compile: 1,
     external: 0,
     pseudocode: 0,
-    skipped: 28,
+    skipped: 29,
   },
   'docs/decorators.md': {
     // 28 at M76. Two blocks left the guide there: the `deno.json` "Enable
@@ -265,9 +266,22 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     skipped: 0,
   },
   'docs/webhooks.md': {
-    total: 3,
-    ts: 3,
-    compile: 3,
+    // M151: rewritten for both directions in Standard Webhooks format — the
+    // three inbound fences were kept (updated to the library's verify and the
+    // webhook-id key) and three sending fences were added (the outbox write,
+    // the fan-out, the delivery job), every one compiling.
+    total: 6,
+    ts: 6,
+    compile: 6,
+    external: 0,
+    pseudocode: 0,
+    skipped: 0,
+  },
+  // M151: the guarded-fetch guide; both TypeScript fences compile.
+  'docs/outbound-requests.md': {
+    total: 2,
+    ts: 2,
+    compile: 2,
     external: 0,
     pseudocode: 0,
     skipped: 0,
@@ -401,12 +415,16 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // The five shell-only pages (overview, generate, add, check, agents) leave the corpus,
   // which holds guides with TypeScript fences (-18 skipped). The database, messaging and
   // auth READMEs' topic pages join with the fences they carried (+82 total, +63 compiling).
-  total: 452,
-  ts: 341,
-  compile: 308,
+  // M151: docs/webhooks.md rewritten for both directions in Standard Webhooks
+  // format (+3 compiling fences), and the webhooks example section adds one
+  // skipped shell fence in docs/examples.md; docs/outbound-requests.md joins
+  // (+2 compiling).
+  total: 458,
+  ts: 346,
+  compile: 313,
   external: 33,
   pseudocode: 0,
-  skipped: 111,
+  skipped: 112,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {

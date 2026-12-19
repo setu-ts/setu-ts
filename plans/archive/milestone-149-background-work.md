@@ -25,9 +25,9 @@ maintainer added on 2026-12-10: job lifecycle handlers on `@Processor` classes a
   M148 merges (D11).
 - **NOT this milestone:** a queue dashboard (ROADMAP); job management beyond `getJob` (cancel,
   retry, list failed — async row A-1, unscheduled); caller-supplied job ids (A-2); queue, mail and
-  notification fakes (M151 ergonomics, `@setu-ts/testing`); `packages/cli` and `packages/sdk` (the
-  M143f/M143k CLI lane owns them — hand-over notes in §9); `database-plugin`, `audit-plugin`,
-  `auth-plugin`, `multi-tenancy-plugin`, `cache-plugin` until M148 merges.
+  notification fakes (decorator ergonomics, !30, `@setu-ts/testing`); `packages/cli` and
+  `packages/sdk` (the M143f/M143k CLI lane owns them — hand-over notes in §9); `database-plugin`,
+  `audit-plugin`, `auth-plugin`, `multi-tenancy-plugin`, `cache-plugin` until M148 merges.
 
 ### 0.1 Scope rules recorded from the maintainer (2026-12-07 and 2026-12-10)
 
@@ -953,7 +953,7 @@ the committed-tree security audit runs before the merge request, in a fresh cont
 - Flows, chains, batches and sagas — recipes (D6, D9).
 - Image processing code — recipe (D13).
 - Browser-side presigned multipart upload — recipe (D12).
-- Queue, mail and notification fakes — M151.
+- Queue, mail and notification fakes — decorator ergonomics (!30).
 - Hand-over to the CLI lane (M143f/M143k), written to the side-session notes when the plan is
   approved: `setu g job` could show `job.signal` and a returned result; `setu add notification`
   could offer the store channel. Nothing here needs the SDK.
