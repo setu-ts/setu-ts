@@ -88,14 +88,15 @@ orders also turns on `MetricsPlugin({ exemplars: true })` with one generated cou
   `Accept: application/openmetrics-text;version=1.0.0` ends in `# EOF` and carries the order's
   `trace_id` as an exemplar on the counter sample.
 
-Two 0.14.0 features are deliberately not shown here. A per-client `interceptors` entry would have to
-live in `src/transport/index.ts`, which the CLI owns — `setu sync` regenerates that file from the
-workspace manifest, so a hand edit is reverted and `setu sync --dry-run` reports drift forever; the
-interceptor needs a sync-safe home in the CLI first. And the default retry predicate reads a 4xx
-from an HTTP status hint, which a connect-es `ConnectError` does not carry (it carries a gRPC
-`code`), so a billing `NOT_FOUND` is retried like any unhinted failure; showing "attempted once"
-needs a gRPC-aware predicate. Both are framework work, registered for a `fix/` branch — the example
-carries no workaround for either.
+Orders stamps every call to billing with an `x-setu-caller` header through a Connect client
+interceptor, `src/clients/caller.interceptor.ts`. It is passed from orders' `setu.config.ts` as
+`transportPlugins({ grpc: { clients: { billing: { interceptors: [stampCaller] } } } })`, not in the
+CLI-owned `src/transport/index.ts`, so `setu sync` never drops it; the member test reads the header
+on the billing side.
+
+Retrying the billing call is not shown yet. A hoisted `resilience.wrap()` takes no per-call
+arguments, and each quote carries its own items, so the example waits for that framework change
+rather than wrapping on every request.
 
 ## The generated workspace README
 

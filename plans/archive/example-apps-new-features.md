@@ -223,6 +223,11 @@ three clean twins now and the other five after the gaps are fixed.
   client interceptor and retry items through `transportPlugins({ grpc: { ... } })`, and
   `apps/accounts` resolves its audit integrity key from the credentials file through the secrets
   capability instead of `AUDIT_INTEGRITY_KEY` in `.env`.
+- **D9 (maintainer, 2026-12-20, option A):** the `grpc-workspace` interceptor ships now; the retry
+  waits for a resilience seam. `wrap()` returns a callable that takes only a signal
+  (`packages/common/src/services/resilience.ts:51`), so a call with per-request arguments cannot use
+  one hoisted wrap. The seam is fixed on its own `fix/` branch first, and the example retries
+  billing's `Quote` through it after that merges.
 - **`setu check` gate (maintainer, 2026-12-19, options A then B):** an agent starting from an
   example runs `setu check` first, and no gate ran it over `apps/`; review found the twins and four
   changed examples failing it while every gate passed. `test/apps-layout.test.ts` runs the CLI's
