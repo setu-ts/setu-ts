@@ -745,6 +745,28 @@ describe('applyAttribution — the merge seam', () => {
     expect(onlyMetadata.metadata).toEqual({ a: 1 });
   });
 
+  it('reads each field once, so a getter cannot pass the check and then change', () => {
+    // A getter that answers a string while checked and an object once read
+    // again: read once, the checked value is the recorded one.
+    let userIdReads = 0;
+    let metadataReads = 0;
+    const shifty = {
+      get userId(): unknown {
+        userIdReads += 1;
+        return userIdReads === 1 ? 'u1' : { evil: true };
+      },
+      get metadata(): unknown {
+        metadataReads += 1;
+        return metadataReads === 1 ? { a: 1 } : 'not-an-object';
+      },
+    };
+    const entry = emptyEntry();
+    applyAttribution(entry, carrierOf(shifty).carrier);
+    expect(entry.userId).toBe('u1');
+    expect(entry.metadata).toEqual({ a: 1 });
+    expect([userIdReads, metadataReads]).toEqual([1, 1]);
+  });
+
   it('does nothing at all without a carrier', () => {
     const entry = emptyEntry();
     applyAttribution(entry, undefined);

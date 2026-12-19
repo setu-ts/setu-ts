@@ -88,6 +88,65 @@ describe('the audit trail', () => {
     assert.equal(refused.statusCode, 403);
   });
 
+  it('shows refusals beside changes, and no number of refusals pushes a change out', async () => {
+    const created = await call(box, 'POST', '/roles/flood-proof', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { permissions: ['projects:read'] },
+    });
+    assert.equal(created.statusCode, 201);
+    // A real refusal: the admin may not create a role granting what it lacks.
+    const refused = await call(box, 'POST', '/roles/flood-refused', {
+      tenant: TENANT,
+      headers: bearer(adminToken),
+      body: { permissions: ['billing:manage'] },
+    });
+    assert.equal(refused.statusCode, 403);
+    // More refusal rows than the view shows, all newer than the change: any
+    // member can cause refusals in any number.
+    const runtime = box.app.services.get(CAPABILITIES.RUNTIME);
+    const audit = box.db.getRepository<Record<string, unknown>>(AUDIT_TABLE);
+    const now = runtime.now();
+    for (let at = 0; at < 210; at += 1) {
+      await audit.create({
+        id: runtime.uuid(),
+        timestamp: now + 1 + at,
+        action: 'role-create',
+        resource: 'workspace',
+        resource_id: `acme:refusal-flood-${at}`,
+        user_id: 'admin-1',
+        result: 'failure',
+        before: null,
+        after: null,
+        metadata: JSON.stringify({ workspace: TENANT, reason: 'escalation' }),
+      });
+    }
+    const trail = await call(box, 'GET', '/audit', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+    });
+    assert.equal(trail.statusCode, 200);
+    const entries = trail.json<Array<Record<string, unknown>>>();
+    const failures = entries.filter((entry) => entry['result'] === 'failure');
+    // Refusals are shown, capped apart from the changes…
+    assert.equal(failures.length, 200);
+    // …and the change older than every one of them is still listed.
+    assert.equal(
+      entries.some(
+        (entry) =>
+          entry['resource'] === 'TenantRole' &&
+          (entry['after'] as Record<string, unknown> | null)?.['role'] === 'flood-proof',
+      ),
+      true,
+    );
+    // Newest first across both kinds.
+    const stamps = entries.map((entry) => Number(entry['timestamp']));
+    assert.deepEqual(
+      stamps,
+      [...stamps].sort((left, right) => right - left),
+    );
+  });
+
   it('with more rows than the scan bound, shows the most recent changes only', async () => {
     // One real change, then a trail with MORE watched-entity rows of THIS
     // workspace newer than it than the scan bound covers: the change sits
@@ -143,8 +202,8 @@ describe('the audit trail', () => {
     });
     assert.equal(trail.statusCode, 200);
     const entries = trail.json<Array<Record<string, unknown>>>();
-    // At most the view's cap, newest first.
-    assert.equal(entries.length <= 200, true);
+    // At most the view's cap of changes (refusals are capped apart).
+    assert.equal(entries.filter((entry) => entry['result'] !== 'failure').length <= 200, true);
     // The newest entry is still returned…
     assert.equal(
       entries.some((entry) => entry['resourceId'] === 'acme:seeded-newest-grant'),

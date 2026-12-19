@@ -233,14 +233,16 @@ invitation names it; the catalogue roles themselves are fixed and refuse edit an
 recorded with its before state, **inside the write's own transaction** — a rolled-back change leaves
 no entry. `GET /audit` is owner-only (`requireScopedRole('owner')`, the same role-not-permission
 reasoning as above) and reads the trail back, bounded and PER WORKSPACE: every watched row's id
-carries its workspace prefix, so the view scans the most recent 1 000 rows of THIS workspace's
-watched entities and refusal entries and returns at most 200, newest first — another workspace's
-rows never enter the scan. The view shows the most recent changes only; the trail keeps everything.
-The `[workspace:, workspace;)` id window relies on CODE-POINT ordering, so on a real database the
-column carrying the ids MUST use a binary collation — `COLLATE "C"` in PostgreSQL, a `_bin`
-collation in MySQL — because a locale collation would order text differently and make the range
-empty (the view would answer `[]`); nothing leaks either way, since the rows are also filtered to
-the workspace after the scan.
+carries its workspace prefix, so the view scans THIS workspace's changes and its refusal entries
+SEPARATELY — the most recent 1 000 rows of each — and returns at most 200 of each, merged newest
+first. Any member can cause refusals in any number, so a shared window would let a flood of refused
+requests push a real change out of the owner's view; separate windows keep the changes. Another
+workspace's rows never enter either scan. The view shows the most recent entries only; the trail
+keeps everything. The `[workspace:, workspace;)` id window relies on CODE-POINT ordering, so on a
+real database the column carrying the ids MUST use a binary collation — `COLLATE "C"` in PostgreSQL,
+a `_bin` collation in MySQL — because a locale collation would order text differently and make the
+range empty (the view would answer `[]`); nothing leaks either way, since the rows are also filtered
+to the workspace after the scan.
 
 The trail carries two kinds of entry, and both are **application choices** this example makes — the
 framework records none of it on its own:

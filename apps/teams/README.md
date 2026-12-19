@@ -35,15 +35,15 @@ in `src/modules/` that you own and change.
   (≥ 32 bytes — the audit plugin refuses an unset or short key while `createApp()` composes, before
   any config validation); `verifyAuditEntries` detects edited or forged rows — not deleted ones
   (append-only storage for that). `GET /audit` (owner-only) reads the trail back. The scan is per
-  workspace: every watched row's id carries its workspace prefix, so the view scans the most recent
-  1 000 rows of THIS workspace's watched entities and refusal entries and shows at most 200, newest
-  first — the most recent changes of this workspace only, and another workspace's writes never enter
-  the scan; the trail itself keeps everything. The `[workspace:, workspace;)` id window relies on
-  code-point ordering, so on a real database the column carrying the ids MUST use a binary collation
-  (`COLLATE "C"` in PostgreSQL, a `_bin` collation in MySQL) — a locale collation would make the
-  range empty (nothing leaks either way; the rows are also filtered to the workspace after the
-  scan). All of the audit behaviour — attribution fields, refusal recording, the signing key — lives
-  in application files you own and can change.
+  workspace: every watched row's id carries its workspace prefix, so the view scans THIS workspace's
+  changes and refusal entries separately (the most recent 1 000 rows of each) and shows at most 200
+  of each, merged newest first — a flood of refused requests cannot push a change out, and another
+  workspace's writes never enter either scan; the trail itself keeps everything. The
+  `[workspace:, workspace;)` id window relies on code-point ordering, so on a real database the
+  column carrying the ids MUST use a binary collation (`COLLATE "C"` in PostgreSQL, a `_bin`
+  collation in MySQL) — a locale collation would make the range empty (nothing leaks either way; the
+  rows are also filtered to the workspace after the scan). All of the audit behaviour — attribution
+  fields, refusal recording, the signing key — lives in application files you own and can change.
 
 ## The rules, and where they live
 

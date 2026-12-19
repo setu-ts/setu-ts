@@ -10,14 +10,12 @@
  * The scan is PER WORKSPACE, in the query: every watched row's id carries
  * its workspace prefix (`scopedRowId`), and the recorded `resource_id`
  * column sorts into the `[workspace:, workspace;)` window — no other
- * workspace's ids can land inside it. One listing scans at most the most
- * recent {@linkcode AUDIT_SCAN_LIMIT} rows of the watched entities and the
- * refusal entries for THIS
- * workspace (newest first) and returns at most {@linkcode AUDIT_VIEW_LIMIT}
- * of them. The view shows the most recent changes of THIS workspace only: a
- * change older than the scan window (pushed out by
- * {@linkcode AUDIT_SCAN_LIMIT} newer rows of the same workspace) no longer
- * appears here — the trail itself keeps everything.
+ * workspace's ids can land inside it. One listing scans changes and refusal
+ * entries SEPARATELY, each the most recent {@linkcode AUDIT_SCAN_LIMIT} rows of
+ * THIS workspace, and returns at most {@linkcode AUDIT_VIEW_LIMIT} of each,
+ * newest first — so refused requests never push a change out of the view. An
+ * entry older than its window no longer appears here — the trail itself keeps
+ * everything.
  *
  * Owner-only by the route's `requireScopedRole('owner')` guard — a role
  * check, because reading the trail is what the owner role is for here, not a
@@ -108,43 +106,26 @@ function namesTenant(
 }
 
 /**
- * Lists the workspace's recorded changes, newest first. The scan is the
- * trail's most recent {@linkcode AUDIT_SCAN_LIMIT} watched-entity and
- * refusal rows of THIS workspace — selected in the query by the row ids' workspace prefix —
- * and the view carries at most {@linkcode AUDIT_VIEW_LIMIT} of them: a
- * change older than that window is kept by the trail but not shown here,
- * and another workspace's rows never enter the scan.
+ * The newest {@linkcode AUDIT_SCAN_LIMIT} rows of ONE workspace for the given
+ * resources, newest first. `in`/`gte`/`lt` are portable comparisons in the
+ * repository contracts (`FilterOperator`), so this is one bounded query
+ * selected by the row ids' workspace prefix.
  *
- * The `[workspace:, workspace;)` window relies on CODE-POINT ordering of
- * `resource_id` (every id character is either below `:` or above `;`). On a
- * real database the column MUST use a binary collation — `COLLATE "C"` in
- * PostgreSQL, a `_bin` collation in MySQL — because a locale collation
- * orders text differently and would make the range empty (the view answers
- * `[]` for every workspace). Nothing leaks either way: the rows are also
- * filtered to this workspace's tenant after the scan.
- *
- * @param deps - The resolved audit dependencies
+ * @param db - The database service
  * @param tenantId - The workspace
- * @returns The entries
+ * @param resources - The recorded resources to scan
+ * @returns The rows
  */
-export async function listAuditEntries(
-  deps: AuditDeps,
+function scanWorkspaceRows(
+  db: IDatabaseService,
   tenantId: string,
-): Promise<AuditEntryView[]> {
-  // `in`/`gte`/`lt` are portable comparisons in the repository contracts
-  // (`FilterOperator`), so the watched rows of ONE workspace are one bounded
-  // query: the newest `AUDIT_SCAN_LIMIT` rows whose recorded id carries this
-  // workspace's prefix (watched rows and refusal entries alike), newest first.
-  const rows = await deps.db.getRepository<Record<string, unknown>>(AUDIT_TABLE).findAll({
+  resources: readonly string[],
+): Promise<Record<string, unknown>[]> {
+  return db.getRepository<Record<string, unknown>>(AUDIT_TABLE).findAll({
     filter: {
       type: 'and',
       filters: [
-        {
-          type: 'comparison',
-          field: 'resource',
-          operator: 'in',
-          value: [...WATCHED_ENTITIES, REFUSAL_RESOURCE],
-        },
+        { type: 'comparison', field: 'resource', operator: 'in', value: [...resources] },
         {
           type: 'comparison',
           field: 'resource_id',
@@ -162,8 +143,23 @@ export async function listAuditEntries(
     orderBy: { timestamp: 'desc' },
     limit: AUDIT_SCAN_LIMIT,
   });
+}
+
+/**
+ * The scanned rows that belong to this workspace, as the route returns them,
+ * at most {@linkcode AUDIT_VIEW_LIMIT}. Automatic rows name the workspace in
+ * before/after; the app's refusal entries carry it in metadata and are held
+ * to it. The query's id prefix already scoped the scan — these checks are
+ * defence in depth.
+ *
+ * @param rows - Rows from {@linkcode scanWorkspaceRows}, newest first
+ * @param tenantId - The workspace
+ * @returns The entries
+ */
+function toEntries(rows: readonly Record<string, unknown>[], tenantId: string): AuditEntryView[] {
   const entries: AuditEntryView[] = [];
   for (const row of rows) {
+    if (entries.length === AUDIT_VIEW_LIMIT) break;
     const resource = row['resource'];
     if (
       typeof resource !== 'string' ||
@@ -174,17 +170,10 @@ export async function listAuditEntries(
     const before = parseState(row['before']);
     const after = parseState(row['after']);
     const metadata = parseState(row['metadata']);
-    // Automatic rows name the workspace in before/after; the app's refusal
-    // entries carry it in metadata, and are held to it. The query's id
-    // prefix already scoped the scan to this workspace — these checks are
-    // defence in depth.
     if (resource === REFUSAL_RESOURCE) {
-      // A refusal row belongs to the workspace its metadata names — the
-      // same after-scan check the automatic rows get, since a refusal row
-      // carries no before/after to scan.
-      if (metadata?.['workspace'] !== tenantId) {
-        continue;
-      }
+      // A refusal row carries no before/after to scan: it belongs to the
+      // workspace its metadata names.
+      if (metadata?.['workspace'] !== tenantId) continue;
     } else if (!namesTenant(before, after, tenantId)) {
       continue;
     }
@@ -200,5 +189,40 @@ export async function listAuditEntries(
       metadata,
     });
   }
-  return entries.slice(0, AUDIT_VIEW_LIMIT);
+  return entries;
+}
+
+/**
+ * Lists the workspace's recorded changes and refusals, newest first. They are
+ * scanned SEPARATELY — the most recent {@linkcode AUDIT_SCAN_LIMIT} watched-entity
+ * rows and, apart, the most recent {@linkcode AUDIT_SCAN_LIMIT} refusal rows of
+ * THIS workspace — and the view carries at most {@linkcode AUDIT_VIEW_LIMIT} of
+ * each, so refused requests, which anyone with access can cause in any number,
+ * never push a recorded change out of the view. Anything older than its
+ * window is kept by the trail but not shown here, and another workspace's
+ * rows never enter either scan.
+ *
+ * The `[workspace:, workspace;)` window relies on CODE-POINT ordering of
+ * `resource_id` (every id character is either below `:` or above `;`). On a
+ * real database the column MUST use a binary collation — `COLLATE "C"` in
+ * PostgreSQL, a `_bin` collation in MySQL — because a locale collation
+ * orders text differently and would make the range empty (the view answers
+ * `[]` for every workspace). Nothing leaks either way: the rows are also
+ * filtered to this workspace's tenant after the scan.
+ *
+ * @param deps - The resolved audit dependencies
+ * @param tenantId - The workspace
+ * @returns The entries
+ */
+export async function listAuditEntries(
+  deps: AuditDeps,
+  tenantId: string,
+): Promise<AuditEntryView[]> {
+  const [changes, refusals] = await Promise.all([
+    scanWorkspaceRows(deps.db, tenantId, WATCHED_ENTITIES),
+    scanWorkspaceRows(deps.db, tenantId, [REFUSAL_RESOURCE]),
+  ]);
+  return [...toEntries(changes, tenantId), ...toEntries(refusals, tenantId)].sort(
+    (left, right) => right.timestamp - left.timestamp,
+  );
 }

@@ -261,20 +261,24 @@ export function applyAttribution(
     throw new TypeError('audit record.dataChanges.attribute must return synchronously');
   }
   // An absent or explicitly `undefined` field contributes nothing; any
-  // other wrong shape is the JavaScript caller's mistake, refused here.
-  if (attributed.userId !== undefined) {
-    if (typeof attributed.userId !== 'string') {
+  // other wrong shape is the JavaScript caller's mistake, refused here. Each
+  // field is read ONCE: a getter cannot pass the check and then hand the
+  // entry a different value.
+  const userId: unknown = attributed.userId;
+  const metadata: unknown = attributed.metadata;
+  if (userId !== undefined) {
+    if (typeof userId !== 'string') {
       throw new TypeError('audit record.dataChanges.attribute returned a non-string userId');
     }
-    entry.userId = attributed.userId;
+    entry.userId = userId;
   }
-  if (attributed.metadata !== undefined) {
-    if (!isPlainObject(attributed.metadata)) {
+  if (metadata !== undefined) {
+    if (!isPlainObject(metadata)) {
       throw new TypeError(
         'audit record.dataChanges.attribute returned a metadata that is not a plain object',
       );
     }
-    entry.metadata = attributed.metadata;
+    entry.metadata = metadata;
   }
 }
 
