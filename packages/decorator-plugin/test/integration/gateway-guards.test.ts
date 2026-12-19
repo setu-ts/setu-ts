@@ -16,6 +16,8 @@ import {
   RequirePolicy,
   ScopedPermissions,
   ScopedRoles,
+  UseGuards,
+  UseMiddleware,
 } from '../../src/index.ts';
 import { metadataStore } from '../../src/metadata/metadata-store.ts';
 
@@ -191,7 +193,376 @@ describe('gateway handshake guards', () => {
       ],
     });
     try {
-      await expect(app.start()).rejects.toThrow('on a gateway');
+      await expect(app.start()).rejects.toThrow(
+        'MixedOpen uses @Roles, @Permissions, @Public, @RequirePolicy, @ScopedRoles or ' +
+          '@ScopedPermissions on a gateway. The class must be listed in `controllers`, have ' +
+          'HTTP routes, and declare @Gateway(path, { guards }) for the handshake. MixedOpen ' +
+          'declares no @Gateway(path, { guards }).',
+      );
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('refuses class-level @UseGuards on a mixed class whose gateway has no guards', async () => {
+    // A class-level `@UseGuards` on a gateway class guards the HTTP routes
+    // only and never the handshake, so the gateway refuses it however complete
+    // the rest of the class is.
+    @Controller('/mixed-pipeline')
+    @Gateway('/ws-mixed-pipeline')
+    @UseGuards(async (_ctx, next) => await next())
+    class MixedPipeline {
+      @Get('/report')
+      report(): { readonly ok: boolean } {
+        return { ok: true };
+      }
+
+      @OnOpen open(): void {}
+    }
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        WebSocketPlugin(),
+        DecoratorPlugin({ controllers: [MixedPipeline], ingress: [MixedPipeline] }),
+      ],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow(
+        'MixedPipeline uses @UseGuards with a gateway. A class-level @UseGuards would ' +
+          'guard only the HTTP routes, never the WebSocket handshake. Put @UseGuards on ' +
+          'each HTTP route method, and guard the upgrade with @Gateway(path, { guards }).',
+      );
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('refuses class-level @UseGuards on a listed gateway class with no HTTP routes', async () => {
+    @Controller('/route-less-ws')
+    @Gateway('/ws-route-less', { guards: [() => ({ status: 401 })] })
+    @UseGuards(async (_ctx, next) => await next())
+    class RouteLessGateway {
+      @OnOpen open(): void {}
+    }
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        WebSocketPlugin(),
+        DecoratorPlugin({
+          controllers: [RouteLessGateway],
+          ingress: [RouteLessGateway],
+        }),
+      ],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow(
+        'RouteLessGateway uses @UseGuards with a gateway. A class-level @UseGuards would ' +
+          'guard only the HTTP routes, never the WebSocket handshake. Put @UseGuards on ' +
+          'each HTTP route method, and guard the upgrade with @Gateway(path, { guards }).',
+      );
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('refuses class-level @UseGuards on a listed gateway class with routes and handshake guards', async () => {
+    // Even a fully working gateway — listed, with registered HTTP routes and
+    // its own handshake guards — refuses a class-level `@UseGuards`: the
+    // declaration would guard the HTTP routes only and never the upgrade, so
+    // the one honest reading is a refusal naming the two places the guard
+    // belongs.
+    @Controller('/mixed-pipeline-kept')
+    @Gateway('/ws-mixed-pipeline-kept', { guards: [() => ({ status: 401 })] })
+    @UseGuards(async (_ctx, next) => await next())
+    class MixedPipelineKept {
+      @Get('/report')
+      report(): { readonly ok: boolean } {
+        return { ok: true };
+      }
+
+      @OnOpen open(): void {}
+    }
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        WebSocketPlugin(),
+        DecoratorPlugin({ controllers: [MixedPipelineKept], ingress: [MixedPipelineKept] }),
+      ],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow(
+        'MixedPipelineKept uses @UseGuards with a gateway. A class-level @UseGuards would ' +
+          'guard only the HTTP routes, never the WebSocket handshake. Put @UseGuards on ' +
+          'each HTTP route method, and guard the upgrade with @Gateway(path, { guards }).',
+      );
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('refuses class-level @UseMiddleware on the same fully working gateway shape', async () => {
+    // The default band: the same refusal, naming `@UseMiddleware`.
+    @Controller('/mixed-middleware')
+    @Gateway('/ws-mixed-middleware', { guards: [() => ({ status: 401 })] })
+    @UseMiddleware(async (_ctx, next) => await next())
+    class MixedMiddleware {
+      @Get('/report')
+      report(): { readonly ok: boolean } {
+        return { ok: true };
+      }
+
+      @OnOpen open(): void {}
+    }
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        WebSocketPlugin(),
+        DecoratorPlugin({ controllers: [MixedMiddleware], ingress: [MixedMiddleware] }),
+      ],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow(
+        'MixedMiddleware uses @UseMiddleware with a gateway. A class-level @UseMiddleware ' +
+          'would guard only the HTTP routes, never the WebSocket handshake. Put ' +
+          '@UseMiddleware on each HTTP route method.',
+      );
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('refuses a class-level after-idempotency @UseMiddleware on the same shape', async () => {
+    // The `after-idempotency` band refuses identically: either band is a
+    // class-level declaration, and neither reaches the handshake.
+    @Controller('/mixed-middleware-after')
+    @Gateway('/ws-mixed-middleware-after', { guards: [() => ({ status: 401 })] })
+    @UseMiddleware(async (_ctx, next) => await next(), { position: 'after-idempotency' })
+    class MixedMiddlewareAfter {
+      @Get('/report')
+      report(): { readonly ok: boolean } {
+        return { ok: true };
+      }
+
+      @OnOpen open(): void {}
+    }
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        WebSocketPlugin(),
+        DecoratorPlugin({ controllers: [MixedMiddlewareAfter], ingress: [MixedMiddlewareAfter] }),
+      ],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow(
+        'MixedMiddlewareAfter uses @UseMiddleware with a gateway. A class-level ' +
+          '@UseMiddleware would guard only the HTTP routes, never the WebSocket handshake. ' +
+          'Put @UseMiddleware on each HTTP route method.',
+      );
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('starts a gateway class whose @Get route carries a method-level @UseGuards', async () => {
+    // A METHOD-level `@UseGuards` on the HTTP route is the documented shape:
+    // the app starts, the guard runs on the route's chain, and the gateway's
+    // own handshake guards stay the upgrade's authority.
+    const order: string[] = [];
+    @Controller('/mixed-method-guard')
+    @Gateway('/ws-mixed-method-guard', { guards: [() => ({ status: 401 })] })
+    class MixedMethodGuard {
+      @Get('/report')
+      @UseGuards(async (_ctx, next) => {
+        order.push('guard');
+        return await next();
+      })
+      report(): { readonly ok: boolean } {
+        order.push('handler');
+        return { ok: true };
+      }
+
+      @OnOpen open(): void {}
+    }
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        WebSocketPlugin(),
+        DecoratorPlugin({ controllers: [MixedMethodGuard], ingress: [MixedMethodGuard] }),
+      ],
+    });
+    await app.start();
+    try {
+      const response = await app.inject({
+        method: 'GET',
+        url: 'http://localhost/mixed-method-guard/report',
+      });
+      expect(response.statusCode).toBe(200);
+      expect(order).toEqual(['guard', 'handler']);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('starts a gateway class whose route method shares the class name and carries @Roles', async () => {
+    // cr-16828a64: a method-position record used to be stored under the
+    // method's own name while the class-position reader looked the CLASS's
+    // name up in the same methods map — so a route METHOD named like its
+    // class (`Chat()`) was misread as class-level authorization and refused a
+    // start that carries nothing class-level. It is the CLASS-position records
+    // that moved to the reserved class-position key (method records still
+    // store under the method name), so this is a plain route guard on an
+    // ordinary gateway class.
+    @Controller('/chat')
+    @Gateway('/ws')
+    class Chat {
+      @Get('/')
+      @Roles('admin')
+      Chat(): number {
+        return 1;
+      }
+
+      @OnMessage('x')
+      x(): void {}
+    }
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        WebSocketPlugin(),
+        DecoratorPlugin({ controllers: [Chat], ingress: [Chat] }),
+      ],
+    });
+    try {
+      await app.start();
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('still refuses a genuine class-level @Roles on the same gateway shape', async () => {
+    // The reserved key must not swallow a real class-position declaration:
+    // `@Roles` applied at CLASS position records on the controller, and the
+    // gateway's three-part rule (listed, routes, handshake guards) still
+    // refuses it.
+    @Controller('/chat-class-roles')
+    @Gateway('/ws-class-roles')
+    @Roles('admin')
+    class ChatClassRoles {
+      @Get('/')
+      list(): number {
+        return 1;
+      }
+
+      @OnMessage('x')
+      x(): void {}
+    }
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        WebSocketPlugin(),
+        DecoratorPlugin({ controllers: [ChatClassRoles], ingress: [ChatClassRoles] }),
+      ],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow(
+        'ChatClassRoles uses @Roles, @Permissions, @Public, @RequirePolicy, @ScopedRoles or ' +
+          '@ScopedPermissions on a gateway. The class must be listed in `controllers`, have ' +
+          'HTTP routes, and declare @Gateway(path, { guards }) for the handshake. ChatClassRoles ' +
+          'declares no @Gateway(path, { guards }).',
+      );
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('still refuses class-level @UseGuards on the same gateway shape', async () => {
+    // And the pipeline-decorator refusal is untouched by the re-keying.
+    @Controller('/chat-class-guards')
+    @Gateway('/ws-class-guards')
+    @UseGuards(async (_ctx, next) => await next())
+    class ChatClassGuards {
+      @Get('/')
+      list(): number {
+        return 1;
+      }
+
+      @OnMessage('x')
+      x(): void {}
+    }
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        WebSocketPlugin(),
+        DecoratorPlugin({ controllers: [ChatClassGuards], ingress: [ChatClassGuards] }),
+      ],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow(
+        'ChatClassGuards uses @UseGuards with a gateway. A class-level @UseGuards would ' +
+          'guard only the HTTP routes, never the WebSocket handshake. Put @UseGuards on ' +
+          'each HTTP route method, and guard the upgrade with @Gateway(path, { guards }).',
+      );
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('refuses class-level @UseGuards on a guarded gateway class listed only in ingress', async () => {
+    // Listed only in `ingress`, the class carries route metadata but registers
+    // no routes — so its refusal carries the listing remedy beside the
+    // decorator-specific one, and a class-level declaration on a gateway class
+    // is refused whatever the class's listing, routes or handshake guards are.
+    @Controller('/gw-only')
+    @Gateway('/ws-gw-only', { guards: [() => ({ status: 401 })] })
+    @UseGuards(async (_ctx, next) => await next())
+    class GwOnly {
+      @Get('/report')
+      report(): { readonly ok: boolean } {
+        return { ok: true };
+      }
+
+      @OnOpen open(): void {}
+    }
+    const app = createApplication({
+      plugins: [RuntimePlugin(), WebSocketPlugin(), DecoratorPlugin({ ingress: [GwOnly] })],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow(
+        'GwOnly uses @UseGuards with a gateway. A class-level @UseGuards would guard only ' +
+          'the HTTP routes, never the WebSocket handshake. Put @UseGuards on each HTTP ' +
+          'route method, and guard the upgrade with @Gateway(path, { guards }). List the ' +
+          'class in `controllers` so its routes, and with them the declaration, register.',
+      );
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('refuses class-level @Roles on a guarded gateway class listed only in ingress', async () => {
+    // The same membership rule the class-level `@Roles` check uses: an
+    // ingress-only class registers no routes, so its class-level authorization
+    // enforces nothing — even with handshake guards declared.
+    @Controller('/gw-roles-only')
+    @Gateway('/ws-gw-roles-only', { guards: [() => ({ status: 401 })] })
+    @Roles('admin')
+    class GwRolesOnly {
+      @Get('/report')
+      report(): { readonly ok: boolean } {
+        return { ok: true };
+      }
+
+      @OnOpen open(): void {}
+    }
+    const app = createApplication({
+      plugins: [RuntimePlugin(), WebSocketPlugin(), DecoratorPlugin({ ingress: [GwRolesOnly] })],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow(
+        'GwRolesOnly uses @Roles, @Permissions, @Public, @RequirePolicy, @ScopedRoles or ' +
+          '@ScopedPermissions on a gateway. The class must be listed in `controllers`, have ' +
+          'HTTP routes, and declare @Gateway(path, { guards }) for the handshake. GwRolesOnly ' +
+          'is not listed in `controllers`: list it there so its routes, and with them the ' +
+          'declaration, register.',
+      );
     } finally {
       await app.stop();
     }
@@ -214,7 +585,13 @@ describe('gateway handshake guards', () => {
       ],
     });
     try {
-      await expect(app.start()).rejects.toThrow('on a gateway');
+      await expect(app.start()).rejects.toThrow(
+        'TenantAdminGateway (declared on AdminGateway) uses @Roles, @Permissions, @Public, ' +
+          '@RequirePolicy, @ScopedRoles or @ScopedPermissions on a gateway. The class must be ' +
+          'listed in `controllers`, have HTTP routes, and declare @Gateway(path, { guards }) ' +
+          'for the handshake. AdminGateway is not listed in `controllers` and has no HTTP ' +
+          'routes; AdminGateway declares no @Gateway(path, { guards }).',
+      );
     } finally {
       await app.stop();
     }

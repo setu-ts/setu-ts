@@ -9,7 +9,7 @@
  * @module
  */
 import type { BackoffStrategy, ResilientCall, RetryPolicy } from '@setu-ts/common';
-import { fallbackErrorHint } from '@setu-ts/common';
+import { fallbackErrorHint, retryHintOf } from '@setu-ts/common';
 import { retryDelayFor } from '@setu-ts/common/retry-delay';
 import type { ITimers } from '../interfaces/index.ts';
 import { abortReasonOf, throwIfAborted } from './abort.ts';
@@ -121,28 +121,41 @@ function numericStatusOf(error: unknown): number | undefined {
 }
 
 /**
- * The default retry predicate: retry everything except a 4xx the call will
- * not survive. A 4xx status — read from a numeric `statusCode`, then a
- * numeric `status`, then the `common` status hint — is retried only for 408,
- * 425 and 429; anything else (5xx, transport rejections, unhinted errors) is
- * retried.
+ * The default retry predicate, in one precedence order:
+ *
+ * 1. The **retry hint** — `retryHintOf` from `@setu-ts/common`. When the
+ *    error carries the marker, its `retryable` IS the answer and no status
+ *    field is read. A library rejecting with an error that carries none of
+ *    the status fields below — a Connect `ConnectError` carries a gRPC
+ *    `code` — brands it where it throws, so a permanent `NOT_FOUND` is not
+ *    repeated like a transient `UNAVAILABLE`.
+ * 2. The **numeric status** — a numeric `statusCode`, then a numeric `status`
+ *    (the shape the SDK's `HttpClientError` carries) — is retried only for
+ *    408, 425 and 429; every other 4xx is a caller fault the call will not
+ *    survive, so repeating it only amplifies it.
+ * 3. The **`common` status hint** — the same 4xx rule.
+ *
+ * Anything else (5xx, transport rejections, unhinted errors) is retried.
  *
  * The abort rule: only the cancellation signal `wrap` owns counts as an
  * aborted call — the loop's abort check ends the sequence before this
  * predicate ever runs. An `AbortError` the operation throws on its own is NOT
- * an aborted call: it carries no 4xx status, so the default retries it.
+ * an aborted call: it carries no marker and no 4xx status, so the default
+ * retries it.
  *
  * @param error - The failed attempt's error
  * @returns Whether the sequence may make another attempt
  */
 export function defaultRetryOn(error: unknown): boolean {
+  const hint = retryHintOf(error);
+  if (hint !== undefined) return hint.retryable;
   const status = numericStatusOf(error);
   if (status !== undefined) {
     if (status >= 400 && status < 500) return RETRYABLE_CLIENT_STATUSES.has(status);
     return true;
   }
-  const hint = fallbackErrorHint(error);
-  return hint === undefined || RETRYABLE_CLIENT_STATUSES.has(hint.status);
+  const statusHint = fallbackErrorHint(error);
+  return statusHint === undefined || RETRYABLE_CLIENT_STATUSES.has(statusHint.status);
 }
 
 /**
@@ -184,8 +197,10 @@ function delayFor(ms: number, timers: ITimers, signal: AbortSignal | undefined):
  * the configured backoff between attempts.
  *
  * Before every retry the failure is offered to `policy.retryOn`, defaulting
- * to {@linkcode defaultRetryOn}: a `false` answer ends the sequence and
- * propagates the error without arming another backoff. The wait itself comes
+ * to {@linkcode defaultRetryOn}, which answers from the error's retry hint
+ * first when it carries one, and from its status fields otherwise: a `false`
+ * answer ends the sequence and propagates the error without arming another
+ * backoff. The wait itself comes
  * from the shared {@linkcode retryDelayFor} schedule — cap, growth and jitter
  * included.
  *

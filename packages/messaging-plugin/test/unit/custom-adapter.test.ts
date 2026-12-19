@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { asBrokerAdapter } from '../../src/brokers/custom-adapter.ts';
-import { BatchConsumptionUnsupportedError } from '@setu-ts/common';
 import type {
   BatchMessage,
   BatchMessageHandler,
@@ -220,8 +219,10 @@ describe('asBrokerAdapter', () => {
       },
     });
     const adapter = asBrokerAdapter(broker);
+    const subscribeBatch = adapter.subscribeBatch;
+    if (subscribeBatch === undefined) throw new Error('subscribeBatch was not forwarded');
 
-    const subscription = await adapter.subscribeBatch('t', (messages) => {
+    const subscription = await subscribeBatch('t', (messages) => {
       seen.push(...messages);
     });
 
@@ -239,11 +240,11 @@ describe('asBrokerAdapter', () => {
       },
     });
     const adapter = asBrokerAdapter(broker);
+    const subscribeBatch = adapter.subscribeBatch;
+    if (subscribeBatch === undefined) throw new Error('subscribeBatch was not forwarded');
 
-    await expect(adapter.subscribeBatch('t', () => {}, { maxSize: 0 })).rejects.toThrow(RangeError);
-    await expect(adapter.subscribeBatch('t', () => {}, { maxWaitMs: 60_001 })).rejects.toThrow(
-      RangeError,
-    );
+    await expect(subscribeBatch('t', () => {}, { maxSize: 0 })).rejects.toThrow(RangeError);
+    await expect(subscribeBatch('t', () => {}, { maxWaitMs: 60_001 })).rejects.toThrow(RangeError);
     expect(subscribed).toBe(0);
   });
 
@@ -260,6 +261,8 @@ describe('asBrokerAdapter', () => {
       },
     });
     const adapter = asBrokerAdapter(broker);
+    const subscribeBatch = adapter.subscribeBatch;
+    if (subscribeBatch === undefined) throw new Error('subscribeBatch was not forwarded');
     const options: BatchSubscribeOptions = {
       queue: 'workers',
       // In range while the adapter validates; out of range once the custom
@@ -269,7 +272,7 @@ describe('asBrokerAdapter', () => {
       },
     };
 
-    await adapter.subscribeBatch('t', () => {}, options);
+    await subscribeBatch('t', () => {}, options);
 
     expect(received?.maxSize).toBe(10);
     expect(received?.maxWaitMs).toBe(1000);
@@ -278,17 +281,11 @@ describe('asBrokerAdapter', () => {
     expect(Object.isFrozen(received)).toBe(true);
   });
 
-  it('refuses subscribeBatch with BatchConsumptionUnsupportedError when the custom broker lacks it', async () => {
+  it('exposes no subscribeBatch when the custom broker lacks it', () => {
     const broker = createMinimalBroker();
     const adapter = asBrokerAdapter(broker);
 
-    // A REJECTION, never a silent per-message fallback: the caller asked for
-    // batch settlement semantics the custom broker cannot honour.
-    await expect(adapter.subscribeBatch('t', () => {})).rejects.toThrow(
-      BatchConsumptionUnsupportedError,
-    );
-    await expect(adapter.subscribeBatch('t', () => {})).rejects.toMatchObject({
-      broker: 'custom',
-    });
+    expect(adapter.subscribeBatch).toBeUndefined();
+    expect('subscribeBatch' in adapter).toBe(false);
   });
 });

@@ -5,6 +5,7 @@ import { AccountFlowConfigurationError, PasswordHasher } from '../../src/index.t
 import { SignedValuesService } from '../../src/signing/signed-values.ts';
 import { buildAccountApp, linkOf, START, tokenOf } from '../fixtures/account-app.ts';
 import type { AccountApp } from '../fixtures/account-app.ts';
+import { spareBitVariants } from '../fixtures/base64url-variants.ts';
 import { CookieJar } from '../fixtures/sign-in-app.ts';
 
 let built: AccountApp | undefined;
@@ -109,6 +110,33 @@ describe('password reset', () => {
     expect(await new PasswordHasher(built.runtime).verify(hash, 'n3w password')).toBe(true);
     expect((await jar.fetch(built.app, '/me')).status).toBe(401);
     expect(await flows.resetPassword(token, 'another one')).toEqual({ status: 'invalid' });
+  });
+
+  it('refuses a reset link whose MAC is a spare-bit variant of the real one', async () => {
+    built = await buildAccountApp();
+    const token = await resetToken(built);
+    const [v, kid, payload, mac] = token.split('.') as [string, string, string, string];
+    const variants = spareBitVariants(mac);
+    // A 32-byte MAC carries 2 spare bits, so variants must exist or the loop
+    // below is vacuous.
+    expect(variants.length).toBeGreaterThan(0);
+    const flows = flowsOf(built);
+    for (const variant of variants) {
+      // The variant decodes to the same MAC bytes, so without the
+      // canonicality check in decodeBase64Url the link would reset the
+      // password exactly like the canonical one.
+      expect(
+        await flows.resetPassword([v, kid, payload, variant].join('.'), 'n3w password'),
+        variant,
+      ).toEqual({
+        status: 'invalid',
+      });
+    }
+    // The canonical link still resets.
+    expect(await flows.resetPassword(token, 'n3w password')).toEqual({
+      status: 'reset',
+      userId: 'alice',
+    });
   });
 
   it('ends cookie sessions through accounts.sessionStamp when signIn sets none', async () => {

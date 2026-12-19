@@ -311,8 +311,14 @@ describe('setu workspace rpc', () => {
       ],
     });
     expect((await ws.run(['workspace', 'rpc', 'orders', 'grpc'])).code).toBe(0);
-    expect(ws.read('apps/orders/src/transport/index.ts')).toContain('GrpcPlugin()');
-    expect(ws.read('apps/billing/src/transport/index.ts')).not.toContain('GrpcPlugin');
+    expect(ws.read('apps/orders/src/transport/index.ts')).toContain(
+      'GrpcPlugin({ ...options.grpc })',
+    );
+    // billing neither serves nor calls gRPC: no plugin import, and no rendered
+    // call — the module mentions `GrpcPlugin` only in the refusal JSDoc.
+    const billingModule = ws.read('apps/billing/src/transport/index.ts');
+    expect(billingModule).not.toContain("from '@setu-ts/grpc-plugin'");
+    expect(billingModule).not.toContain('GrpcPlugin(');
     expect(JSON.parse(ws.read('apps/orders/deno.json'))).toMatchObject({
       imports: {
         '@setu-ts/grpc-plugin': expect.any(String),
@@ -341,7 +347,15 @@ describe('setu workspace rpc', () => {
     ]);
     expect(orders.code, orders.err).toBe(0);
     expect(ws.read('apps/orders/src/transport/index.ts')).toContain(
-      'return [GrpcPlugin({ serve: false, clients: { billing: {} } })];',
+      [
+        '  return [',
+        '    GrpcPlugin({',
+        '      ...options.grpc,',
+        '      serve: false,',
+        '      clients: { billing: {}, ...options.grpc?.clients },',
+        '    }),',
+        '  ];',
+      ].join('\n'),
     );
     expect(JSON.parse(ws.read('apps/orders/deno.json'))).toMatchObject({
       imports: {
@@ -358,8 +372,9 @@ describe('setu workspace rpc', () => {
     expect((await ws.run(['workspace', 'rpc', 'billing', 'http'])).code).toBe(0);
     expect(ws.read('apps/orders/src/transport/index.ts')).toContain('  return [];');
     expect((await ws.run(['workspace', 'rpc', 'billing', 'grpc'])).code).toBe(0);
+    expect(ws.read('apps/orders/src/transport/index.ts')).toContain('      serve: false,');
     expect(ws.read('apps/orders/src/transport/index.ts')).toContain(
-      'GrpcPlugin({ serve: false, clients: { billing: {} } })',
+      '      clients: { billing: {}, ...options.grpc?.clients },',
     );
   });
 
@@ -384,7 +399,9 @@ describe('setu workspace rpc', () => {
     expect(refused.err).toContain('apps/orders/src/clients/billing.client.ts');
     expect(refused.err).toContain('once billing stops serving gRPC');
     // Nothing was written: orders still registers the client.
-    expect(ws.read('apps/orders/src/transport/index.ts')).toContain('GrpcPlugin({ serve: false');
+    expect(ws.read('apps/orders/src/transport/index.ts')).toContain(
+      '      clients: { billing: {}, ...options.grpc?.clients },',
+    );
 
     const forced = await ws.run(['workspace', 'rpc', 'billing', 'http', '--force']);
     expect(forced.code, forced.err).toBe(0);
@@ -424,6 +441,92 @@ describe('setu workspace rpc', () => {
     const changed = await ws.run(['workspace', 'rpc', 'billing', 'http']);
     expect(changed.code, changed.err).toBe(0);
     expect(ws.read('apps/orders/src/transport/index.ts')).toContain('GrpcPlugin(');
+  });
+
+  it('switches a member off gRPC while its config passes grpc options, no --force needed (D15)', async () => {
+    const ws = await workspace({ members: [['orders', 'microservice', 'grpc']] });
+    const config = ws.read('apps/orders/setu.config.ts');
+    await ws.write(
+      'apps/orders/setu.config.ts',
+      config.replace(
+        '...transportPlugins()',
+        '...transportPlugins({ grpc: { clientInterceptors: [log] } })',
+      ),
+    );
+    const before = ws.fs.projectWrites.length;
+    // The stale options are answered at the member's START now, so the switch
+    // succeeds without --force and re-renders the module with the throwing
+    // branch that names `setu.config.ts`.
+    const changed = await ws.run(['workspace', 'rpc', 'orders', 'http']);
+    expect(changed.code, changed.err).toBe(0);
+    expect(ws.fs.projectWrites.length).toBeGreaterThan(before);
+    const module = ws.read('apps/orders/src/transport/index.ts');
+    expect(module).not.toContain('GrpcPlugin(');
+    expect(module).toContain('if (options.grpc !== undefined)');
+    expect(module).toContain('Remove the `grpc` option from transportPlugins() in setu.config.ts');
+    expect(module).toContain('does not use gRPC');
+  });
+
+  it('switches a caller off its last gRPC target while its config passes grpc options (D15)', async () => {
+    const ws = await workspace({ members: [['billing', 'microservice', 'grpc']] });
+    const added = await ws.run([
+      'g',
+      'app',
+      'orders',
+      '--template',
+      'microservice',
+      '--depends-on',
+      'billing',
+    ]);
+    expect(added.code, added.err).toBe(0);
+    const config = ws.read('apps/orders/setu.config.ts');
+    await ws.write(
+      'apps/orders/setu.config.ts',
+      config.replace(
+        '...transportPlugins()',
+        '...transportPlugins({ grpc: { clients: { billing: { interceptors: [log] } } } })',
+      ),
+    );
+    const changed = await ws.run(['workspace', 'rpc', 'billing', 'http']);
+    expect(changed.code, changed.err).toBe(0);
+    // The caller's module renders to no plugin at all, still taking the config
+    // parameter — whose `grpc` option now throws at start.
+    expect(ws.read('apps/orders/src/transport/index.ts')).toContain('  return [];');
+    expect(ws.read('apps/orders/src/transport/index.ts')).toContain(
+      'if (options.grpc !== undefined)',
+    );
+  });
+
+  it('does not refuse a caller that still serves gRPC when its config passes grpc options (M139b review)', async () => {
+    const ws = await workspace({ members: [['billing', 'microservice', 'grpc']] });
+    const added = await ws.run([
+      'g',
+      'app',
+      'orders',
+      '--template',
+      'microservice',
+      '--depends-on',
+      'billing',
+      '--rpc',
+      'grpc',
+    ]);
+    expect(added.code, added.err).toBe(0);
+    const config = ws.read('apps/orders/setu.config.ts');
+    await ws.write(
+      'apps/orders/setu.config.ts',
+      config.replace(
+        '...transportPlugins()',
+        '...transportPlugins({ grpc: { clients: { billing: { interceptors: [log] } } } })',
+      ),
+    );
+    // orders keeps serving gRPC: its module keeps the `GrpcPlugin` call and
+    // the parameter, so the config's options still reach the plugin it renders.
+    const changed = await ws.run(['workspace', 'rpc', 'billing', 'http']);
+    expect(changed.code, changed.err).toBe(0);
+    expect(ws.read('apps/orders/src/transport/index.ts')).toContain('GrpcPlugin(');
+    expect(ws.read('apps/orders/src/transport/index.ts')).toContain(
+      'options: TransportOptions = {}',
+    );
   });
 
   it('changes nothing when the member already has the style', async () => {

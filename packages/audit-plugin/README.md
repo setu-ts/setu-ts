@@ -240,19 +240,31 @@ is the entry's canonical JSON — every field but the stamp, keys sorted at ever
 `undefined`-valued keys dropped, arrays kept in order, `toJSON` applied, and `id` and `timestamp`
 included — signed with HMAC-SHA-256 through the runtime's own `subtle`, and the entry is stored with
 the stamp `integrity: { keyId, mac }`, the MAC as 64 lowercase hex characters. Configure it as
-`integrity: { keys, current }`: secret keys by key id, and the id new entries are signed with. Every
-key must be a string — counted as its UTF-8 bytes — or a `Uint8Array` of at least 32 bytes, and
-`current` must name one of them: an empty key set, a short key or an unknown `current` throws
-`RangeError` when `AuditPlugin(...)` is called — the same check the exported `AuditService`
+`integrity: { keys, current }`: secret keys by key id, and the id new entries are signed with. An
+entry is either a literal key — a string, counted as its UTF-8 bytes, or a `Uint8Array` — or
+`{ secretName: 'AUDIT_SIGNING_KEY' }` naming a secret that holds the bytes, and the two forms mix
+freely in one `keys` record. Every literal key must be at least 32 bytes, and `current` must name
+one of the entries: an empty key set, a short literal key, a malformed entry or an unknown `current`
+throws `RangeError` when `AuditPlugin(...)` is called — the same check the exported `AuditService`
 constructor runs, so neither can bypass the minimum — and no message, log line or error ever
-contains key bytes, only the key id, an identifier the operator chose. Rotating a key is adding the
-new key to `keys` and moving `current` to it: old entries keep verifying under their own `keyId`.
-The MAC signs the entry alone — not its place in a trail, not the trail around it, not the tenant —
-so the key bytes are what bind an entry: every trail needs its own key bytes, and an entry copied
-into a trail verified with other bytes reports `mac-mismatch` (the stamp's key id, other bytes) or
-`unknown-key` (the stamp's key id not in the verifier's set). With `storage: 'database'` the
-`integrity` column is written for signed entries only, so a table created without it keeps working
-while integrity is off.
+contains key bytes, only the key id, an identifier the operator chose.
+
+A named entry's value is read once, at start, before the audit service is registered, in this order:
+the secrets capability (`CAPABILITIES.SECRETS`) first — a `SecretsPlugin` provider such as
+`credentials-file`, an encrypted credentials file sealed with `sealCredentials` — then configuration
+(`CAPABILITIES.CONFIG`), then the runtime environment. That is the same order the auth plugin
+resolves its signing secret in. The resolved value passes the same 32-byte floor: a secret that is
+not set under any source, or one under 32 bytes, refuses the START with a `RangeError` naming the
+key id and the secret name, never the value, so no entry is ever written unsigned or under a
+placeholder key. The value is read once, at start: rotating a named secret needs a restart.
+`AuditIntegrityOptions` (literal keys), the `AuditService` constructor and `verifyAuditEntries` are
+unchanged — they take the bytes, never a name. Rotating a key is adding the new key to `keys` and
+moving `current` to it: old entries keep verifying under their own `keyId`. The MAC signs the entry
+alone — not its place in a trail, not the trail around it, not the tenant — so the key bytes are
+what bind an entry: every trail needs its own key bytes, and an entry copied into a trail verified
+with other bytes reports `mac-mismatch` (the stamp's key id, other bytes) or `unknown-key` (the
+stamp's key id not in the verifier's set). With `storage: 'database'` the `integrity` column is
+written for signed entries only, so a table created without it keeps working while integrity is off.
 
 `verifyAuditEntries(entries, keys, subtle?)` re-signs a read-back trail and compares byte for byte
 in constant time, so no prefix of a mismatch is revealed by an earlier exit. A damaged or missing
@@ -266,20 +278,41 @@ column's text never reaches a report, a log line or an error. `subtle` defaults 
 `globalThis.crypto.subtle`:
 
 ```typescript
+import { AuditPlugin } from '@setu-ts/audit-plugin';
+import { SecretsPlugin } from '@setu-ts/secrets-plugin';
+
+// The plugin reads AUDIT_SIGNING_KEY once, at start: the secrets manager
+// first — here the credentials-file provider, an encrypted credentials file
+// sealed with `sealCredentials` — then configuration, then the environment.
+// A secret that is not set, or resolves under 32 bytes, refuses the start
+// naming the key id and the secret name, never the value.
+app.register(
+  SecretsPlugin({
+    provider: 'credentials-file',
+    options: { credentialsFile: { path: 'credentials.json', keyName: 'SETU_CREDENTIALS_KEY' } },
+  }),
+);
+app.register(
+  AuditPlugin({
+    integrity: { keys: { '2026-12': { secretName: 'AUDIT_SIGNING_KEY' } }, current: '2026-12' },
+  }),
+);
+```
+
+`verifyAuditEntries` takes the keys' bytes, never their names — pass the same values the secrets
+capability holds under each name, read back through the same source:
+
+```typescript
 import {
   DatabaseAuditStorage,
   verifyAuditEntries,
   type IAuditDbClient,
 } from '@setu-ts/audit-plugin';
 
-// The same keys the plugin was configured with; the trail is read back through
-// the same client the plugin writes with.
-const keys = { '2026-12': process.env['AUDIT_SIGNING_KEY']! };
-
-export async function verifyTrail(client: IAuditDbClient): Promise<void> {
+export async function verifyTrail(client: IAuditDbClient, signingKey: string): Promise<void> {
   const reader = new DatabaseAuditStorage({ client, table: 'audit_logs' });
   const entries = await reader.query({ resource: 'order' });
-  const { valid, failures } = await verifyAuditEntries(entries, keys);
+  const { valid, failures } = await verifyAuditEntries(entries, { '2026-12': signingKey });
   if (!valid) {
     // failures: one per failed entry, in input order — { id, reason } with
     // reason 'mac-mismatch' (edited or forged body), 'unknown-key' (stamped
@@ -389,9 +422,11 @@ MIT
 | `MemoryAuditStorage`             | class     |
 | `AuditEntry`                     | interface |
 | `AuditIntegrityOptions`          | interface |
+| `AuditPluginIntegrityOptions`    | interface |
 | `AuditPluginOptions`             | interface |
 | `AuditQuery`                     | interface |
 | `AuditRecordOptions`             | interface |
+| `AuditSecretKey`                 | interface |
 | `AuditStorageOptions`            | interface |
 | `AuditVerification`              | interface |
 | `IAuditDbClient`                 | interface |

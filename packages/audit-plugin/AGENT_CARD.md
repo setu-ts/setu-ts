@@ -50,9 +50,9 @@ export const audit = AuditPlugin({
   watched update and delete.
 - `bigint` stores as a decimal string, binary as base64, in `before`/`after`/`metadata`; the MAC
   covers that form.
-- `integrity` HMAC-SHA-256-signs every entry; a key is a string or `Uint8Array` of at least 32
-  bytes, checked by `AuditPlugin` and `AuditService`. A forged entry is detected by anyone with the
-  key. `verifyAuditEntries` reports a damaged or missing stamp, never throws.
+- `integrity` HMAC-signs each entry; a key is bytes or `{ secretName }` read at start, ≥32 bytes,
+  checked by `AuditPlugin` and `AuditService`. A forged entry is detected by anyone with the key.
+  `verifyAuditEntries` reports a damaged or missing stamp, never throws.
 
 ## Other options
 

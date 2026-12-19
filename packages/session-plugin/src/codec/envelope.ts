@@ -57,10 +57,10 @@ export function encodeEnvelope(kid: string, first: Uint8Array, second: Uint8Arra
  * Decodes an envelope, returning `null` for any input this build cannot use.
  *
  * Rejects: a segment count other than four, an unrecognised version, an empty
- * key id, invalid base64url in either payload segment, and an empty second
- * segment. When `expectIvLength` is set, a first segment of the wrong length is
- * also rejected — that check belongs to `'encrypt'` mode, where the first
- * segment is a fixed-width IV.
+ * key id, invalid or non-canonical base64url in either payload segment, and an
+ * empty second segment. When `expectIvLength` is set, a first segment of the
+ * wrong length is also rejected — that check belongs to `'encrypt'` mode, where
+ * the first segment is a fixed-width IV.
  *
  * @param raw - The raw cookie value
  * @param expectIvLength - Enforce this byte length on the first segment
@@ -111,8 +111,16 @@ export function toBase64Url(bytes: Uint8Array): string {
 /**
  * Decodes unpadded base64url text, returning `null` when it is not valid.
  *
+ * The text must also be CANONICAL — exactly what {@linkcode toBase64Url}
+ * writes for the decoded bytes. `atob` ignores the spare ("pad") bits of the
+ * last character, so alternate spellings decode to the same bytes; they are
+ * refused here, because an application that keys on the cookie string — a
+ * denylist, an idempotency key, a cache — must not accept a spelling that
+ * opens to the same session.
+ *
  * @param text - The base64url text
- * @returns The decoded bytes, or `null` when the input is not valid base64url
+ * @returns The decoded bytes, or `null` when the input is not valid canonical
+ * base64url
  * @since 0.2.0
  */
 export function fromBase64Url(text: string): Uint8Array | null {
@@ -125,6 +133,12 @@ export function fromBase64Url(text: string): Uint8Array | null {
     const out = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) {
       out[i] = binary.charCodeAt(i);
+    }
+    // Canonicality: re-encode and require the identical string, so the
+    // spare-bit spellings `atob` accepts are refused. `BASE64URL` has already
+    // refused `+`, `/` and `=`.
+    if (toBase64Url(out) !== text) {
+      return null;
     }
     return out;
   } catch {

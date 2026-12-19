@@ -116,6 +116,22 @@ full-stack member passes `runtime: runtimeOptions()`, `messagingOptions(config)`
 calls are the same on every broker and style, so changing either regenerates the module and leaves
 the config alone.
 
+Per-client gRPC options go in the config, not the module, for the same reason: `setu sync` rewrites
+the module, so an interceptor written into it would be lost on the next sync. `transportPlugins()`
+takes `{ grpc }` on EVERY member — the parameter never changes shape, so a config that passes
+options keeps compiling across a switch. On a member that serves or calls gRPC, the `grpc` entry
+holds `GrpcPlugin` options without `serve` or `basePath`, merged over the generated ones, with
+`clients` merged per target; the config passes them where sync never looks:
+`...transportPlugins({ grpc: { clients: { billing: { interceptors: [log] } } } })`. The option's
+type omits `serve` and `basePath`, and the generated function refuses either at start with a
+`TypeError` naming `setu.config.ts`: `setu workspace rpc` owns whether a member serves gRPC, and the
+generated CSRF exemptions and callers assume the root path. On a member that neither serves nor
+calls gRPC the generated module registers no `GrpcPlugin`, so a `grpc` option throws a `TypeError`
+at start — naming the member and `setu.config.ts` — and a stale option left by a switch is answered
+loudly when the member starts, not by failing its type-check. Existing members get the parameter on
+their next `setu sync`; calling `GrpcPlugin(...)` a second time in the config still throws
+`Duplicate plugin name`, so this parameter is the way.
+
 ```bash
 setu workspace broker redis                     # every member, Dockerfile, Compose, k8s, README section
 setu workspace broker redis --broker-url redis://cache:6379

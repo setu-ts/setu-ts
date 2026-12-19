@@ -1569,6 +1569,9 @@ importers:
       '@setu-ts/runtime':
         specifier: workspace:^
         version: link:../runtime
+      '@setu-ts/secrets-plugin':
+        specifier: workspace:^
+        version: link:../secrets-plugin
       '@setu-ts/session-plugin':
         specifier: workspace:^
         version: link:../session-plugin
@@ -2052,6 +2055,9 @@ importers:
       '@setu-ts/exceptions':
         specifier: workspace:^
         version: link:../exceptions
+      '@setu-ts/idempotency-plugin':
+        specifier: workspace:^
+        version: link:../idempotency-plugin
       '@setu-ts/kernel':
         specifier: workspace:^
         version: link:../kernel
@@ -2341,6 +2347,9 @@ importers:
       '@setu-ts/kernel':
         specifier: workspace:^
         version: link:../kernel
+      '@setu-ts/resilience-plugin':
+        specifier: workspace:^
+        version: link:../resilience-plugin
       '@setu-ts/runtime':
         specifier: workspace:^
         version: link:../runtime

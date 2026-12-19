@@ -10,6 +10,7 @@ import type {
   SetuClassOrMethodDecorator,
   SetuMethodDecorator,
   SourceValues,
+  UseMiddlewareOptions,
 } from '../../src/index.ts';
 
 /**
@@ -32,6 +33,7 @@ const _values: SourceValues<[ParamSource<string>]> = ['x'];
 const _optionalToken: OptionalToken = { token: 'cache', optional: true };
 const _injectToken: InjectToken = _optionalToken;
 const _moduleOptions: ModuleOptions = {};
+const _useMiddlewareOptions: UseMiddlewareOptions = { position: 'after-idempotency' };
 
 /** The complete published surface, in barrel order. */
 const EXPECTED_VALUES = [
@@ -67,7 +69,10 @@ const EXPECTED_VALUES = [
   'OnOpen',
   'Processor',
   'QueryHandler',
+  'Respond',
   'Subscribe',
+  'SubscribeBatch',
+  'Subscription',
   'UseIngressBehaviors',
   'UsePipelineBehaviors',
   // gRPC decorators
@@ -98,6 +103,7 @@ const EXPECTED_VALUES = [
   'UseFilters',
   'UseGuards',
   'UseInterceptors',
+  'UseMiddleware',
   'ValidateBody',
   'ValidateParams',
   'ValidateQuery',
@@ -186,6 +192,7 @@ describe('published barrel surface', () => {
     expect(_optionalToken.optional).toBe(true);
     expect(typeof _injectToken).toBe('object');
     expect(_moduleOptions).toEqual({});
+    expect(_useMiddlewareOptions.position).toBe('after-idempotency');
     expect(
       [_classDecorator, _methodDecorator, _classOrMethod].every((f) => typeof f === 'function'),
     ).toBe(true);

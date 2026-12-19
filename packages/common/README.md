@@ -125,6 +125,21 @@ may send that request again.
 `uploadMetadataOf` treats throwing brand or metadata getters as absent and returns valid metadata by
 identity.
 
+## Retry hints (since 0.14.0)
+
+`withRetryHint(error, { retryable })` brands an error with whether repeating the failed call can
+help, and `retryHintOf(error)` reads the brand back (`RETRY_HINT` is its `Symbol.for` key,
+`RetryHint` the shape). It is the retry counterpart of `withHttpStatusHint`: the status hint decides
+how an error is ANSWERED, the retry hint how it may be REPEATED. The reader is narrow on purpose —
+retry predicates and the gRPC client's preserve-existing-hint check (`@setu-ts/resilience-plugin`'s
+default reads it first, before any status field); the kernel fallback and `errorHandler` never look
+at it, so branding an error never changes the HTTP response a client sees. A malformed or hostile
+brand reads as absent, and the answer is a frozen snapshot. `@setu-ts/grpc-plugin`'s clients brand a
+server's gRPC answer (a wire error) from its code and their own known-final refusals on a unary
+call, or the opening of a streaming call; resets, peer cancels, discovery failures and caller aborts
+stay unmarked. The default retry predicate can then tell a transient `UNAVAILABLE` from a permanent
+`NOT_FOUND` without knowing gRPC's code table.
+
 ## Guarded outbound requests (since 0.14.0)
 
 `GuardedFetch` — the `fetch`-compatible function the optional `IRuntimeServices.createGuardedFetch`
@@ -499,6 +514,7 @@ allowlist for baggage before forwarding it.
 | `respondWithAuthorizationFailure`     | function  |
 | `respondWithError`                    | function  |
 | `responseMetadataOf`                  | function  |
+| `retryHintOf`                         | function  |
 | `routeMiddlewareOf`                   | function  |
 | `scopedPermissionAbility`             | function  |
 | `scopedRoleAbility`                   | function  |
@@ -536,6 +552,7 @@ allowlist for baggage before forwarding it.
 | `withMcpToolMetadata`                 | function  |
 | `withRateLimitMetadata`               | function  |
 | `withResponseMetadata`                | function  |
+| `withRetryHint`                       | function  |
 | `withSecurityMetadata`                | function  |
 | `withUploadMetadata`                  | function  |
 | `withValidationMetadata`              | function  |
@@ -626,6 +643,7 @@ allowlist for baggage before forwarding it.
 | `RESERVED_HEADER_NAMES`               | const     |
 | `RESERVED_HEADER_PREFIXES`            | const     |
 | `RESPONSE_METADATA`                   | const     |
+| `RETRY_HINT`                          | const     |
 | `SCOPED_RBAC_POLICY`                  | const     |
 | `SECURITY_METADATA`                   | const     |
 | `SESSION_STATE_KEY`                   | const     |
@@ -945,6 +963,7 @@ allowlist for baggage before forwarding it.
 | `RequestBoundService`                 | interface |
 | `RequestOptions`                      | interface |
 | `RespondByAcceptOptions`              | interface |
+| `RetryHint`                           | interface |
 | `RetryOptions`                        | interface |
 | `RetryPolicy`                         | interface |
 | `RoleDefinition`                      | interface |

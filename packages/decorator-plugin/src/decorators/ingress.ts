@@ -10,10 +10,12 @@
 import '../metadata/symbol-metadata.ts';
 
 import type {
+  BatchSubscribeOptions,
   CronScheduleOptions,
   IIngressBehavior,
   IPipelineBehavior,
   ProcessOptions,
+  RegistryFactory,
   ScheduleOptions,
   SubscribeOptions,
   WebSocketRouteOptions,
@@ -210,6 +212,150 @@ export function Subscribe(topic: string, options?: SubscribeOptions): SetuMethod
 }
 
 /**
+ * Registers the method as the responder for a request topic — the brokered
+ * request-reply arm (`IMessageBroker.request` / `IMessageBroker.respond`). At
+ * `onInit` the plugin calls `broker.respond(topic, handler, options)`; the
+ * method's return value — or the value its promise resolves to — is the reply
+ * the requesting caller receives, and a throw reaches the caller as the
+ * broker's remote-handler failure.
+ *
+ * NO ingress behaviours run on a responder: `PipelinedBroker.respond` is
+ * deliberately unwrapped (M86 §3.12), because a responder RETURNS a value
+ * where every ingress handler is void. `@UseIngressBehaviors` on a `@Respond`
+ * method therefore refuses `start()` with an `Error` naming the class and
+ * method. One primary ingress per method, like `@Subscribe`.
+ *
+ * @param topic - The request topic to respond on
+ * @param options - Consumer-group options; pass `queue` to load-balance
+ *   requests across competing responders
+ * @returns A standard method decorator
+ * @example
+ * ```typescript
+ * class Pricing {
+ *   @Respond('pricing.quote')
+ *   quote(request: { readonly sku: string }): { readonly cents: number } {
+ *     return { cents: 4250 };
+ *   }
+ * }
+ * ```
+ * @since 0.14.0
+ */
+export function Respond(topic: string, options?: SubscribeOptions): SetuMethodDecorator {
+  return methodDecorator((store, target, handler) => {
+    store.addIngress(target, {
+      kind: 'messaging-respond',
+      handler,
+      topic,
+      ...(options !== undefined ? { options } : {}),
+    });
+  });
+}
+
+/**
+ * Subscribes a method to a broker topic in batches. At `onInit` the plugin
+ * calls `broker.subscribeBatch(topic, handler, options)` and the method
+ * receives `readonly BatchMessage<T>[]` — at least one and at most
+ * `options.maxSize` messages, in delivery order. Resolving the method
+ * acknowledges the batch; throwing fails every message through the broker's
+ * own retry and dead-letter path.
+ *
+ * The bounds are validated with the committed `parseBatchSubscribeOptions` —
+ * a `maxSize` outside 1–1000 or a `maxWaitMs` outside 1–60000 refuses
+ * `start()`, in the pre-pass, before any subscription of the class goes live.
+ * A blank (whitespace-only) topic refuses `start()` the same way, and a
+ * configured broker whose `subscribeBatch` is absent (the optional method of
+ * `IMessageBroker`) refuses `start()` with a `BatchConsumptionUnsupportedError`
+ * naming `configured`.
+ *
+ * `@UseIngressBehaviors` runs around the handler with an `IngressContext`
+ * whose `kind` is `'messaging-batch'`, `name` the topic, `payload` the
+ * delivered `BatchMessage` array, and `consumer` the subscription's identity —
+ * the same envelope `PipelinedBroker.subscribeBatch` builds. Behaviours run
+ * for EVERY delivery and must branch on `kind` themselves: a behaviour written
+ * for one message (kind `'messaging'`) also sees `'messaging-batch'`.
+ *
+ * @param topic - Broker topic
+ * @param options - Batch bounds (`maxSize`, `maxWaitMs`) and consumer-group
+ *   options
+ * @returns A standard method decorator
+ * @example
+ * ```typescript
+ * class Ingest {
+ *   @SubscribeBatch('ingest.events', { maxSize: 100 })
+ *   handle(messages: readonly { readonly message: { readonly id: string } }[]): void {
+ *     for (const delivered of messages) store(delivered.message.id);
+ *   }
+ * }
+ * ```
+ * @since 0.14.0
+ */
+export function SubscribeBatch(
+  topic: string,
+  options?: BatchSubscribeOptions,
+): SetuMethodDecorator {
+  return methodDecorator((store, target, handler) => {
+    store.addIngress(target, {
+      kind: 'messaging-batch',
+      handler,
+      topic,
+      ...(options !== undefined ? { options } : {}),
+    });
+  });
+}
+
+/**
+ * Subscribes through a method that PRODUCES the subscription. At `onInit` the
+ * plugin calls the method once — with no arguments — and passes its return to
+ * `broker.subscribe(topic, handler, options)`:
+ *
+ * - a subscription definition, `{ topic, handler, options? }` — the same
+ *   shape the imperative `broker.subscribe` accepts; or
+ * - a factory `(services: IServiceRegistry) => definition`, resolved through
+ *   the registry's committed `resolveRegistryEntry` — a factory that throws,
+ *   one whose promise rejects, and a throw from the method itself all refuse
+ *   `start()` naming this class and method, with the original error as
+ *   `cause` — so a handler that needs a resolved capability closes over it:
+ *   for example the value of `onIntegrationEvent(...)` with an inbox.
+ *
+ * The definition shape is checked structurally at start: a non-blank string
+ * `topic` and a function `handler` are required, and anything else —
+ * including `undefined` — refuses `start()` with a `TypeError` naming the
+ * class and method. `options`, when present, must carry only `SubscribeOptions`
+ * fields — `fanOut` (`true` or absent) and `queue` (a string or absent): an
+ * unknown key (a case typo, say) refuses `start()` with a `TypeError` naming
+ * the class, the method and the key, and `fanOut` together with `queue`
+ * refuses with the `RangeError` `@Subscribe` throws for the same conflict. The
+ * shape is declared in this package; it imports nothing from the messaging
+ * plugin.
+ *
+ * The method takes no arguments. One primary ingress per method, and no
+ * ingress behaviours of its own: the broker's plugin-level pipeline already
+ * wraps every subscription it registers.
+ *
+ * @returns A standard method decorator
+ * @example
+ * ```typescript
+ * class Consumers {
+ *   @Subscription()
+ *   orders(): { readonly topic: string; readonly handler: (message: unknown) => void } {
+ *     return {
+ *       topic: 'orders.created',
+ *       handler: (message: unknown) => {
+ *         provision(message as { readonly id: string });
+ *       },
+ *     };
+ *   }
+ * }
+ * ```
+ * @since 0.14.0
+ */
+export function Subscription(): SetuMethodDecorator {
+  return methodDecorator((store, target, handler) => {
+    store.addIngress(target, { kind: 'subscription', handler });
+  });
+}
+
+/**
  * Declares the WebSocket path served by a gateway class.
  *
  * @param path - Exact upgrade path
@@ -325,14 +471,23 @@ export function QueryHandler(type: string): SetuMethodDecorator {
 /**
  * Attaches non-HTTP ingress behaviours to one handler.
  *
- * This decorator is valid for queue, scheduler, messaging, and gateway handlers.
- * Event, command, and query handlers using it are refused at application startup.
+ * This decorator is valid for queue, scheduler, `@Subscribe`/`@SubscribeBatch`,
+ * and gateway handlers. Event, command, query, `@Respond`, and `@Subscription`
+ * handlers using it are refused at application startup.
  *
- * @param behaviors - Behaviours to run around the decorated handler
+ * Each entry is an {@linkcode IIngressBehavior}, or a
+ * {@linkcode RegistryFactory} producing one — for example
+ * `idempotentIngress({ topics })` from `@setu-ts/idempotency-plugin`, whose
+ * behaviour needs a resolved capability. A factory is resolved ONCE at
+ * registration, against the service registry; a factory that throws refuses
+ * `start()` naming the class and method, with the original error as `cause`.
+ *
+ * @param behaviors - Behaviours (or behaviour factories) to run around the
+ *   decorated handler
  * @returns A standard method decorator
  */
 export function UseIngressBehaviors(
-  ...behaviors: readonly IIngressBehavior[]
+  ...behaviors: readonly (IIngressBehavior | RegistryFactory<IIngressBehavior>)[]
 ): SetuMethodDecorator {
   return methodDecorator((store, target, handler) => {
     store.addIngress(target, { kind: 'ingress-behaviors', handler, behaviors });

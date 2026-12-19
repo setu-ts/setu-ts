@@ -14,6 +14,7 @@ import type { SessionPluginOptions } from '../../../src/options.ts';
 import { SESSION_STATE_KEY, SessionService } from '../../../src/services/session-service.ts';
 import { readTenantBinding } from '../../../src/services/session-tenant-binding.ts';
 import { makeClock, makeContext } from '../../fixtures/context.ts';
+import { spareBitVariants } from '../../fixtures/base64url-variants.ts';
 
 const SECRET = 'm'.repeat(32);
 
@@ -166,6 +167,50 @@ describe('sessionMiddleware', () => {
     });
 
     expect(session?.isNew).toBe(true);
+  });
+
+  it('treats a cookie whose MAC segment is a spare-bit variant as a fresh session', async () => {
+    // 'sign' mode: the MAC segment is a 32-byte HMAC, so it always carries
+    // 2 spare bits and always has variants — deterministic, unlike the
+    // encrypted mode's ciphertext‖tag length.
+    const { middleware } = await makeMiddleware({ mode: 'sign' });
+
+    const write = makeContext();
+    await middleware(write.ctx, () => {
+      (write.ctx.state.get(SESSION_STATE_KEY) as ISession).set('count', 7);
+      return Promise.resolve();
+    });
+    const header = write.response.setCookies()[0].split(';')[0];
+    const eq = header.indexOf('=');
+    const name = header.slice(0, eq);
+    const parts = header.slice(eq + 1).split('.');
+    const variants = spareBitVariants(parts[3]);
+    expect(variants.length).toBe(3);
+
+    for (const variant of variants) {
+      const read = makeContext({
+        headers: { cookie: `${name}=${parts[0]}.${parts[1]}.${parts[2]}.${variant}` },
+      });
+      let session: ISession | undefined;
+      await middleware(read.ctx, () => {
+        session = read.ctx.state.get(SESSION_STATE_KEY) as ISession;
+        return Promise.resolve();
+      });
+      // The variant decodes to the same MAC bytes, so without the
+      // canonicality check in fromBase64Url the session restores with its
+      // value; with it, the cookie is no session at all.
+      expect(session?.isNew, variant).toBe(true);
+      expect(session?.get('count'), variant).toBeUndefined();
+    }
+
+    // The canonical cookie still restores its value.
+    const canonical = makeContext({ headers: { cookie: header } });
+    let count: unknown;
+    await middleware(canonical.ctx, () => {
+      count = (canonical.ctx.state.get(SESSION_STATE_KEY) as ISession).get('count');
+      return Promise.resolve();
+    });
+    expect(count).toBe(7);
   });
 
   it('publishes binding ON for the tenant-side compare only when tenantBinding is enabled', async () => {

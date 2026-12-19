@@ -16,6 +16,7 @@ import {
   GRPC_CODE,
   isExcessiveLoadReset,
   isRefusedStream,
+  retryableGrpcCode,
 } from '../../src/client/call-outcome.ts';
 import { PeerHeaderListLimitError } from '../../src/client/header-list-guard.ts';
 import {
@@ -104,6 +105,56 @@ for (const [code, wireOutcome] of rows) {
     });
   }
 }
+
+/**
+ * The expected retry table as literal data — one row per code in the real
+ * Connect enum, the source table's own keying. The rows are the connect-es
+ * code→HTTP table read through the default HTTP rule (a 4xx is retried only
+ * for 408, 425 and 429, a 5xx always); `Internal` stays retryable because
+ * Connect raises it for a status it could not decode, which is a transport
+ * fault, not a server answer.
+ */
+const retryRows = [
+  [Code.Canceled, false],
+  [Code.Unknown, true],
+  [Code.InvalidArgument, false],
+  [Code.DeadlineExceeded, true],
+  [Code.NotFound, false],
+  [Code.AlreadyExists, false],
+  [Code.PermissionDenied, false],
+  [Code.ResourceExhausted, true],
+  [Code.FailedPrecondition, false],
+  [Code.Aborted, false],
+  [Code.OutOfRange, false],
+  [Code.Unimplemented, true],
+  [Code.Internal, true],
+  [Code.Unavailable, true],
+  [Code.DataLoss, true],
+  [Code.Unauthenticated, false],
+] as const;
+
+it('has exactly one retry row for every code in the real Connect enum', () => {
+  expect(retryRows.map(([code]) => code).sort((a, b) => a - b)).toEqual(
+    Object.values(Code)
+      .filter((code) => typeof code === 'number')
+      .sort((a, b) => a - b),
+  );
+});
+
+for (const [code, retryable] of retryRows) {
+  it(`answers ${Code[code]} as ${retryable ? 'retryable' : 'not retryable'}`, () => {
+    expect(retryableGrpcCode(code)).toBe(retryable);
+  });
+}
+
+it('has no opinion for a number outside the sixteen codes', () => {
+  // "No opinion" reads as retryable — the answer an unmarked error gets today,
+  // so an unknown code keeps the pre-existing behaviour rather than inventing
+  // a refusal.
+  for (const code of [0, 17, 99, -1]) {
+    expect(retryableGrpcCode(code), String(code)).toBe(true);
+  }
+});
 it('counts Internal "internal error" as success only when it is a server answer', async () => {
   const runtime = await loadConnectModule();
   const error = new ConnectError('internal error', Code.Internal);

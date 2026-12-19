@@ -428,7 +428,7 @@ try {
       expect(orders).toContain("broker: 'redis-streams'");
       expect(orders).not.toContain('GrpcPlugin');
       expect(await nodeFs.readFile(`${ws}/apps/api/src/transport/index.ts`, 'utf8')).toContain(
-        'GrpcPlugin()',
+        'GrpcPlugin({ ...options.grpc })',
       );
 
       const sources: string[] = [];
@@ -927,7 +927,9 @@ try {
     expect(config).toContain('for (const plugin of transportPlugins()) app.register(plugin);');
     expect(config).toContain('csrf: { exclude: [...csrfExclusions()] },');
     const module = await nodeFs.readFile(`${project}/src/transport/index.ts`, 'utf8');
-    expect(module).toContain("import { GrpcPlugin } from '@setu-ts/grpc-plugin';");
+    expect(module).toContain(
+      "import { GrpcPlugin, type GrpcPluginOptions } from '@setu-ts/grpc-plugin';",
+    );
     expect(module).toContain("new RegExp('^/web\\\\.v1\\\\.[A-Za-z_]\\\\w*/[A-Za-z_]\\\\w*$')");
 
     await useWorkspacePackages(project);
