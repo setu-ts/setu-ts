@@ -374,7 +374,7 @@ export async function updateRole(
       }
     });
   } catch (error) {
-    await recordIfRefusal(refuse, error);
+    await recordIfRefusal(refuse, error, undefined, name);
     throw error;
   }
   return {
@@ -468,7 +468,7 @@ export async function deleteRole(
       }
     });
   } catch (error) {
-    await recordIfRefusal(refuse, error);
+    await recordIfRefusal(refuse, error, undefined, name);
     throw error;
   }
 }

@@ -326,7 +326,7 @@ export async function inviteMember(
       });
     });
   } catch (error) {
-    await recordIfRefusal(refuse, error);
+    await recordIfRefusal(refuse, error, undefined, body.role);
     throw error;
   }
 

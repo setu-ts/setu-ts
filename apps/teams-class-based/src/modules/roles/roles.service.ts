@@ -393,7 +393,7 @@ export class RolesService {
         }
       });
     } catch (error) {
-      await recordIfRefusal(refuse, error);
+      await recordIfRefusal(refuse, error, undefined, name);
       throw error;
     }
     return {
@@ -488,7 +488,7 @@ export class RolesService {
         }
       });
     } catch (error) {
-      await recordIfRefusal(refuse, error);
+      await recordIfRefusal(refuse, error, undefined, name);
       throw error;
     }
   }

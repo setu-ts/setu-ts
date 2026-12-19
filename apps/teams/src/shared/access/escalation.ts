@@ -257,14 +257,14 @@ export async function assertActorStillAuthorised(
   if (held === undefined) {
     throw new HttpError(403, `Your role '${grant.role}' no longer exists.`, {
       refusal: 'authority',
-      role: grant.role,
+      actorRole: grant.role,
     });
   }
   const missing = required.permissions.filter((permission) => !held.includes(permission));
   if (missing.length > 0) {
     throw new HttpError(403, `Your role no longer grants: ${missing.join(', ')}.`, {
       refusal: 'authority',
-      role: grant.role,
+      actorRole: grant.role,
     });
   }
   if (required.ownerOnly && grant.role !== 'owner') {

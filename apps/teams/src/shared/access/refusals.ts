@@ -118,5 +118,10 @@ export async function recordIfRefusal(
 ): Promise<void> {
   const refusal = refusalOf(error);
   if (refusal === undefined) return;
-  await refuse(reason ?? refusal, role);
+  // When the caller names no role, the role the error names: the owner-rule
+  // and last-owner refusals carry the role they are about (`'owner'`). The
+  // authority refusals carry the actor's own role as `actorRole`, never as
+  // `role`, so it is not recorded as the role the operation was about.
+  const named = error instanceof HttpError ? error.details?.['role'] : undefined;
+  await refuse(reason ?? refusal, role ?? (typeof named === 'string' ? named : undefined));
 }

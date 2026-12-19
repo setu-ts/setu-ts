@@ -678,6 +678,7 @@ describe('the last-owner refusal is recorded', () => {
     const metadata = JSON.parse(String(after.at(-1)?.['metadata']));
     assert.equal(metadata['workspace'], TENANT);
     assert.equal(metadata['reason'], 'duplicate-invitation');
+    assert.equal(metadata['role'], 'member');
   });
 
   it('records a refusal entry for a role name the workspace already defines', async () => {
@@ -703,15 +704,19 @@ describe('the last-owner refusal is recorded', () => {
   });
 
   it('names the role on a create refused inside the fence', async () => {
-    // A concurrent create of the same name lands while this one sits at its
-    // fence: the fence refuses, and the entry names the role being created.
+    // The same name appears outside the fence (a seed script, a route the
+    // developer adds — the workspace version does not move) while this create
+    // sits at its fence: the in-fence re-read refuses with 'role-exists', and
+    // the entry names the role being created.
     gateNextTransaction(box, async () => {
-      const winner = await call(box, 'POST', '/roles/racer', {
-        tenant: TENANT,
-        headers: bearer(ownerToken),
-        body: { permissions: ['projects:read'] },
+      await box.db.getRepository<Record<string, unknown>>(TENANT_ROLES_ENTITY).create({
+        id: `${TENANT}:racer:projects:read`,
+        scopeType: 'tenant',
+        scopeId: TENANT,
+        role: 'racer',
+        permission: 'projects:read',
+        createdAt: 0,
       });
-      assert.equal(winner.statusCode, 201);
     });
     const before = (await failureRows()).length;
     const loser = await call(box, 'POST', '/roles/racer', {
@@ -724,6 +729,7 @@ describe('the last-owner refusal is recorded', () => {
     assert.equal(after.length, before + 1);
     assert.equal(after.at(-1)?.['action'], 'role-create');
     const metadata = JSON.parse(String(after.at(-1)?.['metadata']));
+    assert.equal(metadata['reason'], 'role-exists');
     assert.equal(metadata['role'], 'racer');
   });
 
@@ -772,6 +778,7 @@ describe('the last-owner refusal is recorded', () => {
     assert.equal(entry?.['user_id'], 'owner-1');
     const metadata = JSON.parse(String(entry?.['metadata']));
     assert.equal(metadata['reason'], 'last-owner');
+    assert.equal(metadata['role'], 'owner');
     assert.equal(metadata['workspace'], TENANT);
   });
 
@@ -789,6 +796,7 @@ describe('the last-owner refusal is recorded', () => {
     assert.equal(entry?.['user_id'], 'owner-1');
     const metadata = JSON.parse(String(entry?.['metadata']));
     assert.equal(metadata['reason'], 'last-owner');
+    assert.equal(metadata['role'], 'owner');
     assert.equal(metadata['workspace'], TENANT);
   });
 });

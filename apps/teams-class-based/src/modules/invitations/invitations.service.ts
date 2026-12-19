@@ -358,7 +358,7 @@ export class InvitationsService {
         });
       });
     } catch (error) {
-      await recordIfRefusal(refuse, error);
+      await recordIfRefusal(refuse, error, undefined, body.role);
       throw error;
     }
 
