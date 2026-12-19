@@ -191,12 +191,38 @@ three clean twins now and the other five after the gaps are fixed.
   - Each twin keeps the paths its smoke imports: `rest-api` `setu.config.ts` (`createApp()` with no
     arguments) and `src/auth/demo-token.ts`; `cqrs` `src/modules/notes/notes.client.ts`;
     `realtime-clients` `main.ts`, `driver.ts` and `src/contract.ts`.
-- **Waiting on framework fixes:** `microservices`, `mcp-tools`, `background-jobs`, `accounts` and
-  `webhooks` twins (§9). Their decorator forms are missing (shared gap notes 6–10): a request/reply
-  decorator, a batch-subscription decorator, an integration-event decorator, middleware after
-  `@Idempotent` (`plugin/decorator-plugin.ts:1755`), and per-app state in route middleware
-  (`decorators/pipeline.ts:36-47`). Building them now would mean a workaround in an example.
-  `@OnJobEvent`, `@Delay` and `@Retryable` are shown when those twins land.
+- **The other five twins (maintainer, 2026-12-20, D6–D8 option A):** the decorator gaps were fixed
+  in #630, so `microservices`, `mcp-tools`, `background-jobs`, `accounts` and `webhooks` gain twins
+  on this branch, each sharing its original's smoke byte for byte except where D7 says otherwise.
+  - `microservices-decorators`: service B's responder is `@Respond(GREETING_TOPIC)` in an ingress
+    class, registered only when `REDIS_URL` is set (no broker, no messaging ingress).
+  - `mcp-tools-decorators`: `@Controller('/items')` with `@UseGuards(requireScopes(...))`,
+    `@ValidateBody`/`@ValidateQuery`/`@ValidateParams`, `@Idempotent()`, `@McpTool(...)`. **D6 (A):**
+    two capability tokens registered per application in `setu.config.ts` — `TOOL_RATE_LIMIT`, whose
+    value keeps one limiter per `method + ctx.route` (so the limit stays per tool and reads
+    `MCP_RATE_MAX` from that application's config), and `ARCHIVE_QUOTA`, used as
+    `@UseMiddleware(ARCHIVE_QUOTA, { position: 'after-idempotency' })`. A closure built at class
+    definition would be shared by every application in one process.
+  - `background-jobs-decorators`: the import processor as `@Processor` with
+    `@OnJobEvent('progress')` and `@OnJobEvent('completed')`; the digest worker as
+    `@SubscribeBatch(IMPORT_COMPLETED_TOPIC, { maxSize: 5, maxWaitMs: 60_000 })` and `@Subscribe` for
+    the reminder and progress topics; the routes as `@Controller`s.
+  - `accounts-decorators`: the account routes as a `@Controller` with
+    `@UseMiddleware(ACCOUNTS_RATE_LIMIT)` (a token resolved per application) and `@ValidateBody`.
+  - `webhooks-decorators`: the fan-out as `@Subscription()` returning `webhookSubscription()`, the
+    delivery job as `@Processor(WEBHOOK_DELIVERY_JOB)`, the sweep as `@Every`, the routes as
+    `@Controller`s.
+  - **D7 (A):** the `microservices-decorators` smoke differs from the original in its Redis case
+    only: the responder is live from `start()` and stops with the application, so the smoke asserts
+    the reply without calling `respondToGreetings()`. A shim returning a dummy subscription would be
+    a workaround in an example.
+  - **D8 (A):** `@Delay` and `@Retryable` are not shown: none of the five originals has a one-shot
+    startup job or a retried call (webhooks deliberately never lets the queue retry), and a twin
+    mirrors its original. Both stay documented in the decorator-plugin README.
+- **Follow-ups the same fixes unblock (maintainer, 2026-12-20):** `apps/grpc-workspace` gains the
+  client interceptor and retry items through `transportPlugins({ grpc: { ... } })`, and
+  `apps/accounts` resolves its audit integrity key from the credentials file through the secrets
+  capability instead of `AUDIT_INTEGRITY_KEY` in `.env`.
 - **`setu check` gate (maintainer, 2026-12-19, options A then B):** an agent starting from an
   example runs `setu check` first, and no gate ran it over `apps/`; review found the twins and four
   changed examples failing it while every gate passed. `test/apps-layout.test.ts` runs the CLI's
@@ -369,11 +395,3 @@ both the cookie session and the refresh family; confirm no password or token rea
 - Real password sign-in in `apps/full-stack` (`app/routes/_auth/login.tsx:36-47` still says to
   replace the check). The `accounts` example shows the API; the template's login is CLI-lane work.
 - Schema-per-tenant, signed uploads, OTLP metric export and database spans (§3.3).
-- The `grpc-workspace` client interceptor and retry items (maintainer, 2026-12-18). Building them
-  found two framework gaps, each fixed on its own `fix/` branch: the default retry predicate does
-  not read a gRPC code (`packages/resilience-plugin/src/patterns/retry.ts:138`), and a member's
-  CLI-owned `src/transport/index.ts` has no sync-safe place for per-client options. The example
-  gains both items after those fixes merge.
-- The `microservices`, `mcp-tools`, `background-jobs`, `accounts` and `webhooks` twins (maintainer,
-  2026-12-19). They wait on the decorator gaps named in §3.7, each fixed on its own `fix/` branch,
-  and are added after those fixes merge.
