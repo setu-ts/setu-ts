@@ -45,8 +45,7 @@ commented or empty line assigns none), and seals three freshly generated, differ
 into `config/credentials.json`. Run it again and it changes nothing; it never overwrites an existing
 file or key line. `.env` holds the keys and is ignored by git (the `.gitignore` a downloaded project
 gets already lists it); `config/credentials.json` is sealed with AES-256-GCM, so it may be
-committed, as Rails commits its encrypted credentials. The keys must not be: keep them in your
-deployment's secret store.
+committed. The keys must not be: keep them in your deployment's secret store.
 
 If `SETU_CREDENTIALS_KEY` is lost, the sealed file cannot be opened: restore the key in `.env`, or
 delete `config/credentials.json` and run `npm run setup` again (the secrets in it are random demo

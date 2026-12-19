@@ -406,14 +406,27 @@ const SETU_CHECK_EXCEPTIONS: Readonly<
 
 /**
  * Examples that silence a `setu check` finding in `.setu-ts/check.json`, and
- * why. A silence is an exception the CLI applies, so each one is listed here
- * as well; an example that silences anything not listed fails the test.
+ * why. A silence is an exception the CLI applies, so each `.setu-ts/check.json`
+ * must equal its entry here, id and path; a bare id, which silences a finding
+ * everywhere in the project, or any entry not listed fails the test.
  */
-const SETU_CHECK_SILENCES: Readonly<Record<string, string>> = {
-  'durable-agent':
-    'setu.W006 for setu.config.ts: its DatabasePlugin is spread in from a support file, which setu check cannot see.',
-  webhooks:
-    'setu.E005 for webhooks-fetch.plugin.ts: registered by hand, because tests pass it a fake fetch.',
+const SETU_CHECK_SILENCES: Readonly<
+  Record<
+    string,
+    {
+      readonly silence: readonly { readonly id: string; readonly path: string }[];
+      readonly reason: string;
+    }
+  >
+> = {
+  'durable-agent': {
+    silence: [{ id: 'setu.W006', path: 'setu.config.ts' }],
+    reason: 'Its DatabasePlugin is spread in from a support file, which setu check cannot see.',
+  },
+  webhooks: {
+    silence: [{ id: 'setu.E005', path: 'src/plugins/webhooks-fetch.plugin.ts' }],
+    reason: 'The plugin is registered by hand, because tests pass it a fake fetch.',
+  },
 };
 
 /**
@@ -555,6 +568,35 @@ describe('example applications follow the generated layout', () => {
     }
   });
 
+  it('every workspace container passes setu check from its root', async () => {
+    // A root run checks what no member run does (the root brief and manifest),
+    // and prints one `<member>: setu check: …` summary per member.
+    expect(containers.length).toBeGreaterThan(0);
+    for (const container of containers) {
+      const { code, stdout, stderr } = await run(
+        process.execPath,
+        [
+          '--import',
+          'tsx',
+          '--import',
+          SOURCE_REGISTER,
+          'src/bin.ts',
+          'check',
+          '--dir',
+          join(APPS, container),
+        ],
+        { cwd: CLI, capture: 'file', timeoutMs: 60_000 },
+      );
+      const output = `${stdout}${stderr}`;
+      const summaries = [...output.matchAll(/setu check: (\d+) error\(s\), (\d+) warning\(s\)/g)];
+      expect(summaries.length, `apps/${container}:\n${output}`).toBeGreaterThan(0);
+      for (const summary of summaries) {
+        expect([summary[1], summary[2]], `apps/${container}:\n${output}`).toEqual(['0', '0']);
+      }
+      expect(code, `apps/${container}:\n${output}`).toBe(0);
+    }
+  }, 120_000);
+
   it('every example passes setu check, or is excepted with a reason', async () => {
     for (const name of Object.keys(SETU_CHECK_EXCEPTIONS)) expect(apps.has(name), name).toBe(true);
     const violations: string[] = [];
@@ -593,6 +635,10 @@ describe('example applications follow the generated layout', () => {
     expect(violations).toEqual([]);
     expect(noSeams.sort()).toEqual(Object.keys(NO_SEAM_EXAMPLES).sort());
     expect(silencing.sort()).toEqual(Object.keys(SETU_CHECK_SILENCES).sort());
+    for (const [name, expected] of Object.entries(SETU_CHECK_SILENCES)) {
+      const file = await readFile(join(APPS, name, '.setu-ts', 'check.json'), 'utf8');
+      expect(JSON.parse(file), name).toEqual({ silence: expected.silence });
+    }
     // The examples with a seam to check, so this test cannot pass having read none.
     expect(checked).toBeGreaterThanOrEqual(20);
   }, 300_000);

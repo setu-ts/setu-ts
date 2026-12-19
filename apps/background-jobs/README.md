@@ -17,8 +17,9 @@ message broker and the notification store are all in-process.
 
 `POST /imports` accepts three demo controls in the query string: `workMs` (how long the import
 takes), `priority` (0-9, larger runs first) and `timeoutMs` (the attempt's time limit). An optional
-`x-import-key` header names the stored object (1-64 lowercase letters, digits or dashes), so a retry
-overwrites the same object instead of adding another; without one the app mints an id.
+`x-import-key` header names the stored object (1-64 lowercase letters, digits or dashes, starting
+with a letter or digit), so a retry overwrites the same object instead of adding another; without
+one the app mints an id.
 
 ## What it shows
 
