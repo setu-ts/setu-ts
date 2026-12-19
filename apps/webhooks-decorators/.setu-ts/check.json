@@ -1,0 +1,3 @@
+{
+  "silence": [{ "id": "setu.E005", "path": "src/plugins/webhooks-fetch.plugin.ts" }]
+}
