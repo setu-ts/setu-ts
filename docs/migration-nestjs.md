@@ -807,7 +807,9 @@ HTTP authorization is accepted only when the class is listed in `controllers`, h
 handshake guards; a gRPC class is refused. Class-level `@UseGuards` and `@UseMiddleware` are
 accepted on a class listed in `controllers` whose ingress is queue, scheduler, event, messaging or
 CQRS, and on a listed gateway class with HTTP routes and handshake guards; a gRPC class is refused.
-For an inherited declaration, the declaring class is the one that must be listed.
+For an inherited declaration, the declaring class is the one that must be listed. An accepted
+class-level declaration guards the HTTP routes only; the handshake is guarded by
+`@Gateway(path, { guards })`.
 
 A `@Gateway` class is registered through `DecoratorPlugin`'s `ingress` list. A gateway class with
 class-level `@UseGuards`, `@UseMiddleware` or HTTP authorization must also be listed in

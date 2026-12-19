@@ -155,7 +155,8 @@ when the class is listed in `controllers`, has HTTP routes and handshake guards;
 refused. Class-level `@UseGuards` and `@UseMiddleware` are accepted on a class listed in
 `controllers` whose ingress is queue, scheduler, event, messaging or CQRS, and on a listed gateway
 class with HTTP routes and handshake guards; a gRPC class is refused. For an inherited declaration,
-the declaring class is the one that must be listed.
+the declaring class is the one that must be listed. An accepted class-level declaration guards the
+HTTP routes only; the handshake is guarded by `@Gateway(path, { guards })`.
 
 Register the provider plugins that a class uses (`QueuePlugin`, `SchedulerPlugin`, `EventsPlugin`,
 `MessagingPlugin`, `WebSocketPlugin`, or `CqrsPlugin`) alongside the decorator plugin:

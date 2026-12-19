@@ -707,7 +707,7 @@ describe('grpc decorators — start refusals', () => {
     // The gRPC half is refused outright, as `refuseGrpcHttpAuth` refuses
     // class-level `@Roles`: HTTP guards never reach an RPC. The class is
     // listed in `controllers` with a registered route, so the exemption for
-    // queue/scheduler/event/CQRS ingress does not reach it either.
+    // queue/scheduler/event/messaging/CQRS ingress does not reach it either.
     const { echo } = await definitions();
     @Controller('/echo-http')
     @UseGuards(async (_ctx, next) => await next())

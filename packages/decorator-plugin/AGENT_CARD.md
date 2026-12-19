@@ -28,20 +28,19 @@ Provide `CAPABILITIES.CONFIG`.
 
 ## Behaviour
 
-- `@RouteName` on one binding; `@GrpcService` classes in `ingress` with `@GrpcMethod()`;
+- `@RouteName` on one binding; `@GrpcService` classes in `ingress` with `@GrpcMethod()`; one
   `@OnMessage(name)` per event, bare fallback.
 - `@Retryable()` uses the default policy unless given overrides; no caller signal.
 - `@Params(...)` supplies one source per method argument; constructor injection uses class-level
   `@Inject(...)`; singletons take scoped services via `@Params(Service(token))`.
 - Plain returns serialize as JSON; `Ctx()` supplies the response writer, overriding shaping.
-- `enforceSchemas` and `enforceRoles` default true: missing validation warns; missing auth yields
+- `enforceSchemas` and `enforceRoles` default true: missing validation warns; no authz plugin yields
   501 on protected routes.
 - Register `McpPlugin({})` from @setu-ts/mcp-plugin for `@McpTool` discovery. Declare security or
   `@Public()`.
-- `Gateway` guards vet handshakes. Class-level HTTP auth: listed gateway with routes+guards only,
-  never gRPC. Class-level `UseGuards`/`UseMiddleware`: listed queue/scheduler/event/messaging/CQRS
-  classes or gateways with routes+guards, never gRPC; inherited declarations list the declaring
-  class.
+- `Gateway` guards vet handshakes. Gateway class-level HTTP auth: listed, with routes+guards; never
+  gRPC. Class-level `UseGuards`/`UseMiddleware`: listed queue/scheduler/event/messaging/CQRS classes
+  or gateways with routes+guards, never gRPC; inherited declarations list the declaring class.
 
 ## Other options
 

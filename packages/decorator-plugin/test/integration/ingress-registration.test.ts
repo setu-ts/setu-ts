@@ -321,6 +321,124 @@ describe('decorated non-HTTP ingress through real plugins', () => {
     }
   });
 
+  // The ingress kinds a listed class may carry with class-level `@UseGuards`:
+  // any kind that is neither a gateway nor gRPC. The docs name this set, so the
+  // test iterates it as data.
+  const listedGuardKinds: readonly {
+    readonly kind: string;
+    readonly build: (guard: () => void) => {
+      readonly target: new () => unknown;
+      readonly provider: ReturnType<typeof QueuePlugin>;
+    };
+  }[] = [
+    {
+      kind: 'queue',
+      build: (guard) => {
+        @Controller('/kind-queue')
+        @UseGuards((_ctx, next) => (guard(), next()))
+        class Target {
+          @Get('/')
+          read(): { readonly ok: boolean } {
+            return { ok: true };
+          }
+          @Processor('kind-queue-job')
+          process(): void {}
+        }
+        return { target: Target, provider: QueuePlugin({ adapter: 'memory', pollIntervalMs: 5 }) };
+      },
+    },
+    {
+      kind: 'scheduler',
+      build: (guard) => {
+        @Controller('/kind-scheduler')
+        @UseGuards((_ctx, next) => (guard(), next()))
+        class Target {
+          @Get('/')
+          read(): { readonly ok: boolean } {
+            return { ok: true };
+          }
+          @Every(3_600_000)
+          tick(): void {}
+        }
+        return { target: Target, provider: SchedulerPlugin() };
+      },
+    },
+    {
+      kind: 'event',
+      build: (guard) => {
+        @Controller('/kind-event')
+        @UseGuards((_ctx, next) => (guard(), next()))
+        class Target {
+          @Get('/')
+          read(): { readonly ok: boolean } {
+            return { ok: true };
+          }
+          @OnEvent('kind.event')
+          handle(): void {}
+        }
+        return { target: Target, provider: EventsPlugin() };
+      },
+    },
+    {
+      kind: 'messaging',
+      build: (guard) => {
+        @Controller('/kind-messaging')
+        @UseGuards((_ctx, next) => (guard(), next()))
+        class Target {
+          @Get('/')
+          read(): { readonly ok: boolean } {
+            return { ok: true };
+          }
+          @Subscribe('kind.messaging')
+          handle(): void {}
+        }
+        return { target: Target, provider: MessagingPlugin() };
+      },
+    },
+    {
+      kind: 'CQRS',
+      build: (guard) => {
+        @Controller('/kind-cqrs')
+        @UseGuards((_ctx, next) => (guard(), next()))
+        class Target {
+          @Get('/')
+          read(): { readonly ok: boolean } {
+            return { ok: true };
+          }
+          @CommandHandler('kind-command')
+          execute(): void {}
+        }
+        return { target: Target, provider: CqrsPlugin() };
+      },
+    },
+  ];
+
+  it.each(listedGuardKinds)(
+    'starts a listed $kind class with a class-level guard and runs the guard on its HTTP route',
+    async ({ kind, build }) => {
+      let guarded = 0;
+      const { target, provider } = build(() => {
+        guarded += 1;
+      });
+      const app = createApplication({
+        plugins: [
+          RuntimePlugin(),
+          provider,
+          DecoratorPlugin({ controllers: [target], ingress: [target] }),
+        ],
+      });
+      await app.start();
+      try {
+        const path = kind === 'CQRS' ? 'cqrs' : kind;
+        const response = await app.inject({ method: 'GET', url: `http://localhost/kind-${path}` });
+        expect(response.statusCode).toBe(200);
+        expect(guarded).toBe(1);
+      } finally {
+        await app.stop();
+      }
+    },
+  );
+
   it('scopes a short-circuiting ingress behavior to its decorated processor', async () => {
     const phases: string[] = [];
     class Jobs {

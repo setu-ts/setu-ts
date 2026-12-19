@@ -17852,8 +17852,9 @@ heartbeat participation. Use `@Gateway('/ws', { guards: [guard] })` to authorize
 class-level declaration is accepted on a class listed in `controllers` whose ingress is queue,
 scheduler, event, messaging or CQRS, and on a listed gateway class with HTTP routes and handshake
 guards; a gRPC class is refused. For an inherited declaration, the declaring class is the one that
-must be listed. Class-level HTTP authorization on a gateway follows the same rule, and the WebSocket
-handler methods are always checked.
+must be listed. Class-level HTTP authorization on a gateway is accepted only when the class is
+listed in `controllers`, has HTTP routes and handshake guards; it guards the HTTP routes only, never
+the handshake. The WebSocket handler methods are always checked.
 
 Optional decorator and metadata system plugin. Provides decorators as syntactic sugar over the
 kernel's programmatic API. Decorators capture metadata in a plain `MetadataStore` (no

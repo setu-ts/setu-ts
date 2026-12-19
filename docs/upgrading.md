@@ -1810,8 +1810,9 @@ Yarn 1 has no such setting.
 ### List gateway classes in `controllers`
 
 Class-level `@Roles`, `@Permissions`, `@Public`, `@RequirePolicy` and the scoped variants on a
-gateway class now refuse `start()` unless the class is listed in `controllers`. List the class
-there, or drop the declaration. For an inherited declaration, list the declaring (base) class.
+gateway class now refuse `start()` unless the class is listed in `controllers` (it also needs HTTP
+routes and `@Gateway(path, { guards })`, as before). List the class there, or drop the declaration.
+For an inherited declaration, list the declaring (base) class.
 
 ## 0.13.0
 
