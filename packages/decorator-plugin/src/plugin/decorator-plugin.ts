@@ -2124,7 +2124,7 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
       if (ingress.length > 0) {
         // `refuseHttpGuards` accepts a class-level declaration on a class
         // LISTED in the merged `controllers` list — options, `@Module`s,
-        // discovery — whose ingress is queue, scheduler, event or CQRS, and on
+        // discovery — whose ingress is queue, scheduler, event, messaging or CQRS, and on
         // a listed gateway class with HTTP routes and handshake guards; a gRPC
         // class is refused. For an inherited declaration, the declaring class
         // is the one that must be listed. Membership, not route metadata: an

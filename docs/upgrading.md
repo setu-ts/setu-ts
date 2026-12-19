@@ -1811,7 +1811,7 @@ Yarn 1 has no such setting.
 
 Class-level `@Roles`, `@Permissions`, `@Public`, `@RequirePolicy` and the scoped variants on a
 gateway class now refuse `start()` unless the class is listed in `controllers`. List the class
-there, or drop the declaration.
+there, or drop the declaration. For an inherited declaration, list the declaring (base) class.
 
 ## 0.13.0
 

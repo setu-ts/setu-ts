@@ -544,7 +544,7 @@ function classLevelPipelineRefusal(
  * exist on non-HTTP ingress. A declaration that enforces nothing is worse
  * than a refusal: the M89a class of silent no-op. A class-level declaration is
  * accepted on a class LISTED in `controllers` whose ingress is queue,
- * scheduler, event or CQRS, and on a listed gateway class with HTTP routes and
+ * scheduler, event, messaging or CQRS, and on a listed gateway class with HTTP routes and
  * handshake guards (the rule the `@Roles` check uses); a gRPC class is refused
  * outright, as `refuseGrpcHttpAuth` refuses class-level `@Roles`. For an
  * inherited declaration, the declaring class is the one that must be listed.
@@ -622,7 +622,7 @@ function refuseHttpGuards(
     }
   }
   // Class-level @UseGuards/@UseMiddleware: accepted on a class listed in
-  // `controllers` whose ingress is queue, scheduler, event or CQRS, and on a
+  // `controllers` whose ingress is queue, scheduler, event, messaging or CQRS, and on a
   // listed gateway class with HTTP routes AND handshake guards (the `@Roles`
   // rule above); a gRPC class is refused outright — HTTP guards never reach an
   // RPC (#589: a refusal for one registration list must check only that list's

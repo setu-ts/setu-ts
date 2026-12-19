@@ -28,28 +28,29 @@ Provide `CAPABILITIES.CONFIG`.
 
 ## Behaviour
 
-- `@RouteName` on one binding; `@GrpcService` classes in `ingress` with `@GrpcMethod()`; one
-  `@OnMessage(name)` per event, bare `@OnMessage` as fallback.
-- `@Retryable()` uses the default policy unless given overrides; it supplies no caller signal.
+- `@RouteName` on one binding; `@GrpcService` classes in `ingress` with `@GrpcMethod()`;
+  `@OnMessage(name)` per event, bare fallback.
+- `@Retryable()` uses the default policy unless given overrides; no caller signal.
 - `@Params(...)` supplies one source per method argument; constructor injection uses class-level
   `@Inject(...)`; singletons take scoped services via `@Params(Service(token))`.
 - Plain returns serialize as JSON; `Ctx()` supplies the response writer, overriding shaping.
-- `enforceSchemas` and `enforceRoles` default true: missing request validation warns; missing
-  authorization yields 501 on protected routes.
+- `enforceSchemas` and `enforceRoles` default true: missing validation warns; missing auth yields
+  501 on protected routes.
 - Register `McpPlugin({})` from @setu-ts/mcp-plugin for `@McpTool` discovery. Declare security or
   `@Public()`.
-- `Gateway` guards vet handshakes. Class-level HTTP auth: accepted on `controllers`-listed
-  queue/scheduler/event/CQRS classes and listed gateways with routes+guards; refused on gRPC;
-  inherited declarations need the declaring class listed.
+- `Gateway` guards vet handshakes. Class-level HTTP auth: listed gateway with routes+guards only,
+  never gRPC. Class-level `UseGuards`/`UseMiddleware`: listed queue/scheduler/event/messaging/CQRS
+  classes or gateways with routes+guards, never gRPC; inherited declarations list the declaring
+  class.
 
 ## Other options
 
 - `Body`, `Query`, `Header`, `Cookie`, `CurrentUser`, `Ctx`: `Params` argument sources.
 - `services` lists injectable classes; `modules` expands `Module` definitions; `ingress` lists
-  non-HTTP handler classes (HTTP + non-HTTP classes need both lists).
+  non-HTTP handlers (HTTP + non-HTTP classes need both lists).
 - `UseGuards`, `UseInterceptors`, `UseFilters`, `UseMiddleware` add route middleware: functions,
-  `IMiddleware` classes or capability tokens; `UseMiddleware` takes an optional
+  `IMiddleware` classes or capability tokens; `UseMiddleware` takes optional
   `{ position: 'after-idempotency' }`. `HttpCode`, `ResponseHeader`, `Redirect` shape responses.
 - `Transactional`/`Cacheable`/`CacheEvict`/`Retryable` work on plugin-built instances; other calls
   reject with `DecoratedMethodUnboundError`.
-- `autoDiscover` scans `controllersPath`; `policies` are registered before controllers.
+- `autoDiscover` scans `controllersPath`; `policies` register before controllers.

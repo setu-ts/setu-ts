@@ -1167,7 +1167,8 @@ All notable changes to this project are documented here. The format follows
 - **decorator-plugin** (#PENDING) — class-level `@Roles`, `@Permissions`, `@Public`,
   `@RequirePolicy` and the scoped variants on a gateway class not listed in `controllers` now refuse
   `start()`; before, a guarded gateway class with route metadata accepted them, and they enforced
-  nothing ([upgrade step](docs/upgrading.md#list-gateway-classes-in-controllers)).
+  nothing. For an inherited declaration, the declaring (base) class is the one to list
+  ([upgrade step](docs/upgrading.md#list-gateway-classes-in-controllers)).
 - **cli** (#PENDING) — `setu commands`, plugin commands and `setu client` load the project's dotenv
   files — the configuration's `envFilePath` paths in order, or `.env` when it declares none; none on
   Workers or on a Deno project that declares no dotenv file — before booting; a shell value wins and
