@@ -30,7 +30,12 @@ import {
   MailEventsLoggingPlugin,
   suppressionInterceptor,
 } from './src/mail/suppression.interceptor.ts';
-import { AUDIT_INTEGRITY_KEYS, AUDIT_KEY_ID, AUDIT_TABLE } from './src/audit/verify.ts';
+import {
+  AUDIT_INTEGRITY_KEYS,
+  AUDIT_KEY_ID,
+  AUDIT_TABLE,
+  auditIntegrityKeys,
+} from './src/audit/verify.ts';
 import { databaseAuditClient } from './src/audit/client.ts';
 import { registerModules } from './src/modules/index.ts';
 
@@ -126,7 +131,7 @@ export function createApp(
   // caller), because AuditPlugin takes its keys as a record when it is built.
   // A missing or short one refuses here, before an application exists.
   const auditKey = resolveAuditKey(options.auditIntegrityKey, runtime.env['AUDIT_INTEGRITY_KEY']);
-  const auditIntegrityKeys: Record<string, string> = { [AUDIT_KEY_ID]: auditKey };
+  const integrityKeys = auditIntegrityKeys(auditKey);
   const rateLimit = rateLimitMiddleware({
     windowMs: options.rateLimit?.windowMs ?? DEFAULT_RATE_LIMIT.windowMs,
     max: options.rateLimit?.max ?? DEFAULT_RATE_LIMIT.max,
@@ -203,7 +208,7 @@ export function createApp(
           table: AUDIT_TABLE,
         },
         record: { authentication: true },
-        integrity: { keys: auditIntegrityKeys, current: AUDIT_KEY_ID },
+        integrity: { keys: integrityKeys, current: AUDIT_KEY_ID },
       }),
       // Logs the mail lifecycle: sending, sent, cancelled (and failed).
       MailEventsLoggingPlugin(),
@@ -211,7 +216,7 @@ export function createApp(
   });
 
   // The same record the plugin signs under, for GET /audit/verify.
-  app.services.register(AUDIT_INTEGRITY_KEYS, auditIntegrityKeys);
+  app.services.register(AUDIT_INTEGRITY_KEYS, integrityKeys);
   // The limiter the password routes share; registered before the routes are.
   app.services.register(ACCOUNTS_RATE_LIMIT, rateLimit);
 

@@ -25,6 +25,17 @@ export const AUDIT_KEY_ID = 'audit-key';
 export const AUDIT_INTEGRITY_KEYS = createCapabilityToken('audit.integrity-keys');
 
 /**
+ * The audit integrity keys by id: the record `AuditPlugin` signs with and
+ * {@linkcode verifyAuditTrail} reads back under {@linkcode AUDIT_INTEGRITY_KEYS}.
+ *
+ * @param auditKey - The current audit key, stored under {@linkcode AUDIT_KEY_ID}
+ * @returns The key record
+ */
+export function auditIntegrityKeys(auditKey: string): Record<string, string> {
+  return { [AUDIT_KEY_ID]: auditKey };
+}
+
+/**
  * Reads every stored audit entry back through the audit storage and verifies
  * its keyed MAC with the record the audit plugin signs under.
  *
