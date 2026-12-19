@@ -24,7 +24,7 @@ that counts its reads:
   next read reloads. A blocked title answers `409 Conflict` here too, and nothing is evicted.
 - Both `POST` routes declare their body with `@ValidateBody` and a Zod schema in
   `catalogue.schemas.ts`, so `ValidationPlugin` answers `400` before the service runs when a field
-  is missing or not a string.
+  is missing, empty or not a string, and `415` to a body sent without a JSON content type.
 
 The fresh window is deliberately short (`PRODUCT_TTL_SECONDS = 0.25`) so the smoke can watch the
 stale window serve and refresh; a deployment would use a longer one.

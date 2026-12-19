@@ -28,7 +28,11 @@ import { createTestApp } from '@setu-ts/testing';
 import { createApp } from './setu.config.ts';
 import { SUPPRESSED_ADDRESS } from './src/mail/suppression.interceptor.ts';
 import { AUDIT_TABLE } from './src/audit/verify.ts';
-import { AccountsStore, createPasswordVerifier } from './src/modules/accounts/accounts.service.ts';
+import {
+  AccountsStore,
+  createPasswordVerifier,
+  createSessionStampReader,
+} from './src/modules/accounts/accounts.service.ts';
 
 /** The variable the credentials-file provider reads its key from. */
 const KEY_NAME = 'SETU_CREDENTIALS_KEY';
@@ -492,9 +496,10 @@ describe('accounts example', () => {
 
     // The session is issued with the pre-reset stamp, so its next check,
     // against the current stamp, revokes it.
-    assert.equal(accounts.stampFor(principal), '0');
+    const sessionStamp = createSessionStampReader(accounts);
+    assert.equal(sessionStamp(principal), '0');
     assert.equal(accounts.stamp('u1'), '1');
-    assert.equal(accounts.stampFor({ id: 'u1', roles: ['user'] }), '1');
+    assert.equal(sessionStamp({ id: 'u1', roles: ['user'] }), '1');
   });
 
   it('cancels mail to a suppressed address, in to and in cc', async () => {

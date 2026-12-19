@@ -1,7 +1,6 @@
 import { createApplication } from '@setu-ts/kernel';
 import type { IKernelApplication } from '@setu-ts/kernel';
 import { CAPABILITIES } from '@setu-ts/common';
-import type { IPrincipal } from '@setu-ts/common';
 import { createRuntimeServices, RuntimePlugin } from '@setu-ts/runtime';
 import { LoggerPlugin } from '@setu-ts/logger-plugin';
 import { ValidationPlugin } from '@setu-ts/validation-plugin';
@@ -25,7 +24,11 @@ import {
   ACCOUNTS_RATE_LIMIT,
   REFRESH_TOKENS,
 } from './src/modules/accounts/accounts.tokens.ts';
-import { AccountsStore, createPasswordVerifier } from './src/modules/accounts/accounts.service.ts';
+import {
+  AccountsStore,
+  createPasswordVerifier,
+  createSessionStampReader,
+} from './src/modules/accounts/accounts.service.ts';
 import {
   MailEventsLoggingPlugin,
   suppressionInterceptor,
@@ -142,10 +145,9 @@ export function createApp(
   // auth callbacks resolve the same instances.
   const accounts = new AccountsStore();
   const hasher = new PasswordHasher(runtime);
-  // One reader for cookie sessions and account flows: a reset bumps the
-  // account's version, which ends both. A principal fresh from the password
-  // verifier carries the stamp it was verified against.
-  const sessionStamp = (principal: IPrincipal): string | null => accounts.stampFor(principal);
+  // One reader for cookie sessions, refresh tokens and account flows: a reset
+  // bumps the account's version, which ends them all.
+  const sessionStamp = createSessionStampReader(accounts);
 
   const credentialsFile = {
     path: options.credentialsFile?.path ?? DEFAULT_CREDENTIALS_FILE,

@@ -9,12 +9,18 @@ import { createTodoStore } from './todos.service.ts';
 
 const createBody = validateBody(CreateTodoBody);
 
-/** Quotes one CSV field when it carries a comma, a quote, a carriage return or a line feed. */
+/**
+ * Quotes one CSV field (RFC 4180): quotes doubled, and quotes around the
+ * field. A value a spreadsheet would run as a formula (starting `=`, `+`, `-`,
+ * `@`, a tab or a carriage return) gets a leading `'`, so a title like
+ * `=HYPERLINK(…)` opens as text for whoever downloads the file.
+ */
 function csvField(value: string): string {
-  return /[",\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
+  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  return `"${safe.replaceAll('"', '""')}"`;
 }
 
-/** Renders todos as CSV: one `id,title` row per todo under a header row. */
+/** Renders todos as CSV: one `id,title` row per todo under a header row; ids are server UUIDs. */
 function csvOf(todos: readonly { id: string; title: string }[]): string {
   return ['id,title', ...todos.map((todo) => `${todo.id},${csvField(todo.title)}`)].join('\n');
 }

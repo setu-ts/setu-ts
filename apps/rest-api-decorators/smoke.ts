@@ -145,14 +145,22 @@ describe('rest-api example', () => {
     assert.ok(rows.slice(1).every((row) => /^[^,]+,/.test(row)));
   });
 
-  it('quotes a CSV field that holds a carriage return', async () => {
-    const created = await app.inject({
-      method: 'POST',
-      url: '/todos',
-      headers: authorization,
-      body: { title: 'first\rsecond' },
-    });
-    assert.equal(created.statusCode, 201);
+  it('quotes CSV titles, a carriage return included, and defuses a formula', async () => {
+    const cases = [
+      { title: 'first\rsecond', field: '"first\rsecond"' },
+      { title: '=HYPERLINK("x")', field: `"'=HYPERLINK(""x"")"` },
+    ];
+    const ids: string[] = [];
+    for (const { title } of cases) {
+      const created = await app.inject({
+        method: 'POST',
+        url: '/todos',
+        headers: authorization,
+        body: { title },
+      });
+      assert.equal(created.statusCode, 201);
+      ids.push(created.json<{ id: string }>().id);
+    }
 
     const response = await app.inject({
       method: 'GET',
@@ -160,8 +168,12 @@ describe('rest-api example', () => {
       headers: { ...authorization, accept: 'text/csv' },
     });
     assert.equal(response.statusCode, 200);
-    const id = created.json<{ id: string }>().id;
-    assert.ok((response.body ?? '').includes(`${id},"first\rsecond"`), response.body ?? undefined);
+    cases.forEach(({ field }, index) => {
+      assert.ok(
+        (response.body ?? '').includes(`${ids[index]},${field}`),
+        `${field} in ${response.body ?? ''}`,
+      );
+    });
   });
 
   it('answers an unacceptable Accept with 406 Problem Details and Vary: Accept', async () => {

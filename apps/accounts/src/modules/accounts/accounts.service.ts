@@ -200,6 +200,20 @@ export class AccountsStore implements AccountDirectory {
 }
 
 /**
+ * The `sessionStamp` reader the cookie sessions, the refresh tokens and the
+ * account flows share: a principal fresh from the password verifier carries
+ * the stamp it was verified against, any other reads the current one.
+ *
+ * @param accounts - The account directory
+ * @returns The reader `AuthPlugin` and `RefreshTokenService` take
+ */
+export function createSessionStampReader(
+  accounts: AccountsStore,
+): (principal: IPrincipal) => string | null {
+  return (principal) => accounts.stampFor(principal);
+}
+
+/**
  * The `local.verify` callback for `AuthPlugin`: checks a password against the
  * account directory.
  *
