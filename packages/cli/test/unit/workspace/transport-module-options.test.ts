@@ -29,7 +29,7 @@ import { strictlyCalledOutsideImports } from '../../../src/diagnostics/wiring.ts
 /** The rendered module's `transportPlugins`, as this test calls it. */
 interface RenderedTransportModule {
   readonly transportPlugins: (options?: {
-    readonly grpc?: Omit<GrpcPluginOptions, 'serve'>;
+    readonly grpc?: Omit<GrpcPluginOptions, 'serve' | 'basePath'>;
   }) => readonly IPlugin[];
 }
 

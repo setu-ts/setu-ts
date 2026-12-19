@@ -340,12 +340,24 @@ describe('PipelinedBroker forwards every MessageBrokerAdapter member', () => {
     const fake = createFakeAdapter();
     const wrapped = new PipelinedBroker(fake.adapter, []);
     const handler: BatchMessageHandler<string> = () => {};
+    const subscribeBatch = wrapped.subscribeBatch;
+    if (subscribeBatch === undefined) throw new Error('subscribeBatch was not forwarded');
 
-    await wrapped.subscribeBatch('orders', handler, { queue: 'workers', maxSize: 50 });
+    await subscribeBatch('orders', handler, { queue: 'workers', maxSize: 50 });
 
     expect(fake.batchSubscriptions).toHaveLength(1);
     expect(fake.batchSubscriptions[0]?.topic).toBe('orders');
     expect(fake.batchSubscriptions[0]?.options).toEqual({ queue: 'workers', maxSize: 50 });
+  });
+
+  it('exposes no subscribeBatch when the wrapped broker lacks it', () => {
+    const fake = createFakeAdapter();
+    const inner = { ...fake.adapter };
+    delete inner.subscribeBatch;
+    const wrapped = new PipelinedBroker(inner, []);
+
+    expect(wrapped.subscribeBatch).toBeUndefined();
+    expect('subscribeBatch' in wrapped).toBe(false);
   });
 
   it('is NOT exported from the package barrel', () => {
@@ -424,7 +436,9 @@ describe('PipelinedBroker composes the behaviour chain around subscribe handlers
       { message: 2, metadata: { topic: 'orders' } },
     ];
 
-    await wrapped.subscribeBatch('orders', () => {});
+    const subscribeBatch = wrapped.subscribeBatch;
+    if (subscribeBatch === undefined) throw new Error('subscribeBatch was not forwarded');
+    await subscribeBatch('orders', () => {});
     await fake.deliverBatch(batch);
 
     expect(envelopes).toHaveLength(1);
@@ -442,7 +456,9 @@ describe('PipelinedBroker composes the behaviour chain around subscribe handlers
     const wrapped = new PipelinedBroker(fake.adapter, []);
     const received: BatchMessage<number>[] = [];
 
-    await wrapped.subscribeBatch<number>('orders', (messages) => {
+    const subscribeBatch = wrapped.subscribeBatch;
+    if (subscribeBatch === undefined) throw new Error('subscribeBatch was not forwarded');
+    await subscribeBatch<number>('orders', (messages) => {
       received.push(...messages);
     });
     await fake.deliverBatch([{ message: 1, metadata: { topic: 'orders' } }]);

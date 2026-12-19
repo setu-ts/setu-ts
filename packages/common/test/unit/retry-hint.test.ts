@@ -2,10 +2,11 @@
  * The retry hint: the symbol-keyed brand through which the code that threw an
  * error tells retry predicates whether repeating the failed call can help.
  *
- * The reader is narrow on purpose — only retry predicates read it — so the
- * tests pin the two properties that keep it a channel and not a payload: the
- * brand is invisible to enumeration and serialization, and a hostile carrier
- * reads as ABSENT rather than throwing or changing value between reads.
+ * The reader is narrow on purpose — retry predicates decide from it, and the
+ * gRPC client only checks an existing hint — so the tests pin the two
+ * properties that keep it a channel and not a payload: the brand is invisible
+ * to enumeration and serialization, and a hostile carrier reads as ABSENT
+ * rather than throwing or changing value between reads.
  *
  * The cross-copy case is the reason the key is `Symbol.for` rather than
  * `Symbol()`: importing the module under a distinct URL makes Deno instantiate

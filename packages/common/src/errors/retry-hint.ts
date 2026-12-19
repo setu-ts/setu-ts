@@ -14,10 +14,11 @@
  * the brand before any status field.
  *
  * The reader is narrow ON PURPOSE. The marker is read ONLY by retry
- * predicates — `@setu-ts/resilience-plugin`'s default is its one in-repo
- * reader. It is NOT read by the kernel fallback, by `errorHandler`, or by
- * anything that builds an HTTP response: branding an error never changes what
- * a client of the application sees. An error that carries no hint keeps the
+ * predicates — `@setu-ts/resilience-plugin`'s default — and by
+ * `@setu-ts/grpc-plugin`'s client to keep an existing hint. It is NOT read by
+ * the kernel fallback, by `errorHandler`, or by anything that builds an HTTP
+ * response: branding an error never changes what a client of the application
+ * sees. An error that carries no hint keeps the
  * ordinary status-driven decision, so the brand is an addition a library can
  * make without altering any other path through the error.
  *
@@ -87,8 +88,9 @@ export interface RetryHint {
  * spread, and the error behaves exactly as it did — `instanceof`, `name`,
  * `message` and `cause` are all untouched.
  *
- * The brand is a channel for retry predicates, not a payload: nothing that
- * builds a response reads it, so branding cannot change what a client sees.
+ * The brand is a channel for retry predicates and the gRPC client's
+ * preserve-existing-hint check, not a payload: nothing that builds a response
+ * reads it, so branding cannot change what a client sees.
  *
  * @typeParam T - The error type, preserved in the return
  * @param error - The error to brand

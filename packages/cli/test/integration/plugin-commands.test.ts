@@ -270,7 +270,7 @@ describe('plugin commands against a real kernel application', () => {
     const services = createNodeRuntimeServices();
     try {
       if (services.fs === undefined) throw new Error('Node provides a filesystem');
-      const code = await runCommandsListing(parseArgs([]), {
+      const deps = {
         // The executable's process boundary wires the bounded reader; the test
         // wires it the same way, so the link is refused here too.
         fs: withRegularFileReads(services.fs),
@@ -295,9 +295,16 @@ describe('plugin commands against a real kernel application', () => {
                 ],
               }),
           }),
-      });
-      expect(code, err.text()).toBe(0);
+      };
+      const listingCode = await runCommandsListing(parseArgs([]), deps);
+      expect(listingCode, err.text()).toBe(0);
       expect(out.text()).toContain('gap5:env');
+      // Listing never runs the handler, so execute the probe command: `seen`
+      // reads the environment at handler time, where a loaded link value would
+      // be present even though listing itself never touches process.env.
+      const dispatchCode = await dispatchPluginCommand('gap5:env', parseArgs([]), deps);
+      expect(dispatchCode, err.text()).toBe(0);
+      expect(process.env['SETU_GAP5_PROBE']).toBeUndefined();
       expect(err.text()).toContain('Cannot read the dotenv file');
       expect(err.text()).toContain('it was not loaded');
       // The line names the dotenv file only: never the reader's own refusal

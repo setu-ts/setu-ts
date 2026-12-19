@@ -805,15 +805,16 @@ authorize the handshake. `@Roles`, `@Permissions`, `@RequirePolicy`, the scoped 
 `@Public` on a gateway's WebSocket handler methods fail startup. On a gateway class, class-level
 HTTP authorization is accepted only when the class is listed in `controllers`, has HTTP routes and
 handshake guards; a gRPC class is refused. Class-level `@UseGuards` and `@UseMiddleware` are
-accepted on a class listed in `controllers` whose ingress is queue, scheduler, event, messaging or
-CQRS, and on a listed gateway class with HTTP routes and handshake guards; a gRPC class is refused.
-For an inherited declaration, the declaring class is the one that must be listed. An accepted
-class-level declaration guards the HTTP routes only; the handshake is guarded by
-`@Gateway(path, { guards })`.
+accepted on a class listed in `controllers` with HTTP routes whose ingress is queue, scheduler,
+event, messaging or CQRS, and on a listed gateway class with HTTP routes and handshake guards; a
+gRPC class is refused. A listed class with no HTTP routes is refused too: the declaration would
+guard nothing. For an inherited declaration, the declaring class is the one that must be listed with
+HTTP routes. An accepted class-level declaration guards the HTTP routes only; the handshake is
+guarded by `@Gateway(path, { guards })`.
 
 A `@Gateway` class is registered through `DecoratorPlugin`'s `ingress` list. A gateway class with
 class-level `@UseGuards`, `@UseMiddleware` or HTTP authorization must also be listed in
-`controllers`; it stays registered through `ingress` as well. To broadcast, resolve
+`controllers` with HTTP routes; it stays registered through `ingress` as well. To broadcast, resolve
 `CAPABILITIES.WEBSOCKET` and use `room(name).broadcast(data, { except })`. Without decorators, pass
 the same handlers as `WebSocketPlugin({ routes: [...] })`.
 

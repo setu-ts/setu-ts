@@ -58,10 +58,12 @@ export interface TransportOptions {
   /**
    * `GrpcPlugin` options merged over the generated ones: `clientInterceptors`,
    * `interceptors`, per-target `clients` entries (for example
-   * `clients: { <target>: { interceptors: [...] } }`) and the rest. `serve` is
-   * not accepted: `setu workspace rpc` owns it.
+   * `clients: { <target>: { interceptors: [...] } }`) and the rest. Neither
+   * `serve` nor `basePath` is among the accepted options: `setu workspace rpc`
+   * owns whether a member serves, and the generated exemptions and callers
+   * assume the root path.
    */
-  readonly grpc?: Omit<GrpcPluginOptions, 'serve'>;
+  readonly grpc?: Omit<GrpcPluginOptions, 'serve' | 'basePath'>;
 }
 
 /**
@@ -71,7 +73,9 @@ export interface TransportOptions {
  * so pass them from this member's config instead, where sync never changes
  * them, through the `grpc` option —
  * `...transportPlugins({ grpc: { clientInterceptors: [log] } })` —
- * and `serve` is not among them: `setu workspace rpc` owns it.
+ * and neither `serve` nor `basePath` is among the accepted options:
+ * `setu workspace rpc` owns whether a member serves, and the generated
+ * exemptions and callers assume the root path.
  *
  * @param options - What this member's config adds to the generated `GrpcPlugin` options
  * @returns The plugins to register

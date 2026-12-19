@@ -86,10 +86,11 @@ OpenAPI capability after init/bootstrap, and stops in a `finally`. Before it loa
 configuration, `setu` loads the project's dotenv files — the paths `envFilePath` declares, in order,
 or `.env` when it declares none; none on Workers, whose `.dev.vars` Wrangler owns, and none on Deno
 when the configuration declares no dotenv file — so a value kept in them reaches the boot, and a
-variable already set in the shell wins over every file. Startup hooks run, so a database connects or
-a scheduler may start jobs. A shutdown failure warns without changing the outcome. OpenApiPlugin
-must be registered (already true for REST scaffolds); absent capability gets guidance to
-`setu add openapi` or `--input`.
+variable already set in the shell wins over every file. On Bun it reads only those files, without
+the `.env.local`/`.env.<NODE_ENV>` auto-loading or `${VAR}` expansion Bun's own start applies.
+Startup hooks run, so a database connects or a scheduler may start jobs. A shutdown failure warns
+without changing the outcome. OpenApiPlugin must be registered (already true for REST scaffolds);
+absent capability gets guidance to `setu add openapi` or `--input`.
 
 `--input` never loads the application. It accepts JSON files relative to the **CWD**, independent of
 `--dir`, or HTTP(S) URLs fetched with `accept: application/json`, a 30-second timeout, and no
@@ -182,11 +183,12 @@ bootstrap hooks do run, so a database plugin connects and teardown is unconditio
 imports the configuration, `setu` loads the project's dotenv files — the paths `envFilePath`
 declares, in order, or `.env` when it declares none; none on Workers, whose `.dev.vars` Wrangler
 owns, and none on Deno when the configuration declares no dotenv file — so a value kept in them
-reaches the command, and a variable already set in the shell wins over every file. A dotenv file the
-CLI's bounded regular-file reader cannot read as text — a symbolic link, a file over 1 MiB, bytes
-that are not UTF-8 — is named once on stderr and not loaded, and the command continues without it
-(`setu client` loads the same files under the same rule); a filesystem failure, a permission error
-for one, still fails it:
+reaches the command, and a variable already set in the shell wins over every file. On Bun only those
+files load: the command does not read `.env.local`/`.env.<NODE_ENV>` or expand `${VAR}` as Bun's own
+start does. A dotenv file the CLI's bounded regular-file reader cannot read as text — a symbolic
+link, a file over 1 MiB, bytes that are not UTF-8 — is named once on stderr and not loaded, and the
+command continues without it (`setu client` loads the same files under the same rule); a filesystem
+failure, a permission error for one, still fails it:
 
 ```bash
 setu commands          # list what this project's plugins provide

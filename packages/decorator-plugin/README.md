@@ -252,12 +252,13 @@ heartbeat participation. Use `@Gateway('/ws', { guards: [guard] })` to authorize
 `@Roles`, `@Permissions`, `@RequirePolicy`, `@ScopedRoles`, `@ScopedPermissions` and method-level
 `@Public` declarations on gateways fail registration; use handshake guards instead. `@UseGuards` and
 `@UseMiddleware` (both bands) are refused on non-HTTP ingress: a method-level declaration always. A
-class-level declaration is accepted on a class listed in `controllers` whose ingress is queue,
-scheduler, event, messaging or CQRS, and on a listed gateway class with HTTP routes and handshake
-guards; a gRPC class is refused. For an inherited declaration, the declaring class is the one that
-must be listed. Class-level HTTP authorization on a gateway is accepted only when the class is
-listed in `controllers`, has HTTP routes and handshake guards; it guards the HTTP routes only, never
-the handshake. The WebSocket handler methods are always checked.
+class-level declaration is accepted on a class listed in `controllers` with HTTP routes whose
+ingress is queue, scheduler, event, messaging or CQRS, and on a listed gateway class with HTTP
+routes and handshake guards; a gRPC class is refused. A listed class with no HTTP routes is refused
+too: the declaration would guard nothing. For an inherited declaration, the declaring class is the
+one that must be listed with HTTP routes. Class-level HTTP authorization on a gateway is accepted
+only when the class is listed in `controllers`, has HTTP routes and handshake guards; it guards the
+HTTP routes only, never the handshake. The WebSocket handler methods are always checked.
 
 ### Job event handlers
 

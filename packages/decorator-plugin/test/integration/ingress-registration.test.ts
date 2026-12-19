@@ -1,6 +1,6 @@
 import { denoBinary, run as runProcess } from '../../../../test/node-helpers.ts';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { CAPABILITIES } from '@setu-ts/common';
+import { BatchConsumptionUnsupportedError, CAPABILITIES } from '@setu-ts/common';
 import type {
   ICommandBus,
   IEventBus,
@@ -28,6 +28,7 @@ import {
   Processor,
   QueryHandler,
   Subscribe,
+  SubscribeBatch,
   UseGuards,
   UseIngressBehaviors,
   UseMiddleware,
@@ -146,6 +147,39 @@ describe('decorated non-HTTP ingress through real plugins', () => {
     await Promise.resolve();
     expect(received).toEqual(['user-1']);
     await app.stop();
+  });
+
+  it('refuses @SubscribeBatch through a real custom broker that omits it', async () => {
+    class Ingest {
+      @SubscribeBatch('ingest.events')
+      handle(_messages: readonly unknown[]): void {}
+    }
+    const customBroker: IMessageBroker = {
+      connect: () => Promise.resolve(),
+      disconnect: () => Promise.resolve(),
+      publish: () => Promise.resolve(),
+      subscribe: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
+      request: () => Promise.resolve(null as never),
+      respond: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
+    };
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        MessagingPlugin({ broker: 'custom', instance: customBroker }),
+        DecoratorPlugin({ ingress: [Ingest] }),
+      ],
+    });
+    try {
+      await expect(app.start()).rejects.toMatchObject({
+        name: BatchConsumptionUnsupportedError.name,
+        broker: 'configured',
+        message:
+          'The configured broker does not implement subscribeBatch; subscribe per message instead',
+      });
+    } finally {
+      await app.stop();
+    }
   });
 
   it('delivers a real memory-queue job to an @Processor method', async () => {
@@ -316,6 +350,57 @@ describe('decorated non-HTTP ingress through real plugins', () => {
       await queue.add('mixed-job', { id: 'job-1' });
       await until(() => received.length === 1, 'the decorated queue processor');
       expect(received).toEqual(['job-1']);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('refuses class-level @UseGuards on a listed class whose @Controller has no HTTP routes', async () => {
+    @Controller('/listed-no-routes')
+    @UseGuards((_ctx, next) => next())
+    class Listed {
+      @Subscribe('listed.no-routes')
+      handle(): void {}
+    }
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        MessagingPlugin(),
+        DecoratorPlugin({ controllers: [Listed], ingress: [Listed] }),
+      ],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow(
+        'Listed uses @UseGuards with non-HTTP ingress. Listed registers no HTTP routes, so the ' +
+          'class-level declaration would guard nothing. Use @UseIngressBehaviors or ' +
+          '@UsePipelineBehaviors for the handler kind instead, or register HTTP routes on the class.',
+      );
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('refuses class-level @UseGuards on a listed class with no @Controller', async () => {
+    @UseGuards((_ctx, next) => next())
+    class Listed {
+      @Subscribe('listed.no-controller')
+      handle(): void {}
+    }
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        MessagingPlugin(),
+        DecoratorPlugin({ controllers: [Listed], ingress: [Listed] }),
+      ],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow(
+        'Listed uses @UseGuards with non-HTTP ingress. Listed registers no HTTP routes, so the ' +
+          'class-level declaration would guard nothing. Use @UseIngressBehaviors or ' +
+          '@UsePipelineBehaviors for the handler kind instead, or register HTTP routes on the class.',
+      );
     } finally {
       await app.stop();
     }

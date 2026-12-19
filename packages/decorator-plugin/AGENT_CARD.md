@@ -39,8 +39,8 @@ Provide `CAPABILITIES.CONFIG`.
 - Register `McpPlugin({})` from @setu-ts/mcp-plugin for `@McpTool` discovery. Declare security or
   `@Public()`.
 - `Gateway` guards vet handshakes. Gateway class-level HTTP auth: listed, with routes+guards; never
-  gRPC. Class-level `UseGuards`/`UseMiddleware`: listed queue/scheduler/event/messaging/CQRS classes
-  or gateways with routes+guards, never gRPC; inherited declarations list the declaring class.
+  gRPC. Class-level `UseGuards`/`UseMiddleware`: listed, routed queue/scheduler/event/messaging/CQRS
+  classes or gateways with routes+guards, never gRPC; inherited ones name the declaring class.
 
 ## Other options
 

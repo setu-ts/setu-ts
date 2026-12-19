@@ -130,7 +130,9 @@ describe('TracedBroker', () => {
     const host = createFakeTracerHost();
     const broker = new TracedBroker(inner, new TelemetryService(host), 'memory');
 
-    await broker.subscribeBatch('orders', () => {});
+    const subscribeBatch = broker.subscribeBatch;
+    if (subscribeBatch === undefined) throw new Error('subscribeBatch was not forwarded');
+    await subscribeBatch('orders', () => {});
     const firstTraceId = 'a'.repeat(32);
     const secondTraceId = 'c'.repeat(32);
     await batchDelivery?.([
@@ -196,7 +198,9 @@ describe('TracedBroker', () => {
     const host = createFakeTracerHost();
     const broker = new TracedBroker(inner, new TelemetryService(host), 'memory');
 
-    await broker.subscribeBatch('orders', () => {});
+    const subscribeBatch = broker.subscribeBatch;
+    if (subscribeBatch === undefined) throw new Error('subscribeBatch was not forwarded');
+    await subscribeBatch('orders', () => {});
     // One message with NO headers member, one with empty headers: neither
     // propagates, so the span roots with no links.
     await batchDelivery?.([
@@ -613,5 +617,37 @@ describe('TracedBroker branch coverage', () => {
     await expect(broker.publish('orders', { id: 1 })).rejects.toThrow('transport down');
     expect(host.recordedSpans[0]?.status).toBe('error');
     expect(host.recordedSpans[0]?.ended).toBe(true);
+  });
+
+  it('exposes no subscribeBatch when the wrapped broker lacks it', () => {
+    const inner: MessageBrokerAdapter = {
+      connect: async () => {},
+      disconnect: async () => {},
+      isReady: () => true,
+      reachability: () => Promise.resolve(true),
+      isHealthy: () => Promise.resolve(true),
+      publish: async () => {},
+      publishWithHeaders: async () => {},
+      subscribe: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
+      subscribeWithHeaders: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
+      request: <TReq, TRes>(_topic: string, _message: TReq, _options?: RequestOptions) =>
+        Promise.resolve(undefined as TRes),
+      requestWithHeaders: <TReq, TRes>(
+        _topic: string,
+        _message: TReq,
+        _headers: Readonly<Record<string, string>>,
+        _options?: RequestOptions,
+      ) => Promise.resolve(undefined as TRes),
+      respond: <TReq, TRes>(
+        _topic: string,
+        _handler: RequestHandler<TReq, TRes>,
+        _options?: SubscribeOptions,
+      ): Promise<ISubscription> => Promise.resolve({ unsubscribe: async () => {} }),
+    };
+    const host = createFakeTracerHost();
+    const broker = new TracedBroker(inner, new TelemetryService(host), 'custom');
+
+    expect(broker.subscribeBatch).toBeUndefined();
+    expect('subscribeBatch' in broker).toBe(false);
   });
 });

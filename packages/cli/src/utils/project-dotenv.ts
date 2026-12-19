@@ -9,7 +9,10 @@
  * `setu credentials init` writes there, for one — was missing from every
  * plugin command. This module reads those files before the config module is
  * imported, so the configuration and every plugin read the values from the
- * environment as they do at startup.
+ * environment. On Node it uses the same parser and precedence as the start
+ * scripts. On Bun it reads only the declared files or `.env`, and does not
+ * apply the `.env.local`/`.env.<NODE_ENV>` loading or `${VAR}` expansion that
+ * Bun's own start does.
  *
  * Which files are read is the configuration's own declaration, read with the
  * parser the scaffolding already uses (`envFileDeclaration`) — never a second
@@ -105,9 +108,12 @@ function cannotReadDotenvFile(path: string): string {
  * Reads the project's dotenv files into the process environment.
  *
  * Called before the config module is imported, so the declaration read from
- * the configuration text and every value assigned reach the application as
- * they do when the generated start scripts run. A variable already set in the
- * environment is never overwritten: the shell wins, on every runtime.
+ * the configuration text and every value assigned reach the application. On
+ * Node this is the same `parseEnv` grammar and precedence as the generated
+ * start scripts; on Bun it reads only the declared files or `.env` and does
+ * not apply `.env.local`/`.env.<NODE_ENV>` loading or `${VAR}` expansion. A
+ * variable already set in the environment is never overwritten: the shell
+ * wins, on every runtime.
  *
  * @param deps - Filesystem, error sink, and the environment the values land in
  * @param dir - The project root (absolute)
@@ -150,9 +156,10 @@ export async function loadProjectDotenv(
     deps.error(cannotReadDeclaration(configPath));
     return;
   }
-  // The declared files in the declared order; otherwise the convention the
-  // generated start scripts use — `.env` on Node and Bun, and nothing on Deno,
-  // whose generated projects declare no dotenv file to fall back on.
+  // The declared files in the declared order; otherwise `.env` on Node and
+  // Bun, and nothing on Deno, whose generated projects declare no dotenv file
+  // to fall back on. On Bun this reads only that file, not the `.env.local` or
+  // `.env.<NODE_ENV>` files or `${VAR}` expansion Bun applies.
   const files = declared?.kind === 'paths' ? declared.paths : runtime === 'deno' ? [] : ['.env'];
 
   const env = deps.env ?? process.env;

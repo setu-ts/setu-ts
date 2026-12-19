@@ -217,17 +217,19 @@ const billing = grpcClient(app.services, BillingService, 'billing');
   429, a 5xx always) makes `Unknown`, `DeadlineExceeded`, `ResourceExhausted`, `Unimplemented`,
   `Internal`, `Unavailable` and `DataLoss` retryable, and `Canceled`, `InvalidArgument`, `NotFound`,
   `AlreadyExists`, `PermissionDenied`, `FailedPrecondition`, `Aborted`, `OutOfRange` and
-  `Unauthenticated` not. A code outside the sixteen reads retryable. The table is about ANSWERS, so
-  it decides only for wire errors: a fault the server never answered — a connection reset arriving
-  as `Aborted`, a peer stream cancel as `Canceled` — stays unmarked and keeps the answer an unmarked
-  error always gets: the retry repeats it. The client's own known-final refusals are marked
-  `retryable: false`: the closed client, the excessive-load refusal (the call was not resent), and
-  the send-side caller faults (`writeMaxBytes`, binary serialization, a refused header list). An
-  error already carrying a hint keeps it; a non-Connect rejection passes through unmarked; a frozen
-  error is rethrown unmarked; a call whose caller signal aborted is not marked by the call's own
-  marking — the closed-client refusal is the one exception, carrying `retryable: false` from birth,
-  before that guard; and errors raised mid-stream — after a server-streaming call opened — are not
-  marked: only the call's own promise rejection is.
+  `Unauthenticated` not. A code outside the sixteen reads retryable. A server's wire
+  `ResourceExhausted` for a request over its `readMaxBytes` is marked retryable by the same table;
+  keep a retried request under the server's size limit, as shrinking it is the caller's to do. The
+  table is about ANSWERS, so it decides only for wire errors: a fault the server never answered — a
+  connection reset arriving as `Aborted`, a peer stream cancel as `Canceled` — stays unmarked and
+  keeps the answer an unmarked error always gets: the retry repeats it. The client's own known-final
+  refusals are marked `retryable: false`: the closed client, the excessive-load refusal (the call
+  was not resent), and the send-side caller faults (`writeMaxBytes`, binary serialization, a refused
+  header list). An error already carrying a hint keeps it; a non-Connect rejection passes through
+  unmarked; a frozen error is rethrown unmarked; a call whose caller signal aborted is not marked by
+  the call's own marking — the closed-client refusal is the one exception, carrying
+  `retryable: false` from birth, before that guard; and errors raised mid-stream — after a
+  server-streaming call opened — are not marked: only the call's own promise rejection is.
 - **Runtimes.** Node and Bun. On Cloudflare Workers `grpcClient()` throws a `TypeError` where it is
   called: connect-node loads there, but `workerd` implements no `node:http2` client, and an HTTP/1.1
   call hangs until its deadline (measured on `workerd`). **Not on Deno yet:** Deno's own Node-style

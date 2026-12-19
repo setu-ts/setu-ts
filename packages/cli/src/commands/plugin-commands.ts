@@ -95,10 +95,12 @@ export interface PluginCommandDependencies {
  * Boots the project's application, hands it to `use`, and always
  * tears down.
  *
- * The project's dotenv files are loaded before the config module is imported,
- * as the generated start scripts do before the app boots: a value kept in the
- * project's dotenv file reaches the configuration and every plugin, and a
- * variable already set in the shell wins over every file.
+ * The project's dotenv files are loaded before the config module is imported
+ * through `loadProjectDotenv`: a value kept in the project's dotenv file
+ * reaches the configuration and every plugin, and a variable already set in
+ * the shell wins over every file. On Bun only the declared files or `.env`
+ * load — not `.env.local`/`.env.<NODE_ENV>` or `${VAR}` expansion Bun's own
+ * `start` applies.
  *
  * `start()` is called with NO port: the kernel skips `listen` when none is
  * given, so discovery binds no socket. It does still run every plugin's init
@@ -130,9 +132,10 @@ export async function withStartedApp<T>(
   const refusal = await denoInstallRefusal(deps.fs, dir);
   if (refusal !== undefined) throw new Error(refusal);
   // The generated start scripts load the project's dotenv file before the app
-  // boots; this boot does not run them, so the same files are loaded here —
-  // before the config module is imported — and every plugin reads the values
-  // from the environment, as it does at startup. A shell value wins.
+  // boots; this boot does not run them, so `loadProjectDotenv` loads the same
+  // files here — before the config module is imported. On Bun it reads only
+  // the declared files or `.env`, not `.env.local`/`.env.<NODE_ENV>` or
+  // `${VAR}` expansion. A shell value wins.
   await loadProjectDotenv(deps, dir, config);
   const app = await awaitInterruptibly(
     () => loadApp(dir, config, deps.loadApp, purpose),

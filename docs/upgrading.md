@@ -79,17 +79,24 @@ Replace unknown `backoff` values with `'fixed'` to keep the previous fixed waits
 
 ### Expect canonical base64url in verified tokens (`base64url`)
 
-**Who:** applications verifying outside-issuer JWTs, replaying tokens another system wrote, or
-resolving tenants from JWT payloads.
+**Who:** applications verifying outside-issuer JWTs, replaying tokens issued elsewhere, resolving
+tenants from JWT payloads, or receiving padded passkey/WebAuthn ceremony fields.
 
-- A signed value, every JWT segment (header, payload and signature — own `JwtService`, outside
-  issuers and `jwt.decode()` alike), refresh tokens and a session cookie segment now decode as
-  CANONICAL base64url only: the alphabet `A-Z a-z 0-9 - _`, no `+`, `/` or `=` padding, spare bits
-  zero. Any other spelling is refused like a tampered token: `signed.verify` answers `malformed`,
-  JWT verification rejects, a reset link answers `invalid`, a cookie yields an empty session.
-- An outside issuer that pads its signatures (`=`) must stop; tokens Setu minted keep verifying. A
-  padded payload segment makes `jwt.decode()` answer `null`, so the multi-tenancy `JwtResolver`
-  resolves none.
+- Signed values, every verified JWT segment, refresh tokens, session cookie segments and
+  passkey/WebAuthn fields (`clientDataJSON`, `attestationObject`, `authenticatorData`, `signature`)
+  decode as canonical base64url only: alphabet `A-Z a-z 0-9 - _`, no `+`, `/` or `=` padding, spare
+  bits zero. Other spellings are refused like tampering: `signed.verify` answers `malformed`, JWT
+  verification rejects, a reset link answers `invalid`, a cookie yields an empty session.
+- Outside issuers and passkey clients must stop padding base64url fields (`=`); Setu-minted tokens
+  keep verifying. `jwt.decode()` reads only the payload segment and answers `null` for non-canonical
+  payloads, so `JwtResolver` resolves no tenant; verification checks every segment canonically.
+
+### Narrow `MiddlewareLike` before calling it
+
+**Who:** code that consumes a `MiddlewareLike` value as a callable middleware function.
+
+- Check for a capability token (`typeof value === 'string'`) before calling it; `MiddlewareLike` now
+  includes `CapabilityToken`. Decorator callers pass tokens without changing anything.
 
 ### Split gateway handlers by event name (`@OnMessage`)
 

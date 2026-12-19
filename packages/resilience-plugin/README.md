@@ -108,14 +108,16 @@ jitter and must be within the timer limit (2,147,483,647 ms). A full-jitter wait
 of milliseconds and never exceeds the cap.
 
 The default predicate reads a retry hint first (`retryHintOf` in `@setu-ts/common`): an error
-branded with one — `@setu-ts/grpc-plugin`'s clients brand every Connect error a unary call, or the
-opening of a streaming call, rejects with — is retried exactly when its `retryable` says so, before
-any status field is read. Without a hint, the predicate skips 4xx failures except 408, 425 and 429,
-retries a 5xx, and retries anything carrying no status at all; the `common` status hint gets the
-same 4xx rule. Set `retryOn: () => true` to restore retrying those failures. A throwing predicate
-ends the sequence with its own error. A caller abort ends retries. Invalid backoff, jitter, cap or
-predicate values raise `RangeError`. A retry object in `wrap` merges over `defaultRetry`. Without a
-default, supply `limit` and `delay`; omitted backoff then means fixed.
+branded with one — `@setu-ts/grpc-plugin`'s clients brand a server's gRPC answer (a wire error) from
+its code and their own known-final refusals on a unary call, or the opening of a streaming call;
+resets, peer cancels, discovery failures and caller aborts stay unmarked — is retried exactly when
+its `retryable` says so, before any status field is read. Without a hint, the predicate skips 4xx
+failures except 408, 425 and 429, retries a 5xx, and retries anything carrying no status at all; the
+`common` status hint gets the same 4xx rule. Set `retryOn: () => true` to restore retrying those
+failures. A throwing predicate ends the sequence with its own error. A caller abort ends retries.
+Invalid backoff, jitter, cap or predicate values raise `RangeError`. A retry object in `wrap` merges
+over `defaultRetry`. Without a default, supply `limit` and `delay`; omitted backoff then means
+fixed.
 
 ## Exports
 

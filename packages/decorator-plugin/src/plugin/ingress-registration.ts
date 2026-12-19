@@ -560,15 +560,17 @@ function gatewayRefusalCause(
  * that refused it: `grpc` (HTTP guards never reach an RPC), `gateway` (the
  * declaration guards HTTP routes only, and this gateway class is unlisted,
  * has no HTTP routes, or has no handshake guards to pair it with — the cause
- * sentence names which), or `unlisted` (the declaring class is not registered
- * as a controller, so its routes — and with them the declaration — never
+ * sentence names which), `unlisted` (the declaring class is not registered as
+ * a controller, so its routes — and with them the declaration — never
  * register; a class that carries route metadata hears the listing remedy,
- * which names the declaring class for an inherited declaration).
+ * which names the declaring class for an inherited declaration), or
+ * `no-routes` (the declaring class is listed in `controllers` but registers no
+ * HTTP routes, so the declaration would guard nothing).
  */
 function classLevelPipelineRefusal(
   label: string,
   decorator: '@UseGuards' | '@UseMiddleware',
-  rule: 'grpc' | 'gateway' | 'unlisted',
+  rule: 'grpc' | 'gateway' | 'unlisted' | 'no-routes',
   hasRoutes: boolean,
   listingSubject: string,
   gatewayCause: string,
@@ -597,6 +599,13 @@ function classLevelPipelineRefusal(
           : '') +
         '.'
       );
+    case 'no-routes':
+      return (
+        `${label} uses ${decorator} with non-HTTP ingress. ${label} registers no HTTP ` +
+        'routes, so the class-level declaration would guard nothing. Use ' +
+        '@UseIngressBehaviors or @UsePipelineBehaviors for the handler kind instead, or ' +
+        'register HTTP routes on the class.'
+      );
   }
   const unreachable: never = rule;
   throw new Error(`Unreachable class-level refusal rule: ${String(unreachable)}`);
@@ -607,11 +616,12 @@ function classLevelPipelineRefusal(
  * `@UseMiddleware` middleware, in either band — whose request context cannot
  * exist on non-HTTP ingress. A declaration that enforces nothing is worse
  * than a refusal: the M89a class of silent no-op. A class-level declaration is
- * accepted on a class LISTED in `controllers` whose ingress is queue,
- * scheduler, event, messaging or CQRS, and on a listed gateway class with HTTP routes and
- * handshake guards (the rule the `@Roles` check uses); a gRPC class is refused
- * outright, as `refuseGrpcHttpAuth` refuses class-level `@Roles`. For an
- * inherited declaration, the declaring class is the one that must be listed.
+ * accepted on a class LISTED in `controllers` with HTTP routes whose ingress
+ * is queue, scheduler, event, messaging or CQRS, and on a listed gateway class
+ * with HTTP routes and handshake guards (the rule the `@Roles` check uses); a
+ * gRPC class is refused outright, as `refuseGrpcHttpAuth` refuses class-level
+ * `@Roles`. For an inherited declaration, the declaring class is the one that
+ * must be listed in `controllers` with HTTP routes.
  */
 function refuseHttpGuards(
   target: Constructor,
@@ -628,13 +638,13 @@ function refuseHttpGuards(
   // An inherited declaration names the class that declares it.
   const label =
     owner === target ? className(target) : `${className(target)} (declared on ${className(owner)})`;
-  // The exemption keys on the DECLARING class's listing: an undecorated
-  // subclass listed in `controllers` is never a working controller
-  // (`registerController` reads the class's OWN controller record, so Sub
-  // registers no routes), and its base's class-level declaration enforces
-  // nothing through it — the base's listing is what makes the declaration
-  // enforce. Membership, never route metadata: an ingress-only class with
-  // @Get methods has route metadata but registers no routes.
+  // The exemption requires BOTH the declaring class's listing and registered
+  // HTTP routes: an undecorated subclass listed in `controllers` is never a
+  // working controller (`registerController` reads the class's OWN controller
+  // record, so Sub registers no routes), an ingress-only class with @Get
+  // methods has route metadata but registers no routes, and a listed class
+  // with no route methods registers zero routes — in each case its base's or
+  // its own class-level declaration enforces nothing.
   const listed = inControllers.has(owner);
   const routesRegistered = metadataStore.getRoutesFor(target).length > 0;
   const grpc = entries.some(isGrpcServiceEntry) || entries.some(isGrpcMethodEntry);
@@ -686,15 +696,16 @@ function refuseHttpGuards(
     }
   }
   // Class-level @UseGuards/@UseMiddleware: accepted on a class listed in
-  // `controllers` whose ingress is queue, scheduler, event, messaging or CQRS, and on a
-  // listed gateway class with HTTP routes AND handshake guards (the `@Roles`
-  // rule above); a gRPC class is refused outright — HTTP guards never reach an
-  // RPC (#589: a refusal for one registration list must check only that list's
-  // declarations on a class that declares both). For an inherited declaration,
-  // the declaring class is the one that must be listed. The method-level
-  // refusals below stay: an ingress handler method's declarations cannot reach
-  // an HTTP route's chain.
-  let refusedRule: 'grpc' | 'gateway' | 'unlisted' | undefined;
+  // `controllers` with HTTP routes whose ingress is queue, scheduler, event,
+  // messaging or CQRS, and on a listed gateway class with HTTP routes AND
+  // handshake guards (the `@Roles` rule above); a gRPC class is refused
+  // outright — HTTP guards never reach an RPC (#589: a refusal for one
+  // registration list must check only that list's declarations on a class that
+  // declares both). For an inherited declaration, the declaring class is the
+  // one that must be listed in `controllers` with HTTP routes. The
+  // method-level refusals below stay: an ingress handler method's declarations
+  // cannot reach an HTTP route's chain.
+  let refusedRule: 'grpc' | 'gateway' | 'unlisted' | 'no-routes' | undefined;
   if (grpc) {
     refusedRule = 'grpc';
   } else if (gatewayEntry !== undefined) {
@@ -703,6 +714,8 @@ function refuseHttpGuards(
     }
   } else if (!listed) {
     refusedRule = 'unlisted';
+  } else if (!routesRegistered) {
+    refusedRule = 'no-routes';
   }
   if (refusedRule !== undefined) {
     if ((classRecord?.guards.length ?? 0) > 0) {
@@ -1055,7 +1068,7 @@ async function resolveSubscriptionDefinition(
  * and every call uses the public service interface registered under its
  * capability. `inControllers` is the merged `controllers` list as a set:
  * `refuseHttpGuards` exempts a class-level declaration only for a class listed
- * there, never for route metadata alone.
+ * there with HTTP routes, never for route metadata alone.
  */
 export async function registerIngresses(
   ctx: IPluginContext,

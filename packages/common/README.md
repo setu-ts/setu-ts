@@ -131,12 +131,14 @@ identity.
 help, and `retryHintOf(error)` reads the brand back (`RETRY_HINT` is its `Symbol.for` key,
 `RetryHint` the shape). It is the retry counterpart of `withHttpStatusHint`: the status hint decides
 how an error is ANSWERED, the retry hint how it may be REPEATED. The reader is narrow on purpose —
-retry predicates only (`@setu-ts/resilience-plugin`'s default reads it first, before any status
-field); the kernel fallback and `errorHandler` never look at it, so branding an error never changes
-the HTTP response a client sees. A malformed or hostile brand reads as absent, and the answer is a
-frozen snapshot. `@setu-ts/grpc-plugin`'s clients brand every Connect error a unary call, or the
-opening of a streaming call, rejects with, so the default retry predicate can tell a transient
-`UNAVAILABLE` from a permanent `NOT_FOUND` without knowing gRPC's code table.
+retry predicates and the gRPC client's preserve-existing-hint check (`@setu-ts/resilience-plugin`'s
+default reads it first, before any status field); the kernel fallback and `errorHandler` never look
+at it, so branding an error never changes the HTTP response a client sees. A malformed or hostile
+brand reads as absent, and the answer is a frozen snapshot. `@setu-ts/grpc-plugin`'s clients brand a
+server's gRPC answer (a wire error) from its code and their own known-final refusals on a unary
+call, or the opening of a streaming call; resets, peer cancels, discovery failures and caller aborts
+stay unmarked. The default retry predicate can then tell a transient `UNAVAILABLE` from a permanent
+`NOT_FOUND` without knowing gRPC's code table.
 
 ## Usage
 

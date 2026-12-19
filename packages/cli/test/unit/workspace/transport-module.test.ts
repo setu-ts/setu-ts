@@ -213,11 +213,25 @@ describe('the transport module', () => {
   it('serves gRPC at the root — no basePath — and exempts what it serves only', () => {
     const grpc = renderTransportModule(input({ host: 'app-factory', rpc: 'grpc' }));
     expect(grpc).toContain('  return [GrpcPlugin({ ...options.grpc })];');
-    expect(grpc).not.toContain('basePath');
     expect(grpc).not.toContain('mounted under');
     const http = renderTransportModule(input({ host: 'app-factory' }));
     expect(http).not.toContain('GrpcPlugin(');
     expect(http).toContain('export function csrfExclusions(): readonly RegExp[] {\n  return [];');
+  });
+
+  it('omits serve and basePath from the config grpc option on serving and calling-only members', () => {
+    for (const value of [
+      input({ rpc: 'grpc' }),
+      input({ host: 'app-factory', rpc: 'grpc' }),
+      input({ grpcTargets: ['billing'] }),
+      input({ host: 'app-factory', grpcTargets: ['billing'] }),
+    ]) {
+      const module = renderTransportModule(value);
+      expect(module).toContain("readonly grpc?: Omit<GrpcPluginOptions, 'serve' | 'basePath'>;");
+      expect(module.replace(/\s+/gu, ' ')).toMatch(
+        /neither `serve` nor `basePath` is among the accepted options/iu,
+      );
+    }
   });
 
   it('sends a custom proto package exclusion to the config, which sync does not rewrite', () => {
@@ -266,7 +280,9 @@ describe('the transport module — gRPC callers (M139b §3.12)', () => {
     expect(module).toContain(
       " * The plugins this member's RPC style adds: `GrpcPlugin`, serving at the root, with clients for `billing`.",
     );
-    expect(module).not.toContain('basePath');
+    expect(module.replace(/\s+/gu, ' ')).toMatch(
+      /neither `serve` nor `basePath` is among the accepted options/iu,
+    );
   });
 
   it('renders the CSRF exclusions for the served packages only', () => {

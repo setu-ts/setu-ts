@@ -312,22 +312,45 @@ All notable changes to this project are documented here. The format follows
   `process.env` ([upgrade step](docs/upgrading.md#deno-projects-need-deno-28)).
 - **BREAKING — messaging** (M149, !26) — Publishing `x-opt-*` headers throws `RangeError`
   ([upgrade step](docs/upgrading.md#the-reserved-x-opt--header-prefix)).
+- **BREAKING — decorator-plugin** (#PENDING) — A blank or whitespace-only `@Subscribe` topic refuses
+  `start()` ([upgrade step](docs/upgrading.md#use-a-non-blank-subscribe-topic)).
+- **BREAKING — decorator-plugin** (#PENDING) — class-level `@Roles`, `@Permissions`, `@Public`,
+  `@RequirePolicy` and scoped variants on a gateway class not listed in `controllers` refuse
+  `start()` (routes and handshake guards were already required); before, a guarded gateway class
+  with route metadata accepted them, enforcing nothing. For an inherited declaration, list the
+  declaring (base) class ([upgrade step](docs/upgrading.md#list-gateway-classes-in-controllers)).
+- **BREAKING — decorator-plugin** (#PENDING) — The exported `MiddlewareLike` type now includes
+  `CapabilityToken`: additive for decorator callers, but code that consumes a `MiddlewareLike` as a
+  callable must narrow the token arm
+  ([upgrade step](docs/upgrading.md#narrow-middlewarelike-before-calling-it)).
+- **BREAKING — common, resilience-plugin, grpc-plugin** (#PENDING) — gRPC client errors carry a
+  retry hint (`RETRY_HINT`, `RetryHint`, `withRetryHint`, `retryHintOf` in `@setu-ts/common`), and
+  the default retry predicate reads it first, so a gRPC caller fault such as `NOT_FOUND` is no
+  longer repeated like a transient `UNAVAILABLE`
+  ([upgrade step](docs/upgrading.md#grpc-client-errors-stop-the-default-retry-retryon)).
+- **BREAKING — cli** (#PENDING) — Every member's `transportPlugins({ grpc })` takes a `grpc` option:
+  on a member that serves or calls gRPC the config's `GrpcPlugin` options (without `serve` or
+  `basePath`) merge over the generated ones; without gRPC a `grpc` option throws a `TypeError` at
+  start naming `setu.config.ts`. Run `setu sync` to pick the parameter up.
+- **BREAKING — auth-plugin, session-plugin** (#PENDING) — Tokens read canonical base64url only: `+`,
+  `/`, `=` padding or non-zero spare bits are refused like tampering — signed values, every verified
+  JWT segment, refresh tokens, session cookies and passkey/WebAuthn fields (`clientDataJSON`,
+  `attestationObject`, `authenticatorData`, `signature`) included. `jwt.decode()` reads only the
+  payload: a padded payload resolves no tenant in `JwtResolver`
+  ([upgrade step](docs/upgrading.md#expect-canonical-base64url-in-verified-tokens-base64url)).
 
 ### Added
 
-- **decorator-plugin** (#PENDING) — `@UseMiddleware(...)` attaches route middleware to the
-  interceptor/middleware/filter band, or, with the trailing `UseMiddlewareOptions`
-  `{ position: 'after-idempotency' }`, after the idempotency middleware, so replayed requests never
-  reach per-key quotas. On non-HTTP ingress it is refused like `@UseGuards`: at class level unless
-  listed in `controllers`, always on gRPC classes; gateway classes need HTTP routes and handshake
-  guards.
+- **decorator-plugin** (#PENDING) — `@UseMiddleware(...)` attaches middleware to the
+  interceptor/middleware/filter band, or with `UseMiddlewareOptions`
+  `{ position: 'after-idempotency' }` after idempotency middleware, so replayed requests skip
+  per-key quotas. On non-HTTP ingress it is accepted only where `@UseGuards`: on a class listed in
+  `controllers` with HTTP routes, or a listed gateway class with HTTP routes and handshake guards;
+  gRPC classes are refused.
 - **decorator-plugin** (#PENDING) — `@UseGuards`, `@UseInterceptors`, `@UseFilters` and
   `@UseMiddleware` accept a capability token, resolved once per application at `onInit`; an
   unregistered token, a scope-bound or unresolvable provider, a non-function value or a class
   refuses the start with a `TypeError` naming the token, class and method.
-- **decorator-plugin** (#PENDING) — The exported `MiddlewareLike` type now includes
-  `CapabilityToken`: additive for decorator callers, but code that consumes a `MiddlewareLike` as a
-  callable must narrow the token arm.
 - **common** (M150, !37) — `parseAcceptHeader`, `AcceptMediaRange`, `negotiateMediaType`,
   `acceptsMediaType`, `AcceptsMediaTypeOptions`, `respondByAccept`, `RespondByAcceptOptions` and
   `appendVary` share media negotiation across HTTP features.
@@ -839,6 +862,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **decorator-plugin** (#PENDING) — Class-level `@UseGuards` is now accepted on a class listed in
+  `controllers` with HTTP routes whose ingress is queue, scheduler, event, messaging or CQRS, and on
+  a listed gateway class with HTTP routes and handshake guards; it guards the HTTP routes only, and
+  a gRPC class or a listed class with no HTTP routes refuses `start()`.
 - **cli** (M143j, !32) — The generated full-stack entry exports `streamTimeout = 5_000` and renders
   under one abort signal combining the request's with a timeout one second past it: a RETURNED
   loader promise ends the render one second after the data stream stops; a loader that AWAITS a
@@ -1182,33 +1209,11 @@ All notable changes to this project are documented here. The format follows
 - **decorator-plugin** (#PENDING) — `@Subscribe` behaviour envelopes carry `consumer` (the
   subscription's `queue`, else a per-subscription id unique to this process) like every other
   messaging ingress, so `idempotentIngress` works on a subscribed topic instead of refusing
-  `consumer-missing`; dedupe records survive a restart only with `queue` set, and a blank
-  `@Subscribe` topic refuses `start()`
-  ([upgrade step](docs/upgrading.md#use-a-non-blank-subscribe-topic)).
-- **decorator-plugin** (#PENDING) — class-level `@Roles`, `@Permissions`, `@Public`,
-  `@RequirePolicy` and the scoped variants on a gateway class not listed in `controllers` now refuse
-  `start()` (routes and handshake guards were already required); before, a guarded gateway class
-  with route metadata accepted them, and they enforced nothing. For an inherited declaration, the
-  declaring (base) class is the one to list
-  ([upgrade step](docs/upgrading.md#list-gateway-classes-in-controllers)).
-- **cli** (#PENDING) — `setu commands`, plugin commands and `setu client` load the project's dotenv
-  files — the config's `envFilePath` paths in order, or `.env`; none on Workers or a Deno project
-  without one; a shell value wins, an earlier file beats a later one, and a file the CLI refuses to
-  read is named on stderr and skipped
-- **common, resilience-plugin, grpc-plugin** (#PENDING) — gRPC client errors carry a retry hint
-  (`RETRY_HINT`, `RetryHint`, `withRetryHint`, `retryHintOf` in `@setu-ts/common`), and the default
-  retry predicate reads it first, so a gRPC caller fault such as `NOT_FOUND` is no longer repeated
-  like a transient `UNAVAILABLE`
-  ([upgrade step](docs/upgrading.md#grpc-client-errors-stop-the-default-retry-retryon)).
-- **cli** (#PENDING) — Every member's `transportPlugins({ grpc })` takes a `grpc` option: on a
-  member that serves or calls gRPC the config's `GrpcPlugin` options (without `serve`) merge over
-  the generated ones; without gRPC a `grpc` option throws a `TypeError` at start naming
-  `setu.config.ts`. Run `setu sync` to pick the parameter up.
-- **auth-plugin, session-plugin** (#PENDING) — Tokens read canonical base64url only: `+`, `/`, `=`
-  padding or a non-zero spare bit is refused like a tampered token — signed values, every JWT
-  segment (own `JwtService`, outside issuers, `jwt.decode()`), refresh tokens and session cookies
-  included; a padded payload segment makes the multi-tenancy `JwtResolver` resolve no tenant
-  ([upgrade step](docs/upgrading.md#expect-canonical-base64url-in-verified-tokens-base64url)).
+  `consumer-missing`; dedupe records survive a restart only with `queue` set.
+- **cli** (#PENDING) — `setu commands`, plugin commands and `setu client` load dotenv files — config
+  `envFilePath` paths, or `.env`; none on Workers or a Deno project without one. A shell value wins,
+  an earlier file beats a later; an unreadable file is named on stderr, skipped. On Bun that
+  fallback skips `.env.local`/`.env.<NODE_ENV>` and `${VAR}` expansion Bun start applies.
 - **audit-plugin** (#PENDING) — `AuditPlugin({ integrity })` keys may name a secret:
   `{ secretName: 'AUDIT_SIGNING_KEY' }` (`AuditPluginIntegrityOptions`, `AuditSecretKey`), mixed
   with literal entries, resolves once at start — secrets capability, then config, then environment —
