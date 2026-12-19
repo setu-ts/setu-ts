@@ -394,6 +394,35 @@ const EXCEPTIONS: Readonly<Record<string, Partial<Record<RuleName, string>>>> = 
   },
 };
 
+/**
+ * Examples `setu check` still refuses, and why. An agent starting from an
+ * example runs `setu check` first (its brief says so), so every example must
+ * pass it. Each entry must still be needed: an entry whose example now passes
+ * fails the test, so the list only shrinks.
+ */
+const SETU_CHECK_EXCEPTIONS: Readonly<Record<string, string>> = {
+  'data-retention':
+    'Fails on develop (E003, E006, E007 verifications.module.ts, E005 a hand-registered plugin); fixed on its own fix/ branch.',
+  webhooks:
+    'Fails on develop (E003, E001 guarded-fetch.plugin.ts does not export GuardedFetchPlugin); fixed on its own fix/ branch.',
+};
+
+/** The `setu check` summary counts, read from the CLI run in one example's folder. */
+async function setuCheck(
+  directory: string,
+): Promise<{ readonly errors: number; readonly warnings: number; readonly output: string }> {
+  const { stdout, stderr } = await run(process.execPath, [join(CLI, 'src/bin.ts'), 'check'], {
+    cwd: directory,
+    capture: 'file',
+    timeoutMs: 120_000,
+  });
+  const output = `${stdout}${stderr}`;
+  const summary = /setu check: (\d+) error\(s\), (\d+) warning\(s\)/.exec(output);
+  if (summary === null)
+    throw new Error(`setu check printed no summary in ${directory}:\n${output}`);
+  return { errors: Number(summary[1]), warnings: Number(summary[2]), output };
+}
+
 // ---------------------------------------------------------------------- tests
 
 describe('example applications follow the generated layout', () => {
@@ -485,6 +514,30 @@ describe('example applications follow the generated layout', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it('every example passes setu check, or is excepted with a reason', async () => {
+    for (const name of Object.keys(SETU_CHECK_EXCEPTIONS)) expect(apps.has(name), name).toBe(true);
+    const violations: string[] = [];
+    for (const [name, app] of apps) {
+      // Only a project with a composition file is something `setu check` reads.
+      if (!app.has(layout.configFile)) continue;
+      // A workspace member is collected as `<container>/<member>` and lives under the container's apps/.
+      const [container, member] = name.split('/');
+      const directory =
+        member === undefined ? join(APPS, name) : join(APPS, container ?? '', 'apps', member);
+      const result = await setuCheck(directory);
+      const clean = result.errors === 0 && result.warnings === 0;
+      const exception = SETU_CHECK_EXCEPTIONS[name];
+      if (exception === undefined && !clean) {
+        violations.push(
+          `apps/${name}: setu check reported ${result.errors} error(s), ${result.warnings} warning(s):\n${result.output}`,
+        );
+      } else if (exception !== undefined && clean) {
+        violations.push(`apps/${name}: the setu check exception is no longer needed; remove it`);
+      }
+    }
+    expect(violations).toEqual([]);
+  }, 300_000);
 
   for (const rule of Object.keys(RULES) as RuleName[]) {
     it(`every example follows the ${rule} rule, or is excepted with a reason`, () => {
