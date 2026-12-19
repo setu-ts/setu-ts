@@ -25,12 +25,14 @@ matching the CLI version. GitHub must be reachable when scaffolding; `--dry-run`
 and fetches nothing. Offered examples are `minimal`, `rest-api`, `mcp-tools` (from 0.12.0),
 `semantic-search` (from 0.12.0), `durable-agent` (from 0.12.0), `data-retention` (from 0.14.0),
 `webhooks` (from 0.14.0), `rest-api-decorators` (from 0.14.0), `cqrs-decorators` (from 0.14.0),
-`accounts` (from 0.14.0), `background-jobs` (from 0.14.0), `database`, `di-decorators`, `cqrs`,
-`multi-tenant`, `static-site`, `worker-pool`, `graphql-demo`, `grpc`, `microservices` and
-`realtime`. The Redis-backed smoke checks can exit `77` when Redis is unavailable. For `full-stack`,
-use `--template full-stack`; the other excluded examples, including `ai-chat`, need repository
-scripts or source. See [the CLI guide](./cli-scaffolding.md#start-from-an-example) for the flag
-restrictions.
+`accounts` (from 0.14.0), `background-jobs` (from 0.14.0), `accounts-decorators` (from 0.14.0),
+`background-jobs-decorators` (from 0.14.0), `mcp-tools-decorators` (from 0.14.0),
+`webhooks-decorators` (from 0.14.0), `microservices-decorators` (from 0.14.0), `database`,
+`di-decorators`, `cqrs`, `multi-tenant`, `static-site`, `worker-pool`, `graphql-demo`, `grpc`,
+`microservices` and `realtime`. The Redis-backed smoke checks can exit `77` when Redis is
+unavailable. For `full-stack`, use `--template full-stack`; the other excluded examples, including
+`ai-chat`, need repository scripts or source. See
+[the CLI guide](./cli-scaffolding.md#start-from-an-example) for the flag restrictions.
 
 An example is a teaching project, not a production starting point. Some carry fixed demonstration
 values: `rest-api` signs and verifies its tokens with the fixed `DEMO_JWT_SECRET` in
@@ -59,17 +61,18 @@ pnpm --dir apps/minimal run smoke       # run its proof
 Every app is a private pnpm workspace member. Its `package.json` uses `workspace:^` dependencies and
 its generated `tsconfig.json` maps framework imports to repository source. `smoke` and `start:dev`
 run with `tsx`, so an example exercises the current code. `ai-chat`, `durable-agent`, `full-stack`,
-`mcp-tools` and `semantic-search` keep the scaffold's `build` and a `start` that runs the built
-`dist/main.js`; `build` bundles against the framework packages' compiled output, so compile them
-once from the repository root with `pnpm exec tsc -b` in a fresh clone. The other apps' `start`
-scripts run with `tsx`.
+`mcp-tools`, `mcp-tools-decorators` and `semantic-search` keep the scaffold's `build` and a `start`
+that runs the built `dist/main.js`; `build` bundles against the framework packages' compiled output,
+so compile them once from the repository root with `pnpm exec tsc -b` in a fresh clone. The other
+apps' `start` scripts run with `tsx`.
 
 Most apps listen on port `3000` unless you pass a port, but three do not: `graphql-demo` defaults to
-`4000`, `grpc` to `5000`, and `static-site` to `8000` — and eight others read the `PORT` environment
-variable instead of the positional port: `accounts`, `ai-chat`, `data-retention`, `durable-agent`,
-`full-stack`, `mcp-tools`, `semantic-search` and `webhooks`. Four apps' `start` scripts do not
-serve: `cqrs`, `cqrs-decorators` and `microservices` print a result and exit, and `cloudflare`'s
-prints how to run the Worker with Wrangler.
+`4000`, `grpc` to `5000`, and `static-site` to `8000` — and eleven others read the `PORT`
+environment variable instead of the positional port: `accounts`, `accounts-decorators`, `ai-chat`,
+`data-retention`, `durable-agent`, `full-stack`, `mcp-tools`, `mcp-tools-decorators`,
+`semantic-search`, `webhooks` and `webhooks-decorators`. Five apps' `start` scripts do not serve:
+`cqrs`, `cqrs-decorators`, `microservices` and `microservices-decorators` print a result and exit,
+and `cloudflare`'s prints how to run the Worker with Wrangler.
 
 ## How every example is laid out
 
