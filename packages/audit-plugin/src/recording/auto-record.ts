@@ -186,6 +186,11 @@ async function recordDataChange(
   await logger.log(entry, { scope: event.scope });
 }
 
+/** Swallows a refused thenable's rejection; the write already fails with a TypeError. */
+function ignoreRejection(): void {
+  // Intentionally empty: see applyAttribution.
+}
+
 /**
  * Merges the attribution hook's result into one recorded entry: `userId`
  * when the result has a string one, `metadata` when it has a plain object.
@@ -198,8 +203,8 @@ async function recordDataChange(
  * throws a `TypeError` whose message names the hook and the bad field,
  * never the value — each fails the write like a storage failure, so the
  * change rolls back with its audit row. A thenable result (an `async` hook
- * reached from JavaScript) fails the write the same way: its rejection is
- * detached, and the `TypeError` names the hook.
+ * reached from JavaScript) fails the write the same way: a rejection handler
+ * is attached through its `then`, and the `TypeError` names the hook.
  *
  * Internal seam rather than an inline closure, so every refusal arm can be
  * driven directly by tests (the real pipeline reaches them only through a
@@ -223,12 +228,18 @@ export function applyAttribution(
   }
   // A thenable — an `async` hook reached from JavaScript, or any object
   // with a `then` — would record no actor (its fields resolve later, here
-  // it is read now) and its rejection would go unhandled. The rejection is
-  // detached with a no-op `catch` (so nothing crashes the process later)
-  // and the write fails like every other bad return.
+  // it is read now) and its rejection would go unhandled. A rejection
+  // handler is attached through the `then` already read (so a rejection
+  // cannot crash the process later, and a thenable whose `then` throws
+  // cannot replace the error below) and the write fails like every other
+  // bad return.
   const then = (attributed as { then?: unknown }).then;
   if (typeof then === 'function') {
-    (attributed as { catch?: (onRejected: () => void) => unknown }).catch?.(() => {});
+    try {
+      Reflect.apply(then, attributed, [undefined, ignoreRejection]);
+    } catch {
+      // A thenable whose `then` throws: nothing to detach.
+    }
     throw new TypeError('audit record.dataChanges.attribute must return synchronously');
   }
   // An absent or explicitly `undefined` field contributes nothing; any

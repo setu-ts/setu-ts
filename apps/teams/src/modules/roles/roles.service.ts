@@ -187,8 +187,7 @@ export async function listRoles(deps: RolesDeps, tenantId: string): Promise<Role
  * @throws {HttpError} 400 for a bad name, a reserved name, or an unusable
  *   permissions list
  * @throws {HttpError} 403 naming the permissions the actor does not hold
- * @throws {HttpError} 409 when the workspace already defines that name, or
- *   the role already exists
+ * @throws {HttpError} 409 when the workspace already defines that name
  * @throws {HttpError} 403 when the actor's access changed concurrently
  */
 export async function createRole(
@@ -285,8 +284,8 @@ export async function createRole(
  * @throws {HttpError} 400 for a catalogue role or an unusable permissions list
  * @throws {HttpError} 403 naming the permissions the actor does not hold
  * @throws {HttpError} 404 when the workspace defines no such role
- * @throws {HttpError} 409 when the role changed concurrently, or the actor's
- *   access changed concurrently
+ * @throws {HttpError} 409 when the role changed concurrently
+ * @throws {HttpError} 403 when the actor's access changed concurrently
  */
 export async function updateRole(
   deps: RolesDeps,

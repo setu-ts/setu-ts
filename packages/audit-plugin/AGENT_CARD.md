@@ -1,6 +1,6 @@
 # @setu-ts/audit-plugin — record immutable audit events
 
-**Add it:** `setu add audit` registers `AuditPlugin()` (memory storage), providing
+**Add it:** `setu add audit` installs and registers `AuditPlugin()` (memory storage), providing
 `CAPABILITIES.AUDIT` (`IAuditLogger`).
 
 ## Record a completed operation
@@ -20,9 +20,11 @@ await audit.log({
 });
 ```
 
-## Keep events in a file — `setu.config.ts`:
+## Keep events in a file (`setu.config.ts`)
 
 ```ts
+import { AuditPlugin } from '@setu-ts/audit-plugin';
+
 export const audit = AuditPlugin({
   storage: 'file',
   options: { path: './var/log/audit.log' },
@@ -41,10 +43,9 @@ export const audit = AuditPlugin({
 - `record.dataChanges` records listed entities' writes in their own transaction; needs
   `CAPABILITIES.DATA_CHANGES` and `storage: 'database'`; `connection` picks a named instance;
   per-tenant services record only from the default; `before: true` adds one read per watched
-  update/delete. `attribute` (synchronous; the request context, or `undefined` for work not started
-  from a request) adds one global `audit-attribution` middleware; no `createAsyncContext` fails
-  registration with `AuditAttributionUnavailableError`; a throwing, invalid, or Promise-returning
-  hook fails the write and rolls it back.
+  update/delete. `attribute` (synchronous; gets the request context, `undefined` outside one) adds
+  an `audit-attribution` middleware; no `createAsyncContext` fails registration with
+  `AuditAttributionUnavailableError`; a throwing, invalid or Promise result fails the write.
 - `bigint` stores as a decimal string, binary as base64; the MAC covers that form.
 - `integrity` HMAC-SHA-256-signs every entry; a key is a string or `Uint8Array` of at least 32 bytes
   (checked by `AuditPlugin`/`AuditService`). `verifyAuditEntries` reports a damaged or missing
@@ -54,4 +55,4 @@ export const audit = AuditPlugin({
 
 - `storage: 'log'` uses `options.logger` or the logger capability; `options.level` defaults to info.
 - `storage: 'database'` takes an `IAuditDbClient`; `options.table` defaults to `audit_logs`.
-- `AuditQuery`/`StoredAuditEntry` describe queries on the exported storage classes.
+- `AuditQuery`/`StoredAuditEntry` describe storage-class queries.

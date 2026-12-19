@@ -80,12 +80,14 @@ export function refusalRecorder(
  * Reads the refusal token a refusal-carrying error was built with — and
  * NOTHING else: a refusal is an `HttpError` with status 403 or 409, the
  * statuses the checks and the fences throw to refuse an operation. Every
- * 403/409 the services throw carries `details.refusal` naming the distinct
- * cause (`'escalation'`, `'owner-rule'`, `'authority'`, `'last-owner'`,
- * `'duplicate-invitation'`, `'already-member'`, `'invitation-not-pending'`,
- * `'role-exists'`, `'role-in-use'`, `'stale-state'`). An untokened 403/409
- * falls back to `'refused'`/`'conflict'` — a safety net for a throw some
- * future edit forgot to name, not a token any current site relies on.
+ * 403/409 thrown inside a fence carries `details.refusal` naming the distinct
+ * cause (`'authority'`, `'last-owner'`, `'duplicate-invitation'`,
+ * `'already-member'`, `'invitation-not-pending'`, `'role-exists'`,
+ * `'role-in-use'`, `'stale-state'`). The checks before a fence
+ * (`assertCanGrant`, `assertOwner`, the address match on accept) throw
+ * untokened 403s, and their callers pass the reason (`'escalation'`,
+ * `'owner-rule'`, `'email-mismatch'`) themselves. Any other untokened 403/409
+ * falls back to `'refused'`/`'conflict'`.
  * Anything else — a database outage, a timeout, a bug inside the unit of
  * work — is NOT a refusal and names no entry.
  *

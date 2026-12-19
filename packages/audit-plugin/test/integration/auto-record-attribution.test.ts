@@ -460,6 +460,45 @@ describe('AuditPlugin record.dataChanges.attribute — a failing hook rolls the 
     }
   });
 
+  it('a hook returning a rejected Promise fails the write and leaves no unhandled rejection', async () => {
+    // Without the attached rejection handler the rejected thenable surfaces
+    // as an unhandled rejection, which fails this suite.
+    const harness = await startHarness({
+      attribute: (() => Promise.reject(new Error('late failure'))) as unknown as AuditAttribution,
+    });
+    try {
+      const orders = harness.db.getRepository<Record<string, unknown>>('orders');
+      await expect(orders.create({ id: 'o1' })).rejects.toThrow(
+        'audit record.dataChanges.attribute must return synchronously',
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(await orders.findById('o1')).toBeNull();
+      expect(await harness.audit.query()).toHaveLength(0);
+    } finally {
+      await harness.app.stop();
+    }
+  });
+
+  it('a thenable whose then throws still fails the write with the naming error', async () => {
+    const thenable = {
+      then(): never {
+        throw new Error('then exploded');
+      },
+    };
+    const harness = await startHarness({
+      attribute: (() => thenable) as unknown as AuditAttribution,
+    });
+    try {
+      const orders = harness.db.getRepository<Record<string, unknown>>('orders');
+      await expect(orders.create({ id: 'o1' })).rejects.toThrow(
+        'audit record.dataChanges.attribute must return synchronously',
+      );
+      expect(await orders.findById('o1')).toBeNull();
+    } finally {
+      await harness.app.stop();
+    }
+  });
+
   // The shapes a JavaScript caller can hand over despite the declared
   // return type. Each fails the write with a TypeError naming the hook and
   // the bad field, never the value.

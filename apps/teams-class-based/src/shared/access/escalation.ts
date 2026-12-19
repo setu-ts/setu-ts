@@ -41,7 +41,7 @@ import {
 } from '@setu-ts/common';
 import type { IAuthorizationPolicyService, IRequestContext } from '@setu-ts/common';
 import type { IDatabaseService, IUnitOfWork } from '@setu-ts/database-plugin';
-import { HttpError, conflict, forbidden } from '@setu-ts/exceptions';
+import { HttpError, forbidden } from '@setu-ts/exceptions';
 import { Injectable } from '@setu-ts/decorator-plugin';
 import { permissionsOfCatalogueRole } from '../../modules/catalogue.ts';
 import { TENANT_ROLES_ENTITY } from '../../modules/entities.ts';
@@ -139,14 +139,20 @@ export class EscalationService {
     const current = await this.rolePermissions(db, tenantId, role, unitOfWork);
     if (captured === undefined) {
       if (current !== undefined) {
-        throw conflict(
+        throw new HttpError(
+          409,
           `The role '${role}' came into existence while the operation ran; try again.`,
+          { refusal: 'stale-state' },
         );
       }
       return;
     }
     if (current === undefined || !this.samePermissions(current, captured)) {
-      throw conflict(`The role '${role}' changed while the operation was running; try again.`);
+      throw new HttpError(
+        409,
+        `The role '${role}' changed while the operation was running; try again.`,
+        { refusal: 'stale-state' },
+      );
     }
   }
 

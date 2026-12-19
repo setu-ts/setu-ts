@@ -366,7 +366,7 @@ export async function listInvitations(
  * @throws {HttpError} 404 when the invitation is not this workspace's
  * @throws {HttpError} 409 when it is not pending, or a concurrent change
  *   resolved it first
- * @throws {HttpError} 403 when the actor's access changed concurrently, or a concurrent change resolved it first
+ * @throws {HttpError} 403 when the actor's access changed concurrently
  */
 export async function revokeInvitation(
   deps: InvitationsDeps,
