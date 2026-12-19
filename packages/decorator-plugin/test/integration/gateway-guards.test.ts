@@ -16,6 +16,7 @@ import {
   RequirePolicy,
   ScopedPermissions,
   ScopedRoles,
+  UseGuards,
 } from '../../src/index.ts';
 import { metadataStore } from '../../src/metadata/metadata-store.ts';
 
@@ -192,6 +193,61 @@ describe('gateway handshake guards', () => {
     });
     try {
       await expect(app.start()).rejects.toThrow('on a gateway');
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('refuses class-level @UseGuards on a mixed class whose gateway has no guards', async () => {
+    // The class-level `@UseGuards` guards the HTTP routes only: without
+    // handshake guards the upgrade stays open while the routes are guarded,
+    // the same rule the class-level `@Roles` check above refuses by.
+    @Controller('/mixed-pipeline')
+    @Gateway('/ws-mixed-pipeline')
+    @UseGuards(async (_ctx, next) => await next())
+    class MixedPipeline {
+      @Get('/report')
+      report(): { readonly ok: boolean } {
+        return { ok: true };
+      }
+
+      @OnOpen open(): void {}
+    }
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        WebSocketPlugin(),
+        DecoratorPlugin({ controllers: [MixedPipeline], ingress: [MixedPipeline] }),
+      ],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow(/MixedPipeline uses @UseGuards with a gateway/);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('keeps class-level @UseGuards on a mixed class whose gateway declares its own guards', async () => {
+    @Controller('/mixed-pipeline-kept')
+    @Gateway('/ws-mixed-pipeline-kept', { guards: [() => ({ status: 401 })] })
+    @UseGuards(async (_ctx, next) => await next())
+    class MixedPipelineKept {
+      @Get('/report')
+      report(): { readonly ok: boolean } {
+        return { ok: true };
+      }
+
+      @OnOpen open(): void {}
+    }
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        WebSocketPlugin(),
+        DecoratorPlugin({ controllers: [MixedPipelineKept], ingress: [MixedPipelineKept] }),
+      ],
+    });
+    try {
+      await app.start();
     } finally {
       await app.stop();
     }

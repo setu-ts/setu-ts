@@ -2122,11 +2122,17 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
       if (!needsCheckHook) boundWalk.started = true;
 
       if (ingress.length > 0) {
+        // `refuseHttpGuards` exempts a class-level declaration only for a class
+        // LISTED in the merged `controllers` list — options, `@Module`s,
+        // discovery — never for route metadata alone: an ingress-only class with
+        // @Get methods has route metadata but registers no routes, so its
+        // class-level declaration enforces nothing.
+        const inControllers = new Set<Constructor>(controllers);
         ctx.lifecycle.onInit(async () => {
           // Ingress classes register here, after the hook above, so their
           // deferred override binds get their own final retry.
           const ingressDeferred: DeferredBinding[] = [];
-          await registerIngresses(ctx, ingress, (target) => {
+          await registerIngresses(ctx, ingress, inControllers, (target) => {
             registerInContainer(
               ctx,
               target,

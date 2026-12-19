@@ -316,10 +316,11 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - **decorator-plugin** (#PENDING) — `@UseMiddleware(...)` attaches route middleware to the
-  interceptor/middleware/filter band, or — with the trailing `UseMiddlewareOptions` argument
-  `{ position: 'after-idempotency' }` — after the idempotency middleware, so a replayed request
-  never reaches a per-key quota. On non-HTTP ingress it is refused like `@UseGuards`, at class level
-  only for a class with no HTTP routes.
+  interceptor/middleware/filter band, or, with the trailing `UseMiddlewareOptions`
+  `{ position: 'after-idempotency' }`, after the idempotency middleware, so replayed requests never
+  reach per-key quotas. On non-HTTP ingress it is refused like `@UseGuards`: at class level unless
+  listed in `controllers`, always on gRPC classes; gateway classes need HTTP routes and handshake
+  guards.
 - **decorator-plugin** (#PENDING) — `@UseGuards`, `@UseInterceptors`, `@UseFilters` and
   `@UseMiddleware` accept a capability token, resolved once per application at `onInit`; an
   unregistered token, a scope-bound or unresolvable provider, a non-function value or a class

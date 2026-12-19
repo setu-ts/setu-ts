@@ -323,6 +323,45 @@ describe('resolveMiddlewareSlots', () => {
     expect(() => resolveMiddlewareSlots(ctx, [makeSlot()])).toThrow('is a class');
   });
 
+  it('accepts or refuses each registered value kind, as one table', () => {
+    // One table over the kinds the check sees, each row a value and its
+    // expected outcome, driven through resolveMiddlewareSlots. The refusal
+    // fires only when the own `prototype` is non-writable AND the source text
+    // starts with `class`: a frozen plain function has the former without the
+    // latter, and a bound class has neither.
+    class PlainClass {}
+    class MiddlewareClass {
+      handle(): void {}
+    }
+    const methods = {
+      classifyTenant(): void {},
+    };
+    const rows: [string, unknown, 'accepted' | 'refused'][] = [
+      ['plain function', function plain(): void {}, 'accepted'],
+      ['arrow', (): void => {}, 'accepted'],
+      ['async function', async function asyncFn(): Promise<void> {}, 'accepted'],
+      ['method shorthand classifyTenant', methods.classifyTenant, 'accepted'],
+      ['frozen function', Object.freeze(function frozen(): void {}), 'accepted'],
+      ['async generator', async function* gen(): AsyncGenerator<void> {}, 'accepted'],
+      ['class', PlainClass, 'refused'],
+      ['IMiddleware class', MiddlewareClass, 'refused'],
+      ['bound class', PlainClass.bind(null), 'accepted'],
+    ];
+    for (const [kind, value, outcome] of rows) {
+      const { ctx } = createFakeContext();
+      ctx.services.register(TOKEN, value as never);
+      const slots: TokenMiddlewareSlot[] = [];
+      createMiddlewareSlot(TOKEN, slots, LABEL);
+      if (outcome === 'accepted') {
+        expect(() => resolveMiddlewareSlots(ctx, slots), kind).not.toThrow();
+        expect(slots[0]?.resolved, kind).toBe(value);
+      } else {
+        expect(() => resolveMiddlewareSlots(ctx, slots), kind).toThrow(TypeError);
+        expect(() => resolveMiddlewareSlots(ctx, slots), kind).toThrow('is a class');
+      }
+    }
+  });
+
   it('accepts a method-shorthand function whose name starts with "class"', () => {
     // The name prints its own source from `toString`; the structural check
     // reads the `prototype` descriptor instead, and a method has none.

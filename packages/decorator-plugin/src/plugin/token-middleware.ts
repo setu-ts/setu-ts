@@ -61,18 +61,19 @@ function describeValueKind(value: unknown): string {
 }
 
 /**
- * Reports whether a registered value is a class constructor, structurally: a
- * native class's own `prototype` is non-writable, a plain, generator or async
- * function's is writable, and arrows and methods have no own `prototype` at
- * all. The check catches an `IMiddleware` class AND a plain one. A bound class
- * has no own `prototype` and slips through — a constructor that slips through
- * fails per request rather than at the start. A class behind a bare Proxy is
- * still caught: the descriptor read forwards to the target, and the Proxy
- * invariant forbids a trap from misreporting the class's non-configurable
- * `prototype`.
+ * Reports whether a registered value is a class constructor, structurally: its
+ * own `prototype` is non-writable AND its source text starts with `class`. A
+ * plain function's and an async generator's `prototype` is writable; an
+ * `async function`'s, an arrow's and a method's are absent; `Object.freeze`
+ * makes a plain function's non-writable, and the source-text half is what
+ * keeps a frozen function out of the refusal. The check catches an
+ * `IMiddleware` class AND a plain one. A bound class has no own `prototype`
+ * and slips through — a constructor that slips through fails per request
+ * rather than at the start, because it cannot be called without `new`.
  */
 function isClassConstructor(value: MiddlewareFunction): boolean {
-  return Object.getOwnPropertyDescriptor(value, 'prototype')?.writable === false;
+  if (Object.getOwnPropertyDescriptor(value, 'prototype')?.writable !== false) return false;
+  return Function.prototype.toString.call(value).startsWith('class');
 }
 
 /**

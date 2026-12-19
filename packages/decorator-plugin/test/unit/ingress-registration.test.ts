@@ -18,6 +18,8 @@ import type {
   WebSocketHandlers,
 } from '@setu-ts/common';
 
+import { Controller } from '../../src/decorators/controller.ts';
+import { Get } from '../../src/decorators/http.ts';
 import {
   CommandHandler,
   Cron,
@@ -629,6 +631,32 @@ describe('non-HTTP ingress registration', () => {
     await DecoratorPlugin({ ingress: [Jobs] }).register(ctx);
     const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
     await expect(hook?.fn()).rejects.toThrow(/Jobs uses @UseMiddleware with non-HTTP ingress/);
+  });
+
+  it('refuses class-level @UseGuards on an ingress-only class that carries route metadata', async () => {
+    // The exemption keys on controller MEMBERSHIP, never on route metadata:
+    // the class has a @Get method (so `getRoutesFor` is non-empty) but is
+    // listed only in `ingress`, so its routes never register and the
+    // class-level declaration enforces nothing.
+    @Controller('/orphan')
+    @UseGuards(async (_ctx, next) => await next())
+    class Orphan {
+      @Get('/')
+      read(): { readonly ok: boolean } {
+        return { ok: true };
+      }
+
+      @Processor('orphan-job')
+      process(): void {}
+    }
+
+    const recorded: RecordedProcessor[] = [];
+    const { ctx, lifecycleHooks } = createFakeContext();
+    ctx.services.register(CAPABILITIES.QUEUE, queueDouble(recorded));
+    await DecoratorPlugin({ ingress: [Orphan] }).register(ctx);
+    const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
+    await expect(hook?.fn()).rejects.toThrow(/Orphan uses @UseGuards with non-HTTP ingress/);
+    expect(recorded).toHaveLength(0);
   });
 
   it('refuses the after-idempotency band on an ingress handler', async () => {
